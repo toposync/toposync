@@ -61,6 +61,7 @@ services:
           create_host_path: false
     environment:
       TOPOSYNC_DATA_DIR: /data
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     deploy:
       resources:
         reservations:
@@ -166,6 +167,8 @@ Depois de concluir o setup/login pela UI, a API autenticada passa a responder as
 
 Streaming já vem incluído na imagem CUDA pública. O FFmpeg está no `PATH`, e o
 go2rtc fica embutido em `/usr/local/bin/go2rtc`.
+
+`NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` expõe as bibliotecas do driver necessárias para CUDA, diagnóstico e codecs de vídeo. As capacidades padrão omitem `video`; consulte a [documentação do NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/runtime/docker.html). Uma inferência CUDA bem-sucedida não certifica a codificação NVENC: valide NVENC separadamente na GPU e no driver de destino.
 
 ## Como Atualizar
 

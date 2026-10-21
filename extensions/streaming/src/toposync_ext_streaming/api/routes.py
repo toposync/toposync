@@ -330,8 +330,18 @@ def _request_host(request: Request) -> str:
     return str(request.url.hostname or "127.0.0.1").strip() or "127.0.0.1"
 
 
+def _trust_public_headers(request: Request) -> bool:
+    auth = getattr(request.app.state, "auth", None)
+    return (
+        isinstance(auth, AuthRuntime)
+        and auth.mode in {"ingress", "hybrid"}
+        and auth.is_trusted_ingress_request(request)
+    )
+
+
 def _request_public_netloc(request: Request) -> str:
-    for header_name in ("x-forwarded-host", "host"):
+    headers = ("x-forwarded-host", "host") if _trust_public_headers(request) else ("host",)
+    for header_name in headers:
         raw = str(request.headers.get(header_name) or "").strip()
         if raw:
             return raw.split(",", 1)[0].strip()
@@ -339,7 +349,10 @@ def _request_public_netloc(request: Request) -> str:
 
 
 def _request_public_scheme(request: Request) -> str:
-    raw = str(request.headers.get("x-forwarded-proto") or "").strip().lower()
+    raw = (
+        str(request.headers.get("x-forwarded-proto") or "").strip().lower()
+        if _trust_public_headers(request) else ""
+    )
     scheme = raw.split(",", 1)[0].strip() if raw else ""
     if scheme in {"http", "https"}:
         return scheme
@@ -375,10 +388,11 @@ def _normalize_public_base_path(value: str | None) -> str:
 
 
 def _request_public_base_path(request: Request) -> str:
-    for header_name in ("x-ingress-path", "x-forwarded-prefix", "x-script-name"):
-        raw = str(request.headers.get(header_name) or "").strip()
-        if raw:
-            return _normalize_public_base_path(raw.split(",", 1)[0].strip())
+    if _trust_public_headers(request):
+        for header_name in ("x-ingress-path", "x-forwarded-prefix", "x-script-name"):
+            raw = str(request.headers.get(header_name) or "").strip()
+            if raw:
+                return _normalize_public_base_path(raw.split(",", 1)[0].strip())
     root_path = str(request.scope.get("root_path") or "").strip()
     if root_path:
         return _normalize_public_base_path(root_path)
@@ -770,6 +784,8 @@ def _output_for_media_token(
     for transmission in settings.transmissions:
         if transmission.id != transmission_id:
             continue
+        if not transmission.enabled:
+            return None
         if normalize_server_id(transmission.host_server_id, fallback="local") != current_server_id:
             return None
         for output in transmission.outputs:
@@ -1588,9 +1604,11 @@ async def _resolve_local_transmission_urls(
     quality_profile_id: str | None = None,
     media_token_ttl_seconds: float | None = None,
 ) -> TransmissionUrlsResponse:
+    manager = _engine_manager(request)
+    engine_status = await manager.get_status()
     bridge = _writer_bridge(request)
     prime_demand = getattr(bridge, "prime_transmission_demand", None)
-    if callable(prime_demand):
+    if engine_status.running and callable(prime_demand):
         try:
             selected_output_id = str(output_id or "").strip() or None
             selected_profile_id = str(quality_profile_id or "").strip() or None
@@ -1606,8 +1624,6 @@ async def _resolve_local_transmission_urls(
             # Priming is best-effort; it should not break URL resolution.
             pass
 
-    manager = _engine_manager(request)
-    engine_status = await manager.get_status()
     host = _status_host(request, settings)
 
     rtsp_port = (
@@ -6522,7 +6538,10 @@ def create_streaming_router() -> APIRouter:
         status = await manager.get_status(settings.engine.jsmpeg)
         warnings = list(status.warnings)
         if settings.engine.jsmpeg.enabled and not settings.engine.enabled:
-            warnings.append("JSMpeg needs the streaming engine/demand runtime to be enabled.")
+            warnings.append(
+                "MediaMTX publication is disabled. JSMPEG requires frames already supplied "
+                "by an active pipeline; managed camera ingest remains unavailable."
+            )
         return StreamingJsmpegStatusResponse(
             enabled=status.enabled,
             ffmpeg_path=status.ffmpeg_path,

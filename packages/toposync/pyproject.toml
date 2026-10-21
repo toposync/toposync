@@ -16,7 +16,7 @@ dependencies = [
   "toposync-ext-ptz-attention==0.8.0",
   "toposync-ext-vision==0.9.0.dev0",
   "toposync-ext-spatial-video==0.8.0",
-  "onnxruntime>=1.20",
+  "onnxruntime>=1.30,<2",
 ]
 
 [build-system]

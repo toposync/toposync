@@ -107,3 +107,24 @@ the container or add-on runtime, not `localhost`.
 
 Start with a lower-resolution stream and validate [Live viewing](live-viewing.mdx)
 before adding vision or processing pipelines.
+
+## External relay and camera control {/* #external-relay-and-camera-control */}
+
+A source URL can point to a camera or an external relay, for example
+`rtsp://relay.example:8554/entrance`. Choose **Read the configured URL** to consume
+that address without Toposync-managed ingestion. **Centralize** adds Toposync's
+ingestion service; it does not mean that the input already comes from a relay.
+Changing this option is deliberate and affects only the selected source.
+
+Keep ONVIF control and events on the original camera address. Do not substitute
+the relay address for ONVIF or infer a profile from its name. For a verified
+relay/profile relationship, use the explicit
+[ONVIF profile binding](onvif-resources.mdx). Revalidate the binding when its
+address or profile changes. Do not advertise a new H.264 stream as JPEG merely
+because an old profile carried that metadata.
+
+Use a dedicated account for each consumer, stable stream names, and verify video
+and audio independently in each consumer. Inside a container, `localhost` refers
+to that container, not another service or the host. Toposync does not need to
+reconfigure Frigate, Scrypted, Home Assistant, or the external relay to use a
+working source URL.

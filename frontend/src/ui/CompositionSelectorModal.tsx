@@ -5,6 +5,7 @@ import { i18n } from "../util/i18n";
 import { Modal } from "./Modal";
 import { useCompositionPositions } from "./geographic/useCompositionPositions";
 import { Icon } from "./Icon";
+import { CompositionPackagePanel } from "./CompositionPackagePanel";
 
 type Props = {
   open: boolean;
@@ -17,6 +18,7 @@ type Props = {
   onCreate: (name: string) => Promise<Composition>;
   onRename: (compositionId: string, name: string) => Promise<Composition>;
   onDelete: (compositionId: string) => Promise<void>;
+  onImported: () => Promise<void>;
 };
 
 export function CompositionSelectorModal({
@@ -28,6 +30,7 @@ export function CompositionSelectorModal({
   onCreate,
   onRename,
   onDelete,
+  onImported,
   onPosition,
   requirePosition = false,
 }: Props): React.ReactElement | null {
@@ -152,6 +155,9 @@ export function CompositionSelectorModal({
         </button>
       </div>
 
+      <div className="sectionDivider" />
+
+      <CompositionPackagePanel compositionId={activeCompositionId} onImported={onImported} />
       <div className="sectionDivider" />
 
       <div className="modalSectionTitle">{t("core.compositions.section.list")}</div>

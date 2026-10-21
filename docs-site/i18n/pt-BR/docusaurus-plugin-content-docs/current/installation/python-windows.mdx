@@ -119,29 +119,25 @@ Depois de concluir o setup/login pela UI, a API autenticada passa a responder as
 
 Use em máquinas Windows com GPU compatível com DirectML:
 
-```powershell
-uv pip install --upgrade --refresh toposync-vision-directml
-```
+Use a [receita do runtime](runtime-variants.mdx) da mesma revisão do código e seu wheelhouse local. Escolha apenas um bundle CPU, CUDA ou DirectML e inclua streaming quando necessário. Wheels GPU/streaming publicados antigos podem reintroduzir CPU; não os use para reparar este candidato.
 
 ### NVIDIA CUDA
 
 Use somente se a máquina tiver NVIDIA, driver e runtime compatíveis:
 
-```powershell
-uv pip install --upgrade --refresh toposync-vision-cuda
-```
+Use a [receita do runtime](runtime-variants.mdx) da mesma revisão do código e seu wheelhouse local. Escolha apenas um bundle CPU, CUDA ou DirectML e inclua streaming quando necessário. Wheels GPU/streaming publicados antigos podem reintroduzir CPU; não os use para reparar este candidato.
 
 ### Streaming
 
 Para adicionar streaming:
 
-```powershell
-uv pip install --upgrade --refresh toposync-streaming
-```
+Use a [receita do runtime](runtime-variants.mdx) da mesma revisão do código e seu wheelhouse local. Escolha apenas um bundle CPU, CUDA ou DirectML e inclua streaming quando necessário. Wheels GPU/streaming publicados antigos podem reintroduzir CPU; não os use para reparar este candidato.
 
 O MediaMTX e o go2rtc são baixados sob demanda pelo runtime de streaming. FFmpeg deve estar disponível no sistema ou configurado por variável de ambiente.
 
 ## Como Atualizar
+
+O comando abaixo atualiza o bundle CPU. Em ambientes CUDA ou DirectML, atualize apenas o bundle escolhido pela [receita de runtime](runtime-variants.mdx); não adicione `toposync` ao ambiente GPU.
 
 Com o ambiente virtual ativo:
 
@@ -151,11 +147,7 @@ uv pip install --upgrade --refresh toposync
 
 Se instalou upgrades, atualize somente os pacotes que você usa:
 
-```powershell
-uv pip install --upgrade --refresh toposync-vision-directml
-uv pip install --upgrade --refresh toposync-vision-cuda
-uv pip install --upgrade --refresh toposync-streaming
-```
+Use a [receita do runtime](runtime-variants.mdx) da mesma revisão do código e seu wheelhouse local. Escolha apenas um bundle CPU, CUDA ou DirectML e inclua streaming quando necessário. Wheels GPU/streaming publicados antigos podem reintroduzir CPU; não os use para reparar este candidato.
 
 Depois reinicie o processo `toposync serve`.
 
@@ -206,3 +198,5 @@ uv pip install --upgrade --refresh toposync
 ```
 
 Instalar Visual C++ Build Tools deve ser fallback avançado, não o caminho padrão.
+
+[Seleção e troca segura de runtime](runtime-variants.mdx): escolha um único bundle CPU, CUDA ou DirectML. Streaming não seleciona runtime; variantes GPU substituem o bundle CPU, sem instalação sobreposta.

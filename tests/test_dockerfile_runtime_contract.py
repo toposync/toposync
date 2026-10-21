@@ -28,8 +28,8 @@ def test_runtime_images_bundle_go2rtc_for_mse() -> None:
 
 def test_runtime_cpu_bundles_rfdetr_local_build_toolchain() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    runtime_cpu = dockerfile.split("FROM python:3.12-slim-bookworm AS runtime-cpu", 1)[1].split(
-        "FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04 AS runtime-cuda",
+    runtime_cpu = dockerfile.split("AS runtime-cpu", 1)[1].split(
+        "AS runtime-cuda",
         1,
     )[0]
 

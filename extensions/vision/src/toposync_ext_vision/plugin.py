@@ -9,7 +9,8 @@ from typing import Any
 from pathlib import Path
 import threading
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
 
 from toposync.extensions import BaseExtension, register_extension_shutdown_callback
 from toposync.runtime.event_bus import EventBus
@@ -21,6 +22,12 @@ from .registry import build_default_model_registry, get_default_model_install_ma
 
 
 EXTENSION_ID = "com.toposync.vision"
+
+
+class BuilderCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_id: str
+    acknowledge_cleanup: bool = False
 
 
 class VisionExtension(BaseExtension):
@@ -36,7 +43,7 @@ class VisionExtension(BaseExtension):
             "auth": {
                 "action": "core:extension:use",
                 "resource_type": "core:extension",
-                "api_prefixes": ["/api/vision/identities", "/api/vision/history", "/api/vision/associations"],
+                "api_prefixes": ["/api/vision/identities", "/api/vision/history", "/api/vision/associations", "/api/vision/runtime", "/api/vision/models/builder"],
             }
         }
 
@@ -91,6 +98,20 @@ class VisionExtension(BaseExtension):
         services.register("vision.association.store", lambda *, config: association_repository().get(config=config))
         app.include_router(create_association_router(association_repository, identity_store))
         app.include_router(create_history_router())
+        from .processing.runtime_probe import create_runtime_probe_router, probe_execution_provider
+
+        runtime_probe_lock = asyncio.Lock()
+
+        async def _runtime_probe(*, provider: str, data_dir: str | None = None) -> dict[str, Any]:
+            if provider not in {"CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"}:
+                raise ValueError("Unsupported runtime probe provider")
+            if runtime_probe_lock.locked():
+                raise RuntimeError("A runtime probe is already running")
+            async with runtime_probe_lock:
+                return await asyncio.to_thread(probe_execution_provider, provider)
+
+        services.register("vision.runtime.probe", _runtime_probe)
+        app.include_router(create_runtime_probe_router(_runtime_probe))
         services.register("vision.identity.store", identity_store)
         services.register("vision.identity.history_selection", partial(identity_history_selection, get_store=identity_store))
         services.register("occurrences.private_projection", partial(activity_projection, get_store=identity_store))
@@ -157,6 +178,34 @@ class VisionExtension(BaseExtension):
                 model_registry=registry,
             )
 
+        async def _cleanup_builder(*, model_id: str, acknowledge_cleanup: bool = False,
+                                   data_dir: str | None = None) -> dict[str, Any]:
+            manager = get_default_model_install_manager(data_dir=data_dir or configured_data_dir)
+            from .registry.manifests import ModelRegistryError
+
+            try:
+                return await asyncio.to_thread(
+                    manager.cleanup_builder, model_id=model_id, acknowledge_cleanup=acknowledge_cleanup,
+                    model_registry=build_default_model_registry(),
+                )
+            except ModelRegistryError as error:
+                raise ValueError(str(error)) from error
+
+        @app.post("/api/vision/models/builder/cleanup")
+        async def cleanup_builder(request: Request, body: BuilderCleanupRequest) -> dict[str, Any]:
+            auth = getattr(request.app.state, "auth", None)
+            context = getattr(request.state, "auth_context", None)
+            if auth is None or context is None:
+                raise HTTPException(401, "Authentication required")
+            auth.authorize(context=context, action="core:processing_servers:write")
+            try:
+                return await _cleanup_builder(**body.model_dump())
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+            except RuntimeError as error:
+                raise HTTPException(409, str(error)) from error
+
+        services.register("vision.model_install.cleanup_builder", _cleanup_builder)
         services.register("vision.model_install.start", _start_model_install)
         services.register("vision.model_install.list_jobs", _list_model_install_jobs)
         services.register("vision.model_install.cancel", _cancel_model_install)

@@ -64,21 +64,15 @@ uv pip install --upgrade --refresh "toposync==X.Y.Z"
 
 For Linux with NVIDIA CUDA:
 
-```bash
-uv pip install --upgrade --refresh toposync-vision-cuda
-```
+Use the matching [runtime recipe](runtime-variants.mdx) from one source revision and its local wheelhouse. Select exactly one CPU, CUDA or DirectML bundle and include streaming if needed. Older published GPU/streaming wheels can reintroduce CPU; do not use them to repair this candidate.
 
 For CPU streaming:
 
-```bash
-uv pip install --upgrade --refresh toposync-streaming
-```
+Use the matching [runtime recipe](runtime-variants.mdx) from one source revision and its local wheelhouse. Select exactly one CPU, CUDA or DirectML bundle and include streaming if needed. Older published GPU/streaming wheels can reintroduce CPU; do not use them to repair this candidate.
 
 For CUDA + streaming on the same processing server:
 
-```bash
-uv pip install --upgrade --refresh toposync-vision-cuda toposync-ext-streaming
-```
+Use the matching [runtime recipe](runtime-variants.mdx) from one source revision and its local wheelhouse. Select exactly one CPU, CUDA or DirectML bundle and include streaming if needed. Older published GPU/streaming wheels can reintroduce CPU; do not use them to repair this candidate.
 
 Streaming may require FFmpeg to be available on the system.
 
@@ -151,6 +145,8 @@ In pipelines, set `processing_server_id` to the registered id, for example `remo
 
 ## How to update
 
+The command below updates the CPU bundle. For a CUDA or DirectML environment, use only the selected [runtime recipe](runtime-variants.mdx); do not install `toposync` in the GPU environment.
+
 With the virtual environment active:
 
 ```bash
@@ -159,11 +155,7 @@ uv pip install --upgrade --refresh toposync
 
 If you installed upgrades, update only the packages you use:
 
-```bash
-uv pip install --upgrade --refresh toposync-vision-cuda
-uv pip install --upgrade --refresh toposync-streaming
-uv pip install --upgrade --refresh toposync-ext-streaming
-```
+Use the matching [runtime recipe](runtime-variants.mdx) from one source revision and its local wheelhouse. Select exactly one CPU, CUDA or DirectML bundle and include streaming if needed. Older published GPU/streaming wheels can reintroduce CPU; do not use them to repair this candidate.
 
 Then restart the `toposync processing-serve` process.
 
@@ -195,3 +187,5 @@ The pipeline is still using `processing_server_id: "local"`. Change the pipeline
 ### Vision does not use the GPU
 
 Confirm that `toposync-vision-cuda` is installed and check the providers returned by `/api/processing/status`.
+
+[Runtime selection and safe switching](runtime-variants.mdx): keep exactly one CPU, CUDA or DirectML bundle; streaming does not select a runtime.

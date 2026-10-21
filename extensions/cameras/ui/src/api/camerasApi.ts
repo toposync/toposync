@@ -62,7 +62,7 @@ export function isCameraSnapshotFreshnessUnverifiableError(
   );
 }
 
-async function requestBlob(input: string, init: RequestInit | undefined, fallback: string): Promise<Blob> {
+async function requestImageResponse(input: string, init: RequestInit | undefined, fallback: string): Promise<Response> {
   const response = await fetch(resolveToposyncUrl(input), init);
   if (!response.ok) {
     const detail = await readErrorDetail(response, fallback);
@@ -71,7 +71,11 @@ async function requestBlob(input: string, init: RequestInit | undefined, fallbac
     }
     throw new Error(detail);
   }
-  return response.blob();
+  return response;
+}
+
+async function requestBlob(input: string, init: RequestInit | undefined, fallback: string): Promise<Blob> {
+  return (await requestImageResponse(input, init, fallback)).blob();
 }
 
 function splitSourceAndSignal(
@@ -207,17 +211,29 @@ export async function fetchCameraSnapshot(
   fresh = false,
   freshness: "physical" | "decoder" = "physical",
 ): Promise<Blob> {
+  const result = await fetchCameraSnapshotDetails(cameraId, sourceIdOrSignal, signal, fresh, freshness);
+  return result.blob;
+}
+
+export async function fetchCameraSnapshotDetails(
+  cameraId: string,
+  sourceIdOrSignal: string | AbortSignal = "",
+  signal?: AbortSignal,
+  fresh = false,
+  freshness: "physical" | "decoder" = "physical",
+): Promise<{ blob: Blob; headers: Headers }> {
   const resolved = splitSourceAndSignal(sourceIdOrSignal, signal);
   const search = new URLSearchParams();
   if (resolved.sourceId) search.set("source_id", resolved.sourceId);
   if (fresh) search.set("fresh", "true");
   if (fresh && freshness !== "physical") search.set("freshness", freshness);
   const query = search.size ? `?${search.toString()}` : "";
-  return requestBlob(
+  const response = await requestImageResponse(
     `/api/cameras/cameras/${encodeURIComponent(cameraId)}/snapshot${query}`,
     { signal: resolved.signal },
     "Snapshot failed",
   );
+  return { blob: await response.blob(), headers: response.headers };
 }
 
 export async function solveCameraProjection(

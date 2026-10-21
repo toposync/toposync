@@ -6,6 +6,7 @@ from urllib import parse as urllib_parse
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from toposync.runtime.config_store import ConfigStore, UserDataPaths
 from toposync_ext_streaming.api.routes import create_streaming_router
@@ -458,9 +459,11 @@ def test_engine_status_uses_hls_proxy_url_when_contract_requests_proxy(
     assert payload["network_contract"]["public_hls_mode"] == "proxy"
 
 
+@pytest.mark.parametrize("deployment_target", ["home_assistant_addon", "generic"])
 def test_ingress_hls_url_contract_uses_public_base_path(
     tmp_path: Path,
     monkeypatch,  # noqa: ANN001
+    deployment_target: str,
 ) -> None:
     requested_urls: list[str] = []
 
@@ -475,8 +478,11 @@ def test_ingress_hls_url_contract_uses_public_base_path(
         )
         return _UrlOpenResponse(body)
 
-    monkeypatch.setenv("TOPOSYNC_DEPLOYMENT_TARGET", "home_assistant_addon")
-    monkeypatch.setenv("TOPOSYNC_EXPECTED_DIRECT_API_PORT", "18756")
+    monkeypatch.setenv("TOPOSYNC_DEPLOYMENT_TARGET", deployment_target)
+    if deployment_target == "home_assistant_addon":
+        monkeypatch.setenv("TOPOSYNC_EXPECTED_DIRECT_API_PORT", "18756")
+    else:
+        monkeypatch.delenv("TOPOSYNC_EXPECTED_DIRECT_API_PORT", raising=False)
     monkeypatch.setenv("TOPOSYNC_STREAMING_HLS_PUBLIC_MODE", "proxy")
     monkeypatch.setattr("toposync_ext_streaming.api.routes.urllib_request.urlopen", fake_urlopen)
     engine_manager = _EngineManagerStub(data_dir=tmp_path / "data")
@@ -484,6 +490,11 @@ def test_ingress_hls_url_contract_uses_public_base_path(
     ingress_prefix = "/api/hassio_ingress/session-token"
     headers = {"host": "homeassistant.local:8090", "x-ingress-path": ingress_prefix}
     with _create_client(tmp_path, engine_manager=engine_manager) as client:
+        from toposync.runtime.auth import AuthRuntime
+
+        monkeypatch.setenv("TOPOSYNC_AUTH_MODE", "home_assistant_ingress")
+        monkeypatch.setenv("TOPOSYNC_AUTH_INGRESS_TRUSTED_IPS", "testclient")
+        client.app.state.auth = AuthRuntime(data_dir=tmp_path / "auth")
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -501,6 +512,15 @@ def test_ingress_hls_url_contract_uses_public_base_path(
         )
         assert urls_res.status_code == 200
         payload = urls_res.json()
+        from toposync_ext_streaming.api.models import TransmissionUrlsResponse
+        from toposync_ext_streaming.api.playback_plan import build_playback_plan_response
+
+        plan = build_playback_plan_response(
+            transmission_id=transmission_id,
+            client="web",
+            urls=TransmissionUrlsResponse.model_validate(payload),
+        )
+        assert plan.transports[0].transport == "hls"
         signed_url = payload["outputs"][0]["url"]
         assert signed_url.startswith(
             "/api/hassio_ingress/session-token/api/streams/media/hls/ingress-main/index.m3u8?media_token="
@@ -695,7 +715,7 @@ def test_open_hls_media_auth_preserves_plain_proxy_url(
 
 
 def test_transmission_urls_primes_demand_hint(tmp_path: Path) -> None:
-    with _create_client(tmp_path) as client:
+    with _create_client(tmp_path, engine_manager=_EngineManagerStub(data_dir=tmp_path)) as client:
         bridge = _WriterBridgeStub()
         client.app.state.streaming_writer_bridge = bridge
 
@@ -770,7 +790,7 @@ def test_transmission_urls_primes_demand_hint(tmp_path: Path) -> None:
 
 
 def test_transmission_urls_and_prime_accept_quality_profile_selection(tmp_path: Path) -> None:
-    with _create_client(tmp_path) as client:
+    with _create_client(tmp_path, engine_manager=_EngineManagerStub(data_dir=tmp_path)) as client:
         bridge = _WriterBridgeStub()
         client.app.state.streaming_writer_bridge = bridge
 
@@ -897,3 +917,28 @@ def test_mediamtx_config_renders_webrtc_and_optional_ice_servers() -> None:
     assert "webrtcICEServers2:" in config
     assert "stun:stun.l.google.com:19302" in config
     assert "turn:username:password@turn.example.com:3478" in config
+
+def test_stopped_engine_blocks_hls_and_webrtc_before_player_demand(tmp_path: Path) -> None:
+    from toposync_ext_streaming.api.models import TransmissionUrlsResponse
+    from toposync_ext_streaming.api.playback_plan import build_playback_plan_response
+
+    client = _create_client(tmp_path, engine_manager=_EngineManagerStub(data_dir=tmp_path, running=False))
+    bridge = _WriterBridgeStub()
+    client.app.state.streaming_writer_bridge = bridge
+    created = client.post("/api/streams/transmissions", json={
+        "name": "Stopped engine", "path": "stopped", "outputs": [
+            {"id": "hls", "protocol": "hls", "enabled": True},
+            {"id": "webrtc", "protocol": "webrtc", "enabled": True},
+        ],
+    })
+    assert created.status_code == 200, created.text
+    transmission_id = created.json()["id"]
+    response = client.get(f"/api/streams/transmissions/{transmission_id}/urls")
+    assert response.status_code == 200, response.text
+    urls = TransmissionUrlsResponse.model_validate(response.json())
+    plan = build_playback_plan_response(transmission_id="main", client="web", urls=urls, low_latency_requested=True)
+    for transport in plan.transports:
+        if transport.transport in {"hls", "webrtc", "mse"}:
+            assert not transport.available
+            assert any("engine" in message.lower() for message in transport.blocking_errors)
+    assert client.app.state.streaming_writer_bridge.calls == []

@@ -122,6 +122,7 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
   const preview = useRef<HTMLDivElement>(null);
   const [onscreen, setOnscreen] = useState(false);
   const [snapshot, setSnapshot] = useState<InspectionSnapshot | null>(null);
+  const [viewedStage, setViewedStage] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -144,7 +145,7 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
   const publication = publications.find(node => node.config?.transmission_id === transmissionId) || publications[0];
   const inPlayer = Boolean(playerElement && publication?.config?.transmission_id === transmissionId);
   const target = inPlayer ? playerElement! : preview;
-  const paired = Boolean(onscreen && publication && snapshot);
+  const paired = Boolean(onscreen && publication && snapshot && !viewedStage);
   useEffect(() => { onPairedChange?.(paired && inPlayer); return () => onPairedChange?.(false); }, [paired, inPlayer, onPairedChange]);
   useEffect(() => {
     const observer = new IntersectionObserver(entries => setOnscreen(entries.some(entry => entry.isIntersecting)));
@@ -176,7 +177,7 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
         if (controller.signal.aborted) throw new Error("inspection_timeout");
         after = value.sequence;
         setSnapshot(value); setLoading(false);
-        if (!publication) timer = window.setTimeout(poll, 400);
+        if (!publication || viewedStage) timer = window.setTimeout(poll, 400);
       } catch {
         release();
         if (!canceled) { setSnapshot(null); setLoadedImage(""); setError(true); setLoading(false); }
@@ -184,9 +185,9 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
     }
     void poll();
     return () => { canceled = true; controller.abort(); window.clearTimeout(timer); release(); };
-  }, [onscreen, pipeline.name, publication?.id]);
-  const current = snapshot?.nodes.find(node => (!selectedNodes || selectedNodes.has(node.node_id)) && node.image_available && node.expires_at !== null && node.expires_at * 1000 > now);
-  const imageUrl = !publication && current && snapshot ? resolveToposyncUrl(`/api/pipeline-inspection/${encodeURIComponent(snapshot.session)}/images/${encodeURIComponent(current.node_id)}/${current.image_sequence}`) : "";
+  }, [onscreen, pipeline.name, publication?.id, viewedStage]);
+  const current = snapshot?.nodes.find(node => (viewedStage ? node.node_id === viewedStage : !selectedNodes || selectedNodes.has(node.node_id)) && node.image_available && node.expires_at !== null && node.expires_at * 1000 > now);
+  const imageUrl = (!publication || viewedStage) && current && snapshot ? resolveToposyncUrl(`/api/pipeline-inspection/${encodeURIComponent(snapshot.session)}/images/${encodeURIComponent(current.node_id)}/${current.image_sequence}`) : "";
   useEffect(() => {
     setImage(""); setLoadedImage("");
     if (!imageUrl) return;
@@ -212,7 +213,7 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
     {onFocus && publications.some(node => node.config?.transmission_id === transmissionId) ? <button className="chipButton" type="button" onClick={onFocus}>{t("inspection.show_in_player")}</button> : null}
     <p className="pipelineInspectionLimit">{t(publication ? "inspection.paired_video" : "inspection.frame")}</p>
     {sources.length ? <p>{t("inspection.sources")}: {sources.join(" · ")}</p> : null}
-    {!inPlayer && publication ? <div className="pipelineInspectionPreview" ref={preview} /> : null}
+    {!inPlayer && publication && !viewedStage ? <div className="pipelineInspectionPreview" ref={preview} /> : null}
     {!onscreen ? <p>{t("inspection.suspended")}</p> : error ? <p role="alert">{t("inspection.failed")}</p> : loading ? <p role="status">{t("inspection.loading")}</p> : !snapshot ? <p>{t("inspection.waiting")}</p> : null}
       {snapshot && <details className="pipelineInspectionLayers"><summary>{t("inspection.layers")}</summary><div className="pipelineInspectionControls">
         <label className="formChoice"><input type="checkbox" checked={boxes} onChange={event => setBoxes(event.target.checked)} />{t("inspection.boxes")}</label>
@@ -224,15 +225,16 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
           <small key={layer}>{t("inspection.layer_unavailable", { layer: t(`inspection.${layer}`) })}</small>)}
       </div></details>}
       <div className="pipelineInspectionGrid">
-        {!publication && <section aria-label={t("inspection.frame")}>
+        {(!publication || viewedStage) && <section aria-label={t("inspection.frame")}>
           <h3>{t("inspection.frame")}</h3>
-          <p>{t("inspection.raw")}</p>
+          <p>{viewedStage ? `${nodeLabel(viewedStage)} · ${viewedStage}` : t("inspection.raw")}</p>
+          {viewedStage ? <button className="chipButton" type="button" onClick={() => setViewedStage(null)}>{t("inspection.return_overview")}</button> : null}
           {image && current ? <div className="pipelineInspectionImage" style={{ aspectRatio: `${current.geometry?.width || 1} / ${current.geometry?.height || 1}` }}>
             <img src={image} alt={t("inspection.frame")} onLoad={() => setLoadedImage(image)} onError={() => setLoadedImage("")} />
             {loadedImage === image ? <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
               {boxes && current.detections.map((detection, index) => <rect key={index} x={detection.box[0]} y={detection.box[1]} width={detection.box[2] - detection.box[0]} height={detection.box[3] - detection.box[1]} />)}
             </svg> : <p>{t("inspection.expired")}</p>}
-          </div> : <p>{t("inspection.expired")}</p>}
+          </div> : <p>{t(viewedStage ? "inspection.stage_image_unavailable" : "inspection.expired")}</p>}
           {boxes && current && loadedImage === image ? <ul>{current.detections.map((detection, index) => <li key={index}>{detection.label} · {t("inspection.score")}: {detection.score.toFixed(3)}</li>)}</ul> : null}
           {current?.frame ? <details><summary>{current.node_id}</summary><pre>{JSON.stringify({ frame: current.frame, geometry: current.geometry, model: current.model_id, revision: snapshot?.revision }, null, 2)}</pre></details> : null}
         </section>}
@@ -246,6 +248,7 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
                 if (event.target.checked) next.add(node.node_id); else next.delete(node.node_id);
                 setSelectedNodes(next);
               }} />{t("inspection.show_operator", { operator: node.node_id })}</label>
+              <button className="chipButton" type="button" onClick={() => setViewedStage(node.node_id)}>{t("inspection.view_stage")}</button>
               <strong>{t(`core.ui.pipelines.operator_name.${node.operator}`, {}, node.node_id)}</strong><span>{node.node_id} · {node.operator}</span>
               <span>{t(state === "waiting" ? "inspection.waiting_state" : state === "expired" ? "inspection.expired" : `inspection.${state}`)}</span>
               <small>{t("inspection.counts")}: {node.received_count} / {node.produced_count} / {node.filtered_count}</small>

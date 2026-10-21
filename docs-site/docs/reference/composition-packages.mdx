@@ -1,0 +1,49 @@
+---
+title: Transfer a composition
+description: Export a selective package, review its dependencies, and import without overwriting existing data.
+---
+
+Open the composition selector and expand **Transfer composition**. Download the selected composition as a ZIP package. The package contains a versioned JSON manifest, the composition, its referenced files, and saved camera panorama records.
+
+This transfers a map and its dependencies. Use [backup and recovery](./backup-recovery.mdx) to preserve an entire installation, authentication, history, installed models, and private configuration.
+
+## Choose what to export
+
+Pipeline names are optional. Leave the field empty to exclude every pipeline. When names are supplied, only those pipelines are included, and imported pipelines remain disabled. Review their source bindings before enabling them.
+
+Python pipelines are excluded from this selective transfer. Preserve them through a private full backup. The package excludes global settings, authentication databases, and credentials. Credential fields and URL credentials/query strings are removed from composition metadata and JSON records; the preview identifies records changed by this sanitization. Original identity signatures are preserved.
+
+A missing background is reported as `missing_source_file`, including its relative path. Export does not manufacture an absent image. Keep the original installation until the transferred map and panoramas have been checked.
+
+## Review before importing
+
+1. In the destination installation, configure the required extensions and cameras separately.
+2. Choose the ZIP and select **Preview import**.
+3. For each camera/source dependency, explicitly select an existing destination camera and source. Names are labels, never automatic matches.
+4. Preview again after changing a match. Check the composition, files to create or reuse, conflicts, and pending reviews.
+5. Select **Apply reviewed import**. The composition list refreshes without activating the imported map or any pipeline.
+
+An existing identical composition or file is reused. A different composition with the same identifier, a different file at the same path, or a conflicting panorama pointer blocks import. The tool does not overwrite these conflicts. Review a conflicting destination or use a separate installation instead of deleting existing data to make the transfer pass.
+
+If destination configuration changes after preview, import is rejected. Run preview again. File sizes and SHA-256 hashes are checked before applying; absolute paths, parent traversal, symbolic links, duplicate ZIP members, and unsupported records are rejected. The total package/expanded data limit is 256 MiB, with at most 4,096 ZIP members. Larger installations require a full private backup.
+
+Application failures roll back newly created files. Existing files are never overwritten. Once configuration persistence begins, it finishes even if the browser disconnects; inspect the destination before retrying. Repeating an unchanged import reuses matching data.
+
+## Panorama and calibration state
+
+Existing destination credentials, unrelated camera settings, and source metadata remain intact. Panorama pointers are attached only when the existing identity contract matches. A different camera/source identifier, stream identity, geometry, or mount leaves a `calibration_identity_review` pending item; the original calibration evidence and signatures are retained.
+
+Reading video through a relay does not by itself establish optical equivalence. A transferred `ready` record describes persisted evidence, not a fresh physical calibration or coverage test.
+
+When the preview says a restart is required, restart **only Toposync** in a deliberate window, then reopen the composition and its panoramas. Saved panorama jobs are loaded on application startup. Import never starts capture, moves cameras, or restarts Home Assistant.
+
+## HTTP contract
+
+All operations require an authenticated user with composition management permission. Camera dependencies additionally require the existing camera permission checks; applying source pointers requires settings write permission.
+
+- `GET /api/compositions/{id}/package` downloads the ZIP. Optional `pipelines=name_one,name_two` selects disabled pipeline copies.
+- `GET /api/compositions/package/sources` lists destination sources the user can manage.
+- `POST /api/compositions/package/preview` accepts the ZIP as the request body.
+- `POST /api/compositions/package/import` accepts the same ZIP and the preview's `X-Package-Sha256` and `X-Destination-Revision` headers.
+
+Preview/import use `X-Composition-Mapping` containing a JSON object such as `{"original_camera/main":"existing_camera/main"}`. Use the same explicit mapping for preview and apply. API URLs must retain the deployment's Toposync base path when running through Home Assistant Ingress.

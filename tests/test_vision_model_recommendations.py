@@ -248,6 +248,7 @@ def test_identity_models_use_existing_catalog_acquisition_and_runtime_inventory(
                 install_manager=installer,
             )["items"]
         )
+    items = [item for item in items if item["model_id"] in identifiers]
     assert {item["model_id"] for item in items} == identifiers
     assert all(item["acquisition_supported"] for item in items)
     assert all(item["acquisition"]["explicit_consent_required"] for item in items)

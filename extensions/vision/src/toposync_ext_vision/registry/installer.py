@@ -18,11 +18,13 @@ from .local_build import (
     BuildCancelledError,
     accepted_upstream_sources,
     cleanup_local_builder_workspace,
+    cleanup_builder_environment,
     local_build_paths,
     probe_local_builder,
     run_local_builder,
     update_local_build_provenance,
 )
+from .model_store import require_valid_model, model_validation_receipt
 from .manifests import ModelManifest, ModelRegistry, ModelRegistryError, build_default_model_registry
 
 
@@ -185,6 +187,9 @@ class VisionModelInstallManager:
             job = self._jobs.get(key)
             return dict(job) if job is not None else None
 
+    def validation_info(self, manifest: ModelManifest) -> dict[str, Any]:
+        return model_validation_receipt(manifest, data_dir=self._data_dir)
+
     def installation_info(self, manifest: ModelManifest) -> dict[str, Any]:
         return self.acquisition_info(manifest)
 
@@ -255,6 +260,7 @@ class VisionModelInstallManager:
             "install_source_kind": source_kind,
             "install_source_label": source_value,
             "install_job": job,
+            "local_build_cost": {key: local_build.get(key) for key in ("minimum_disk_free_bytes", "disk_free_bytes", "environment_bytes", "environment_present", "environment_reusable", "cache_policy")},
             "local_build_supported": bool(local_build.get("supported")),
             "local_build_reason": str(local_build.get("reason") or "").strip(),
             "local_build_backend": str(local_build.get("backend") or "").strip(),
@@ -266,6 +272,17 @@ class VisionModelInstallManager:
                 if str(item or "").strip()
             ],
         }
+
+    def cleanup_builder(self, *, model_id: str, acknowledge_cleanup: bool = False,
+                        model_registry: ModelRegistry | None = None) -> dict[str, Any]:
+        if not acknowledge_cleanup:
+            raise ModelRegistryError("Confirm cleanup: future preparation downloads and installs dependencies again")
+        registry = model_registry if isinstance(model_registry, ModelRegistry) else build_default_model_registry()
+        manifest = registry.get_manifest(model_id)
+        if manifest is None or not manifest.model_id.startswith("rfdetr_"):
+            raise ModelRegistryError("Cleanup is available only for the shared RF-DETR builder")
+        paths = local_build_paths(manifest, data_dir=self._data_dir, job_id="cleanup")
+        return cleanup_builder_environment(paths["env_dir"])
 
     def start_install(
         self,
@@ -281,17 +298,13 @@ class VisionModelInstallManager:
         manifest = registry.get_manifest(model_id)
         if manifest is None:
             raise ModelRegistryError(f"Unknown vision model_id: {model_id}")
+        if manifest.acquisition.explicit_consent_required and not acknowledge_upstream_terms:
+            raise ModelRegistryError(f"Model '{manifest.model_id}' requires explicit consent before preparation can start")
         requested_by_payload = _normalize_requested_by(requested_by)
 
         requested_mode = str(mode or "").strip().lower() or "install"
         if requested_mode == "local_build":
             local_build = probe_local_builder(manifest, data_dir=self._data_dir)
-            if bool(getattr(getattr(manifest, "acquisition", None), "explicit_consent_required", False)) and not bool(
-                acknowledge_upstream_terms
-            ):
-                raise ModelRegistryError(
-                    f"Model '{manifest.model_id}' requires explicit consent before assisted local build can start"
-                )
             if not bool(local_build.get("supported")):
                 raise ModelRegistryError(
                     f"Model '{manifest.model_id}' cannot be built locally on this machine: "
@@ -323,6 +336,7 @@ class VisionModelInstallManager:
                 "bytes_completed": 0,
                 "bytes_total": 0,
                 "source_kind": source_kind,
+                "upstream_terms_acknowledged": bool(acknowledge_upstream_terms),
                 "source_label": source_value,
                 "requested_by": requested_by_payload,
                 "error": None,
@@ -354,6 +368,7 @@ class VisionModelInstallManager:
             if existing is not None and str(existing.get("status") or "") in active_statuses:
                 return dict(existing)
             if existing_artifact and not force:
+                require_valid_model(manifest, data_dir=self._data_dir)
                 ready = self._jobs.get(key) or {}
                 job_id = str(ready.get("job_id") or uuid.uuid4().hex)
                 paths = local_build_paths(manifest, data_dir=self._data_dir, job_id=job_id)
@@ -399,6 +414,7 @@ class VisionModelInstallManager:
                 "bytes_completed": 0,
                 "bytes_total": 0,
                 "source_kind": "local_build",
+                "upstream_terms_acknowledged": True,
                 "source_label": source_label,
                 "accepted_source_labels": accepted_upstream_sources(manifest),
                 "requested_by": requested_by,
@@ -474,14 +490,18 @@ class VisionModelInstallManager:
         status = str(existing.get("status") or "").strip()
         if status in {"queued", "downloading", "verifying", "installing", "canceling"}:
             raise ModelRegistryError(f"Model '{model_id}' already has an active install job")
+        if status not in {"failed", "canceled"}:
+            raise ModelRegistryError("Retry requires a failed or canceled install job")
         retry_mode = "local_build" if str(existing.get("source_kind") or "").strip() == "local_build" else ""
         if not retry_mode and str(getattr(getattr(manifest, "acquisition", None), "mode", "") or "").strip().lower() == "local_build_assisted":
             retry_mode = "local_build"
+        if (retry_mode == "local_build" or manifest.acquisition.explicit_consent_required) and not existing.get("upstream_terms_acknowledged"):
+            raise ModelRegistryError("Local build retry requires previously acknowledged upstream terms")
         return self.start_install(
             model_id=model_id,
             force=True,
             mode=retry_mode,
-            acknowledge_upstream_terms=(retry_mode == "local_build"),
+            acknowledge_upstream_terms=bool(existing.get("upstream_terms_acknowledged")),
             requested_by=_normalize_requested_by(requested_by) or dict(existing.get("requested_by") or {}),
             model_registry=registry,
         )
@@ -496,6 +516,12 @@ class VisionModelInstallManager:
                 total = int(current["files_total"])
                 index = int(patch.get("file_index", current.get("file_index", 0)))
                 patch["progress_pct"] = min(100.0, (index * 100.0 + float(patch["progress_pct"])) / total)
+            if "progress_mode" not in patch:
+                phase = str(patch.get("phase", current.get("phase", "")))
+                patch["progress_mode"] = "determinate" if phase in {"completed", "already_ready"} or (phase in {"downloading", "copying", "verifying", "verifying_output"} and int(patch.get("bytes_total", current.get("bytes_total", 0)) or 0) > 0) else "indeterminate"
+            if int(patch.get("bytes_completed", 0)) > int(current.get("bytes_completed", 0)):
+                patch["last_activity_at"] = time.time()
+                patch["activity_kind"] = "bytes"
             current.update(patch)
             current["updated_at"] = float(time.time())
             self._jobs[key] = current
@@ -539,7 +565,7 @@ class VisionModelInstallManager:
                 expected = str(candidate.sha256 or "").strip().lower()
                 if expected and digest.lower() != expected:
                     raise RuntimeError(f"Checksum mismatch for {candidate_path.name}: expected {expected}, got {digest.lower()}")
-                if candidate.task == "pose":
+                if candidate.task in {"detection", "segmentation", "classification", "pose"}:
                     from .model_store import _validate_manifest_runtime
                     await asyncio.to_thread(_validate_manifest_runtime,
                         candidate.model_copy(update={"artifact_path": str(candidate_path.resolve())}))
@@ -548,6 +574,8 @@ class VisionModelInstallManager:
                 if not reuse:
                     os.replace(temp_path, target_path)
                 self._update_job(manifest.model_id, files_completed=index + 1, progress_pct=100.0)
+            if manifest.task in {"detection", "segmentation", "classification", "pose"}:
+                await asyncio.to_thread(require_valid_model, manifest, data_dir=self._data_dir)
             self._update_job(manifest.model_id, status="completed",
                 phase="already_ready" if all_reused else "completed", progress_pct=100.0,
                 finished_at=float(time.time()), error=None)
@@ -620,6 +648,7 @@ class VisionModelInstallManager:
                 raise RuntimeError(
                     f"Checksum mismatch for {manifest.model_id}: expected {expected}, got {digest.lower()}"
                 )
+            await asyncio.to_thread(require_valid_model, manifest.model_copy(update={"artifact_path": str(built_path)}), data_dir=self._data_dir)
             self._update_job(manifest.model_id, output_sha256=digest.lower())
             if provenance_path:
                 await asyncio.to_thread(
@@ -635,6 +664,7 @@ class VisionModelInstallManager:
             self._ensure_not_cancelled(manifest.model_id)
             self._update_job(manifest.model_id, status="installing", phase="registering_artifact", progress_pct=97.0)
             os.replace(built_path, target_path)
+            await asyncio.to_thread(require_valid_model, manifest, data_dir=self._data_dir)
             self._update_job(manifest.model_id, status="installing", phase="cleaning_up", progress_pct=99.0)
             if workspace_dir:
                 await asyncio.to_thread(cleanup_local_builder_workspace, workspace_dir)

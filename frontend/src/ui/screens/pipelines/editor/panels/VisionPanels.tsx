@@ -15,6 +15,7 @@ import {
 import { CustomOnnxWizardModal } from "../../../../CustomOnnxWizardModal";
 import { HuggingFaceImportModal } from "../../../../HuggingFaceImportModal";
 import { i18n } from "../../../../../util/i18n";
+import { VisionPreparationProgress, parsePreparationProgress, type PreparationProgress } from "../../../../VisionPreparationProgress";
 import { LocalBuildConsentModal } from "../../../../LocalBuildConsentModal";
 import { Modal } from "../../../../Modal";
 import { pipelinesReactSelectStyles, buildYoloCategoryOptions } from "../../constants";
@@ -54,6 +55,7 @@ type VisionModelCatalogItem = {
   sourceKind: "official" | "custom";
   custom: boolean;
   artifactExists: boolean;
+  validation?: { state?: string; artifact_bytes?: number; sha256?: string; checksum_source?: string; reason?: string };
   acquisitionMode: "guided_upload" | "auto_download" | "local_build_assisted";
   acquisitionSupported: boolean;
   acquisitionReason: string;
@@ -70,6 +72,7 @@ type VisionModelCatalogItem = {
   localBuildReason: string;
   localBuildBackend: string;
   localBuildRuntime: string;
+  localBuildCost?: { minimum_disk_free_bytes?: number; environment_bytes?: number | null; environment_reusable?: boolean; environment_present?: boolean };
   localBuildSourceLabel: string;
   localBuildMissingTools: string[];
   compatibleProviderIds: string[];
@@ -101,7 +104,7 @@ type VisionModelAcquisition = {
   explicitConsentRequired: boolean;
 };
 
-type VisionModelInstallJob = {
+type VisionModelInstallJob = PreparationProgress & {
   jobId: string;
   modelId: string;
   displayName: string;
@@ -150,6 +153,7 @@ function parseInstallJob(raw: unknown): VisionModelInstallJob | null {
     status: String(raw.status || "").trim(),
     phase: String(raw.phase || "").trim(),
     progressPct: Number(raw.progress_pct ?? 0),
+    ...parsePreparationProgress(raw),
     bytesCompleted: Number(raw.bytes_completed ?? 0),
     bytesTotal: Number(raw.bytes_total ?? 0),
     error: String(raw.error || "").trim(),
@@ -186,6 +190,7 @@ function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
     sourceKind: String(raw.source_kind || "").trim() === "custom" ? "custom" : "official",
     custom: !!raw.custom,
     artifactExists: !!raw.artifact_exists,
+    validation: isRecord(raw.validation) ? raw.validation : undefined,
     acquisitionMode: mode,
     acquisitionSupported: !!raw.acquisition_supported,
     acquisitionReason: String(raw.acquisition_reason || "").trim(),
@@ -217,6 +222,7 @@ function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
     localBuildReason: String(raw.local_build_reason || "").trim(),
     localBuildBackend: String(raw.local_build_backend || "").trim(),
     localBuildRuntime: String(raw.local_build_runtime || "").trim(),
+    localBuildCost: isRecord(raw.local_build_cost) ? raw.local_build_cost : undefined,
     localBuildSourceLabel: String(acquisition?.checkpoint_url || raw.local_build_source_label || acquisition?.source_url || "").trim(),
     localBuildMissingTools: Array.isArray(raw.local_build_missing_tools)
       ? raw.local_build_missing_tools.map((value) => String(value || "").trim()).filter(Boolean)
@@ -2004,18 +2010,13 @@ export function VisionConfigCard({
                   )}
                 </div>
               ) : null}
-              {manualInstallItem.installJob && manualInstallBusy ? (
-                <div className="pipelinesStepHint">
-                  {t("core.ui.pipelines.panels.yolo.local_build.job_progress", {
-                    phase: t(
-                      `core.ui.pipelines.panels.yolo.install_phase.${manualInstallItem.installJob.phase || "queued"}`,
-                      {},
-                      manualInstallItem.installJob.phase || "queued",
-                    ),
-                    progress: Math.max(0, Math.min(100, Math.round(manualInstallItem.installJob.progressPct || 0))),
-                  })}
-                </div>
-              ) : null}
+              {manualInstallItem.validation?.sha256 ? <details className="pipelinesStepHint">
+                <summary>{t("core.ui.vision.preparation.verification")}</summary>
+                <div>{formatProgressBytes(manualInstallItem.validation.artifact_bytes || 0)}</div>
+                <div style={{ overflowWrap: "anywhere" }}>SHA256: {manualInstallItem.validation.sha256}</div>
+                <div>{t(manualInstallItem.validation.checksum_source === "upstream_compared" ? "core.ui.vision.preparation.hash_upstream" : "core.ui.vision.preparation.hash_local")}</div>
+              </details> : null}
+              {manualInstallItem.installJob ? <VisionPreparationProgress job={manualInstallItem.installJob} /> : null}
               {manualInstallItem.installJob?.error ? (
                 <div className="errorText" style={{ marginTop: 8 }}>
                   {manualInstallItem.installJob.error}
@@ -2848,6 +2849,7 @@ export function VisionConfigCard({
         action={localBuildConsent?.action || "prepare"}
         serverId={resolvedProcessingServerId}
         modelName={localBuildConsent?.item.displayName || ""}
+        cost={localBuildConsent?.item.localBuildCost}
         runtimeLabel={localBuildConsent?.item.localBuildRuntime || localBuildConsent?.item.localBuildBackend || "local"}
         sourceLabel={
           localBuildConsent?.item.acquisition.checkpointUrl ||

@@ -116,3 +116,42 @@ Inside the Home Assistant add-on sidebar or ingress, expect HLS-first playback.
 Direct browser WebRTC is sensitive to add-on port mapping and network path. For
 Home Assistant Cloud, prefer the native Home Assistant camera integration rather
 than direct WebRTC inside the Toposync iframe.
+
+## Capture, publication and observed results {/* #capture-publication-and-observed-results */}
+
+Direct source capture can continue while the streaming engine is stopped.
+Managed ingestion and HLS/WebRTC publication require the engine. The playback
+plan reports this publication blocker before priming demand. Enable the engine
+explicitly in streaming settings when publication is needed; the diagnostic does
+not change source modes or start services automatically. JSMPEG can consume
+frames already supplied by an active pipeline without MediaMTX; it cannot create
+missing source frames. Service health is not a camera readiness check.
+
+**View current source** requests a temporary source image. Its displayed age and
+freshness are evidence about that image: a new decoder frame does not prove a
+new physical camera capture. This preview does not certify calibration or PTZ
+geometry and is not a detector result. Closing the preview cancels its request.
+Use pipeline inspection to see existing results of a running stage without
+re-executing models or side effects. Image storage is optional for passive
+inspection; replay restrictions remain in effect. When a stage has no observed
+image, verify that the stage receives frames or select an explicit stored
+snapshot. Waiting alone cannot create a missing stored snapshot.
+
+Stream details separate transport preference, automatic decision and active
+transport. After a fallback, the label follows the transport that actually
+decoded frames and the failure reason remains available. The internal HLS
+publisher probe does not validate the public signed URL or browser playback.
+
+JSMPEG is video-only and creates a separate encoder for each open session.
+Published HLS outputs can be shared. JSMPEG sessions, encoded frames and bytes
+are reported separately from MediaMTX viewer counts and browser telemetry;
+these counters are not unique people. Closing viewers releases temporary demand
+according to its lease and shutdown policy.
+
+Encoder health distinguishes an advertised encoder from a functional encoding
+test, the codec selected for each output and runtime quarantine. Failed probes
+retain a sanitized reason and their timestamp. CPU selection remains available;
+CUDA inference capability is not proof of NVENC encoding. For NVIDIA containers,
+check the effective `video` driver capability when the encoder reports missing
+libraries. Do not infer resource savings from a codec name: compare the same
+source, resolution, frame rate, outputs and sessions after warmup.

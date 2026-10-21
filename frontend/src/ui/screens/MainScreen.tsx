@@ -92,6 +92,7 @@ type Props = {
   onOpenPipelines: () => void;
   onOpenSettings: () => void;
   onActivateComposition: (compositionId: string) => Promise<Composition>;
+  onRefreshCompositions: () => Promise<void>;
   onCreateComposition: (name: string) => Promise<Composition>;
   onRenameComposition: (compositionId: string, name: string) => Promise<Composition>;
   onDeleteComposition: (compositionId: string) => Promise<void>;
@@ -429,6 +430,7 @@ export function MainScreen({
   onOpenPipelines,
   onOpenSettings,
   onActivateComposition,
+  onRefreshCompositions,
   onCreateComposition,
   onRenameComposition,
   onDeleteComposition,
@@ -1687,6 +1689,7 @@ export function MainScreen({
         onClose={() => setIsCompositionModalOpen(false)}
         onPosition={async id => { if (id !== activeCompositionId) await onActivateComposition(id); onEditComposition("georeference"); }}
         onActivate={onActivateComposition}
+        onImported={onRefreshCompositions}
         onCreate={onCreateComposition}
         onRename={onRenameComposition}
         onDelete={onDeleteComposition}

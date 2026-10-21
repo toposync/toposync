@@ -1,0 +1,100 @@
+---
+title: Variantes de runtime
+description: "Escolha uma distribuição ONNX Runtime e verifique a execução efetiva antes de usar aceleração."
+---
+
+# Variantes de runtime
+
+Cada ambiente deve conter **uma** distribuição: `onnxruntime`, `onnxruntime-gpu` ou
+`onnxruntime-directml`. Elas compartilham o módulo Python `onnxruntime`; instalar
+duas pode sobrescrever arquivos nativos mesmo quando `pip check` passa.
+
+A extensão vision é neutra. `toposync` seleciona CPU, `toposync-vision-cuda`
+seleciona CUDA e `toposync-vision-directml` seleciona DirectML.
+`toposync-streaming` adiciona a aplicação e as extensões de transmissão sem
+selecionar ONNX Runtime. Instale-o junto ao bundle da variante escolhida.
+Estas receitas correspondem ao candidato do código-fonte. Wheels publicados
+anteriores mantêm seus próprios metadados; o lock não corrige um wheel antigo.
+
+## Matriz do candidato
+
+| Receita | Python e plataforma | ONNX Runtime | Requisitos nativos |
+| --- | --- | --- | --- |
+| CPU | Python 3.12; Linux x86-64/ARM64, macOS ARM64, Windows x86-64 | `onnxruntime==1.30.0` no lock | Requisitos do wheel da plataforma |
+| CUDA | Python 3.12; contêiner Linux x86-64 | `onnxruntime-gpu==1.30.0` | CUDA 13.0.2, cuDNN 9, GPU NVIDIA suportada e exposta |
+| DirectML | Python 3.12; Windows x86-64 | `onnxruntime-directml==1.24.4` | GPU compatível com DirectX 12 e driver |
+
+O piso CPU `>=1.30,<2` preserva a correção de memória KleidiAI com entradas
+variáveis no Apple Silicon. O pacote Windows DirectML não altera esse piso CPU.
+O candidato CUDA usa o wheel oficial PyPI CUDA 13, não um wheel CUDA 12.
+A [matriz ONNX Runtime](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)
+e a [matriz NVIDIA](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
+exigem a família CUDA 13 e driver da série 580 ou superior, sujeitos às GPUs e
+funcionalidades suportadas pelas bibliotecas. A versão isolada não é aceite.
+Hosts limitados a CUDA 12 devem manter uma imagem compatível já validada ou usar CPU.
+
+Os dois Dockerfiles fixam os digests das bases CPU/CUDA e instalam
+`requirements/runtime-{variant}.txt` com hashes. As constraints correspondentes
+permanecem ativas na instalação dos wheels do produto.
+`/opt/toposync/installed.json` registra o inventário e a origem dos wheels
+conhecida pelo pip. Build aprovado não certifica CUDA: falta o ensaio com GPU.
+
+## Instalação limpa dos wheels candidatos
+
+Use um wheelhouse de uma única revisão, com um wheel por pacote próprio, dentro
+de um ambiente virtual novo. A partir do checkout correspondente, para CPU:
+
+```bash
+python -m pip install --require-hashes -r requirements/runtime-cpu.txt
+python -m pip install -c requirements/runtime-cpu.constraints.txt --no-index --find-links ./wheelhouse toposync toposync-streaming
+python -m pip check
+python -m toposync_ext_vision.processing.runtime_probe --provider CPUExecutionProvider
+```
+
+Para CUDA, substitua por `runtime-cuda`, `toposync-vision-cuda` e
+`CUDAExecutionProvider`. Para Windows DirectML, use `runtime-directml`,
+`toposync-vision-directml` e `DmlExecutionProvider`. Mantenha `toposync-streaming`
+quando precisar de transmissão. As constraints rejeitam uma segunda distribuição.
+O grupo opcional de desenvolvimento `audio` depende de ONNX Runtime CPU por
+`faster-whisper`; ele não pode ser combinado com CUDA ou DirectML nesse ambiente.
+
+## Troca de variante
+
+Pare o serviço e preserve seu diretório de dados. Prefira um ambiente virtual novo
+usando os mesmos dados; mantenha o anterior até validar a substituição. Para troca
+no próprio ambiente, remova os bundles seletores e todos os runtimes sobrepostos:
+
+```bash
+python -m pip uninstall -y toposync toposync-vision-cuda toposync-vision-directml onnxruntime onnxruntime-gpu onnxruntime-directml
+```
+
+Execute a receita limpa da variante escolhida. Reinstale o runtime mesmo quando
+seus metadados já indicavam instalação: remover outra distribuição pode apagar
+arquivos compartilhados. Não use `--no-deps` para esconder conflitos. Execute
+`pip check`, a prova numérica explícita e uma entrada conhecida no modelo pretendido
+antes de retomar o trabalho. Em contêineres, substitua a imagem preservando a
+montagem de dados verificada; não repare pacotes dentro do contêiner gerenciado.
+
+## Significado do diagnóstico
+
+Hardware, pacotes instalados, módulo importado e provedores anunciados são
+observações separadas. A ação **Testar runtime** exige permissão de escrita nos
+servidores de processamento. Consultar o estado não executa inferência.
+O recibo informa horário, escopo, resultado numérico e provedor do kernel MatMul
+observado no perfil com entradas variáveis. Recuar para CPU reprova um ensaio CUDA.
+Provedor ausente fica `not_reached`; erro nativo, de sessão ou numérico fica `failed`.
+O último recibo pertence ao processo atual e é perdido ao reiniciar.
+
+`session_providers` de um modelo carregado descreve sua sessão, sem provar que
+cada operador executou na GPU. O ensaio sintético não certifica todos os modelos,
+NVENC, câmeras, transmissão nem frescor físico de captura.
+
+Para uma imagem candidata:
+
+```bash
+python scripts/check_docker_registry_image.py --image your-candidate@sha256:YOUR_DIGEST --platform linux/amd64 --variant cuda --verify-cuda
+```
+
+`--variant cuda` verifica empacotamento. Somente `--verify-cuda` expõe a GPU e exige
+inferência numérica mais perfil do kernel CUDA. Sem GPU, o aceite permanece não
+alcançado. Não promova uma imagem apenas pelo smoke de empacotamento.

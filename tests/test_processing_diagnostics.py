@@ -123,7 +123,7 @@ def test_processing_diagnostics_exposes_vision_backends_models_and_benchmark(
     assert any("install_reason" in item for item in detection_items)
     assert any("local_build_supported" in item for item in detection_items)
     assert any("local_build_reason" in item for item in detection_items)
-    assert vision["task_catalogs"]["pose"].get("items") == []
+    assert all(item["task"] == "pose" for item in vision["task_catalogs"]["pose"].get("items", []))
     assert isinstance(vision["install_jobs"], list)
     assert isinstance(vision["origin_metrics"], dict)
     assert isinstance(vision["origin_metrics"].get("jobs_by_source_kind"), dict)

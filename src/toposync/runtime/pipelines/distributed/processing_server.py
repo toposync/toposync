@@ -171,6 +171,17 @@ class ProcessingVisionModelInstallRequest(BaseModel):
     requested_by: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProcessingVisionBuilderCleanupRequest(BaseModel):
+    model_id: str
+    acknowledge_cleanup: bool = False
+
+
+class ProcessingVisionRuntimeProbeRequest(BaseModel):
+    provider: Literal[
+        "CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"
+    ] = "CPUExecutionProvider"
+
+
 @dataclass(slots=True)
 class _ActiveBundle:
     runtime: PipelineBundleRuntime
@@ -986,6 +997,48 @@ def create_processing_app() -> FastAPI:
             )
         except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return dict(result or {})
+
+    @app.post("/api/processing/vision/models/builder/cleanup")
+    async def cleanup_processing_vision_builder(
+        body: ProcessingVisionBuilderCleanupRequest,
+    ) -> dict[str, Any]:
+        if _processing_basic_auth() is None:
+            raise HTTPException(status_code=403, detail="Builder cleanup requires processing authentication")
+        if not body.acknowledge_cleanup:
+            raise HTTPException(status_code=400, detail="Builder cleanup requires confirmation")
+        try:
+            result = await services.call(
+                "vision.model_install.cleanup_builder",
+                **body.model_dump(),
+                data_dir=config_store.paths.data_dir,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=500, detail="Vision install service unavailable") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return dict(result or {})
+
+    @app.post("/api/processing/vision/runtime/probe")
+    async def probe_processing_vision_runtime(
+        body: ProcessingVisionRuntimeProbeRequest,
+    ) -> dict[str, Any]:
+        if _processing_basic_auth() is None:
+            raise HTTPException(status_code=403, detail="Runtime probe requires processing authentication")
+        try:
+            result = await services.call(
+                "vision.runtime.probe",
+                provider=body.provider,
+                data_dir=config_store.paths.data_dir,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=500, detail="Vision runtime service unavailable") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return dict(result or {})
 
     @app.post("/api/processing/vision/models/{model_id}/install")

@@ -19,13 +19,16 @@ dependencies = [
 toposync = "toposync.cli:main"
 
 [dependency-groups]
+# O piso CPU preserva a correção de cache KleidiAI (onnxruntime#28363).
+cpu = ["onnxruntime>=1.30,<2"]
+cuda = ["onnxruntime-gpu==1.30.0; sys_platform == 'linux' or sys_platform == 'win32'"]
+directml = ["onnxruntime-directml==1.24.4; sys_platform == 'win32'"]
 audio = ["toposync-ext-cameras[transcription]"]
 dev = [
   "pytest>=8.3",
   "ruff>=0.8",
 ]
 extensions = [
-  "onnxruntime>=1.30,<2",
   "toposync-ext-structural",
   "toposync-ext-models",
   "toposync-ext-home-assistant",
@@ -40,7 +43,12 @@ extensions = [
 ]
 
 [tool.uv]
-default-groups = ["dev", "extensions"]
+default-groups = ["dev", "extensions", "cpu"]
+conflicts = [
+  [{ group = "cpu" }, { group = "cuda" }, { group = "directml" }],
+  [{ group = "audio" }, { group = "cuda" }],
+  [{ group = "audio" }, { group = "directml" }],
+]
 
 [tool.uv.sources]
 toposync-ext-structural = { path = "extensions/structural", editable = true }

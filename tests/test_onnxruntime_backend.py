@@ -391,3 +391,24 @@ def test_resolve_onnxruntime_execution_providers_honors_env_override(monkeypatch
         "CUDAExecutionProvider",
         "CPUExecutionProvider",
     ]
+
+
+def test_loaded_model_observation_expires_with_session(tmp_path: Path, monkeypatch) -> None:
+    import gc
+    import weakref
+
+    model_path = _write_constant_detection_model(tmp_path / "observed.onnx")
+    _write_manifest(tmp_path / "observed.json", model_path)
+    monkeypatch.setenv("TOPOSYNC_VISION_MANIFESTS_DIR", str(tmp_path))
+    manifest = build_default_model_registry().resolve_detector_manifest("constant.detector")
+    backend = OnnxRuntimeDetectorBackend(manifest)
+    observation = next(item for item in ort_backend_mod.loaded_model_observations()
+                       if item["artifact_path"] == str(model_path))
+    assert observation["scope"] == "loaded_session"
+    assert observation["session_providers"] == backend.providers
+    reference = weakref.ref(backend)
+    del backend
+    gc.collect()
+    assert reference() is None
+    assert not any(item["artifact_path"] == str(model_path)
+                   for item in ort_backend_mod.loaded_model_observations())

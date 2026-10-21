@@ -1,5 +1,8 @@
 export const inspectionTranslations = {
   en: {
+    "inspection.view_stage": "View this stage's result",
+    "inspection.return_overview": "Return to the pipeline overview",
+    "inspection.stage_image_unavailable": "No current image observed for this stage. Check whether it receives frames. Inspection does not run the model or enable image storage.",
     "inspection.deliveries": "Delivery by branch",
     "inspection.delivery_limit": "Queue acceptance does not prove processing. Counts cover observations during this session and producer generation. Rejections are attempts refused by the queue; accepted packets may still expire or be evicted before receipt. Physical production can appear in several selected pipelines and must not be summed.",
     "inspection.delivery_counts": "Accepted by queue / received by consumer / rejected attempts",
@@ -233,6 +236,9 @@ export const inspectionTranslations = {
     "inspection.execution_stopped": "Execution stopped",
   },
   "pt-BR": {
+    "inspection.view_stage": "Ver resultado desta etapa",
+    "inspection.return_overview": "Voltar à visão do fluxo",
+    "inspection.stage_image_unavailable": "Nenhuma imagem atual observada nesta etapa. Confira se ela recebe quadros. A inspeção não executa o modelo nem ativa armazenamento de imagens.",
     "inspection.deliveries": "Entrega por ramo",
     "inspection.delivery_limit": "Aceitação na fila não comprova processamento. Os contadores cobrem observações nesta sessão e geração do produtor. Rejeições são tentativas recusadas pela fila; pacotes aceitos ainda podem expirar ou ser removidos antes do recebimento. A produção física pode aparecer em vários fluxos selecionados e não deve ser somada.",
     "inspection.delivery_counts": "Aceitos pela fila / recebidos pelo consumidor / tentativas rejeitadas",

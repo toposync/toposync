@@ -18,6 +18,7 @@ import {
   fetchStreamingDiagnosticSnapshot,
   fetchStreamingRuntimeObservability,
   fetchStreamingRuntimeEncoders,
+  fetchStreamingJsmpegStatus,
   fetchStreamingRuntimeHealth,
   fetchStreamingRuntimePipelines,
   fetchStreamingQualityProfiles,
@@ -50,6 +51,7 @@ import type {
   StreamingHlsProbeResponse,
   StreamingRuntimeHealthResponse,
   StreamingRuntimeEncodersResponse,
+  StreamingJsmpegStatusResponse,
   StreamingRuntimeObservabilityResponse,
   StreamingRuntimePipelineLink,
   StreamingRuntimePipelinesResponse,
@@ -660,6 +662,8 @@ function StreamingSettingsPanelContent({
   const [runtimePipelinesError, setRuntimePipelinesError] = useState<string | null>(null);
   const [runtimeObservability, setRuntimeObservability] = useState<StreamingRuntimeObservabilityResponse | null>(null);
   const [runtimeObservabilityError, setRuntimeObservabilityError] = useState<string | null>(null);
+  const [jsmpegStatus, setJsmpegStatus] = useState<StreamingJsmpegStatusResponse | null>(null);
+  const [jsmpegError, setJsmpegError] = useState<string | null>(null);
   const [runtimeEncoders, setRuntimeEncoders] = useState<StreamingRuntimeEncodersResponse | null>(null);
   const [runtimeEncodersError, setRuntimeEncodersError] = useState<string | null>(null);
   const [runtimeEncoderClearBusy, setRuntimeEncoderClearBusy] = useState(false);
@@ -802,6 +806,15 @@ function StreamingSettingsPanelContent({
     apply: setRuntimeEncoders,
   }), []);
 
+  const fetchJsmpegData = useCallback((signal?: AbortSignal) => runLoader({
+    signal,
+    showLoading: false,
+    setError: setJsmpegError,
+    load: fetchStreamingJsmpegStatus,
+    apply: setJsmpegStatus,
+    onError: () => setJsmpegStatus(null),
+  }), []);
+
   const fetchCameraIngestAuthData = useCallback((signal?: AbortSignal) => runLoader({
     signal,
     setLoading: setCameraIngestAuthLoading,
@@ -878,6 +891,7 @@ function StreamingSettingsPanelContent({
     void fetchRuntimePipelinesData(controller.signal);
     void fetchRuntimeObservabilityData(controller.signal);
     void fetchRuntimeEncodersData(controller.signal);
+    void fetchJsmpegData(controller.signal);
     void fetchCameraIngestAuthData(controller.signal);
     void fetchSettingsData(controller.signal);
     void fetchTransmissionsData(controller.signal);
@@ -894,6 +908,7 @@ function StreamingSettingsPanelContent({
     fetchProcessingServersData,
     fetchRuntimeHealthData,
     fetchRuntimeEncodersData,
+    fetchJsmpegData,
     fetchRuntimeObservabilityData,
     fetchRuntimePipelinesData,
     fetchSettingsData,
@@ -909,14 +924,14 @@ function StreamingSettingsPanelContent({
     };
     const engineInterval = window.setInterval(() => runVisible(fetchEngineData), 5000);
     const runtimeInterval = window.setInterval(
-      () => runVisible(fetchRuntimeHealthData, fetchRuntimePipelinesData, fetchRuntimeObservabilityData, fetchRuntimeEncodersData),
+      () => runVisible(fetchRuntimeHealthData, fetchRuntimePipelinesData, fetchRuntimeObservabilityData, fetchRuntimeEncodersData, fetchJsmpegData),
       2000,
     );
     return () => {
       window.clearInterval(engineInterval);
       window.clearInterval(runtimeInterval);
     };
-  }, [fetchEngineData, fetchRuntimeHealthData, fetchRuntimeEncodersData, fetchRuntimeObservabilityData, fetchRuntimePipelinesData]);
+  }, [fetchEngineData, fetchRuntimeHealthData, fetchRuntimeEncodersData, fetchJsmpegData, fetchRuntimeObservabilityData, fetchRuntimePipelinesData]);
 
   useEffect(() => {
     if (activeTransmissionId && transmissions.some((item) => item.id === activeTransmissionId)) return;
@@ -3487,6 +3502,24 @@ function StreamingSettingsPanelContent({
             </div>
           ) : null}
 
+          {jsmpegError ? <div className="errorText">JSMPEG: {jsmpegError}</div> : null}
+          {jsmpegStatus ? <section>
+            <h3>JSMPEG</h3>
+            <p>{t("ext.streaming.jsmpeg.cost")}</p>
+            <p>{t("ext.streaming.jsmpeg.counters", { sessions: jsmpegStatus.running_session_count, frames: jsmpegStatus.frames_encoded, bytes: jsmpegStatus.bytes_sent })}</p>
+            <ul>{Object.entries(jsmpegStatus.sessions_by_transmission).map(([id, count]) => <li key={id}>{id}: {count}</li>)}</ul>
+            {jsmpegStatus.warnings.map(message => <p key={message}>{message}</p>)}
+            {jsmpegStatus.last_error ? <p className="errorText">{jsmpegStatus.last_error}</p> : null}
+          </section> : null}
+          {runtimeEncoders?.probes?.length ? <section>
+            <h3>{t("ext.streaming.encoder.probe_title")}</h3>
+            <p>{t("ext.streaming.encoder.probe_help")}</p>
+            <ul>{runtimeEncoders.probes.map(probe => <li key={probe.encoder}>
+              <strong>{probe.encoder}</strong>: {t(probe.usable ? "ext.streaming.encoder.probe_passed" : probe.tested ? "ext.streaming.encoder.probe_failed" : "ext.streaming.encoder.probe_not_advertised")}
+              {probe.tested && probe.error ? <span> · {probe.error}</span> : null}
+              <span> · {formatRuntimeUnixTime(probe.checked_at_unix)}</span>
+            </li>)}</ul>
+          </section> : null}
           {(runtimeEncoders?.outputs?.length || runtimeEncoders?.states?.length) ? (
             <div className="streamingRuntimeTableWrap">
               <div className="modalSectionTitle" style={{ margin: "10px 0 6px" }}>
@@ -3523,6 +3556,7 @@ function StreamingSettingsPanelContent({
                           <span className={["streamingRuntimeBadge", encoderStateClass(item.encoder_state)].join(" ")}>
                             {encoderStateLabel(item.encoder_state, t)}
                           </span>
+                          {item.encoder_reason ? <span className="streamingRuntimeSubtle">{item.encoder_reason}</span> : null}
                           {item.encoder_fallback_active ? (
                             <span className="streamingRuntimeSubtle">{t("ext.streaming.encoder.fallback_cpu", {}, "CPU fallback")}</span>
                           ) : null}

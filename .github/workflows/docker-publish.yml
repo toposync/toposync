@@ -208,7 +208,7 @@ jobs:
           python scripts/check_docker_registry_image.py \
             --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}-cuda" \
             --platform linux/amd64 \
-            --expect-cuda
+            --variant cuda
 
       - name: Verify anonymous GHCR pull
         run: |

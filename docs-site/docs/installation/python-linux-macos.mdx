@@ -115,6 +115,8 @@ After you complete setup or login in the UI, authenticated API routes such as `/
 
 ## How to update
 
+The command below updates the CPU bundle. For a CUDA or DirectML environment, update only that selected bundle using the matching [runtime recipe](runtime-variants.mdx); do not add `toposync` to a GPU environment.
+
 With the virtual environment active:
 
 ```bash
@@ -157,8 +159,8 @@ curl http://127.0.0.1:8000/api/auth/status
 
 Install the streaming bundle:
 
-```bash
-uv pip install --upgrade --refresh toposync-streaming
-```
+Use the matching [runtime recipe](runtime-variants.mdx) from one source revision and its local wheelhouse. Select exactly one CPU, CUDA or DirectML bundle and include streaming if needed. Older published GPU/streaming wheels can reintroduce CPU; do not use them to repair this candidate.
 
 Streaming may require FFmpeg to be available on the system.
+
+[Runtime selection and safe switching](runtime-variants.mdx): choose exactly one CPU, CUDA or DirectML bundle. Streaming does not select a runtime; GPU variants replace the CPU bundle rather than being installed over it.

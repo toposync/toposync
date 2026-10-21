@@ -100,3 +100,23 @@ def test_ptz_attention_build_configuration_is_sdist_portable() -> None:
     package_root = extension_root / "src" / "toposync_ext_ptz_attention"
     assert (package_root / "extension.json").is_file()
     assert (package_root / "static" / "remoteEntry.js").is_file()
+
+
+def test_runtime_selection_belongs_to_bundles_and_not_streaming():
+    def requirements(path):
+        return [Requirement(value) for value in tomllib.loads((ROOT / path).read_text())["project"]["dependencies"]]
+    for path in ("extensions/vision/pyproject.toml", "packages/toposync-streaming/pyproject.toml"):
+        names = {requirement.name for requirement in requirements(path)}
+        assert not names.intersection({"toposync", "toposync-vision-cuda", "toposync-vision-directml",
+                                       "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"})
+    cpu = next(item for item in requirements("packages/toposync/pyproject.toml") if item.name == "onnxruntime")
+    assert "1.30.0" in cpu.specifier
+    assert "1.29.0" not in cpu.specifier
+    for variant, package in (("cpu", "onnxruntime"), ("cuda", "onnxruntime-gpu"), ("directml", "onnxruntime-directml")):
+        recipe = (ROOT / "requirements" / f"runtime-{variant}.txt").read_text()
+        assert f"{package}==" in recipe
+        assert "--hash=sha256:" in recipe
+        constraints = (ROOT / "requirements" / f"runtime-{variant}.constraints.txt").read_text()
+        for other in {"onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"} - {package}:
+            assert f"{other}==" not in recipe
+            assert f"{other}<0" in constraints

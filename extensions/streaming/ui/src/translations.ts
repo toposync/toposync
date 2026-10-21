@@ -1,5 +1,12 @@
 export const streamingTranslations = {
   en: {
+    "ext.streaming.jsmpeg.cost": "Video only. Each open JSMPEG session runs its own encoder. MediaMTX viewers and browser sessions are separate counters, not unique people.",
+    "ext.streaming.jsmpeg.counters": "Active sessions: {{sessions}} · Encoded frames: {{frames}} · Bytes sent: {{bytes}}",
+    "ext.streaming.encoder.probe_title": "Encoder capability test",
+    "ext.streaming.encoder.probe_help": "A successful encoding test is separate from advertised support, inference CUDA, and the codec currently used by each output. CPU is used when no suitable hardware encoder passes or when explicitly selected.",
+    "ext.streaming.encoder.probe_passed": "Functional test passed",
+    "ext.streaming.encoder.probe_failed": "Functional test failed",
+    "ext.streaming.encoder.probe_not_advertised": "Not advertised; not tested",
     "ext.streaming.common.cancel": "Cancel",
 
     "ext.streaming.settings.name": "Streams",
@@ -367,6 +374,13 @@ export const streamingTranslations = {
     "ext.streaming.outputs.encoder": "Encoder"
   },
   "pt-BR": {
+    "ext.streaming.jsmpeg.cost": "Somente vídeo. Cada sessão JSMPEG aberta executa seu próprio codificador. Espectadores MediaMTX e sessões do navegador são contadores separados, não pessoas únicas.",
+    "ext.streaming.jsmpeg.counters": "Sessões ativas: {{sessions}} · Quadros codificados: {{frames}} · Bytes enviados: {{bytes}}",
+    "ext.streaming.encoder.probe_title": "Teste de capacidade do codificador",
+    "ext.streaming.encoder.probe_help": "O teste funcional de codificação é separado do suporte anunciado, do CUDA de inferência e do codificador usado por cada saída. CPU é usada quando nenhum codificador de hardware adequado passa ou quando escolhida explicitamente.",
+    "ext.streaming.encoder.probe_passed": "Teste funcional aprovado",
+    "ext.streaming.encoder.probe_failed": "Teste funcional reprovado",
+    "ext.streaming.encoder.probe_not_advertised": "Não anunciado; não testado",
     "ext.streaming.common.cancel": "Cancelar",
 
     "ext.streaming.settings.name": "Transmissões",

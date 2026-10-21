@@ -10,6 +10,7 @@ type Props = {
   modelName: string;
   runtimeLabel: string;
   sourceLabel: string;
+  cost?: { minimum_disk_free_bytes?: number; environment_bytes?: number | null; environment_reusable?: boolean; environment_present?: boolean };
   submitting?: boolean;
   checked: boolean;
   error?: string | null;
@@ -31,6 +32,7 @@ export function LocalBuildConsentModal({
   modelName,
   runtimeLabel,
   sourceLabel,
+  cost,
   submitting = false,
   checked,
   error,
@@ -80,6 +82,10 @@ export function LocalBuildConsentModal({
         </div>
 
         <div className="pipelinesHint">{t("core.ui.vision.local_build_modal.local_only")}</div>
+        {cost ? <>
+          <div className="pipelinesHint">{t("core.ui.vision.preparation.cost", { space: (Number(cost.minimum_disk_free_bytes || 0) / 1024 ** 3).toFixed(1) })}</div>
+          <div className="pipelinesHint">{t("core.ui.vision.preparation.environment", { size: cost.environment_bytes == null ? t("core.ui.vision.preparation.unknown") : `${(cost.environment_bytes / 1024 ** 3).toFixed(2)} GiB` })}</div>
+        </> : null}
         {extraHint ? <div className="pipelinesHint">{extraHint}</div> : null}
 
         {isHttpUrl(sourceLabel) ? (

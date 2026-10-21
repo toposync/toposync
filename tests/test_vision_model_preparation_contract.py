@@ -44,14 +44,41 @@ def test_validation_receipt_reuses_session_check_and_invalidates_artifact_and_ru
     assert model_store.model_validation_receipt(manifest)["state"] == "missing"
 
 
-def test_validation_does_not_treat_locally_computed_hash_as_upstream_verification(tmp_path):
-    manifest = fixture_manifest(tmp_path).model_copy(update={"sha256": ""})
+@pytest.mark.parametrize("expected_checksum", ["", " \t\n"])
+def test_validation_does_not_treat_locally_computed_hash_as_upstream_verification(tmp_path, expected_checksum):
+    manifest = fixture_manifest(tmp_path).model_copy(update={"sha256": expected_checksum})
     receipt = model_store.model_validation_receipt(manifest)
     assert receipt["state"] == "verified"
     assert receipt["checksum_source"] == "locally_computed"
     assert len(receipt["sha256"]) == 64
     incompatible = manifest.model_copy(update={"postprocess": manifest.postprocess.model_copy(update={"type": "unsupported"})})
     assert model_store.model_validation_receipt(incompatible)["state"] == "invalid"
+
+
+@pytest.mark.parametrize("checksum_format", ["lowercase", "uppercase", "whitespace"])
+def test_validation_normalizes_primary_expected_checksum(tmp_path, checksum_format):
+    manifest = fixture_manifest(tmp_path)
+    expected = manifest.sha256
+    if checksum_format == "uppercase":
+        expected = expected.upper()
+    elif checksum_format == "whitespace":
+        expected = f" \t{expected.upper()}\n"
+    manifest = manifest.model_copy(update={"sha256": expected})
+    receipt = model_store.model_validation_receipt(manifest)
+    assert receipt["state"] == "verified"
+    assert receipt["checksum_source"] == "upstream_compared"
+    assert receipt["sha256"] == _sha256(manifest.resolve_artifact_path())
+    manifest.resolve_artifact_path().write_bytes(b"corrupted")
+    assert model_store.model_validation_receipt(manifest)["state"] == "invalid"
+
+
+@pytest.mark.parametrize("expected_checksum", ["AB" * 32, " " + "ab" * 32 + " "])
+def test_auxiliary_checksum_contract_remains_strict(expected_checksum):
+    from pydantic import ValidationError
+    from toposync_ext_vision.registry.manifests import ModelAuxiliaryArtifact
+
+    with pytest.raises(ValidationError, match="sha256"):
+        ModelAuxiliaryArtifact(path="detector/labels.json", source_url="https://example.test/labels.json", sha256=expected_checksum)
 
 
 def test_local_already_ready_rejects_corruption_and_retry_requires_recorded_consent(tmp_path):

@@ -125,6 +125,7 @@ def _validation_receipt(manifest_json: str, signature: tuple, runtime_identity: 
     try:
         primary_digest = ""
         for index, (path, _size, _modified, _changed, expected) in enumerate(signature):
+            expected = expected.strip().lower()
             with Path(path).open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if index == 0:
@@ -134,7 +135,7 @@ def _validation_receipt(manifest_json: str, signature: tuple, runtime_identity: 
         _validate_manifest_runtime(manifest)
         return {"state": "verified", "reason": "ok", "checked_at": time.time(),
                 "scope": "artifact_integrity_and_runtime_session", "runtime_identity": list(runtime_identity),
-                "sha256": primary_digest, "checksum_source": "upstream_compared" if manifest.sha256 else "locally_computed",
+                "sha256": primary_digest, "checksum_source": "upstream_compared" if manifest.sha256.strip() else "locally_computed",
                 "artifact_bytes": sum(item[1] for item in signature)}
     except Exception as exc:
         return {"state": "invalid", "reason": str(exc), "checked_at": time.time(),

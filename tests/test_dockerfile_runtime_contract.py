@@ -1,6 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import fnmatch
+import re
+import shlex
+import tomllib
+
+import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,3 +51,44 @@ def test_runtime_cpu_bundles_rfdetr_local_build_toolchain() -> None:
     ):
         assert package_name in runtime_cpu
     assert "python3-dev" not in runtime_cpu
+
+
+@pytest.mark.parametrize("variant", ["cpu", "cuda"])
+def test_source_runtime_explicitly_installs_all_built_first_party_dependencies(variant: str) -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    build_paths = re.findall(r"uv build --wheel --out-dir /wheelhouse ([^\s\\]+)", dockerfile)
+    projects = {}
+    for directory in build_paths:
+        project = tomllib.loads((ROOT / directory / "pyproject.toml").read_text())["project"]
+        projects[canonicalize_name(project["name"])] = project
+    stage = dockerfile.split(f"AS runtime-{variant}", 1)[1].split("\nFROM ", 1)[0]
+    defaults = {}
+    for key in ("TOPOSYNC_INSTALL_WHEEL", "TOPOSYNC_BUNDLE_WHEELS"):
+        value = re.search(rf"^ARG {key}=(.+)$", stage, re.MULTILINE)
+        assert value is not None
+        defaults[key] = shlex.split(shlex.split(value.group(1))[0])
+    selected = {}
+    for key, patterns in defaults.items():
+        selected[key] = {
+            name for name, project in projects.items()
+            if any(fnmatch.fnmatchcase(
+                f"/wheelhouse/{name.replace('-', '_')}-{project['version']}-py3-none-any.whl", pattern
+            ) for pattern in patterns)
+        }
+    expected_selector = "toposync" if variant == "cpu" else "toposync-vision-cuda"
+    assert selected["TOPOSYNC_INSTALL_WHEEL"] == {expected_selector}
+    explicit = set.union(*selected.values())
+    # --find-links não dá preferência ao fonte quando o índice tem a mesma versão.
+    # A receita deve fornecer caminhos explícitos para toda a árvore first-party construída.
+    required = {expected_selector, "toposync-streaming"}
+    pending = list(required)
+    while pending:
+        project = projects[pending.pop()]
+        for raw in project.get("dependencies", []):
+            dependency = canonicalize_name(Requirement(raw).name)
+            if dependency in projects and dependency not in required:
+                required.add(dependency)
+                pending.append(dependency)
+    assert required <= explicit, f"Source dependencies can resolve from the index: {sorted(required - explicit)}"
+    unselected_selectors = {"toposync", "toposync-vision-cuda", "toposync-vision-directml"} - {expected_selector}
+    assert not explicit.intersection(unselected_selectors)

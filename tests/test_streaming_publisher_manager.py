@@ -56,6 +56,44 @@ def test_ffmpeg_encoder_probe_filters_advertised_nvenc_without_cuda(monkeypatch)
     assert nvenc["checked_at_unix"] > 0
 
 
+def test_encoder_probe_does_not_reject_nvenc_due_to_tiny_synthetic_frame(monkeypatch) -> None:
+    monkeypatch.setattr(
+        publisher_manager_module,
+        "_probe_ffmpeg_announced_encoders",
+        lambda *args, **kwargs: {"h264_nvenc", "libx264"},
+    )
+    observed_inputs = {}
+
+    def fake_run(args, **kwargs):
+        encoder = args[args.index("-c:v") + 1]
+        source = args[args.index("-i") + 1]
+        observed_inputs[encoder] = source
+        size = source.split("size=", 1)[1].split(":", 1)[0]
+        width, height = map(int, size.split("x"))
+        # Reproduce the hardware rejection without touching a camera or requiring a GPU.
+        too_small = encoder == "h264_nvenc" and min(width, height) < 128
+        assert args[args.index("-frames:v") + 1] == "1"
+        assert args[-3:] == ["-f", "null", "-"]
+        assert kwargs["timeout"] == publisher_manager_module._ENCODER_RUNTIME_PROBE_TIMEOUT_S
+        return SimpleNamespace(
+            returncode=1 if too_small else 0,
+            stdout="",
+            stderr="Frame Dimension less than the minimum supported value" if too_small else "",
+        )
+
+    monkeypatch.setattr(publisher_manager_module.subprocess, "run", fake_run)
+    probes = publisher_manager_module._probe_ffmpeg_encoders(
+        "/usr/bin/ffmpeg", logger=logging.getLogger("tests.streaming.publisher"),
+    )
+
+    nvenc = next(item for item in probes if item["encoder"] == "h264_nvenc")
+    assert nvenc["usable"] and nvenc["error"] is None
+    assert observed_inputs == {
+        "h264_nvenc": "testsrc2=size=320x240:rate=1",
+        "libx264": "testsrc2=size=320x240:rate=1",
+    }
+
+
 def test_auto_hardware_selection_falls_back_to_libx264_when_only_cpu_encoder_is_usable(
     tmp_path,
 ) -> None:

@@ -94,7 +94,7 @@ PY
 FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258 AS runtime-cpu
 
 ARG TOPOSYNC_INSTALL_WHEEL="/wheelhouse/toposync-*.whl"
-ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl /wheelhouse/toposync_streaming-*.whl"
+ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl /wheelhouse/toposync_ext_cinematic-*.whl /wheelhouse/toposync_ext_streaming-*.whl /wheelhouse/toposync_streaming-*.whl"
 ARG TOPOSYNC_EXTRA_WHEELS=""
 ARG TOPOSYNC_EXTRA_PIP_PACKAGES=""
 ARG TOPOSYNC_APT_PACKAGES=""
@@ -145,7 +145,7 @@ CMD ["toposync", "serve", "--host", "0.0.0.0", "--port", "8000", "--data-dir", "
 FROM nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04@sha256:14d94b039cb94bbd5da559f303b46bc4b0d5d6c24ab1a9d7b186e566ed3400dc AS runtime-cuda
 
 ARG TOPOSYNC_INSTALL_WHEEL="/wheelhouse/toposync_vision_cuda-*.whl"
-ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl /wheelhouse/toposync_streaming-*.whl"
+ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl /wheelhouse/toposync_ext_cinematic-*.whl /wheelhouse/toposync_ext_streaming-*.whl /wheelhouse/toposync_streaming-*.whl"
 ARG TOPOSYNC_EXTRA_WHEELS=""
 ARG TOPOSYNC_EXTRA_PIP_PACKAGES=""
 ARG TOPOSYNC_APT_PACKAGES=""

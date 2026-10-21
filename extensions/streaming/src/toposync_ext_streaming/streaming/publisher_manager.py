@@ -1114,7 +1114,8 @@ def _ffmpeg_encoder_runtime_probe_args(path: str, encoder: str) -> list[str]:
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=64x64:rate=1",
+        # Tiny frames can fail hardware minimum dimensions despite a usable encoder.
+        "testsrc2=size=320x240:rate=1",
         "-frames:v",
         "1",
         "-an",

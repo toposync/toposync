@@ -168,7 +168,7 @@ After you complete setup or login in the UI, authenticated API routes such as `/
 Streaming is included in the public CUDA image. FFmpeg is available on `PATH`,
 and go2rtc is bundled at `/usr/local/bin/go2rtc`.
 
-`NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` exposes the driver libraries needed for CUDA, diagnostics, and video codecs. The default capabilities omit `video`; see the [NVIDIA Container Toolkit documentation](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/runtime/docker.html). A successful CUDA inference does not certify NVENC encoding: validate NVENC separately on the target GPU and driver.
+`NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` exposes the driver libraries needed for CUDA, diagnostics, and video codecs. This explicitly requests video support under the toolkit contract; actual driver library exposure also depends on the host toolkit configuration. See the [NVIDIA Container Toolkit documentation](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/runtime/docker.html). A successful CUDA inference does not certify NVENC encoding: validate NVENC separately on the target GPU and driver.
 
 ## How to update
 

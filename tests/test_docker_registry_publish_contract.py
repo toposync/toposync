@@ -150,7 +150,7 @@ def test_docker_publish_workflow_uses_ghcr_tags_and_attestations() -> None:
     assert "toposync-streaming" in workflow
     assert "toposync-vision-cuda" in workflow
     assert "toposync-ext-ptz-attention" in workflow
-    assert "${{ steps.release.outputs.version }}-cuda" in workflow
+    assert '--tag "$IMAGE:$VERSION-cuda"' in workflow
     assert "Verify anonymous GHCR pull" in workflow
     assert 'docker logout "${{ env.REGISTRY }}" || true' in workflow
     assert "GHCR package is not public" in workflow

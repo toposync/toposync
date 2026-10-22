@@ -101,3 +101,27 @@ python scripts/check_docker_registry_image.py --image your-candidate@sha256:YOUR
 requires numerical inference plus a CUDA kernel profile. Without GPU hardware,
 that acceptance remains not reached. Never promote an image based solely on the
 packaging smoke.
+
+## Candidate validation before image aliases
+
+The Docker Publish workflow first pushes run-specific candidate tags and tests
+their immutable digests: CPU on AMD64 and ARM64, and CUDA packaging on AMD64.
+These checks cannot be disabled through workflow inputs. An independent CUDA
+hardware job then runs the numerical and kernel-profile test against the same
+CUDA digest. `TOPOSYNC_CUDA_RUNNER` must identify an existing, authorized GPU
+runner with Docker and the NVIDIA Container Toolkit configured. This variable
+does not create or authorize a runner. When absent, the gate fails explicitly;
+when its runner is unavailable, acceptance remains pending.
+
+Only successful candidate and GPU jobs permit promotion of version, major/minor,
+`latest`, and CUDA aliases. Promotion copies the tested CPU and CUDA digests with
+one source per variant and `--prefer-index=false`; it does not rebuild images.
+A packaging smoke, skipped job, failed GPU check, or missing hardware cannot
+authorize promotion. The GPU job has read-only repository permissions and does
+not retain checkout credentials. No pull-request or fork event is a trigger.
+
+Editing or validating this workflow locally does not run it or authorize
+publication. A future release run requires separate publication authorization,
+compatible product wheels available on the configured package index, and an
+authorized GPU runner. See [Docker manifest copy behavior](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/)
+and [GitHub job dependencies](https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idneeds).

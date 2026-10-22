@@ -98,3 +98,27 @@ python scripts/check_docker_registry_image.py --image your-candidate@sha256:YOUR
 `--variant cuda` verifica empacotamento. Somente `--verify-cuda` expõe a GPU e exige
 inferência numérica mais perfil do kernel CUDA. Sem GPU, o aceite permanece não
 alcançado. Não promova uma imagem apenas pelo smoke de empacotamento.
+
+## Validação do candidato antes dos aliases de imagem
+
+O workflow Docker Publish primeiro envia tags candidatas exclusivas da execução
+e testa seus digests imutáveis: CPU em AMD64 e ARM64 e empacotamento CUDA em AMD64.
+Essas verificações não podem ser desativadas por parâmetros do workflow. Um job
+independente com hardware CUDA executa depois a prova numérica e o perfil de
+kernel no mesmo digest CUDA. `TOPOSYNC_CUDA_RUNNER` deve identificar um runner
+GPU existente e autorizado, com Docker e NVIDIA Container Toolkit configurados.
+Essa variável não cria nem autoriza um runner. Quando ausente, o gate falha
+explicitamente; quando o runner está indisponível, o aceite permanece pendente.
+
+Somente o sucesso dos jobs de candidato e GPU permite promover os aliases de
+versão, major/minor, `latest` e CUDA. A promoção copia os digests CPU e CUDA
+ensaiados, com uma origem por variante e `--prefer-index=false`, sem reconstruir
+imagens. Smoke de empacotamento, job ignorado, falha GPU ou hardware ausente não
+autorizam promoção. O job GPU tem permissão somente de leitura do repositório e
+não retém credenciais do checkout. Eventos de pull request ou fork não são gatilhos.
+
+Editar ou validar esse workflow localmente não o executa nem autoriza publicação.
+Uma futura execução de release exige autorização própria para publicar, wheels
+compatíveis do produto disponíveis no índice configurado e runner GPU autorizado.
+Consulte a [cópia de manifestos no Docker](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/)
+e as [dependências entre jobs do GitHub](https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idneeds).

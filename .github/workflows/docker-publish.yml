@@ -10,11 +10,6 @@ on:
         description: "Toposync version to publish from this ref"
         required: true
         default: "0.8.0"
-      smoke:
-        description: "Run post-publish image smoke tests"
-        required: true
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -27,9 +22,14 @@ env:
   IMAGE_NAME: toposync/toposync
 
 jobs:
-  publish:
+  candidate:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    outputs:
+      cpu_digest: ${{ steps.build-cpu.outputs.digest }}
+      cuda_digest: ${{ steps.build-cuda.outputs.digest }}
+      version: ${{ steps.release.outputs.version }}
+      major_minor: ${{ steps.release.outputs.major_minor }}
 
     steps:
       - name: Check out repository
@@ -130,7 +130,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push CPU image
+      - name: Build CPU candidate
         id: build-cpu
         uses: docker/build-push-action@v6
         with:
@@ -145,10 +145,7 @@ jobs:
             TOPOSYNC_EXT_STREAMING_VERSION=${{ steps.release.outputs.streaming_extension_version }}
             TOPOSYNC_IMAGE_REVISION=${{ github.sha }}
             TOPOSYNC_IMAGE_CREATED=${{ steps.release.outputs.created }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.major_minor }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}-cpu
           cache-from: type=gha,scope=toposync-registry-cpu
           cache-to: type=gha,scope=toposync-registry-cpu,mode=max
 
@@ -159,7 +156,7 @@ jobs:
           subject-digest: ${{ steps.build-cpu.outputs.digest }}
           push-to-registry: true
 
-      - name: Build and push CUDA image
+      - name: Build CUDA candidate
         id: build-cuda
         uses: docker/build-push-action@v6
         with:
@@ -174,10 +171,7 @@ jobs:
             TOPOSYNC_EXT_STREAMING_VERSION=${{ steps.release.outputs.streaming_extension_version }}
             TOPOSYNC_IMAGE_REVISION=${{ github.sha }}
             TOPOSYNC_IMAGE_CREATED=${{ steps.release.outputs.created }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}-cuda
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.major_minor }}-cuda
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:cuda
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}-cuda
           cache-from: type=gha,scope=toposync-registry-cuda
           cache-to: type=gha,scope=toposync-registry-cuda,mode=max
 
@@ -189,35 +183,82 @@ jobs:
           push-to-registry: true
 
       - name: Smoke CPU amd64 image
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.smoke }}
         run: |
           python scripts/check_docker_registry_image.py \
-            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}" \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}" \
             --platform linux/amd64
 
       - name: Smoke CPU arm64 image
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.smoke }}
         run: |
           python scripts/check_docker_registry_image.py \
-            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}" \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}" \
             --platform linux/arm64
 
       - name: Smoke CUDA amd64 image
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.smoke }}
         run: |
           python scripts/check_docker_registry_image.py \
-            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}-cuda" \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cuda.outputs.digest }}" \
             --platform linux/amd64 \
             --variant cuda
 
       - name: Verify anonymous GHCR pull
         run: |
           docker logout "${{ env.REGISTRY }}" || true
-          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}" || {
-            echo "::error title=GHCR package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
+          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}" || {
+            echo "::error title=GHCR package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
             exit 1
           }
-          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}-cuda" || {
-            echo "::error title=GHCR CUDA package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.release.outputs.version }}-cuda. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
+          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cuda.outputs.digest }}" || {
+            echo "::error title=GHCR CUDA package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cuda.outputs.digest }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
             exit 1
           }
+
+  validate-cuda:
+    needs: candidate
+    permissions:
+      contents: read
+    # O runner precisa existir e ser autorizado; ausência mantém o gate não alcançado.
+    runs-on: ${{ vars.TOPOSYNC_CUDA_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Require an authorized CUDA runner
+        env:
+          CUDA_RUNNER: ${{ vars.TOPOSYNC_CUDA_RUNNER }}
+        run: |
+          if [ -z "$CUDA_RUNNER" ]; then
+            echo "::error::CUDA hardware acceptance not reached: configure an authorized GPU runner before promotion."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate exact CUDA candidate digest
+        run: |
+          python scripts/check_docker_registry_image.py \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.candidate.outputs.cuda_digest }}" \
+            --platform linux/amd64 --variant cuda --verify-cuda
+
+  promote:
+    needs: [candidate, validate-cuda]
+    permissions:
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote validated digests without rebuilding
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+          MAJOR_MINOR: ${{ needs.candidate.outputs.major_minor }}
+          CPU_DIGEST: ${{ needs.candidate.outputs.cpu_digest }}
+          CUDA_DIGEST: ${{ needs.candidate.outputs.cuda_digest }}
+        run: |
+          docker buildx imagetools create --prefer-index=false \
+            --tag "$IMAGE:$VERSION" --tag "$IMAGE:$MAJOR_MINOR" --tag "$IMAGE:latest" "$IMAGE@$CPU_DIGEST"
+          docker buildx imagetools create --prefer-index=false \
+            --tag "$IMAGE:$VERSION-cuda" --tag "$IMAGE:$MAJOR_MINOR-cuda" --tag "$IMAGE:cuda" "$IMAGE@$CUDA_DIGEST"

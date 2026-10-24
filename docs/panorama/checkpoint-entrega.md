@@ -12,8 +12,21 @@ Duração, ganho, orçamento e verificação final continuam próprios do retorn
 A indicação não autoriza retorno relativo, não substitui uma resposta já medida
 e não reabre registros rejeitados ou orçamento esgotado. Mudança de quadro,
 expiração ou falha de localização interrompem o caminho. Evidência insuficiente
-não é promovida a indicação direcional. O compartilhamento é da mesma operação;
-transferência entre sessões e custo físico da localização continuam pendentes.
+não é promovida a indicação direcional.
+
+Entre operações, o cache existente pode fornecer apenas as observações direcionais
+ao retorno, sem importar o ganho motor. Exige a mesma câmera, fonte, perfil e
+identidade óptica, revisão de composição e geometria. O navegador revalida captura,
+geração, sequência e idade original de cada observação; cópia ou consulta não
+renova os cinco minutos. Histórico limitado a 64 observações, duplicatas excluídas.
+Falha crítica de retorno/localização, falha de Stop ou interrupção da limpeza
+invalidam o cache, inclusive antes de criar outro navegador. Nenhuma evidência
+é reconstruída após reinício do processo.
+O reuso exige continuidade do leitor compartilhado. Se o último consumidor fecha
+a captura e outra sessão cria uma nova, a indicação anterior é recusada; isso
+não autoriza manter captura ou movimento artificialmente para passar o contrato.
+
+O custo físico da localização e o efeito do reuso continuam sem medição no hardware.
 Testes de contrato com sinais invertidos e ópticas diferentes não certificam
 recuperação da Frente, seguimento móvel ou outras marcas.
 

@@ -1688,15 +1688,41 @@ class PanoramaService:
                     position_read.cancel()
                 await asyncio.gather(position_read, return_exceptions=True)
             scanner.physical_state = "stopped"
+            navigation_binding = _digest({
+                "camera_id": job["camera_id"], "source_id": job["source_id"],
+                "job_id": job["id"], "revision": job["revision"],
+                "source": job.get("_source_digest"), "composition": job.get("_composition_digest"),
+                "panorama": job["source_panorama"], "optical_identity": scanner.capabilities.get("source_identity"),
+            })
+            cached = getattr(self, "_attention_responses", {}).get(job["camera_id"], {})
+            cached_current = (cached.get("binding") == navigation_binding and cached.get("job_binding") == metadata_binding
+                and 0 <= time.monotonic() - cached.get("observed_monotonic", 0) <= 300)
+            identity = scanner.capabilities.get("source_identity") or {}
+            prior_directions = (cached.get("direction_observations", []) if cached_current
+                and identity.get("camera_id") == job["camera_id"] and identity.get("source_id") == job["source_id"] else [])
+
+            def make_navigator(localizer):
+                selected = VisualNavigator(scanner, localizer)
+                selected.prior_probe_observations = copy.deepcopy(prior_directions)
+                return selected
+
             if target is None:
+                response_binding = navigation_binding
                 if scanner.saved_return:
-                    await scanner._restore(maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
+                    direction_provider = None
+                    if prior_directions:
+                        localizer = await self.reference_localizer(job["camera_id"], job["source_id"], job["source_panorama"])
+                        navigator = make_navigator(localizer)
+                        direction_provider = navigator.return_probe_direction
+                    await scanner._restore(maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
+                        **({"direction_provider": direction_provider} if direction_provider is not None else {}))
                 elif scanner.checkpoint.get("initial_path"):
                     if scanner.checkpoint.get("visual_original_ray"):
                         binding = job["source_panorama"]
                         await self.localize_frame(camera_id=job["camera_id"], source_id=job["source_id"], job_id=job["id"], revision=job["revision"], image=scanner.last_frame["image"], capture_evidence=scanner.last_frame.get("capture_evidence", {}))
                         localizer = self._localizers[(binding["id"], binding["geometry"]["model_digest"])]
-                        await VisualNavigator(scanner, localizer).aim(scanner.checkpoint["visual_original_ray"])
+                        navigator = make_navigator(localizer)
+                        await navigator.aim(scanner.checkpoint["visual_original_ray"])
                     original = scanner._private_image(scanner.checkpoint["initial_path"])
                     comparison = await asyncio.to_thread(_match, original, scanner.last_frame["image"])
                     if comparison.get("verified") and comparison.get("overlap", 0) >= .85 and comparison["displacement"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
@@ -1750,7 +1776,7 @@ class PanoramaService:
                     await scanner._persist()
                 binding = job["source_panorama"]
                 localizer = self._localizers[(binding["id"], binding["geometry"]["model_digest"])]
-                navigator = VisualNavigator(scanner, localizer)
+                navigator = make_navigator(localizer)
 
                 async def approach_native_reference(ray: list[float]) -> None:
                     references = self.native_references(job["camera_id"], job["source_id"], binding)
@@ -1768,14 +1794,8 @@ class PanoramaService:
                         raise
 
                 if borrowed_control is not None or qualification_home is not None:
-                    response_binding = _digest({
-                        "job_id": job["id"], "revision": job["revision"],
-                        "source": job.get("_source_digest"), "composition": job.get("_composition_digest"),
-                        "panorama": binding, "optical_identity": scanner.capabilities.get("source_identity"),
-                    })
-                    cached = getattr(self, "_attention_responses", {}).get(job["camera_id"], {})
-                    if (borrowed_control is not None and cached.get("binding") == response_binding
-                            and 0 <= time.monotonic() - cached.get("observed_monotonic", 0) <= 300):
+                    response_binding = navigation_binding
+                    if borrowed_control is not None and cached_current:
                         for name in response_fields:
                             setattr(navigator, name, copy.deepcopy(cached["response"].get(name, {})))
                         response_observed = cached["observed_monotonic"]
@@ -1978,25 +1998,27 @@ class PanoramaService:
                         scanner.checkpoint["last_observed_frame"] = {"unavailable": True}
                 if borrowed_control is None:
                     job["_navigation_checkpoint"] = scanner.checkpoint
-                if response_binding is not None and navigator is not None:
+                if response_binding is not None:
                     # Losing the target does not invalidate a measured motor response after confirmed Stop.
-                    if (failure_code in {None, "capture_cancelled", "following_observation_expired"} and job.get("stop_confirmed")
-                            and (response_preparation is None or failure_code is None)
+                    if (not job.get("stop_confirmed") or (response_preparation is not None and failure_code is not None)
+                            or failure_code not in {None, "capture_cancelled", "following_observation_expired"}):
+                        getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
+                    elif (navigator is not None and (borrowed_control is not None or qualification_home is not None)
                             and getattr(navigator, "commands", 0) > 0 and getattr(navigator, "response", None)):
                         # shortcut: reuse expires after five minutes; longer reuse needs a durable actuator calibration.
                         self._attention_responses[job["camera_id"]] = {
                             "binding": response_binding, "job_binding": copy.deepcopy(metadata_binding),
                             "observed_monotonic": response_observed or time.monotonic(),
                             "response": {name: copy.deepcopy(getattr(navigator, name)) for name in response_fields},
+                            "direction_observations": navigator.observed_probe_directions(),
                         }
-                    elif (not job.get("stop_confirmed") or (response_preparation is not None and failure_code is not None)
-                            or failure_code not in {None, "capture_cancelled", "following_observation_expired"}):
-                        getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
             except asyncio.CancelledError:
                 failure_code = "capture_cancelled"
+                getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
                 raise
             except Exception as error:
                 failure_code = getattr(error, "code", "capture_failed")
+                getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
                 raise
             finally:
                 try:

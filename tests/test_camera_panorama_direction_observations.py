@@ -432,3 +432,53 @@ def test_return_direction_cannot_extend_budget_or_replace_image_validation(monke
             assert checkpoint["return_corrections"][0]["reference_probe_direction"] == (-1 if guided else None)
             if mode == "relative":
                 provider.assert_not_awaited()
+
+
+@pytest.mark.parametrize('change', ['none', 'expired', 'future', 'capture', 'generation', 'sequence', 'duplicate', 'missing_time'])
+def test_direction_evidence_keeps_original_age_across_navigators(monkeypatch, change):
+    monkeypatch.setattr('toposync_ext_cameras.panorama_navigation.time.monotonic', lambda: 120.)
+    frame = {'capture_evidence': {'capture_instance': 'stream', 'generation': 1, 'sequence': 100}}
+    first = VisualNavigator(SimpleNamespace(last_frame=frame), SimpleNamespace())
+    first.trace = [command(0), command(1)]
+    saved = first.observed_probe_directions()
+    assert [item['observed_monotonic'] for item in saved] == [100.9, 110.9]
+    current = copy.deepcopy(frame)
+    if change == 'expired':
+        monkeypatch.setattr('toposync_ext_cameras.panorama_navigation.time.monotonic', lambda: 420.)
+    elif change == 'future':
+        monkeypatch.setattr('toposync_ext_cameras.panorama_navigation.time.monotonic', lambda: 90.)
+    elif change == 'capture':
+        current['capture_evidence']['capture_instance'] = 'replacement'
+    elif change == 'generation':
+        current['capture_evidence']['generation'] = 2
+    elif change == 'sequence':
+        current['capture_evidence']['sequence'] = 1
+    elif change == 'duplicate':
+        saved += copy.deepcopy(saved)
+    elif change == 'missing_time':
+        for item in saved:
+            item.pop('observed_monotonic')
+    second = VisualNavigator(SimpleNamespace(last_frame=current), SimpleNamespace())
+    second.prior_probe_observations = saved
+    selected = second.observed_probe_directions()
+    assert bool(selected) is (change == 'none')
+    if selected:
+        assert selected == saved
+        selected[0]['before_rotation'][0][0] = 99
+        assert saved[0]['before_rotation'][0][0] != 99
+    assert second.commands == 0 and second.response == {} and second.trace == []
+
+
+def test_transferred_direction_history_is_bounded_without_refreshing_timestamps(monkeypatch):
+    from toposync_ext_cameras.panorama_navigation import MAXIMUM_NAVIGATION_COMMANDS
+
+    monkeypatch.setattr('toposync_ext_cameras.panorama_navigation.time.monotonic', lambda: 120.)
+    frame = {'capture_evidence': {'capture_instance': 'stream', 'generation': 1, 'sequence': 100}}
+    navigator = VisualNavigator(SimpleNamespace(last_frame=frame), SimpleNamespace())
+    observation = navigation_probe_observations([command()], now=120.)[0]
+    navigator.prior_probe_observations = [{**observation, 'command_id': f'command-{index}'}
+        for index in range(MAXIMUM_NAVIGATION_COMMANDS + 3)]
+    retained = navigator.observed_probe_directions()
+    assert len(retained) == MAXIMUM_NAVIGATION_COMMANDS
+    assert retained[0]['command_id'] == 'command-3'
+    assert all(item['observed_monotonic'] == 100.9 for item in retained)

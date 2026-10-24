@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections import deque
+from collections import Counter, deque
 from copy import deepcopy
 from typing import Any, Awaitable, Callable
 
@@ -261,7 +261,7 @@ def navigation_probe_observations(commands: list, *, now: float) -> list:
             observations.append({"axis": axes[0], "direction": int(np.sign(velocity[axes[0]])),
                 "command_id": identifier, "before_rotation": first.tolist(), "after_rotation": last.tolist(),
                 "velocity": velocity[axes[0]], "capture_instance": first_id[0], "generation": first_id[1],
-                "before_sequence": first_id[2], "after_sequence": last_id[2]})
+                "before_sequence": first_id[2], "after_sequence": last_id[2], "observed_monotonic": last_recorded})
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
     return [item for item in observations if item["command_id"] not in duplicates]
@@ -1101,6 +1101,7 @@ class VisualNavigator:
         self.response: dict[str, np.ndarray] = {}
         self.response_rotations: dict[str, np.ndarray] = {}
         self.trace: list[dict[str, Any]] = []
+        self.prior_probe_observations: list[dict[str, Any]] = []
         self.dispatch_guard: Callable[[], None] | None = None
         self.observation_guard: Callable[[], None] | None = None
         self.motion_feedback_target: Callable[[], tuple[Any, float]] | None = None
@@ -1911,12 +1912,22 @@ class VisualNavigator:
             raise _ExpiredQualifiedFrame()
         return result
 
-    def _probe_direction(self, axis, target, located):
+    def observed_probe_directions(self) -> list[dict[str, Any]]:
+        """Retain bounded causal directions at their original capture and observation time."""
+        now = time.monotonic()
         current = frame_identity((getattr(self.scanner, "last_frame", None) or {}).get("capture_evidence"))
-        observed = navigation_probe_observations(self.trace, now=time.monotonic())
-        observed = [item for item in observed if current is not None
-            and (item["capture_instance"], item["generation"]) == current[:2]
-            and item["after_sequence"] <= current[2]]
+        observed = self.prior_probe_observations + navigation_probe_observations(self.trace, now=now)
+        identifiers = Counter(item.get("command_id") for item in observed)
+        retained = [item for item in observed if current is not None
+            and (item.get("capture_instance"), item.get("generation")) == current[:2]
+            and type(item.get("after_sequence")) is int and item["after_sequence"] <= current[2]
+            and _finite(item.get("observed_monotonic")) is not None
+            and 0 <= now - item["observed_monotonic"] <= 300
+            and identifiers[item.get("command_id")] == 1]
+        return deepcopy(retained[-MAXIMUM_NAVIGATION_COMMANDS:])
+
+    def _probe_direction(self, axis, target, located):
+        observed = self.observed_probe_directions()
         return reference_probe_direction(
             axis, np.asarray(target), np.asarray(located["rotation_matrix"]),
             getattr(self.localizer, "probe_observations", []) + observed,

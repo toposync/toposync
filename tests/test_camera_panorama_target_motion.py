@@ -150,3 +150,28 @@ def test_recent_horizon_boundary_does_not_require_old_acceleration_due_to_roundo
     assert prediction is not None
     disagreement = math.dist(prediction["history_ray"], prediction["comparison_ray"])
     assert (disagreement > .001) is extended
+
+
+@pytest.mark.parametrize("change", [None, "capture", "generation", "long_gap"])
+def test_expired_duplicate_poll_does_not_erase_history_for_next_fresh_frame(change):
+    motion = TargetMotion()
+    for index in range(6):
+        timestamp = 100 + index * .2
+        motion.observe(observation(index + 1, timestamp), direction(index * .01), timestamp)
+    last = observation(6, 101.)
+    for _ in range(20):
+        motion.observe(last, direction(.05), 102.1)
+        assert motion.predict_rate(102.1) is None, "Retained history never qualifies an expired observation"
+    assert len(motion.samples) == 6, "Repeated polling must neither add samples nor erase valid history"
+    timestamp = 102.2 if change == "long_gap" else 101.5
+    updated = observation(7, timestamp)
+    if change == "capture": updated["capture_instance"] = "new-capture"
+    if change == "generation": updated["generation"] += 1
+    motion.observe(updated, direction((timestamp - 100) * .05), timestamp + .8)
+    prediction = motion.predict_rate(timestamp + .8)
+    assert (prediction is not None) is (change is None)
+    if prediction:
+        assert prediction["observation_age_seconds"] == pytest.approx(.8)
+        assert prediction["horizon_seconds"] <= 1
+        assert prediction["sequence"] == 7
+    assert motion.predict_rate(timestamp + 1.01) is None

@@ -23,10 +23,17 @@ class TargetMotion:
                     or type(identity[2]) is not int or identity[2] < 0
                     or type(sequence) is not int or sequence < 1
                     or type(timestamp) not in (int, float) or not math.isfinite(timestamp)
-                    or not 0 <= now - timestamp <= 1
+                    or not math.isfinite(now) or now < timestamp
                     or direction.shape != (3,) or not np.isfinite(direction).all()
                     or abs(np.linalg.norm(direction) - 1) > 1e-6):
                 raise ValueError("unqualified target sample")
+            if self.samples and identity == self.identity:
+                previous = self.samples[-1]
+                if sequence == previous[0] and timestamp == previous[1] and np.array_equal(direction, previous[2]):
+                    # Polling cannot erase history; predict still refuses expired observations.
+                    return
+            if now - timestamp > 1:
+                raise ValueError("expired target sample")
         except (KeyError, TypeError, ValueError):
             self.samples.clear()
             self.identity = None
@@ -36,8 +43,6 @@ class TargetMotion:
             self.identity = identity
         if self.samples:
             previous = self.samples[-1]
-            if sequence == previous[0] and timestamp == previous[1] and np.array_equal(direction, previous[2]):
-                return
             if sequence <= previous[0] or timestamp <= previous[1]:
                 self.samples.clear()
                 return

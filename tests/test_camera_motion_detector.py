@@ -37,3 +37,31 @@ def test_motion_detector_still_detects_motion_after_size_reset() -> None:
     assert idle_result.score == 0.0
     assert changed_result.score > 0.0
     assert changed_result.active is True
+
+
+def test_small_motion_regions_do_not_open_global_gate_or_include_filtered_noise():
+    detector = MotionDetector(threshold=0.01)
+    first = np.zeros((2160, 3840, 3), dtype=np.uint8)
+    changed = first.copy()
+    changed[680:730, 540:580] = 255
+    changed[120:122, 3500:3502] = 255
+    detector.process(first)
+    result = detector.process(changed)
+    assert 0 < result.score < detector.threshold
+    assert result.active is False
+    assert len(result.bboxes01) == 1
+    x1, y1, x2, y2 = result.bboxes01[0]
+    assert x1 < 560 / 3840 < x2 and y1 < 705 / 2160 < y2
+    assert x2 < 0.2 and y2 < 0.4
+
+
+def test_filtered_noise_does_not_become_a_global_motion_region():
+    detector = MotionDetector(threshold=0)
+    first = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    changed = first.copy()
+    changed[100:103, 100:103] = 255
+    changed[900:903, 1800:1803] = 255
+    detector.process(first)
+    result = detector.process(changed)
+    assert result.active is True
+    assert result.bboxes01 == ()

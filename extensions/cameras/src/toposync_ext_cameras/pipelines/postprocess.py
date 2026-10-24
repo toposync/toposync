@@ -1474,6 +1474,18 @@ class ImageCropRuntime(TransformOperatorRuntime):
     async def shutdown(self) -> None:
         self._motion_regions.clear()
 
+    def _padded_motion_region(
+        self, box: tuple[float, float, float, float], width: int, height: int
+    ) -> tuple[float, float, float, float]:
+        x1, y1, x2, y2 = box[0] * width, box[1] * height, box[2] * width, box[3] * height
+        side = max(640, self._config.min_crop_size_px, (x2 - x1) * 1.5, (y2 - y1) * 1.5)
+        crop_width, crop_height = min(width, side), min(height, side)
+        left = max(0, min(width - crop_width, (x1 + x2 - crop_width) / 2))
+        top = max(0, min(height - crop_height, (y1 + y2 - crop_height) / 2))
+        if crop_width * crop_height >= width * height * 0.65:
+            return (0.0, 0.0, 1.0, 1.0)
+        return left / width, top / height, (left + crop_width) / width, (top + crop_height) / height
+
     def _motion_region(
         self, packet: Packet, name: str, width: int, height: int
     ) -> tuple[tuple[float, float, float, float], str]:
@@ -1529,6 +1541,7 @@ class ImageCropRuntime(TransformOperatorRuntime):
                 timestamp=timestamp,
                 last_full=-math.inf,
                 boxes=deque(maxlen=32),
+                inspected=deque(maxlen=32),
             )
             self._motion_regions[packet.stream_id] = state
         state["timestamp"] = timestamp
@@ -1555,18 +1568,8 @@ class ImageCropRuntime(TransformOperatorRuntime):
                 history.clear()
                 return full, "invalid_motion"
             current.append(box)
-        if current and motion.get("active"):
-            history.append(
-                (
-                    timestamp,
-                    (
-                        min(b[0] for b in current),
-                        min(b[1] for b in current),
-                        max(b[2] for b in current),
-                        max(b[3] for b in current),
-                    ),
-                )
-            )
+        if current:
+            history.append((timestamp, tuple(tuple(box) for box in current)))
         elif not motion.get("hold_active"):
             history.clear()
         # A global observation replaces a crop, never adds an inference.
@@ -1575,20 +1578,33 @@ class ImageCropRuntime(TransformOperatorRuntime):
             return full, "global_observation"
         if not history:
             return full, "no_recent_motion"
-        x1, y1 = min(b[0] for _, b in history) * width, min(b[1] for _, b in history) * height
-        x2, y2 = max(b[2] for _, b in history) * width, max(b[3] for _, b in history) * height
-        side = max(640, self._config.min_crop_size_px, (x2 - x1) * 1.5, (y2 - y1) * 1.5)
-        crop_width, crop_height = min(width, side), min(height, side)
-        left = max(0, min(width - crop_width, (x1 + x2 - crop_width) / 2))
-        top = max(0, min(height - crop_height, (y1 + y2 - crop_height) / 2))
-        if crop_width * crop_height >= width * height * 0.65:
-            return full, "distributed_motion"
-        return (
-            left / width,
-            top / height,
-            (left + crop_width) / width,
-            (top + crop_height) / height,
-        ), "motion"
+        candidates = {box for _, boxes in history for box in boxes}
+        union = (
+            min(b[0] for b in candidates),
+            min(b[1] for b in candidates),
+            max(b[2] for b in candidates),
+            max(b[3] for b in candidates),
+        )
+        region = self._padded_motion_region(union, width, height)
+        if region == full:
+            if any(self._padded_motion_region(box, width, height) == full for box in candidates):
+                return full, "distributed_motion"
+
+            def last_inspected(box):
+                return max(
+                    (
+                        at for at, prior in state["inspected"]
+                        if prior[0] <= box[0] and prior[1] <= box[1]
+                        and prior[2] >= box[2] and prior[3] >= box[3]
+                    ),
+                    default=-math.inf,
+                )
+
+            # Rotate separated regions; vegetation must not monopolize local resolution.
+            selected = min(candidates, key=lambda box: (last_inspected(box), box))
+            region = self._padded_motion_region(selected, width, height)
+        state["inspected"].append((timestamp, region))
+        return region, "motion"
 
     def _snapshot_issue(self, packet: Packet, binding: ImageCropSnapshotBinding) -> str | None:
         # PTZ requires a separate, observed pose binding, not decoder continuity.

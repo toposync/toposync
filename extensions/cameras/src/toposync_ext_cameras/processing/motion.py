@@ -25,7 +25,7 @@ class MotionDetector:
         self,
         *,
         threshold: float = 0.010,
-        min_blob_area_ratio: float = 0.0006,
+        min_blob_area_ratio: float = 0.0001,
         max_blobs: int = 6,
     ) -> None:
         if cv2 is None:
@@ -115,7 +115,8 @@ class MotionDetector:
         active = score >= self._threshold if self._threshold > 0 else score > 0
 
         bboxes01: tuple[tuple[float, float, float, float], ...] = ()
-        if active:
+        # Local inspection must not require motion across a large fraction of a 4K image.
+        if changed:
             bboxes01 = self._extract_bboxes01(thresh)
 
         t1 = time.time()
@@ -154,18 +155,7 @@ class MotionDetector:
             if boxes:
                 return tuple((b[0], b[1], b[2], b[3]) for b in boxes[: self._max_blobs])
 
-            # Fallback: if contour filtering removed everything, use the global bounding box.
-            nonzero = cv2.findNonZero(mask)
-            if nonzero is None:
-                return ()
-            x, y, bw, bh = cv2.boundingRect(nonzero)
-            x1 = max(0.0, min(1.0, float(x) / float(max(1, w))))
-            y1 = max(0.0, min(1.0, float(y) / float(max(1, h))))
-            x2 = max(0.0, min(1.0, float(x + bw) / float(max(1, w))))
-            y2 = max(0.0, min(1.0, float(y + bh) / float(max(1, h))))
-            if x2 <= x1 or y2 <= y1:
-                return ()
-            return ((x1, y1, x2, y2),)
+            return ()
         except Exception:
             return ()
 

@@ -165,8 +165,10 @@ def test_expired_duplicate_poll_does_not_erase_history_for_next_fresh_frame(chan
     assert len(motion.samples) == 6, "Repeated polling must neither add samples nor erase valid history"
     timestamp = 102.2 if change == "long_gap" else 101.5
     updated = observation(7, timestamp)
-    if change == "capture": updated["capture_instance"] = "new-capture"
-    if change == "generation": updated["generation"] += 1
+    if change == "capture":
+        updated["capture_instance"] = "new-capture"
+    if change == "generation":
+        updated["generation"] += 1
     motion.observe(updated, direction((timestamp - 100) * .05), timestamp + .8)
     prediction = motion.predict_rate(timestamp + .8)
     assert (prediction is not None) is (change is None)
@@ -175,3 +177,53 @@ def test_expired_duplicate_poll_does_not_erase_history_for_next_fresh_frame(chan
         assert prediction["horizon_seconds"] <= 1
         assert prediction["sequence"] == 7
     assert motion.predict_rate(timestamp + 1.01) is None
+
+
+@pytest.mark.parametrize('change,reason,count', [
+    ('fresh', 'accepted', 4), ('generation', 'identity_changed', 1),
+    ('sequence', 'out_of_order', 0), ('gap', 'observation_gap', 1),
+    ('expired', 'observation_expired', 0), ('missing', 'invalid_observation', 0),
+    ('invalid_time', 'invalid_observation', 0),
+])
+def test_update_diagnostics_explain_history_loss_without_changing_acceptance(change, reason, count):
+    import json
+    motion = moving()
+    sample, now = observation(4, 100.3), 100.4
+    if change == 'generation':
+        sample['generation'] = 2
+    if change == 'sequence':
+        sample['sequence'] = 2
+    if change == 'gap':
+        sample['observed_monotonic'], now = 101.3, 101.4
+    if change == 'expired':
+        now = 101.4
+    if change == 'missing':
+        sample = None
+    if change == 'invalid_time':
+        sample['observed_monotonic'] = float('nan')
+    motion.observe(sample, direction(.06), now)
+    record = motion.updates[-1]
+    assert record['reason'] == reason
+    assert record['previous_count'] == 3 and record['sample_count'] == count
+    assert len(motion.samples) == count
+    assert record['observed_monotonic'] == now
+    if change in {'fresh', 'expired'}:
+        assert record['observation_age_seconds'] == pytest.approx(now - 100.3)
+    if change == 'gap':
+        assert record['publication_interval_seconds'] == pytest.approx(1.1)
+    json.dumps(motion.updates, allow_nan=False)
+    if change != 'fresh':
+        assert motion.predict_rate(now) is None
+
+
+def test_update_diagnostics_are_bounded_and_duplicate_polls_do_not_flood_them():
+    motion = TargetMotion()
+    for index in range(100):
+        timestamp = 100 + index * .1
+        motion.observe(observation(index + 1, timestamp), direction(index * .01), timestamp)
+    assert len(motion.updates) == 64
+    retained = list(motion.updates)
+    for _ in range(100):
+        motion.observe(observation(100, timestamp), direction(.99), timestamp + 1.1)
+    assert motion.updates == retained
+    assert motion.predict_rate(timestamp + 1.1) is None

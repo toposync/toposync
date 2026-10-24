@@ -301,7 +301,7 @@ def test_following_control_aligns_target_and_camera_observation_times(monkeypatc
     model.lens = {"width": 960, "height": 540, "fx": 560., "fy": 560., "cx": 479.5, "cy": 269.5}
     model.coverage_mask = np.ones((20, 40), bool)
     model.target_reference = lambda _: {"id": "reference"}
-    navigator = navigation.VisualNavigator(SimpleNamespace(), model)
+    navigator = navigation.VisualNavigator(SimpleNamespace(checkpoint={}), model)
     motion = navigation.TargetMotion()
     for index in range(3):
         timestamp = now - target_age - .8 + index * .4
@@ -429,7 +429,7 @@ def test_following_matches_world_target_rate_instead_of_stopping_at_instantaneou
     model.target_reference = lambda _: {"id": "reference"}
     capabilities = {"defaults": {"continuous": "normalized"}, "spaces": {"continuous": [
         {"uri": "normalized", "normalized": True, "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]}}
-    navigator = navigation.VisualNavigator(SimpleNamespace(capabilities=capabilities), model)
+    navigator = navigation.VisualNavigator(SimpleNamespace(capabilities=capabilities, checkpoint={}), model)
     navigator.response["pan"] = np.array([-999., 0.])  # Never convert this pulse gain into a motor rate.
     navigator.following_seconds = 6.
     navigator.trace = [{}]
@@ -557,7 +557,7 @@ def test_following_rate_uses_target_history_independently_of_pose_cadence(monkey
     model.target_reference = lambda _: {"id": "reference"}
     capabilities = {"defaults": {"continuous": "normalized"}, "spaces": {"continuous": [
         {"uri": "normalized", "normalized": True, "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]}}
-    navigator = navigation.VisualNavigator(SimpleNamespace(capabilities=capabilities), model)
+    navigator = navigation.VisualNavigator(SimpleNamespace(capabilities=capabilities, checkpoint={}), model)
     navigator.following_seconds, navigator.trace = 6., [{}]
     navigator.response["pan"] = np.array([-.2, 0.])
     motion = navigation.TargetMotion()

@@ -11,8 +11,29 @@ class TargetMotion:
         # Keep the one-second horizon across sparse publications, with bounded memory.
         self.samples = deque(maxlen=64)
         self.identity = None
+        self.updates = []
+
+    def _record_update(self, reason, now, sequence, timestamp, previous):
+        # Record transitions, not polls; missing evidence never becomes a valid sample.
+        timestamp = timestamp if type(timestamp) in (int, float) and math.isfinite(timestamp) else None
+        now = now if type(now) in (int, float) and math.isfinite(now) else None
+        self.updates.append({"reason": reason, "observed_monotonic": now,
+            "sequence": sequence if type(sequence) is int else None,
+            "published_monotonic": timestamp,
+            "observation_age_seconds": now - timestamp if now is not None and timestamp is not None else None,
+            "previous_count": previous[0], "previous_sequence": previous[1],
+            "publication_interval_seconds": timestamp - previous[2]
+                if timestamp is not None and previous[2] is not None else None,
+            "sample_count": len(self.samples),
+            "capture_instance": self.identity[1] if self.identity else None,
+            "generation": self.identity[2] if self.identity else None})
+        del self.updates[:-64]
 
     def observe(self, observation, ray, now):
+        previous_state = (len(self.samples), self.samples[-1][0] if self.samples else None,
+                          self.samples[-1][1] if self.samples else None)
+        sequence = timestamp = None
+        reason = "invalid_observation"
         try:
             identity = (tuple(observation["scope"]), observation["capture_instance"], observation["generation"])
             sequence, timestamp = observation["sequence"], observation["observed_monotonic"]
@@ -33,24 +54,31 @@ class TargetMotion:
                     # Polling cannot erase history; predict still refuses expired observations.
                     return
             if now - timestamp > 1:
+                reason = "observation_expired"
                 raise ValueError("expired target sample")
         except (KeyError, TypeError, ValueError):
             self.samples.clear()
             self.identity = None
+            self._record_update(reason, now, sequence, timestamp, previous_state)
             return
+        reason = "accepted"
         if identity != self.identity:
+            reason = "identity_changed" if self.identity is not None else "started"
             self.samples.clear()
             self.identity = identity
         if self.samples:
             previous = self.samples[-1]
             if sequence <= previous[0] or timestamp <= previous[1]:
                 self.samples.clear()
+                self._record_update("out_of_order", now, sequence, timestamp, previous_state)
                 return
             if timestamp - previous[1] > 1:
+                reason = "observation_gap"
                 self.samples.clear()
         self.samples.append((sequence, timestamp, direction.copy()))
         while len(self.samples) > 3 and self.samples[1][1] <= timestamp - 1:
             self.samples.popleft()
+        self._record_update(reason, now, sequence, timestamp, previous_state)
 
     def predict_rate(self, now):
         """Project over observed target cadence solely to estimate its rate.

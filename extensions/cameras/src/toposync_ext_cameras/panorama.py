@@ -2003,6 +2003,7 @@ class PanoramaService:
                             target_replans=scanner.checkpoint.get("navigation_target_replans", 0),
                             target_rebases=scanner.checkpoint.get("navigation_target_rebases", 0),
                             target_predictions=scanner.checkpoint.get("navigation_target_predictions", 0),
+                            navigation_target_updates=copy.deepcopy(target_motion.updates) if target_motion is not None else [],
                             preparation_elapsed_ms=preparation_elapsed_ms, timing_clock="process_monotonic",
                             discovery_reused=discovery_reused,
                             final_stop_reused=scanner.checkpoint.get("final_stop_reused") is True,

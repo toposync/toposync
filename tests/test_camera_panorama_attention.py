@@ -320,6 +320,9 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         with pytest.raises(HTTPException) as failure:
             await operation
         assert failure.value.detail["code"] == "following_observation_expired"
+        trace = job["_attention_navigation_history"][-1]
+        assert trace["error_code"] == "following_observation_expired"
+        assert [item["sequence"] for item in trace["navigation_target_updates"]] == [1, 2]
         navigator.aim.assert_not_awaited()
         scanner._confirm_stop.assert_awaited()
         camera.close.assert_awaited_once()
@@ -537,6 +540,12 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     assert trace["target_rebases"] == 3
     assert trace["target_predictions"] == 4
     assert trace["navigation_prediction_attempts"] == scanner.checkpoint["navigation_prediction_attempts"]
+    updates = trace["navigation_target_updates"]
+    if reuse.startswith("target_history"):
+        assert updates and updates[0]["reason"] == "started"
+        assert all("observation_age_seconds" in update for update in updates)
+    else:
+        assert updates == []
     assert trace["error_code"] is None
     initial = trace["navigation_observation_timings"][0]
     assert initial["stage"] == "initial_localization"
@@ -747,7 +756,8 @@ def test_default_speed_preparation_keeps_the_existing_coarse_pulse_bound(duratio
     body = dict(revision=2, home={"x": 0, "z": 0}, target={"x": 1, "z": 0},
         velocity_probe={"axis": "pan", "direction": 1, "speed": .1, "duration_seconds": duration})
     if duration > .6:
-        with pytest.raises(ValueError): QualifyAttention(**body)
+        with pytest.raises(ValueError):
+            QualifyAttention(**body)
     else:
         assert QualifyAttention(**body).velocity_probe.duration_seconds == duration
 

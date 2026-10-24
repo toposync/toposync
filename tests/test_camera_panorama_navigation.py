@@ -487,6 +487,17 @@ def test_velocity_qualification_updates_default_gain_only_after_observed_success
         assert result["duration_seconds"] == duration
         assert result["capture_evidence"] == {"sequence": 2}
         assert result["speed"] == speed and result["direction"] == -1
+    command = navigator.trace[-1]
+    assert command["response_before"]["capture_evidence"] == {"sequence": 1}
+    assert command["response_before"]["rotation_matrix"] == np.eye(3).tolist()
+    if failure != "cancel":
+        assert command["response_after"]["capture_evidence"] == {"sequence": 2}
+        observed["capture_evidence"]["sequence"] = 999
+        assert command["response_after"]["capture_evidence"] == {"sequence": 2}
+    else:
+        assert "response_after" not in command
+    baseline["capture_evidence"]["sequence"] = 998
+    assert command["response_before"]["capture_evidence"] == {"sequence": 1}
     assert callable(calls[0][3].pop("frame_observer"))
     assert calls == [("pan", -1, duration, {"speed": speed, "expected_frame": baseline} if speed > .1 else {})]
     assert navigator.response["pan"] == pytest.approx([-.008 / duration, 0.] if speed == .1 and not failure else [.1, .2])
@@ -2931,6 +2942,10 @@ def test_reference_direction_only_selects_short_probe_and_arrival_is_measured():
     assert navigator.pulses == [("tilt", -.12)]
     assert result["verified"] and result["measurement"]["center_error_pixels"] <= 12
     assert scanner.checkpoint["navigation_step"]["reference_probe_direction"] == -1
+    assert scanner.checkpoint["navigation_step"]["response_before"]["rotation_matrix"] == np.eye(3).tolist()
+    assert navigator.trace[-1]["response_after"]["rotation_matrix"] == navigator.rotation.tolist()
+    navigator.rotation[:] = 0
+    assert navigator.trace[-1]["response_after"]["rotation_matrix"] != navigator.rotation.tolist()
 
 
 @pytest.mark.parametrize("recovers", [True, False])
@@ -4039,3 +4054,43 @@ def test_prediction_diagnostic_replays_original_inputs_and_stays_bounded(monkeyp
     motion.samples[-1][2][:] = 0
     motion.observe(None, None, now)
     assert json.loads(json.dumps(records[-1], allow_nan=False)) == saved
+
+
+@pytest.mark.parametrize("failure", [None, "cancel", "unconfirmed", "precondition"])
+def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure):
+    import time
+    def previous_guard():
+        return None
+    camera = SimpleNamespace(dispatch_guard=previous_guard)
+    evidence = {"command_outcome": "unconfirmed" if failure == "unconfirmed" else "accepted",
+                "command_receipt": {"command_id": "current"}, "stop_command_accepted": True}
+    async def pulse(*args, **options):
+        if failure == "precondition":
+            raise PanoramaCaptureError("correction_precondition_changed")
+        scanner.last_movement_observation = evidence
+        if failure == "cancel":
+            raise asyncio.CancelledError()
+        if failure == "unconfirmed":
+            raise PanoramaCaptureError("movement_unconfirmed")
+        return {"frame": {"received_monotonic": time.monotonic()}, "stable": True}
+    scanner = SimpleNamespace(camera=camera, last_frame={"received_monotonic": time.monotonic()},
+        checkpoint={}, _check=lambda: None, _persist=AsyncMock(), _pulse=pulse,
+        last_movement_observation={"command_receipt": {"command_id": "previous"}},
+        capabilities={"velocity_supported": True}, physical_state="stopped")
+    navigator = VisualNavigator(scanner, None)
+    navigator.dispatch_guard = lambda: None
+    if failure:
+        with pytest.raises(asyncio.CancelledError if failure == "cancel" else PanoramaCaptureError):
+            asyncio.run(navigator._pulse("pan", .12))
+    else:
+        asyncio.run(navigator._pulse("pan", .12))
+    assert camera.dispatch_guard is previous_guard
+    record = navigator.trace[-1]
+    if failure == "precondition":
+        assert "movement_observation" not in record
+    else:
+        assert record["movement_observation"] == evidence
+        evidence["command_receipt"]["command_id"] = "mutated"
+        assert record["movement_observation"]["command_receipt"]["command_id"] == "current"
+    assert "response_after" not in record
+    assert record.get("response_qualified") is not True

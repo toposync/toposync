@@ -2350,6 +2350,7 @@ class _Scan:
         ]
         self.capabilities: dict = {}
         self.last_frame: dict | None = None
+        self.last_movement_observation: dict | None = None
         self.last_pose: dict = {}
         self.saved_return: dict | None = self.checkpoint.get("return")
         self.physical_state = "unknown"
@@ -3366,6 +3367,7 @@ class _Scan:
         attempt_seconds: float = ATTEMPT_SECONDS,
     ) -> dict:
         """Observe the actual movement concurrently with its controller command."""
+        self.last_movement_observation = None
         self._check(budget=not self.returning)
         if observation_guard is not None:
             observation_guard()
@@ -4489,6 +4491,16 @@ class _Scan:
                     # Optional inspection must not mask the movement failure;
                     # Stop and command cleanup have already completed above.
                     diagnostic.value["terminal_scene_status"] = "unavailable"
+            # Bind the finished attempt, including uncertain commands, without retaining images.
+            self.last_movement_observation = copy.deepcopy({
+                **{key: diagnostic.value[key] for key in (
+                    "command_receipt", "command_outcome", "command_failure_code", "stop_receipt",
+                    "stop_command_accepted", "physical_state", "outcome", "requested_velocity",
+                ) if key in diagnostic.value},
+                "baseline": {key: baseline.get(key) for key in (
+                    "capture_instance", "generation", "sequence", "received_monotonic",
+                )},
+            })
             if self.returning:
                 self._last_return_replay = diagnostic
             replay_started = time.monotonic()

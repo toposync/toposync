@@ -111,6 +111,16 @@ async def _arrival_stop_is_current(
     return current is True and 0 <= time.monotonic() - received <= 1.0
 
 
+def _response_frame_observation(located: dict, frame: dict | None) -> dict:
+    """Keep the exact image identity used for the response, without certifying a causal pair."""
+    frame = frame or {}
+    return {
+        "rotation_matrix": np.asarray(located["rotation_matrix"]).tolist(),
+        "capture_evidence": deepcopy(frame.get("capture_evidence", {})),
+        "frame_received_monotonic": frame.get("received_monotonic"),
+    }
+
+
 def reference_probe_observations(model: dict, photographs: list, commands: list, attempts: list) -> list:
     """Recover command direction, never motor gain, from causal reference pairs."""
     if not isinstance(commands, list) or not isinstance(attempts, list):
@@ -1573,6 +1583,7 @@ class VisualNavigator:
                 raise _ExpiredQualifiedFrame()
             raise PanoramaCaptureError("panorama_frame_not_recent")
         self.commands += 1
+        self.scanner.last_movement_observation = None
         self.last_pulse_stationary = False
         self.last_pulse_feedback_stop = None
         self.last_pulse_match = {}
@@ -1649,6 +1660,9 @@ class VisualNavigator:
                 self.scanner.camera.dispatch_guard = previous_guard
             if motion_observations is not None:
                 await motion_observations.close()
+            movement = getattr(self.scanner, "last_movement_observation", None)
+            if movement is not None:
+                self.trace[-1]["movement_observation"] = deepcopy(movement)
         self.scanner.last_frame = result.get("observation_frame", result["frame"])
         self.scanner.last_pose = result.get("pose", {})
         updates = result.get("motion_velocity_updates", [])
@@ -1691,9 +1705,11 @@ class VisualNavigator:
         amount = direction * duration_seconds
         self.scanner.checkpoint["navigation_step"] = {"kind": "velocity_qualification",
             "response_qualified": False, "axis": axis, "speed": speed, "direction": direction,
-            "qualified_duration_limit_seconds": duration_limit}
+            "qualified_duration_limit_seconds": duration_limit,
+            "response_before": _response_frame_observation(located, self.scanner.last_frame)}
         await self._pulse(axis, amount, speed=speed)
         after = await self.locate()
+        self.trace[-1]["response_after"] = _response_frame_observation(after, self.scanner.last_frame)
         updated = self._error(target, after)
         delta = updated - before
         pixel_delta = self._response_pixel_delta(before, updated)
@@ -2198,6 +2214,7 @@ class VisualNavigator:
                 "observed_target_ray": np.asarray(ray).tolist(),
                 "prediction": prediction,
                 "before_error_radians": before.tolist(),
+                "response_before": _response_frame_observation(located, measured_frame),
                 "planning_error_radians": error.tolist(),
                 "planning_response": self.response[axis].tolist() if axis in self.response else None,
                 "fine_control": fine_control,
@@ -2309,6 +2326,7 @@ class VisualNavigator:
             self.trace[-1]["response_equivalent_amount"] = amount
             expired_measurements = 0
             after = await self.locate()
+            self.trace[-1]["response_after"] = _response_frame_observation(after, self.scanner.last_frame)
             cycle_seconds = time.monotonic() - pulse_started
             updated = self._error(target, after)
             response = (updated - before) / amount

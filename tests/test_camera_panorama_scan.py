@@ -11465,3 +11465,43 @@ def test_direct_following_envelope_rejects_invalid_initial_vector_before_transpo
             frame_observer=lambda _: None, observation_guard=lambda: None,
             motion_stop_requested=lambda: None, motion_velocity_update=lambda _: None))
     assert not camera.events
+
+
+@pytest.mark.parametrize("unconfirmed", [False, True])
+def test_movement_observation_binds_receipts_and_clears_previous_attempt(tmp_path, monkeypatch, unconfirmed):
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+
+    async def scenario():
+        await camera.acquire()
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+        async def command():
+            if unconfirmed:
+                raise PanoramaCaptureError("movement_unconfirmed")
+            await camera.move_velocity(pan=.2, timeout_s=.5)
+            return {"command_id": "current-command", "command_kind": "continuous_move",
+                    "accepted": True, "stale_after_execution": False}
+        if unconfirmed:
+            with pytest.raises(PanoramaCaptureError, match="movement_unconfirmed"):
+                await scanner._move(command, duration=.5)
+        else:
+            await scanner._move(command, duration=.5)
+        evidence = scanner.last_movement_observation
+        assert evidence["command_outcome"] == ("unconfirmed" if unconfirmed else "accepted")
+        assert evidence["baseline"]["capture_instance"] == camera.capture_instance
+        assert evidence["baseline"]["sequence"] > 0
+        assert "image" not in evidence["baseline"]
+        assert evidence["stop_command_accepted"] is True
+        if unconfirmed:
+            assert "command_receipt" not in evidence
+        else:
+            assert evidence["command_receipt"]["command_id"] == "current-command"
+            scanner.checkpoint["diagnostics"]["attempts"][-1]["command_receipt"]["command_id"] = "changed"
+            assert evidence["command_receipt"]["command_id"] == "current-command"
+        async def unavailable_frame():
+            raise PanoramaCaptureError("capture_unavailable")
+        camera.frame = unavailable_frame
+        with pytest.raises(PanoramaCaptureError, match="capture_unavailable"):
+            await scanner._move(command, duration=.5)
+        assert scanner.last_movement_observation is None
+    asyncio.run(scenario())

@@ -1553,8 +1553,12 @@ class ImageCropRuntime(TransformOperatorRuntime):
         if not isinstance(boxes, (list, tuple)):
             history.clear()
             return full, "invalid_motion"
-        # The gate retains at most six blobs; saturation may hide another moving object.
-        if len(boxes) >= 6:
+        # Legacy producers do not distinguish a full list from discarded moving objects.
+        truncated = motion.get("bboxes_truncated")
+        if truncated is not None and type(truncated) is not bool:
+            history.clear()
+            return full, "invalid_motion"
+        if truncated or len(boxes) > 6 or (len(boxes) == 6 and truncated is None):
             history.clear()
             return full, "distributed_motion"
         current = []

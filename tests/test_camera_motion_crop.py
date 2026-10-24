@@ -194,6 +194,7 @@ def test_motion_gate_provenance_and_detector_projection_use_one_inference(boxes)
             == original.artifacts["main"].metadata["image_geometry"]
         )
         assert emitted.payload["motion"]["capture_evidence"] == original.payload["capture_evidence"]
+        assert emitted.payload["motion"]["bboxes_truncated"] is False
         crop = runtime()
         await crop.process_packet(original, Context())
         current = packet(10.2, boxes)
@@ -435,3 +436,24 @@ def test_small_motion_pipeline_keeps_gate_closed_and_preserves_source_coordinate
         assert output.metadata["motion_gate_open"] is False
 
     asyncio.run(scenario())
+
+
+def test_exactly_six_complete_regions_are_not_treated_as_discarded_regions():
+    boxes = (
+        (0.02, 0.02, 0.04, 0.04), (0.9, 0.02, 0.92, 0.04),
+        (0.02, 0.9, 0.04, 0.92), (0.9, 0.9, 0.92, 0.92),
+        (0.48, 0.02, 0.5, 0.04), (0.48, 0.9, 0.5, 0.92),
+    )
+    crop = runtime()
+    first = packet(10, boxes)
+    first.payload["motion"]["bboxes_truncated"] = False
+    assert crop._motion_region(first, "main", 1920, 1080)[1] == "global_observation"
+    current = packet(10.2, boxes)
+    current.payload["motion"]["bboxes_truncated"] = False
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "motion"
+    current.payload["motion"]["bboxes_truncated"] = True
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "distributed_motion"
+    del current.payload["motion"]["bboxes_truncated"]
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "distributed_motion"
+    current.payload["motion"]["bboxes_truncated"] = "false"
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "invalid_motion"

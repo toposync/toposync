@@ -264,7 +264,7 @@ def test_onvif_window_is_not_blocked_by_local_motion_filter(monkeypatch):
         packet.metadata["onvif_gate_open"] = True
         runtime = operators.MotionGateRuntime({"emit_when_idle": False, "hold_seconds": 0}, PipelineRuntimeDependencies())
         async def blocking(*args, **kwargs):
-            return SimpleNamespace(active=False, score=0, bboxes01=[], last_latency_ms=0, fps=5)
+            return SimpleNamespace(active=False, score=0, bboxes01=[], bboxes_truncated=False, last_latency_ms=0, fps=5)
         context.run_blocking = blocking
         result = await runtime.process_packet(packet, context)
         assert len(result) == 1 and result[0].metadata["motion_gate_open"] is True

@@ -65,3 +65,16 @@ def test_filtered_noise_does_not_become_a_global_motion_region():
     result = detector.process(changed)
     assert result.active is True
     assert result.bboxes01 == ()
+
+
+def test_motion_region_limit_reports_actual_truncation():
+    for count in (6, 7):
+        first = np.zeros((2160, 3840, 3), dtype=np.uint8)
+        changed = first.copy()
+        for index in range(count):
+            changed[600:650, 100 + index * 400:140 + index * 400] = 255
+        detector = MotionDetector()
+        detector.process(first)
+        result = detector.process(changed)
+        assert len(result.bboxes01) == 6
+        assert result.bboxes_truncated is (count > 6)

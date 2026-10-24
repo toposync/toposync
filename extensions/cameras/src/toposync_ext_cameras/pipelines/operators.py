@@ -266,6 +266,11 @@ def _motion_gate_expression_hints() -> list[Any]:
             description="Normalized motion bounding boxes.",
         ),
         payload_path_hint(
+            "payload.motion.bboxes_truncated",
+            value_type="boolean",
+            description="Whether the motion region limit discarded additional regions.",
+        ),
+        payload_path_hint(
             "payload.motion.latency_ms",
             value_type="number",
             description="Motion detector latency in milliseconds.",
@@ -2470,6 +2475,7 @@ class MotionGateRuntime(TransformOperatorRuntime):
             "active": bool(motion.active),
             "score": float(motion.score),
             "bboxes01": [list(bbox) for bbox in motion.bboxes01],
+            "bboxes_truncated": motion.bboxes_truncated,
             "latency_ms": float(motion.last_latency_ms),
             "fps": float(motion.fps),
             "hold_active": now <= hold_until,

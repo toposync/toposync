@@ -1816,7 +1816,8 @@ class PanoramaService:
                         evidence["velocity_probe"] = velocity_evidence
                     # Qualification must also restore its starting view; its home may differ.
                     if scanner.saved_return:
-                        await scanner._restore(maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
+                        await scanner._restore(maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
+                            direction_provider=navigator.return_probe_direction)
                     else:
                         await navigator.aim(scanner.checkpoint["visual_original_ray"], maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
                         comparison = await asyncio.to_thread(_match,

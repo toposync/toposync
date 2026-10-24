@@ -9215,7 +9215,8 @@ class _Scan:
                 self.checkpoint["restored_return_epoch"] = epoch_value
         return comparison
 
-    async def _restore(self, *, maximum_error_pixels: float = 3) -> None:
+    async def _restore(self, *, maximum_error_pixels: float = 3,
+                       direction_provider: Callable[[str, dict, dict], Awaitable[int | None]] | None = None) -> None:
         from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
         if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             raise PanoramaCaptureError("invalid_target")
@@ -9471,7 +9472,8 @@ class _Scan:
             if visual_return:
                 from .panorama_navigation import correct_reference
 
-                result = await correct_reference(self, reference, result, maximum_error_pixels=maximum_error_pixels)
+                result = await correct_reference(self, reference, result, maximum_error_pixels=maximum_error_pixels,
+                    **({"direction_provider": direction_provider} if direction_provider is not None else {}))
             absolute_trace_value = self.checkpoint.get("absolute_return_corrections", [])
             absolute_trace = absolute_trace_value if isinstance(absolute_trace_value, list) else []
             self.checkpoint["absolute_return_corrections"] = absolute_trace

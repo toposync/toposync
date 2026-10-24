@@ -2276,7 +2276,10 @@ def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
 
     visual_calls = []
 
-    async def visual_finish(owner, reference, result, *, maximum_error_pixels):
+    provider = object()
+
+    async def visual_finish(owner, reference, result, *, maximum_error_pixels, direction_provider):
+        assert direction_provider is provider
         assert maximum_error_pixels == 3
         visual_calls.append((owner, result))
         return result
@@ -2288,7 +2291,7 @@ def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
     scanner._absolute = forbidden_absolute
     monkeypatch.setattr(panorama_navigation, "correct_reference", visual_finish)
 
-    asyncio.run(scanner._restore())
+    asyncio.run(scanner._restore(direction_provider=provider))
 
     assert _event_names(camera).count("return") == 1
     assert len(visual_calls) == 1

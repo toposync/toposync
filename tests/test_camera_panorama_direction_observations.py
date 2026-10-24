@@ -289,3 +289,146 @@ def test_unmodeled_axis_cannot_be_hidden_in_the_velocity_receipt():
     record = command()
     record["movement_observation"]["requested_velocity"]["roll"] = 0.2
     assert navigation_probe_observations([record], now=120.0) == []
+
+
+@pytest.mark.parametrize("scale,distortion", [(1, []), (2, [-0.1, 0.01, 0, 0, 0])])
+@pytest.mark.parametrize("shift", [30.0, -30.0])
+@pytest.mark.parametrize("axis,motor_sign", [("pan", 1), ("pan", -1), ("tilt", 1), ("tilt", -1)])
+def test_return_direction_uses_same_optics_and_image_correspondence(monkeypatch, scale, distortion, shift, axis, motor_sign):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("toposync_ext_cameras.panorama_navigation.time.monotonic", lambda: 120.0)
+    frame = {"image": np.zeros((540 * scale, 960 * scale, 3), np.uint8), "received_monotonic": 119.9,
+        "capture_evidence": {"capture_instance": "stream", "generation": 1, "sequence": 100}}
+    lens = {"width": 960 * scale, "height": 540 * scale, "fx": 800 * scale, "fy": 810 * scale,
+        "cx": 480 * scale, "cy": 270 * scale, "distortion": distortion}
+    scanner = SimpleNamespace(last_frame=frame, physical_state="stopped")
+    navigator = VisualNavigator(scanner, SimpleNamespace(lens=lens, probe_observations=[]))
+    navigator.trace = [command(0), command(1)]
+    for index, record in enumerate(navigator.trace):
+        record["axis"], record["amount"] = axis, motor_sign * .24
+        record["movement_observation"]["requested_velocity"] = {axis: motor_sign * .1}
+        step = np.array([0., .04, 0.]) if axis == "pan" else np.array([-.04, 0., 0.])
+        record["response_before"]["rotation_matrix"] = cv2.Rodrigues(step * index)[0].tolist()
+        record["response_after"]["rotation_matrix"] = cv2.Rodrigues(step * (index + 1))[0].tolist()
+    navigator._locate_current = AsyncMock(return_value={"rotation_matrix": np.eye(3)})
+    matching = {"verified": True, "support_scope": "distributed_scene", "overlap": .98,
+        "analysis_size": [960, 540], "homography": [[1, 0, shift if axis == "pan" else 0], [0, 1, shift if axis == "tilt" else 0], [0, 0, 1]]}
+    assert asyncio.run(navigator.return_probe_direction(axis, frame, matching)) == motor_sign * int(np.sign(shift))
+    assert navigator.response == {} and navigator.direction_responses == {} and navigator.commands == 0
+
+
+@pytest.mark.parametrize("failure", ["expired", "future", "moving", "changed_frame", "capture", "generation",
+    "sequence", "history_age", "single", "overlap", "scope", "singular", "size", "outside", "lens", "localization", "slow_localization", "transformed_frame"])
+def test_return_direction_refuses_unbound_or_weak_evidence(monkeypatch, failure):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+
+    monkeypatch.setattr("toposync_ext_cameras.panorama_navigation.time.monotonic", lambda: 120.0)
+    frame = {"image": np.zeros((540, 960, 3), np.uint8), "received_monotonic": 119.9,
+        "capture_evidence": {"capture_instance": "stream", "generation": 1, "sequence": 100}}
+    lens = {"width": 960, "height": 540, "fx": 800, "fy": 810, "cx": 480, "cy": 270}
+    scanner = SimpleNamespace(last_frame=frame, physical_state="stopped")
+    navigator = VisualNavigator(scanner, SimpleNamespace(lens=lens, probe_observations=[]))
+    navigator.trace = [command(0), command(1)]
+    navigator._locate_current = AsyncMock(return_value={"rotation_matrix": np.eye(3)})
+    matching = {"verified": True, "support_scope": "distributed_scene", "overlap": .98,
+        "analysis_size": [960, 540], "homography": [[1, 0, 0], [0, 1, 30], [0, 0, 1]]}
+    if failure in {"expired", "future"}:
+        frame["received_monotonic"] = 118 if failure == "expired" else 121
+    elif failure == "moving":
+        scanner.physical_state = "moving"
+    elif failure == "changed_frame":
+        async def changed():
+            scanner.last_frame = dict(frame)
+            return {"rotation_matrix": np.eye(3)}
+        navigator._locate_current.side_effect = changed
+    elif failure == "capture":
+        frame["capture_evidence"]["capture_instance"] = "other"
+    elif failure == "generation":
+        frame["capture_evidence"]["generation"] = 2
+    elif failure == "sequence":
+        frame["capture_evidence"]["sequence"] = 1
+    elif failure == "history_age":
+        monkeypatch.setattr("toposync_ext_cameras.panorama_navigation.time.monotonic", lambda: 500.0)
+        frame["received_monotonic"] = 499.9
+    elif failure == "single":
+        navigator.trace.pop()
+    elif failure == "overlap":
+        matching["overlap"] = .84
+    elif failure == "scope":
+        matching["support_scope"] = "localized_command_transition"
+    elif failure == "singular":
+        matching["homography"] = np.zeros((3, 3)).tolist()
+    elif failure == "size":
+        matching["analysis_size"] = [960, 100]
+    elif failure == "outside":
+        matching["homography"][1][2] = 1000
+    elif failure == "lens":
+        lens["width"] = 1920
+    elif failure == "transformed_frame":
+        frame["image_geometry"] = {"source_size": [960, 540], "transform": [[1, 0, 200], [0, 1, 0], [0, 0, 1]]}
+    elif failure == "localization":
+        navigator._locate_current.side_effect = PanoramaCaptureError("panorama_visual_localization_failed")
+    elif failure == "slow_localization":
+        async def slow():
+            monkeypatch.setattr("toposync_ext_cameras.panorama_navigation.time.monotonic", lambda: 121.0)
+            return {"rotation_matrix": np.eye(3)}
+        navigator._locate_current.side_effect = slow
+    if failure in {"expired", "future", "moving", "changed_frame", "localization", "slow_localization"}:
+        with pytest.raises(PanoramaCaptureError):
+            asyncio.run(navigator.return_probe_direction("tilt", frame, matching))
+    else:
+        assert asyncio.run(navigator.return_probe_direction("tilt", frame, matching)) is None
+
+
+@pytest.mark.parametrize("mode", ["continuous", "relative", "rejected", "exhausted", "uncertain", "cancelled", "wrong_direction"])
+def test_return_direction_cannot_extend_budget_or_replace_image_validation(monkeypatch, mode):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    frame = {"image": np.zeros((2, 2), np.uint8)}
+    pulses = []
+    checkpoint = {}
+    if mode == "rejected":
+        checkpoint["return_correction_state"] = "rejected"
+    if mode == "exhausted":
+        checkpoint["return_correction_commands"] = [{"state": "observed"}] * navigation.MAXIMUM_FINE_CORRECTIONS
+    provider = AsyncMock(return_value=-1)
+    if mode == "cancelled":
+        provider.side_effect = asyncio.CancelledError()
+    if mode == "uncertain":
+        provider.return_value = None
+
+    def match(*args):
+        shift = (30 if mode == "wrong_direction" else 0) if pulses else 20
+        return {"verified": True, "overlap": .98, "displacement": shift, "shift_x": 0, "shift_y": shift}
+
+    async def pulse(axis, direction, amount, **kwargs):
+        pulses.append((axis, direction, amount))
+        assert kwargs["expected_frame"] is frame
+        return {"frame": frame}
+
+    monkeypatch.setattr(navigation, "_match", match)
+    scanner = SimpleNamespace(checkpoint=checkpoint, physical_state="stopped", _pulse=pulse,
+        capabilities={"axes": {"tilt": True}, "velocity_supported": mode != "relative"})
+    operation = navigation.correct_reference(scanner, frame["image"], {"frame": frame}, direction_provider=provider)
+    if mode == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(operation)
+        assert not pulses
+    else:
+        asyncio.run(operation)
+        if mode in {"rejected", "exhausted"}:
+            assert not pulses
+            provider.assert_not_awaited()
+        else:
+            guided = mode in {"continuous", "wrong_direction"}
+            assert pulses == [("tilt", -1 if guided else 1, .08)]
+            assert checkpoint["return_correction_state"] == ("rejected" if mode == "wrong_direction" else "complete")
+            assert checkpoint["return_corrections"][0]["reference_probe_direction"] == (-1 if guided else None)
+            if mode == "relative":
+                provider.assert_not_awaited()

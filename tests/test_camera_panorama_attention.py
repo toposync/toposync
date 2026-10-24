@@ -1233,7 +1233,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     scanner._save_original_destination = AsyncMock(side_effect=save_original)
     scanner._restore = AsyncMock(side_effect=restore)
     scanner._confirm_stop = AsyncMock(side_effect=stop)
-    navigator = SimpleNamespace(commands=0, response={})
+    navigator = SimpleNamespace(commands=0, response={}, return_probe_direction=AsyncMock(return_value=-1))
     destinations = []
 
     async def aim(ray, **kwargs):
@@ -1338,6 +1338,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
             assert destinations[-1] == [1, 0, 0]
             camera.remove_return.assert_not_awaited()
         else:
+            scanner._restore.assert_awaited_once_with(maximum_error_pixels=12,
+                direction_provider=navigator.return_probe_direction)
             camera.remove_return.assert_awaited_once_with({'kind': 'preset', 'token': 'owned'})
     else:
         with pytest.raises(asyncio.CancelledError if outcome == 'cancel' else HTTPException):

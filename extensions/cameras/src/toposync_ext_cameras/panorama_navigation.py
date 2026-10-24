@@ -10,7 +10,7 @@ import asyncio
 import time
 from collections import deque
 from copy import deepcopy
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import numpy as np
 
@@ -1911,17 +1911,59 @@ class VisualNavigator:
             raise _ExpiredQualifiedFrame()
         return result
 
-    def _probe_plan(self, target, located, axes, error, near):
-        axis = max(axes, key=lambda name: abs(error[0 if name == "pan" else 1]))
+    def _probe_direction(self, axis, target, located):
         current = frame_identity((getattr(self.scanner, "last_frame", None) or {}).get("capture_evidence"))
         observed = navigation_probe_observations(self.trace, now=time.monotonic())
         observed = [item for item in observed if current is not None
             and (item["capture_instance"], item["generation"]) == current[:2]
             and item["after_sequence"] <= current[2]]
-        direction = reference_probe_direction(
+        return reference_probe_direction(
             axis, np.asarray(target), np.asarray(located["rotation_matrix"]),
             getattr(self.localizer, "probe_observations", []) + observed,
         )
+
+    async def return_probe_direction(self, axis: str, frame: dict, matching: dict) -> int | None:
+        """Orient a return probe from the same stopped image, without transferring gains."""
+        if self.scanner.physical_state != "stopped":
+            raise PanoramaCaptureError("stop_unconfirmed")
+        if (frame is not self.scanner.last_frame
+                or not 0 <= time.monotonic() - frame.get("received_monotonic", 0) <= 1):
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+        # Return photographs are full source rasters; transformed detector crops are not optical references.
+        if (frame.get("image_geometry") is not None or matching.get("verified") is not True
+                or matching.get("support_scope") != "distributed_scene"
+                or not .85 <= (_finite(matching.get("overlap")) or -1) <= 1):
+            return None
+        located = await self._locate_current()
+        # Localization cannot replace the frame whose independent return error was measured.
+        if (frame is not self.scanner.last_frame
+                or not 0 <= time.monotonic() - frame.get("received_monotonic", 0) <= 1):
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+        try:
+            lens = self.localizer.lens
+            size = np.asarray(matching["analysis_size"], dtype=float)
+            source_size = np.asarray([lens["width"], lens["height"]], dtype=float)
+            matrix = np.asarray(matching["homography"], dtype=float)
+            if (size.shape != (2,) or matrix.shape != (3, 3)
+                    or not np.isfinite(np.r_[size, source_size, matrix.ravel()]).all()
+                    or np.any(size <= 0) or np.any(source_size <= 0)
+                    or tuple(source_size) != frame["image"].shape[1::-1]
+                    or not np.isclose(size[0] / source_size[0], size[1] / source_size[1], atol=1 / min(source_size), rtol=0)
+                    or abs(np.linalg.det(matrix)) < 1e-12):
+                return None
+            centre = np.asarray([lens["cx"], lens["cy"]]) * size / source_size
+            projected = matrix @ np.r_[centre, 1.]
+            if not np.isfinite(projected).all() or projected[2] <= 1e-9:
+                return None
+            pixel = projected[:2] / projected[2] * source_size / size
+            ray = image_pixel_to_ray(*pixel, lens, rotation_matrix=located["rotation_matrix"])
+            return self._probe_direction(axis, ray, located)
+        except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
+            return None
+
+    def _probe_plan(self, target, located, axes, error, near):
+        axis = max(axes, key=lambda name: abs(error[0 if name == "pan" else 1]))
+        direction = self._probe_direction(axis, target, located)
         amount = self.probe_durations.get(axis, DEFAULT_NAVIGATION_PROBE_SECONDS) * (direction if direction is not None else 1)
         from .panorama_approach import approach_pulse
         approximation = getattr(self.localizer, "approach", {})
@@ -2567,7 +2609,8 @@ class VisualNavigator:
         }
 
 
-async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict, *, maximum_error_pixels: float = 3) -> dict:
+async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict, *, maximum_error_pixels: float = 3,
+                            direction_provider: Callable[[str, dict, dict], Awaitable[int | None]] | None = None) -> dict:
     """Use the remaining shared return budget for visually observed pulses."""
     if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
         raise PanoramaCaptureError("invalid_target")
@@ -2679,6 +2722,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         amount = 0.0
         command_kind = "probe"
         outbound_seed: dict[str, Any] | None = None
+        probe_direction = None
         # Once a probe has measured an axis, consume that information before
         # probing another unknown sign. This is coordinate descent over the
         # observed local Jacobian and prevents a sequence of unrelated blind
@@ -2743,12 +2787,17 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                     missing,
                     key=lambda name: abs(residual[0 if name == "pan" else 1]),
                 )
-                amount = 0.08
+                if direction_provider is not None and scanner.capabilities.get("velocity_supported") is True:
+                    probe_direction = await direction_provider(axis, result["frame"], comparison)
+                    if type(probe_direction) is not int or probe_direction not in (-1, 1):
+                        probe_direction = None
+                amount = 0.08 * (probe_direction if probe_direction is not None else 1)
                 command_kind = "probe"
         if (trace and _small_return_probe(trace[-1], return_epoch)
                 and sum(_small_return_probe(item, return_epoch) for item in trace) == 1
                 and trace[-1]["axis"] in missing):
             axis, amount, command_kind = trace[-1]["axis"], trace[-1]["amount"], "probe"
+            probe_direction = None
         if axis is None:
             break
         direction = 1 if amount > 0 else -1
@@ -2822,6 +2871,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 else None
             ),
             "outbound_seed": outbound_seed,
+            "reference_probe_direction": probe_direction,
             "return_epoch": return_epoch,
             "expected_frame_evidence": dict(
                 result["frame"].get("capture_evidence", {})

@@ -1,5 +1,22 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Direção compartilhada no retorno da qualificação — 24/10/2026
+
+A qualificação transmite ao retorno o seletor direcional do mesmo navegador.
+O refinamento pode escolher o sentido da primeira sondagem contínua usando
+correspondência distribuída com a fotografia original, localização do mesmo
+quadro recente e óptica vinculada. A projeção usa o modelo de lente existente;
+não pressupõe sinais de pan/tilt, coordenadas nativas ou uma lente adicional.
+Duração, ganho, orçamento e verificação final continuam próprios do retorno.
+
+A indicação não autoriza retorno relativo, não substitui uma resposta já medida
+e não reabre registros rejeitados ou orçamento esgotado. Mudança de quadro,
+expiração ou falha de localização interrompem o caminho. Evidência insuficiente
+não é promovida a indicação direcional. O compartilhamento é da mesma operação;
+transferência entre sessões e custo físico da localização continuam pendentes.
+Testes de contrato com sinais invertidos e ópticas diferentes não certificam
+recuperação da Frente, seguimento móvel ou outras marcas.
+
 ## Direção local a partir de comandos observados — 24/10/2026
 
 O navegador compartilhado pode orientar uma sondagem com duas respostas

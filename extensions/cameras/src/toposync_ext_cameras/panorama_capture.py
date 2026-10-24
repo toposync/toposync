@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Callable
 
 import numpy as np
 
-from .capture_service import CameraCaptureRequest
+from .capture_service import CameraCaptureRequest, navigation_capture_fps
 from .onvif.reolink_cgi import ReolinkCgiClient
 from .ptz_controller import PtzControlError, PtzFailureCode, PtzFailureStage
 from .settings import (
@@ -704,10 +704,10 @@ class PanoramaCamera:
                 rtsp_url=uri, username=self._client.username, password=self._client.password,
             )
         # Keep snapshot consumers from replacing the decoder during a physical observation.
-        source_fps = _finite(self._source.get("video", {}).get("fps")) or 5.0
+        source_fps = navigation_capture_fps(self._source.get("video", {}).get("fps"))
         request = CameraCaptureRequest(
             owner_id=f"panorama:{self.owner_id}", camera_id=self.camera_id,
-            source_id=self.source_id, fps=max(12.0, min(60.0, source_fps)), **parameters,
+            source_id=self.source_id, fps=source_fps, **parameters,
         )
         try:
             self._capture_lease = await self.capture_service.open(request, self.dependencies)

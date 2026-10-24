@@ -17,6 +17,7 @@ from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness
 from toposync.runtime.pipelines.runtime import Packet
 from toposync_ext_cameras.panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+from toposync_ext_cameras.capture_service import navigation_capture_fps
 
 from .models import (
     AttentionIntent,
@@ -2302,7 +2303,7 @@ class PtzAttentionController:
             raise _CampaignExpiredError("campaign_expired")
 
         if effective_mode(profile) == "live_panorama" and not runtime.capture_owner_id and all(
-            self.has_service(service) for service in ("cameras.capture.open", "cameras.capture.release_owner")
+            self.has_service(service) for service in ("cameras.capture.resolve", "cameras.capture.open", "cameras.capture.release_owner")
         ):
             runtime.capture_owner_id = f"ptz_attention_capture:{lease_id}:{runtime.fence}"
             runtime.capture_open_task = asyncio.create_task(
@@ -2312,10 +2313,16 @@ class PtzAttentionController:
 
     async def _open_session_capture(self, profile: AttentionProfile, owner_id: str) -> None:
         try:
+            resolved = await self.services.call("cameras.capture.resolve",
+                camera_id=profile.camera_id, source_id=profile.source_id)
+            if (not isinstance(resolved, dict) or resolved.get("camera_id") != profile.camera_id
+                    or resolved.get("source_id") != profile.source_id):
+                raise RuntimeError("Session capture source binding changed")
             # Match panorama navigation demand so closing a move does not restart the decoder.
             await self.services.call(
                 "cameras.capture.open", owner_id=owner_id,
-                camera_id=profile.camera_id, source_id=profile.source_id, fps=12.0,
+                camera_id=profile.camera_id, source_id=profile.source_id,
+                fps=navigation_capture_fps(resolved.get("fps")),
             )
         except Exception:
             _LOGGER.warning("PTZ attention capture warmup failed for profile=%s", profile.id, exc_info=True)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import threading
 
+import pytest
+
 from toposync_ext_cameras.processing.camera_hub import CameraHub
 
 
@@ -301,3 +303,71 @@ def test_upgrade_canceled_during_old_reader_cleanup_does_not_leak_new_consumer()
         assert all(reader.stopped for reader in readers[1:])
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('source_fps', [5., 12., 25., 60.])
+def test_attention_and_panorama_share_source_rate_without_observer(source_fps):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from toposync_ext_cameras.capture_service import CameraCaptureRequest
+    from toposync_ext_cameras.panorama_capture import PanoramaCamera
+    from toposync_ext_ptz_attention.controller import PtzAttentionController
+
+    async def scenario():
+        readers, leases = [], {}
+        def factory(*args, **kwargs):
+            reader = Reader(*args, **kwargs)
+            reader.capture_instance = f'reader-{len(readers)}'
+            readers.append(reader)
+            return reader
+        hub = CameraHub(frame_grabber_factory=factory)
+        async def open_capture(request, dependencies=None):
+            handle = await acquire(hub, request.fps or source_fps)
+            lease = SimpleNamespace(lease_id=str(len(readers)) + ':' + request.owner_id,
+                owner_id=request.owner_id, grabber=handle)
+            leases[lease.lease_id] = lease
+            return lease
+        async def release(identifier):
+            lease = leases.pop(identifier)
+            await hub.release(key='camera:front', grabber=lease.grabber)
+        async def call(service, **kwargs):
+            if service == 'cameras.capture.resolve':
+                assert kwargs['camera_id'] == 'camera' and kwargs['source_id'] == 'source'
+                return {'camera_id': 'camera', 'source_id': 'source', 'fps': source_fps}
+            if service == 'cameras.capture.open':
+                return await open_capture(CameraCaptureRequest(**kwargs))
+            if service == 'cameras.capture.release_owner':
+                for identifier, lease in list(leases.items()):
+                    if lease.owner_id == kwargs['owner_id']:
+                        await release(identifier)
+                return {'ok': True}
+            raise AssertionError(service)
+        analysis = await open_capture(CameraCaptureRequest(owner_id='analysis', fps=5))
+        controller = object.__new__(PtzAttentionController)
+        controller.services = SimpleNamespace(call=call)
+        profile = SimpleNamespace(id='profile', camera_id='camera', source_id='source')
+        await controller._open_session_capture(profile, 'attention')
+        navigation = PanoramaCamera(camera_id='camera', source_id='source', owner_id='navigation',
+            services=None, capture_service=SimpleNamespace(open=open_capture, release=release),
+            dependencies=None, resolve_onvif=AsyncMock())
+        navigation.discover = AsyncMock()
+        navigation._source = {'video': {'fps': source_fps}}
+        captures = []
+        for _ in range(3):
+            await navigation._open_frames()
+            captures.append(navigation._capture_lease.grabber.capture_instance)
+            assert navigation._capture_lease.grabber.target_fps == max(12., source_fps)
+            await release(navigation._capture_lease.lease_id)
+            navigation._capture_lease = None
+        await controller._release_session_capture(SimpleNamespace(capture_open_task=None, capture_owner_id='attention'))
+        await release(analysis.lease_id)
+        assert not leases and not await hub.snapshot() and all(reader.stopped for reader in readers)
+        assert len(set(captures)) == 1, 'Closing a navigation must not replace the session reader'
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('value,expected', [(None, 12.), (True, 12.), ('25', 12.), (float('nan'), 12.),
+    (float('inf'), 12.), (-5., 12.), (0., 12.), (5., 12.), (12., 12.), (25., 25.), (60., 60.), (90., 60.)])
+def test_navigation_capture_demand_is_bounded_and_source_dependent(value, expected):
+    from toposync_ext_cameras.capture_service import navigation_capture_fps
+    assert navigation_capture_fps(value) == expected

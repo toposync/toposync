@@ -1,5 +1,23 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Demanda de captura compartilhada durante atenção — 24/10/2026
+
+O consumidor de sessão e cada movimento usam a mesma política de frequência da
+fonte, limitada entre 12 e 60 quadros por segundo. A atenção resolve a fonte pelo
+serviço existente, confere câmera/fonte e usa o mesmo cálculo da navegação.
+Isso evita alternar o leitor entre 12 e 25/60 quadros por segundo ao encerrar
+cada movimento. São frequências solicitadas, não prova da cadência física.
+
+A preparação continua em tarefa cancelável; falha de resolução não impede Stop.
+Ao encerrar a sessão, os consumidores são liberados normalmente. Não se mantém
+captura artificial depois da liberação, nem se usa a frequência de um observador
+de diagnóstico como requisito do produto. A troca legítima de captura entre
+sessões ainda invalida a direção armazenada; não constitui continuidade de alvo.
+
+Reprodução integrada com leitores sintéticos demonstrou e corrigiu a troca em
+fontes de 25 e 60 quadros por segundo, preservando fontes de 5 e 12. Isso não
+certifica reação, enquadramento ou rastro no hardware.
+
 ## Direção compartilhada no retorno da qualificação — 24/10/2026
 
 A qualificação transmite ao retorno o seletor direcional do mesmo navegador.

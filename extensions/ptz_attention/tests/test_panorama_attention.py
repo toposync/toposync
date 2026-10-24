@@ -362,6 +362,9 @@ def environment(mode="shadow", qualified=False, failure=None, blocked=False):
 
     services.register("cameras.panorama.resolve_target", resolve)
     services.register("cameras.panorama.navigate_attention", navigate)
+    async def resolve_capture(**request):
+        return {"camera_id": "front", "source_id": "wide", "fps": 12.0}
+    services.register("cameras.capture.resolve", resolve_capture)
     store = AttentionStore(None)
     store.create_profile(panorama_profile(mode=mode))
     controller = PtzAttentionController(store=store, services=services, clock=clock)
@@ -426,7 +429,7 @@ async def test_session_capture_survives_navigation_and_is_released_at_session_en
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("opening", ["blocked", "failure"])
+@pytest.mark.parametrize("opening", ["failure", "blocked", "resolution_failure", "resolution_blocked", "wrong_source"])
 async def test_session_capture_open_failure_or_cancellation_does_not_delay_stop(opening):
     clock, camera, services, _, _, _, store, controller = environment(mode="live_panorama", qualified=True)
     released = []
@@ -444,13 +447,25 @@ async def test_session_capture_open_failure_or_cancellation_does_not_delay_stop(
         released.append(request)
         return {"ok": True}
 
+    if opening.startswith("resolution_") or opening == "wrong_source":
+        async def resolve_capture(**request):
+            if opening == "wrong_source":
+                return {"camera_id": "other", "source_id": "wide", "fps": 25}
+            if opening == "resolution_failure":
+                raise RuntimeError("source unavailable")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stop_before_cancellation.append(bool(camera.commands and camera.commands[-1]["command"]["kind"] == "stop"))
+        services.register("cameras.capture.resolve", resolve_capture)
+
     services.register("cameras.capture.open", open_capture)
     services.register("cameras.capture.release_owner", release_capture)
     await controller.submit_intent(event(clock))
     await asyncio.sleep(0)
     await controller.pause(store.list_profiles()[0].id)
     assert len(released) == 1
-    assert stop_before_cancellation == ([True] if opening == "blocked" else [])
+    assert stop_before_cancellation == ([True] if opening in {"blocked", "resolution_blocked"} else [])
     await controller.shutdown()
     store.close()
 

@@ -11,6 +11,13 @@ from typing import Any, Awaitable, Callable
 from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
 
 
+def navigation_capture_fps(source_fps: Any) -> float:
+    """Keep PTZ session and movement consumers at the same source-dependent demand."""
+    if isinstance(source_fps, bool) or not isinstance(source_fps, (int, float)) or not math.isfinite(source_fps):
+        source_fps = 5.0
+    return max(12.0, min(60.0, float(source_fps)))
+
+
 @dataclass(frozen=True, slots=True)
 class CameraCaptureRequest:
     owner_id: str

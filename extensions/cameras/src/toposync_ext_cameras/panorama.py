@@ -1399,8 +1399,17 @@ class PanoramaService:
     ) -> dict[str, Any]:
         self._authorize(request, camera_id, write=True, control=True)
         job = self._job(camera_id, job_id, body.revision)
+        navigator = self._navigation_scanners.get(job_id)
         self.cancelled.add(job_id)
         await self._finish(job)
+        if navigator is not None:
+            try:
+                # Stop precedes checkpoint publication and release of navigation ownership.
+                async with asyncio.timeout(10):
+                    while self._navigation_scanners.get(job_id) is navigator:
+                        await asyncio.sleep(.05)
+            except TimeoutError:
+                raise _error("navigation_stop_pending", "Navigation cancellation has not finished") from None
         if job["state"] in {"capturing", "processing", "draft"}:
             job.update(state="cancelled", error=None)
         self._save(job)

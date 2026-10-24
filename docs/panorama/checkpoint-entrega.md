@@ -1,5 +1,26 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Direção local a partir de comandos observados — 24/10/2026
+
+O navegador compartilhado pode orientar uma sondagem com duas respostas
+independentes registradas na própria navegação. Exige comando e Stop confirmados,
+quadros ordenados e recentes, mesma captura e geração, vínculo entre a imagem
+localizada e o quadro-base do comando, movimento visual distribuído e rotações
+válidas. Duplicatas, interrupções, mudança de velocidade e respostas conflitantes
+não qualificam direção. O histórico local expira em cinco minutos e mantém o
+limite de proximidade de 15 graus do seletor já existente.
+
+Sondagens e qualificação de velocidade usam a comparação visual de precondição
+compartilhada; o registro conserva a identidade exata da imagem comparada.
+O reuso escolhe somente o sentido da sondagem, sem importar ganho, velocidade ou
+calibração de outro dispositivo. Não constitui uma calibração persistente nem
+transfere automaticamente histórico entre sessões. Limites, posse e orçamentos
+físicos continuam obrigatórios.
+
+Validação de software não comprova recuperação, latência ou enquadramento no
+hardware. A comparação adicional pode afetar o tempo de preparação; seu custo
+real e o seguimento móvel continuam pendentes de ensaio físico delimitado.
+
 ## Aquisição de alvo móvel perto do centro — 24/10/2026
 
 O navegador compartilhado também admite a janela de seguimento quando o alvo

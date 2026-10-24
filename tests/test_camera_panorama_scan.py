@@ -11481,17 +11481,20 @@ def test_movement_observation_binds_receipts_and_clears_previous_attempt(tmp_pat
             await camera.move_velocity(pan=.2, timeout_s=.5)
             return {"command_id": "current-command", "command_kind": "continuous_move",
                     "accepted": True, "stale_after_execution": False}
+        reference = await camera.frame()
         if unconfirmed:
             with pytest.raises(PanoramaCaptureError, match="movement_unconfirmed"):
-                await scanner._move(command, duration=.5)
+                await scanner._move(command, duration=.5, expected_frame=reference)
         else:
-            await scanner._move(command, duration=.5)
+            await scanner._move(command, duration=.5, expected_frame=reference)
         evidence = scanner.last_movement_observation
         assert evidence["command_outcome"] == ("unconfirmed" if unconfirmed else "accepted")
         assert evidence["baseline"]["capture_instance"] == camera.capture_instance
         assert evidence["baseline"]["sequence"] > 0
         assert "image" not in evidence["baseline"]
         assert evidence["stop_command_accepted"] is True
+        assert evidence["precondition_reference"] == {key: reference[key] for key in ("capture_instance", "generation", "sequence")}
+        assert evidence["correction_precondition"]["verified"] is True
         if unconfirmed:
             assert "command_receipt" not in evidence
         else:

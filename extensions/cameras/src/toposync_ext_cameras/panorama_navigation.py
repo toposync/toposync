@@ -26,6 +26,7 @@ from .panorama_scan import (
     _exact_velocity_supported,
     _append_return_correction_command,
     _match,
+    _finite,
     _next_continuous_seek_duration,
     _return_correction_commands,
 )
@@ -118,7 +119,21 @@ def _response_frame_observation(located: dict, frame: dict | None) -> dict:
         "rotation_matrix": np.asarray(located["rotation_matrix"]).tolist(),
         "capture_evidence": deepcopy(frame.get("capture_evidence", {})),
         "frame_received_monotonic": frame.get("received_monotonic"),
+        "recorded_monotonic": time.monotonic(),
     }
+
+
+def _response_motion_match(matching: dict) -> dict:
+    return {key: matching.get(key)
+        for key in ("verified", "displacement", "overlap", "analysis_size", "homography", "support_scope")}
+
+
+def _probe_rotation_pair(before, after):
+    first, last = _rotation_basis(before), _rotation_basis(after)
+    angle = np.arccos(np.clip((np.trace(first.T @ last) - 1) / 2, -1, 1))
+    if np.radians(.25) <= angle <= np.radians(MAXIMUM_RESPONSE_VIEW_CHANGE_DEGREES):
+        return first, last
+    return None
 
 
 def reference_probe_observations(model: dict, photographs: list, commands: list, attempts: list) -> list:
@@ -155,10 +170,10 @@ def reference_probe_observations(model: dict, photographs: list, commands: list,
                     or not before["generation"] == baseline["generation"] == after["generation"]
                     or not before["sequence"] <= baseline["sequence"] < after["sequence"]):
                 continue
-            first, last = _rotation_basis(rotations[before["id"]]), _rotation_basis(rotations[after["id"]])
-            angle = np.arccos(np.clip((np.trace(first.T @ last) - 1) / 2, -1, 1))
-            if not np.radians(.25) <= angle <= np.radians(MAXIMUM_RESPONSE_VIEW_CHANGE_DEGREES):
+            pair = _probe_rotation_pair(rotations[before["id"]], rotations[after["id"]])
+            if pair is None:
                 continue
+            first, last = pair
             observations.append({"axis": axes[0], "direction": int(np.sign(velocity[axes[0]])),
                 "command_id": receipt["command_id"], "before_rotation": first.tolist(),
                 "after_rotation": last.tolist(), "velocity": velocity[axes[0]],
@@ -168,6 +183,88 @@ def reference_probe_observations(model: dict, photographs: list, commands: list,
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
     return observations
+
+
+def navigation_probe_observations(commands: list, *, now: float) -> list:
+    """Accept direction-only evidence from this navigator's fenced, stopped commands."""
+    if not isinstance(commands, list) or _finite(now) is None:
+        return []
+    observations, seen, duplicates = [], set(), set()
+    for command in commands:
+        try:
+            movement = command["movement_observation"]
+            receipt = movement["command_receipt"]
+            identifier = receipt["command_id"]
+            if not isinstance(identifier, str) or not identifier:
+                continue
+            if identifier in seen:
+                duplicates.add(identifier)
+                continue
+            seen.add(identifier)
+            stop = movement["stop_receipt"]
+            before, after = command["response_before"], command["response_after"]
+            baseline = movement["baseline"]
+            first_id, last_id = frame_identity(before["capture_evidence"]), frame_identity(after["capture_evidence"])
+            baseline_id = frame_identity(baseline)
+            velocity = movement["requested_velocity"]
+            axes = [axis for axis in ("pan", "tilt") if velocity.get(axis, 0) != 0]
+            amount = _finite(command.get("amount"))
+            match = command["motion_match"]
+            if (command.get("state") != "observed" or command.get("response_qualified") is not True
+                    or command.get("stationary_verified") is not False
+                    or command.get("motion_feedback_stop") or command.get("velocity_updates")
+                    or command.get("speed") != DEFAULT_CONTINUOUS_PULSE_SPEED
+                    or set(velocity) - {"pan", "tilt", "zoom"}
+                    or len(axes) != 1 or velocity.get("zoom", 0) != 0 or command.get("axis") != axes[0]
+                    or _finite(velocity[axes[0]]) is None or abs(velocity[axes[0]]) != DEFAULT_CONTINUOUS_PULSE_SPEED
+                    or amount is None or amount == 0 or amount * velocity[axes[0]] <= 0
+                    or receipt.get("command_kind") != "continuous_move" or receipt.get("accepted") is not True
+                    or receipt.get("stale_after_execution") is not False
+                    or movement.get("command_outcome") != "accepted" or movement.get("outcome") != "capture_stable"
+                    or movement.get("physical_state") != "stopped" or movement.get("stop_command_accepted") is not True
+                    or not isinstance(stop.get("command_id"), str) or not stop["command_id"] or stop["command_id"] == identifier
+                    or match.get("verified") is not True or match.get("support_scope") != "distributed_scene"
+                    or not .85 <= (_finite(match.get("overlap")) or -1) <= 1
+                    or first_id is None or last_id is None or baseline_id is None
+                    or not first_id[:2] == baseline_id[:2] == last_id[:2]
+                    or not first_id[2] <= baseline_id[2] < last_id[2]):
+                continue
+            times = [_finite(value) for value in (
+                before.get("frame_received_monotonic"), before.get("recorded_monotonic"), baseline.get("received_monotonic"),
+                receipt.get("command_started_monotonic"), receipt.get("command_finished_monotonic"),
+                stop.get("command_started_monotonic"), stop.get("command_finished_monotonic"),
+                after.get("frame_received_monotonic"), after.get("recorded_monotonic"),
+            )]
+            if any(value is None for value in times):
+                continue
+            first_time, first_recorded, baseline_time, start, finish, stop_start, stopped, last_time, last_recorded = times
+            if (not first_time <= first_recorded <= start or not first_time <= baseline_time <= start
+                    or not start <= finish <= stop_start <= stopped <= last_time <= last_recorded <= now
+                    or not 0 <= start - first_time <= 1 or not 0 <= last_recorded - last_time <= 1
+                    or not 0 <= now - last_recorded <= 300):
+                continue
+            if first_id == baseline_id:
+                if first_time != baseline_time:
+                    continue
+            else:
+                precondition = movement.get("correction_precondition") or {}
+                displacement = _finite(precondition.get("displacement"))
+                if (frame_identity(movement.get("precondition_reference")) != first_id
+                        or precondition.get("verified") is not True
+                        or not .85 <= (_finite(precondition.get("overlap")) or -1) <= 1
+                        or displacement is None or not 0 <= displacement <= CORRECTION_PRECONDITION_PIXELS):
+                    continue
+            pair = _probe_rotation_pair(before["rotation_matrix"], after["rotation_matrix"])
+            if pair is None:
+                continue
+            first, last = pair
+            observations.append({"axis": axes[0], "direction": int(np.sign(velocity[axes[0]])),
+                "command_id": identifier, "before_rotation": first.tolist(), "after_rotation": last.tolist(),
+                "velocity": velocity[axes[0]], "capture_instance": first_id[0], "generation": first_id[1],
+                "before_sequence": first_id[2], "after_sequence": last_id[2]})
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return [item for item in observations if item["command_id"] not in duplicates]
 
 
 def reference_probe_direction(axis: str, target: np.ndarray, rotation: np.ndarray, observations: list) -> int | None:
@@ -1626,9 +1723,10 @@ class VisualNavigator:
                 transition_estimator = getattr(self.localizer, "calibrated_transition", None)
                 if callable(transition_estimator):
                     options["transition_estimator"] = transition_estimator
-                if abs(amount) > MAXIMUM_NAVIGATION_PULSE_SECONDS or speed > DEFAULT_CONTINUOUS_PULSE_SPEED:
-                    # Reuse the scanner's fresh baseline comparison before spending
-                    # an overlap-qualified larger pulse; external motion cancels it.
+                if (abs(amount) > MAXIMUM_NAVIGATION_PULSE_SECONDS or speed > DEFAULT_CONTINUOUS_PULSE_SPEED
+                        or self.scanner.checkpoint.get("navigation_step", {}).get("kind") in {"probe", "velocity_qualification"}):
+                    # Bind learned directions and larger pulses to the same measured view;
+                    # the existing baseline comparison rejects intervening motion.
                     options["expected_frame"] = self.scanner.last_frame
                 result = await self.scanner._pulse(axis, 1 if amount >= 0 else -1, abs(amount), **options)
             elif capabilities.get("absolute_supported"):
@@ -1724,6 +1822,7 @@ class VisualNavigator:
             "duration_seconds": abs(amount), "response": (delta / amount).tolist(),
             "rotation_matrix": np.asarray(after["rotation_matrix"]).tolist(),
             "displacement_pixels": displacement, "response_pixel_delta": pixel_delta, "response_qualified": qualified,
+            "motion_match": _response_motion_match(self.last_pulse_match),
             "capture_evidence": deepcopy(self.scanner.last_frame.get("capture_evidence", {}))}
         self.trace[-1].update(result)
         if not qualified:
@@ -1814,9 +1913,14 @@ class VisualNavigator:
 
     def _probe_plan(self, target, located, axes, error, near):
         axis = max(axes, key=lambda name: abs(error[0 if name == "pan" else 1]))
+        current = frame_identity((getattr(self.scanner, "last_frame", None) or {}).get("capture_evidence"))
+        observed = navigation_probe_observations(self.trace, now=time.monotonic())
+        observed = [item for item in observed if current is not None
+            and (item["capture_instance"], item["generation"]) == current[:2]
+            and item["after_sequence"] <= current[2]]
         direction = reference_probe_direction(
             axis, np.asarray(target), np.asarray(located["rotation_matrix"]),
-            getattr(self.localizer, "probe_observations", []),
+            getattr(self.localizer, "probe_observations", []) + observed,
         )
         amount = self.probe_durations.get(axis, DEFAULT_NAVIGATION_PROBE_SECONDS) * (direction if direction is not None else 1)
         from .panorama_approach import approach_pulse
@@ -2334,8 +2438,7 @@ class VisualNavigator:
             self.trace[-1].update(
                 observed_error_radians=updated.tolist(), response=response.tolist(),
                 response_pixel_delta=float(pixel_delta),
-                motion_match={key: self.last_pulse_match.get(key)
-                    for key in ("verified", "displacement", "overlap", "analysis_size", "homography", "support_scope")},
+                motion_match=_response_motion_match(self.last_pulse_match),
             )
             if pulse_speed != DEFAULT_CONTINUOUS_PULSE_SPEED:
                 # Match the return controller's check before reusing a scaled velocity model.

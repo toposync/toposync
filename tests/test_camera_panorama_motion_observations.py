@@ -654,7 +654,8 @@ def test_velocity_preparation_observes_frames_without_feedback_or_extra_commands
     observed = []
     async def pulse(axis, direction, duration, **options):
         assert (axis, direction, duration) == ("pan", 1, .6)
-        assert set(options) == {"frame_observer"}
+        assert set(options) == {"frame_observer", "expected_frame"}
+        assert options["expected_frame"] is scanner.last_frame
         observer = options["frame_observer"].__self__
         observed.append(observer)
         options["frame_observer"](frame())

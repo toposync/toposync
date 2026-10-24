@@ -4495,8 +4495,11 @@ class _Scan:
             self.last_movement_observation = copy.deepcopy({
                 **{key: diagnostic.value[key] for key in (
                     "command_receipt", "command_outcome", "command_failure_code", "stop_receipt",
-                    "stop_command_accepted", "physical_state", "outcome", "requested_velocity",
+                    "stop_command_accepted", "physical_state", "outcome", "requested_velocity", "correction_precondition",
                 ) if key in diagnostic.value},
+                "precondition_reference": {key: expected_frame.get(key) for key in (
+                    "capture_instance", "generation", "sequence",
+                )} if expected_frame is not None else None,
                 "baseline": {key: baseline.get(key) for key in (
                     "capture_instance", "generation", "sequence", "received_monotonic",
                 )},

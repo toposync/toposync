@@ -51,6 +51,11 @@ def test_latest_only_worker_bounds_backlog_and_never_certifies_arrival(monkeypat
     asyncio.run(scenario())
     assert calls == [1, 4]
     assert [r["capture_evidence"]["sequence"] for r in records] == [1, 4]
+    for record in records:
+        assert record["frame_received_monotonic"] <= record["frame_offered_monotonic"]
+        assert record["frame_offered_monotonic"] <= record["observation_started_monotonic"]
+        assert record["observation_started_monotonic"] <= record["observation_finished_monotonic"]
+        assert record["elapsed_seconds"] == record["observation_finished_monotonic"] - record["observation_started_monotonic"]
     assert all(r["kind"] == "visual_motion_observation" and r["arrival_verified"] is False for r in records)
     assert all(r["frame_geometry"]["capture_evidence"] == r["capture_evidence"] for r in records)
     assert all(r["command"] == 7 and "stop_confirmed" not in r and "verified" not in r for r in records)

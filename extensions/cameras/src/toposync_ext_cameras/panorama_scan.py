@@ -3874,67 +3874,71 @@ class _Scan:
                     failed_monotonic=time.monotonic())
                 raise
 
+        def poll_motion_feedback() -> None:
+            nonlocal update_operation, velocity_deadline
+            # Target validity outlives the motor pulse: probes and settling
+            # must not spend their remaining budget on an obsolete subject.
+            if observation_guard is not None:
+                observation_guard()
+            if operation.done():
+                operation.result()
+                if velocity_deadline is None:
+                    receipt = diagnostic.value.get("command_receipt", {})
+                    velocity_deadline = start + (
+                        diagnostic.value.get("command_accepted_seconds", 0)
+                        + max(0., receipt["pulse_remaining_seconds"])
+                        if "pulse_remaining_seconds" in receipt else duration)
+                    velocity_context["accepted_monotonic"] = start + diagnostic.value.get("command_accepted_seconds", 0)
+                if update_operation is not None and update_operation.done():
+                    update_operation.result()
+                    update_operation = None
+                plan = None
+                if (motion_velocity_update is not None and update_operation is None and not stopped
+                        and stop_operation is None
+                        and velocity_deadline - time.monotonic() >= .1):
+                    plan = motion_velocity_update({**velocity_context, "deadline_monotonic": velocity_deadline,
+                        **({"window_deadline_monotonic": window_deadline, "maximum_duration_seconds": duration,
+                            "observed_response_seconds": max(0., diagnostic.value.get("first_motion_transition_seconds", 0)
+                                - diagnostic.value.get("command_accepted_seconds", 0))}
+                            if window_deadline is not None else {})})
+                if motion_stop_requested is not None and not stopped and stop_operation is None:
+                    reason = motion_stop_requested()
+                    if reason is not None:
+                        if (not isinstance(reason, str) or not reason.startswith("visual_feedback_")
+                                or len(reason) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz_" for c in reason)):
+                            raise PanoramaCaptureError("invalid_visual_feedback")
+                        diagnostic.value["motion_feedback_stop"] = reason
+                        start_stop(reason)
+                if plan is not None and stop_operation is None and len(velocity_updates) < 8:
+                    velocity = plan.get("velocity", {})
+                    # Keep the axis and speed envelope. Reversal requires measured
+                    # support in a bounded window; renewal cannot lengthen a pulse.
+                    if (set(velocity) != {"pan", "tilt"}
+                            or any(_finite(v) is None or (v * requested_velocity.get(axis, 0) < 0
+                                and not (window_deadline is not None and plan.get("reversal_qualified") is True))
+                                or abs(v) > feedback_velocity_limits.get(axis, 0) for axis, v in velocity.items())
+                            or not any(velocity.values()) or not callable(plan.get("dispatch_guard"))
+                            or not callable(plan.get("reserve"))):
+                        raise PanoramaCaptureError("invalid_visual_feedback")
+                    if "duration_seconds" in plan and (
+                        window_deadline is None or _finite(plan["duration_seconds"]) is None
+                        or not .05 <= plan["duration_seconds"] <= duration
+                    ):
+                        raise PanoramaCaptureError("invalid_visual_feedback")
+                    if not _exact_velocity_supported(self.capabilities, velocity):
+                        raise PanoramaCaptureError("visual_control_resolution_unverified")
+                    entry = {"id": uuid.uuid4().hex, "state": "pending", "kind": "velocity_update",
+                        "velocity": dict(velocity), "returning": False,
+                        "measurement": copy.deepcopy(plan.get("measurement")),
+                        "capture_evidence": copy.deepcopy(plan["capture_evidence"]),
+                        "frame_received_monotonic": plan["frame_received_monotonic"]}
+                    velocity_updates.append(entry)
+                    update_operation = asyncio.create_task(issue_velocity_update(plan, entry))
+
         try:
             while time.monotonic() < observation_deadline:
                 self._check(budget=not self.returning)
-                # Target validity outlives the motor pulse: probes and settling
-                # must not spend their remaining budget on an obsolete subject.
-                if observation_guard is not None:
-                    observation_guard()
-                if operation.done():
-                    operation.result()
-                    if velocity_deadline is None:
-                        receipt = diagnostic.value.get("command_receipt", {})
-                        velocity_deadline = start + (
-                            diagnostic.value.get("command_accepted_seconds", 0)
-                            + max(0., receipt["pulse_remaining_seconds"])
-                            if "pulse_remaining_seconds" in receipt else duration)
-                        velocity_context["accepted_monotonic"] = start + diagnostic.value.get("command_accepted_seconds", 0)
-                    if update_operation is not None and update_operation.done():
-                        update_operation.result()
-                        update_operation = None
-                    plan = None
-                    if (motion_velocity_update is not None and update_operation is None and not stopped
-                            and stop_operation is None
-                            and velocity_deadline - time.monotonic() >= .1):
-                        plan = motion_velocity_update({**velocity_context, "deadline_monotonic": velocity_deadline,
-                            **({"window_deadline_monotonic": window_deadline, "maximum_duration_seconds": duration,
-                                "observed_response_seconds": max(0., diagnostic.value.get("first_motion_transition_seconds", 0)
-                                    - diagnostic.value.get("command_accepted_seconds", 0))}
-                                if window_deadline is not None else {})})
-                    if motion_stop_requested is not None and not stopped and stop_operation is None:
-                        reason = motion_stop_requested()
-                        if reason is not None:
-                            if (not isinstance(reason, str) or not reason.startswith("visual_feedback_")
-                                    or len(reason) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz_" for c in reason)):
-                                raise PanoramaCaptureError("invalid_visual_feedback")
-                            diagnostic.value["motion_feedback_stop"] = reason
-                            start_stop(reason)
-                    if plan is not None and stop_operation is None and len(velocity_updates) < 8:
-                        velocity = plan.get("velocity", {})
-                        # Keep the axis and speed envelope. Reversal requires measured
-                        # support in a bounded window; renewal cannot lengthen a pulse.
-                        if (set(velocity) != {"pan", "tilt"}
-                                or any(_finite(v) is None or (v * requested_velocity.get(axis, 0) < 0
-                                    and not (window_deadline is not None and plan.get("reversal_qualified") is True))
-                                    or abs(v) > feedback_velocity_limits.get(axis, 0) for axis, v in velocity.items())
-                                or not any(velocity.values()) or not callable(plan.get("dispatch_guard"))
-                                or not callable(plan.get("reserve"))):
-                            raise PanoramaCaptureError("invalid_visual_feedback")
-                        if "duration_seconds" in plan and (
-                            window_deadline is None or _finite(plan["duration_seconds"]) is None
-                            or not .05 <= plan["duration_seconds"] <= duration
-                        ):
-                            raise PanoramaCaptureError("invalid_visual_feedback")
-                        if not _exact_velocity_supported(self.capabilities, velocity):
-                            raise PanoramaCaptureError("visual_control_resolution_unverified")
-                        entry = {"id": uuid.uuid4().hex, "state": "pending", "kind": "velocity_update",
-                            "velocity": dict(velocity), "returning": False,
-                            "measurement": copy.deepcopy(plan.get("measurement")),
-                            "capture_evidence": copy.deepcopy(plan["capture_evidence"]),
-                            "frame_received_monotonic": plan["frame_received_monotonic"]}
-                        velocity_updates.append(entry)
-                        update_operation = asyncio.create_task(issue_velocity_update(plan, entry))
+                poll_motion_feedback()
                 if stop_operation is not None and stop_operation.done() and not stopped:
                     if update_operation is not None:
                         await asyncio.shield(update_operation)
@@ -4021,9 +4025,14 @@ class _Scan:
                     while not observation.done():
                         await asyncio.wait({observation}, timeout=0.025)
                         self._check(budget=not self.returning)
+                        poll_motion_feedback()
                     last_result = observation.result()
                 except BaseException:
-                    start_stop("observation_interrupted")
+                    start_stop(
+                        "observation_interrupted"
+                        if diagnostic.value.get("command_outcome") == "accepted"
+                        else "attempt_cleanup"
+                    )
                     # Stop may execute now, but another physical operation must
                     # wait until this observer has drained and cleanup completes.
                     await asyncio.shield(asyncio.gather(observation, return_exceptions=True))

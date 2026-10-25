@@ -10956,6 +10956,103 @@ def test_motion_localization_can_finish_while_stability_is_processing(tmp_path, 
     assert observations and _event_names(camera).count("stop") == 1
 
 
+
+@pytest.mark.parametrize("action", ["update", "stop", "target_expired", "cancel"])
+def test_motion_feedback_responds_while_stability_is_pending(tmp_path, monkeypatch, action):
+    from threading import Event
+
+    pose_ready, response_sent, stability_finished = Event(), Event(), Event()
+    record, plans, updates, workers = {}, [], [], []
+
+    class Camera(SimulatedCamera):
+        async def move_velocity(self, *, dispatch_guard=None, **kwargs):
+            if dispatch_guard is not None:
+                dispatch_guard()
+                updates.append(self.now - record["received"])
+                assert not stability_finished.is_set()
+                response_sent.set()
+            return await super().move_velocity(**kwargs)
+
+        async def stop(self):
+            if record and not stability_finished.is_set():
+                response_sent.set()
+            return await super().stop()
+
+    camera = Camera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.capabilities.update(velocity_supported=True, defaults={"continuous": "normalized"},
+        spaces={"continuous": [{"uri": "normalized", "normalized": True,
+            "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]})
+    original_observation, original_persist = scanner._observation, scanner._persist
+
+    async def localize():
+        await asyncio.sleep(0)
+        camera.now += .126425
+        pose_ready.set()
+
+    def offer(frame):
+        if not record:
+            record.update(received=frame["received_monotonic"], sequence=frame["sequence"])
+            workers.append(asyncio.create_task(localize()))
+
+    def stability(detector, frame, pose):
+        if frame["sequence"] == record.get("sequence"):
+            assert pose_ready.wait(.5)
+            if not response_sent.wait(.2):
+                # Reproduce C23's 319 ms polling age after its 126 ms worker cost.
+                camera.now = max(camera.now, record["received"] + .319361)
+            stability_finished.set()
+        return original_observation(detector, frame, pose)
+
+    async def persist():
+        if plans:
+            camera.now += .027343
+        await original_persist()
+
+    def feedback(context):
+        if not pose_ready.is_set() or plans or action == "stop":
+            return None
+        plans.append(context)
+        if action == "target_expired":
+            raise PanoramaCaptureError("following_observation_expired")
+        if action == "cancel":
+            raise asyncio.CancelledError()
+        camera.now += .036345
+        return {"velocity": {"pan": .05, "tilt": 0.},
+            "frame_received_monotonic": record["received"],
+            "capture_evidence": {"capture_instance": camera.capture_instance,
+                "generation": 1, "sequence": record["sequence"]},
+            "dispatch_guard": lambda: None, "reserve": lambda entry: None}
+
+    monkeypatch.setattr(scanner, "_observation", stability)
+    monkeypatch.setattr(scanner, "_persist", persist)
+
+    async def scenario():
+        try:
+            return await scanner._move(lambda: camera.move_velocity(pan=.1, timeout_s=1.2),
+                duration=1.2, allow_stationary=True, requested_velocity={"pan": .1, "tilt": 0.},
+                frame_observer=offer, motion_velocity_update=feedback,
+                motion_stop_requested=lambda: "visual_feedback_target_reached"
+                    if action == "stop" and pose_ready.is_set() else None)
+        finally:
+            await asyncio.gather(*workers)
+
+    if action == "target_expired":
+        with pytest.raises(PanoramaCaptureError, match="following_observation_expired"):
+            asyncio.run(scenario())
+    elif action == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(scenario())
+    else:
+        assert asyncio.run(scenario())["stable"] is True
+    assert response_sent.is_set() and stability_finished.is_set()
+    assert _event_names(camera).count("stop") == 1
+    assert len(updates) == (1 if action == "update" else 0)
+    if updates:
+        assert updates[0] < .35
+
+
 @pytest.mark.parametrize("stop_fails", [False, True])
 def test_visual_feedback_uses_existing_stop_before_pulse_deadline(tmp_path, monkeypatch, stop_fails):
     class Camera(SimulatedCamera):

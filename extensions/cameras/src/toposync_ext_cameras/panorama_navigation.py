@@ -1032,7 +1032,8 @@ class MotionFrameObservations:
         if identity[2] <= self.last_sequence or now - self.last_offered < .1:
             return
         self.last_sequence, self.last_offered = identity[2], now
-        self.pending = {**frame, "capture_evidence": deepcopy(frame["capture_evidence"])}
+        self.pending = {**frame, "capture_evidence": deepcopy(frame["capture_evidence"]),
+                        "motion_observation_offered_monotonic": now}
         if frame.get("image_geometry") is not None:
             self.pending["image_geometry"] = deepcopy(frame["image_geometry"])
         if self.worker is None or self.worker.done():
@@ -1047,6 +1048,8 @@ class MotionFrameObservations:
             record = {"kind": "visual_motion_observation", "command": self.command,
                 "arrival_verified": False, "capture_evidence": frame["capture_evidence"],
                 "frame_received_monotonic": frame["received_monotonic"],
+                "frame_offered_monotonic": frame["motion_observation_offered_monotonic"],
+                "observation_started_monotonic": started,
                 "physical_capture_verified": False, "timing_basis": "local_observation",
                 "localization_model_sha256": getattr(self.localizer, "model_digest", None)}
             try:
@@ -1074,7 +1077,8 @@ class MotionFrameObservations:
                 # Optional preparation must not alter physical cleanup or leak
                 # arbitrary exception text into persisted diagnostics.
                 record.update(status="unlocalized", reason="motion_observation_failed")
-            record["elapsed_seconds"] = time.monotonic() - started
+            record["observation_finished_monotonic"] = time.monotonic()
+            record["elapsed_seconds"] = record["observation_finished_monotonic"] - started
             if not self.closed:
                 self.latest = record
                 self.records.append(record)
@@ -1671,7 +1675,8 @@ class VisualNavigator:
                 self.commands += 1
                 entry["navigation_command"] = self.commands
                 self.trace[-1].setdefault("velocity_updates", []).append(entry)
-            record.update(feedback_planned_monotonic=now, feedback_planned_kind=measurement["kind"])
+            record.update(feedback_planned_monotonic=now, feedback_planned_kind=measurement["kind"],
+                feedback_plan_finished_monotonic=time.monotonic())
             return {"velocity": velocity, **({"duration_seconds": duration} if renewal else {}),
                 "reversal_qualified": self.following_seconds is not None and self._bidirectional_response_qualified(axis),
                 "measurement": measurement, "capture_evidence": capture,

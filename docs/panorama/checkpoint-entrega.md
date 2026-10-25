@@ -1,5 +1,20 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Consulta de feedback durante a estabilidade — 25/10/2026
+
+O scanner compartilhado consulta o mesmo feedback também durante a espera pelo
+trabalhador de estabilidade. Atualização, Stop, expiração do alvo e cancelamento
+não precisam aguardar o término dessa análise; a drenagem do trabalhador continua
+obrigatória antes de outra operação física. O diagnóstico conserva a distinção
+entre comando não confirmado e observação interrompida após aceite.
+
+A regressão reproduz custos medidos da tentativa anterior, sem afirmar o instante
+não registrado de conclusão da localização. Novos timestamps separam oferta,
+início/fim da localização e fim do planejamento. O limite de 350 milissegundos,
+a geometria e a validação de chegada permanecem. Esta alteração ainda não foi
+carregada ou validada na câmera; seguimento móvel continua sem aceite.
+
+
 ## Feedback visual sem espera pela estabilidade — 25/10/2026
 
 O scanner oferece o quadro ao consumidor de localização antes de processar a

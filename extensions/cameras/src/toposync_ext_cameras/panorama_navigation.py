@@ -1790,6 +1790,7 @@ class VisualNavigator:
                 finally:
                     # Later commands rotate the shared history; keep bounded evidence of this command.
                     retained = [item for item in motion_observations.records if item["command"] == motion_observations.command]
+                    self.trace[-1]["retained_motion_observations"] = deepcopy(retained)
                     self.trace[-1]["motion_observation_summary"] = {
                         "scope": "retained_completed_observations", "retention_limit": 32,
                         "retained_count": len(retained),

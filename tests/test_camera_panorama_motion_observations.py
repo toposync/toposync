@@ -727,12 +727,14 @@ def test_each_command_keeps_compact_motion_evidence_after_shared_history_rotates
     async def scenario():
         await navigator._pulse("pan", .12)
         saved = json.dumps(navigator.trace[0]["motion_observation_summary"], sort_keys=True)
+        saved_observations = json.dumps(navigator.trace[0]["retained_motion_observations"], sort_keys=True)
         if ending == "complete":
             await navigator._pulse("pan", .12)
         else:
             with pytest.raises(asyncio.CancelledError if ending == "cancel" else navigation.PanoramaCaptureError):
                 await navigator._pulse("pan", .12)
         assert json.dumps(navigator.trace[0]["motion_observation_summary"], sort_keys=True) == saved
+        assert json.dumps(navigator.trace[0]["retained_motion_observations"], sort_keys=True) == saved_observations
     asyncio.run(scenario())
     assert navigator.commands == 2
     records = scanner.checkpoint["navigation_motion_observations"]
@@ -747,8 +749,20 @@ def test_each_command_keeps_compact_motion_evidence_after_shared_history_rotates
         assert summary["feedback_seen_count"] == 32 and summary["feedback_planned_count"] == 1
         assert "frame_geometry" not in summary and "arrival_verified" not in summary
         assert len(json.dumps(summary, allow_nan=False)) < 1500
+        retained = command["retained_motion_observations"]
+        assert len(retained) == 32 and all(row["command"] == index + 1 for row in retained)
+        assert retained[0]["capture_evidence"]["sequence"] == 9 + index * 40
+        assert retained[-1]["capture_evidence"]["sequence"] == 40 + index * 40
+        assert all(row["arrival_verified"] is False and "image" not in row for row in retained)
+        assert all(("frame_geometry" in row) == localized for row in retained)
+        assert all(row["timing_basis"] == "local_observation" and not row["physical_capture_verified"] for row in retained)
+        assert len(json.dumps(retained, allow_nan=False)) < 100_000
     records[0]["capture_evidence"]["sequence"] = -1
     assert navigator.trace[1]["motion_observation_summary"]["first_capture_evidence"]["sequence"] == 49
+    assert navigator.trace[1]["retained_motion_observations"][0]["capture_evidence"]["sequence"] == 49
+    if localized:
+        records[0]["frame_geometry"]["rotation_matrix"][0][0] = -99
+        assert navigator.trace[1]["retained_motion_observations"][0]["frame_geometry"]["rotation_matrix"][0][0] == 1
 
 
 @pytest.mark.parametrize("axis", ["pan", "tilt"])

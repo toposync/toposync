@@ -1,5 +1,19 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Geometria temporal preservada por comando — 25/10/2026
+
+O navegador conserva uma cópia das até 32 observações concluídas de cada comando,
+após encerrar o observador, junto do resumo existente. Isso mantém identidade,
+poses, recusas e relógios para diagnóstico depois que o histórico compartilhado gira.
+Não adiciona imagens ou localização, não concede capacidade nem certifica chegada.
+O limite é por comando; não representa todos os quadros do vídeo.
+
+As regressões cobrem rotação do histórico, geometria independente, falha e
+cancelamento. Os 977 testes de observações, navegação e atenção passaram.
+Reproduções dos dois ensaios recentes preservam a recusa por capacidade abaixo
+de um segundo. Recibo de Stop não substitui tempo mecânico; não foi alterado o
+modelo de controle. A retenção nova ainda não foi carregada no backend físico.
+
 ## Sondagem finita das velocidades finas — 25/10/2026
 
 O ensaio de qualificação aceita os níveis existentes 0,025 e 0,05, limitados a

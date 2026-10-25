@@ -1476,7 +1476,7 @@ async def test_response_preparation_uses_only_qualified_home_and_owned_return(mo
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('destination', ['preset', 'visual'])
-@pytest.mark.parametrize('change', ['none', 'camera', 'source', 'revision', 'geometry', 'profile', 'zoom', 'mount', 'expired', 'missing_identity', 'return_failure', 'artifact', 'model', 'source_digest', 'dimensions', 'node', 'localizer_failure', 'stop_failure', 'cleanup_cancel'])
+@pytest.mark.parametrize('change', ['none', 'camera', 'source', 'revision', 'geometry', 'profile', 'zoom', 'mount', 'expired', 'missing_identity', 'return_failure', 'artifact', 'model', 'source_digest', 'dimensions', 'node', 'localizer_failure', 'stop_failure', 'cleanup_cancel', 'reader', 'generation'])
 async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, tmp_path, destination, change):
     import copy
     import numpy as np
@@ -1492,7 +1492,7 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
         acquire=AsyncMock(), position=AsyncMock(return_value={}), close=AsyncMock(), remove_return=AsyncMock())
     frame = {'image': np.zeros((16, 16, 3), np.uint8), 'received_monotonic': 119.9,
         'capture_evidence': {'capture_instance': 'stream', 'generation': 1, 'sequence': 100}}
-    scanner = SimpleNamespace(acquired=False, physical_state='stopped', last_frame=frame, checkpoint={},
+    scanner = SimpleNamespace(acquired=False, physical_state='stopped', last_frame=frame, checkpoint={}, _check=lambda: None,
         saved_return=None, _stop=AsyncMock(return_value=True), _reference_window=AsyncMock(return_value=frame),
         refresh_stopped_frame=AsyncMock(return_value=frame), _persist=AsyncMock(),
         _private_image=lambda _: frame['image'])
@@ -1500,9 +1500,9 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
         scanner.physical_state = 'stopped'
     scanner._confirm_stop = AsyncMock(side_effect=stop)
     lens = {'width': 16, 'height': 16, 'fx': 10., 'fy': 10., 'cx': 7.5, 'cy': 7.5}
-    located = {'rotation_matrix': np.eye(3).tolist(), 'analysis_width': 960,
+    located = {'status': 'localized', 'rotation_matrix': np.eye(3).tolist(), 'analysis_width': 960,
         'validation_matches': 24, 'validation_p95_pixels': 1., 'inlier_fraction': .8}
-    localizer = SimpleNamespace(lens=lens, probe_observations=[])
+    localizer = SimpleNamespace(lens=lens, probe_observations=[], locate=Mock(return_value=located))
     real_navigator = panorama_navigation.VisualNavigator
     navigators = []
     def create_navigator(owner, reference):
@@ -1572,6 +1572,9 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
         camera.discover.return_value['source_identity'][key] = 'changed'
     elif change == 'missing_identity':
         camera.discover.return_value = {}
+    elif change in {'reader', 'generation'}:
+        frame['capture_evidence'] = {'capture_instance': 'replacement' if change == 'reader' else 'stream',
+            'generation': 2 if change == 'generation' else 1, 'sequence': 1}
     if change == 'return_failure' and destination == 'visual':
         monkeypatch.setattr(panorama_scan, '_match', lambda *args: {'verified': False})
     if change == 'localizer_failure':
@@ -1591,13 +1594,19 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
         np.testing.assert_equal(service._attention_responses['camera'], cached)
     if change == 'localizer_failure':
         return
-    eligible = change in {'none', 'return_failure', 'stop_failure', 'cleanup_cancel'}
+    eligible = change in {'none', 'return_failure', 'stop_failure', 'cleanup_cancel', 'reader', 'generation'}
     if destination == 'preset':
         assert ('direction_provider' in scanner._restore.await_args.kwargs) is eligible
     if eligible or destination == 'visual':
         returned = navigators[-1]
         assert returned.response == {} and returned.commands == 0
         assert returned.prior_probe_observations == (cached['direction_observations'] if eligible else [])
+        if change in {'reader', 'generation'}:
+            fresh = await returned._locate_current()
+            target = panorama_navigation._rotation_basis(np.eye(3)) @ np.array([0., .05, 1.])
+            assert returned._probe_direction('tilt', target, fresh) == -1
+            assert returned.observed_probe_directions() == cached['direction_observations']
+            assert returned.response == {} and returned.direction_responses == {} and returned.commands == 0
         if eligible:
             returned.prior_probe_observations[0]['before_rotation'][0][0] = 99
             assert cached['direction_observations'][0]['before_rotation'][0][0] != 99

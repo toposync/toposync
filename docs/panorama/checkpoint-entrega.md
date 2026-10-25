@@ -1,5 +1,21 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Direção após substituição legítima da captura — 24/10/2026
+
+O cache retém pares causais com captura e idade originais; guardar um par não
+permite usá-lo automaticamente. No mesmo leitor, a sequência continua sendo
+verificada. Em outro leitor ou geração, o navegador exige sua própria localização
+bem-sucedida do quadro atual, recente e parado, sem transformação de recorte.
+Troca de quadro, resultado, identidade, tempo ou comando invalida essa prova.
+Falha em nova localização também a elimina. A seleção mantém concordância de
+pelo menos dois comandos e localidade geométrica; usa somente o sentido.
+
+O serviço conserva os vínculos existentes de dispositivo, fonte, óptica e modelo.
+Essa revalidação não transfere velocidade/histórico de alvo, não renova observações
+e não concede ganhos, duração ou orçamento de movimento. O contrato separado de
+reuso de resposta do motor não foi ampliado. Não exige posição PTZ numérica ou Zoom.
+Testes incluem retorno por preset e visual; aceite físico continua pendente.
+
 ## Demanda de captura compartilhada durante atenção — 24/10/2026
 
 O consumidor de sessão e cada movimento usam a mesma política de frequência da
@@ -12,7 +28,7 @@ A preparação continua em tarefa cancelável; falha de resolução não impede 
 Ao encerrar a sessão, os consumidores são liberados normalmente. Não se mantém
 captura artificial depois da liberação, nem se usa a frequência de um observador
 de diagnóstico como requisito do produto. A troca legítima de captura entre
-sessões ainda invalida a direção armazenada; não constitui continuidade de alvo.
+sessões exige a revalidação direcional acima; não constitui continuidade de alvo.
 
 Reprodução integrada com leitores sintéticos demonstrou e corrigiu a troca em
 fontes de 25 e 60 quadros por segundo, preservando fontes de 5 e 12. Isso não

@@ -1102,6 +1102,7 @@ class VisualNavigator:
         self.response_rotations: dict[str, np.ndarray] = {}
         self.trace: list[dict[str, Any]] = []
         self.prior_probe_observations: list[dict[str, Any]] = []
+        self._direction_localization: tuple | None = None
         self.dispatch_guard: Callable[[], None] | None = None
         self.observation_guard: Callable[[], None] | None = None
         self.motion_feedback_target: Callable[[], tuple[Any, float]] | None = None
@@ -1171,6 +1172,7 @@ class VisualNavigator:
         return await self.scanner._reference_window()
 
     async def _locate_current(self) -> dict[str, Any]:
+        self._direction_localization = None
         self.scanner._check()
         frame = self.scanner.last_frame
         if frame is None:
@@ -1246,6 +1248,10 @@ class VisualNavigator:
                 })
         for axis in list(self.pulse_capacity):
             self.pulse_limits[axis] = self._retained_pulse_limit(axis, result)
+        if (frame is self.scanner.last_frame and getattr(self.scanner, "physical_state", None) == "stopped"
+                and frame.get("image_geometry") is None):
+            self._direction_localization = (frame, result, frame_identity(frame.get("capture_evidence")),
+                frame.get("received_monotonic"), self.commands)
         return result
 
     def _error(self, ray: Any, located: dict) -> np.ndarray:
@@ -1913,21 +1919,30 @@ class VisualNavigator:
         return result
 
     def observed_probe_directions(self) -> list[dict[str, Any]]:
-        """Retain bounded causal directions at their original capture and observation time."""
+        """Retain causal evidence at its original age; retention does not authorize reuse."""
         now = time.monotonic()
-        current = frame_identity((getattr(self.scanner, "last_frame", None) or {}).get("capture_evidence"))
         observed = self.prior_probe_observations + navigation_probe_observations(self.trace, now=now)
         identifiers = Counter(item.get("command_id") for item in observed)
-        retained = [item for item in observed if current is not None
-            and (item.get("capture_instance"), item.get("generation")) == current[:2]
-            and type(item.get("after_sequence")) is int and item["after_sequence"] <= current[2]
-            and _finite(item.get("observed_monotonic")) is not None
+        retained = [item for item in observed
+            if _finite(item.get("observed_monotonic")) is not None
             and 0 <= now - item["observed_monotonic"] <= 300
             and identifiers[item.get("command_id")] == 1]
         return deepcopy(retained[-MAXIMUM_NAVIGATION_COMMANDS:])
 
     def _probe_direction(self, axis, target, located):
-        observed = self.observed_probe_directions()
+        frame = getattr(self.scanner, "last_frame", None) or {}
+        current = frame_identity(frame.get("capture_evidence"))
+        proof = self._direction_localization
+        relocalized = (proof is not None and proof[0] is frame and proof[1] is located
+            and proof[2] == current and proof[3] == frame.get("received_monotonic")
+            and proof[4] == self.commands and getattr(self.scanner, "physical_state", None) == "stopped"
+            and frame.get("image_geometry") is None
+            and 0 <= time.monotonic() - proof[3] <= 1)
+        # A new reader can revalidate geometry, never sequence continuity or motor gain.
+        observed = [item for item in self.observed_probe_directions() if current is not None
+            and (((item.get("capture_instance"), item.get("generation")) == current[:2]
+                  and type(item.get("after_sequence")) is int and item["after_sequence"] <= current[2])
+                 or ((item.get("capture_instance"), item.get("generation")) != current[:2] and relocalized))]
         return reference_probe_direction(
             axis, np.asarray(target), np.asarray(located["rotation_matrix"]),
             getattr(self.localizer, "probe_observations", []) + observed,

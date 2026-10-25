@@ -461,7 +461,9 @@ def test_direction_evidence_keeps_original_age_across_navigators(monkeypatch, ch
     second = VisualNavigator(SimpleNamespace(last_frame=current), SimpleNamespace())
     second.prior_probe_observations = saved
     selected = second.observed_probe_directions()
-    assert bool(selected) is (change == 'none')
+    assert bool(selected) is (change in {'none', 'capture', 'generation', 'sequence'})
+    target = _rotation_basis(np.eye(3)) @ np.array([0., .05, 1.])
+    assert second._probe_direction('tilt', target, {'rotation_matrix': np.eye(3)}) == (-1 if change == 'none' else None)
     if selected:
         assert selected == saved
         selected[0]['before_rotation'][0][0] = 99
@@ -482,3 +484,59 @@ def test_transferred_direction_history_is_bounded_without_refreshing_timestamps(
     assert len(retained) == MAXIMUM_NAVIGATION_COMMANDS
     assert retained[0]['command_id'] == 'command-3'
     assert all(item['observed_monotonic'] == 100.9 for item in retained)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("replacement", ["capture", "generation"])
+@pytest.mark.parametrize("condition", ["valid", "not_localized", "stale", "moving", "replaced_frame",
+    "replaced_result", "commands_changed", "mutated_identity", "failed_lookup", "cropped", "conflict", "single", "far", "expired_pair"])
+async def test_replacement_reader_revalidates_direction_from_current_image(monkeypatch, replacement, condition):
+    from unittest.mock import Mock
+    from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+
+    clock = [120.]
+    monkeypatch.setattr("toposync_ext_cameras.panorama_navigation.time.monotonic", lambda: clock[0])
+    frame = {"image": np.zeros((54, 96, 3), np.uint8), "received_monotonic": 119.9,
+        "capture_evidence": {"capture_instance": "replacement" if replacement == "capture" else "stream",
+            "generation": 2 if replacement == "generation" else 1, "sequence": 1}}
+    scanner = SimpleNamespace(last_frame=frame, physical_state="stopped", checkpoint={}, _check=lambda: None)
+    result = {"status": "localized", "rotation_matrix": np.eye(3).tolist()}
+    localizer = SimpleNamespace(locate=Mock(return_value=result), probe_observations=[])
+    navigator = VisualNavigator(scanner, localizer)
+    navigator.prior_probe_observations = navigation_probe_observations([command(0), command(1)], now=120.)
+    saved = copy.deepcopy(navigator.prior_probe_observations)
+    if condition == "cropped":
+        frame["image_geometry"] = {"source_size": [192, 108]}
+    if condition == "far":
+        result["rotation_matrix"] = cv2.Rodrigues(np.array([.5, 0., 0.]))[0].tolist()
+    located = result if condition == "not_localized" else await navigator._locate_current()
+    if condition == "stale":
+        clock[0] = 121.1
+    elif condition == "moving":
+        scanner.physical_state = "moving"
+    elif condition == "replaced_frame":
+        scanner.last_frame = copy.deepcopy(frame)
+    elif condition == "replaced_result":
+        located = copy.deepcopy(located)
+    elif condition == "commands_changed":
+        navigator.commands += 1
+    elif condition == "mutated_identity":
+        frame["capture_evidence"]["sequence"] += 1
+    elif condition == "failed_lookup":
+        localizer.locate.side_effect = PanoramaCaptureError("panorama_visual_localization_failed")
+        with pytest.raises(PanoramaCaptureError):
+            await navigator._locate_current()
+    elif condition == "conflict":
+        navigator.prior_probe_observations[1]["direction"] *= -1
+    elif condition == "single":
+        navigator.prior_probe_observations.pop()
+    elif condition == "expired_pair":
+        clock[0] = 421.
+        frame["received_monotonic"] = 420.9
+        located = await navigator._locate_current()
+    target = _rotation_basis(np.eye(3)) @ np.array([0., .05, 1.])
+    assert navigator._probe_direction("tilt", target, located) == (-1 if condition == "valid" else None)
+    assert navigator.response == {} and navigator.direction_responses == {} and navigator.probe_durations == {}
+    if condition == "valid":
+        # Caching preserves provenance; it never renames the reader or renews the observations.
+        assert navigator.observed_probe_directions() == saved

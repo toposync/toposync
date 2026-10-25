@@ -19,6 +19,23 @@ Regressões cobrem o planejamento da sequência real C20 em pan/tilt com sinais
 invertidos e a composição entre preset, medição e retorno. Validação de software
 não comprova seguimento físico, enquadramento Zoom ou melhora de latência.
 
+## Preparação física após correções — 25/10/2026
+
+Uma preparação na Frente qualificou pan bidirecional e chegou ao home com
+10,48 pixels de erro em 23,50 segundos. O retorno final ficou em 10,47 pixels.
+O pipeline permaneceu desativado: não houve atualização de velocidade nem Stop
+causado pelo feedback visual. As cinco correções finitas deixaram de 0,016 a
+0,298 segundos após o transporte, abaixo dos 0,36 segundos mínimos necessários
+para duas medições de taxa e margem de atuação no caminho estático atual.
+
+A primeira transição visual das correções foi detectada após Stop confirmado.
+Essa medição não separa atraso de motor e vídeo. Tilt não foi exercitado;
+seguimento móvel, Zoom e rastro continuam sem aceite. Replays não foram gravados
+por limite de armazenamento; as imagens inspecionadas mostram início e fim.
+O próximo ensaio precisa preservar evidência intermediária e exercer feedback
+em um percurso compatível com a capacidade já medida, sem relaxar frescor ou
+promover ganho de pulso finito a velocidade contínua.
+
 ## Retorno com imagem renovada e contagem causal — 25/10/2026
 
 Cada tentativa de navegação grava o ordinal no ponto em que reserva o comando,

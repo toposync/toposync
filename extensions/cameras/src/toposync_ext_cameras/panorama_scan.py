@@ -3909,7 +3909,9 @@ class _Scan:
                             raise PanoramaCaptureError("invalid_visual_feedback")
                         diagnostic.value["motion_feedback_stop"] = reason
                         start_stop(reason)
-                if plan is not None and stop_operation is None and len(velocity_updates) < 8:
+                # Following already reserves every update in the shared navigation budget.
+                if (plan is not None and stop_operation is None
+                        and (window_deadline is not None or len(velocity_updates) < 8)):
                     velocity = plan.get("velocity", {})
                     # Keep the axis and speed envelope. Reversal requires measured
                     # support in a bounded window; renewal cannot lengthen a pulse.

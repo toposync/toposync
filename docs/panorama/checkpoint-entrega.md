@@ -1,5 +1,21 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Orçamento único para atualizações de seguimento — 25/10/2026
+
+As atualizações dentro da janela de seguimento usam a reserva compartilhada do
+navegador, incluindo os movimentos iniciais. O teto duplicado de oito atualizações
+podia interromper silenciosamente a correção antes do prazo e do orçamento global.
+Cada envio continua dependendo de reserva persistida, imagem recente, capacidade,
+transporte exclusivo e prazo. Esgotamento recusa a próxima tentativa antes do
+transporte e confirma a parada. Movimentos finitos sem janela de seguimento
+conservam seu teto anterior.
+
+Regressões reutilizam o cenário de alvo móvel e incluem pulsos curtos e orçamento
+esgotado. Uma matriz diagnóstica continua reprovando três casos com atraso; a
+exigência de preparação não foi reduzida. Alteração validada em software, ainda
+não carregada nem aprovada fisicamente. Seguimento móvel continua sem aceite.
+
+
 ## Consulta de feedback durante a estabilidade — 25/10/2026
 
 O scanner compartilhado consulta o mesmo feedback também durante a espera pelo

@@ -11281,9 +11281,13 @@ def test_following_window_requires_bounded_live_velocity_control(tmp_path, case)
     assert not camera.events
 
 
-@pytest.mark.parametrize("delay_frames,localization_seconds,target_delay", [(0, 0, 0), (2, 0, 0),
-    (4, 0, 0), (5, 0, 0), (4, .25, 0), (4, .25, .3)])
-def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path, monkeypatch, delay_frames, localization_seconds, target_delay):
+@pytest.mark.parametrize("delay_frames,localization_seconds,target_delay,pulse_seconds,command_limit", [
+    (0, 0, 0, 1.2, 64), (2, 0, 0, 1.2, 64), (4, 0, 0, 1.2, 64), (5, 0, 0, 1.2, 64),
+    (4, .25, 0, 1.2, 64), (4, .25, .3, 1.2, 64),
+    (0, 0, 0, .6887878417968751, 64), (0, 0, 0, .8654296875, 64),
+    (0, 0, 0, .6887878417968751, 10)])
+def test_following_window_tracks_a_moving_direction_with_delayed_video(
+        tmp_path, monkeypatch, delay_frames, localization_seconds, target_delay, pulse_seconds, command_limit):
     from toposync_ext_cameras import panorama_navigation as navigation
     history, errors, updates = [], [], []
     class Camera(SimulatedCamera):
@@ -11324,14 +11328,14 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path,
             "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]})
     lens = {"width": 960, "height": 540, "fx": 560., "fy": 560., "cx": 479.5, "cy": 269.5}
     model = SimpleNamespace(lens=lens, coverage_mask=np.ones((20, 40)), target_reference=lambda _: {"id": "reference"})
-    navigator = navigation.VisualNavigator(scanner, model)
+    navigator = navigation.VisualNavigator(scanner, model, maximum_commands=command_limit)
     navigator.following_seconds, navigator.trace = 6., [{}]
     # Acceleration makes a stopped finite-pulse gain smaller than cruise rate.
     pulse_gain = .15 if localization_seconds else .2
     navigator.response["pan"] = np.array([-pulse_gain, 0.])
     navigator.response_rotations["pan"] = np.eye(3)
     navigator.direction_responses[("pan", 1)] = (.6, np.array([-.6 * pulse_gain, 0.]))
-    navigator.pulse_limits["pan"] = 1.2
+    navigator.pulse_limits["pan"] = pulse_seconds
     motion = navigation.TargetMotion()
     ray = [np.array([1., 0., 0.])]
     target_queue = []
@@ -11374,14 +11378,24 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path,
         publish()
         errors.append((camera.now - camera.started, abs(target_angle - frame["test_angle"])))
     async def scenario():
-        return await scanner._pulse("pan", 1, 1.2, following_seconds=6., frame_observer=observe,
+        return await scanner._pulse("pan", 1, pulse_seconds, following_seconds=6., frame_observer=observe,
             observation_guard=lambda: None,
             motion_stop_requested=lambda: (publish(), navigator._motion_stop_reason(observer, "pan", 1))[1],
             motion_velocity_update=navigator._velocity_feedback(observer, "pan", 1, .1))
+    if command_limit == 10:
+        with pytest.raises(PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
+            asyncio.run(scenario())
+        assert navigator.commands == command_limit and len(updates) == command_limit
+        assert _event_names(camera).count("stop") == 1
+        diagnostic = json.loads((tmp_path / "scan-diagnostics.json").read_text())["attempts"][-1]
+        failed = diagnostic["motion_velocity_updates"][-1]
+        assert failed["failure_stage"] == "reservation" and not failed.get("transport_started_monotonic")
+        return
     result = asyncio.run(scenario())
     assert len(updates) >= 2, {"stop": result.get("motion_feedback_stop"), "poses": published, "errors": errors}
-    assert updates[-1] - camera.started > 1.2
-    assert len(updates) <= 8
+    assert updates[-1] - camera.started > pulse_seconds
+    assert len(updates) <= navigator.maximum_commands
+    assert navigator.commands == len(updates)
     if localization_seconds:
         assert updates[-1] - camera.started >= 4.5, "Continue tracking beyond the acquisition transient"
     assert _event_names(camera).count("stop") == 1 and result["stable"] is True
@@ -11398,7 +11412,7 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path,
         "velocities": [entry["velocity"] for entry in result["motion_velocity_updates"]]}
 
     print("FOLLOWING_METRICS", {"delay_frames": delay_frames, "localization_seconds": localization_seconds,
-        "target_delay": target_delay, "p95_pixels": float(np.percentile(following, 95) * 560),
+        "target_delay": target_delay, "pulse_seconds": pulse_seconds, "p95_pixels": float(np.percentile(following, 95) * 560),
         "updates_seconds": [round(t-camera.started, 3) for t in updates], "feedback_stop": result.get("motion_feedback_stop")})
 
 
@@ -11623,7 +11637,7 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
     updates_in_trace = [entry for step in navigator.trace for entry in step.get('velocity_updates', [])]
     assert updates_in_trace and any((entry['measurement']['kind'] == 'finite_response_model' for entry in updates_in_trace))
     assert all((entry['measurement']['qualified_velocity'] is None for entry in updates_in_trace if entry['measurement']['kind'] == 'finite_response_model'))
-    assert all((len(step.get('velocity_updates', [])) <= 8 for step in navigator.trace))
+    assert sum(len(step.get('velocity_updates', [])) for step in navigator.trace) <= navigator.maximum_commands
     assert navigator.commands <= navigator.maximum_commands
 
 

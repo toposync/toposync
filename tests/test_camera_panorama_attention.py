@@ -785,10 +785,11 @@ def test_velocity_probe_request_rejects_unsupported_axis_direction_and_speed(cha
             velocity_probe={"axis": "pan", "direction": -1, "speed": .2, **changes})
 
 
+@pytest.mark.parametrize("speed", [.025, .05, .1])
 @pytest.mark.parametrize("duration", [.12, .6, .601])
-def test_default_speed_preparation_keeps_the_existing_coarse_pulse_bound(duration):
+def test_finite_velocity_probe_keeps_the_existing_coarse_pulse_bound(duration, speed):
     body = dict(revision=2, home={"x": 0, "z": 0}, target={"x": 1, "z": 0},
-        velocity_probe={"axis": "pan", "direction": 1, "speed": .1, "duration_seconds": duration})
+        velocity_probe={"axis": "pan", "direction": 1, "speed": speed, "duration_seconds": duration})
     if duration > .6:
         with pytest.raises(ValueError):
             QualifyAttention(**body)
@@ -1234,7 +1235,7 @@ async def test_return_route_admits_pending_cleanup_only_with_original_image(init
 @pytest.mark.anyio
 @pytest.mark.parametrize('outcome', ['native', 'visual', 'command_budget', 'arrival_failure', 'restore_failure', 'cleanup_failure', 'visual_mismatch', 'cancel',
     'prepared_reference', 'reference_binding_failed', 'reference_arrival_failed', 'reference_not_selected',
-    'velocity', 'velocity_failure', 'velocity_default', 'velocity_default_failure', 'pending_cleanup', 'pending_visual_mismatch', 'pending_cleanup_failure',
+    'velocity', 'velocity_failure', 'velocity_default', 'velocity_default_failure', 'velocity_slow', 'velocity_slow_failure', 'pending_cleanup', 'pending_visual_mismatch', 'pending_cleanup_failure',
     'pending_cleanup_partial', 'pending_initial_missing', 'contextual_visual', 'contextual_pending', 'contextual_rejected', 'verify_only_accepted', 'verify_only_rejected', 'verify_only_missing', 'verify_only_no_preset'])
 async def test_qualification_preserves_starting_view_until_verified_recovery(monkeypatch, tmp_path, outcome):
     import asyncio
@@ -1318,6 +1319,9 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     probe = {'axis': 'pan', 'direction': -1, 'speed': .2, 'duration_seconds': .24}
     if outcome.startswith('velocity_default'):
         probe.update(speed=.1, duration_seconds=.6)
+
+    if outcome.startswith('velocity_slow'):
+        probe.update(speed=.05, duration_seconds=.6)
 
     async def qualify_velocity(**values):
         assert values == probe
@@ -1418,13 +1422,13 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         {'ray': [0, 0, 1]}, qualification_home={'ray': [0, 1, 0]},
         **({'maximum_commands': 2} if outcome == 'command_budget' else {}),
         **({'velocity_probe': probe} if outcome.startswith('velocity') else {}))
-    if outcome in {'native', 'visual', 'prepared_reference', 'reference_not_selected', 'velocity', 'velocity_default', 'contextual_visual'}:
+    if outcome in {'native', 'visual', 'prepared_reference', 'reference_not_selected', 'velocity', 'velocity_default', 'velocity_slow', 'contextual_visual'}:
         _, evidence = await operation
         assert [stage['stage'] for stage in evidence['stages']] == ['home', 'arrival', 'return']
         assert job['navigation']['physical_state'] == 'restored'
         assert not job['navigation']['can_return']
         assert not scanner.saved_return and 'initial_path' not in scanner.checkpoint
-        if outcome in {'velocity', 'velocity_default'}:
+        if outcome in {'velocity', 'velocity_default', 'velocity_slow'}:
             navigator.qualify_velocity.assert_awaited_once_with(**probe)
             assert evidence['velocity_probe']['response_qualified'] is True
             assert job['_attention_trial']['velocity_probe'] == evidence['velocity_probe']
@@ -1492,7 +1496,7 @@ async def test_attention_progress_keeps_pinned_binding_and_does_not_replace_term
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("case", ["missing", "fresh", "expired", "future", "binding", "short", "axis", "home", "unqualified", "fast", "nan", "trial_failed", "capacity_expired", "capacity_missing", "one_direction", "other_direction_axis", "legacy_directions"])
+@pytest.mark.parametrize("case", ["missing", "fresh", "expired", "future", "binding", "short", "axis", "home", "unqualified", "fast", "slow", "nan", "trial_failed", "capacity_expired", "capacity_missing", "one_direction", "other_direction_axis", "legacy_directions"])
 async def test_response_readiness_is_passive_bound_and_never_renews_expiry(monkeypatch, case):
     from copy import deepcopy
     service, job, _ = framing_service(monkeypatch)
@@ -1535,6 +1539,8 @@ async def test_response_readiness_is_passive_bound_and_never_renews_expiry(monke
         job.pop("_attention_qualification")
     if case == "fast":
         job["_attention_trial"]["velocity_probe"]["speed"] = .2
+    if case == "slow":
+        job["_attention_trial"]["velocity_probe"]["speed"] = .05
     if case == "nan":
         job["_attention_trial"]["velocity_probe"]["following_pulse_limit_seconds"] = float("nan")
     if case == "trial_failed":
@@ -1542,7 +1548,7 @@ async def test_response_readiness_is_passive_bound_and_never_renews_expiry(monke
     before = deepcopy(service._attention_responses)
     result = await service.attention_response_status(camera_id="camera", source_id="wide",
         composition_id="yard", element_id="element", home_target={"x": 0, "z": 0})
-    supported = case not in {"home", "unqualified", "fast", "nan", "trial_failed"}
+    supported = case not in {"home", "unqualified", "fast", "slow", "nan", "trial_failed"}
     assert result["supported"] is supported
     assert result["preparation_required"] is (supported and case != "fresh")
     assert service._attention_responses == before

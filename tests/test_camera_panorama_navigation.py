@@ -452,7 +452,7 @@ def test_cancelled_navigation_pulse_records_interruption_without_claiming_transp
 
 
 @pytest.mark.parametrize("failure", [None, "small", "small_pose", "stationary", "support", "overlap", "nonfinite", "cancel"])
-@pytest.mark.parametrize("speed,duration", [(.2, .12), (.2, .24), (.1, .6)])
+@pytest.mark.parametrize("speed,duration", [(.2, .12), (.2, .24), (.1, .6), (.05, .6), (.025, .6)])
 def test_velocity_qualification_updates_default_gain_only_after_observed_success(failure, speed, duration):
     import time
     lens = {"width": 960, "height": 540, "fx": 560, "fy": 560,
@@ -501,8 +501,20 @@ def test_velocity_qualification_updates_default_gain_only_after_observed_success
     baseline["capture_evidence"]["sequence"] = 998
     assert command["response_before"]["capture_evidence"] == {"sequence": 1}
     assert callable(calls[0][3].pop("frame_observer"))
-    assert calls == [("pan", -1, duration, {"speed": speed, "expected_frame": baseline} if speed > .1 else {"expected_frame": baseline})]
+    assert calls == [("pan", -1, duration, {"speed": speed, "expected_frame": baseline} if speed != .1 else {"expected_frame": baseline})]
     assert navigator.response["pan"] == pytest.approx([-.008 / duration, 0.] if speed == .1 and not failure else [.1, .2])
+
+
+@pytest.mark.parametrize("speed,duration", [(.025, .601), (.05, .601), (.05, 1.2), (.099, .6)])
+def test_fine_velocity_probe_cannot_borrow_default_speed_capacity(speed, duration):
+    navigator = VisualNavigator(SimpleNamespace(physical_state="stopped"), None)
+    navigator.locate = AsyncMock()
+    navigator._pulse = AsyncMock()
+    navigator.pulse_limits["pan"] = 1.2
+    with pytest.raises(PanoramaCaptureError, match="invalid_velocity"):
+        asyncio.run(navigator.qualify_velocity("pan", 1, speed, duration))
+    navigator.locate.assert_not_awaited()
+    navigator._pulse.assert_not_awaited()
 
 
 @pytest.mark.parametrize("direction", [-1, 1])

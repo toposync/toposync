@@ -42,7 +42,7 @@ from .processing.panorama_mapping import (
     ray_to_panorama_pixel,
     render_panorama,
 )
-from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS, MAXIMUM_NAVIGATION_COMMANDS
+from .panorama_navigation import FINE_CONTINUOUS_SPEEDS, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, MAXIMUM_NAVIGATION_COMMANDS
 from .panorama_reference import PanoramaReferenceCoordinator
 from .panorama_storage import storage_capacity
 from .settings import camera_source_has_ptz, get_camera_device, get_camera_source, iter_camera_sources
@@ -209,13 +209,15 @@ class Aim(_Input):
 class VelocityProbe(_Input):
     axis: Literal["pan", "tilt"]
     direction: int = Field(strict=True, ge=-1, le=1)
-    speed: float = Field(strict=True, ge=.1, le=.2)
+    speed: float = Field(strict=True, ge=min(FINE_CONTINUOUS_SPEEDS), le=.2)
     duration_seconds: float = Field(default=.12, strict=True, ge=.12, le=.6)
 
     @model_validator(mode="after")
     def signed_direction(self):
         if self.direction == 0:
             raise ValueError("A probe direction must be -1 or 1")
+        if self.speed < .1 and self.speed not in FINE_CONTINUOUS_SPEEDS:
+            raise ValueError("A slower velocity probe must use an existing fine speed")
         if self.speed > .1 and self.duration_seconds > .24:
             raise ValueError("A faster velocity probe must not exceed 0.24 seconds")
         return self

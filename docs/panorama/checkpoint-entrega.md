@@ -1,5 +1,13 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Sondagem finita das velocidades finas — 25/10/2026
+
+O ensaio de qualificação aceita os níveis existentes 0,025 e 0,05, limitados a
+0,6 segundo, conservando evidência visual e recuperação. Esses resultados não
+substituem o ganho medido em 0,1, não herdam sua capacidade nem liberam seguimento.
+Velocidades acima de 0,1 permanecem limitadas a 0,24 segundo. Foram aprovados
+1.030 testes dos consumidores; resposta física nas novas sondagens ainda pendente.
+
 ## Taxa inicial sem diluição pela partida — 25/10/2026
 
 O medidor prefere o par recente quando há deslocamento observável e intervalo válido;

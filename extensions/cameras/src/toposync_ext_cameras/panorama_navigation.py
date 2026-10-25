@@ -1812,7 +1812,8 @@ class VisualNavigator:
             "visual_feedback_velocity_updated" if updates else None)
         self.trace[-1]["motion_feedback_stop"] = self.last_pulse_feedback_stop
         if (result.get("stable") is True and self.scanner.physical_state == "stopped"
-                and speed >= DEFAULT_CONTINUOUS_PULSE_SPEED):
+                and (speed >= DEFAULT_CONTINUOUS_PULSE_SPEED
+                     or self.trace[-1].get("kind") == "velocity_qualification")):
             self.last_pulse_match = result.get("match", {})
         # Only the scanner's full causal no-effect window and observed Stop
         # can qualify a larger identification probe. A tiny fitted delta alone
@@ -1829,10 +1830,11 @@ class VisualNavigator:
         """Measure one bounded probe; only the default speed updates its model."""
         if (axis not in {"pan", "tilt"} or isinstance(direction, bool) or direction not in {-1, 1}
                 or not isinstance(speed, (int, float)) or isinstance(speed, bool)
-                or not DEFAULT_CONTINUOUS_PULSE_SPEED <= speed <= .2
+                or not (speed in FINE_CONTINUOUS_SPEEDS or DEFAULT_CONTINUOUS_PULSE_SPEED <= speed <= .2)
                 or not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool)
                 or not DEFAULT_NAVIGATION_PROBE_SECONDS <= duration_seconds <= (
-                    1.2 if speed == DEFAULT_CONTINUOUS_PULSE_SPEED else .24)):
+                    1.2 if speed == DEFAULT_CONTINUOUS_PULSE_SPEED else
+                    MAXIMUM_NAVIGATION_PULSE_SECONDS if speed < DEFAULT_CONTINUOUS_PULSE_SPEED else .24)):
             raise PanoramaCaptureError("invalid_velocity")
         if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")

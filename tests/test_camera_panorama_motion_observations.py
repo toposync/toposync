@@ -677,3 +677,57 @@ def test_velocity_preparation_observes_frames_without_feedback_or_extra_commands
     assert record["command"] == 1 and record["status"] == "localized"
     assert record["arrival_verified"] is False and "stop_confirmed" not in record
     assert navigator.commands == 1 and navigator.following_seconds is None
+
+
+@pytest.mark.parametrize("ending", ["complete", "failure", "cancel"])
+@pytest.mark.parametrize("localized", [False, True])
+def test_each_command_keeps_compact_motion_evidence_after_shared_history_rotates(monkeypatch, ending, localized):
+    import json
+    from unittest.mock import AsyncMock
+    clock = [10.]
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: clock[0])
+    model = localizer() if localized else localizer(lambda *args: {"status": "unlocalized", "reason": "no_support"})
+    scanner = SimpleNamespace(last_frame=frame(), checkpoint={}, _check=lambda: None,
+        _persist=AsyncMock(), capabilities={"velocity_supported": True},
+        physical_state="stopped", camera=SimpleNamespace(dispatch_guard=None))
+    navigator = navigation.VisualNavigator(scanner, model)
+    navigator.dispatch_guard = lambda: None
+    async def pulse(*args, **options):
+        observer = options["frame_observer"].__self__
+        for index in range(40):
+            sequence = (navigator.commands - 1) * 40 + index + 1
+            clock[0] += .11
+            observer.offer(frame(sequence, received=clock[0]))
+            await observer.worker
+            observer.latest["feedback_first_seen_monotonic"] = clock[0]
+            if index == 39:
+                observer.latest["feedback_planned_monotonic"] = clock[0]
+        if navigator.commands == 2 and ending != "complete":
+            raise asyncio.CancelledError() if ending == "cancel" else navigation.PanoramaCaptureError("capture_cancelled")
+        return {"frame": frame(sequence, received=clock[0]), "stable": True}
+    scanner._pulse = pulse
+    async def scenario():
+        await navigator._pulse("pan", .12)
+        saved = json.dumps(navigator.trace[0]["motion_observation_summary"], sort_keys=True)
+        if ending == "complete":
+            await navigator._pulse("pan", .12)
+        else:
+            with pytest.raises(asyncio.CancelledError if ending == "cancel" else navigation.PanoramaCaptureError):
+                await navigator._pulse("pan", .12)
+        assert json.dumps(navigator.trace[0]["motion_observation_summary"], sort_keys=True) == saved
+    asyncio.run(scenario())
+    assert navigator.commands == 2
+    records = scanner.checkpoint["navigation_motion_observations"]
+    assert len(records) == 32 and all(row["command"] == 2 for row in records)
+    for index, command in enumerate(navigator.trace):
+        summary = command["motion_observation_summary"]
+        assert summary["scope"] == "retained_completed_observations"
+        assert summary["retained_count"] == 32 and summary["retention_limit"] == 32
+        assert summary["statuses"] == {"localized" if localized else "unlocalized": 32}
+        assert summary["first_capture_evidence"]["sequence"] == 9 + index * 40
+        assert summary["last_capture_evidence"]["sequence"] == 40 + index * 40
+        assert summary["feedback_seen_count"] == 32 and summary["feedback_planned_count"] == 1
+        assert "frame_geometry" not in summary and "arrival_verified" not in summary
+        assert len(json.dumps(summary, allow_nan=False)) < 1500
+    records[0]["capture_evidence"]["sequence"] = -1
+    assert navigator.trace[1]["motion_observation_summary"]["first_capture_evidence"]["sequence"] == 49

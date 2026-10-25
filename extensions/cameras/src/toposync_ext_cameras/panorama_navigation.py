@@ -1764,7 +1764,22 @@ class VisualNavigator:
             if self.dispatch_guard is not None:
                 self.scanner.camera.dispatch_guard = previous_guard
             if motion_observations is not None:
-                await motion_observations.close()
+                try:
+                    await motion_observations.close()
+                finally:
+                    # Later commands rotate the shared history; keep bounded evidence of this command.
+                    retained = [item for item in motion_observations.records if item["command"] == self.commands]
+                    self.trace[-1]["motion_observation_summary"] = {
+                        "scope": "retained_completed_observations", "retention_limit": 32,
+                        "retained_count": len(retained),
+                        "statuses": dict(Counter(item.get("status", "unknown") for item in retained)),
+                        "reasons": dict(Counter(item["reason"] for item in retained if item.get("reason"))),
+                        "first_capture_evidence": deepcopy(retained[0]["capture_evidence"]) if retained else None,
+                        "last_capture_evidence": deepcopy(retained[-1]["capture_evidence"]) if retained else None,
+                        "maximum_localization_seconds": max((item["elapsed_seconds"] for item in retained), default=None),
+                        "feedback_seen_count": sum("feedback_first_seen_monotonic" in item for item in retained),
+                        "feedback_planned_count": sum("feedback_planned_monotonic" in item for item in retained),
+                    }
             movement = getattr(self.scanner, "last_movement_observation", None)
             if movement is not None:
                 self.trace[-1]["movement_observation"] = deepcopy(movement)

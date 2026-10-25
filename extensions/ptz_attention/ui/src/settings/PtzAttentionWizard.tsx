@@ -30,6 +30,7 @@ const DEFAULT_PROFILE: AttentionProfile = {
   home_view_id: "",
   eligible_view_ids: [],
   event_policies: [],
+  equal_priority_policy: "keep_current",
   candidate_confirm_seconds: 3,
   min_focus_seconds: 10,
   max_focus_seconds: 120,
@@ -829,6 +830,16 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
               if (value === null || Number.isFinite(value)) onChange({ ...profile, campaign_ends_at: value });
             }} />
           <small>{t("ext.ptz_attention.campaign.end_help", {}, "Local time. At the deadline, attention stops. An unconfirmed return requires explicit recovery.")}</small>
+        </label>
+        <label className="ptzAttentionField">
+          <span>{t("ext.ptz_attention.wizard.policy.equal_priority", {}, "When priorities are equal")}</span>
+          <select className="input" value={profile.equal_priority_policy ?? "keep_current"}
+            onChange={event => onChange({ ...profile,
+              equal_priority_policy: event.target.value === "newest_confirmed" ? "newest_confirmed" : "keep_current" })}>
+            <option value="keep_current">{t("ext.ptz_attention.wizard.policy.keep_current", {}, "Keep the current interest")}</option>
+            <option value="newest_confirmed">{t("ext.ptz_attention.wizard.policy.newest_confirmed", {}, "Prefer the newest confirmed occurrence")}</option>
+          </select>
+          <small>{t("ext.ptz_attention.wizard.policy.recency_help", {}, "Waits for confirmation and minimum focus. Updates to the same occurrence do not make it newer. Higher priorities still take precedence.")}</small>
         </label>
         <label className="ptzAttentionField">
           <span>{t("ext.ptz_attention.wizard.policy.minimum_focus", {}, "Minimum focus")} ({t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")})</span>

@@ -102,13 +102,14 @@ async def test_recovery_keeps_original_failure_until_return_is_verified(operatio
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finish", ["arrival", "expired", "closed", "preempt"])
+@pytest.mark.parametrize("finish", ["arrival", "expired", "closed", "preempt", "preempt_equal"])
 @pytest.mark.parametrize("during_progress", [False, True])
 async def test_live_follow_uses_latest_target_and_stops_on_loss(finish, during_progress):
     clock, camera, services, _, calls, cancelled, store, controller = environment(
         mode="live_panorama", qualified=True, blocked=True)
     store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=True,
         candidate_confirm_seconds=.25, min_focus_seconds=0, close_grace_seconds=1,
+        equal_priority_policy="newest_confirmed" if finish == "preempt_equal" else "keep_current",
         settle_timeout_seconds=10))
     release = asyncio.Event()
     async def navigate(**kwargs):
@@ -155,9 +156,9 @@ async def test_live_follow_uses_latest_target_and_stops_on_loss(finish, during_p
         await controller.tick_once()
         assert controller.status()[0].state == "FOCUSED"
         assert controller.status()[0].active_target["ray"][0] == pytest.approx(.7 / math.sqrt(1.49))
-    elif finish == "preempt":
+    elif finish in {"preempt", "preempt_equal"}:
         clock.advance(.1)
-        await observe(1, -.5, "open", "priority", "high")
+        await observe(1, -.5, "open", "priority", "low" if finish == "preempt_equal" else "high")
         clock.advance(.3)
         await controller.tick_once()
         await asyncio.sleep(0)

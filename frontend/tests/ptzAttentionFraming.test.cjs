@@ -91,3 +91,33 @@ test('observed framing expires locally and requires explicit source and arrival 
   assert.ok(render({...value, publication_age_seconds: -1}, .1).includes('não confirmada'));
   assert.ok(render(null, 0).includes('não confirmada'));
 });
+
+
+test('priority policy renders translated stable defaults and saves only an explicit choice', () => {
+  const { PolicyStep } = load('settings/PtzAttentionWizard.tsx', {
+    './PanoramaAttentionFields': {}, './SubModal': {},
+  }, '\nexport { PolicyStep };');
+  for (const language of ['pt-BR', 'en']) {
+    const changes = [];
+    const t = (key, args, fallback) => ptzAttentionTranslations[language][key] || fallback || key;
+    const profile = { candidate_confirm_seconds: 1, min_focus_seconds: 3, max_focus_seconds: 120,
+      close_grace_seconds: 5, cooldown_seconds: 10, stale_timeout_seconds: 12,
+      settle_timeout_seconds: 8, lease_ttl_seconds: 15, max_movements_per_minute: 6,
+      minimum_target_confidence: 0 };
+    const props = { t, profile, onChange: value => changes.push(value) };
+    const markup = renderToStaticMarkup(React.createElement(PolicyStep, props));
+    assert.ok(markup.includes('value="keep_current" selected=""'), markup);
+    assert.ok(markup.includes(ptzAttentionTranslations[language]['ext.ptz_attention.wizard.policy.recency_help']));
+    const findSelect = node => {
+      if (!node || typeof node !== 'object') return null;
+      if (node.type === 'select') return node;
+      return React.Children.toArray(node.props?.children).map(findSelect).find(Boolean);
+    };
+    const select = findSelect(PolicyStep(props));
+    assert.ok(select);
+    select.props.onChange({ target: { value: 'newest_confirmed' } });
+    assert.equal(changes[0].equal_priority_policy, 'newest_confirmed');
+    assert.equal(changes[0].min_focus_seconds, 3);
+    assert.equal(changes.length, 1);
+  }
+});

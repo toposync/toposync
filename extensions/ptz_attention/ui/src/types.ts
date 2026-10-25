@@ -115,6 +115,7 @@ export type AttentionProfile = {
   home_view_id: string;
   eligible_view_ids: string[];
   event_policies: AttentionEventPolicy[];
+  equal_priority_policy?: "keep_current" | "newest_confirmed";
   candidate_confirm_seconds: number;
   min_focus_seconds: number;
   max_focus_seconds: number;

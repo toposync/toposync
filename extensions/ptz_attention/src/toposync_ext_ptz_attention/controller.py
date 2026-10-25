@@ -78,8 +78,11 @@ class _TrackedEvent:
     expected_group_member_event_ids: tuple[str, ...] | None = None
     framing_continuity: FramingContinuity = field(default_factory=FramingContinuity)
     arrival_geometry: dict | None = None
+    interest_started_monotonic: float | None = None
 
     def __post_init__(self) -> None:
+        if self.interest_started_monotonic is None:
+            self.interest_started_monotonic = self.opened_monotonic
         if self.expected_group_member_event_ids is None:
             self.expected_group_member_event_ids = self.intent.group_member_event_ids
 
@@ -649,6 +652,7 @@ class PtzAttentionController:
                         runtime.events[governed.key] = _TrackedEvent(
                             intent=governed, resolved=None, opened_monotonic=now,
                             last_seen_monotonic=observed_monotonic, resolution_reason=reason,
+                            interest_started_monotonic=existing.interest_started_monotonic if existing else now,
                         )
                     if existing is None or existing.resolution_reason != reason:
                         self._record(
@@ -686,6 +690,7 @@ class PtzAttentionController:
                 opened_monotonic=now,
                 last_seen_monotonic=observed_monotonic,
                 candidate_received_monotonic=now,
+                interest_started_monotonic=existing.interest_started_monotonic if existing else now,
             )
             runtime.events[governed.key].framing_continuity.observe(governed.framing_observation, profile, self._clock())
             if existing and existing.observation_expired and runtime.active_key == governed.key and runtime.state == "GRACE":
@@ -1225,16 +1230,16 @@ class PtzAttentionController:
         if runtime.state in {"ACQUIRING", "FOLLOWING", "RETURNING"}:
             if runtime.state in {"ACQUIRING", "FOLLOWING"} and profile.follow_view_updates and effective_mode(profile) == "live_panorama":
                 active = runtime.events.get(runtime.active_key)
-                best = self._best_event(runtime)
+                best = self._best_event(runtime, profile, now)
                 expired = active is None or not active.open or (
                     now - active.last_seen_monotonic >= profile.follow_observation_timeout_seconds)
-                preempt = bool(active and best and best.intent.priority > active.intent.priority
-                    and now - best.opened_monotonic >= profile.candidate_confirm_seconds)
+                preemption_reason = self._preemption_reason(profile, runtime, active, best, now)
+                preempt = bool(preemption_reason and now - best.opened_monotonic >= profile.candidate_confirm_seconds)
                 if expired or preempt:
                     if not await self._stop_following_move(profile, runtime, now):
                         return
                     if preempt:
-                        await self._begin_focus(profile, runtime, best, now, reason="higher_priority")
+                        await self._begin_focus(profile, runtime, best, now, reason=preemption_reason)
                         return
                     await self._expire_following_observation(profile, runtime, now)
                     return
@@ -1302,9 +1307,10 @@ class PtzAttentionController:
         active = runtime.events.get(runtime.active_key)
         if active is not None and not active.open:
             replacement = self._best_event(
-                runtime, target_key=active.resolved.target_key if active.resolved else ""
+                runtime, profile, now, target_key=active.resolved.target_key if active.resolved else ""
             )
-            if replacement is not None:
+            if replacement is not None and (profile.equal_priority_policy != "newest_confirmed"
+                    or now - replacement.opened_monotonic >= profile.candidate_confirm_seconds):
                 old_key = runtime.active_key
                 runtime.active_key = replacement.intent.key
                 runtime.grace_deadline_monotonic = None
@@ -1344,7 +1350,7 @@ class PtzAttentionController:
                         preset_token=active.resolved.preset_token if active.resolved else "",
                     )
 
-        best = self._best_event(runtime)
+        best = self._best_event(runtime, profile, now)
         active = runtime.events.get(runtime.active_key)
         if active is not None and active.open and best is not None:
             if best.intent.key == active.intent.key:
@@ -1365,41 +1371,39 @@ class PtzAttentionController:
                         runtime.focused_since = focused_since
                 runtime.candidate_key = ""
                 return
+            preemption_reason = self._preemption_reason(profile, runtime, active, best, now)
             if (
                 best.resolved
                 and active.resolved
                 and best.resolved.target_key == active.resolved.target_key
             ):
-                if best.intent.priority > active.intent.priority:
+                if preemption_reason:
                     runtime.active_key = best.intent.key
                     self._record(
                         profile,
                         runtime,
                         action="focus_coalesced",
-                        reason="higher_priority_same_preset",
+                        reason=preemption_reason + "_same_preset",
                         intent=best.intent,
                         preset_token=best.resolved.preset_token,
                     )
                 return
-            if best.intent.priority <= active.intent.priority:
+            if not preemption_reason:
                 return
             if now - best.opened_monotonic < profile.candidate_confirm_seconds:
                 runtime.candidate_key = best.intent.key
                 return
             await self._begin_focus(
-                profile, runtime, best, now, reason="higher_priority_preemption"
+                profile, runtime, best, now, reason=preemption_reason + "_preemption"
             )
             return
 
         if runtime.state == "GRACE":
-            if (
-                best is not None
-                and active is not None
-                and best.intent.priority > active.intent.priority
-            ):
+            preemption_reason = self._preemption_reason(profile, runtime, active, best, now)
+            if preemption_reason:
                 if now - best.opened_monotonic >= profile.candidate_confirm_seconds:
                     await self._begin_focus(
-                        profile, runtime, best, now, reason="higher_priority_preemption"
+                        profile, runtime, best, now, reason=preemption_reason + "_preemption"
                     )
                 return
             if (
@@ -2847,7 +2851,28 @@ class PtzAttentionController:
         )
 
     @staticmethod
-    def _best_event(runtime: _DeviceRuntime, *, target_key: str = "") -> _TrackedEvent | None:
+    def _preemption_reason(profile: AttentionProfile, runtime: _DeviceRuntime,
+                           active: _TrackedEvent | None, candidate: _TrackedEvent | None, now: float) -> str | None:
+        if active is None or candidate is None or candidate.intent.key == active.intent.key:
+            return None
+        if candidate.intent.priority > active.intent.priority:
+            return "higher_priority"
+        focus_started = runtime.focused_started_monotonic
+        if focus_started is None:
+            focus_started = runtime.command_started_monotonic
+        if focus_started is None:
+            focus_started = active.opened_monotonic
+        if (profile.equal_priority_policy == "newest_confirmed"
+                and candidate.intent.priority == active.intent.priority
+                and candidate.interest_started_monotonic > active.interest_started_monotonic
+                and now - candidate.opened_monotonic >= profile.candidate_confirm_seconds
+                and now - focus_started >= profile.min_focus_seconds):
+            return "newer_equal_priority"
+        return None
+
+    @staticmethod
+    def _best_event(runtime: _DeviceRuntime, profile: AttentionProfile, now: float,
+                    *, target_key: str = "") -> _TrackedEvent | None:
         candidates = [
             item
             for item in runtime.events.values()
@@ -2857,6 +2882,12 @@ class PtzAttentionController:
         ]
         if not candidates:
             return None
+        if profile.equal_priority_policy == "newest_confirmed":
+            priority = max(item.intent.priority for item in candidates)
+            candidates = [item for item in candidates if item.intent.priority == priority]
+            confirmed = [item for item in candidates if now - item.opened_monotonic >= profile.candidate_confirm_seconds]
+            # An arriving stream of new candidates must not starve a confirmed interest.
+            return min(confirmed or candidates, key=lambda item: (-item.interest_started_monotonic, item.intent.key))
         return min(
             candidates,
             key=lambda item: (

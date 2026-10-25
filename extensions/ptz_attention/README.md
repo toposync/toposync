@@ -237,3 +237,11 @@ uses the configured operation budget, not a claim that hardware can meet it;
 the hard limit wins if return is still pending. Qualification of device-side motion timeout
 and real Stop/return is still required: process loss or an event-loop stall cannot
 be covered by an in-process watchdog alone.
+
+## Equal-priority occurrences
+
+Profiles keep the current equal-priority interest by default (`equal_priority_policy=keep_current`). The optional `newest_confirmed` policy prefers the most recently admitted distinct occurrence, using the controller's monotonic clock. Updates, view changes and reacquisition of the same retained event key do not make that occurrence newer. Confirmation may restart independently after a view change or reacquisition.
+
+A newer equal-priority occurrence takes over only after candidate confirmation and minimum focus. Confirmation is also required when replacing a closed interest in the same view. Higher numeric priority still wins under the existing preemption rules. Same-view coalescing avoids an unnecessary movement; live handoffs retain Stop, ownership, freshness and movement-budget checks. The policy also applies during grace; it does not classify a loss as occlusion or extend the validity of a stale target.
+
+Recency is local admission order, not a camera timestamp or proof of physical arrival. New frame updates cannot continually steal focus; already-confirmed candidates are preferred over unconfirmed arrivals within the highest priority. Storage limits and event pruning still apply. Physical tracking and framing require their own acceptance evidence.

@@ -1910,6 +1910,7 @@ class PanoramaService:
                         if (probe.get("response_qualified") is not True
                                 or not 1 <= probe.get("following_pulse_limit_seconds", 0) <= 1.2
                                 or response_preparation["axis"] not in navigator.response
+                                or not navigator._bidirectional_response_qualified(response_preparation["axis"])
                                 or not 1 <= navigator.pulse_limits.get(response_preparation["axis"], 0) <= 1.2):
                             raise PanoramaCaptureError("visual_response_unavailable")
                 evidence["lens"] = localizer.lens
@@ -2029,6 +2030,8 @@ class PanoramaService:
                             "observed_monotonic": response_observed or time.monotonic(),
                             "response": {name: copy.deepcopy(getattr(navigator, name)) for name in response_fields},
                             "direction_observations": navigator.observed_probe_directions(),
+                            "bidirectional_axes": [axis for axis in navigator.response
+                                if navigator._bidirectional_response_qualified(axis)],
                         }
             except asyncio.CancelledError:
                 failure_code = "capture_cancelled"
@@ -2490,6 +2493,7 @@ class PanoramaService:
         ready = (cached.get("job_binding") == binding and 0 <= age <= 300
             and bool(capacity) and 0 <= time.monotonic() - capacity.get("observed_monotonic", 0) <= 300
             and probe["axis"] in response.get("response", {})
+            and probe["axis"] in cached.get("bidirectional_axes", ())
             and response.get("pulse_limits", {}).get(probe["axis"], 0) >= 1)
         return {"supported": True, "preparation_required": not ready,
                 "response_age_seconds": age if ready else None, "axis": probe["axis"]}

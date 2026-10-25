@@ -64,7 +64,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "prepared_reference", "dynamic_reference_ignored", "cancel_initial_localization",
     "continuous_preparation", "continuous_preparation_cancelled", "cancel_cleanup", "failed_cleanup", "external_cancel_cleanup",
     "response_cancelled", "response_expired", "response_empty", "response_stop_failure", "response_control_failure",
-    "local_preparation", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
+    "local_preparation", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
     "local_preparation_extension", "local_preparation_extension_degraded", "local_preparation_extension_cancelled",
     "local_preparation_extension_return_failed", "local_preparation_extension_rejected",
     "target_history", "target_history_changed", "target_history_expired", "return_boundary_jitter", "return_outside_limit"])
@@ -93,7 +93,8 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         _target_measurement=AsyncMock(return_value={"center_error_pixels": .3}),
         response={"pan": np.array([.2, 0])}, response_rotations={"pan": np.eye(3)},
         pulse_limits={"pan": .3}, pulse_capacity={}, direction_responses={}, stationary_durations={},
-        probe_durations={"tilt": .48}, commands=1, observed_probe_directions=Mock(return_value=[]))
+        probe_durations={"tilt": .48}, commands=1, observed_probe_directions=Mock(return_value=[]),
+        _bidirectional_response_qualified=Mock(return_value=reuse != "local_preparation_one_direction"))
     reuse_expected = reuse in {"current_arrival", "current_return"}
     tolerance = 3 if reuse in {"current_return", "return_needs_correction"} else 12
     if reuse_expected or reuse in {"expired_during_status", "frame_aged_during_status", "stop_failed_after_expiry", "return_needs_correction", "cancel_receipt", "cancel_status"}:
@@ -336,6 +337,8 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
                 assert evidence['response_preparation']['initial_preparation']['returned_pulse_limit_seconds'] == .9627502441406248
             cached = service._attention_responses["camera"]
             assert cached["response"]["pulse_limits"]["pan"] == 1.2
+            assert cached["bidirectional_axes"] == ["pan"]
+            navigator._bidirectional_response_qualified.assert_called_with("pan")
             assert not cached["response"]["probe_durations"], "Old axes cannot gain a new expiry"
         else:
             with pytest.raises(module.asyncio.CancelledError if reuse.endswith("cancelled") else HTTPException):
@@ -1434,7 +1437,7 @@ async def test_attention_progress_keeps_pinned_binding_and_does_not_replace_term
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("case", ["missing", "fresh", "expired", "future", "binding", "short", "axis", "home", "unqualified", "fast", "nan", "trial_failed", "capacity_expired", "capacity_missing"])
+@pytest.mark.parametrize("case", ["missing", "fresh", "expired", "future", "binding", "short", "axis", "home", "unqualified", "fast", "nan", "trial_failed", "capacity_expired", "capacity_missing", "one_direction", "other_direction_axis", "legacy_directions"])
 async def test_response_readiness_is_passive_bound_and_never_renews_expiry(monkeypatch, case):
     from copy import deepcopy
     service, job, _ = framing_service(monkeypatch)
@@ -1445,9 +1448,16 @@ async def test_response_readiness_is_passive_bound_and_never_renews_expiry(monke
         "response_qualified": True, "following_pulse_limit_seconds": 1.2}}
     cached = {"job_binding": {key: deepcopy(job.get(key)) for key in
         ("id", "revision", "source_id", "_source_digest", "_composition_digest", "source_panorama")},
-        "observed_monotonic": 49., "response": {"response": {"pan": [.2, 0]}, "pulse_limits": {"pan": 1.2},
+        "observed_monotonic": 49., "bidirectional_axes": ["pan"],
+        "response": {"response": {"pan": [.2, 0]}, "pulse_limits": {"pan": 1.2},
             "pulse_capacity": {"pan": {"observed_monotonic": 49.}}}}
     service._attention_responses = {"camera": cached}
+    if case == "one_direction":
+        cached["bidirectional_axes"] = []
+    if case == "other_direction_axis":
+        cached["bidirectional_axes"] = ["tilt"]
+    if case == "legacy_directions":
+        cached.pop("bidirectional_axes")
     if case == "capacity_expired":
         cached["response"]["pulse_capacity"]["pan"]["observed_monotonic"] = -251.
     if case == "capacity_missing":

@@ -1208,3 +1208,8 @@ Validação automatizada e de navegador usa imagens sintéticas e serviços simu
 Não houve movimento físico nem habilitação de pipelines reais nesta entrega;
 precisão física, iluminação noturna e retorno mecânico continuam pendentes de
 aceite por câmera. Esta implementação não certifica cobertura ou segurança física.
+
+
+### Prontidão da resposta para seguimento
+
+A preparação local e seu estado passivo exigem resposta bidirecional no eixo, usando o mesmo verificador do navegador. Capacidade temporal e resposta em apenas um sentido não certificam prontidão para seguir. Cache sem essa evidência exige nova preparação dentro do orçamento vigente; não renova idade, concessão ou capacidade. Os testes de software não certificam seguimento físico.

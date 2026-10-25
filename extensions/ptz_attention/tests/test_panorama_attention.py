@@ -1313,3 +1313,48 @@ async def test_expired_competitor_cannot_interrupt_fresh_following(policy, kind,
     assert controller.status()[0].fault == ""
     await controller.shutdown()
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy, kind", [("keep_current", "high"), ("newest_confirmed", "high"), ("newest_confirmed", "low")])
+@pytest.mark.parametrize("failure", ["missing_capture", "epoch_changed", "outside_region"])
+async def test_unqualified_competitor_cannot_interrupt_fresh_following(policy, kind, failure):
+    clock, camera, services, _, calls, cancelled, store, controller = environment(
+        mode="live_panorama", qualified=True, blocked=True)
+    store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=True,
+        candidate_confirm_seconds=.25, min_focus_seconds=0, close_grace_seconds=1,
+        settle_timeout_seconds=10, equal_priority_policy=policy))
+    def observation(name, lifecycle, sequence, x, event_kind="low"):
+        return event(clock, name=name, kind=event_kind, lifecycle=lifecycle, x=x).model_copy(update={
+            "capture_evidence": {"capture_instance": "decoder", "generation": 1,
+                "sequence": sequence, "published_at": clock()}})
+    await controller.submit_intent(observation("active", "open", 1, .1))
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    clock.advance(.1)
+    await controller.submit_intent(observation("competitor", "open", 1, -.5, kind))
+    clock.advance(.1)
+    invalid = observation("competitor", "update", 2, 3. if failure == "outside_region" else -.5, kind)
+    if failure == "missing_capture":
+        invalid = invalid.model_copy(update={"capture_evidence": None})
+    elif failure == "epoch_changed":
+        invalid.capture_evidence["generation"] = 2
+    await controller.submit_intent(invalid)
+    runtime = controller._devices["front"]
+    competitor = runtime.events["front:pipeline:attention:competitor"]
+    assert competitor.following_invalid_reason
+    clock.advance(.2)
+    await controller.submit_intent(observation("active", "update", 2, .2))
+    await asyncio.sleep(0)
+    assert controller.status()[0].active_event_key.endswith(":active")
+    assert not cancelled.is_set() and len(calls) == 1
+    assert controller.status()[0].fault == ""
+    clock.advance(.1)
+    await controller.submit_intent(observation("competitor", "update", 3, -.5, kind))
+    await asyncio.sleep(0)
+    assert not competitor.following_invalid_reason
+    assert controller.status()[0].active_event_key.endswith(":competitor")
+    assert cancelled.is_set() and len(calls) == 2
+    await controller.shutdown()
+    store.close()

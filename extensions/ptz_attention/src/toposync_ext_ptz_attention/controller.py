@@ -2881,6 +2881,7 @@ class PtzAttentionController:
             for item in runtime.events.values()
             if item.open
             and item.resolved is not None
+            and not item.following_invalid_reason
             and 0 <= now - item.last_seen_monotonic < timeout
             and (not target_key or item.resolved.target_key == target_key)
         ]

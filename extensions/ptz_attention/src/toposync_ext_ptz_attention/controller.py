@@ -516,9 +516,7 @@ class PtzAttentionController:
                     return
                 observation_age = max(observation_age, freshness.age_seconds)
             observed_monotonic = now - observation_age
-            observation_timeout = (min(profile.stale_timeout_seconds, profile.follow_observation_timeout_seconds)
-                if profile.follow_view_updates and effective_mode(profile) == "live_panorama"
-                else profile.stale_timeout_seconds)
+            observation_timeout = self._observation_timeout(profile)
             if governed.lifecycle != "close" and observation_age >= observation_timeout:
                 if existing and profile.follow_view_updates:
                     existing.invalidate_following("observation_expired")
@@ -1288,9 +1286,7 @@ class PtzAttentionController:
                 return
 
         for tracked in runtime.events.values():
-            timeout = (min(profile.stale_timeout_seconds, profile.follow_observation_timeout_seconds)
-                       if profile.follow_view_updates and effective_mode(profile) == "live_panorama"
-                       else profile.stale_timeout_seconds)
+            timeout = self._observation_timeout(profile)
             if tracked.open and now - tracked.last_seen_monotonic >= timeout:
                 tracked.closed_monotonic = now
                 tracked.observation_expired = True
@@ -2871,13 +2867,21 @@ class PtzAttentionController:
         return None
 
     @staticmethod
-    def _best_event(runtime: _DeviceRuntime, profile: AttentionProfile, now: float,
+    def _observation_timeout(profile: AttentionProfile) -> float:
+        return (min(profile.stale_timeout_seconds, profile.follow_observation_timeout_seconds)
+                if profile.follow_view_updates and effective_mode(profile) == "live_panorama"
+                else profile.stale_timeout_seconds)
+
+    def _best_event(self, runtime: _DeviceRuntime, profile: AttentionProfile, now: float,
                     *, target_key: str = "") -> _TrackedEvent | None:
+        # Moving-state arbitration runs before the idle-state expiry sweep.
+        timeout = self._observation_timeout(profile)
         candidates = [
             item
             for item in runtime.events.values()
             if item.open
             and item.resolved is not None
+            and 0 <= now - item.last_seen_monotonic < timeout
             and (not target_key or item.resolved.target_key == target_key)
         ]
         if not candidates:

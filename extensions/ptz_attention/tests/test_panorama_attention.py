@@ -1277,3 +1277,39 @@ async def test_pause_during_recovery_prevents_automatic_restart_after_verified_r
     assert not store.is_recovery_required(current.ptz_device_id)
     await controller.shutdown()
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy, kind", [("keep_current", "high"), ("newest_confirmed", "high"), ("newest_confirmed", "low")])
+@pytest.mark.parametrize("stale_timeout, follow_timeout", [(5., 2.), (1., 2.), (5., .5)])
+@pytest.mark.parametrize("age_offset", [-.1, 0., .1])
+async def test_expired_competitor_cannot_interrupt_fresh_following(policy, kind, stale_timeout, follow_timeout, age_offset):
+    competitor_age = min(stale_timeout, follow_timeout) + age_offset
+    clock, camera, services, _, calls, cancelled, store, controller = environment(
+        mode="live_panorama", qualified=True, blocked=True)
+    store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=True,
+        candidate_confirm_seconds=.25, min_focus_seconds=0, close_grace_seconds=1,
+        settle_timeout_seconds=10, follow_observation_timeout_seconds=follow_timeout,
+        stale_timeout_seconds=stale_timeout, equal_priority_policy=policy))
+    async def observe(name, lifecycle, sequence, x, event_kind="low"):
+        await controller.submit_intent(event(clock, name=name, kind=event_kind, lifecycle=lifecycle, x=x)
+            .model_copy(update={"capture_evidence": {"capture_instance": "decoder", "generation": 1,
+                "sequence": sequence, "published_at": clock()}}))
+    await observe("active", "open", 1, .1)
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    assert controller.status()[0].state == "ACQUIRING"
+    clock.advance(.1)
+    await observe("competitor", "open", 1, -.5, kind)
+    assert not cancelled.is_set(), "The new candidate is not confirmed yet"
+    clock.advance(competitor_age)
+    await observe("active", "update", 2, .2)
+    await asyncio.sleep(0)
+    expected = "competitor" if age_offset < 0 else "active"
+    assert controller.status()[0].active_event_key.endswith(":" + expected)
+    assert cancelled.is_set() is (age_offset < 0)
+    assert len(calls) == (2 if age_offset < 0 else 1)
+    assert controller.status()[0].fault == ""
+    await controller.shutdown()
+    store.close()

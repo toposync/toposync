@@ -1699,7 +1699,7 @@ class VisualNavigator:
         await self.scanner._persist()
         motion_observations = None
         # Preparation needs the same timed poses to distinguish video delay from motor response.
-        if self.localizer is not None and (self.dispatch_guard is not None
+        if self.localizer is not None and (self.dispatch_guard is not None or self.motion_feedback_target is not None
                 or self.scanner.checkpoint.get("navigation_step", {}).get("kind") == "velocity_qualification"):
             motion_observations = MotionFrameObservations(self.localizer,
                 self.scanner.checkpoint.setdefault("navigation_motion_observations", []), self.commands)
@@ -1768,7 +1768,7 @@ class VisualNavigator:
                     await motion_observations.close()
                 finally:
                     # Later commands rotate the shared history; keep bounded evidence of this command.
-                    retained = [item for item in motion_observations.records if item["command"] == self.commands]
+                    retained = [item for item in motion_observations.records if item["command"] == motion_observations.command]
                     self.trace[-1]["motion_observation_summary"] = {
                         "scope": "retained_completed_observations", "retention_limit": 32,
                         "retained_count": len(retained),
@@ -2465,13 +2465,15 @@ class VisualNavigator:
             self.dispatch_guard = guard_target_dispatch if target_provider is not None else None
             # Independent of response qualification, transport and pulse speed.
             self.observation_guard = (lambda: read_target()) if target_provider is not None else None
-            self.motion_feedback_target = (lambda: (read_target(), maximum_error_pixels)) if (
-                target_provider is not None and final and not missing and not direction_probe
+            # Static pointing also corrects from live pose; only moving targets may renew the following window.
+            self.motion_feedback_target = (lambda: (
+                read_target() if target_provider is not None else target, maximum_error_pixels)) if (
+                final and not missing and not direction_probe
                 and (pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED or following_acquisition)) else None
             # Moving targets keep the qualified feedback window even near centre.
             # Static fine positioning and unqualified probes remain finite.
             self.following_seconds = MAXIMUM_FOLLOWING_WINDOW_SECONDS if (
-                self.motion_feedback_target is not None and (not fine_control or following_acquisition)
+                target_provider is not None and self.motion_feedback_target is not None and (not fine_control or following_acquisition)
                 and self.scanner.capabilities.get("velocity_supported")
                 and directional is not None and 1 <= abs(pulse_amount) <= self.pulse_limits.get(axis, 0)
             ) else None

@@ -731,3 +731,100 @@ def test_each_command_keeps_compact_motion_evidence_after_shared_history_rotates
         assert len(json.dumps(summary, allow_nan=False)) < 1500
     records[0]["capture_evidence"]["sequence"] = -1
     assert navigator.trace[1]["motion_observation_summary"]["first_capture_evidence"]["sequence"] == 49
+
+
+@pytest.mark.parametrize("axis", ["pan", "tilt"])
+@pytest.mark.parametrize("terminal_rejected", [False, True])
+def test_static_aim_applies_visual_feedback_before_stop_without_a_moving_target(monkeypatch, axis, terminal_rejected):
+    clock = [10.]
+    monkeypatch.setattr(navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    model = localizer()
+    model.lens = {"width": 960, "height": 540, "fx": 600., "fy": 600., "cx": 479.5, "cy": 269.5}
+    def sample_frame(sequence=1):
+        return {**frame(sequence, received=clock[0]), "image": np.zeros((540, 960, 3), np.uint8)}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    model.references, model.model = [reference], {"overlap_links": []}
+    model.target_reference = lambda _: reference
+    poses = {1: 0.}
+    original_locate = model.locate
+    def locate(image, evidence, **options):
+        angle = poses[evidence["sequence"]]
+        c, s = np.cos(angle), np.sin(angle)
+        rotation = ([[c, 0., s], [0., 1., 0.], [-s, 0., c]] if axis == "pan" else
+                    [[1., 0., 0.], [0., c, -s], [0., s, c]])
+        return {**original_locate(image, evidence), "rotation_matrix": rotation, "analysis_width": 960}
+    model.locate = locate
+    target = navigation._rotation_basis(locate(None, {"sequence": 1})["rotation_matrix"]) @ (
+        np.array([np.sin(.3), 0., np.cos(.3)]) if axis == "pan" else np.array([0., -np.sin(.3), np.cos(.3)]))
+    effects, terminal_measurements, accepted_updates = [], [], []
+    async def persist():
+        pass
+    async def position():
+        return {}
+    scanner = SimpleNamespace(checkpoint={}, last_frame=sample_frame(), physical_state="stopped", _check=lambda: None,
+        _persist=persist, camera=SimpleNamespace(position=position, dispatch_guard=None),
+        capabilities={"velocity_supported": True, "axes": {axis: True},
+            "defaults": {"continuous": "normalized"}, "spaces": {"continuous": [
+                {"uri": "normalized", "normalized": True, "x": {"min": -1., "max": 1.},
+                    "y": {"min": -1., "max": 1.}}]}})
+    def measure_target(image, geometry, ray):
+        if effects:
+            terminal_measurements.append(scanner.physical_state)
+            if terminal_rejected:
+                raise navigation.PanoramaCaptureError("independent_measurement_failed")
+        return navigation.localized_axis_measurement(ray, model.lens, geometry)
+    model.measure_target = measure_target
+    async def pulse(command_axis, direction, duration, **options):
+        assert command_axis == axis and direction == 1
+        assert callable(options.get("frame_observer")), "Static aim must observe while moving"
+        assert callable(options.get("motion_velocity_update"))
+        assert "following_seconds" not in options and scanner.camera.dispatch_guard is None
+        scanner.physical_state = "moving"
+        context = {"accepted_monotonic": clock[0], "deadline_monotonic": clock[0] + duration,
+            "velocity": {"pan": 0., "tilt": 0., axis: .1}, "maximum_duration_seconds": duration}
+        # Faster observed motion than the finite gain must reduce velocity before reaching the target.
+        for sequence, angle in enumerate((.08, .16, .24, .29), 2):
+            clock[0] += .12
+            poses[sequence] = angle
+            assert clock[0] < context["deadline_monotonic"]
+            observed = sample_frame(sequence)
+            options["frame_observer"](observed)
+            await options["frame_observer"].__self__.worker
+            reason = options["motion_stop_requested"]()
+            if reason:
+                effects.append(("stop", reason, scanner.physical_state))
+                break
+            proposal = options["motion_velocity_update"](context)
+            if proposal:
+                proposal["dispatch_guard"]()
+                entry = {"state": "accepted", "velocity": proposal["velocity"]}
+                proposal["reserve"](entry)
+                accepted_updates.append(entry)
+                effects.append(("velocity", proposal["velocity"][axis], scanner.physical_state))
+                context.update(velocity=proposal["velocity"], accepted_monotonic=clock[0])
+        assert effects[-1] == ("stop", "visual_feedback_target_reached", "moving")
+        scanner.physical_state = "stopped"
+        return {"frame": observed, "stable": True, "match": {}, "motion_feedback_stop": reason, "motion_velocity_updates": accepted_updates}
+    scanner._pulse = pulse
+    navigator = navigation.VisualNavigator(scanner, model, maximum_commands=2)
+    navigator.response[axis] = np.array([-.2, 0.]) if axis == "pan" else np.array([0., .2])
+    navigator.pulse_limits[axis] = 1.2
+    original_response = navigator.response[axis].copy()
+    async def scenario():
+        await navigator.prepare_stopped_view()
+        return await navigator.aim(target)
+    if terminal_rejected:
+        with pytest.raises(navigation.PanoramaCaptureError, match="independent_measurement_failed"):
+            asyncio.run(scenario())
+    else:
+        result = asyncio.run(scenario())
+        assert result["verified"] and result["measurement"]["center_error_pixels"] <= 12
+    assert effects[0][0] == "velocity" and .025 <= effects[0][1] < .1
+    assert navigator.commands == 2 and terminal_measurements == ["stopped"]
+    assert navigator.response[axis] == pytest.approx(original_response)
+    assert navigator.trace[0]["response_qualified"] is False
+    assert not navigator.direction_responses and not navigator.stationary_durations
+    assert navigator.motion_feedback_target is None and navigator.following_seconds is None
+    assert all(not record["arrival_verified"] for record in scanner.checkpoint["navigation_motion_observations"])
+    summary = navigator.trace[0]["motion_observation_summary"]
+    assert summary["retained_count"] == 4 and summary["feedback_planned_count"] == 1

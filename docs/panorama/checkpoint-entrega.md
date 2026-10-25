@@ -1,5 +1,22 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Correção visual de destino estático — 25/10/2026
+
+O apontamento estático usa o mesmo observador visual do seguimento durante uma
+correção com resposta já conhecida e velocidade contínua padrão. A pose recente
+pode reduzir a velocidade ou solicitar Stop antes do prazo original. Isso não
+transforma a direção fixa em alvo móvel, não abre uma janela renovável e não
+amplia orçamento. Sondagens sem resposta qualificada continuam separadas.
+
+Uma interrupção por feedback não qualifica o ganho do pulso completo nem uma
+fronteira estacionária. A chegada exige nova medição após a parada; a pose
+transitória não a certifica. O resumo das imagens permanece vinculado à operação
+original mesmo quando uma atualização de velocidade consome outro comando.
+
+A integração reutiliza captura, localização, atuação e verificações existentes,
+sem exigir segunda lente. A validação sintética não certifica retorno físico,
+precisão mecânica ou acompanhamento de pessoas na câmera real.
+
 ## Direção após substituição legítima da captura — 24/10/2026
 
 O cache retém pares causais com captura e idade originais; guardar um par não

@@ -11381,6 +11381,7 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
         def latest(self):
             if self.processing is not None and self.processing[0] <= camera.now:
                 self._latest = self.processing[1]
+                self._latest['elapsed_seconds'] = camera.now - (self.processing[0] - 0.25)
                 self.records.append(self._latest)
                 self.processing = None
             if self.processing is None and self.pending is not None:

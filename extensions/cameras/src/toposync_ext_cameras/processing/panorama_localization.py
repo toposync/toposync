@@ -166,22 +166,26 @@ def fit_frame_rotation(
 
     def errors(candidate: np.ndarray) -> np.ndarray:
         local = destination @ candidate
-        result = np.linalg.norm(_project(local, matrix, distortion) - current, axis=1) * factor
-        result[local[:, 2] <= 0.05] = np.inf
+        projected = _project(local.reshape(-1, 3), matrix, distortion).reshape(*local.shape[:-1], 2)
+        result = np.linalg.norm(projected - current, axis=-1) * factor
+        result[local[..., 2] <= 0.05] = np.inf
         return result
 
     generator = np.random.default_rng(7261)
     best = None
     best_count = 0
-    for _ in range(128):
-        indices = generator.choice(training, 3, replace=False)
-        if np.linalg.svd(source[indices], compute_uv=False)[1] < 0.01:
+    # Bound temporary projections while preserving all samples and first-winner ties.
+    for _ in range(4):
+        indices = np.array([generator.choice(training, 3, replace=False) for _ in range(32)])
+        indices = indices[np.linalg.svd(source[indices], compute_uv=False)[:, 1] >= 0.01]
+        if not len(indices):
             continue
-        candidate = align_unit_rays(source[indices], destination[indices])
-        inliers = (errors(candidate) <= 3.0) & ~holdout
-        count = int(inliers.sum())
-        if count > best_count:
-            best, best_count = inliers, count
+        candidates = align_unit_rays(source[indices], destination[indices])
+        inliers = (errors(candidates) <= 3.0) & ~holdout
+        counts = inliers.sum(axis=1)
+        winner = int(np.argmax(counts))
+        if counts[winner] > best_count:
+            best, best_count = inliers[winner], int(counts[winner])
     record.update(stage="training", inliers=best_count, training_matches=len(training))
     if best is None or best_count < 40 or best_count / len(training) < 0.55:
         return None

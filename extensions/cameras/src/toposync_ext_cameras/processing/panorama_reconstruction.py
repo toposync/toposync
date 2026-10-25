@@ -437,9 +437,10 @@ def _maximum_optical_radius(
 
 
 def align_unit_rays(source: np.ndarray, destination: np.ndarray) -> np.ndarray:
-    """Least-squares SO(3) mapping source unit rays into destination rays."""
-    u, _, vt = np.linalg.svd(destination.T @ source)
-    return u @ np.diag([1.0, 1.0, np.linalg.det(u @ vt)]) @ vt
+    """Least-squares SO(3) mapping (..., points, 3) source rays into destination rays."""
+    u, _, vt = np.linalg.svd(np.swapaxes(destination, -1, -2) @ source)
+    u[..., :, -1] *= np.linalg.det(u @ vt)[..., None]
+    return u @ vt
 
 
 def _initial_rotations(

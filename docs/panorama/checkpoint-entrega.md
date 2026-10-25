@@ -1,5 +1,21 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Localização geométrica com hipóteses em lote — 25/10/2026
+
+O ajuste da orientação calcula as mesmas 128 hipóteses determinísticas em quatro
+blocos. Reutiliza alinhamento de raios e projeção, mantém a primeira hipótese nos
+empates e limita a memória intermediária. Partição de validação independente,
+resíduos, suporte espacial e rejeição de ambiguidades permanecem iguais. A
+reconstrução continua usando o mesmo alinhamento para entradas individuais.
+
+Comparação offline em 96 conjuntos de correspondências de um replay móvel
+preservou todos os resultados, incluindo 36 recusas, sem diferença numérica na
+amostra. O cálculo isolado consumiu cerca de 36% do tempo anterior nesse ensaio;
+isso não representa a latência total da câmera nem certifica outras cenas.
+As suítes pertinentes passaram 1.220 testes. A alteração ainda não foi carregada ou validada fisicamente. A preparação e o
+seguimento móvel continuam com pendências; não reduzir limites para compensá-las.
+
+
 ## Orçamento único para atualizações de seguimento — 25/10/2026
 
 As atualizações dentro da janela de seguimento usam a reserva compartilhada do

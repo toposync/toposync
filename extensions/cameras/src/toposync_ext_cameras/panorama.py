@@ -1575,6 +1575,7 @@ class PanoramaService:
     async def _visual_operation(
         self, request: Request, job: dict[str, Any], target: dict[str, Any] | None,
         *, borrowed_control: dict | None = None, maximum_error_pixels: float = 12,
+        verify_return_only: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         # Pin the exact source reference before any camera reservation. Every
         # supported pointer writer takes the same per-source fence, so active
@@ -1582,7 +1583,8 @@ class PanoramaService:
         async with self.reference_coordinator.hold(job["camera_id"], job["source_id"]):
             await self._current(job, request)
             return await self._visual_operation_with_pinned_reference(request, job, target,
-                **({"borrowed_control": borrowed_control, "maximum_error_pixels": maximum_error_pixels} if borrowed_control is not None else {}))
+                **({"borrowed_control": borrowed_control, "maximum_error_pixels": maximum_error_pixels} if borrowed_control is not None else {}),
+                **({"verify_return_only": True} if verify_return_only else {}))
 
     async def _visual_operation_with_pinned_reference(
         self, request: Request, job: dict[str, Any], target: dict[str, Any] | None,
@@ -1593,12 +1595,15 @@ class PanoramaService:
         target_observation_provider: Callable[[], dict | None] | None = None,
         following_observer: Callable[[dict], None] | None = None,
         response_preparation: dict | None = None,
+        verify_return_only: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         from .panorama_scan import _Scan, _Stopped, _write_image, _return_match, _return_confirmed
         from .panorama_capture import PanoramaCaptureError
         from .panorama_navigation import VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current, select_direct_native_reference
         from .panorama_target_motion import TargetMotion
 
+        if verify_return_only and target is not None:
+            raise PanoramaCaptureError("invalid_target")
         if self.camera_factory is None:
             raise _error("visual_control_unavailable", "Visual camera control is unavailable")
         directory = self.root / job["id"] / "navigation"
@@ -1715,7 +1720,12 @@ class PanoramaService:
 
             if target is None:
                 response_binding = navigation_binding
-                if scanner.saved_return:
+                if verify_return_only:
+                    if not scanner.checkpoint.get("initial_path"):
+                        raise PanoramaCaptureError("return_reference_unavailable")
+                    await scanner._validate_return(scanner._private_image(scanner.checkpoint["initial_path"]),
+                        scanner.last_frame, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
+                elif scanner.saved_return:
                     direction_provider = None
                     if prior_directions:
                         localizer = await self.reference_localizer(job["camera_id"], job["source_id"], job["source_panorama"])
@@ -2113,7 +2123,8 @@ class PanoramaService:
                 await asyncio.sleep(.25)
         return False
 
-    async def return_framing(self, request: Request, camera_id: str, job_id: str, body: Revision) -> dict[str, Any]:
+    async def return_framing(self, request: Request, camera_id: str, job_id: str, body: Revision,
+                             *, verify_only: bool = False) -> dict[str, Any]:
         self._authorize(request, camera_id, control=True)
         job = self._job(camera_id, job_id, body.revision)
         await self._current(job, request)
@@ -2121,7 +2132,8 @@ class PanoramaService:
         if not (checkpoint.get("return") or checkpoint.get("visual_original_ray")
                 or (checkpoint.get("pending_returns") and checkpoint.get("initial_path"))):
             raise _error("return_reference_unavailable", "The original camera framing is unavailable")
-        image_url, _ = await self._visual_operation(request, job, None)
+        image_url, _ = await self._visual_operation(request, job, None,
+            **({"verify_return_only": True} if verify_only else {}))
         return {**await self._public(job), "aim_image_url": image_url}
 
     async def check(
@@ -3326,7 +3338,8 @@ def register_panorama_routes(
         return await service.activate(request, camera_id, job_id, body)
 
     @app.post(_PREFIX + "/{job_id}/return-framing")
-    async def return_framing(request: Request, camera_id: str, job_id: str, body: Revision) -> dict[str, Any]:
-        return await service.return_framing(request, camera_id, job_id, body)
+    async def return_framing(request: Request, camera_id: str, job_id: str, body: Revision,
+                             verify_only: bool = False) -> dict[str, Any]:
+        return await service.return_framing(request, camera_id, job_id, body, verify_only=verify_only)
 
     return service

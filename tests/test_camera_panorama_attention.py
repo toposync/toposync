@@ -1156,7 +1156,8 @@ async def test_following_subject_is_rechecked_before_commands_and_arrival(monkey
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('initial,pending', [(True, True), (False, True), (True, False)])
-async def test_return_route_admits_pending_cleanup_only_with_original_image(initial, pending):
+@pytest.mark.parametrize('verify_only', [False, True])
+async def test_return_route_admits_pending_cleanup_only_with_original_image(initial, pending, verify_only):
     from toposync_ext_cameras.panorama import Revision
     job = bound_job()
     job['_navigation_checkpoint'] = {
@@ -1169,10 +1170,11 @@ async def test_return_route_admits_pending_cleanup_only_with_original_image(init
     service._current = AsyncMock()
     service._public = AsyncMock(return_value={})
     service._visual_operation = AsyncMock(return_value=('verified.jpg', {}))
-    operation = service.return_framing(None, 'camera', job['id'], Revision(revision=job['revision']))
+    operation = service.return_framing(None, 'camera', job['id'], Revision(revision=job['revision']), verify_only=verify_only)
     if initial and pending:
         assert (await operation)['aim_image_url'] == 'verified.jpg'
-        service._visual_operation.assert_awaited_once_with(None, job, None)
+        service._visual_operation.assert_awaited_once_with(None, job, None,
+            **({'verify_return_only': True} if verify_only else {}))
     else:
         with pytest.raises(HTTPException) as failure:
             await operation
@@ -1184,7 +1186,7 @@ async def test_return_route_admits_pending_cleanup_only_with_original_image(init
 @pytest.mark.parametrize('outcome', ['native', 'visual', 'arrival_failure', 'restore_failure', 'cleanup_failure', 'visual_mismatch', 'cancel',
     'prepared_reference', 'reference_binding_failed', 'reference_arrival_failed', 'reference_not_selected',
     'velocity', 'velocity_failure', 'velocity_default', 'velocity_default_failure', 'pending_cleanup', 'pending_visual_mismatch', 'pending_cleanup_failure',
-    'pending_cleanup_partial', 'pending_initial_missing', 'contextual_visual', 'contextual_pending', 'contextual_rejected'])
+    'pending_cleanup_partial', 'pending_initial_missing', 'contextual_visual', 'contextual_pending', 'contextual_rejected', 'verify_only_accepted', 'verify_only_rejected', 'verify_only_missing', 'verify_only_no_preset'])
 async def test_qualification_preserves_starting_view_until_verified_recovery(monkeypatch, tmp_path, outcome):
     import asyncio
     import copy
@@ -1199,6 +1201,16 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         saved_return=None, checkpoint={}, _stop=AsyncMock(return_value=True),
         _reference_window=AsyncMock(return_value=frame), _private_image=lambda path: frame['image'])
     pending_cleanup = outcome.startswith('pending_') or outcome == 'contextual_pending'
+    verify_only = outcome.startswith('verify_only_')
+    if verify_only:
+        scanner.saved_return = None if outcome == 'verify_only_no_preset' else {'kind':'preset','token':'owned'}
+        scanner.checkpoint = {'initial_path':'initial-reference.jpg','visual_original_ray':[1,0,0]}
+        if outcome == 'verify_only_missing':
+            scanner.checkpoint.pop('initial_path')
+        job['_navigation_checkpoint'] = scanner.checkpoint
+        scanner.directory = tmp_path
+        scanner._validate_return = panorama_scan._Scan._validate_return.__get__(scanner)
+
     pending = {'kind': 'pending_preset', 'role': 'original', 'owner_id': job['id']}
     if pending_cleanup:
         scanner.checkpoint = {'initial_path': 'initial-reference.jpg', 'pending_returns': [pending.copy()]}
@@ -1283,7 +1295,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     monkeypatch.setattr(panorama_scan, '_Scan', lambda *args: scanner)
     monkeypatch.setattr(panorama_scan, '_write_image', lambda *args: None)
     monkeypatch.setattr(panorama_scan, '_match', lambda *args: {
-        'verified': True, 'overlap': .99, 'displacement': 13 if outcome in {'visual_mismatch', 'pending_visual_mismatch'} else 1})
+        'verified': True, 'overlap': .99, 'displacement': 13 if outcome in {'visual_mismatch', 'pending_visual_mismatch', 'verify_only_rejected'} else 1})
     monkeypatch.setattr(panorama_navigation, 'VisualNavigator', lambda *args: navigator)
     service = object.__new__(PanoramaService)
     service.root, service.services = tmp_path, SimpleNamespace()
@@ -1306,6 +1318,23 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
             'overlap': .99, 'displacement': 1, 'code': 'calibrated_correspondences_unqualified'})
         service.reference_localizer = AsyncMock(return_value=SimpleNamespace(compare_reference=comparator))
 
+    if verify_only:
+        operation = service._visual_operation_with_pinned_reference(None, job, None, verify_return_only=True)
+        if outcome in {'verify_only_accepted', 'verify_only_no_preset'}:
+            _, evidence = await operation
+            assert evidence['verified'] is True and not job['navigation']['can_return']
+            assert 'initial_path' not in scanner.checkpoint
+        else:
+            with pytest.raises(HTTPException):
+                await operation
+            if outcome != 'verify_only_missing':
+                assert scanner.checkpoint['initial_path']
+            camera.remove_return.assert_not_awaited()
+        navigator.aim.assert_not_awaited()
+        scanner._restore.assert_not_awaited()
+        camera.close.assert_awaited_once()
+        assert job['stop_confirmed'] is True
+        return
     if pending_cleanup:
         operation = service._visual_operation_with_pinned_reference(None, job, None)
         if outcome in {'pending_cleanup', 'contextual_pending'}:
@@ -1630,3 +1659,36 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
         if eligible:
             returned.prior_probe_observations[0]['before_rotation'][0][0] = 99
             assert cached['direction_observations'][0]['before_rotation'][0][0] != 99
+
+
+@pytest.mark.anyio
+async def test_verify_only_return_remains_pinned_to_the_current_reference():
+    from contextlib import asynccontextmanager
+    job = bound_job()
+    held = []
+    @asynccontextmanager
+    async def hold(camera, source):
+        held.append((camera, source))
+        yield
+        held.pop()
+    service = object.__new__(PanoramaService)
+    service.reference_coordinator = SimpleNamespace(hold=hold)
+    service._current = AsyncMock()
+    async def verify(request, current_job, target, **options):
+        assert held == [('camera', 'wide')]
+        assert current_job is job and target is None and options == {'verify_return_only': True}
+        return 'verified.jpg', {}
+    service._visual_operation_with_pinned_reference = AsyncMock(side_effect=verify)
+    assert await service._visual_operation(None, job, None, verify_return_only=True) == ('verified.jpg', {})
+    service._current.assert_awaited_once_with(job, None)
+    assert not held
+
+
+@pytest.mark.anyio
+async def test_verify_only_rejects_a_pointing_target_before_opening_camera():
+    service = object.__new__(PanoramaService)
+    service.camera_factory = Mock(side_effect=AssertionError('No camera permitted'))
+    with pytest.raises(PanoramaCaptureError) as failure:
+        await service._visual_operation_with_pinned_reference(None, bound_job(), {'ray':[1,0,0]}, verify_return_only=True)
+    assert failure.value.code == 'invalid_target'
+    service.camera_factory.assert_not_called()

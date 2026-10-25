@@ -10797,7 +10797,8 @@ def test_return_precision_is_requested_without_changing_capture_default(tmp_path
     assert result['maximum_error_pixels'] == limit
 
 
-def test_return_can_accept_current_stopped_view_without_resetting_exhausted_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("contextual", [False, True])
+def test_return_can_accept_current_stopped_view_without_resetting_exhausted_budget(tmp_path, monkeypatch, contextual):
     from unittest.mock import AsyncMock
     camera = SimulatedCamera()
     frame = asyncio.run(camera.frame())
@@ -10816,12 +10817,18 @@ def test_return_can_accept_current_stopped_view_without_resetting_exhausted_budg
     scanner._confirm_stop = AsyncMock(side_effect=stop)
     scanner._move = AsyncMock(side_effect=AssertionError('No new movement allowed'))
     monkeypatch.setattr(scan, '_match', lambda *args: {'verified': True, 'overlap': .99, 'displacement': 5.46})
+    if contextual:
+        monkeypatch.setattr(scan, '_match', lambda *args: {'verified': False, 'code': 'insufficient_correspondences'})
+        scanner.return_comparator = AsyncMock(return_value={'verified': True, 'overlap': .99, 'displacement': 5.46})
     asyncio.run(scanner._restore(maximum_error_pixels=12))
     assert scanner.physical_state == 'restored'
     assert scanner.checkpoint['return_epoch'] == 'final'
     assert scanner.checkpoint['return_correction_commands'] == commands
     scanner._move.assert_not_awaited()
     scanner._confirm_stop.assert_awaited_once()
+    if contextual:
+        assert scanner.return_comparator.await_count == 2
+
 
 
 def test_stop_reference_diagnostics_preserve_bounded_motion_samples_without_images():
@@ -11512,3 +11519,41 @@ def test_movement_observation_binds_receipts_and_clears_previous_attempt(tmp_pat
             await scanner._move(command, duration=.5)
         assert scanner.last_movement_observation is None
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("native, alternative, expected, calls", [
+    ({"verified": True, "displacement": 14}, {"verified": True, "displacement": 0}, True, 0),
+    ({"verified": False, "code": "dimensions_changed"}, {"verified": True}, False, 0),
+    ({"verified": False, "code": "correspondence_model_folded"}, {"verified": True}, False, 0),
+    ({"verified": False, "code": "insufficient_correspondences"}, {"verified": True, "displacement": 14}, True, 1),
+    ({"verified": False, "code": "insufficient_texture"}, {"verified": False}, False, 1),
+    ({"verified": False, "code": "correspondences_not_distributed"}, OSError("unavailable"), False, 1),
+])
+def test_return_matching_preserves_valid_measurements_and_fails_closed(native, alternative, expected, calls, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(scan, '_match', lambda *args: native)
+    comparator = (AsyncMock(side_effect=alternative) if isinstance(alternative, Exception)
+                  else AsyncMock(return_value=alternative))
+    scanner = SimpleNamespace(return_comparator=comparator)
+    image = np.zeros((20, 30), np.uint8)
+    result = asyncio.run(scan._return_match(scanner, image, image))
+    assert (result.get('verified') is True) is expected
+    assert comparator.await_count == calls
+    if native.get('verified'):
+        assert result is native and result['displacement'] == 14
+    if isinstance(alternative, Exception):
+        assert result['contextual_failure'] == 'OSError'
+
+
+@pytest.mark.parametrize('displacement, accepted', [(0, True), (12, True), (12.01, False), (float('nan'), False)])
+def test_contextual_return_still_requires_requested_pixel_limit(tmp_path, monkeypatch, displacement, accepted):
+    from unittest.mock import AsyncMock
+    camera = SimulatedCamera()
+    frame = asyncio.run(camera.frame())
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, {})
+    scanner.physical_state = 'stopped'
+    monkeypatch.setattr(scan, '_match', lambda *args: {'verified': False, 'code': 'insufficient_correspondences'})
+    scanner.return_comparator = AsyncMock(return_value={'verified': True, 'overlap': .99, 'displacement': displacement})
+    asyncio.run(scanner._validate_return(frame['image'], frame, maximum_error_pixels=12))
+    assert (scanner.physical_state == 'restored') is accepted

@@ -1594,7 +1594,7 @@ class PanoramaService:
         following_observer: Callable[[dict], None] | None = None,
         response_preparation: dict | None = None,
     ) -> tuple[str, dict[str, Any]]:
-        from .panorama_scan import _Scan, _Stopped, _write_image, _match
+        from .panorama_scan import _Scan, _Stopped, _write_image, _return_match, _return_confirmed
         from .panorama_capture import PanoramaCaptureError
         from .panorama_navigation import VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current, select_direct_native_reference
         from .panorama_target_motion import TargetMotion
@@ -1624,6 +1624,13 @@ class PanoramaService:
             self._save(job)
 
         scanner = _Scan(camera, directory, progress, lambda: job["id"] in self.cancelled, checkpoint)
+
+        async def compare_return(reference, image):
+            localizer = await self.reference_localizer(job["camera_id"], job["source_id"], job["source_panorama"])
+            return await asyncio.to_thread(localizer.compare_reference, reference, image)
+
+        scanner.return_comparator = compare_return
+
         # Three qualification stages, its final image and one recovery image.
         # Optional replays cannot spend the capacity reserved for this evidence.
         scanner.replay_storage_guard = lambda: storage_capacity(
@@ -1717,15 +1724,17 @@ class PanoramaService:
                     await scanner._restore(maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
                         **({"direction_provider": direction_provider} if direction_provider is not None else {}))
                 elif scanner.checkpoint.get("initial_path"):
-                    if scanner.checkpoint.get("visual_original_ray"):
+                    original = scanner._private_image(scanner.checkpoint["initial_path"])
+                    comparison = await _return_match(scanner, original, scanner.last_frame["image"])
+                    if (not _return_confirmed(comparison, MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
+                            and scanner.checkpoint.get("visual_original_ray")):
                         binding = job["source_panorama"]
                         await self.localize_frame(camera_id=job["camera_id"], source_id=job["source_id"], job_id=job["id"], revision=job["revision"], image=scanner.last_frame["image"], capture_evidence=scanner.last_frame.get("capture_evidence", {}))
                         localizer = self._localizers[(binding["id"], binding["geometry"]["model_digest"])]
                         navigator = make_navigator(localizer)
                         await navigator.aim(scanner.checkpoint["visual_original_ray"])
-                    original = scanner._private_image(scanner.checkpoint["initial_path"])
-                    comparison = await asyncio.to_thread(_match, original, scanner.last_frame["image"])
-                    if comparison.get("verified") and comparison.get("overlap", 0) >= .85 and comparison["displacement"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+                        comparison = await _return_match(scanner, original, scanner.last_frame["image"])
+                    if _return_confirmed(comparison, MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
                         scanner.physical_state = "restored"
                 if scanner.physical_state != "restored":
                     raise PanoramaCaptureError("return_framing_unconfirmed")
@@ -1840,10 +1849,9 @@ class PanoramaService:
                             direction_provider=navigator.return_probe_direction)
                     else:
                         await navigator.aim(scanner.checkpoint["visual_original_ray"], maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
-                        comparison = await asyncio.to_thread(_match,
+                        comparison = await _return_match(scanner,
                             scanner._private_image(scanner.checkpoint["initial_path"]), scanner.last_frame["image"])
-                        if (comparison.get("verified") and comparison.get("overlap", 0) >= .85
-                                and comparison.get("displacement", math.inf) <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
+                        if _return_confirmed(comparison, MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
                             scanner.physical_state = "restored"
                     if scanner.physical_state != "restored":
                         raise PanoramaCaptureError("return_framing_unconfirmed")

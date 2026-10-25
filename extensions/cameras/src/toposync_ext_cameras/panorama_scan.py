@@ -27,9 +27,16 @@ import numpy as np
 
 from toposync.runtime.pipelines.image_geometry import image_geometry
 
+from .processing.panorama_correspondences import (
+    deterministic_homography,
+    match_frame_correspondences,
+    DISTRIBUTED_CONNECTION_MINIMUM_INLIERS,
+)
 from .panorama_capture import PanoramaCaptureError
 from .processing.panorama_stability import VisualStabilityDetector
 from .panorama_region import acquire_region, region_policy, region_progress, region_resume_error
+
+_deterministic_homography = deterministic_homography
 
 MAX_CAPTURES = 256
 MAX_JOB_SECONDS = 1200.0
@@ -73,7 +80,6 @@ MINIMUM_VISUAL_BAND_RETURN_PULSE_SECONDS = 0.6
 GRID_TARGET_OVERLAP = 0.68
 ABSOLUTE_GRID_VERSION = 3
 MAX_GRID_PILOT_CYCLES_PER_AXIS = 3
-DISTRIBUTED_CONNECTION_MINIMUM_INLIERS = 24
 FULL_PULSE_VISUAL_SUPPORT_INLIERS = 4 * DISTRIBUTED_CONNECTION_MINIMUM_INLIERS
 FULL_PULSE_MINIMUM_FEATURE_RETENTION = 0.8
 
@@ -1757,21 +1763,6 @@ def _texture_support(image: np.ndarray) -> dict:
     }
 
 
-def _deterministic_homography(
-    source: np.ndarray, target: np.ndarray
-) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Estimate one reproducible robust model for identical correspondence input."""
-    parameters = cv2.UsacParams()
-    parameters.confidence = 0.999
-    parameters.maxIterations = 10_000
-    parameters.threshold = 2.5
-    parameters.isParallel = False
-    parameters.randomGeneratorState = 0
-    parameters.sampler = cv2.SAMPLING_UNIFORM
-    parameters.score = cv2.SCORE_METHOD_RANSAC
-    parameters.loMethod = cv2.LOCAL_OPTIM_INNER_LO
-    return cv2.findHomography(source, target, parameters)
-
 
 def _correspondence_match(
     first: np.ndarray,
@@ -1819,94 +1810,41 @@ def _correspondence_match(
     source = np.float32([first_keys[match.queryIdx].pt for match in matches])
     target = np.float32([second_keys[match.trainIdx].pt for match in matches])
     height, width = first_gray.shape
-    candidates = []
-    for candidate in range(3):
-        if len(source) < minimum_inliers:
-            return {
-                "verified": False,
-                "code": "correspondences_not_distributed",
-                "model_candidates": candidates,
-            }
-        homography, inliers = _deterministic_homography(source, target)
-        if homography is None or inliers is None or not np.isfinite(homography).all():
-            return {
-                "verified": False,
-                "code": "correspondence_model_failed",
-                "model_candidates": candidates,
-            }
-        inlier_mask = inliers.ravel().astype(bool)
-        support = source[inlier_mask]
-        cells = {(min(3, int(x * 4 / width)), min(2, int(y * 3 / height))) for x, y in support}
-        supported_area = float(cv2.contourArea(cv2.convexHull(support))) if len(support) >= 3 else 0
-        candidates.append(
-            {
-                "inliers": len(support),
-                "occupied_cells": len(cells),
-                "hull_fraction": supported_area / (width * height),
-            }
-        )
-        if (
-            len(support) >= minimum_inliers
-            and len(cells) >= minimum_occupied_cells
-            and supported_area >= width * height * minimum_hull_fraction
-        ):
-            # USAC selects the robust consensus; an ordinary least-squares fit
-            # over that fixed inlier set removes seed-dependent model jitter
-            # and gives static scenes a near-identity transform.
-            refined, _ = cv2.findHomography(
-                source[inlier_mask], target[inlier_mask], method=0
-            )
-            if refined is not None and np.isfinite(refined).all():
-                homography = refined
-            break
-        # A distorted lens can produce a larger, spatially localized consensus
-        # than the useful background. Remove only a spatially rejected consensus
-        # and try at most two more candidates, retaining every original gate.
-        source, target = source[~inlier_mask], target[~inlier_mask]
-    else:
-        return {
-            "verified": False,
-            "code": "correspondences_not_distributed",
-            "model_candidates": candidates,
-        }
-    corners = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
-    transformed = cv2.perspectiveTransform(corners[None], homography)[0]
-    if not cv2.isContourConvex(transformed):
-        return {"verified": False, "code": "correspondence_model_folded"}
-    # OpenCV's convex intersection can lose most of an otherwise identical
-    # polygon when floating-point homography noise puts one corner a few
-    # femtopixels outside the frame. Snap only numerical boundary residue; real
-    # out-of-frame geometry remains untouched.
-    for coordinate, maximum in ((0, width - 1), (1, height - 1)):
-        values = transformed[:, coordinate]
-        values[np.abs(values) <= 1e-3] = 0
-        values[np.abs(values - maximum) <= 1e-3] = maximum
-    intersection, _ = cv2.intersectConvexConvex(corners, transformed)
-    grid = np.float32([[width * x, height * y] for y in (0.2, 0.5, 0.8) for x in (0.2, 0.5, 0.8)])
-    displaced = cv2.perspectiveTransform(grid[None], homography)[0] - grid
-    return {
-        "verified": True,
-        "support_scope": (
-            "localized_command_transition"
-            if localized_command_support
-            else "distributed_scene"
-        ),
-        "source_features": len(first_keys),
-        "target_features": len(second_keys),
-        "inliers": len(support),
-        "model_candidates": candidates,
-        "analysis_size": [width, height],
-        "overlap": float(np.clip(intersection / (width * height), 0, 1)),
-        "shift_x": float(np.median(displaced[:, 0])),
-        "shift_y": float(np.median(displaced[:, 1])),
-        "displacement": float(np.percentile(np.linalg.norm(displaced, axis=1), 95)),
-        "homography": homography.tolist(),
-    }
+    return match_frame_correspondences(
+        source, target, (width, height), minimum_inliers=minimum_inliers,
+        minimum_occupied_cells=minimum_occupied_cells, minimum_hull_fraction=minimum_hull_fraction,
+        localized_command_support=localized_command_support,
+        source_features=len(first_keys), target_features=len(second_keys),
+    )
 
 
 def _match(first: np.ndarray, second: np.ndarray) -> dict[str, Any]:
     """Independent distributed image correspondence for geometry and navigation."""
     return _correspondence_match(first, second, localized_command_support=False)
+
+
+def _return_confirmed(comparison: dict, maximum_error_pixels: float) -> bool:
+    overlap, displacement = _finite(comparison.get("overlap")), _finite(comparison.get("displacement"))
+    return (comparison.get("verified") is True and overlap is not None and overlap >= .85
+            and displacement is not None and 0 <= displacement <= maximum_error_pixels)
+
+
+async def _return_match(scanner: Any, reference: np.ndarray, image: np.ndarray, *, matcher=None) -> dict:
+    """Optional bound-reference fallback; a valid ordinary measurement is final."""
+    comparison = await asyncio.to_thread(matcher or _match, reference, image)
+    contextual = getattr(scanner, "return_comparator", None)
+    if comparison.get("verified") is True or not callable(contextual) or comparison.get("code") not in {
+        "insufficient_texture", "insufficient_correspondences",
+        "correspondences_not_distributed", "correspondence_model_failed",
+    }:
+        return comparison
+    try:
+        alternative = await contextual(reference, image)
+    except Exception as error:
+        return {**comparison, "contextual_failure": type(error).__name__}
+    if alternative.get("verified") is True:
+        return {**alternative, "native_attempt": comparison}
+    return {**comparison, "contextual_attempt": alternative}
 
 
 def _command_match(first: np.ndarray, second: np.ndarray) -> dict[str, Any]:
@@ -9189,7 +9127,7 @@ class _Scan:
             )
 
     async def _validate_return(self, reference: np.ndarray, frame: dict, *, maximum_error_pixels: float = 3) -> dict:
-        comparison = dict(await asyncio.to_thread(_match, reference, frame["image"]))
+        comparison = dict(await _return_match(self, reference, frame["image"]))
         for key in ("overlap", "displacement", "shift_x", "shift_y"):
             if key in comparison and _finite(comparison[key]) is None:
                 comparison[key] = None
@@ -9197,15 +9135,7 @@ class _Scan:
                 comparison.setdefault("code", "visual_response_unavailable")
         comparison["maximum_error_pixels"] = maximum_error_pixels
         _write_json(self.directory / "return-validation.json", comparison)
-        overlap = _finite(comparison.get("overlap"))
-        displacement = _finite(comparison.get("displacement"))
-        if (
-            comparison.get("verified") is True
-            and overlap is not None
-            and overlap >= 0.85
-            and displacement is not None
-            and displacement <= maximum_error_pixels
-        ):
+        if _return_confirmed(comparison, maximum_error_pixels):
             await asyncio.to_thread(
                 _write_image, self.directory / "return-final.jpg", frame["image"]
             )
@@ -9240,18 +9170,8 @@ class _Scan:
             relative_finish_available = self.capabilities.get("relative_supported") is True
             initial_comparison = None
             if self.last_frame is not None:
-                initial_comparison = await asyncio.to_thread(
-                    _match, reference, self.last_frame["image"]
-                )
-                initial_overlap = _finite(initial_comparison.get("overlap"))
-                initial_displacement = _finite(initial_comparison.get("displacement"))
-                if (
-                    initial_comparison.get("verified") is True
-                    and initial_overlap is not None
-                    and initial_overlap >= 0.85
-                    and initial_displacement is not None
-                    and initial_displacement <= maximum_error_pixels
-                ):
+                initial_comparison = await _return_match(self, reference, self.last_frame["image"])
+                if _return_confirmed(initial_comparison, maximum_error_pixels):
                     await self._confirm_stop()
                     if self.physical_state == "stopped":
                         await self._validate_return(reference, self.last_frame, maximum_error_pixels=maximum_error_pixels)
@@ -9381,9 +9301,7 @@ class _Scan:
                         raise
                     result = {"frame": self.last_frame, "pose": self.last_pose}
                 else:
-                    finish_comparison = await asyncio.to_thread(
-                        _match, reference, result["frame"]["image"]
-                    )
+                    finish_comparison = await _return_match(self, reference, result["frame"]["image"])
                     coarse.update(
                         state="observed",
                         after_match_verified=finish_comparison.get("verified") is True,
@@ -9621,9 +9539,7 @@ class _Scan:
                         observed_overlap=_finite(matching.get("overlap")),
                         observed_displacement=_finite(matching.get("displacement")),
                     )
-                    after = await asyncio.to_thread(
-                        _match, reference, probe["frame"]["image"]
-                    )
+                    after = await _return_match(self, reference, probe["frame"]["image"])
                     entry.update(
                         after_match_verified=after.get("verified") is True,
                         after_code=(after.get("code") if isinstance(after.get("code"), str) else None),
@@ -9687,9 +9603,7 @@ class _Scan:
                     self.checkpoint["absolute_return_correction_state"] = "failed"
                     await self._persist()
                     raise
-                after = await asyncio.to_thread(
-                    _match, reference, result["frame"]["image"]
-                )
+                after = await _return_match(self, reference, result["frame"]["image"])
                 entry.update(
                     state="observed",
                     after_match_verified=after.get("verified") is True,

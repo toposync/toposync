@@ -1,5 +1,11 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Comparação contextual do retorno — 25/10/2026
+
+Quando a comparação fotográfica comum não encontra suporte suficiente, o retorno pode reutilizar o matcher contextual do localizador vinculado à fonte e à lente. A fotografia original permanece a referência; orientação anterior ou posição ONVIF não comprovam chegada. O fallback exige validação independente de rotação e mantém a métrica de deslocamento, distribuição espacial e sobreposição do comparador comum.
+
+As verificações antes de mover, após parar e nas correções usam esse caminho compartilhado. Comparação comum válida não é substituída; ausência dos modelos locais ou falha de geometria mantém o retorno não confirmado. A recuperação não baixa modelos pela rede. A integração foi verificada com imagens arquivadas e testes de software; ainda requer aceite físico do retorno e do seguimento.
+
 ## Correção visual de destino estático — 25/10/2026
 
 O apontamento estático usa o mesmo observador visual do seguimento durante uma

@@ -26,6 +26,7 @@ from .panorama_scan import (
     _exact_velocity_supported,
     _append_return_correction_command,
     _match,
+    _return_match,
     _finite,
     _next_continuous_seek_duration,
     _return_correction_commands,
@@ -2692,7 +2693,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
     )
     model_loaded = False
     for _ in range(remaining_corrections):
-        comparison = await asyncio.to_thread(_match, reference, result["frame"]["image"])
+        comparison = await _return_match(scanner, reference, result["frame"]["image"], matcher=_match)
         measurement = _visual_measurement(comparison)
         if measurement is None or measurement[0] < 0.85:
             terminal_state = "rejected"
@@ -2956,7 +2957,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             if callable(persist):
                 await persist()
             raise
-        observed = await asyncio.to_thread(_match, reference, moved["frame"]["image"])
+        observed = await _return_match(scanner, reference, moved["frame"]["image"], matcher=_match)
         result = moved
         observed_measurement = _visual_measurement(observed)
         entry.update(

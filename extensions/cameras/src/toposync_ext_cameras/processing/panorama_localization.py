@@ -22,7 +22,10 @@ import cv2
 import numpy as np
 
 from .panorama_mapping import _lens_arrays, _rotation_basis, image_pixel_to_ray, ray_to_image_pixel
-from .panorama_correspondences import stationary_overlay_points, track_image_points
+from .panorama_correspondences import (
+    stationary_overlay_points, track_image_points, match_frame_correspondences,
+    DISTRIBUTED_CONNECTION_MINIMUM_INLIERS,
+)
 from .panorama_reconstruction import _local_rays, _project, align_unit_rays
 
 ANALYSIS_WIDTH = 960
@@ -241,6 +244,55 @@ class PanoramaLocalizer:
         mapped = frame_to_reference(pixels, {"lens": self.lens, "rotation_matrix": reference["rotation_matrix"]},
                                     {"to_source": np.eye(3)}, mask.shape[1::-1])
         return reference_mask_points(mask, mapped)
+
+    def compare_reference(self, reference: np.ndarray, image: np.ndarray) -> dict:
+        """Independent original-photo return evidence, never a cached panorama pose."""
+        if (reference.shape != image.shape or image.dtype != np.uint8 or reference.dtype != np.uint8
+                or image.ndim not in (2, 3)
+                or image.shape[:2] != (self.lens["height"], self.lens["width"])):
+            return {"verified": False, "code": "dimensions_changed"}
+        with self._lock:
+            from .panorama_features import MODELS
+
+            height, width = _gray(image).shape
+            matching = self._contextual_matcher
+            # Recovery must not wait for network acquisition of optional weights.
+            if (matching is None or (matching.width, matching.height) != (width, height)) and (
+                    self.model_directory is None
+                    or not all((self.model_directory / name).is_file() for name in MODELS)):
+                return {"verified": False, "code": "contextual_matching_unavailable"}
+            matching = self._contextual_matching(width, height)
+            first, second = matching.features(reference), matching.features(image)
+            source, target = matching.correspondences(first, second)
+            valid = ~stationary_overlay_points(source, target)
+            source, target = source[valid], target[valid]
+            scale = np.asarray([self.lens["width"] / width, self.lens["height"] / height])
+            fitted = fit_frame_rotation((target + .5) * scale - .5, (source + .5) * scale - .5,
+                                       self.lens, np.eye(3))
+            if fitted is None:
+                return {"verified": False, "code": "calibrated_correspondences_unqualified"}
+            # Keep the ordinary return's pixel/overlap metric; rotation adds an independent gate.
+            result = match_frame_correspondences(
+                source, target, (width, height), minimum_inliers=DISTRIBUTED_CONNECTION_MINIMUM_INLIERS,
+                minimum_occupied_cells=4, minimum_hull_fraction=.12,
+                source_features=len(first[0][0]), target_features=len(second[0][0]),
+            )
+            return {**result, "method": "contextual_reference_correspondences",
+                    "rotation_validation_p95_pixels": fitted["validation_p95_pixels"],
+                    "rotation_validation_matches": fitted["validation_matches"]}
+
+    def _contextual_matching(self, width: int, height: int):
+        from .panorama_features import ContextualMatcher
+
+        matching = self._contextual_matcher
+        if matching is None or (matching.width, matching.height) != (width, height):
+            matching = ContextualMatcher(self.model_directory, width, height)
+            self._contextual_matcher = matching
+            for reference in self.references:
+                reference.pop("contextual_features", None)
+                reference.pop("contextual_normalized_features", None)
+            self._anchors.clear()
+        return matching
 
     def calibrated_transition(self, previous: np.ndarray, current: np.ndarray) -> dict | None:
         """Recover observed displacement, never arrival, using the bound lens.
@@ -772,8 +824,6 @@ class PanoramaLocalizer:
                           diagnostics: dict | None, *, references: list[dict] | None = None,
                           normalize: bool = False, retry_photometry: bool = True,
                           previous_pairs: list | None = None) -> dict:
-        from .panorama_features import ContextualMatcher
-
         gray = _gray(image)
         height, width = gray.shape
         key = (*identity[:2], matrix.tobytes(), image.shape)
@@ -782,14 +832,7 @@ class PanoramaLocalizer:
         if started < self._matching_retry_after:
             return {"status": "unlocalized", "reason": "panorama_visual_localization_failed"}
         try:
-            matching = self._contextual_matcher
-            if matching is None or (matching.width, matching.height) != (width, height):
-                matching = ContextualMatcher(self.model_directory, width, height)
-                self._contextual_matcher = matching
-                for reference in self.references:
-                    reference.pop("contextual_features", None)
-                    reference.pop("contextual_normalized_features", None)
-                self._anchors.clear()
+            matching = self._contextual_matching(width, height)
             current = matching.features(image, normalize=normalize)
             if references is None:
                 if normalize:

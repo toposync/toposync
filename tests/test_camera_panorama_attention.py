@@ -1184,7 +1184,7 @@ async def test_return_route_admits_pending_cleanup_only_with_original_image(init
 @pytest.mark.parametrize('outcome', ['native', 'visual', 'arrival_failure', 'restore_failure', 'cleanup_failure', 'visual_mismatch', 'cancel',
     'prepared_reference', 'reference_binding_failed', 'reference_arrival_failed', 'reference_not_selected',
     'velocity', 'velocity_failure', 'velocity_default', 'velocity_default_failure', 'pending_cleanup', 'pending_visual_mismatch', 'pending_cleanup_failure',
-    'pending_cleanup_partial', 'pending_initial_missing'])
+    'pending_cleanup_partial', 'pending_initial_missing', 'contextual_visual', 'contextual_pending', 'contextual_rejected'])
 async def test_qualification_preserves_starting_view_until_verified_recovery(monkeypatch, tmp_path, outcome):
     import asyncio
     import copy
@@ -1198,7 +1198,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     scanner = SimpleNamespace(acquired=False, physical_state='stopped', last_frame=frame,
         saved_return=None, checkpoint={}, _stop=AsyncMock(return_value=True),
         _reference_window=AsyncMock(return_value=frame), _private_image=lambda path: frame['image'])
-    pending_cleanup = outcome.startswith('pending_')
+    pending_cleanup = outcome.startswith('pending_') or outcome == 'contextual_pending'
     pending = {'kind': 'pending_preset', 'role': 'original', 'owner_id': job['id']}
     if pending_cleanup:
         scanner.checkpoint = {'initial_path': 'initial-reference.jpg', 'pending_returns': [pending.copy()]}
@@ -1206,6 +1206,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
             scanner.checkpoint.pop('initial_path')
         if outcome == 'pending_cleanup_partial':
             scanner.checkpoint['pending_returns'].append({**pending, 'role': 'work'})
+        if outcome == 'contextual_pending':
+            scanner.checkpoint['visual_original_ray'] = [1, 0, 0]
         job['_navigation_checkpoint'] = scanner.checkpoint
     persisted = []
 
@@ -1215,7 +1217,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
 
     async def save_original():
         assert scanner.checkpoint['initial_path']
-        if outcome in {'visual', 'visual_mismatch'}:
+        if outcome in {'visual', 'visual_mismatch', 'contextual_visual', 'contextual_rejected'}:
             return False
         scanner.saved_return = {'kind': 'preset', 'token': 'owned'}
         await persist()
@@ -1297,9 +1299,16 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     service.invalidate_native_reference = Mock()
     service._image_write = lambda *args: None
     service._image_url = lambda job, name: name
+    if outcome.startswith('contextual_'):
+        monkeypatch.setattr(panorama_scan, '_match', lambda *args: {
+            'verified': False, 'code': 'insufficient_correspondences'})
+        comparator = Mock(return_value={'verified': outcome != 'contextual_rejected',
+            'overlap': .99, 'displacement': 1, 'code': 'calibrated_correspondences_unqualified'})
+        service.reference_localizer = AsyncMock(return_value=SimpleNamespace(compare_reference=comparator))
+
     if pending_cleanup:
         operation = service._visual_operation_with_pinned_reference(None, job, None)
-        if outcome == 'pending_cleanup':
+        if outcome in {'pending_cleanup', 'contextual_pending'}:
             _, evidence = await operation
             assert evidence['verified'] is True
             assert not scanner.checkpoint['pending_returns']
@@ -1316,6 +1325,9 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
             elif outcome in {'pending_visual_mismatch', 'pending_initial_missing'}:
                 camera.remove_return.assert_not_awaited()
             assert job['navigation']['can_return'] is (outcome != 'pending_initial_missing')
+        if outcome == 'contextual_pending':
+            service.reference_localizer.assert_awaited_once_with('camera', 'wide', job['source_panorama'])
+            comparator.assert_called_once_with(frame['image'], frame['image'])
         navigator.aim.assert_not_awaited()
         scanner._restore.assert_not_awaited()
         camera.close.assert_awaited_once()
@@ -1324,7 +1336,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     operation = service._visual_operation_with_pinned_reference(None, job,
         {'ray': [0, 0, 1]}, qualification_home={'ray': [0, 1, 0]},
         **({'velocity_probe': probe} if outcome.startswith('velocity') else {}))
-    if outcome in {'native', 'visual', 'prepared_reference', 'reference_not_selected', 'velocity', 'velocity_default'}:
+    if outcome in {'native', 'visual', 'prepared_reference', 'reference_not_selected', 'velocity', 'velocity_default', 'contextual_visual'}:
         _, evidence = await operation
         assert [stage['stage'] for stage in evidence['stages']] == ['home', 'arrival', 'return']
         assert job['navigation']['physical_state'] == 'restored'
@@ -1334,7 +1346,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
             navigator.qualify_velocity.assert_awaited_once_with(**probe)
             assert evidence['velocity_probe']['response_qualified'] is True
             assert job['_attention_trial']['velocity_probe'] == evidence['velocity_probe']
-        if outcome == 'visual':
+        if outcome in {'visual', 'contextual_visual'}:
             assert destinations[-1] == [1, 0, 0]
             camera.remove_return.assert_not_awaited()
         else:
@@ -1347,8 +1359,11 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         assert job['navigation']['can_return']
         assert scanner.checkpoint['initial_path']
         assert scanner.checkpoint['visual_original_ray'] == [1, 0, 0]
-        if outcome != 'visual_mismatch':
+        if outcome not in {'visual_mismatch', 'contextual_rejected'}:
             assert scanner.checkpoint['return'] == {'kind': 'preset', 'token': 'owned'}
+    if outcome in {'contextual_visual', 'contextual_rejected'}:
+        service.reference_localizer.assert_awaited_once_with('camera', 'wide', job['source_panorama'])
+        comparator.assert_called_once_with(frame['image'], frame['image'])
     assert job['stop_confirmed'] is True
     camera.close.assert_awaited_once()
     if outcome == 'prepared_reference':
@@ -1575,6 +1590,11 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
     elif change in {'reader', 'generation'}:
         frame['capture_evidence'] = {'capture_instance': 'replacement' if change == 'reader' else 'stream',
             'generation': 2 if change == 'generation' else 1, 'sequence': 1}
+    if destination == 'visual':
+        # This test exercises a real return: the initial image is outside tolerance.
+        comparisons = iter([20., 1.])
+        monkeypatch.setattr(panorama_scan, '_match', lambda *args: {
+            'verified': True, 'overlap': .99, 'displacement': next(comparisons, 1.)})
     if change == 'return_failure' and destination == 'visual':
         monkeypatch.setattr(panorama_scan, '_match', lambda *args: {'verified': False})
     if change == 'localizer_failure':

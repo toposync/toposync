@@ -2392,7 +2392,8 @@ class VisualNavigator:
                 amount = pulse_amount * pulse_speed / DEFAULT_CONTINUOUS_PULSE_SPEED
             if not target_is_current():
                 continue
-            if near:
+            if near and not missing and not direction_probe:
+                # Identification consumes the shared command budget, not the fine-correction allowance.
                 fine += 1
             before = self._error(target, located)
             self.scanner.checkpoint["navigation_step"] = {

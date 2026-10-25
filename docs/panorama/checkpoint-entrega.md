@@ -1,5 +1,17 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Orçamento de sondagens e correções finas — 25/10/2026
+
+A identificação da resposta mecânica por eixo e sentido consome o orçamento total
+compartilhado de navegação. Ela não consome as seis correções finas reservadas ao
+controle com resposta conhecida. Antes, seis sondagens próximas ao destino podiam
+encerrar o percurso antes da primeira correção com feedback.
+
+O teto total, o limite de seis correções finas e o aceite visual de até 12 pixels
+permanecem separados e limitados. Os testes cobrem chegada simulada após identificação,
+esgotamento do teto total e encerramento após seis correções sem convergência.
+Essa correção de contabilização não comprova precisão ou latência na câmera real.
+
 ## Comparação contextual do retorno — 25/10/2026
 
 Quando a comparação fotográfica comum não encontra suporte suficiente, o retorno pode reutilizar o matcher contextual do localizador vinculado à fonte e à lente. A fotografia original permanece a referência; orientação anterior ou posição ONVIF não comprovam chegada. O fallback exige validação independente de rotação e mantém a métrica de deslocamento, distribuição espacial e sobreposição do comparador comum.

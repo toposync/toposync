@@ -2719,6 +2719,68 @@ def test_live_control_measures_each_direction_and_compensates_observed_startup_d
     assert any(.12 < pulse < .24 for pulse in navigator.pulses[4:])
 
 
+@pytest.mark.parametrize("outcome", ["arrival", "total_budget", "fine_budget"])
+def test_bidirectional_identification_preserves_bounded_fine_corrections(outcome):
+    lens = {"width": 960, "height": 540, "fx": 560, "fy": 560,
+            "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(capabilities={"velocity_supported": True, "axes": {"tilt": True}},
+        checkpoint={}, last_frame={"capture_evidence": {}})
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []},
+        target_reference=lambda _: reference)
+
+    class Navigator(VisualNavigator):
+        def __init__(self):
+            super().__init__(scanner, localizer, maximum_commands=6 if outcome == "total_budget" else 16)
+            self.error = np.array([0., -.031])
+            self.pulses = []
+            self.feedback_commands = []
+
+        async def locate(self):
+            return {**reference, "reference_id": "reference"}
+
+        def _error(self, *_):
+            return self.error.copy()
+
+        async def _target_measurement(self, *_):
+            pixels = np.tan(self.error) * 560
+            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)),
+                    "analysis_width": 960}
+
+        async def _pulse(self, axis, amount):
+            if self.commands >= self.maximum_commands:
+                # Exercise the real transport guard before substituting the motor.
+                return await super()._pulse(axis, amount)
+            self.commands += 1
+            self.trace.append({**scanner.checkpoint["navigation_step"], "axis": axis, "amount": amount})
+            self.pulses.append(amount)
+            if self.motion_feedback_target is not None:
+                self.feedback_commands.append(self.commands)
+            # Two stationary windows per direction, followed by opposite overshoots.
+            travel = max(0., abs(amount) - .24) * .27
+            self.last_pulse_stationary = travel == 0
+            if outcome == "fine_budget" and self.commands > 6:
+                self.last_pulse_stationary = False
+                travel = 0
+            self.error[1] += np.copysign(travel, amount)
+
+    navigator = Navigator()
+    if outcome == "arrival":
+        result = asyncio.run(navigator.aim([1, 0, 0]))
+        assert result["verified"] and result["measurement"]["center_error_pixels"] <= 12
+        assert navigator.commands == 7
+        assert navigator.feedback_commands == [7]
+    else:
+        code = "visual_navigation_budget_exhausted" if outcome == "total_budget" else "visual_arrival_unconfirmed"
+        with pytest.raises(PanoramaCaptureError, match=code):
+            asyncio.run(navigator.aim([1, 0, 0]))
+        assert navigator.commands == (6 if outcome == "total_budget" else 12)
+        assert navigator.feedback_commands == ([] if outcome == "total_budget" else list(range(7, 13)))
+    assert navigator.pulses[:6] == pytest.approx([.12, .24, .48, -.12, -.24, -.48])
+    assert all(step["kind"] == "probe" for step in navigator.trace[:6])
+    assert all(step["kind"] == "correction" for step in navigator.trace[6:])
+
+
 @pytest.mark.parametrize("expiry_stage", ["measurement", "pulse"])
 @pytest.mark.parametrize("recovers", [False, True])
 def test_expired_measurement_after_no_effect_renews_without_an_extra_pulse(expiry_stage, recovers):

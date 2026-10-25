@@ -860,3 +860,35 @@ def test_static_aim_applies_visual_feedback_before_stop_without_a_moving_target(
     assert all(not record["arrival_verified"] for record in scanner.checkpoint["navigation_motion_observations"])
     summary = navigator.trace[0]["motion_observation_summary"]
     assert summary["retained_count"] == 4 and summary["feedback_planned_count"] == 1
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_visual_rate_preserves_both_interval_endpoints(monkeypatch, gap):
+    clock = [10.]
+    monkeypatch.setattr(navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    model = localizer()
+    model.lens = {"width": 960, "height": 540, "fx": 600., "fy": 600.}
+    navigator = navigation.VisualNavigator(SimpleNamespace(capabilities={}), model)
+    navigator.motion_feedback_target = lambda: ([1., 0., 0.], 12.)
+    observer = SimpleNamespace(closed=False, latest=None, qualified_rate=None)
+    planner = navigator._velocity_feedback(observer, "pan", 1, .1)
+    context = {"accepted_monotonic": 10., "velocity": {"pan": .1, "tilt": 0.}, "deadline_monotonic": 11.}
+    records = []
+    for index, angle in enumerate([0., .012, .013, .025] if gap else [0., .012, .024]):
+        clock[0] = 10. + index * .11
+        capture = frame(index + 1, received=clock[0])["capture_evidence"]
+        c, s = np.cos(angle), np.sin(angle)
+        geometry = {"rotation_matrix": [[c, 0, s], [0, 1, 0], [-s, 0, c]],
+            "analysis_width": 960, "validation_p95_pixels": 1., "capture_evidence": capture}
+        record = {"status": "localized", "capture_evidence": capture, "frame_received_monotonic": clock[0],
+            "frame_geometry": geometry}
+        records.append(record)
+        observer.latest = record
+        planner(context)
+    measured = observer.qualified_rate
+    assert measured is not None
+    assert [item["sequence"] for item in measured["comparison_capture_evidence"]] == [1, 2]
+    assert [item["sequence"] for item in measured["capture_evidence"][-2:]] == ([3, 4] if gap else [2, 3])
+    assert measured["rate"] == pytest.approx(measured["comparison_rate"], abs=1e-10)
+    records[1]["capture_evidence"]["sequence"] = -1
+    assert measured["comparison_capture_evidence"][1]["sequence"] == 2

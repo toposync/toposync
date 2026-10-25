@@ -1478,11 +1478,11 @@ class VisualNavigator:
             "desired_rate": -target_rate - .8 * control_error / correction_seconds}
 
     def _velocity_feedback(self, observer: MotionFrameObservations, axis: str, direction: int, speed: float):
-        previous = latest = previous_rate = previous_rate_origin = None
+        previous = latest = previous_rate = previous_rate_evidence = None
         segment = segment_velocity = rate_valid_after = processed = None
 
         def measure(context, record):
-            nonlocal previous, latest, previous_rate, previous_rate_origin, segment, segment_velocity, rate_valid_after
+            nonlocal previous, latest, previous_rate, previous_rate_evidence, segment, segment_velocity, rate_valid_after
             if segment != context["accepted_monotonic"]:
                 if "window_deadline_monotonic" not in context or segment_velocity != context["velocity"]:
                     previous = latest = previous_rate = None
@@ -1522,7 +1522,8 @@ class VisualNavigator:
                     previous_rate = None
                 return None
             last_rate, previous_rate = previous_rate, rate
-            rate_origin, previous_rate_origin = previous_rate_origin, before["capture_evidence"]
+            prior_evidence, previous_rate_evidence = previous_rate_evidence, deepcopy(
+                [before["capture_evidence"], record["capture_evidence"]])
             # Two agreeing intervals at the current commanded velocity qualify
             # a local rate estimate. Finite-pulse gains never stand in for it.
             qualified = bool(last_rate is not None
@@ -1533,7 +1534,8 @@ class VisualNavigator:
                 "observed_response_seconds": context.get("observed_response_seconds", 0),
                 "capture_evidence": [deepcopy(before["capture_evidence"]), deepcopy(record["capture_evidence"])]}
             if qualified:
-                sample["capture_evidence"].insert(0, deepcopy(rate_origin))
+                sample["capture_evidence"].insert(0, deepcopy(prior_evidence[0]))
+                sample["comparison_capture_evidence"] = deepcopy(prior_evidence)
                 sample["comparison_rate"] = last_rate.copy()
                 observer.qualified_rate = sample
             return sample
@@ -1639,6 +1641,7 @@ class VisualNavigator:
                         "visual_response_model" if reversal_qualified and can_propose else "visual_velocity_hold",
                     "timing_basis": "local_frame_receipt", "rate_radians_per_second": rate.tolist(),
                     "comparison_rate_radians_per_second": model["comparison_rate"].tolist() if "comparison_rate" in model else None,
+                    "comparison_capture_evidence": deepcopy(model.get("comparison_capture_evidence")),
                     "qualified_velocity": None if model.get("estimated_from_finite_response") else model["velocity"],
                     "model_velocity": model["velocity"], "model_age_seconds": now - model["observation"]["frame_received_monotonic"],
                     "estimated_from_finite_response": bool(model.get("estimated_from_finite_response")),

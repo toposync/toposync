@@ -1,5 +1,20 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Proveniência dos dois intervalos de taxa — 25/10/2026
+
+A taxa visual conserva os dois extremos de seu intervalo de comparação, inclusive
+quando um quadro de baixo deslocamento deixa um intervalo entre as duas medições.
+O conjunto anterior de três identificadores omitia um extremo nesse caso.
+A correção preserva cálculo, temporização e comandos; adiciona a proveniência ao
+modelo e ao diagnóstico da proposta de velocidade.
+
+Dois testes reproduziram a ausência; os 979 testes de observações, navegação e
+atenção passaram. Auditoria independente de matrizes/relógios em 103 quadros
+preservados confirmou as taxas e a equivalência numérica antes/depois da correção.
+Nos dois pulsos de 0,6 segundo analisados, a taxa chegou depois do Stop; no episódio
+móvel mais longo houve pouca margem. Isso não certifica cruzeiro mecânico, seguimento
+ou enquadramento. A correção ainda não foi carregada no backend físico.
+
 ## Geometria temporal preservada por comando — 25/10/2026
 
 O navegador conserva uma cópia das até 32 observações concluídas de cada comando,

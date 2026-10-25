@@ -4121,7 +4121,8 @@ def test_prediction_diagnostic_replays_original_inputs_and_stays_bounded(monkeyp
 
 
 @pytest.mark.parametrize("failure", [None, "cancel", "unconfirmed", "precondition"])
-def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure):
+@pytest.mark.parametrize("step", [{}, {"kind": "velocity_qualification"}, {"command": 99}])
+def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure, step):
     import time
     def previous_guard():
         return None
@@ -4138,10 +4139,11 @@ def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure):
             raise PanoramaCaptureError("movement_unconfirmed")
         return {"frame": {"received_monotonic": time.monotonic()}, "stable": True}
     scanner = SimpleNamespace(camera=camera, last_frame={"received_monotonic": time.monotonic()},
-        checkpoint={}, _check=lambda: None, _persist=AsyncMock(), _pulse=pulse,
+        checkpoint={"navigation_step": step}, _check=lambda: None, _persist=AsyncMock(), _pulse=pulse,
         last_movement_observation={"command_receipt": {"command_id": "previous"}},
         capabilities={"velocity_supported": True}, physical_state="stopped")
     navigator = VisualNavigator(scanner, None)
+    navigator.commands = 7
     navigator.dispatch_guard = lambda: None
     if failure:
         with pytest.raises(asyncio.CancelledError if failure == "cancel" else PanoramaCaptureError):
@@ -4150,6 +4152,8 @@ def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure):
         asyncio.run(navigator._pulse("pan", .12))
     assert camera.dispatch_guard is previous_guard
     record = navigator.trace[-1]
+    assert record["command"] == navigator.commands == 8
+    assert scanner.checkpoint["navigation_commands"][-1]["command"] == 8
     if failure == "precondition":
         assert "movement_observation" not in record
     else:

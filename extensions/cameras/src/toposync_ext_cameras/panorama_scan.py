@@ -9388,10 +9388,18 @@ class _Scan:
             }
             await self._persist()
             if visual_return:
-                from .panorama_navigation import correct_reference
+                from .panorama_navigation import _ExpiredQualifiedFrame, correct_reference
 
-                result = await correct_reference(self, reference, result, maximum_error_pixels=maximum_error_pixels,
-                    **({"direction_provider": direction_provider} if direction_provider is not None else {}))
+                for observation_attempt in range(3):
+                    try:
+                        result = await correct_reference(self, reference, result, maximum_error_pixels=maximum_error_pixels,
+                            **({"direction_provider": direction_provider} if direction_provider is not None else {}))
+                        break
+                    except _ExpiredQualifiedFrame:
+                        if observation_attempt == 2 or self.physical_state != "stopped":
+                            raise
+                        # Recompute comparison and direction together; the persisted movement budget is unchanged.
+                        result = {"frame": await self.refresh_stopped_frame(), "pose": self.last_pose}
             absolute_trace_value = self.checkpoint.get("absolute_return_corrections", [])
             absolute_trace = absolute_trace_value if isinstance(absolute_trace_value, list) else []
             self.checkpoint["absolute_return_corrections"] = absolute_trace

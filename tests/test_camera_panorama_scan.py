@@ -2214,8 +2214,9 @@ def test_large_overlapping_absolute_return_uses_coarse_recall_before_visual_fini
     assert scanner.physical_state != "restored"
 
 
+@pytest.mark.parametrize("expiry", [None, "once", "repeated", "refresh_failure", "changed_frame", "moving", "cancel", "exhausted"])
 def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, expiry
 ):
     from toposync_ext_cameras import panorama_navigation
 
@@ -2275,13 +2276,43 @@ def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
         return {"frame": scanner.last_frame, "pose": scanner.last_pose, "stable": True}
 
     visual_calls = []
+    refreshed = []
+    command_ledger = []
+    scanner.checkpoint["return_correction_commands"] = command_ledger
+
+    async def refresh():
+        refreshed.append(True)
+        if expiry == "refresh_failure":
+            raise PanoramaCaptureError("stop_observation_unconfirmed")
+        scanner.last_frame = await camera.frame()
+        return scanner.last_frame
+
+    scanner.refresh_stopped_frame = refresh
 
     provider = object()
+    correct_reference = panorama_navigation.correct_reference
 
     async def visual_finish(owner, reference, result, *, maximum_error_pixels, direction_provider):
         assert direction_provider is provider
         assert maximum_error_pixels == 3
+        assert owner.checkpoint["return_correction_commands"] is command_ledger
+        assert result["frame"] is scanner.last_frame
+        if visual_calls:
+            assert result["frame"] is not visual_calls[-1][1]["frame"]
         visual_calls.append((owner, result))
+        if expiry == "exhausted":
+            if len(visual_calls) == 1:
+                command_ledger.extend({"state": "observed"} for _ in range(4))
+            else:
+                return await correct_reference(owner, reference, result, maximum_error_pixels=maximum_error_pixels)
+        if expiry == "cancel":
+            raise asyncio.CancelledError()
+        if expiry == "changed_frame":
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+        if expiry == "moving":
+            scanner.physical_state = "moving"
+        if expiry and (len(visual_calls) == 1 or expiry == "repeated"):
+            raise panorama_navigation._ExpiredQualifiedFrame()
         return result
 
     async def forbidden_absolute(*_args, **_options):
@@ -2291,10 +2322,19 @@ def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
     scanner._absolute = forbidden_absolute
     monkeypatch.setattr(panorama_navigation, "correct_reference", visual_finish)
 
-    asyncio.run(scanner._restore(direction_provider=provider))
+    if expiry == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(scanner._restore(direction_provider=provider))
+    else:
+        asyncio.run(scanner._restore(direction_provider=provider))
 
     assert _event_names(camera).count("return") == 1
-    assert len(visual_calls) == 1
+    assert len(visual_calls) == (3 if expiry == "repeated" else 2 if expiry in {"once", "exhausted"} else 1)
+    assert len(refreshed) == (2 if expiry == "repeated" else 1 if expiry in {"once", "refresh_failure", "exhausted"} else 0)
+    assert scanner.checkpoint["return_correction_commands"] is command_ledger
+    assert len(command_ledger) == (4 if expiry == "exhausted" else 0)
+    if expiry not in {None, "once", "cancel"}:
+        assert any(item["code"] == "return_framing_unconfirmed" for item in scanner.issues)
     assert scanner.checkpoint["return_correction_strategy"] == {
         "coarse": "saved_destination",
         "finish": "visual_continuous",

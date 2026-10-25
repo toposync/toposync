@@ -1694,6 +1694,7 @@ class VisualNavigator:
         self.last_pulse_match = {}
         self.trace.append({
             **self.scanner.checkpoint.get("navigation_step", {}),
+            "command": self.commands,
             "axis": axis, "amount": amount, "speed": speed, "state": "pending",
         })
         self.scanner.checkpoint["navigation_commands"] = self.trace
@@ -1968,9 +1969,11 @@ class VisualNavigator:
         """Orient a return probe from the same stopped image, without transferring gains."""
         if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
-        if (frame is not self.scanner.last_frame
-                or not 0 <= time.monotonic() - frame.get("received_monotonic", 0) <= 1):
+        age = time.monotonic() - frame.get("received_monotonic", 0)
+        if frame is not self.scanner.last_frame or not np.isfinite(age) or age < 0:
             raise PanoramaCaptureError("panorama_frame_not_recent")
+        if age > 1:
+            raise _ExpiredQualifiedFrame()
         # Return photographs are full source rasters; transformed detector crops are not optical references.
         if (frame.get("image_geometry") is not None or matching.get("verified") is not True
                 or matching.get("support_scope") != "distributed_scene"
@@ -1978,9 +1981,11 @@ class VisualNavigator:
             return None
         located = await self._locate_current()
         # Localization cannot replace the frame whose independent return error was measured.
-        if (frame is not self.scanner.last_frame
-                or not 0 <= time.monotonic() - frame.get("received_monotonic", 0) <= 1):
+        age = time.monotonic() - frame.get("received_monotonic", 0)
+        if frame is not self.scanner.last_frame or not np.isfinite(age) or age < 0:
             raise PanoramaCaptureError("panorama_frame_not_recent")
+        if age > 1:
+            raise _ExpiredQualifiedFrame()
         try:
             lens = self.localizer.lens
             size = np.asarray(matching["analysis_size"], dtype=float)

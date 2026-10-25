@@ -320,7 +320,7 @@ def test_return_direction_uses_same_optics_and_image_correspondence(monkeypatch,
 
 
 @pytest.mark.parametrize("failure", ["expired", "future", "moving", "changed_frame", "capture", "generation",
-    "sequence", "history_age", "single", "overlap", "scope", "singular", "size", "outside", "lens", "localization", "slow_localization", "transformed_frame"])
+    "sequence", "history_age", "single", "overlap", "scope", "singular", "size", "outside", "lens", "localization", "slow_localization", "transformed_frame", "nan_time", "infinite_time"])
 def test_return_direction_refuses_unbound_or_weak_evidence(monkeypatch, failure):
     import asyncio
     from unittest.mock import AsyncMock
@@ -338,6 +338,8 @@ def test_return_direction_refuses_unbound_or_weak_evidence(monkeypatch, failure)
         "analysis_size": [960, 540], "homography": [[1, 0, 0], [0, 1, 30], [0, 0, 1]]}
     if failure in {"expired", "future"}:
         frame["received_monotonic"] = 118 if failure == "expired" else 121
+    elif failure in {"nan_time", "infinite_time"}:
+        frame["received_monotonic"] = float("nan") if failure == "nan_time" else float("-inf")
     elif failure == "moving":
         scanner.physical_state = "moving"
     elif failure == "changed_frame":
@@ -377,9 +379,11 @@ def test_return_direction_refuses_unbound_or_weak_evidence(monkeypatch, failure)
             monkeypatch.setattr("toposync_ext_cameras.panorama_navigation.time.monotonic", lambda: 121.0)
             return {"rotation_matrix": np.eye(3)}
         navigator._locate_current.side_effect = slow
-    if failure in {"expired", "future", "moving", "changed_frame", "localization", "slow_localization"}:
-        with pytest.raises(PanoramaCaptureError):
+    if failure in {"expired", "future", "moving", "changed_frame", "localization", "slow_localization", "nan_time", "infinite_time"}:
+        from toposync_ext_cameras.panorama_navigation import _ExpiredQualifiedFrame
+        with pytest.raises(PanoramaCaptureError) as raised:
             asyncio.run(navigator.return_probe_direction("tilt", frame, matching))
+        assert isinstance(raised.value, _ExpiredQualifiedFrame) == (failure in {"expired", "slow_localization"})
     else:
         assert asyncio.run(navigator.return_probe_direction("tilt", frame, matching)) is None
 

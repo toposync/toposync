@@ -1,5 +1,24 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Retorno com imagem renovada e contagem causal — 25/10/2026
+
+Cada tentativa de navegação grava o ordinal no ponto em que reserva o comando,
+inclusive a qualificação de velocidade e tentativas recusadas antes do transporte.
+O ordinal não comprova envio ou movimento; os recibos e o estado da tentativa
+continuam separados. O orçamento compartilhado não foi ampliado.
+
+Se a imagem da correção de retorno expirar enquanto a câmera permanece parada,
+o fluxo pode renová-la até duas vezes pelo verificador de estabilidade existente.
+A comparação com a referência e a direção são recalculadas sobre a nova imagem;
+o preset não é reenviado e comandos já consumidos não são repostos. Troca de
+quadro, relógio inválido, falha geométrica, cancelamento ou parada não confirmada
+não recebem essa recuperação automática.
+
+A qualificação física observou três chegadas estáticas dentro de 12 pixels/960,
+mas falhou no retorno final por expiração. A recuperação reservada posterior
+confirmou 2,77 pixels. Essa evidência não certifica a nova correção de software,
+o seguimento de pessoas nem enquadramento Zoom. Pilotos encerrados desativados.
+
 ## Orçamento de sondagens e correções finas — 25/10/2026
 
 A identificação da resposta mecânica por eixo e sentido consome o orçamento total

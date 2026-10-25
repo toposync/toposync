@@ -1,5 +1,19 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Primeira taxa visual em movimento lento — 25/10/2026
+
+O medidor acumula pequenos deslocamentos também antes da primeira taxa qualificada.
+Mantém uma observação recente separada: se a âncora acumulada exceder o intervalo,
+um par recente válido ainda pode ser usado. Ruído mínimo, intervalo máximo,
+duas taxas concordantes, reinício por mudança de velocidade, frescor, reserva e
+Stop permanecem obrigatórios. Ruído sem deslocamento e intervalos excessivos não qualificam taxa.
+Os 1.122 testes do navegador, observações e scanner passaram em 250,93 segundos.
+
+Uma tentativa que guardava apenas a âncora foi rejeitada na simulação lenta; a
+correção conserva ambas as observações. Isso evita perder a inicialização, mas não
+certifica preparação, seguimento físico ou enquadramento. A limitação de capacidade
+observada na preparação real continua pendente, sem redução dos critérios.
+
 ## Localização geométrica com hipóteses em lote — 25/10/2026
 
 O ajuste da orientação calcula as mesmas 128 hipóteses determinísticas em quatro

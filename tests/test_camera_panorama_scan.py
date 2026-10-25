@@ -11499,10 +11499,11 @@ def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_e
     assert set(tmp_path.iterdir()) == {old, old_pixels}
 
 
+@pytest.mark.parametrize("localization_seconds", [.25, .05])
 @pytest.mark.parametrize('source_delay', [0.0, 0.3])
 @pytest.mark.parametrize('target_start', [-0.3, -0.22, -0.14], ids=['long_acquisition', 'short_acquisition', 'near_center'])
 @pytest.mark.parametrize('target_direction', [-1, 1], ids=['right_to_left', 'left_to_right'])
-def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path, monkeypatch, source_delay, target_start, target_direction, record_property):
+def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path, monkeypatch, source_delay, target_start, target_direction, record_property, localization_seconds):
     """Synthetic full acquisition with prepared response, delayed video, and source observations."""
     from toposync_ext_cameras import panorama_navigation as nav
     target_rate, pulse_limit = (0.06 if target_start == -0.14 else 0.05, 1.2)
@@ -11577,11 +11578,11 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
         def latest(self):
             if self.processing is not None and self.processing[0] <= camera.now:
                 self._latest = self.processing[1]
-                self._latest['elapsed_seconds'] = camera.now - (self.processing[0] - 0.25)
+                self._latest['elapsed_seconds'] = camera.now - (self.processing[0] - localization_seconds)
                 self.records.append(self._latest)
                 self.processing = None
             if self.processing is None and self.pending is not None:
-                self.processing = (camera.now + 0.25, self.pending)
+                self.processing = (camera.now + localization_seconds, self.pending)
                 self.pending = None
             return self._latest
 

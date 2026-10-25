@@ -616,7 +616,9 @@ def test_following_rate_reference_stays_bound_to_capture_time_and_local_view(mon
     assert navigator._following_rate_reference(observer, current) is (model if change is None else None)
 
 
-def test_slow_velocity_requalification_accumulates_displacement_without_lowering_noise(monkeypatch):
+@pytest.mark.parametrize("case", ["requalification", "initial", "noise", "gap"])
+def test_slow_velocity_accumulates_displacement_without_lowering_noise(monkeypatch, case):
+    initial_slow = case != "requalification"
     clock = [10.]
     monkeypatch.setattr(navigation.time, "monotonic", lambda: clock[0])
     model = localizer()
@@ -629,21 +631,28 @@ def test_slow_velocity_requalification_accumulates_displacement_without_lowering
     navigator.motion_feedback_target = lambda: ([np.cos(.5), np.sin(.5), 0.], 12.)
     observer = SimpleNamespace(closed=False, latest=None, command=1)
     feedback = navigator._velocity_feedback(observer, "pan", 1, .1)
-    context = {"velocity": {"pan": .1, "tilt": 0.}, "accepted_monotonic": 10.,
-        "deadline_monotonic": 11.2, "window_deadline_monotonic": 16., "maximum_duration_seconds": 1.2}
+    context = {"velocity": {"pan": .025 if initial_slow else .1, "tilt": 0.}, "accepted_monotonic": 10.,
+        "deadline_monotonic": 20. if case == "gap" else 11.2, "window_deadline_monotonic": 26. if case == "gap" else 16., "maximum_duration_seconds": 1.2}
+    plans = []
     for index in range(10):
-        clock[0] = 10.1 + index * .1
-        if index == 3:
+        clock[0] = 10.1 + index * (.6 if case == "gap" else .1)
+        if index == 3 and not initial_slow:
             context.update(velocity={"pan": .025, "tilt": 0.}, accepted_monotonic=10.31,
                 deadline_monotonic=11.51, observed_response_seconds=.2)
-        angle = .02 * index if index < 3 else .04 + .005 * (index - 2)
+        angle = .005 * index if initial_slow else .02 * index if index < 3 else .04 + .005 * (index - 2)
+        if case == "noise":
+            angle = .001 * (index % 2)
         c, s = np.cos(angle), np.sin(angle)
         capture = {"capture_instance": "capture", "generation": 1, "sequence": index + 1}
         geometry = {"rotation_matrix": [[c, 0, s], [0, 1, 0], [-s, 0, c]],
             "analysis_width": 960, "validation_p95_pixels": 1., "capture_evidence": capture}
         observer.latest = {"status": "localized", "command": 1, "frame_received_monotonic": clock[0],
             "capture_evidence": capture, "frame_geometry": geometry}
-        feedback(context)
+        plans.append(feedback(context))
+    if case in {"noise", "gap"}:
+        assert getattr(observer, "qualified_rate", None) is None
+        assert all(plan is None for plan in plans)
+        return
     qualified = observer.qualified_rate
     assert qualified["velocity"] == {"pan": .025, "tilt": 0.}
     assert qualified["rate"][0] == pytest.approx(-.05)

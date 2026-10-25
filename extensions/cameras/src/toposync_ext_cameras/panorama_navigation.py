@@ -1478,24 +1478,30 @@ class VisualNavigator:
             "desired_rate": -target_rate - .8 * control_error / correction_seconds}
 
     def _velocity_feedback(self, observer: MotionFrameObservations, axis: str, direction: int, speed: float):
-        previous = previous_rate = previous_rate_origin = None
+        previous = latest = previous_rate = previous_rate_origin = None
         segment = segment_velocity = rate_valid_after = processed = None
 
         def measure(context, record):
-            nonlocal previous, previous_rate, previous_rate_origin, segment, segment_velocity, rate_valid_after
+            nonlocal previous, latest, previous_rate, previous_rate_origin, segment, segment_velocity, rate_valid_after
             if segment != context["accepted_monotonic"]:
                 if "window_deadline_monotonic" not in context or segment_velocity != context["velocity"]:
-                    previous = previous_rate = None
+                    previous = latest = previous_rate = None
                     rate_valid_after = context["accepted_monotonic"] + (
                         context.get("observed_response_seconds", 0) if segment is not None else 0)
                 segment = context["accepted_monotonic"]
                 segment_velocity = dict(context["velocity"])
             if record["frame_received_monotonic"] < rate_valid_after:
                 return None
+            recent, latest = latest, record
             before, previous = previous, record
             if before is None:
                 return None
             interval = record["frame_received_monotonic"] - before["frame_received_monotonic"]
+            if interval > .5 and recent is not None:
+                # An expired accumulated anchor must not discard a fresh adjacent pair.
+                before = recent
+                previous_rate = None
+                interval = record["frame_received_monotonic"] - before["frame_received_monotonic"]
             if not .08 <= interval <= .5:
                 previous_rate = None
                 return None
@@ -1510,8 +1516,7 @@ class VisualNavigator:
                 # Accumulate observable displacement at low speed instead of
                 # discarding the anchor on every sub-noise frame. The existing
                 # maximum interval still bounds the measurement.
-                if previous_rate is not None or getattr(observer, "qualified_rate", None) is not None:
-                    previous = before
+                previous = before
                 return None
             last_rate, previous_rate = previous_rate, rate
             rate_origin, previous_rate_origin = previous_rate_origin, before["capture_evidence"]

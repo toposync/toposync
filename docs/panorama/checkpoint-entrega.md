@@ -11,8 +11,16 @@ entre comando não confirmado e observação interrompida após aceite.
 A regressão reproduz custos medidos da tentativa anterior, sem afirmar o instante
 não registrado de conclusão da localização. Novos timestamps separam oferta,
 início/fim da localização e fim do planejamento. O limite de 350 milissegundos,
-a geometria e a validação de chegada permanecem. Esta alteração ainda não foi
-carregada ou validada na câmera; seguimento móvel continua sem aceite.
+a geometria e a validação de chegada permanecem.
+
+Carregada na Frente, a alteração ainda não recebeu uma prova móvel: a preparação
+interrompeu antes de habilitar o pipeline. Duas correções de aproximadamente 150 e
+142 milissegundos produziram 11,04 e 22,72 pixels; a resposta finita mais rápida
+reduziu a capacidade conservadora a 0,689 segundo, abaixo do requisito de um
+segundo. A reprodução da conta no produto confirmou esse resultado. O retorno
+foi confirmado em 10,40 pixels/960, sem comando adicional de navegação. Pilotos
+encerrados e perfil pausado. Revisar a relação entre pulsos finitos, transporte de
+Stop e capacidade antes de repetir; nenhuma prova de seguimento móvel nesta etapa.
 
 
 ## Feedback visual sem espera pela estabilidade — 25/10/2026

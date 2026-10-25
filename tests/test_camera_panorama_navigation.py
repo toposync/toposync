@@ -149,6 +149,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         navigator = VisualNavigator(scanner, None, maximum_commands=0 if failure == "budget" else 1)
         navigator.response = {"pan": np.array([1, 0])}
         navigator.response_rotations = {"pan": np.eye(3)}
+        navigator.direction_response_samples = {("pan", 1): 2}
         navigator.locate = AsyncMock(return_value={"status": "localized"})
         error = 13 if failure == "wrong_reference" else float("nan") if failure == "nan" else 1
         navigator._target_measurement = AsyncMock(return_value={"center_error_pixels": error})
@@ -178,6 +179,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         assert camera.return_to.await_count == navigator.commands
         if not rejected_before_dispatch:
             assert not navigator.response and not navigator.response_rotations
+            assert not navigator.direction_response_samples
         if failure and failure != "expired_once" and not rejected_before_dispatch:
             assert navigator.trace[-1]["state"] == "pending"
         if failure in {"expired_once", "expired_always"}:
@@ -1106,11 +1108,13 @@ def test_axis_response_is_aged_from_its_own_latest_measurement():
     navigator.pulse_limits = {'pan': .3, 'tilt': .2}
     navigator.direction_responses = {('pan', -1): (.3, np.array([-.1, 0.]))}
     navigator.stationary_durations = {('pan', -1): .12}
+    navigator.direction_response_samples = {('pan', -1): 2, ('tilt', 1): 1}
     asyncio.run(navigator.locate())
     assert set(navigator.response) == {'tilt'}
     assert set(navigator.response_rotations) == {'tilt'}
     assert navigator.pulse_limits == {'tilt': .2}
     assert not navigator.direction_responses and not navigator.stationary_durations
+    assert navigator.direction_response_samples == {('tilt', 1): 1}
     assert scanner.checkpoint['navigation_response_invalidations'] == [{
         'commands': 0, 'axis': 'pan', 'reason': 'view_rotation_exceeded',
         'angle_degrees': pytest.approx(np.degrees(.3)),
@@ -3572,7 +3576,8 @@ def test_small_return_probe_rejects_unqualified_or_non_improving_evidence(change
     assert not _small_return_probe({**entry, **change}, 'final')
 
 @pytest.mark.parametrize('limit', [.6, .9])
-def test_measured_direction_with_startup_delay_uses_existing_coarse_limit(limit):
+@pytest.mark.parametrize('samples', [0, 1, 2])
+def test_measured_direction_with_startup_delay_uses_existing_coarse_limit(limit, samples):
     from types import SimpleNamespace
     lens = {'width': 960, 'height': 540, 'fx': 560, 'fy': 560, 'cx': 479.5, 'cy': 269.5}
     reference = {'id': 'reference', 'rotation_matrix': np.eye(3).tolist()}
@@ -3587,6 +3592,7 @@ def test_measured_direction_with_startup_delay_uses_existing_coarse_limit(limit)
             self.response['tilt'] = np.array([0., .225])
             self.direction_responses[('tilt', 1)] = (.48, np.array([0., .108]))
             self.stationary_durations[('tilt', 1)] = .12
+            self.direction_response_samples[('tilt', 1)] = samples
             self.pulse_limits['tilt'] = limit
             self.pulses = []
 
@@ -3610,7 +3616,7 @@ def test_measured_direction_with_startup_delay_uses_existing_coarse_limit(limit)
     navigator = Navigator()
     result = asyncio.run(navigator.aim([1, 0, 0]))
     assert result['measurement']['center_error_pixels'] <= 12
-    assert navigator.pulses[0] == limit
+    assert navigator.pulses[0] == (.48 if samples < 2 else limit)
     assert all(0 < amount <= limit for amount in navigator.pulses)
     assert navigator.pulses[-1] <= .48
 
@@ -3960,6 +3966,7 @@ def test_short_home_corrections_preserve_bounded_coarse_capacity():
     initial = np.array([-.16983251534855937, .002932089205352469])
     navigator._remember_axis_response("pan", .6, initial, located, initial * .6)
     assert navigator.pulse_limits["pan"] == 1.2
+    assert navigator.direction_response_samples == {("pan", 1): 1}
     for duration, response, displacement in [
         (-.5557976724075718, [-.13956320588577967, .004338722846112336], 45.),
         (-.15, [-.1565893424897448, .002125883455891403], 15.003625679016114),
@@ -3970,6 +3977,7 @@ def test_short_home_corrections_preserve_bounded_coarse_capacity():
         assert 1 <= navigator.pulse_limits["pan"] <= 1.2
         assert navigator._response_pixel_delta(np.zeros(2), vector * navigator.pulse_limits["pan"]) <= (
             navigator._response_pixel_delta(np.zeros(2), initial * 1.2) + 1e-6)
+    assert navigator.direction_response_samples == {("pan", 1): 1, ("pan", -1): 2}
 
 
 @pytest.mark.parametrize("case", ["short_only", "expired", "future", "rotated", "direction",
@@ -4162,3 +4170,38 @@ def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure, step):
         assert record["movement_observation"]["command_receipt"]["command_id"] == "current"
     assert "response_after" not in record
     assert record.get("response_qualified") is not True
+
+
+@pytest.mark.parametrize("axis,sign", [("pan", 1), ("pan", -1), ("tilt", 1), ("tilt", -1)])
+def test_navigation_does_not_extrapolate_first_response_after_stationary_reversal(axis, sign):
+    lens = {"width": 960, "height": 540, "fx": 560, "fy": 560, "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(capabilities={"velocity_supported": True, "axes": {axis: True}},
+        checkpoint={}, last_frame={"capture_evidence": {}})
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []},
+        target_reference=lambda _: reference)
+    error = np.array([.005959300638498024, .0247567454258917])
+    delta = np.array([-.000039765915191275, -.00735432896481806])
+    if axis == "pan":
+        error, delta = error[::-1], delta[::-1]
+    class Planned(Exception):
+        pass
+    class Navigator(VisualNavigator):
+        async def locate(self):
+            return {**reference, "reference_id": "reference"}
+        def _error(self, *_):
+            return error.copy()
+        async def _target_measurement(self, *_):
+            pixels = np.tan(error) * 560
+            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)),
+                "analysis_width": 960}
+        async def _pulse(self, selected_axis, amount, **kwargs):
+            assert selected_axis == axis
+            assert amount == pytest.approx(sign * .3)
+            raise Planned()
+    navigator = Navigator(scanner, localizer)
+    navigator.response[axis] = delta / (sign * .3)
+    navigator.direction_responses[(axis, sign)] = (.3, delta)
+    navigator.stationary_durations[(axis, sign)] = .15
+    with pytest.raises(Planned):
+        asyncio.run(navigator.aim([1, 0, 0]))

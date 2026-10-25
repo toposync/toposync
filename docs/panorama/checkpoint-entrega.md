@@ -1,5 +1,24 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Resposta inicial limitada e preparação sem recall intermediário — 25/10/2026
+
+O planejamento compartilhado de partida limita a duração à resposta observada
+até duas medições qualificadas no mesmo sentido. Navegação e retorno usam a
+mesma regra; a contagem é limitada e invalidada junto do modelo, inclusive após
+preset, mudança de orientação e nova fronteira estacionária. Cache antigo sem
+contagem conserva o comportamento cauteloso. Isso não certifica linearidade ou
+velocidade contínua da câmera.
+
+A preparação aproxima por referência nativa antes de medir o motor, quando
+aplicável. Depois da sondagem, o retorno usa o navegador visual existente; um
+recall intermediário apagava os ganhos que a própria preparação precisava
+verificar. A invalidação após preset, a resposta bidirecional e o aceite visual
+permanecem obrigatórios.
+
+Regressões cobrem o planejamento da sequência real C20 em pan/tilt com sinais
+invertidos e a composição entre preset, medição e retorno. Validação de software
+não comprova seguimento físico, enquadramento Zoom ou melhora de latência.
+
 ## Retorno com imagem renovada e contagem causal — 25/10/2026
 
 Cada tentativa de navegação grava o ordinal no ponto em que reserva o comando,

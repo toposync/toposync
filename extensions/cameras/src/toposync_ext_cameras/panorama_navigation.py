@@ -704,7 +704,8 @@ def _next_probe_seconds(previous: float) -> float:
 
 
 def _startup_pulse_seconds(error: np.ndarray, observed_delta: np.ndarray,
-                           observed_duration: float, stationary_duration: float, limit: float) -> float:
+                           observed_duration: float, stationary_duration: float, limit: float,
+                           *, qualified_samples: int = 1) -> float:
     """Reuse finite directional response without treating startup as cruise speed."""
     if (not 0 <= stationary_duration < observed_duration
             or not np.isfinite([observed_duration, stationary_duration]).all()
@@ -712,6 +713,8 @@ def _startup_pulse_seconds(error: np.ndarray, observed_delta: np.ndarray,
         raise PanoramaCaptureError("visual_response_unavailable")
     if not np.isfinite(limit) or limit <= stationary_duration:
         raise PanoramaCaptureError("visual_control_resolution_unverified")
+    if qualified_samples < 2:
+        limit = min(limit, observed_duration)
     fraction = -.8 * float(error @ observed_delta) / float(observed_delta @ observed_delta)
     if not np.isfinite(fraction) or fraction <= 0:
         raise PanoramaCaptureError("visual_control_resolution_unverified")
@@ -1120,6 +1123,7 @@ class VisualNavigator:
         self.last_pulse_match: dict[str, Any] = {}
         self.direction_responses: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
         self.stationary_durations: dict[tuple[str, int], float] = {}
+        self.direction_response_samples: dict[tuple[str, int], int] = {}
 
     async def prepare_stopped_view(self) -> None:
         """Read position while qualifying the stopped image, before any pulse."""
@@ -1240,6 +1244,7 @@ class VisualNavigator:
                 self.pulse_capacity.pop(axis, None)
                 for direction in (-1, 1):
                     self.direction_responses.pop((axis, direction), None)
+                    self.direction_response_samples.pop((axis, direction), None)
                     self.stationary_durations.pop((axis, direction), None)
                 self.scanner.checkpoint.setdefault("navigation_response_invalidations", []).append({
                     "commands": self.commands,
@@ -1300,6 +1305,7 @@ class VisualNavigator:
         self.response.clear()
         self.response_rotations.clear()
         self.direction_responses.clear()
+        self.direction_response_samples.clear()
         self.stationary_durations.clear()
         self.pulse_limits.clear()
         self.pulse_capacity.clear()
@@ -1863,7 +1869,9 @@ class VisualNavigator:
     def _remember_axis_response(self, axis, amount, response, located, delta):
         """Keep the same measured response and overlap budget for aiming and preparation."""
         self.response[axis] = response
-        self.direction_responses[(axis, 1 if amount > 0 else -1)] = (abs(amount), delta)
+        direction_key = (axis, 1 if amount > 0 else -1)
+        self.direction_responses[direction_key] = (abs(amount), delta)
+        self.direction_response_samples[direction_key] = min(2, self.direction_response_samples.get(direction_key, 0) + 1)
         self.response_rotations[axis] = np.asarray(located["rotation_matrix"])
         measured_limit = _supported_navigation_pulse_limit(amount, self.last_pulse_match)
         if abs(amount) >= MAXIMUM_NAVIGATION_PULSE_SECONDS:
@@ -2354,7 +2362,8 @@ class VisualNavigator:
                 # Identification stays capped at .48 s; measured travel uses the existing overlap-qualified limit.
                 limit = self.pulse_limits.get(axis, MAXIMUM_NAVIGATION_PULSE_SECONDS)
                 duration = _startup_pulse_seconds(error, observed_delta, observed_duration,
-                    stationary_duration, min(.48, limit) if fine_control else limit)
+                    stationary_duration, min(.48, limit) if fine_control else limit,
+                    qualified_samples=self.direction_response_samples.get(direction_key, 0))
                 pulse_amount = amount = float(np.copysign(duration, amount))
             elif (fine_control and axis in self.response
                     and not fine_response_qualified):
@@ -2549,6 +2558,7 @@ class VisualNavigator:
                             self.pulse_capacity.pop(axis, None)
                             for direction in (-1, 1):
                                 self.direction_responses.pop((axis, direction), None)
+                                self.direction_response_samples.pop((axis, direction), None)
                                 self.stationary_durations.pop((axis, direction), None)
                             self.trace[-1]["arrival_after_unmodeled_velocity"] = True
                             final_measurement = measured
@@ -2608,6 +2618,7 @@ class VisualNavigator:
                     continue
                 if (self.last_pulse_stationary and pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED
                         and self.scanner.capabilities.get("velocity_supported")):
+                    self.direction_response_samples.pop(direction_key, None)
                     self.stationary_durations[direction_key] = max(
                         self.stationary_durations.get(direction_key, 0), abs(pulse_amount))
                     if directional is not None and directional[0] > abs(pulse_amount):
@@ -2866,8 +2877,8 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         if measured_direction and direction_key in stationary_durations and direction_key in directional_responses:
             observed_duration, observed_delta = directional_responses[direction_key]
             stationary_duration = stationary_durations[direction_key]
-            limit = min(.48, observed_duration) if directional_samples.get(direction_key, 0) < 2 else .48
-            pulse_seconds = _startup_pulse_seconds(error, observed_delta, observed_duration, stationary_duration, limit)
+            pulse_seconds = _startup_pulse_seconds(error, observed_delta, observed_duration, stationary_duration, .48,
+                qualified_samples=directional_samples.get(direction_key, 0))
             effective_amount = direction * pulse_seconds
             startup_delta = observed_delta * (pulse_seconds - stationary_duration) / (observed_duration - stationary_duration)
         elif measured_direction and scanner.capabilities.get("velocity_supported"):

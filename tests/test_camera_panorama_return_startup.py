@@ -94,3 +94,13 @@ def test_return_identifies_startup_only_from_stopped_causal_evidence(monkeypatch
 def test_startup_plan_never_crosses_the_observed_pulse_limit(limit):
     with pytest.raises(PanoramaCaptureError, match='visual_control_resolution_unverified'):
         navigation._startup_pulse_seconds(np.array([0., 30.]), np.array([0., -12.8]), .32, .16, limit)
+
+
+@pytest.mark.parametrize("samples,limit,expected", [(0, .48, .3), (1, .48, .3), (2, .48, .48), (2, .24, .24)])
+def test_startup_extrapolation_requires_repeated_response_in_the_same_direction(samples, limit, expected):
+    # C20: a 0.30 s response must not immediately justify the divergent 0.48 s command.
+    before = np.array([.005999066553689299, .03211107439070976])
+    after = np.array([.005959300638498024, .0247567454258917])
+    duration = navigation._startup_pulse_seconds(after, after - before, .3, .15, limit,
+        qualified_samples=samples)
+    assert duration == pytest.approx(expected)

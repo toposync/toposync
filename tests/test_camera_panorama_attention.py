@@ -64,7 +64,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "prepared_reference", "dynamic_reference_ignored", "cancel_initial_localization",
     "continuous_preparation", "continuous_preparation_cancelled", "cancel_cleanup", "failed_cleanup", "external_cancel_cleanup",
     "response_cancelled", "response_expired", "response_empty", "response_stop_failure", "response_control_failure",
-    "local_preparation", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
+    "local_preparation", "local_preparation_native", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
     "local_preparation_extension", "local_preparation_extension_degraded", "local_preparation_extension_cancelled",
     "local_preparation_extension_return_failed", "local_preparation_extension_rejected",
     "target_history", "target_history_changed", "target_history_expired", "return_boundary_jitter", "return_outside_limit"])
@@ -92,7 +92,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         locate=AsyncMock(return_value=arrival_location),
         _target_measurement=AsyncMock(return_value={"center_error_pixels": .3}),
         response={"pan": np.array([.2, 0])}, response_rotations={"pan": np.eye(3)},
-        pulse_limits={"pan": .3}, pulse_capacity={}, direction_responses={}, stationary_durations={},
+        pulse_limits={"pan": .3}, pulse_capacity={}, direction_responses={}, direction_response_samples={}, stationary_durations={},
         probe_durations={"tilt": .48}, commands=1, observed_probe_directions=Mock(return_value=[]),
         _bidirectional_response_qualified=Mock(return_value=reuse != "local_preparation_one_direction"))
     reuse_expected = reuse in {"current_arrival", "current_return"}
@@ -115,6 +115,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             camera.stop_receipt_is_current.side_effect = module.asyncio.CancelledError()
     monkeypatch.setattr(panorama_scan, "_Scan", lambda *args: scanner)
     monkeypatch.setattr(panorama_scan, "_write_image", lambda *args: pytest.fail("Duplicate endpoint encoding"))
+    real_navigator = panorama_navigation.VisualNavigator
     monkeypatch.setattr(panorama_navigation, "VisualNavigator", lambda *args: navigator)
     service = object.__new__(PanoramaService)
     service.root, service.services = tmp_path, SimpleNamespace()
@@ -168,12 +169,29 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             navigator.response = {}
         if reuse == "response_stop_failure":
             service._attention_stopped_control.return_value = False
-    if reuse in {"prepared_reference", "dynamic_reference_ignored"}:
+    if reuse in {"prepared_reference", "dynamic_reference_ignored", "local_preparation_native"}:
         reference = {"destination": {"kind": "preset", "token": "prepared"}}
         service.native_references = Mock(return_value=[reference])
         monkeypatch.setattr(panorama_navigation, "select_direct_native_reference", Mock(return_value=reference))
         camera.bind_reference_destination = AsyncMock()
         navigator.approach_reference = AsyncMock()
+        if reuse == "local_preparation_native":
+            # Real recall invalidation must participate in preparation, not an inert mock.
+            scanner.camera = camera
+            navigator.scanner, navigator.localizer = scanner, SimpleNamespace(lens=arrival_lens)
+            navigator.maximum_commands, navigator.trace, navigator.stable_frame_observer = 64, [], None
+            scanner._check, scanner._persist = lambda: None, AsyncMock()
+            camera.return_to, camera.verify_return_optical_state = AsyncMock(), AsyncMock()
+            reference["destination"]["preserve_zoom"] = True
+            async def native_move(command, **kwargs):
+                await command()
+                return {"frame": frame, "stable": True}
+            scanner._move = native_move
+            async def native_reference(destination, ray):
+                return await real_navigator.approach_reference(navigator, destination, ray)
+            navigator.approach_reference = AsyncMock(side_effect=native_reference)
+            navigator._response_pixel_delta = real_navigator._response_pixel_delta.__get__(navigator)
+            navigator._bidirectional_response_qualified = real_navigator._bidirectional_response_qualified.__get__(navigator)
     if reuse == "cancel_status":
         service._attention_stopped_control.side_effect = [module.asyncio.CancelledError(), True]
     if reuse == "frame_aged_during_status":
@@ -282,10 +300,18 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
                 raise module.asyncio.CancelledError()
             navigator.response["pan"] = np.array([.2, 0])
             navigator.pulse_limits["pan"] = 1.2
+            if reuse == "local_preparation_native":
+                navigator.direction_responses[("pan", 1)] = (.6, np.array([.12, 0.]))
             return {"response_qualified": reuse != "local_preparation_rejected"
                     and not (extending and reuse.endswith("extension_rejected")),
                     "following_pulse_limit_seconds": 1.2}
         navigator.qualify_velocity = AsyncMock(side_effect=local_probe)
+        if reuse == "local_preparation_native":
+            async def visual_return(*args, **kwargs):
+                if navigator.aim.await_count == 2:
+                    navigator.direction_responses[("pan", -1)] = (.6, np.array([-.12, 0.]))
+                return navigator.aim.return_value
+            navigator.aim.side_effect = visual_return
         if reuse == "local_preparation_return_failed":
             navigator.aim.side_effect = [navigator.aim.return_value, PanoramaCaptureError("visual_arrival_unconfirmed")]
         if reuse == "local_preparation_degraded":
@@ -330,7 +356,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         assert not service._navigation_scanners
         return
     if reuse.startswith("local_preparation"):
-        if reuse in {"local_preparation", "local_preparation_extension"}:
+        if reuse in {"local_preparation", "local_preparation_extension", "local_preparation_native"}:
             _, evidence = await operation
             assert evidence["response_preparation"]["response_qualified"] is True
             if reuse.endswith('extension'):
@@ -338,7 +364,12 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             cached = service._attention_responses["camera"]
             assert cached["response"]["pulse_limits"]["pan"] == 1.2
             assert cached["bidirectional_axes"] == ["pan"]
-            navigator._bidirectional_response_qualified.assert_called_with("pan")
+            if reuse == "local_preparation_native":
+                navigator.approach_reference.assert_awaited_once()
+                camera.return_to.assert_awaited_once()
+                assert navigator._bidirectional_response_qualified("pan")
+            else:
+                navigator._bidirectional_response_qualified.assert_called_with("pan")
             assert not cached["response"]["probe_durations"], "Old axes cannot gain a new expiry"
         else:
             with pytest.raises(module.asyncio.CancelledError if reuse.endswith("cancelled") else HTTPException):

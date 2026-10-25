@@ -1654,7 +1654,7 @@ class PanoramaService:
         cleanup_cancellation = None
         navigator = None
         response_fields = ("response", "response_rotations", "pulse_limits", "pulse_capacity",
-                           "direction_responses", "stationary_durations", "probe_durations")
+                           "direction_responses", "direction_response_samples", "stationary_durations", "probe_durations")
         response_binding = None
         response_observed = None
         continuous_preparation = None
@@ -1897,7 +1897,7 @@ class PanoramaService:
                         preparations = []
                         for attempt in range(2):
                             probe = await navigator.qualify_velocity(**probe_request)
-                            await approach_native_reference(target["ray"])
+                            # A native recall invalidates the response this visual return must qualify.
                             evidence = await navigator.aim(target["ray"], maximum_error_pixels=planning_error_pixels)
                             limit = navigator.pulse_limits.get(response_preparation["axis"], 0)
                             preparations.append({**probe, "returned_pulse_limit_seconds": limit})

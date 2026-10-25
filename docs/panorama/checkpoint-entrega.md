@@ -1,5 +1,18 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Taxa inicial sem diluição pela partida — 25/10/2026
+
+O medidor prefere o par recente quando há deslocamento observável e intervalo válido;
+acumula quadros apenas quando necessário para superar o ruído. Isso evita misturar
+quadros parados na primeira taxa após a partida. Quadros mais frequentes que 80
+milissegundos também conservam a âncora até o intervalo ser válido, mantendo duas taxas concordantes,
+limites temporais, frescor e Stop. As duas regressões foram reproduzidas antes da correção.
+Os 1.124 testes do navegador, observações e scanner passaram em 254,51 segundos.
+
+A matriz diagnóstica de capacidade e atraso preserva seis reprovações em doze casos.
+Melhora do localizador ou da primeira taxa não libera automaticamente a preparação:
+ainda falta comprovar margem temporal dentro do deslocamento seguro e seguimento real.
+
 ## Primeira taxa visual em movimento lento — 25/10/2026
 
 O medidor acumula pequenos deslocamentos também antes da primeira taxa qualificada.

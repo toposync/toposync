@@ -616,9 +616,9 @@ def test_following_rate_reference_stays_bound_to_capture_time_and_local_view(mon
     assert navigator._following_rate_reference(observer, current) is (model if change is None else None)
 
 
-@pytest.mark.parametrize("case", ["requalification", "initial", "noise", "gap"])
+@pytest.mark.parametrize("case", ["requalification", "initial", "noise", "gap", "delayed_start", "high_cadence"])
 def test_slow_velocity_accumulates_displacement_without_lowering_noise(monkeypatch, case):
-    initial_slow = case != "requalification"
+    initial_slow = case not in {"requalification", "delayed_start"}
     clock = [10.]
     monkeypatch.setattr(navigation.time, "monotonic", lambda: clock[0])
     model = localizer()
@@ -634,12 +634,16 @@ def test_slow_velocity_accumulates_displacement_without_lowering_noise(monkeypat
     context = {"velocity": {"pan": .025 if initial_slow else .1, "tilt": 0.}, "accepted_monotonic": 10.,
         "deadline_monotonic": 20. if case == "gap" else 11.2, "window_deadline_monotonic": 26. if case == "gap" else 16., "maximum_duration_seconds": 1.2}
     plans = []
-    for index in range(10):
-        clock[0] = 10.1 + index * (.6 if case == "gap" else .1)
-        if index == 3 and not initial_slow:
+    for index in range(6 if case == "delayed_start" else 20 if case == "high_cadence" else 10):
+        clock[0] = 10.1 + index * (.6 if case == "gap" else .04 if case == "high_cadence" else .1)
+        if index == 3 and case == "requalification":
             context.update(velocity={"pan": .025, "tilt": 0.}, accepted_monotonic=10.31,
                 deadline_monotonic=11.51, observed_response_seconds=.2)
         angle = .005 * index if initial_slow else .02 * index if index < 3 else .04 + .005 * (index - 2)
+        if case == "high_cadence":
+            angle = .002 * index
+        if case == "delayed_start":
+            angle = .02 * max(0, index - 3)
         if case == "noise":
             angle = .001 * (index % 2)
         c, s = np.cos(angle), np.sin(angle)
@@ -654,8 +658,8 @@ def test_slow_velocity_accumulates_displacement_without_lowering_noise(monkeypat
         assert all(plan is None for plan in plans)
         return
     qualified = observer.qualified_rate
-    assert qualified["velocity"] == {"pan": .025, "tilt": 0.}
-    assert qualified["rate"][0] == pytest.approx(-.05)
+    assert qualified["velocity"] == {"pan": .1 if case == "delayed_start" else .025, "tilt": 0.}
+    assert qualified["rate"][0] == pytest.approx(-.2 if case == "delayed_start" else -.05)
     assert qualified["displacement_pixels"] >= 4.
     assert .08 <= qualified["interval_seconds"] <= .5
     assert len(qualified["capture_evidence"]) == 3

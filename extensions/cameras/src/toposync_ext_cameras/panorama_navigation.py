@@ -1496,27 +1496,30 @@ class VisualNavigator:
             before, previous = previous, record
             if before is None:
                 return None
-            interval = record["frame_received_monotonic"] - before["frame_received_monotonic"]
-            if interval > .5 and recent is not None:
-                # An expired accumulated anchor must not discard a fresh adjacent pair.
-                before = recent
-                previous_rate = None
-                interval = record["frame_received_monotonic"] - before["frame_received_monotonic"]
-            if not .08 <= interval <= .5:
-                previous_rate = None
-                return None
-            origin, geometry = before["frame_geometry"], record["frame_geometry"]
-            fixed_ray = _rotation_basis(origin["rotation_matrix"])[:, 2]
-            old_error, new_error = self._error(fixed_ray, origin), self._error(fixed_ray, geometry)
-            rate = (new_error - old_error) / interval
-            displacement = self._response_pixel_delta(old_error, new_error)
-            noise = max(4., 2 * max(item["validation_p95_pixels"] * ANALYSIS_WIDTH / item["analysis_width"]
-                for item in (origin, geometry)))
-            if displacement < noise:
+            # Prefer observable adjacent motion so startup stillness does not dilute its rate.
+            # An expired accumulated anchor must not discard a fresh adjacent pair.
+            for candidate in (recent, before) if recent is not before else (before,):
+                interval = record["frame_received_monotonic"] - candidate["frame_received_monotonic"]
+                if not .08 <= interval <= .5:
+                    continue
+                origin, geometry = candidate["frame_geometry"], record["frame_geometry"]
+                fixed_ray = _rotation_basis(origin["rotation_matrix"])[:, 2]
+                old_error, new_error = self._error(fixed_ray, origin), self._error(fixed_ray, geometry)
+                rate = (new_error - old_error) / interval
+                displacement = self._response_pixel_delta(old_error, new_error)
+                noise = max(4., 2 * max(item["validation_p95_pixels"] * ANALYSIS_WIDTH / item["analysis_width"]
+                    for item in (origin, geometry)))
+                if displacement >= noise:
+                    before = candidate
+                    break
+            else:
                 # Accumulate observable displacement at low speed instead of
                 # discarding the anchor on every sub-noise frame. The existing
                 # maximum interval still bounds the measurement.
-                previous = before
+                if 0 <= record["frame_received_monotonic"] - before["frame_received_monotonic"] <= .5:
+                    previous = before
+                else:
+                    previous_rate = None
                 return None
             last_rate, previous_rate = previous_rate, rate
             rate_origin, previous_rate_origin = previous_rate_origin, before["capture_evidence"]

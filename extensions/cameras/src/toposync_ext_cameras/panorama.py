@@ -42,7 +42,7 @@ from .processing.panorama_mapping import (
     ray_to_panorama_pixel,
     render_panorama,
 )
-from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS, MAXIMUM_NAVIGATION_COMMANDS
 from .panorama_reference import PanoramaReferenceCoordinator
 from .panorama_storage import storage_capacity
 from .settings import camera_source_has_ptz, get_camera_device, get_camera_source, iter_camera_sources
@@ -224,6 +224,7 @@ class VelocityProbe(_Input):
 class QualifyAttention(Revision):
     home: World
     target: World
+    maximum_commands: int = Field(default=MAXIMUM_NAVIGATION_COMMANDS, strict=True, ge=1, le=MAXIMUM_NAVIGATION_COMMANDS)
     velocity_probe: VelocityProbe | None = None
 
 
@@ -1590,6 +1591,7 @@ class PanoramaService:
         self, request: Request, job: dict[str, Any], target: dict[str, Any] | None,
         *, borrowed_control: dict | None = None, maximum_error_pixels: float = 12,
         qualification_home: dict[str, Any] | None = None,
+        maximum_commands: int | None = None,
         velocity_probe: dict[str, Any] | None = None,
         target_provider: Callable[[], list[float]] | None = None,
         target_observation_provider: Callable[[], dict | None] | None = None,
@@ -1714,7 +1716,8 @@ class PanoramaService:
                 and identity.get("camera_id") == job["camera_id"] and identity.get("source_id") == job["source_id"] else [])
 
             def make_navigator(localizer):
-                selected = VisualNavigator(scanner, localizer)
+                selected = VisualNavigator(scanner, localizer,
+                    **({"maximum_commands": maximum_commands} if maximum_commands is not None else {}))
                 selected.prior_probe_observations = copy.deepcopy(prior_directions)
                 return selected
 
@@ -2655,7 +2658,7 @@ class PanoramaService:
             self._save(job)
             try:
                 image_url, evidence = await self._visual_operation_with_pinned_reference(
-                    request, job, target, qualification_home=home,
+                    request, job, target, qualification_home=home, maximum_commands=body.maximum_commands,
                     **({"velocity_probe": body.velocity_probe.model_dump()} if body.velocity_probe is not None else {}))
                 stages = evidence.get("stages", [])
                 if (evidence.get("verified") is not True or job.get("stop_confirmed") is not True

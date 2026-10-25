@@ -765,11 +765,24 @@ def test_default_speed_preparation_keeps_the_existing_coarse_pulse_bound(duratio
         assert QualifyAttention(**body).velocity_probe.duration_seconds == duration
 
 
+@pytest.mark.parametrize("budget", [0, -1, 65, True, 1.5, "8"])
+def test_qualification_rejects_invalid_command_budget(budget):
+    with pytest.raises(ValueError):
+        QualifyAttention(revision=2, home={"x": 0, "z": 0}, target={"x": 1, "z": 0}, maximum_commands=budget)
+
+
+@pytest.mark.parametrize("budget", [1, 16, 64])
+def test_qualification_accepts_bounded_command_budget(budget):
+    body = QualifyAttention(revision=2, home={"x": 0, "z": 0}, target={"x": 1, "z": 0}, maximum_commands=budget)
+    assert body.maximum_commands == budget
+
+
 @pytest.mark.anyio
+@pytest.mark.parametrize("budget", [None, 16])
 @pytest.mark.parametrize("probe_requested", [False, True, "missing", "mismatch", "unqualified"])
 @pytest.mark.parametrize("failure", [None, "arrival", "return", "stop", "motion", "reference", "cancel",
     "inactive", "same_target", "pending_return", "pending_visual_return"])
-async def test_supervised_round_trip_is_the_only_qualification_writer(failure, probe_requested):
+async def test_supervised_round_trip_is_the_only_qualification_writer(failure, probe_requested, budget):
     job = bound_job()
     job["solution"] = {"type": "panorama_ray_plane_v1"}
     service = object.__new__(PanoramaService)
@@ -812,7 +825,8 @@ async def test_supervised_round_trip_is_the_only_qualification_writer(failure, p
         service._visual_operation_with_pinned_reference.side_effect = asyncio.CancelledError()
     body = QualifyAttention(revision=2, home={"x": 0, "z": 0},
         target={"x": 0 if failure == "same_target" else 1, "z": 0},
-        **({"velocity_probe": probe} if probe_requested else {}))
+        **({"velocity_probe": probe} if probe_requested else {}),
+        **({"maximum_commands": budget} if budget is not None else {}))
     if failure or probe_requested in {"missing", "mismatch", "unqualified"}:
         import asyncio
         with pytest.raises((HTTPException, asyncio.CancelledError)):
@@ -828,6 +842,7 @@ async def test_supervised_round_trip_is_the_only_qualification_writer(failure, p
         assert result["trial"]["stages"] == stages
         assert service._visual_operation_with_pinned_reference.await_args.kwargs == {
             "qualification_home": {"ray": [0., 0., 1]},
+            "maximum_commands": budget if budget is not None else 64,
             **({"velocity_probe": probe} if probe_requested else {})}
         if probe_requested:
             assert result["trial"]["velocity_probe"] == evidence["velocity_probe"]
@@ -1186,7 +1201,7 @@ async def test_return_route_admits_pending_cleanup_only_with_original_image(init
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('outcome', ['native', 'visual', 'arrival_failure', 'restore_failure', 'cleanup_failure', 'visual_mismatch', 'cancel',
+@pytest.mark.parametrize('outcome', ['native', 'visual', 'command_budget', 'arrival_failure', 'restore_failure', 'cleanup_failure', 'visual_mismatch', 'cancel',
     'prepared_reference', 'reference_binding_failed', 'reference_arrival_failed', 'reference_not_selected',
     'velocity', 'velocity_failure', 'velocity_default', 'velocity_default_failure', 'pending_cleanup', 'pending_visual_mismatch', 'pending_cleanup_failure',
     'pending_cleanup_partial', 'pending_initial_missing', 'contextual_visual', 'contextual_pending', 'contextual_rejected', 'verify_only_accepted', 'verify_only_rejected', 'verify_only_missing', 'verify_only_no_preset'])
@@ -1256,6 +1271,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     async def aim(ray, **kwargs):
         # Recovery is durable before even the first qualification movement.
         assert any(item.get('initial_path') and item.get('visual_original_ray') for item in persisted)
+        if outcome == 'command_budget' and navigator.commands >= 2:
+            raise PanoramaCaptureError('visual_arrival_unconfirmed')
         destinations.append(ray)
         navigator.commands += 1
         if len(destinations) == 2:
@@ -1299,7 +1316,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     monkeypatch.setattr(panorama_scan, '_write_image', lambda *args: None)
     monkeypatch.setattr(panorama_scan, '_match', lambda *args: {
         'verified': True, 'overlap': .99, 'displacement': 13 if outcome in {'visual_mismatch', 'pending_visual_mismatch', 'verify_only_rejected'} else 1})
-    monkeypatch.setattr(panorama_navigation, 'VisualNavigator', lambda *args: navigator)
+    navigator_factory = Mock(return_value=navigator)
+    monkeypatch.setattr(panorama_navigation, 'VisualNavigator', navigator_factory)
     service = object.__new__(PanoramaService)
     service.root, service.services = tmp_path, SimpleNamespace()
     service.camera_factory = lambda **kwargs: camera
@@ -1367,6 +1385,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         return
     operation = service._visual_operation_with_pinned_reference(None, job,
         {'ray': [0, 0, 1]}, qualification_home={'ray': [0, 1, 0]},
+        **({'maximum_commands': 2} if outcome == 'command_budget' else {}),
         **({'velocity_probe': probe} if outcome.startswith('velocity') else {}))
     if outcome in {'native', 'visual', 'prepared_reference', 'reference_not_selected', 'velocity', 'velocity_default', 'contextual_visual'}:
         _, evidence = await operation
@@ -1398,6 +1417,11 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         comparator.assert_called_once_with(frame['image'], frame['image'])
     assert job['stop_confirmed'] is True
     camera.close.assert_awaited_once()
+    if outcome == 'command_budget':
+        navigator_factory.assert_called_once()
+        assert navigator_factory.call_args.kwargs == {'maximum_commands': 2}
+        assert navigator.commands == 2 and len(destinations) == 2
+        scanner._restore.assert_not_awaited()
     if outcome == 'prepared_reference':
         assert navigator.approach_reference.await_count == 3
         assert camera.bind_reference_destination.await_count == 3

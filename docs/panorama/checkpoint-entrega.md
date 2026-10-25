@@ -14,10 +14,14 @@ o preset não é reenviado e comandos já consumidos não são repostos. Troca d
 quadro, relógio inválido, falha geométrica, cancelamento ou parada não confirmada
 não recebem essa recuperação automática.
 
-A qualificação física observou três chegadas estáticas dentro de 12 pixels/960,
-mas falhou no retorno final por expiração. A recuperação reservada posterior
-confirmou 2,77 pixels. Essa evidência não certifica a nova correção de software,
-o seguimento de pessoas nem enquadramento Zoom. Pilotos encerrados desativados.
+O ensaio inicial chegou aos três destinos, mas falhou na recuperação final por
+expiração; a recuperação reservada confirmou 2,77 pixels. Após a correção, uma
+nova qualificação integral passou: três chegadas dentro de 12 pixels/960 e
+retorno original em 0,71 pixel, com imagens Wide inspecionadas e perfil pronto.
+O recall bastou nessa execução; a renovação por expiração não foi exercitada.
+As etapas levaram de 12 a 33 segundos. Não houve atualização de velocidade por
+feedback nem aceite de seguimento de pessoas ou enquadramento Zoom. Pilotos
+encerrados desativados; reutilizar a qualificação vinculada para o próximo ensaio.
 
 ## Orçamento de sondagens e correções finas — 25/10/2026
 

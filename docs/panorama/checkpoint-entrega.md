@@ -1,5 +1,23 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Feedback visual sem espera pela estabilidade — 25/10/2026
+
+O scanner oferece o quadro ao consumidor de localização antes de processar a
+estabilidade e o diagnóstico. O consumidor existente continua limitado a um
+trabalhador e um quadro pendente; erros, mudança de captura, frescor, Stop e
+aceite de chegada conservam suas verificações. Uma regressão reproduz a espera
+anterior e exige que a localização possa concluir enquanto a estabilidade
+continua trabalhando. Não há novo controlador ou ajuste do limite temporal.
+
+A motivação foi uma reação física a pessoa passando: a continuação planejada
+chegou ao guard com imagem de 378 milissegundos, acima do limite de 350, e foi
+recusada antes do transporte. A Wide mostrou a pessoa perto do centro horizontal
+por um instante, mas a Zoom cortou seu corpo e não houve seguimento sustentado.
+A primeira mudança da cena ocorreu entre 3,34 e 4,32 segundos após abertura do
+candidato, pela recepção local das imagens. O retorno foi confirmado em 9,27
+pixels/960. A correção de concorrência ainda precisa de validação física; esse
+resultado foi obtido com a revisão anterior, sem a oferta antecipada.
+
 ## Resposta inicial limitada e preparação sem recall intermediário — 25/10/2026
 
 O planejamento compartilhado de partida limita a duração à resposta observada

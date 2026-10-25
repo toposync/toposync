@@ -4003,6 +4003,13 @@ class _Scan:
                     self.last_pose = await self._absolute_readback()
                     pose_time = now
                 self._check(budget=not self.returning)
+                if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
+                    # Start bounded localization before stability work ages the frame.
+                    # This is a movement-window image, not arrival evidence.
+                    try:
+                        frame_observer(frame)
+                    except Exception:
+                        diagnostic.value["frame_observer_failed"] = True
                 observation = asyncio.create_task(asyncio.to_thread(
                     self._observation, detector, frame, self.last_pose if stopped and target is not None else None
                 ))
@@ -4028,13 +4035,6 @@ class _Scan:
                     diagnostic.value.setdefault(
                         "first_motion_transition_seconds", time.monotonic() - start
                     )
-                if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
-                    # Offer only; the consumer owns bounded asynchronous work.
-                    # This is a movement-window image, not arrival evidence.
-                    try:
-                        frame_observer(frame)
-                    except Exception:
-                        diagnostic.value["frame_observer_failed"] = True
                 diagnostic.value["stop_command_accepted"] = stopped
                 frames.append(frame)
                 buffer_bytes += frame["image"].nbytes

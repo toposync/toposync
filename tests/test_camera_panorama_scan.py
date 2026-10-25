@@ -10918,6 +10918,44 @@ def test_motion_frame_offer_does_not_replace_stop_or_stability(tmp_path, monkeyp
     assert diagnostic["stop_command_accepted"] is True
 
 
+def test_motion_localization_can_finish_while_stability_is_processing(tmp_path, monkeypatch):
+    from threading import Event
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    localized = Event()
+    observations = []
+    workers = []
+    original = scanner._observation
+
+    async def localize(frame):
+        await asyncio.sleep(0)
+        observations.append(frame["sequence"])
+        localized.set()
+
+    def offer(frame):
+        workers.append(asyncio.create_task(localize(frame)))
+
+    def delayed_stability(detector, frame, pose):
+        if "velocity" in _event_names(camera) and not observations:
+            assert localized.wait(.5), "Localization waited for stability processing"
+        return original(detector, frame, pose)
+
+    monkeypatch.setattr(scanner, "_observation", delayed_stability)
+
+    async def scenario():
+        try:
+            result = await scanner._move(lambda: camera.move_velocity(pan=.1, timeout_s=.6),
+                duration=.6, allow_stationary=True, frame_observer=offer)
+            assert result["stable"] is True and scanner.physical_state == "stopped"
+        finally:
+            await asyncio.gather(*workers)
+
+    asyncio.run(scenario())
+    assert observations and _event_names(camera).count("stop") == 1
+
+
 @pytest.mark.parametrize("stop_fails", [False, True])
 def test_visual_feedback_uses_existing_stop_before_pulse_deadline(tmp_path, monkeypatch, stop_fails):
     class Camera(SimulatedCamera):

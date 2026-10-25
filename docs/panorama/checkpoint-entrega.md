@@ -15,8 +15,14 @@ recusada antes do transporte. A Wide mostrou a pessoa perto do centro horizontal
 por um instante, mas a Zoom cortou seu corpo e não houve seguimento sustentado.
 A primeira mudança da cena ocorreu entre 3,34 e 4,32 segundos após abertura do
 candidato, pela recepção local das imagens. O retorno foi confirmado em 9,27
-pixels/960. A correção de concorrência ainda precisa de validação física; esse
-resultado foi obtido com a revisão anterior, sem a oferta antecipada.
+pixels/960. Esse resultado foi obtido antes da oferta antecipada.
+
+Em nova prova com a oferta antecipada, um veículo provocou movimento, mas a
+inversão planejada novamente expirou antes do transporte: 383 milissegundos.
+O retorno foi confirmado em 5,89 pixels/960. A mudança remove uma espera, mas
+não resolveu o seguimento. A próxima regressão deve cobrir a consulta da pose
+pronta enquanto a estabilidade ainda trabalha e o custo de planejamento e
+persistência, conservando o guard temporal. Não repetir o ensaio equivalente.
 
 ## Resposta inicial limitada e preparação sem recall intermediário — 25/10/2026
 

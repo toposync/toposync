@@ -2180,23 +2180,83 @@ class VisualNavigator:
             raise PanoramaCaptureError("visual_control_resolution_unverified")
         return axis, amount
 
-    def _predict_target(self, motion, located, maximum_error_pixels, seconds):
-        # None requests a rate on the target's own measured cadence. A motor
-        # arrival still requests its full horizon and may be refused.
-        self.target_prediction_uncertain = False
-        now = time.monotonic()
-        candidate = motion.predict_rate(now) if seconds is None else motion.predict(now, seconds)
-        # Retain the actual bounded inputs so a refused forecast can be replayed without moving hardware.
-        diagnostic = {"observed_monotonic": now, "requested_cycle_seconds": seconds,
-            "identity": motion.identity, "samples": [[sequence, timestamp, ray.tolist()]
-                for sequence, timestamp, ray in motion.samples],
-            "outcome": "motion_prediction_unavailable", "candidate": candidate,
-            "maximum_error_pixels": maximum_error_pixels}
-        records = self.scanner.checkpoint.setdefault("navigation_prediction_attempts", [])
-        records.append(diagnostic)
-        del records[:-16]
-        if candidate is None:
-            return None
+    def _refine_target_prediction(self, motion, candidate, located, now, maximum_error_pixels):
+        """Flow may refine a live detector forecast, never extend its authority or history."""
+        decision = {"status": "unavailable", "reason": "target_flow_unavailable"}
+        record = next((item for item in reversed(self.scanner.checkpoint.get("navigation_motion_observations", []))
+            if isinstance(item, dict) and item.get("target_flow")), None)
+        if record is None:
+            return candidate, decision
+        flow = record["target_flow"]
+        compensation = flow.get("camera_compensation") if isinstance(flow, dict) else None
+        if not isinstance(compensation, dict) or flow.get("status") != "measured" or compensation.get("status") != "estimated":
+            return candidate, decision | {"reason": "target_flow_not_estimated"}
+        try:
+            sequence, observed, ray = motion.samples[-1]
+            seed_capture, capture = flow["seed_capture_evidence"], flow["capture_evidence"]
+            geometry, projection_capture = record["frame_geometry"], located.get("capture_evidence")
+            if (not isinstance(geometry, dict) or not isinstance(seed_capture, dict)
+                    or not isinstance(capture, dict) or not isinstance(projection_capture, dict)):
+                return candidate, decision | {"reason": "target_flow_invalid"}
+            seed_ray = np.asarray(flow["seed_ray"], dtype=float)
+            if (seed_ray.shape != (3,) or flow["seed_scope"] != list(motion.identity[0]) or seed_capture["sequence"] != sequence
+                    or any(seed_capture[key] != motion.identity[index] or capture[key] != motion.identity[index]
+                           for key, index in (("capture_instance", 1), ("generation", 2)))
+                    or geometry.get("capture_evidence") != capture or record.get("capture_evidence") != capture
+                    or any(geometry.get(key) != located.get(key) for key in ("lens", "source_binding"))
+                    or any(projection_capture.get(key) != capture[key] for key in ("capture_instance", "generation"))
+                    or type(capture["sequence"]) is not int or capture["sequence"] <= sequence
+                    or type(projection_capture.get("sequence")) is not int or projection_capture["sequence"] < capture["sequence"]
+                    or (projection_capture["sequence"] == capture["sequence"]
+                        and (projection_capture != capture or geometry.get("rotation_matrix") != located.get("rotation_matrix")))
+                    or (projection_capture["sequence"] > capture["sequence"]
+                        and not projection_capture["published_at"] > capture["published_at"])
+                    or not np.allclose(seed_ray, ray, atol=1e-7, rtol=0)):
+                return candidate, decision | {"reason": "target_flow_binding_mismatch"}
+            interval = float(flow["publication_interval_seconds"])
+            age = now - observed - interval
+            projection_age = now - observed - (projection_capture["published_at"] - seed_capture["published_at"])
+            if (not np.isfinite([interval, age, projection_age, seed_capture["published_at"], capture["published_at"]]).all()
+                    or not 0 < interval <= 1 or not 0 <= age <= 1 or not 0 <= projection_age <= 1
+                    or not np.isclose(interval, capture["published_at"] - seed_capture["published_at"], atol=1e-9, rtol=0)):
+                return candidate, decision | {"reason": "target_flow_expired"}
+            rate = np.asarray(compensation["world_direction_rate_per_second"], dtype=float)
+            residual = np.asarray(compensation["source_residual_pixels"], dtype=float)
+            scores = np.asarray([compensation["pose_validation_error_sum_pixels"],
+                compensation["residual_spread_p95_pixels"], flow["flow_bidirectional_error_limit_source_pixels"]], dtype=float)
+            if (rate.shape != (3,) or residual.shape != (2,) or scores.shape != (3,)
+                    or not np.isfinite(np.r_[rate, residual, scores]).all() or np.any(scores < 0)
+                    or not np.allclose(rate * interval, compensation["world_direction_delta"], atol=1e-9, rtol=0)):
+                return candidate, decision | {"reason": "target_flow_invalid"}
+            if float(np.linalg.norm(residual)) <= scores.sum():
+                return candidate, decision | {"reason": "target_flow_below_pose_resolution"}
+            if rate @ (ray-motion.samples[-2][2]) <= 0:
+                return candidate, decision | {"reason": "target_flow_direction_disagrees"}
+            proposed = ray + candidate["horizon_seconds"] * rate
+            if not np.isfinite(proposed).all() or np.linalg.norm(proposed) < 1e-8:
+                return candidate, decision | {"reason": "target_flow_invalid"}
+            proposed /= np.linalg.norm(proposed)
+            before = localized_axis_measurement(candidate["ray"], self.localizer.lens, located)
+            after = localized_axis_measurement(proposed, self.localizer.lens, located)
+            if before is None or after is None:
+                return candidate, decision | {"reason": "target_flow_unprojectable"}
+            # Engineering quality budget, not a probabilistic bound on physical error.
+            quality = float(scores.sum() * located["analysis_width"] / self.localizer.lens["width"]
+                            * max(1., candidate["horizon_seconds"] / interval))
+            if projection_capture != capture:
+                quality += float(located["validation_p95_pixels"])
+            disagreement = float(np.linalg.norm(np.asarray(after["error_pixels"]) - before["error_pixels"]))
+            decision.update(quality_budget_pixels=quality, detector_disagreement_pixels=disagreement,
+                            flow_sequence=capture["sequence"], projection_sequence=projection_capture["sequence"],
+                            detector_sequence=sequence, flow_age_seconds=age)
+            if quality + disagreement > maximum_error_pixels / 2:
+                return candidate, decision | {"reason": "target_flow_uncertain"}
+            return candidate | {"ray": proposed.tolist(), "prediction_source": "detector_confirmed_visual_flow"}, (
+                decision | {"status": "accepted", "reason": "within_detector_forecast_budget"})
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            return candidate, decision | {"reason": "target_flow_invalid"}
+
+    def _prediction_measurements(self, candidate, located, maximum_error_pixels, diagnostic):
         coverage = getattr(self.localizer, "coverage_mask", None)
         diagnostic["outcome"] = "coverage_unavailable"
         if getattr(coverage, "ndim", None) != 2 or not coverage.size:
@@ -2219,9 +2279,42 @@ class VisualNavigator:
         diagnostic["velocity_disagreement_pixels"] = uncertainty
         if uncertainty > maximum_error_pixels / 2:
             diagnostic["outcome"] = "velocity_disagreement"
-            self.target_prediction_uncertain = True
             return None
         diagnostic["outcome"] = "accepted"
+        return estimates, uncertainty
+
+    def _predict_target(self, motion, located, maximum_error_pixels, seconds):
+        # None requests a rate on the target's own measured cadence. A motor
+        # arrival still requests its full horizon and may be refused.
+        self.target_prediction_uncertain = False
+        now = time.monotonic()
+        candidate = motion.predict_rate(now) if seconds is None else motion.predict(now, seconds)
+        # Retain the actual bounded inputs so a refused forecast can be replayed without moving hardware.
+        diagnostic = {"observed_monotonic": now, "requested_cycle_seconds": seconds,
+            "identity": motion.identity, "samples": [[sequence, timestamp, ray.tolist()]
+                for sequence, timestamp, ray in motion.samples],
+            "outcome": "motion_prediction_unavailable", "candidate": candidate,
+            "maximum_error_pixels": maximum_error_pixels}
+        records = self.scanner.checkpoint.setdefault("navigation_prediction_attempts", [])
+        records.append(diagnostic)
+        del records[:-16]
+        if candidate is None:
+            return None
+        assessment = self._prediction_measurements(candidate, located, maximum_error_pixels, diagnostic)
+        if assessment is None:
+            self.target_prediction_uncertain = diagnostic["outcome"] == "velocity_disagreement"
+            return None
+        estimates, uncertainty = assessment
+        refined, refinement = self._refine_target_prediction(motion, candidate, located, now, maximum_error_pixels)
+        if refinement["status"] == "accepted":
+            refined_diagnostic = {}
+            assessment = self._prediction_measurements(refined, located, maximum_error_pixels, refined_diagnostic)
+            if assessment is None:
+                refinement.update(status="unavailable", reason="target_flow_" + refined_diagnostic["outcome"])
+            else:
+                candidate = refined
+                estimates, uncertainty = assessment
+        diagnostic.update(candidate=candidate, flow_refinement=refinement, velocity_disagreement_pixels=uncertainty)
         observed = [localized_axis_measurement(candidate[key], self.localizer.lens, located)
             for key in ("observed_start_ray", "observed_end_ray")]
         displacement = (float(np.linalg.norm(np.asarray(observed[1]["error_pixels"]) - observed[0]["error_pixels"]))

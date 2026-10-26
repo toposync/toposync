@@ -159,15 +159,23 @@ class TargetImageSeed:
         self.points.flags.writeable = False
 
     def measure(self, frame, *, now, retain_inputs=None, frame_geometry=None):
-        """Diagnostic only: do not feed this estimate into observed world trails."""
+        """Measure flow without renewing target identity or observed world trails."""
         import cv2
+        from copy import deepcopy
         from .processing.panorama_correspondences import track_image_points
 
         seed = self.framing
+        maximum_flow_error = .75
+        panorama = seed.get("panorama") or {}
         capture = frame.get("capture_evidence") or {}
         result = {"kind": "visual_target_flow", "identity_verified": False,
             "subject_visibility_verified": False, "arrival_verified": False,
             "seed_sequence": seed["sequence"], "sequence": capture.get("sequence"),
+            "capture_evidence": deepcopy(capture),
+            "seed_scope": [seed["camera_id"], seed["source_id"], *[panorama.get(key) for key in
+                ("job_id", "revision", "source_artifact_id", "geometry_digest")]],
+            "seed_ray": deepcopy(panorama.get("center_ray")),
+            "flow_bidirectional_error_limit_source_pixels": maximum_flow_error / float(min(self.scale)),
             "seed_capture_evidence": {key: seed[key] for key in ("capture_instance", "generation", "sequence", "published_at")},
             "camera_id": seed["camera_id"], "source_id": seed["source_id"], "seed_bbox01": seed["bbox01"],
             "seeded_points": len(self.points), "status": "unavailable"}
@@ -201,7 +209,6 @@ class TargetImageSeed:
         x, y, width, height = self.region
         current = current[y:y+height, x:x+width]
         if retain_inputs is not None:
-            from copy import deepcopy
             import hashlib
             to_source = [[1/self.scale[0], 0, x/self.scale[0]],
                          [0, 1/self.scale[1], y/self.scale[1]], [0, 0, 1]]
@@ -217,7 +224,7 @@ class TargetImageSeed:
             records[0][1].update(framing=deepcopy(seed), points=self.points.tolist(),
                                  frame_geometry=deepcopy(self.frame_geometry))
             retain_inputs(records)
-        following, valid = track_image_points(self.gray, current, self.points, .75)
+        following, valid = track_image_points(self.gray, current, self.points, maximum_flow_error)
         count = int(valid.sum())
         result.update(retained_points=count, retained_ratio=count/len(self.points))
         if count < 8 or count/len(self.points) < .6:

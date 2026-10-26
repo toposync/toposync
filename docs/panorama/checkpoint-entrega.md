@@ -1,10 +1,20 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Previsão curta refinada pelo fluxo compensado
+
+O navegador compartilhado pode refinar uma previsão já admitida do detector com a taxa visual compensada pelo movimento da câmera. A medição precisa partir da última captura e direção confirmadas, manter fonte, lente e referência, superar o ruído de pose e concordar com a trajetória recente. A divergência do refinamento somada ao escore de qualidade deve caber em metade da tolerância vigente. Esse escore é um critério de engenharia, não uma garantia probabilística de erro físico.
+
+A previsão original passa primeiro pelas verificações existentes de cobertura, projeção e divergência histórica. O refinamento passa pelas mesmas verificações; sua recusa conserva a previsão original válida. Como a pose é publicada antes do fluxo opcional, o consumidor pode projetar a última medição concluída em uma pose posterior da mesma fonte. Isso não renova a idade da medição nem repete o processamento da pose. Uma recusa mais recente não é ocultada por uma medição antiga favorável.
+
+O refinamento altera somente a direção prevista usada pelo feedback existente. Mantém história, identidade, sequência, horizonte e idade da detecção; não inicia seguimento sozinho, não prolonga validade e não escreve posições previstas no rastro observado. `control_eligible=false` na compensação isolada continua significando ausência de autoridade própria: somente a combinação com uma previsão válida pode afetar o controle. Stop, retorno, posse e orçamento permanecem no mesmo caminho.
+
+Contrastes de software exercitam o consumidor real de previsão e feedback, inclusive câmera móvel com fundo imóvel, estimativa invertida ou ruidosa, publicação posterior, expiração, mudança de alvo e preservação de recusas. As poses dos cenários são conhecidas; não certificam associação de pessoas, oclusão real, enquadramento Wide/Zoom ou latência física. O candidato ainda não foi carregado no backend da câmera. A soma dos erros das duas localizações globais pode recusar todos os pares de uma sequência real, mesmo com fluxo útil. A disponibilidade do refinamento precisa ser medida; erro relativo qualificado entre quadros é uma alternativa a avaliar no caminho visual existente, sem reduzir arbitrariamente a tolerância.
+
 ## Compensação diagnóstica do fluxo por pose
 
 A imagem selecionada pode conservar sua pose original, ligada à captura e à referência realmente carregada. O observador projeta cada correspondência com a lente e a pose da respectiva imagem, estimando deslocamento residual e variação de direção mundial. Captura, referência, lente ou qualidade incompatíveis recusam a compensação e preservam o diagnóstico de fluxo bruto. As duas poses e os pixels exatos permanecem recuperáveis pelo replay privado existente.
 
-A estimativa ainda não orienta o motor, renova identidade ou entra no rastro observado. O tempo usa publicação, não exposição certificada. A dispersão e a soma dos erros de validação das poses são diagnósticos, não um limite físico garantido. Testes com rotações conhecidas não certificam localização real, paralaxe, oclusão, Zoom ou seguimento de pessoas.
+A estimativa isolada não autoriza movimento, renova identidade ou entra no rastro observado. Seu uso como refinamento exige a previsão qualificada descrita acima. O tempo usa publicação, não exposição certificada. A dispersão e a soma dos erros de validação das poses são diagnósticos, não um limite físico garantido. Testes com rotações conhecidas não certificam localização real, paralaxe, oclusão, Zoom ou seguimento de pessoas.
 
 O fluxo temporal limita níveis de pirâmide que deixariam menos de duas janelas no eixo curto da imagem. O modo explícito de deslocamento grande conserva a busca anterior. Limiares de correspondência e retenção permanecem; falta de suporte continua recusada.
 
@@ -18,7 +28,7 @@ O escopo `target_flow_input_pair` e `complete=true` significam apenas dois insum
 
 O operador de atenção pode reter uma única imagem cinza da ocorrência selecionada por dispositivo, limitada a 960 pixels por eixo e validade de 1 segundo. Captura, sequência, publicação, fonte e geometria do recorte vinculam os pixels à observação; candidatos enfileirados não retêm imagens. Troca, encerramento, pausa e expiração liberam a referência. O recorte é comparado no mesmo retângulo de suporte real, sem tratar preenchimento preto como cena.
 
-O navegador encaminha essa referência ao observador visual existente. A imagem de origem é fixada na entrada do quadro, antes da localização; o observador conserva apenas um quadro em trabalho e um pendente. A pose é publicada antes da medição de fluxo bidirecional. Resultados `target_flow` são diagnósticos privados limitados ao diário existente; não renovam a observação do detector, não atualizam previsão ou comando, não entram no rastro e não certificam identidade, visibilidade ou chegada. Falha opcional não invalida a pose nem substitui Stop/retorno. O quadro seguinte precisa ser nativo da mesma fonte; transformação desconhecida é recusada. A ponte ainda precisa de contraste em pessoas reais e validação de deriva antes de conduzir o motor. Não constitui aceite físico de tracking nem de Zoom.
+O navegador encaminha essa referência ao observador visual existente. A imagem de origem é fixada na entrada do quadro, antes da localização; o observador conserva apenas um quadro em trabalho e um pendente. A pose é publicada antes da medição de fluxo bidirecional. Resultados `target_flow` são medidas privadas limitadas ao diário existente; não renovam a observação do detector, não entram no rastro e não certificam identidade, visibilidade ou chegada. Somente o refinamento admitido pelas verificações da previsão pode afetar o feedback. Falha opcional não invalida a pose nem substitui Stop/retorno. O quadro seguinte precisa ser nativo da mesma fonte; transformação desconhecida é recusada. A ponte ainda precisa de contraste em pessoas reais e validação de deriva em ensaio físico delimitado. Não constitui aceite físico de tracking nem de Zoom.
 
 ## Evidência do primeiro seguimento — 26/10/2026
 

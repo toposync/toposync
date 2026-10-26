@@ -715,6 +715,49 @@ class PanoramaCamera:
             raise PanoramaCaptureError("video_unavailable") from None
         self._last_frame_key = None
 
+    def peek_frame(self, *, after: tuple[str, int, int] | None = None) -> dict[str, Any] | None:
+        """Read an already-open decoder without waiting or consuming another reader's frame.
+
+        This does not open capture or authorize movement; dispatch keeps its current guards.
+        """
+        if self._control_error:
+            raise PanoramaCaptureError(self._control_error)
+        if self._capture_lease is None:
+            return None
+        sample = self._capture_lease.grabber.get_latest_sample()
+        key = (sample.capture_instance, sample.generation, sample.sequence)
+        if sample.frame is not None and sample.sequence > 0 and key != after:
+            image = np.asarray(sample.frame)
+            if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
+                raise PanoramaCaptureError("invalid_frame")
+            height, width = image.shape[:2]
+            identity = (self._capabilities or {}).get("source_identity", {})
+            expected = (identity.get("width"), identity.get("height"))
+            if all(expected) and expected != (width, height):
+                raise PanoramaCaptureError("source_geometry_changed")
+            if self._dimensions and self._dimensions != (width, height):
+                raise PanoramaCaptureError("source_geometry_changed")
+            self._dimensions = (width, height)
+            return {
+                "image": image.copy(),
+                "media_time": _finite(getattr(sample, "media_time", None)),
+                "received_monotonic": sample.source_received_monotonic,
+                "published_at": sample.published_at,
+                "capture_instance": sample.capture_instance,
+                "sequence": sample.sequence, "generation": sample.generation,
+                "physical_timestamp_verified": bool(sample.physical_capture_verified),
+                "captured_monotonic": sample.captured_monotonic or None,
+                "width": width, "height": height,
+                "transport": "direct" if self._direct_attempted else "configured",
+                **(
+                    {"transport_fallback_reason": self._transport_fallback_reason}
+                    if self._direct_attempted and self._transport_fallback_reason
+                    else {}
+                ),
+                "capture_evidence": sample.evidence(),
+            }
+        return None
+
     async def frame(self, *, timeout_s: float = 3.0) -> dict[str, Any]:
         """Return a distinct atomic decoded sample, without fabricating PTS."""
         if _finite(timeout_s) is None or not 0 < timeout_s <= 30:
@@ -734,38 +777,10 @@ class PanoramaCamera:
         while time.monotonic() < deadline:
             if self._control_error:
                 raise PanoramaCaptureError(self._control_error)
-            sample = self._capture_lease.grabber.get_latest_sample()
-            key = (sample.capture_instance, sample.generation, sample.sequence)
-            if sample.frame is not None and sample.sequence > 0 and key != self._last_frame_key:
-                image = np.asarray(sample.frame)
-                if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
-                    raise PanoramaCaptureError("invalid_frame")
-                height, width = image.shape[:2]
-                identity = (self._capabilities or {}).get("source_identity", {})
-                expected = (identity.get("width"), identity.get("height"))
-                if all(expected) and expected != (width, height):
-                    raise PanoramaCaptureError("source_geometry_changed")
-                if self._dimensions and self._dimensions != (width, height):
-                    raise PanoramaCaptureError("source_geometry_changed")
-                self._dimensions, self._last_frame_key = (width, height), key
-                return {
-                    "image": image.copy(),
-                    "media_time": _finite(getattr(sample, "media_time", None)),
-                    "received_monotonic": sample.source_received_monotonic,
-                    "published_at": sample.published_at,
-                    "capture_instance": sample.capture_instance,
-                    "sequence": sample.sequence, "generation": sample.generation,
-                    "physical_timestamp_verified": bool(sample.physical_capture_verified),
-                    "captured_monotonic": sample.captured_monotonic or None,
-                    "width": width, "height": height,
-                    "transport": "direct" if self._direct_attempted else "configured",
-                    **(
-                        {"transport_fallback_reason": self._transport_fallback_reason}
-                        if self._direct_attempted and self._transport_fallback_reason
-                        else {}
-                    ),
-                    "capture_evidence": sample.evidence(),
-                }
+            frame = self.peek_frame(after=self._last_frame_key)
+            if frame is not None:
+                self._last_frame_key = (frame["capture_instance"], frame["generation"], frame["sequence"])
+                return frame
             await asyncio.sleep(0.025)
         if not self._direct_attempted:
             self._transport_fallback_reason = "configured_fresh_frame_unavailable"

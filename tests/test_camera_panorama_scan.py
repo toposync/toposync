@@ -10958,13 +10958,22 @@ def test_motion_localization_can_finish_while_stability_is_processing(tmp_path, 
 
 
 @pytest.mark.parametrize("action", ["update", "stop", "target_expired", "cancel"])
-def test_motion_feedback_responds_while_stability_is_pending(tmp_path, monkeypatch, action):
+@pytest.mark.parametrize("new_frame_required", [False, True])
+def test_motion_feedback_responds_while_stability_is_pending(tmp_path, monkeypatch, action, new_frame_required):
     from threading import Event
 
     pose_ready, response_sent, stability_finished = Event(), Event(), Event()
     record, plans, updates, workers = {}, [], [], []
 
     class Camera(SimulatedCamera):
+        available_frame = None
+
+        def peek_frame(self, *, after=None):
+            candidate = self.available_frame
+            if candidate is None or after == (self.capture_instance, 1, candidate["sequence"]):
+                return None
+            return candidate
+
         async def move_velocity(self, *, dispatch_guard=None, **kwargs):
             if dispatch_guard is not None:
                 dispatch_guard()
@@ -10989,15 +10998,24 @@ def test_motion_feedback_responds_while_stability_is_pending(tmp_path, monkeypat
     async def localize():
         await asyncio.sleep(0)
         camera.now += .126425
-        pose_ready.set()
+        if new_frame_required:
+            camera.sequence += 1
+            camera.available_frame = {**record["initial_frame"], "sequence": camera.sequence,
+                "received_monotonic": camera.now}
+        else:
+            pose_ready.set()
 
     def offer(frame):
         if not record:
-            record.update(received=frame["received_monotonic"], sequence=frame["sequence"])
+            record.update(received=frame["received_monotonic"], sequence=frame["sequence"], initial_frame=frame)
             workers.append(asyncio.create_task(localize()))
+        elif new_frame_required and frame["sequence"] > record["sequence"] and not pose_ready.is_set():
+            assert not stability_finished.is_set()
+            record.update(received=frame["received_monotonic"], sequence=frame["sequence"])
+            pose_ready.set()
 
     def stability(detector, frame, pose):
-        if frame["sequence"] == record.get("sequence"):
+        if frame["sequence"] == record.get("initial_frame", {}).get("sequence"):
             assert pose_ready.wait(.5)
             if not response_sent.wait(.2):
                 # Reproduce C23's 319 ms polling age after its 126 ms worker cost.
@@ -11087,19 +11105,32 @@ def test_visual_feedback_uses_existing_stop_before_pulse_deadline(tmp_path, monk
     assert _event_names(camera).count("stop") == 1
 
 
-@pytest.mark.parametrize("failure", ["expired_target", "invalid_reason"])
+@pytest.mark.parametrize("failure", ["expired_target", "invalid_reason", "capture_geometry"])
 def test_visual_feedback_failure_still_stops_the_shared_command(tmp_path, monkeypatch, failure):
     camera = SimulatedCamera()
     _clock(monkeypatch, camera)
     scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    if failure == "capture_geometry":
+        def peek_frame(**_kwargs):
+            raise PanoramaCaptureError("source_geometry_changed")
+        camera.peek_frame = peek_frame
+        original_observation = scanner._observation
+        def delayed_observation(*args):
+            camera.now += .11
+            return original_observation(*args)
+        monkeypatch.setattr(scanner, "_observation", delayed_observation)
     def request_stop():
+        if failure == "capture_geometry":
+            return None
         if failure == "expired_target":
             raise PanoramaCaptureError("following_observation_expired")
         return "untrusted reason"
     async def scenario():
         await scanner._move(lambda: camera.move_velocity(pan=.1, timeout_s=1.2),
-            duration=1.2, allow_stationary=True, motion_stop_requested=request_stop)
-    expected = "following_observation_expired" if failure == "expired_target" else "invalid_visual_feedback"
+            duration=1.2, allow_stationary=True, motion_stop_requested=request_stop,
+            frame_observer=(lambda _frame: None) if failure == "capture_geometry" else None)
+    expected = {"expired_target": "following_observation_expired", "invalid_reason": "invalid_visual_feedback",
+                "capture_geometry": "source_geometry_changed"}[failure]
     with pytest.raises(PanoramaCaptureError, match=expected):
         asyncio.run(scenario())
     assert len([event for event in camera.events if event[0] == "velocity"]) == 1

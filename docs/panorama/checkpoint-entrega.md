@@ -1,5 +1,15 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Observação recente durante análise de estabilidade — 25/10/2026
+
+O navegador fornece imagens da captura já aberta ao observador de movimento
+mesmo enquanto a análise de estabilidade trabalha. A leitura compartilha validação
+atômica, preserva o cursor principal e mantém cadência e fila limitadas. Geometria
+inválida interrompe pelo Stop existente. Não há segundo controlador ou decoder.
+Regressões cobrem segunda imagem, atualização, parada, cancelamento e expiração.
+Essa correção de software não certifica seguimento físico, Zoom ou latência do motor.
+
+
 ## Captura sem observações artificiais — 25/10/2026
 
 O capturador FFmpeg seleciona quadros de entrada sem duplicá-los para preencher a

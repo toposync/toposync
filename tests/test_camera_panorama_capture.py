@@ -976,6 +976,50 @@ def test_physical_capture_retains_source_rate_against_snapshot_demand(source_fps
     asyncio.run(run())
 
 
+def test_peeking_existing_capture_never_opens_or_consumes_the_scanner_frame():
+    async def run():
+        camera, _, _, services, capture = environment()
+        assert camera.peek_frame() is None
+        assert not capture.requests and not services.calls
+        try:
+            first = await camera.frame(timeout_s=.05)
+            key = (first["capture_instance"], first["generation"], first["sequence"])
+            assert camera.peek_frame(after=key) is None
+            capture.sample = replace(capture.sample, sequence=2)
+            peeked = camera.peek_frame(after=key)
+            assert peeked["sequence"] == 2
+            peeked["image"][:] = 255
+            assert not capture.sample.frame.any()
+            next_frame = await camera.frame(timeout_s=.05)
+            assert next_frame["capture_evidence"] == peeked["capture_evidence"]
+            assert next_frame["received_monotonic"] == peeked["received_monotonic"]
+            assert not next_frame["image"].any()
+            assert len(capture.requests) == 1 and not services.calls
+        finally:
+            await camera.close()
+        assert camera.peek_frame() is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["control", "geometry", "invalid"])
+def test_peeking_preserves_capture_validation(failure):
+    async def run():
+        camera, _, _, _, capture = environment()
+        try:
+            await camera.frame(timeout_s=.05)
+            if failure == "control":
+                camera._control_error = "control_lost"
+            else:
+                image = np.zeros((13, 20, 3), np.uint8) if failure == "geometry" else np.zeros((12, 20), np.uint8)
+                capture.sample = replace(capture.sample, frame=image, sequence=2)
+            reason = {"control": "control_lost", "geometry": "source_geometry_changed", "invalid": "invalid_frame"}[failure]
+            with pytest.raises(PanoramaCaptureError, match=reason):
+                camera.peek_frame()
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
 def test_frame_identity_distinguishes_capture_instances_with_reused_counters():
     async def run():
         camera, _, _, _, capture = environment()

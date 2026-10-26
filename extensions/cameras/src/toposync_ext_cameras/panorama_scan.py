@@ -3874,8 +3874,20 @@ class _Scan:
                     failed_monotonic=time.monotonic())
                 raise
 
+        last_motion_frame_key = None
+        last_motion_frame_poll = -float("inf")
+
+        def offer_motion_frame(frame: dict) -> None:
+            nonlocal last_motion_frame_key, last_motion_frame_poll
+            last_motion_frame_key = (frame.get("capture_instance"), frame.get("generation"), frame.get("sequence"))
+            last_motion_frame_poll = time.monotonic()
+            try:
+                frame_observer(frame)
+            except Exception:
+                diagnostic.value["frame_observer_failed"] = True
+
         def poll_motion_feedback() -> None:
-            nonlocal update_operation, velocity_deadline
+            nonlocal update_operation, velocity_deadline, last_motion_frame_poll
             # Target validity outlives the motor pulse: probes and settling
             # must not spend their remaining budget on an obsolete subject.
             if observation_guard is not None:
@@ -3892,6 +3904,14 @@ class _Scan:
                 if update_operation is not None and update_operation.done():
                     update_operation.result()
                     update_operation = None
+                # Stability analysis must not starve the existing latest-only pose worker.
+                peek = getattr(self.camera, "peek_frame", None)
+                if (frame_observer is not None and callable(peek) and not stopped and stop_operation is None
+                        and time.monotonic() - last_motion_frame_poll >= .1):
+                    last_motion_frame_poll = time.monotonic()
+                    current = peek(after=last_motion_frame_key)
+                    if current is not None:
+                        offer_motion_frame(current)
                 plan = None
                 if (motion_velocity_update is not None and update_operation is None and not stopped
                         and stop_operation is None
@@ -4012,10 +4032,7 @@ class _Scan:
                 if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
                     # Start bounded localization before stability work ages the frame.
                     # This is a movement-window image, not arrival evidence.
-                    try:
-                        frame_observer(frame)
-                    except Exception:
-                        diagnostic.value["frame_observer_failed"] = True
+                    offer_motion_frame(frame)
                 observation = asyncio.create_task(asyncio.to_thread(
                     self._observation, detector, frame, self.last_pose if stopped and target is not None else None
                 ))

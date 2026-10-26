@@ -11914,3 +11914,34 @@ def test_predicted_arrival_requires_bounded_observed_confirmation(tmp_path, monk
             asyncio.run(scenario())
         assert scanner.refresh_stopped_frame.await_count == 2
     assert not any(event[0] in {"velocity", "relative", "absolute"} for event in camera.events)
+
+
+@pytest.mark.parametrize("outcome", ["capture_stable", "motion_not_observed"])
+@pytest.mark.parametrize("storage_available", [False, True])
+def test_following_replay_has_one_slot_independent_of_preparation(tmp_path, outcome, storage_available):
+    from contextlib import nullcontext
+
+    camera = SimulatedCamera()
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.replay_storage_guard = lambda: nullcontext(None if storage_available else 0)
+    frame = asyncio.run(camera.frame())
+    for category in ("accepted", "rejected", "qualification"):
+        for index in range(2):
+            (tmp_path / f"replay-{category}-{index}.json").write_text("prior evidence")
+    prior = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    for _ in range(3):
+        attempt = scan._AttemptDiagnostic("movement")
+        attempt.frame(frame, {"code": "moving"})
+        attempt.value.update(outcome=outcome, following_window_seconds=4.)
+        asyncio.run(scanner._preserve_replay(attempt))
+    records = list(tmp_path.glob("replay-following-*.json"))
+    assert len(records) == int(storage_available)
+    assert all(path.read_bytes() == content for path, content in prior.items())
+    assert not list(tmp_path.glob("*.partial"))
+    for record in records:
+        metadata = json.loads(record.read_text())
+        assert metadata["attempt"]["outcome"] == outcome
+        assert metadata["attempt"]["following_window_seconds"] == 4.
+        assert metadata["frames"][0]["capture_evidence"] == frame.get("capture_evidence", {})
+        with np.load(record.with_suffix(".npz"), allow_pickle=False) as images:
+            np.testing.assert_array_equal(images["frame_0"], scan._gray(frame["image"]))

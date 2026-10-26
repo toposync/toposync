@@ -1,5 +1,17 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Evidência do primeiro seguimento — 26/10/2026
+
+O replay da primeira janela de seguimento possui uma vaga própria, preservada
+mesmo quando a preparação já preencheu as cotas de aceitos e rejeitados. A vaga
+registra tanto sucesso quanto falha, mantém pixels e proveniência e não substitui
+replays anteriores. O limite global de armazenamento, a reserva de imagens
+obrigatórias e a escrita somente após Stop continuam vigentes. Ausência de espaço
+recusa a evidência opcional sem interromper parada ou recuperação.
+
+Esse registro melhora o diagnóstico; não qualifica o seguimento nem altera
+comandos, velocidades, critérios geométricos ou capacidades exigidas.
+
 ## Orçamento de comandos da campanha — 26/10/2026
 
 Campanhas panorâmicas podem definir `campaign_command_budget` no perfil de atenção,

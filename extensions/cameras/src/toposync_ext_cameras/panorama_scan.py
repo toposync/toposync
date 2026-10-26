@@ -2324,10 +2324,12 @@ class _Scan:
         """Persist only after Stop; never put private images in public telemetry."""
         outcome = ("correction-failed" if correction_failed else
                    "qualification" if attempt.value.get("qualification_probe") else
+                   "following" if attempt.value.get("following_window_seconds") else
                    "accepted" if attempt.value["outcome"] == "capture_stable" else "rejected")
         # Ordinary preparation must not consume the bounded probe evidence quota.
         # Reserve one bounded replay for a failure identified after settling.
-        limit = 1 if correction_failed else MAX_REPLAYS_PER_OUTCOME
+        # Preparation must also leave a diagnostic slot for the first following window.
+        limit = 1 if outcome in {"correction-failed", "following"} else MAX_REPLAYS_PER_OUTCOME
         if not attempt.replay or len({path.stem for path in self.directory.glob(f"replay-{outcome}-*")}) >= limit:
             return
         identifier = f"replay-{outcome}-{uuid.uuid4().hex}"

@@ -238,7 +238,7 @@ def test_motion_feedback_checks_target_validity_before_first_pose():
         navigator._motion_stop_reason(SimpleNamespace(closed=False, latest=None), "pan", 1)
 
 
-@pytest.mark.parametrize("case", ["valid", "one_interval", "stale", "new_segment", "wrong_direction", "target_changed", "budget", "unsupported_space"])
+@pytest.mark.parametrize("case", ["valid", "one_interval", "stale", "new_segment", "wrong_direction", "target_changed", "budget", "campaign_budget", "unsupported_space"])
 def test_velocity_feedback_uses_measured_in_motion_rate_and_fresh_dispatch(monkeypatch, case):
     clock = [10.]
     monkeypatch.setattr(navigation.time, "monotonic", lambda: clock[0])
@@ -284,11 +284,15 @@ def test_velocity_feedback_uses_measured_in_motion_rate_and_fresh_dispatch(monke
             plan["dispatch_guard"]()
     else:
         plan["dispatch_guard"]()
-    if case == "budget":
-        navigator.commands = navigator.maximum_commands
+    if case in {"budget", "campaign_budget"}:
+        if case == "budget":
+            navigator.commands = navigator.maximum_commands
+        else:
+            navigator.command_reservation = lambda: None
+        before = navigator.commands
         with pytest.raises(navigation.PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
             plan["reserve"]({"state": "pending"})
-        assert navigator.commands == navigator.maximum_commands
+        assert navigator.commands == before
         assert navigator.trace == [{}]
     else:
         entry = {"state": "pending"}

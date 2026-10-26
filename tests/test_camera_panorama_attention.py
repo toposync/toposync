@@ -180,6 +180,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             scanner.camera = camera
             navigator.scanner, navigator.localizer = scanner, SimpleNamespace(lens=arrival_lens)
             navigator.maximum_commands, navigator.trace, navigator.stable_frame_observer = 64, [], None
+            navigator._reserve_command = real_navigator._reserve_command.__get__(navigator)
             scanner._check, scanner._persist = lambda: None, AsyncMock()
             camera.return_to, camera.verify_return_optical_state = AsyncMock(), AsyncMock()
             reference["destination"]["preserve_zoom"] = True
@@ -710,7 +711,7 @@ def test_physical_gate_requires_exact_current_qualification(change):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("change", [None, "qualification", "revision", "owner", "fence", "ready", "final_owner", "stopped", "invalid_binding"])
+@pytest.mark.parametrize("change", [None, "qualification", "revision", "owner", "fence", "ready", "final_owner", "stopped", "invalid_binding", "command_budget"])
 async def test_attention_service_uses_borrowed_lease_and_live_precision_without_presets(monkeypatch, change):
     job = bound_job()
     qualify(job)
@@ -745,7 +746,9 @@ async def test_attention_service_uses_borrowed_lease_and_live_precision_without_
     if change == "invalid_binding":
         destination["revision"] = True
     arguments = dict(destination=destination, lease_id="attention", fence=7, command_id="command", returning=True)
-    if change:
+    if change == "command_budget":
+        arguments["command_reservation"] = lambda: {"command": 1}
+    if change and change != "command_budget":
         with pytest.raises(HTTPException):
             await service.navigate_attention(**arguments)
         if change not in {"final_owner", "stopped"}:
@@ -755,7 +758,10 @@ async def test_attention_service_uses_borrowed_lease_and_live_precision_without_
         assert result["destination"] == destination and result["motion_epoch"] == 4
         assert job["_attention_navigation_result"]["command_id"] == "command"
         options = service._visual_operation_with_pinned_reference.await_args.kwargs
-        assert options == {"borrowed_control": {"lease_id": "attention", "fence": 7}, "maximum_error_pixels": 12}
+        expected = {"borrowed_control": {"lease_id": "attention", "fence": 7}, "maximum_error_pixels": 12}
+        if change == "command_budget":
+            expected["command_reservation"] = arguments["command_reservation"]
+        assert options == expected
         assert all(call.args[0] == "cameras.control.snapshot" and call.kwargs["refresh_physical"] is False for call in service.services.call.await_args_list)
 
 

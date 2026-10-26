@@ -62,6 +62,15 @@ CREATE TABLE IF NOT EXISTS attention_session (
 CREATE INDEX IF NOT EXISTS idx_attention_session_device_started
 ON attention_session(ptz_device_id, started_at DESC);
 
+CREATE TABLE IF NOT EXISTS attention_command_budget (
+  profile_id TEXT NOT NULL,
+  campaign_ends_at REAL NOT NULL,
+  maximum_commands INTEGER NOT NULL,
+  return_commands_reserved INTEGER NOT NULL,
+  consumed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (profile_id, campaign_ends_at)
+);
+
 CREATE TABLE IF NOT EXISTS attention_recovery (
   ptz_device_id  TEXT PRIMARY KEY,
   reason         TEXT NOT NULL,
@@ -96,6 +105,51 @@ class AttentionStore:
             self._conn.executescript(_INIT_SQL)
         self._mark_open_sessions_for_recovery()
         self.close_open_sessions(outcome="process_restarted")
+
+    def reserve_campaign_command(self, profile: AttentionProfile, *, returning: bool) -> dict | None:
+        """Commit a conservative command reservation before transport; never refund uncertain attempts."""
+        budget = profile.campaign_command_budget
+        if profile.campaign_ends_at is None or type(returning) is not bool:
+            raise ValueError("A bounded campaign and explicit return phase are required")
+        key = (profile.id, profile.campaign_ends_at)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if budget is not None:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO attention_command_budget "
+                        "(profile_id, campaign_ends_at, maximum_commands, return_commands_reserved) VALUES (?, ?, ?, ?)",
+                        (*key, budget.maximum_commands, budget.return_commands_reserved),
+                    )
+                row = self._conn.execute(
+                    "SELECT * FROM attention_command_budget WHERE profile_id=? AND campaign_ends_at=?", key,
+                ).fetchone()
+                if row is None:
+                    raise ValueError("A campaign command budget is required")
+                if budget is not None and (row["maximum_commands"], row["return_commands_reserved"]) != (
+                    budget.maximum_commands, budget.return_commands_reserved
+                ):
+                    raise ValueError("The campaign command budget cannot change after its first reservation")
+                limit = row["maximum_commands"] - (0 if returning else row["return_commands_reserved"])
+                accepted = self._conn.execute(
+                    "UPDATE attention_command_budget SET consumed=consumed+1 "
+                    "WHERE profile_id=? AND campaign_ends_at=? AND consumed<?", (*key, limit),
+                ).rowcount == 1
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+        return {"profile_id": profile.id, "campaign_ends_at": profile.campaign_ends_at,
+                "command": row["consumed"] + 1, "maximum_commands": row["maximum_commands"],
+                "return_commands_reserved": row["return_commands_reserved"], "returning": returning} if accepted else None
+
+    def campaign_command_budget(self, profile: AttentionProfile) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM attention_command_budget WHERE profile_id=? AND campaign_ends_at=?",
+                (profile.id, profile.campaign_ends_at),
+            ).fetchone()
+        return dict(row) if row is not None else None
 
     def close(self) -> None:
         with self._lock:

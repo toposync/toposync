@@ -1106,6 +1106,7 @@ class VisualNavigator:
         self.stable_frame_observer = stable_frame_observer
         self.commands = 0
         self.maximum_commands = min(MAXIMUM_NAVIGATION_COMMANDS, maximum_commands)
+        self.command_reservation: Callable[[], dict | None] | None = None
         self.response: dict[str, np.ndarray] = {}
         self.response_rotations: dict[str, np.ndarray] = {}
         self.trace: list[dict[str, Any]] = []
@@ -1128,6 +1129,15 @@ class VisualNavigator:
         self.direction_responses: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
         self.stationary_durations: dict[tuple[str, int], float] = {}
         self.direction_response_samples: dict[tuple[str, int], int] = {}
+
+    def _reserve_command(self) -> dict:
+        if self.commands >= self.maximum_commands:
+            raise PanoramaCaptureError("visual_navigation_budget_exhausted")
+        receipt = self.command_reservation() if self.command_reservation is not None else None
+        if self.command_reservation is not None and not isinstance(receipt, dict):
+            raise PanoramaCaptureError("visual_navigation_budget_exhausted")
+        self.commands += 1
+        return {"campaign_budget": receipt} if receipt is not None else {}
 
     async def prepare_stopped_view(self) -> None:
         """Read position while qualifying the stopped image, before any pulse."""
@@ -1296,8 +1306,8 @@ class VisualNavigator:
             raise PanoramaCaptureError("panorama_frame_not_recent")
         started = time.monotonic()
         elapsed_seconds = {}
-        self.commands += 1
-        step = {"command": self.commands, "kind": "native_reference", "state": "pending",
+        reservation = self._reserve_command()
+        step = {**reservation, "command": self.commands, "kind": "native_reference", "state": "pending",
                 "target_ray": target.tolist(), "destination_kind": destination.get("kind"),
                 "elapsed_seconds": elapsed_seconds}
         self.trace.append(step)
@@ -1686,9 +1696,7 @@ class VisualNavigator:
                     if direction * amount < duration:
                         raise PanoramaCaptureError("visual_feedback_target_changed")
             def reserve(entry):
-                if self.commands >= self.maximum_commands:
-                    raise PanoramaCaptureError("visual_navigation_budget_exhausted")
-                self.commands += 1
+                entry.update(self._reserve_command())
                 entry["navigation_command"] = self.commands
                 self.trace[-1].setdefault("velocity_updates", []).append(entry)
             record.update(feedback_planned_monotonic=now, feedback_planned_kind=measurement["kind"],
@@ -1714,13 +1722,13 @@ class VisualNavigator:
                     and time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1):
                 raise _ExpiredQualifiedFrame()
             raise PanoramaCaptureError("panorama_frame_not_recent")
-        self.commands += 1
+        reservation = self._reserve_command()
         self.scanner.last_movement_observation = None
         self.last_pulse_stationary = False
         self.last_pulse_feedback_stop = None
         self.last_pulse_match = {}
         self.trace.append({
-            **self.scanner.checkpoint.get("navigation_step", {}),
+            **self.scanner.checkpoint.get("navigation_step", {}), **reservation,
             "command": self.commands,
             "axis": axis, "amount": amount, "speed": speed, "state": "pending",
         })

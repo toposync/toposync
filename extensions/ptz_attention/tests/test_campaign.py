@@ -247,3 +247,114 @@ async def test_campaign_expiring_after_verified_return_needs_no_extra_recovery()
     assert len(camera.commands) == count
     await controller.shutdown()
     store.close()
+
+
+@pytest.mark.parametrize("budget", [
+    {"maximum_commands": True, "return_commands_reserved": 1},
+    {"maximum_commands": 2, "return_commands_reserved": 0},
+    {"maximum_commands": 2, "return_commands_reserved": 2},
+    {"maximum_commands": 2.5, "return_commands_reserved": 1},
+])
+def test_campaign_command_budget_rejects_invalid_limits(budget):
+    from test_panorama_attention import panorama_profile
+    with pytest.raises(ValueError):
+        panorama_profile(campaign_ends_at=1100, campaign_command_budget=budget)
+
+
+def test_campaign_command_budget_requires_bounded_panorama():
+    from test_panorama_attention import panorama_profile
+    budget = {"maximum_commands": 3, "return_commands_reserved": 1}
+    with pytest.raises(ValueError, match="deadline and panoramic"):
+        panorama_profile(campaign_command_budget=budget)
+    with pytest.raises(ValueError, match="deadline and panoramic"):
+        profile(campaign_ends_at=1100, campaign_command_budget=budget)
+
+
+def test_campaign_command_reservations_survive_restart_and_preserve_return(tmp_path):
+    from test_panorama_attention import panorama_profile
+    from toposync_ext_ptz_attention.models import CampaignCommandBudget
+    path = tmp_path / "budget.sqlite"
+    current = panorama_profile(campaign_ends_at=1100, campaign_command_budget={
+        "maximum_commands": 4, "return_commands_reserved": 2})
+    store = AttentionStore(path)
+    for ordinal in (1, 2):
+        receipt = store.reserve_campaign_command(current, returning=False)
+        assert receipt["command"] == ordinal and not receipt["returning"]
+    assert store.reserve_campaign_command(current, returning=False) is None
+    store.close()
+    store = AttentionStore(path)
+    assert store.reserve_campaign_command(current, returning=False) is None
+    changed = current.model_copy(update={"campaign_command_budget": CampaignCommandBudget(
+        maximum_commands=6, return_commands_reserved=2)})
+    with pytest.raises(ValueError, match="cannot change"):
+        store.reserve_campaign_command(changed, returning=False)
+    removed = current.model_copy(update={"campaign_command_budget": None})
+    assert store.reserve_campaign_command(removed, returning=False) is None
+    for ordinal in (3, 4):
+        assert store.reserve_campaign_command(removed, returning=True)["command"] == ordinal
+    assert store.reserve_campaign_command(current, returning=True) is None
+    assert store.campaign_command_budget(current)["consumed"] == 4
+    store.close()
+
+
+def test_campaign_command_budget_is_atomic_across_store_connections(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from test_panorama_attention import panorama_profile
+    current = panorama_profile(campaign_ends_at=1100, campaign_command_budget={
+        "maximum_commands": 4, "return_commands_reserved": 1})
+    stores = [AttentionStore(tmp_path / "budget.sqlite") for _ in range(2)]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        receipts = list(executor.map(lambda i: stores[i % 2].reserve_campaign_command(current, returning=False), range(12)))
+    assert sorted(receipt["command"] for receipt in receipts if receipt) == [1, 2, 3]
+    assert stores[0].reserve_campaign_command(current, returning=True)["command"] == 4
+    assert stores[1].reserve_campaign_command(current, returning=True) is None
+    for store in stores:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preparation", [False, True])
+async def test_panorama_return_reserve_cannot_fund_response_preparation(preparation):
+    from test_panorama_attention import environment
+    from toposync_ext_ptz_attention.models import CampaignCommandBudget
+    clock, camera, services, state, calls, cancelled, store, controller = environment(mode="live_panorama", qualified=True)
+    current = store.list_profiles()[0].model_copy(update={"campaign_ends_at": 1100.,
+        "campaign_command_budget": CampaignCommandBudget(maximum_commands=2, return_commands_reserved=1)})
+    store.replace_profile(current)
+    assert store.reserve_campaign_command(current, returning=False)["command"] == 1
+    observed = []
+    async def navigate(**arguments):
+        observed.append(arguments["command_reservation"]())
+        await asyncio.Event().wait()
+    services.register("cameras.panorama.navigate_attention", navigate)
+    runtime = controller._runtime_for(current)
+    await controller._begin_return(current, runtime, clock(), reason="test", prepare_response=preparation)
+    await asyncio.sleep(0)
+    assert observed == ([None] if preparation else [{"profile_id": current.id, "campaign_ends_at": 1100.,
+        "command": 2, "maximum_commands": 2, "return_commands_reserved": 1, "returning": True}])
+    await controller.shutdown()
+    assert camera.commands[-1]["command"]["kind"] == "stop"
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_focus_receives_persistent_budget_and_status_exposes_consumption():
+    from test_panorama_attention import environment, event
+    from toposync_ext_ptz_attention.models import CampaignCommandBudget
+    clock, camera, services, state, calls, cancelled, store, controller = environment(mode="live_panorama", qualified=True)
+    current = store.list_profiles()[0].model_copy(update={"campaign_ends_at": 1100.,
+        "campaign_command_budget": CampaignCommandBudget(maximum_commands=2, return_commands_reserved=1)})
+    store.replace_profile(current)
+    reserved = []
+    async def navigate(**arguments):
+        assert not arguments.get("returning")
+        reserved.append(arguments["command_reservation"]())
+        await asyncio.Event().wait()
+    services.register("cameras.panorama.navigate_attention", navigate)
+    await controller.submit_intent(event(clock))
+    await asyncio.sleep(0)
+    assert reserved[0]["command"] == 1 and reserved[0]["returning"] is False
+    assert controller.status()[0].campaign_command_budget["consumed"] == 1
+    await controller.shutdown()
+    assert camera.commands[-1]["command"]["kind"] == "stop"
+    store.close()

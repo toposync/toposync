@@ -104,6 +104,7 @@ export type AttentionProfile = {
   follow_observation_timeout_seconds?: number;
   resume_mode?: AttentionResumableMode | null;
   campaign_ends_at?: number | null;
+  campaign_command_budget?: { maximum_commands: number; return_commands_reserved: number } | null;
   camera_id: string;
   source_id: string;
   ptz_device_id: string;
@@ -156,6 +157,13 @@ export type AttentionValidationResponse = {
 };
 
 export type AttentionSession = {
+  campaign_command_budget?: {
+    profile_id: string;
+    campaign_ends_at: number;
+    maximum_commands: number;
+    return_commands_reserved: number;
+    consumed: number;
+  } | null;
   campaign_expired?: boolean;
   campaign_finishing?: boolean;
   follow_view_updates?: boolean;

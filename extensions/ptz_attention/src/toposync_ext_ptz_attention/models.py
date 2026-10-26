@@ -121,12 +121,24 @@ class EventPolicy(StrictModel):
         return value
 
 
+class CampaignCommandBudget(StrictModel):
+    maximum_commands: int = Field(strict=True, ge=2, le=4096)
+    return_commands_reserved: int = Field(strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def _reserve(self) -> "CampaignCommandBudget":
+        if self.return_commands_reserved >= self.maximum_commands:
+            raise ValueError("return reserve must be smaller than the campaign command limit")
+        return self
+
+
 class AttentionProfile(StrictModel):
     id: str
     name: str
     mode: AttentionMode = "disabled"
     resume_mode: ResumableMode | None = None
     campaign_ends_at: float | None = Field(default=None, gt=0, le=253402300799)
+    campaign_command_budget: CampaignCommandBudget | None = None
     camera_id: str
     source_id: str = ""
     ptz_device_id: str
@@ -212,6 +224,10 @@ class AttentionProfile(StrictModel):
     @model_validator(mode="after")
     def _mode_contract(self) -> "AttentionProfile":
         effective_mode = self.resume_mode if self.mode == "paused" else self.mode
+        if self.campaign_command_budget is not None and (
+            self.campaign_ends_at is None or not self.panorama_element_id
+        ):
+            raise ValueError("campaign command budget requires a deadline and panoramic navigation")
         if self.panorama_element_id:
             if not self.source_id or not self.composition_id or self.home_target is None:
                 raise ValueError("panorama attention requires source, composition and home target")
@@ -548,6 +564,7 @@ class DecisionRecord(StrictModel):
 
 
 class DeviceStatus(StrictModel):
+    campaign_command_budget: dict[str, Any] | None = None
     campaign_expired: bool = False
     campaign_finishing: bool = False
     follow_view_updates: bool = False

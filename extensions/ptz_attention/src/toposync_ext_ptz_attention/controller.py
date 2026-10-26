@@ -894,6 +894,7 @@ class PtzAttentionController:
                     last_heartbeat_at=runtime.last_heartbeat_at,
                     movements_last_minute=len(runtime.movement_times),
                     paused=profile.mode == "paused",
+                    campaign_command_budget=self.store.campaign_command_budget(profile),
                     campaign_expired=runtime.campaign_expired or (
                         profile.campaign_ends_at is not None and self._campaign_remaining(profile, runtime) <= 0),
                     campaign_finishing=runtime.campaign_finishing or (
@@ -1002,6 +1003,7 @@ class PtzAttentionController:
                 mode="shadow" if config.preview_follow_views else "live_preset",
                 follow_view_updates=config.preview_follow_views,
                 campaign_ends_at=existing.campaign_ends_at if existing else None,
+                campaign_command_budget=existing.campaign_command_budget if existing else None,
                 camera_id=config.camera_id,
                 source_id=config.source_id,
                 ptz_device_id=config.camera_id,
@@ -1091,6 +1093,11 @@ class PtzAttentionController:
             now=self._clock(),
         )
         self.events.publish({"type": "decision", "decision": record.public_payload()})
+
+    def _command_budget_options(self, profile: AttentionProfile, *, returning: bool) -> dict:
+        if profile.campaign_command_budget is None and self.store.campaign_command_budget(profile) is None:
+            return {}
+        return {"command_reservation": lambda: self.store.reserve_campaign_command(profile, returning=returning)}
 
     def _campaign_remaining(self, profile: AttentionProfile, runtime: _DeviceRuntime) -> float | None:
         if profile.campaign_ends_at is None:
@@ -1628,7 +1635,7 @@ class PtzAttentionController:
             self._start_session(profile, runtime, tracked.resolved, tracked=tracked)
             runtime.command_started_monotonic = self._monotonic_clock()
             if tracked.resolved.panorama is not None:
-                options = {}
+                options = self._command_budget_options(profile, returning=False)
                 if profile.follow_view_updates or tracked.resolved.panorama.framing is not None:
                     options["observation_timeout_seconds"] = profile.follow_observation_timeout_seconds
                 if profile.follow_view_updates:
@@ -1800,7 +1807,8 @@ class PtzAttentionController:
                 runtime.navigation_task = asyncio.create_task(self.services.call(
                     "cameras.panorama.navigate_attention", destination=resolved.panorama.model_dump(mode="json"),
                     lease_id=runtime.lease_id, fence=runtime.fence, command_id=runtime.command_id, returning=True,
-                    **({"prepare_response": True} if prepare_response else {})))
+                    **({"prepare_response": True} if prepare_response else {}),
+                    **self._command_budget_options(profile, returning=not prepare_response)))
                 runtime.navigation_task.add_done_callback(lambda _: self._navigation_finished.set())
                 runtime.settle_deadline = now + profile.settle_timeout_seconds
                 self._set_state(runtime, "RETURNING", now)

@@ -123,7 +123,7 @@ def test_direct_reference_defers_already_centred_hint_to_fresh_visual_measuremen
     assert (selected is None) == (offset <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
 
 
-@pytest.mark.parametrize("failure", [None, "budget", "old_frame", "moving", "optical_policy",
+@pytest.mark.parametrize("failure", [None, "budget", "campaign_budget", "old_frame", "moving", "optical_policy",
                                      "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always"])
 @pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
 def test_native_approach_shares_budget_and_requires_observed_reference(failure, destination_kind):
@@ -147,6 +147,8 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
 
         scanner._move = move
         navigator = VisualNavigator(scanner, None, maximum_commands=0 if failure == "budget" else 1)
+        if failure == "campaign_budget":
+            navigator.command_reservation = lambda: None
         navigator.response = {"pan": np.array([1, 0])}
         navigator.response_rotations = {"pan": np.eye(3)}
         navigator.direction_response_samples = {("pan", 1): 2}
@@ -174,7 +176,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         else:
             assert await navigator.approach_reference(destination, [0, 0, 1]) == {"status": "localized"}
             assert navigator.trace[-1]["state"] == "observed"
-        rejected_before_dispatch = failure in {"budget", "old_frame", "moving", "optical_policy"}
+        rejected_before_dispatch = failure in {"budget", "campaign_budget", "old_frame", "moving", "optical_policy"}
         assert navigator.commands == (0 if rejected_before_dispatch else 1)
         assert camera.return_to.await_count == navigator.commands
         if not rejected_before_dispatch:
@@ -4323,3 +4325,38 @@ def test_probe_during_aim_rechecks_capacity_and_spends_same_command_budget(monke
         asyncio.run(navigator.aim([1, 0, 0], velocity_probe={"axis": "pan", "direction": 1, "speed": .1, "duration_seconds": 1.}))
     scanner._pulse.assert_not_awaited()
     assert not navigator.trace
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_campaign_reservation_precedes_navigation_transport_and_cannot_be_refunded(failure):
+    import time
+    remaining = [1]
+    calls = []
+    frame = {"received_monotonic": time.monotonic()}
+    def reserve():
+        if remaining[0] == 0:
+            return None
+        remaining[0] -= 1
+        calls.append("reserved")
+        return {"command": 1}
+    async def pulse(*args, **kwargs):
+        calls.append("transport")
+        if failure:
+            raise RuntimeError("uncertain transport")
+        return {"frame": frame, "stable": True, "match": {}}
+    scanner = SimpleNamespace(last_frame=frame, checkpoint={}, _check=lambda: None,
+        _persist=AsyncMock(), _pulse=pulse, capabilities={"velocity_supported": True}, physical_state="stopped")
+    navigator = VisualNavigator(scanner, None)
+    navigator.command_reservation = reserve
+    if failure:
+        with pytest.raises(RuntimeError, match="uncertain transport"):
+            asyncio.run(navigator._pulse("pan", .1))
+    else:
+        asyncio.run(navigator._pulse("pan", .1))
+    assert calls == ["reserved", "transport"]
+    assert navigator.trace[0]["campaign_budget"] == {"command": 1}
+    second = VisualNavigator(scanner, None)
+    second.command_reservation = reserve
+    with pytest.raises(PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
+        asyncio.run(second._pulse("pan", .1))
+    assert calls == ["reserved", "transport"] and second.commands == 0

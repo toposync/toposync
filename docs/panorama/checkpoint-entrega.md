@@ -1,5 +1,28 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Orçamento de comandos da campanha — 26/10/2026
+
+Campanhas panorâmicas podem definir `campaign_command_budget` no perfil de atenção,
+com `maximum_commands` e `return_commands_reserved`, além de `campaign_ends_at`.
+O orçamento é opcional; os perfis existentes mantêm o comportamento anterior.
+A contagem é persistida por perfil e prazo, antes do transporte, no armazenamento
+já usado pela atenção. Pulsos, aproximações por referência nativa e renovações de
+velocidade usam a mesma reserva do navegador. Tentativas incertas não são devolvidas.
+A preparação de resposta consome a cota comum; somente o retorno pode usar a reserva.
+Stop e liberação continuam possíveis após esgotar o orçamento.
+
+Trocar de navegação, pausar, reiniciar ou remover o campo do perfil mantendo o mesmo
+prazo não repõe comandos consumidos. Alterar os limites depois da primeira reserva
+é recusado. Outro prazo identifica outra campanha e exige protocolo/autorização
+correspondentes; não deve ser usado para repetir um ensaio esgotado.
+O status da atenção expõe consumo e limites; os recibos acompanham o histórico do
+navegador. Esses números são reservas conservadoras de tentativas, não prova de
+movimento físico. O limite de requisições por minuto continua sendo outra medida.
+
+Validação cobre persistência, concorrência de conexões, reserva de retorno,
+preparação, pulsos, referência nativa, renovação e passagem pelo controlador.
+Ainda não carregado ou ensaiado fisicamente; caminhada e Zoom seguem sem aceite.
+
 ## Feedback durante captura e diagnóstico — 26/10/2026
 
 O scanner consulta o mesmo feedback visual durante as esperas pela próxima imagem,

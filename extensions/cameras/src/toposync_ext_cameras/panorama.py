@@ -1596,6 +1596,7 @@ class PanoramaService:
         *, borrowed_control: dict | None = None, maximum_error_pixels: float = 12,
         qualification_home: dict[str, Any] | None = None,
         maximum_commands: int | None = None,
+        command_reservation: Callable[[], dict | None] | None = None,
         velocity_probe: dict[str, Any] | None = None,
         target_provider: Callable[[], list[float]] | None = None,
         target_observation_provider: Callable[[], dict | None] | None = None,
@@ -1722,6 +1723,7 @@ class PanoramaService:
             def make_navigator(localizer):
                 selected = VisualNavigator(scanner, localizer,
                     **({"maximum_commands": maximum_commands} if maximum_commands is not None else {}))
+                selected.command_reservation = command_reservation
                 selected.prior_probe_observations = copy.deepcopy(prior_directions)
                 return selected
 
@@ -2716,9 +2718,11 @@ class PanoramaService:
                                  command_id: str, returning: bool = False, prepare_response: bool = False,
                                  target_provider: Callable[[], dict] | None = None,
                                  observation_timeout_seconds: float = 2.0,
-                                 progress_observer: Callable[[dict], None] | None = None) -> dict:
+                                 progress_observer: Callable[[dict], None] | None = None,
+                                 command_reservation: Callable[[], dict | None] | None = None) -> dict:
         if (not isinstance(destination, dict) or not isinstance(lease_id, str) or not lease_id.strip()
                 or type(fence) is not int or fence < 1 or not isinstance(command_id, str) or not command_id.strip()
+                or (command_reservation is not None and not callable(command_reservation))
                 or type(returning) is not bool or type(prepare_response) is not bool
                 or (prepare_response and not returning)
                 or type(observation_timeout_seconds) not in (int, float) or not .5 <= observation_timeout_seconds <= 5
@@ -2867,7 +2871,8 @@ class PanoramaService:
                 borrowed_control={"lease_id": lease_id, "fence": fence}, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
                 **({"target_provider": current_ray, "target_observation_provider": current_observation} if follows_observation else {}),
                 **({"following_observer": following_progress} if progress_observer is not None else {}),
-                **({"response_preparation": response_preparation} if prepare_response else {}))
+                **({"response_preparation": response_preparation} if prepare_response else {}),
+                **({"command_reservation": command_reservation} if command_reservation is not None else {}))
             final = await self.services.call("cameras.control.snapshot", camera_id=camera_id,
                 source_id=source_id, refresh_physical=False)
             owned = final.get("active_lease") or {}

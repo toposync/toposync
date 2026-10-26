@@ -1,5 +1,15 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Contrato de sondagem com capacidade existente — 25/10/2026
+
+A qualificação aceita solicitar até 1,2 segundo na velocidade padrão 0,1,
+como já suporta o navegador compartilhado. O navegador continua recusando
+pulso maior que a capacidade atual, resposta unidirecional, geometria alterada,
+capacidade vencida e câmera sem parada confirmada. Velocidades finas mantêm
+limite de 0,6 segundo; maiores que 0,1 mantêm 0,24 segundo. Duração padrão
+permanece 0,12 segundo. Aceitar a requisição não certifica movimento ou tracking.
+
+
 ## Observação recente durante análise de estabilidade — 25/10/2026
 
 O navegador fornece imagens da captura já aberta ao observador de movimento

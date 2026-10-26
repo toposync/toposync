@@ -4061,8 +4061,8 @@ def test_extended_history_forecast_requires_agreement_with_recent_velocity(monke
     assert (attempt["velocity_disagreement_pixels"] > 6.) is accelerated
 
 
-@pytest.mark.parametrize('capacity', [.849335, .9627502441406248])
-@pytest.mark.parametrize('failure', [None, 'expired', 'view_changed', 'one_direction', 'over_budget', 'not_stopped'])
+@pytest.mark.parametrize('capacity', [.849335, .9627502441406248, 1.2])
+@pytest.mark.parametrize('failure', [None, 'expired', 'view_changed', 'one_direction', 'over_budget', 'not_stopped', 'no_capacity'])
 def test_longer_response_probe_spends_only_current_bidirectional_capacity(capacity, failure):
     import time
     now = time.monotonic()
@@ -4089,6 +4089,8 @@ def test_longer_response_probe_spends_only_current_bidirectional_capacity(capaci
         'observed_monotonic': now - (301 if failure == 'expired' else 0),
         'rotation_matrix': np.eye(3), 'response': navigator.response['pan'].copy(),
         'pixel_budget': navigator._response_pixel_delta(np.zeros(2), navigator.response['pan'] * capacity)}
+    if failure == 'no_capacity':
+        navigator.pulse_capacity.clear()
     rotation = np.diag([-1., 1., -1.]) if failure == 'view_changed' else np.eye(3)
     navigator.locate = AsyncMock(return_value={'rotation_matrix': rotation})
     navigator._error = lambda *_: np.array([-.14, 0.]) if calls else np.zeros(2)

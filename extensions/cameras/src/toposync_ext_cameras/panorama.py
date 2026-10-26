@@ -210,7 +210,7 @@ class VelocityProbe(_Input):
     axis: Literal["pan", "tilt"]
     direction: int = Field(strict=True, ge=-1, le=1)
     speed: float = Field(strict=True, ge=min(FINE_CONTINUOUS_SPEEDS), le=.2)
-    duration_seconds: float = Field(default=.12, strict=True, ge=.12, le=.6)
+    duration_seconds: float = Field(default=.12, strict=True, ge=.12, le=1.2)
 
     @model_validator(mode="after")
     def signed_direction(self):
@@ -218,6 +218,8 @@ class VelocityProbe(_Input):
             raise ValueError("A probe direction must be -1 or 1")
         if self.speed < .1 and self.speed not in FINE_CONTINUOUS_SPEEDS:
             raise ValueError("A slower velocity probe must use an existing fine speed")
+        if self.speed < .1 and self.duration_seconds > .6:
+            raise ValueError("A slower velocity probe must not exceed 0.6 seconds")
         if self.speed > .1 and self.duration_seconds > .24:
             raise ValueError("A faster velocity probe must not exceed 0.24 seconds")
         return self

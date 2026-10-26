@@ -8,10 +8,13 @@ velocidade, parada, expiração do alvo e cancelamento mantêm o caminho compart
 Falhas iniciam Stop e drenam a tarefa pendente antes de permitir outra operação.
 Não há controlador adicional, aumento de duração ou relaxamento de frescor.
 Uma previsão de velocidade recusada não é tratada como alvo parado: não gera
-atualização ou renovação de velocidade; o comando já aceito continua sujeito ao
-prazo e às condições de parada existentes. Uma previsão dentro da tolerância de
-centro exige nova observação parada, limitada a duas renovações de imagem. Somente
-a posição observada pode certificar chegada; a previsão não é erro de resolução.
+correção calculada com velocidade presumida zero. A continuação limitada na
+velocidade original ainda pode renovar o comando quando a direção visual recente
+e a correção restante a justificam, com as mesmas guardas, prazo e orçamento.
+Essa continuação não certifica velocidade de cruzeiro nem predição do alvo.
+Uma previsão dentro da tolerância de centro exige nova observação parada, limitada
+a duas renovações de imagem. Somente a posição observada pode certificar chegada;
+a previsão não é erro de resolução.
 A reprodução local cobre as três esperas, atrasos de alvo e localização, aquisição
 nas duas direções e recusa de chegada apenas prevista. Não certifica latência
 física ou seguimento de alvos móveis.

@@ -323,9 +323,8 @@ def test_following_control_aligns_target_and_camera_observation_times(monkeypatc
     rate = {"rate": np.array([-.08, 0.]), "interval_seconds": .1, "observed_response_seconds": .4}
     control = navigator._following_control(ray, geometry, rate, pose_age)
     if target_age == .9:
-        assert np.array_equal(control["target_rate"], np.zeros(2))
-        assert control["target_observation_age_seconds"] is None
-        assert control["control_error"][0] == pytest.approx(.01 - .1 * target_age)
+        assert control is None
+        assert navigator.scanner.checkpoint["navigation_prediction_attempts"][-1]["outcome"] == "motion_prediction_unavailable"
         return
     assert control["target_rate"][0] == pytest.approx(.1, abs=.001)
     assert control["target_observation_age_seconds"] == pytest.approx(target_age)
@@ -494,7 +493,7 @@ def test_following_matches_world_target_rate_instead_of_stopping_at_instantaneou
         plan["dispatch_guard"]()
 
 
-@pytest.mark.parametrize("case", ["continue", "static", "near", "wrong_direction", "unknown_direction",
+@pytest.mark.parametrize("case", ["continue", "prediction_refused", "static", "near", "wrong_direction", "unknown_direction",
     "unknown_response", "changed_speed", "stale", "view_changed", "too_early", "no_motion"])
 def test_following_can_continue_original_velocity_before_acceleration_settles(monkeypatch, case):
     clock = [10.4]
@@ -512,6 +511,8 @@ def test_following_can_continue_original_velocity_before_acceleration_settles(mo
     if case == "unknown_direction": navigator.direction_responses.clear()
     if case == "unknown_response": navigator.response.clear()
     if case == "view_changed": navigator.response_rotations["pan"] = np.diag([-1., 1., -1.])
+    if case == "prediction_refused":
+        navigator.motion_prediction = lambda *_: None
     target = [.04 if case == "near" else .5]
     navigator.motion_feedback_target = lambda: ([np.cos(target[0]), np.sin(target[0]), 0.], 12.)
     observer = SimpleNamespace(closed=False, latest=None, command=1)
@@ -536,7 +537,7 @@ def test_following_can_continue_original_velocity_before_acceleration_settles(mo
         plans.append(feedback(context))
     assert plans[0] is None
     assert observer.latest["feedback_first_frame_age_seconds"] == pytest.approx(.42 if case == "stale" else .12)
-    if case != "continue":
+    if case not in {"continue", "prediction_refused"}:
         assert plans[1] is None
         return
     plan = plans[1]
@@ -672,7 +673,8 @@ def test_velocity_preparation_observes_frames_without_feedback_or_extra_commands
     observed = []
     async def pulse(axis, direction, duration, **options):
         assert (axis, direction, duration) == ("pan", 1, .6)
-        assert set(options) == {"frame_observer", "expected_frame"}
+        assert set(options) == {"frame_observer", "expected_frame", "preserve_probe_replay"}
+        assert options["preserve_probe_replay"] is True
         assert options["expected_frame"] is scanner.last_frame
         observer = options["frame_observer"].__self__
         observed.append(observer)

@@ -3963,6 +3963,31 @@ class _Scan:
                     velocity_updates.append(entry)
                     update_operation = asyncio.create_task(issue_velocity_update(plan, entry))
 
+        async def await_motion_observation(awaitable, *, poll_completed=True):
+            observation = asyncio.create_task(awaitable)
+            try:
+                # Learned recovery can take longer than a user's retarget.
+                # Keep cancellation responsive while the CPU work runs;
+                # neither cancelling its Future nor using its old result
+                # would stop that worker safely.
+                # Capture and diagnostics use this same feedback path.
+                while not observation.done():
+                    await asyncio.wait({observation}, timeout=0.025)
+                    if poll_completed or not observation.done():
+                        self._check(budget=not self.returning)
+                        poll_motion_feedback()
+                return observation.result()
+            except BaseException:
+                start_stop(
+                    "observation_interrupted"
+                    if diagnostic.value.get("command_outcome") == "accepted"
+                    else "attempt_cleanup"
+                )
+                # Stop may execute now, but another physical operation must
+                # wait until this observer has drained and cleanup completes.
+                await asyncio.shield(asyncio.gather(observation, return_exceptions=True))
+                raise
+
         try:
             while time.monotonic() < observation_deadline:
                 self._check(budget=not self.returning)
@@ -3983,10 +4008,10 @@ class _Scan:
                     diagnostic.value["budget_hit"] = "total"
                     break
                 try:
-                    frame = await asyncio.wait_for(
+                    frame = await await_motion_observation(asyncio.wait_for(
                         self.camera.frame(timeout_s=min(3.0, remaining)),
                         timeout=remaining,
-                    )
+                    ), poll_completed=False)
                 except TimeoutError:
                     diagnostic.value["budget_hit"] = "total"
                     break
@@ -4039,32 +4064,12 @@ class _Scan:
                     # Start bounded localization before stability work ages the frame.
                     # This is a movement-window image, not arrival evidence.
                     offer_motion_frame(frame)
-                observation = asyncio.create_task(asyncio.to_thread(
+                last_result = await await_motion_observation(asyncio.to_thread(
                     self._observation, detector, frame, self.last_pose if stopped and target is not None else None
                 ))
-                try:
-                    # Learned recovery can take longer than a user's retarget.
-                    # Keep cancellation responsive while the CPU work runs;
-                    # neither cancelling its Future nor using its old result
-                    # would stop that worker safely.
-                    while not observation.done():
-                        await asyncio.wait({observation}, timeout=0.025)
-                        self._check(budget=not self.returning)
-                        poll_motion_feedback()
-                    last_result = observation.result()
-                except BaseException:
-                    start_stop(
-                        "observation_interrupted"
-                        if diagnostic.value.get("command_outcome") == "accepted"
-                        else "attempt_cleanup"
-                    )
-                    # Stop may execute now, but another physical operation must
-                    # wait until this observer has drained and cleanup completes.
-                    await asyncio.shield(asyncio.gather(observation, return_exceptions=True))
-                    raise
-                await asyncio.to_thread(
+                await await_motion_observation(asyncio.to_thread(
                     diagnostic.frame, frame, last_result, wait_seconds=now - wait_start, pose=self.last_pose
-                )
+                ), poll_completed=False)
                 if last_result.get("has_motion_transition"):
                     diagnostic.value.setdefault(
                         "first_motion_transition_seconds", time.monotonic() - start

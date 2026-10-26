@@ -1,5 +1,21 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Feedback durante captura e diagnóstico — 26/10/2026
+
+O scanner consulta o mesmo feedback visual durante as esperas pela próxima imagem,
+pela análise de estabilidade e pela preparação do diagnóstico. Atualização de
+velocidade, parada, expiração do alvo e cancelamento mantêm o caminho compartilhado.
+Falhas iniciam Stop e drenam a tarefa pendente antes de permitir outra operação.
+Não há controlador adicional, aumento de duração ou relaxamento de frescor.
+Uma previsão de velocidade recusada não é tratada como alvo parado: não gera
+atualização ou renovação de velocidade; o comando já aceito continua sujeito ao
+prazo e às condições de parada existentes. Uma previsão dentro da tolerância de
+centro exige nova observação parada, limitada a duas renovações de imagem. Somente
+a posição observada pode certificar chegada; a previsão não é erro de resolução.
+A reprodução local cobre as três esperas, atrasos de alvo e localização, aquisição
+nas duas direções e recusa de chegada apenas prevista. Não certifica latência
+física ou seguimento de alvos móveis.
+
 ## Sondagem durante retorno com capacidade atual — 25/10/2026
 
 Uma sondagem longa solicitada na qualificação pode ocorrer uma única vez durante

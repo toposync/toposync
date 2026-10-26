@@ -1415,7 +1415,7 @@ class VisualNavigator:
             if self.following_seconds is not None and rate is not None and predicted is not None:
                 control = self._following_control(ray, geometry, rate,
                     time.monotonic() - record["frame_received_monotonic"])
-                if (float(control["desired_rate"] @ rate["rate"]) > 0
+                if control is not None and (float(control["desired_rate"] @ rate["rate"]) > 0
                         or self._bidirectional_response_qualified(axis)):
                     return None
             return "visual_feedback_direction_changed"
@@ -1461,6 +1461,9 @@ class VisualNavigator:
         target_rate = np.zeros(2)
         target_age = 0.
         prediction = self.motion_prediction(geometry, None) if self.motion_prediction else None
+        if self.motion_prediction is not None and prediction is None:
+            # Unknown target velocity cannot justify braking as if the target were stationary.
+            return None
         if prediction is not None:
             forecast = prediction[0]
             target_rate = (self._error(forecast["ray"], geometry) - error) / forecast["horizon_seconds"]
@@ -1609,6 +1612,8 @@ class VisualNavigator:
                     now - record["frame_received_monotonic"]) if renewal else {
                         "target_rate": np.zeros(2), "control_error": error,
                         "correction_seconds": remaining, "desired_rate": -.8 * error / remaining}
+                if control is None:
+                    return None
                 target_rate, control_error = control["target_rate"], control["control_error"]
                 correction_seconds, desired_rate = control["correction_seconds"], control["desired_rate"]
                 factor = float(desired_rate @ rate) / float(rate @ rate)
@@ -2212,6 +2217,7 @@ class VisualNavigator:
         self.scanner.checkpoint["navigation_target_observations"] = observations
         cycle_seconds = 0.
         initial_target_refreshed = False
+        prediction_refreshes = 0
         velocity_evidence = None
 
         def target_is_current() -> bool:
@@ -2350,7 +2356,15 @@ class VisualNavigator:
                 # Arrival also waits for target measurement after the motor/localization cycle.
                 forecast = self._predict_target(motion, located, maximum_error_pixels, cycle_seconds + measurement_seconds)
             if forecast is not None:
-                candidate, measured = forecast
+                candidate, predicted_measurement = forecast
+                if predicted_measurement["center_error_pixels"] <= maximum_error_pixels:
+                    # A forecast inside the deadband is neither a resolution failure nor observed arrival.
+                    prediction_refreshes += 1
+                    if prediction_refreshes > 2:
+                        raise PanoramaCaptureError("visual_arrival_unconfirmed")
+                    self.scanner.last_frame = await self.scanner.refresh_stopped_frame()
+                    continue
+                measured = predicted_measurement
                 prediction = {**candidate, "motion_cycle_seconds": cycle_seconds, "measurement_seconds": measurement_seconds}
                 target = np.asarray(candidate["ray"])
                 error = self._error(target, located)

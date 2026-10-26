@@ -1,5 +1,11 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Imagem selecionada para diagnóstico entre detecções
+
+O operador de atenção pode reter uma única imagem cinza da ocorrência selecionada por dispositivo, limitada a 960 pixels por eixo e validade de 1 segundo. Captura, sequência, publicação, fonte e geometria do recorte vinculam os pixels à observação; candidatos enfileirados não retêm imagens. Troca, encerramento, pausa e expiração liberam a referência. O recorte é comparado no mesmo retângulo de suporte real, sem tratar preenchimento preto como cena.
+
+O navegador encaminha essa referência ao observador visual existente. A imagem de origem é fixada na entrada do quadro, antes da localização; o observador conserva apenas um quadro em trabalho e um pendente. A pose é publicada antes da medição de fluxo bidirecional. Resultados `target_flow` são diagnósticos privados limitados ao diário existente; não renovam a observação do detector, não atualizam previsão ou comando, não entram no rastro e não certificam identidade, visibilidade ou chegada. Falha opcional não invalida a pose nem substitui Stop/retorno. O quadro seguinte precisa ser nativo da mesma fonte; transformação desconhecida é recusada. A ponte ainda precisa de contraste em pessoas reais e validação de deriva antes de conduzir o motor. Não constitui aceite físico de tracking nem de Zoom.
+
 ## Evidência do primeiro seguimento — 26/10/2026
 
 O replay da primeira janela de seguimento possui uma vaga própria, preservada

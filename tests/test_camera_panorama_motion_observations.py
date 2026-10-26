@@ -898,3 +898,109 @@ def test_visual_rate_preserves_both_interval_endpoints(monkeypatch, gap):
     assert measured["rate"] == pytest.approx(measured["comparison_rate"], abs=1e-10)
     records[1]["capture_evidence"]["sequence"] = -1
     assert measured["comparison_capture_evidence"][1]["sequence"] == 2
+
+
+@pytest.mark.parametrize("outcome", ["measured", "failure", "closed"])
+def test_target_diagnostic_never_delays_pose_publication_or_certifies_arrival(monkeypatch, outcome):
+    import json
+
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: 10.0)
+    entered, release = threading.Event(), threading.Event()
+    records = []
+
+    def measure(frame, *, now):
+        entered.set()
+        assert release.wait(2)
+        if outcome == "failure":
+            raise ValueError("private data must not escape")
+        return {
+            "status": "measured",
+            "identity_verified": False,
+            "source_displacement_pixels": [4.0, 2.0],
+        }
+
+    async def scenario():
+        observer = navigation.MotionFrameObservations(
+            localizer(), records, 1, target_image_provider=lambda: SimpleNamespace(measure=measure)
+        )
+        observer.offer(frame())
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert observer.latest is records[0] and "frame_geometry" in observer.latest
+        assert "target_flow" not in observer.latest
+        if outcome == "closed":
+            closer = asyncio.create_task(observer.close())
+            await asyncio.sleep(0)
+            assert observer.closed and not closer.done()
+        release.set()
+        await observer.worker
+        await observer.close()
+        if outcome == "closed":
+            await closer
+
+    asyncio.run(scenario())
+    assert records[0]["status"] == "localized" and records[0]["arrival_verified"] is False
+    if outcome == "closed":
+        assert "target_flow" not in records[0]
+    else:
+        diagnostic = records[0]["target_flow"]
+        assert diagnostic["status"] == ("measured" if outcome == "measured" else "unavailable")
+        assert "private data" not in json.dumps(diagnostic)
+
+
+def test_target_seed_is_pinned_before_localization_can_outlast_a_detection(monkeypatch):
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: 10.0)
+    entered, release = threading.Event(), threading.Event()
+    records, measured = [], []
+    seed = [
+        SimpleNamespace(
+            measure=lambda frame, **kwargs: measured.append("original") or {"status": "measured"}
+        )
+    ]
+    model = localizer()
+    original = model.locate
+
+    def locate(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return original(*args, **kwargs)
+
+    model.locate = locate
+
+    async def scenario():
+        observer = navigation.MotionFrameObservations(
+            model, records, 1, target_image_provider=lambda: seed[0]
+        )
+        observer.offer(frame())
+        assert await asyncio.to_thread(entered.wait, 2)
+        seed[0] = SimpleNamespace(
+            measure=lambda frame, **kwargs: measured.append("newer") or {"status": "measured"}
+        )
+        release.set()
+        await observer.worker
+        await observer.close()
+
+    asyncio.run(scenario())
+    assert measured == ["original"]
+
+
+def test_failed_seed_provider_does_not_escape_offer_or_invalidate_pose(monkeypatch):
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: 10.0)
+    records = []
+
+    def provider():
+        raise RuntimeError("private source details")
+
+    async def scenario():
+        observer = navigation.MotionFrameObservations(
+            localizer(), records, 1, target_image_provider=provider
+        )
+        observer.offer(frame())
+        await observer.worker
+        await observer.close()
+
+    asyncio.run(scenario())
+    assert records[0]["status"] == "localized"
+    assert records[0]["target_flow"] == {
+        "status": "unavailable",
+        "reason": "target_image_provider_unavailable",
+    }

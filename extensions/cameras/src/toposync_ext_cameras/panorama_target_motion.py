@@ -121,3 +121,91 @@ class TargetMotion:
             "horizon_seconds": horizon, "observation_age_seconds": age,
             "cycle_seconds": cycle_seconds, "sequence": last[0],
             "timing_basis": "source_publication", "physical_capture_verified": False}
+
+
+class TargetImageSeed:
+    """One exact detector image; short-lived flow evidence, never target identity."""
+
+    def __init__(self, image, geometry, framing):
+        import cv2
+        from copy import deepcopy
+        from toposync.runtime.pipelines.image_geometry import geometry_matrix
+
+        self.framing = deepcopy(framing)
+        width, height = geometry["source_size"]
+        scale = min(1., 960 / width, 960 / height)
+        self.size = (round(width * scale), round(height * scale))
+        self.scale = np.array([(self.size[0]-1)/(width-1), (self.size[1]-1)/(height-1)])
+        matrix = np.diag([*self.scale, 1.]) @ geometry_matrix(geometry, image.shape[1], image.shape[0])
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        self.gray = cv2.warpPerspective(gray, matrix, self.size)
+        support = cv2.warpPerspective(np.full(gray.shape, 255, np.uint8), matrix, self.size,
+                                      flags=cv2.INTER_NEAREST)
+        # Missing crop pixels are not black scene pixels: compare the same real support rectangle.
+        self.region = cv2.boundingRect(support)
+        support = cv2.erode(support, np.ones((21, 21), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        box = np.asarray(framing["bbox01"]).reshape(2, 2) * (np.asarray(self.size)-1)
+        mask = np.zeros_like(self.gray)
+        lower, upper = np.ceil(box[0]+4).astype(int), np.floor(box[1]-4).astype(int)
+        if np.all(upper > lower):
+            mask[lower[1]:upper[1]+1, lower[0]:upper[0]+1] = 255
+        x, y, width, height = self.region
+        self.gray = self.gray[y:y+height, x:x+width].copy()
+        mask = cv2.bitwise_and(mask, support)[y:y+height, x:x+width]
+        points = cv2.goodFeaturesToTrack(self.gray, 80, .01, 4, mask=mask)
+        self.points = np.empty((0, 2), np.float32) if points is None else points.reshape(-1, 2)
+        self.gray.flags.writeable = False
+        self.points.flags.writeable = False
+
+    def measure(self, frame, *, now):
+        """Diagnostic only: do not feed this estimate into observed world trails."""
+        import cv2
+        from .processing.panorama_correspondences import track_image_points
+
+        seed = self.framing
+        capture = frame.get("capture_evidence") or {}
+        result = {"kind": "visual_target_flow", "identity_verified": False,
+            "subject_visibility_verified": False, "arrival_verified": False,
+            "seed_sequence": seed["sequence"], "sequence": capture.get("sequence"),
+            "seed_capture_evidence": {key: seed[key] for key in ("capture_instance", "generation", "sequence", "published_at")},
+            "camera_id": seed["camera_id"], "source_id": seed["source_id"], "seed_bbox01": seed["bbox01"],
+            "seeded_points": len(self.points), "status": "unavailable"}
+        if (any(capture.get(key) != seed[key] for key in ("capture_instance", "generation"))
+                or type(capture.get("sequence")) is not int or capture["sequence"] <= seed["sequence"]):
+            return result | {"reason": "target_frame_identity_mismatch"}
+        published = capture.get("published_at")
+        if (type(published) not in (int, float) or not math.isfinite(published)
+                or not seed["published_at"] < published <= now
+                or not 0 <= now-seed["published_at"] <= 1):
+            return result | {"reason": "target_image_expired"}
+        image = frame.get("image")
+        if (not isinstance(image, np.ndarray) or image.dtype != np.uint8 or image.ndim not in (2, 3)
+                or image.shape[:2] != (seed["source_height"], seed["source_width"])):
+            return result | {"reason": "target_source_geometry_changed"}
+        geometry = frame.get("image_geometry")
+        if geometry is not None:
+            from toposync.runtime.pipelines.image_geometry import geometry_matrix
+            try:
+                matrix = geometry_matrix(geometry, image.shape[1], image.shape[0])
+                if (geometry.get("capture_evidence") != capture
+                        or geometry["source_size"] != [seed["source_width"], seed["source_height"]]
+                        or not np.array_equal(matrix, np.eye(3)) or geometry.get("valid_domains")):
+                    raise ValueError("Navigation frame is not a native full-source image")
+            except (ValueError, TypeError, KeyError):
+                return result | {"reason": "target_source_geometry_changed"}
+        if len(self.points) < 8:
+            return result | {"reason": "target_texture_insufficient"}
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        current = cv2.warpPerspective(gray, np.diag([*self.scale, 1.]), self.size)
+        x, y, width, height = self.region
+        current = current[y:y+height, x:x+width]
+        following, valid = track_image_points(self.gray, current, self.points, .75)
+        count = int(valid.sum())
+        result.update(retained_points=count, retained_ratio=count/len(self.points))
+        if count < 8 or count/len(self.points) < .6:
+            return result | {"reason": "target_flow_inconsistent"}
+        displacement = np.median(following[valid]-self.points[valid], axis=0) / self.scale
+        return result | {"status": "measured", "reason": "identity_requires_detector",
+            "source_displacement_pixels": displacement.tolist(),
+            "publication_interval_seconds": published-seed["published_at"],
+            "seed_age_seconds": now-seed["published_at"], "physical_capture_verified": False}

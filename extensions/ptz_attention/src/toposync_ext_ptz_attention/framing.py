@@ -98,6 +98,39 @@ def observe_framing(packet, bbox, target: AttentionTarget | None) -> FramingObse
                         packet.payload.get("capture_evidence"), member_event_ids)
 
 
+def target_image_seed(packet, observation, *, now):
+    """Retain only pixels bound to the selected, current detector observation."""
+    if (observation is None or observation.panorama is None or observation.member_event_ids
+            or not 0 <= now-observation.published_at <= 1):
+        return None
+    reference = frame_reference(packet)
+    expected = observation.model_dump(mode="json")
+    if reference is None or any(reference.get(key) != expected[key] for key in
+            ("source_id", "capture_instance", "generation", "sequence", "published_at")):
+        return None
+    if reference.get("device_id") != observation.camera_id:
+        return None
+    name, image = resolve_image_artifact_for_data(packet, input_artifact_name=None)
+    artifact = packet.artifacts.get(name)
+    if artifact is None or len(getattr(image, "shape", ())) not in (2, 3):
+        return None
+    original = artifact.metadata.get("image_geometry")
+    if not isinstance(original, dict) or original.get("capture_evidence") != packet.payload.get("capture_evidence"):
+        return None
+    geometry = inspection_geometry(original, image.shape[1], image.shape[0], reference)
+    if geometry is None or geometry["source_size"] != [observation.source_width, observation.source_height]:
+        return None
+    import cv2
+    import numpy as np
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
+        return None
+    from toposync_ext_cameras.panorama_target_motion import TargetImageSeed
+    try:
+        return TargetImageSeed(image, geometry, expected)
+    except (ValueError, TypeError, KeyError, cv2.error):
+        return None
+
+
 def _observe_box(reference, geometry, bbox, mapping, capture, member_event_ids=()) -> FramingObservation | None:
     try:
         import numpy as np

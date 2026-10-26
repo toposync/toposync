@@ -119,6 +119,7 @@ class _DeviceRuntime:
     command_started_monotonic: float | None = None
     navigation_task: asyncio.Task | None = None
     navigation_progress: dict | None = None
+    target_image: tuple[str, Any] | None = None
     capture_owner_id: str = ""
     capture_open_task: asyncio.Task | None = None
     motion_epoch: int | str | None = None
@@ -336,7 +337,24 @@ class PtzAttentionController:
         # Refresh before the adapter's 30-second metadata validity expires.
         self._preparations[profile.ptz_device_id] = (task, now + 15)
 
-    async def submit_intent(self, intent: AttentionIntent) -> None:
+    async def submit_intent(self, intent: AttentionIntent, *, observation_packet: Packet | None = None) -> None:
+        await self._submit_intent(intent)
+        profile = self.store.get_profile(intent.profile_id)
+        if profile is None or not profile.follow_view_updates:
+            return
+        runtime = self._runtime_for(profile)
+        selected = runtime.events.get(runtime.active_key)
+        if (observation_packet is None or selected is None or selected.intent.key != intent.key
+                or runtime.state not in {"ACQUIRING", "FOLLOWING", "FOCUSED"}
+                or selected.intent.framing_observation != intent.framing_observation
+                or not selected.open or selected.following_invalid_reason):
+            return
+        from .framing import target_image_seed
+        seed = target_image_seed(observation_packet, intent.framing_observation, now=self._clock())
+        # One selected image per device, never one image per queued occurrence.
+        runtime.target_image = (intent.key, seed) if seed is not None else None
+
+    async def _submit_intent(self, intent: AttentionIntent) -> None:
         profile = self.store.get_profile(intent.profile_id)
         if profile is None:
             self._record_missing_profile(intent)
@@ -1173,6 +1191,9 @@ class PtzAttentionController:
     async def _evaluate(
         self, profile: AttentionProfile, runtime: _DeviceRuntime, now: float
     ) -> None:
+        if runtime.target_image is not None and (runtime.target_image[0] != runtime.active_key
+                or not 0 <= self._clock()-runtime.target_image[1].framing["published_at"] <= 1):
+            runtime.target_image = None
         if runtime.state == "RETURNING" and runtime.manual_return_deadline_monotonic is not None:
             if now >= runtime.manual_return_deadline_monotonic:
                 await self._fault(profile, runtime, "manual_return_timeout")
@@ -1652,6 +1673,17 @@ class PtzAttentionController:
                             raise RuntimeError("following_target_unqualified")
                         return destination.panorama.model_dump(mode="json")
                     options["target_provider"] = latest_target
+                    def latest_image():
+                        target = latest_target()
+                        retained = runtime.target_image
+                        if (retained is None or retained[0] != tracked.intent.key
+                                or runtime.active_key != tracked.intent.key
+                                or retained[1].framing != target.get("framing")
+                                or not 0 <= self._clock()-retained[1].framing["published_at"] <= 1):
+                            runtime.target_image = None
+                            return None
+                        return retained[1]
+                    options["target_image_provider"] = latest_image
                     submitted_command = runtime.command_id
                     def progress_observer(value):
                         if runtime.command_id == submitted_command and runtime.command_event_key == tracked.intent.key:
@@ -2954,6 +2986,8 @@ class PtzAttentionController:
         state: ControllerState,
         _duration_now: float,
     ) -> None:
+        if state not in {"ACQUIRING", "FOLLOWING", "FOCUSED"}:
+            runtime.target_image = None
         if runtime.state != state:
             runtime.state = state
             runtime.state_since = self._clock()

@@ -298,7 +298,7 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             capture_evidence=(packet.payload["capture_evidence"] if profile.follow_view_updates
                               and isinstance(packet.payload.get("capture_evidence"), dict) else None),
         )
-        await self.controller.submit_intent(intent)
+        await self.controller.submit_intent(intent, observation_packet=packet)
         if lifecycle == "close":
             self._event_types.pop(event_id, None)
         return []

@@ -1781,3 +1781,74 @@ async def test_verify_only_rejects_a_pointing_target_before_opening_camera():
         await service._visual_operation_with_pinned_reference(None, bound_job(), {'ray':[1,0,0]}, verify_return_only=True)
     assert failure.value.code == 'invalid_target'
     service.camera_factory.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["same", "source", "sequence", "extent", "none"])
+async def test_target_image_provider_is_bound_to_the_observed_destination_without_changing_arrival(
+    monkeypatch, change
+):
+    from copy import deepcopy
+    import json
+
+    service, job, _ = framing_service(monkeypatch)
+    destination = subject_destination(job)
+    framing = deepcopy(destination["framing"])
+    if change == "source":
+        framing["source_id"] = "zoom"
+    if change == "sequence":
+        framing["sequence"] += 1
+    if change == "extent":
+        framing["bbox01"] = [0.1, 0.1, 0.2, 0.2]
+    seed = None if change == "none" else SimpleNamespace(framing=framing)
+
+    async def aim(request, current, target, **options):
+        assert options["target_image_provider"]() is (seed if change == "same" else None)
+        assert options["target_provider"]() == destination["framing"]["panorama"]["center_ray"]
+        return {}, {
+            "target_ray": destination["framing"]["panorama"]["center_ray"],
+            "verified": True,
+        }
+
+    service._visual_operation_with_pinned_reference.side_effect = aim
+    result = await service.navigate_attention(
+        destination=destination,
+        lease_id="attention",
+        fence=7,
+        command_id="command",
+        target_provider=lambda: destination,
+        target_image_provider=lambda: seed,
+    )
+    assert result["destination"] == destination
+    json.dumps(result)
+
+
+@pytest.mark.anyio
+async def test_image_diagnostic_does_not_advance_the_control_observation(monkeypatch):
+    service, job, _ = framing_service(monkeypatch)
+    first = subject_destination(job)
+    latest = [first]
+    second = subject_destination(
+        job, sequence=2, published_at=1000.2, anchor=[0.6, 0, 0.8], center=[0.6, 0.8, 0]
+    )
+    seed = SimpleNamespace(framing=second["framing"])
+
+    async def aim(request, current, target, **options):
+        assert options["target_observation_provider"]()["sequence"] == 1
+        latest[0] = second
+        assert options["target_image_provider"]() is seed
+        assert options["target_observation_provider"]()["sequence"] == 1
+        assert options["target_provider"]() == [0.6, 0.8, 0]
+        assert options["target_observation_provider"]()["sequence"] == 2
+        return {}, {"target_ray": [0.6, 0.8, 0], "verified": True}
+
+    service._visual_operation_with_pinned_reference.side_effect = aim
+    result = await service.navigate_attention(
+        destination=first,
+        lease_id="attention",
+        fence=7,
+        command_id="command",
+        target_provider=lambda: latest[0],
+        target_image_provider=lambda: seed,
+    )
+    assert result["destination"] == second

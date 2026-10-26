@@ -1600,6 +1600,7 @@ class PanoramaService:
         velocity_probe: dict[str, Any] | None = None,
         target_provider: Callable[[], list[float]] | None = None,
         target_observation_provider: Callable[[], dict | None] | None = None,
+        target_image_provider: Callable[[], Any] | None = None,
         following_observer: Callable[[dict], None] | None = None,
         response_preparation: dict | None = None,
         verify_return_only: bool = False,
@@ -1897,6 +1898,7 @@ class PanoramaService:
                         **({"target_provider": target_provider} if target_provider is not None else {}),
                         **({"target_observation_provider": target_observation_provider} if target_observation_provider is not None else {}),
                         **({"target_motion": target_motion} if target_motion is not None else {}),
+                        **({"target_image_provider": target_image_provider} if target_image_provider is not None else {}),
                         **({"following_observer": following_observer} if following_observer is not None else {}))
                     if response_preparation is not None:
                         # Reuse the qualified local probe and the same verified home path.
@@ -2717,12 +2719,14 @@ class PanoramaService:
     async def navigate_attention(self, *, destination: dict, lease_id: str, fence: int,
                                  command_id: str, returning: bool = False, prepare_response: bool = False,
                                  target_provider: Callable[[], dict] | None = None,
+                                 target_image_provider: Callable[[], Any] | None = None,
                                  observation_timeout_seconds: float = 2.0,
                                  progress_observer: Callable[[dict], None] | None = None,
                                  command_reservation: Callable[[], dict | None] | None = None) -> dict:
         if (not isinstance(destination, dict) or not isinstance(lease_id, str) or not lease_id.strip()
                 or type(fence) is not int or fence < 1 or not isinstance(command_id, str) or not command_id.strip()
                 or (command_reservation is not None and not callable(command_reservation))
+                or (target_image_provider is not None and (not callable(target_image_provider) or target_provider is None or returning))
                 or type(returning) is not bool or type(prepare_response) is not bool
                 or (prepare_response and not returning)
                 or type(observation_timeout_seconds) not in (int, float) or not .5 <= observation_timeout_seconds <= 5
@@ -2803,9 +2807,8 @@ class PanoramaService:
                 # Body directions are not ground positions; only the anchor is projected to the map.
                 return rays[0].tolist()
 
-            def current_ray() -> list[float]:
+            def checked_target() -> tuple[dict, list[float]]:
                 from .panorama_capture import PanoramaCaptureError
-                nonlocal reached
                 try:
                     updated = target_provider() if target_provider is not None else reached
                 except RuntimeError:
@@ -2831,9 +2834,19 @@ class PanoramaService:
                             or (observed["sequence"] > previous["sequence"] and observed["published_at"] <= previous["published_at"])
                             or (observed["sequence"] == previous["sequence"] and observed != previous)):
                         raise PanoramaCaptureError("tracking_capture_epoch_changed")
-                vector = destination_ray(updated)
+                return updated, destination_ray(updated)
+
+            def current_ray() -> list[float]:
+                nonlocal reached
+                updated, vector = checked_target()
                 reached = copy.deepcopy(updated)
                 return vector
+
+            def current_image():
+                updated, _ = checked_target()
+                seed = target_image_provider()
+                # Diagnostics validate the same binding without changing the navigation destination.
+                return seed if seed is not None and seed.framing == updated.get("framing") else None
 
             def current_observation() -> dict | None:
                 framing = reached.get("framing")
@@ -2871,6 +2884,7 @@ class PanoramaService:
                 borrowed_control={"lease_id": lease_id, "fence": fence}, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
                 **({"target_provider": current_ray, "target_observation_provider": current_observation} if follows_observation else {}),
                 **({"following_observer": following_progress} if progress_observer is not None else {}),
+                **({"target_image_provider": current_image} if target_image_provider is not None else {}),
                 **({"response_preparation": response_preparation} if prepare_response else {}),
                 **({"command_reservation": command_reservation} if command_reservation is not None else {}))
             final = await self.services.call("cameras.control.snapshot", camera_id=camera_id,

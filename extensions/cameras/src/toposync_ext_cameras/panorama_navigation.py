@@ -1002,8 +1002,9 @@ class MotionFrameObservations:
     and work. Close drains the worker before its localizer can be released.
     """
 
-    def __init__(self, localizer: Any, records: list[dict], command: int):
+    def __init__(self, localizer: Any, records: list[dict], command: int, target_image_provider=None):
         self.localizer, self.records, self.command = localizer, records, command
+        self.target_image_provider = target_image_provider
         self.pending = None
         self.latest = None
         self.qualified_rate = None
@@ -1036,6 +1037,12 @@ class MotionFrameObservations:
                         "motion_observation_offered_monotonic": now}
         if frame.get("image_geometry") is not None:
             self.pending["image_geometry"] = deepcopy(frame["image_geometry"])
+        if self.target_image_provider is not None:
+            try:
+                # Pin the seed before localization can outlast another detector update.
+                self.pending["target_image_seed"] = self.target_image_provider()
+            except Exception:
+                self.pending["target_image_unavailable"] = True
         if self.worker is None or self.worker.done():
             self.worker = asyncio.create_task(self._run())
 
@@ -1083,6 +1090,21 @@ class MotionFrameObservations:
                 self.latest = record
                 self.records.append(record)
                 del self.records[:-32]
+            # Publish pose first; optional pixel diagnostics cannot withhold feedback.
+            if self.target_image_provider is not None and not self.closed:
+                try:
+                    seed = frame.get("target_image_seed")
+                    if frame.get("target_image_unavailable"):
+                        record["target_flow"] = {"status": "unavailable", "reason": "target_image_provider_unavailable"}
+                    if seed is not None:
+                        started_flow = time.monotonic()
+                        flow = await asyncio.to_thread(lambda: seed.measure(frame, now=time.time()))
+                        flow["measurement_elapsed_seconds"] = time.monotonic()-started_flow
+                        if not self.closed:
+                            record["target_flow"] = flow
+                except Exception:
+                    if not self.closed:
+                        record["target_flow"] = {"status": "unavailable", "reason": "target_image_measurement_failed"}
 
     async def close(self) -> None:
         self.closed = True
@@ -1104,6 +1126,7 @@ class VisualNavigator:
                  stable_frame_observer: Callable[[dict], None] | None = None):
         self.scanner, self.localizer = scanner, localizer
         self.stable_frame_observer = stable_frame_observer
+        self.target_image_provider = None
         self.commands = 0
         self.maximum_commands = min(MAXIMUM_NAVIGATION_COMMANDS, maximum_commands)
         self.command_reservation: Callable[[], dict | None] | None = None
@@ -1739,7 +1762,7 @@ class VisualNavigator:
         if self.localizer is not None and (self.dispatch_guard is not None or self.motion_feedback_target is not None
                 or self.scanner.checkpoint.get("navigation_step", {}).get("kind") == "velocity_qualification"):
             motion_observations = MotionFrameObservations(self.localizer,
-                self.scanner.checkpoint.setdefault("navigation_motion_observations", []), self.commands)
+                self.scanner.checkpoint.setdefault("navigation_motion_observations", []), self.commands, self.target_image_provider)
         previous_guard = None
         if self.dispatch_guard is not None:
             previous_guard = self.scanner.camera.dispatch_guard
@@ -2176,6 +2199,7 @@ class VisualNavigator:
         self, ray: Any, *, maximum_error_pixels: float = MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
         target_provider: Callable[[], list[float]] | None = None,
         target_observation_provider: Callable[[], dict | None] | None = None,
+        target_image_provider: Callable[[], Any] | None = None,
         following_observer: Callable[[dict], None] | None = None,
         target_motion: TargetMotion | None = None,
         velocity_probe: dict[str, Any] | None = None,
@@ -2185,6 +2209,7 @@ class VisualNavigator:
         if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             raise PanoramaCaptureError("invalid_arrival_limit")
         self.following_observer = following_observer
+        self.target_image_provider = target_image_provider
         self.following_capture = None
         motion = target_motion if target_motion is not None else TargetMotion()
 

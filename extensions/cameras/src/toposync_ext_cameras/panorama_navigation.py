@@ -1005,6 +1005,7 @@ class MotionFrameObservations:
     def __init__(self, localizer: Any, records: list[dict], command: int, target_image_provider=None):
         self.localizer, self.records, self.command = localizer, records, command
         self.target_image_provider = target_image_provider
+        self.target_inputs = None
         self.pending = None
         self.latest = None
         self.qualified_rate = None
@@ -1098,13 +1099,41 @@ class MotionFrameObservations:
                         record["target_flow"] = {"status": "unavailable", "reason": "target_image_provider_unavailable"}
                     if seed is not None:
                         started_flow = time.monotonic()
-                        flow = await asyncio.to_thread(lambda: seed.measure(frame, now=time.time()))
+                        flow = await asyncio.to_thread(lambda: seed.measure(frame, now=time.time(),
+                            retain_inputs=(lambda inputs: self._retain_target_inputs(inputs, record.get("frame_geometry")))
+                            if self.target_inputs is None else None))
                         flow["measurement_elapsed_seconds"] = time.monotonic()-started_flow
                         if not self.closed:
                             record["target_flow"] = flow
                 except Exception:
                     if not self.closed:
                         record["target_flow"] = {"status": "unavailable", "reason": "target_image_measurement_failed"}
+
+    def _retain_target_inputs(self, records, frame_geometry=None) -> None:
+        if not self.closed and self.target_inputs is None:
+            self.target_inputs = [(pixels.copy(), deepcopy(record)) for pixels, record in records]
+            current = self.target_inputs[1][1]
+            if isinstance(frame_geometry, dict) and all(
+                    frame_geometry.get("capture_evidence", {}).get(key) == value
+                    for key, value in current["capture_evidence"].items()):
+                current["frame_geometry"] = deepcopy(frame_geometry)
+
+    async def preserve_target_inputs(self, scanner) -> dict | None:
+        inputs, self.target_inputs = self.target_inputs, None
+        if inputs is None:
+            return None
+        if not self.closed or self.worker is not None and not self.worker.done() or scanner.physical_state != "stopped":
+            return {"replay_unavailable": "control_not_stopped"}
+        from .panorama_scan import _AttemptDiagnostic
+        attempt = _AttemptDiagnostic("target_flow")
+        attempt.value.update(outcome="diagnostic_only", navigation_command=self.command, frame_count=len(inputs))
+        try:
+            for pixels, record in inputs:
+                attempt.retain_pixels(pixels, record)
+            await scanner._preserve_replay(attempt)
+        except Exception:
+            return {"replay_unavailable": "target_input_write_failed"}
+        return {key: attempt.value[key] for key in ("replay_id", "replay_unavailable", "replay_truncated") if key in attempt.value}
 
     async def close(self) -> None:
         self.closed = True
@@ -1829,6 +1858,9 @@ class VisualNavigator:
                 try:
                     await motion_observations.close()
                 finally:
+                    target_replay = await motion_observations.preserve_target_inputs(self.scanner)
+                    if target_replay is not None:
+                        self.trace[-1]["target_flow_replay"] = target_replay
                     # Later commands rotate the shared history; keep bounded evidence of this command.
                     retained = [item for item in motion_observations.records if item["command"] == motion_observations.command]
                     self.trace[-1]["retained_motion_observations"] = deepcopy(retained)

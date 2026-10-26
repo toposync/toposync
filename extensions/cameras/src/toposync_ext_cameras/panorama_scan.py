@@ -951,37 +951,32 @@ class _AttemptDiagnostic:
         self.last_receive, self.last_media, self.last_generation = received, media, generation
         if self.value["kind"] == "movement" and isinstance(frame.get("image"), np.ndarray):
             gray = _gray(frame["image"])
-            encoded_ok, encoded = cv2.imencode(".png", gray, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-            if encoded_ok and self.replay_bytes + encoded.nbytes <= MAX_REPLAY_BYTES and len(self.replay) < 256:
-                evidence = {key: frame["capture_evidence"][key] for key in (
-                    "capture_instance", "generation", "sequence", "published_at",
-                    "received_monotonic", "physical_timestamp_verified", "captured_monotonic",
-                ) if key in (frame.get("capture_evidence") or {})}
-                height, width = frame["image"].shape[:2]
-                geometry = image_geometry(width, height, evidence)
-                horizontal, vertical = width / gray.shape[1], height / gray.shape[0]
-                # Preserve the actual resize, including rounded height and pixel centres.
-                geometry.update(image_size=list(gray.shape[::-1]), to_source=[
-                    [horizontal, 0, (horizontal - 1) / 2],
-                    [0, vertical, (vertical - 1) / 2], [0, 0, 1],
-                ])
-                self.replay.append((encoded, {
-                    "capture_evidence": evidence,
-                    "image_geometry": geometry,
-                    "observed_seconds": now - self.start,
-                    "received_monotonic": received,
-                    "media_time": media,
-                    "sequence": frame.get("sequence"),
-                    "generation": generation,
-                    "physical_timestamp_verified": frame.get("physical_timestamp_verified", False),
-                    "pose": {key: _finite(pose.get(key)) for key in (
-                        "pan", "tilt", "zoom", "native_pan", "native_tilt",
-                    )} if pose else None,
-                    "result": dict(self.value["last_result"]),
-                }))
-                self.replay_bytes += encoded.nbytes
-            else:
-                self.value["replay_truncated"] = True
+            evidence = {key: frame["capture_evidence"][key] for key in (
+                "capture_instance", "generation", "sequence", "published_at",
+                "received_monotonic", "physical_timestamp_verified", "captured_monotonic",
+            ) if key in (frame.get("capture_evidence") or {})}
+            height, width = frame["image"].shape[:2]
+            geometry = image_geometry(width, height, evidence)
+            horizontal, vertical = width / gray.shape[1], height / gray.shape[0]
+            # Preserve the actual resize, including rounded height and pixel centres.
+            geometry.update(image_size=list(gray.shape[::-1]), to_source=[
+                [horizontal, 0, (horizontal - 1) / 2],
+                [0, vertical, (vertical - 1) / 2], [0, 0, 1],
+            ])
+            self.retain_pixels(gray, {
+                "capture_evidence": evidence,
+                "image_geometry": geometry,
+                "observed_seconds": now - self.start,
+                "received_monotonic": received,
+                "media_time": media,
+                "sequence": frame.get("sequence"),
+                "generation": generation,
+                "physical_timestamp_verified": frame.get("physical_timestamp_verified", False),
+                "pose": {key: _finite(pose.get(key)) for key in (
+                    "pan", "tilt", "zoom", "native_pan", "native_tilt",
+                )} if pose else None,
+                "result": dict(self.value["last_result"]),
+            })
         if "samples" in self.value:
             state = result.get("state")
             sample = {
@@ -1013,6 +1008,15 @@ class _AttemptDiagnostic:
                 # Deterministic thinning retains the initial and latest frame.
                 # Elapsed coordinates preserve the resulting uneven intervals.
                 self.value["samples"] = samples[:1] + samples[1:-1:2] + samples[-1:]
+
+    def retain_pixels(self, gray: np.ndarray, record: dict) -> None:
+        """Share bounded, lossless private retention without changing frame telemetry."""
+        encoded_ok, encoded = cv2.imencode(".png", gray, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        if encoded_ok and self.replay_bytes + encoded.nbytes <= MAX_REPLAY_BYTES and len(self.replay) < 256:
+            self.replay.append((encoded, record))
+            self.replay_bytes += encoded.nbytes
+        else:
+            self.value["replay_truncated"] = True
 
     def telemetry(self) -> dict | None:
         if self.value["kind"] != "movement":
@@ -2322,15 +2326,21 @@ class _Scan:
 
     async def _preserve_replay(self, attempt: _AttemptDiagnostic, *, correction_failed: bool = False) -> None:
         """Persist only after Stop; never put private images in public telemetry."""
-        outcome = ("correction-failed" if correction_failed else
+        outcome = ("target-flow" if attempt.value["kind"] == "target_flow" else
+                   "correction-failed" if correction_failed else
                    "qualification" if attempt.value.get("qualification_probe") else
                    "following" if attempt.value.get("following_window_seconds") else
                    "accepted" if attempt.value["outcome"] == "capture_stable" else "rejected")
         # Ordinary preparation must not consume the bounded probe evidence quota.
         # Reserve one bounded replay for a failure identified after settling.
         # Preparation must also leave a diagnostic slot for the first following window.
-        limit = 1 if outcome in {"correction-failed", "following"} else MAX_REPLAYS_PER_OUTCOME
+        limit = 1 if outcome in {"correction-failed", "following", "target-flow"} else MAX_REPLAYS_PER_OUTCOME
+        if outcome == "target-flow" and (len(attempt.replay) != 2 or attempt.value.get("replay_truncated")):
+            attempt.value["replay_unavailable"] = "target_input_pair_incomplete"
+            return
         if not attempt.replay or len({path.stem for path in self.directory.glob(f"replay-{outcome}-*")}) >= limit:
+            if outcome == "target-flow":
+                attempt.value["replay_unavailable"] = "outcome_quota"
             return
         identifier = f"replay-{outcome}-{uuid.uuid4().hex}"
 
@@ -2347,10 +2357,11 @@ class _Scan:
 
             records = [record for _, record in attempt.replay]
             metadata = {
-                "version": 1, "analysis_width": ANALYSIS_WIDTH,
+                "version": 1, "analysis_width": (records[0]["image_geometry"]["image_size"][0]
+                    if outcome == "target-flow" else ANALYSIS_WIDTH),
                 "started_monotonic": attempt.start,
                 "complete": not attempt.value.get("replay_truncated", False),
-                "scope": "consumed_frames_not_all_decoder_frames",
+                "scope": "target_flow_input_pair" if outcome == "target-flow" else "consumed_frames_not_all_decoder_frames",
                 "attempt": attempt.finish(), "frames": records,
             }
             # PNG bytes in memory do not bound the decoded ZIP_STORED output.
@@ -2360,6 +2371,12 @@ class _Scan:
             retained = []
             try:
                 with self.replay_storage_guard() as available:
+                    if outcome == "target-flow" and available is not None:
+                        required = metadata_reserve + 4096 + sum(
+                            cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE).nbytes + 1024 for encoded, _ in attempt.replay)
+                        if required > available:
+                            attempt.value["replay_unavailable"] = "storage_budget"
+                            return False
                     # Decode one lossless diagnostic at a time, keeping the same NPZ
                     # replay format without a second uncompressed frame collection.
                     # Store without a second compression pass: serialization runs after

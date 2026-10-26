@@ -1,5 +1,11 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Replay privado do par usado pelo fluxo do alvo
+
+O observador pode conservar o primeiro par de rasters realmente comparados pelo fluxo: imagem selecionada e quadro seguinte, com pontos, captura, geometria da região e hash dos pixels. A retenção não reconstrói a imagem do detector a partir de um quadro posterior. Usa o gravador de replay existente após Stop e drenagem, com uma vaga `target-flow` e o mesmo limite global de armazenamento. O par exige espaço integral; recusa por memória, disco ou vaga ocupada preserva evidências anteriores.
+
+O escopo `target_flow_input_pair` e `complete=true` significam apenas dois insumos recuperáveis. Não provam identidade, visibilidade, trajetória completa, associação correta ou êxito físico. O replay não muda direção, predição, rastro ou orçamento do motor. A largura registrada é a da região efetivamente medida, e `image_geometry` mantém sua transformação para a fonte. Fonte única permanece o caminho básico.
+
 ## Imagem selecionada para diagnóstico entre detecções
 
 O operador de atenção pode reter uma única imagem cinza da ocorrência selecionada por dispositivo, limitada a 960 pixels por eixo e validade de 1 segundo. Captura, sequência, publicação, fonte e geometria do recorte vinculam os pixels à observação; candidatos enfileirados não retêm imagens. Troca, encerramento, pausa e expiração liberam a referência. O recorte é comparado no mesmo retângulo de suporte real, sem tratar preenchimento preto como cena.

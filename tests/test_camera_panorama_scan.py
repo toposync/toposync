@@ -11623,7 +11623,8 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
 
     class DelayedPose:
 
-        def __init__(self, localizer, records, command):
+        def __init__(self, localizer, records, command, target_image_provider=None):
+            assert target_image_provider is None, "This simulator measures pose delay, not target pixel flow"
             self.command, self.records, self.closed, self.qualified_rate = (command, records, False, None)
             self.pending = self.processing = self._latest = None
 
@@ -11647,6 +11648,10 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
 
         async def close(self):
             self.closed = True
+
+        async def preserve_target_inputs(self, scanner):
+            assert self.closed
+            return None
     monkeypatch.setattr(nav, 'MotionFrameObservations', DelayedPose)
     result = {}
 

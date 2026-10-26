@@ -157,7 +157,7 @@ class TargetImageSeed:
         self.gray.flags.writeable = False
         self.points.flags.writeable = False
 
-    def measure(self, frame, *, now):
+    def measure(self, frame, *, now, retain_inputs=None):
         """Diagnostic only: do not feed this estimate into observed world trails."""
         import cv2
         from .processing.panorama_correspondences import track_image_points
@@ -199,6 +199,22 @@ class TargetImageSeed:
         current = cv2.warpPerspective(gray, np.diag([*self.scale, 1.]), self.size)
         x, y, width, height = self.region
         current = current[y:y+height, x:x+width]
+        if retain_inputs is not None:
+            from copy import deepcopy
+            import hashlib
+            to_source = [[1/self.scale[0], 0, x/self.scale[0]],
+                         [0, 1/self.scale[1], y/self.scale[1]], [0, 0, 1]]
+            records = []
+            for role, pixels, evidence in (("target_seed", self.gray, result["seed_capture_evidence"]),
+                    ("target_current", current, {key: capture[key] for key in result["seed_capture_evidence"]})):
+                records.append((pixels, {"role": role, "capture_evidence": deepcopy(evidence),
+                    "image_geometry": {"source_size": [seed["source_width"], seed["source_height"]],
+                        "image_size": list(pixels.shape[::-1]), "to_source": to_source,
+                        "capture_evidence": deepcopy(evidence)},
+                    "pixels_sha256": hashlib.sha256(pixels.tobytes()).hexdigest(),
+                    "physical_capture_verified": False}))
+            records[0][1].update(framing=deepcopy(seed), points=self.points.tolist())
+            retain_inputs(records)
         following, valid = track_image_points(self.gray, current, self.points, .75)
         count = int(valid.sum())
         result.update(retained_points=count, retained_ratio=count/len(self.points))

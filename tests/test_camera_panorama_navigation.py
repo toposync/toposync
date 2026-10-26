@@ -4219,3 +4219,105 @@ def test_navigation_does_not_extrapolate_first_response_after_stationary_reversa
     navigator.stationary_durations[(axis, sign)] = .15
     with pytest.raises(Planned):
         asyncio.run(navigator.aim([1, 0, 0]))
+
+
+@pytest.mark.parametrize("case", ["ready", "deferred", "expired", "view_changed", "one_direction", "insufficient", "moving", "failed_probe", "moving_target"])
+def test_return_aim_probes_once_at_current_capacity_then_reobserves_arrival(monkeypatch, case):
+    import toposync_ext_cameras.panorama_navigation as navigation
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: 10.)
+    lens = {"width": 960, "height": 540, "fx": 560., "fy": 560., "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(capabilities={"velocity_supported": True, "axes": {"pan": True}},
+        checkpoint={}, last_frame={"capture_evidence": {}}, physical_state="moving" if case == "moving" else "stopped")
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []}, target_reference=lambda _: reference)
+    pulses, probes, measurements = [], [], []
+    probe = {"axis": "pan", "direction": 1, "speed": .1, "duration_seconds": 1.}
+
+    class Navigator(VisualNavigator):
+        async def locate(self):
+            return {**reference, "reference_id": "reference"}
+
+        def _error(self, *_):
+            return self.error.copy()
+
+        async def _target_measurement(self, *_):
+            measurements.append((len(probes), self.error.copy()))
+            pixels = np.tan(self.error) * 560
+            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)), "analysis_width": 960}
+
+        async def _pulse(self, axis, amount, **kwargs):
+            assert scanner.physical_state == "stopped"
+            self.commands += 1
+            assert self.commands <= self.maximum_commands
+            self.trace.append({"axis": axis, "amount": amount})
+            pulses.append((len(probes), amount))
+            self.error += np.array([-.2, 0.]) * amount
+            self.last_pulse_stationary = False
+            self.last_pulse_match = {"verified": True, "support_scope": "distributed_scene", "inliers": 405,
+                "overlap": .98, "source_features": 600, "target_features": 590,
+                "analysis_size": [960, 540], "displacement": max(3., abs(amount) * 112)}
+
+        async def qualify_velocity(self, **values):
+            assert values == probe and not probes
+            assert scanner.physical_state == "stopped"
+            assert self._bidirectional_response_qualified("pan")
+            assert self._retained_pulse_limit("pan", await self.locate()) >= 1.
+            probes.append(self.commands)
+            if case == "failed_probe":
+                raise PanoramaCaptureError("visual_response_unavailable")
+            self.commands += 1
+            # A successful probe is not arrival: the original destination must be reacquired.
+            self.error = np.array([-.08, 0.])
+            return {**probe, "response_qualified": True}
+
+    navigator = Navigator(scanner, localizer, maximum_commands=8)
+    navigator.error = np.array([-.1 if case == "deferred" else 0., 0.])
+    navigator.response["pan"] = np.array([-.2, 0.])
+    navigator.direction_responses = {("pan", 1): (.6, np.array([-.12, 0.])), ("pan", -1): (.6, np.array([.12, 0.]))}
+    if case in {"deferred", "one_direction"}:
+        navigator.direction_responses.pop(("pan", -1))
+    navigator.pulse_capacity["pan"] = {"limit_seconds": .8 if case == "insufficient" else 1.2,
+        "observed_monotonic": -301. if case == "expired" else 9.,
+        "rotation_matrix": np.diag([-1., 1., -1.]) if case == "view_changed" else np.eye(3),
+        "response": navigator.response["pan"].copy(), "pixel_budget": 150.}
+    navigator.pulse_limits["pan"] = 1.2
+    options = {"target_provider": lambda: [1, 0, 0]} if case == "moving_target" else {}
+    if case in {"ready", "deferred"}:
+        result = asyncio.run(navigator.aim([1, 0, 0], velocity_probe=probe, **options))
+        assert len(probes) == 1 and probes[0] == (1 if case == "deferred" else 0)
+        assert pulses[-1][0] == 1 and measurements[-1][0] == 1
+        assert result["measurement"]["center_error_pixels"] <= 12
+        assert result["velocity_probe"] == {**probe, "response_qualified": True}
+        assert result["commands"] == len(pulses) + 1
+    else:
+        with pytest.raises(PanoramaCaptureError):
+            asyncio.run(navigator.aim([1, 0, 0], velocity_probe=probe, **options))
+        assert not pulses
+        assert len(probes) == (1 if case == "failed_probe" else 0)
+
+
+@pytest.mark.parametrize("failure", ["expires_before_probe", "budget"])
+def test_probe_during_aim_rechecks_capacity_and_spends_same_command_budget(monkeypatch, failure):
+    import toposync_ext_cameras.panorama_navigation as navigation
+    clock = [10.]
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: clock[0])
+    lens = {"width": 960, "height": 540, "fx": 560., "fy": 560., "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(checkpoint={}, last_frame={"received_monotonic": 10.}, physical_state="stopped", _pulse=AsyncMock())
+    navigator = VisualNavigator(scanner, SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []}, target_reference=lambda _: reference))
+    navigator.response["pan"] = np.array([-.2, 0.])
+    navigator.direction_responses = {("pan", 1): (.6, np.array([-.12, 0.])), ("pan", -1): (.6, np.array([.12, 0.]))}
+    navigator.pulse_capacity["pan"] = {"limit_seconds": 1.2, "observed_monotonic": 10.,
+        "rotation_matrix": np.eye(3), "response": navigator.response["pan"].copy(), "pixel_budget": 150.}
+    async def locate():
+        if failure == "expires_before_probe" and navigator.locate.await_count == 3:
+            clock[0] += 301.
+        return {**reference, "reference_id": "reference"}
+    navigator.locate = AsyncMock(side_effect=locate)
+    if failure == "budget":
+        navigator.commands = navigator.maximum_commands
+    expected = "visual_response_unavailable" if failure == "expires_before_probe" else "visual_navigation_budget_exhausted"
+    with pytest.raises(PanoramaCaptureError, match=expected):
+        asyncio.run(navigator.aim([1, 0, 0], velocity_probe={"axis": "pan", "direction": 1, "speed": .1, "duration_seconds": 1.}))
+    scanner._pulse.assert_not_awaited()
+    assert not navigator.trace

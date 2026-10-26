@@ -1829,6 +1829,7 @@ class PanoramaService:
                 if qualification_home is not None:
                     stages = []
                     velocity_evidence = None
+                    probe_during_return = velocity_probe is not None and velocity_probe["duration_seconds"] > MAXIMUM_NAVIGATION_PULSE_SECONDS
                     for label, destination, tolerance in (
                         ("home", qualification_home, MAXIMUM_LIVE_CENTER_ERROR_PIXELS),
                         ("arrival", target, MAXIMUM_LIVE_CENTER_ERROR_PIXELS),
@@ -1836,7 +1837,10 @@ class PanoramaService:
                     ):
                         started = time.monotonic()
                         await approach_native_reference(destination["ray"])
-                        observed = await navigator.aim(destination["ray"], maximum_error_pixels=tolerance)
+                        observed = await navigator.aim(destination["ray"], maximum_error_pixels=tolerance,
+                            **({"velocity_probe": velocity_probe} if label == "return" and probe_during_return else {}))
+                        if label == "return" and probe_during_return:
+                            velocity_evidence = observed.pop("velocity_probe")
                         stage_filename = f"check-{uuid.uuid4().hex}.jpg"
                         okay, encoded = await asyncio.to_thread(cv2.imencode, ".jpg", scanner.last_frame["image"])
                         if not okay:
@@ -1853,7 +1857,7 @@ class PanoramaService:
                         # view, before the existing final restoration. A distant
                         # arrival can invalidate that local model on the way home.
                         probe_stage = "return" if velocity_probe is not None and velocity_probe["speed"] == .1 else "arrival"
-                        if label == probe_stage and velocity_probe is not None:
+                        if label == probe_stage and velocity_probe is not None and not probe_during_return:
                             velocity_evidence = await navigator.qualify_velocity(**velocity_probe)
                             job["_attention_trial"]["velocity_probe"] = velocity_evidence
                             self._save(job)
@@ -1897,7 +1901,9 @@ class PanoramaService:
                         for name in response_fields:
                             getattr(navigator, name).clear()
                         response_observed = None
-                        probe_request = response_preparation
+                        # Cleared calibration cannot authorize replaying a previously measured long pulse.
+                        probe_request = {**response_preparation, "duration_seconds": min(
+                            response_preparation["duration_seconds"], MAXIMUM_NAVIGATION_PULSE_SECONDS)}
                         preparations = []
                         for attempt in range(2):
                             probe = await navigator.qualify_velocity(**probe_request)

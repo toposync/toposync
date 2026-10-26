@@ -1,5 +1,20 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Sondagem durante retorno com capacidade atual — 25/10/2026
+
+Uma sondagem longa solicitada na qualificação pode ocorrer uma única vez durante
+o retorno, enquanto a câmera está parada e a capacidade visual vigente e os dois
+sentidos autorizam sua duração. O mesmo navegador revalida antes de atuar, consome
+o orçamento compartilhado e exige reenquadramento do destino depois da sondagem.
+Não se aplica a alvos dinâmicos; chamadas sem sondagem e sondagens curtas mantêm
+o caminho existente. Capacidade histórica ou vencida não autoriza movimento.
+
+Na preparação posterior, limpar a calibração exige começar pelo pulso básico
+limitado, mesmo que a qualificação anterior tenha medido um pulso longo. Somente
+a capacidade recém-medida pode autorizar a extensão já existente. Retorno, Stop
+e tratamento de falhas permanecem obrigatórios. Software não certifica taxa
+física, seguimento de caminhada, Zoom ou outras câmeras.
+
 ## Contrato de sondagem com capacidade existente — 25/10/2026
 
 A qualificação aceita solicitar até 1,2 segundo na velocidade padrão 0,1,

@@ -2163,7 +2163,10 @@ class VisualNavigator:
         target_observation_provider: Callable[[], dict | None] | None = None,
         following_observer: Callable[[dict], None] | None = None,
         target_motion: TargetMotion | None = None,
+        velocity_probe: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if velocity_probe is not None and target_provider is not None:
+            raise PanoramaCaptureError("invalid_velocity")
         if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             raise PanoramaCaptureError("invalid_arrival_limit")
         self.following_observer = following_observer
@@ -2207,6 +2210,7 @@ class VisualNavigator:
         self.scanner.checkpoint["navigation_target_observations"] = observations
         cycle_seconds = 0.
         initial_target_refreshed = False
+        velocity_evidence = None
 
         def target_is_current() -> bool:
             if target_provider is None or np.allclose(read_target(), ray, atol=1e-7, rtol=0):
@@ -2216,6 +2220,14 @@ class VisualNavigator:
 
         while waypoints:
             located = await self.locate()
+            if (velocity_probe is not None and velocity_evidence is None
+                    and self.scanner.physical_state == "stopped"
+                    and self._bidirectional_response_qualified(velocity_probe["axis"])
+                    and self._retained_pulse_limit(velocity_probe["axis"], located) >= velocity_probe["duration_seconds"]):
+                # Fine corrections can consume this envelope; probe once while it is current, then reacquire arrival.
+                velocity_evidence = await self.qualify_velocity(**velocity_probe)
+                last_error = None
+                continue
             if target_provider is not None:
                 updated = np.asarray(read_target())
                 if not np.allclose(updated, ray, atol=1e-7, rtol=0):
@@ -2676,6 +2688,8 @@ class VisualNavigator:
             last_error = magnitude
         if final_measurement is None:
             raise PanoramaCaptureError("visual_arrival_unconfirmed")
+        if velocity_probe is not None and velocity_evidence is None:
+            raise PanoramaCaptureError("visual_response_unavailable")
         return {
             "verified": True,
             "kind": "visual_aim_verified",
@@ -2686,6 +2700,7 @@ class VisualNavigator:
             "frame_geometry": final_geometry,
             "commands": self.commands,
             "target_ray": np.asarray(ray).tolist(),
+            **({"velocity_probe": velocity_evidence} if velocity_evidence is not None else {}),
         }
 
 

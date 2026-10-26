@@ -64,7 +64,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "prepared_reference", "dynamic_reference_ignored", "cancel_initial_localization",
     "continuous_preparation", "continuous_preparation_cancelled", "cancel_cleanup", "failed_cleanup", "external_cancel_cleanup",
     "response_cancelled", "response_expired", "response_empty", "response_stop_failure", "response_control_failure",
-    "local_preparation", "local_preparation_native", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
+    "local_preparation", "local_preparation_long", "local_preparation_native", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
     "local_preparation_extension", "local_preparation_extension_degraded", "local_preparation_extension_cancelled",
     "local_preparation_extension_return_failed", "local_preparation_extension_rejected",
     "target_history", "target_history_changed", "target_history_expired", "return_boundary_jitter", "return_outside_limit"])
@@ -296,6 +296,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
                 assert navigator.response and navigator.commands == 1
             else:
                 assert not navigator.response and not navigator.probe_durations
+                assert kwargs['duration_seconds'] == .6
             if reuse == "local_preparation_cancelled" or (extending and reuse.endswith("extension_cancelled")):
                 raise module.asyncio.CancelledError()
             navigator.response["pan"] = np.array([.2, 0])
@@ -341,7 +342,8 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         {"ray": [0, 0, 1]}, borrowed_control={"lease_id": "attention", "fence": 7}, maximum_error_pixels=tolerance,
         **({"target_provider": current_target} if reuse.endswith("during_cleanup") or reuse == "dynamic_reference_ignored" else {}),
         **target_options,
-        **({"response_preparation": {"axis": "pan", "direction": 1, "speed": .1, "duration_seconds": .6}}
+        **({"response_preparation": {"axis": "pan", "direction": 1, "speed": .1,
+            "duration_seconds": 1.2 if reuse == "local_preparation_long" else .6}}
            if reuse.startswith("local_preparation") else {}))
     if reuse == "target_history_expired":
         with pytest.raises(HTTPException) as failure:
@@ -356,7 +358,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         assert not service._navigation_scanners
         return
     if reuse.startswith("local_preparation"):
-        if reuse in {"local_preparation", "local_preparation_extension", "local_preparation_native"}:
+        if reuse in {"local_preparation", "local_preparation_long", "local_preparation_extension", "local_preparation_native"}:
             _, evidence = await operation
             assert evidence["response_preparation"]["response_qualified"] is True
             if reuse.endswith('extension'):
@@ -1313,8 +1315,17 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
                 raise PanoramaCaptureError('visual_response_unavailable')
             if outcome == 'cancel':
                 raise asyncio.CancelledError()
-        return {'verified': True, 'kind': 'visual_aim_verified', 'commands': navigator.commands,
+        result = {'verified': True, 'kind': 'visual_aim_verified', 'commands': navigator.commands,
             'measurement': {'center_error_pixels': 1}}
+        if 'long' in outcome:
+            if len(destinations) == 3:
+                assert kwargs['velocity_probe'] == probe
+                result['velocity_probe'] = await navigator.qualify_velocity(**kwargs['velocity_probe'])
+            else:
+                assert 'velocity_probe' not in kwargs
+        else:
+            assert 'velocity_probe' not in kwargs
+        return result
 
     navigator.aim = AsyncMock(side_effect=aim)
     probe = {'axis': 'pan', 'direction': -1, 'speed': .2, 'duration_seconds': .24}

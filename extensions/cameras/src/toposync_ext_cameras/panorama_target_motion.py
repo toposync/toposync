@@ -126,12 +126,13 @@ class TargetMotion:
 class TargetImageSeed:
     """One exact detector image; short-lived flow evidence, never target identity."""
 
-    def __init__(self, image, geometry, framing):
+    def __init__(self, image, geometry, framing, *, frame_geometry=None):
         import cv2
         from copy import deepcopy
         from toposync.runtime.pipelines.image_geometry import geometry_matrix
 
         self.framing = deepcopy(framing)
+        self.frame_geometry = deepcopy(frame_geometry)
         width, height = geometry["source_size"]
         scale = min(1., 960 / width, 960 / height)
         self.size = (round(width * scale), round(height * scale))
@@ -157,7 +158,7 @@ class TargetImageSeed:
         self.gray.flags.writeable = False
         self.points.flags.writeable = False
 
-    def measure(self, frame, *, now, retain_inputs=None):
+    def measure(self, frame, *, now, retain_inputs=None, frame_geometry=None):
         """Diagnostic only: do not feed this estimate into observed world trails."""
         import cv2
         from .processing.panorama_correspondences import track_image_points
@@ -213,7 +214,8 @@ class TargetImageSeed:
                         "capture_evidence": deepcopy(evidence)},
                     "pixels_sha256": hashlib.sha256(pixels.tobytes()).hexdigest(),
                     "physical_capture_verified": False}))
-            records[0][1].update(framing=deepcopy(seed), points=self.points.tolist())
+            records[0][1].update(framing=deepcopy(seed), points=self.points.tolist(),
+                                 frame_geometry=deepcopy(self.frame_geometry))
             retain_inputs(records)
         following, valid = track_image_points(self.gray, current, self.points, .75)
         count = int(valid.sum())
@@ -223,5 +225,61 @@ class TargetImageSeed:
         displacement = np.median(following[valid]-self.points[valid], axis=0) / self.scale
         return result | {"status": "measured", "reason": "identity_requires_detector",
             "source_displacement_pixels": displacement.tolist(),
+            "camera_compensation": self._compensated_flow(following, valid, capture, frame_geometry),
             "publication_interval_seconds": published-seed["published_at"],
             "seed_age_seconds": now-seed["published_at"], "physical_capture_verified": False}
+
+    def _compensated_flow(self, following, valid, capture, current):
+        """Estimate per-point world direction changes; no identity or actuation authority."""
+        from .panorama_navigation import localized_axis_measurement
+        from .processing.panorama_mapping import image_pixel_to_ray, ray_to_image_pixel
+
+        unavailable = {"status": "unavailable", "reason": "target_pose_unqualified"}
+        origin = self.frame_geometry
+        if not isinstance(origin, dict) or not isinstance(current, dict):
+            return unavailable
+        try:
+            seed = self.framing
+            binding = {key: seed[key] for key in ("camera_id", "source_id")} | {
+                key: seed["panorama"][key] for key in ("source_artifact_id", "geometry_digest")}
+            if (any(not isinstance(value, str) or not value for value in binding.values())
+                    or origin.get("source_binding") != binding or current.get("source_binding") != binding):
+                return unavailable | {"reason": "target_pose_reference_mismatch"}
+            for geometry, evidence in ((origin, seed), (current, capture)):
+                provenance = geometry.get("capture_evidence")
+                if not isinstance(provenance, dict) or any(provenance.get(key) != evidence[key]
+                       for key in ("capture_instance", "generation", "sequence", "published_at")):
+                    return unavailable | {"reason": "target_pose_capture_mismatch"}
+                lens = geometry["lens"]
+                if ([lens["width"], lens["height"]] != [seed["source_width"], seed["source_height"]]
+                        or lens != origin["lens"]):
+                    return unavailable | {"reason": "target_pose_lens_changed"}
+                center = image_pixel_to_ray(lens["cx"], lens["cy"], lens,
+                                            rotation_matrix=geometry["rotation_matrix"])
+                if localized_axis_measurement(center, lens, geometry) is None:
+                    return unavailable
+            source_points = (self.points[valid] + self.region[:2]) / self.scale
+            current_points = (following[valid] + self.region[:2]) / self.scale
+            origin_rays = np.asarray([image_pixel_to_ray(*point, origin["lens"],
+                rotation_matrix=origin["rotation_matrix"]) for point in source_points])
+            current_rays = np.asarray([image_pixel_to_ray(*point, current["lens"],
+                rotation_matrix=current["rotation_matrix"]) for point in current_points])
+            static_pixels = [ray_to_image_pixel(ray, current["lens"],
+                rotation_matrix=current["rotation_matrix"]) for ray in origin_rays]
+            if any(point is None for point in static_pixels):
+                return unavailable | {"reason": "target_static_projection_outside"}
+            residuals = current_points - np.asarray(static_pixels)
+            residual = np.median(residuals, axis=0)
+            delta = np.median(current_rays-origin_rays, axis=0)
+            interval = capture["published_at"] - seed["published_at"]
+            return {"status": "estimated", "reason": "identity_requires_detector",
+                "source_residual_pixels": residual.tolist(),
+                "residual_spread_p95_pixels": float(np.percentile(np.linalg.norm(residuals-residual, axis=1), 95)),
+                "world_direction_delta": delta.tolist(),
+                "world_direction_rate_per_second": (delta/interval).tolist(),
+                "pose_validation_error_sum_pixels": sum(geometry["validation_p95_pixels"]
+                    * geometry["lens"]["width"] / geometry["analysis_width"] for geometry in (origin, current)),
+                "timing_basis": "source_publication", "identity_verified": False,
+                "physical_capture_verified": False, "control_eligible": False}
+        except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError):
+            return unavailable

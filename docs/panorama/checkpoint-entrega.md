@@ -1,5 +1,13 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Compensação diagnóstica do fluxo por pose
+
+A imagem selecionada pode conservar sua pose original, ligada à captura e à referência realmente carregada. O observador projeta cada correspondência com a lente e a pose da respectiva imagem, estimando deslocamento residual e variação de direção mundial. Captura, referência, lente ou qualidade incompatíveis recusam a compensação e preservam o diagnóstico de fluxo bruto. As duas poses e os pixels exatos permanecem recuperáveis pelo replay privado existente.
+
+A estimativa ainda não orienta o motor, renova identidade ou entra no rastro observado. O tempo usa publicação, não exposição certificada. A dispersão e a soma dos erros de validação das poses são diagnósticos, não um limite físico garantido. Testes com rotações conhecidas não certificam localização real, paralaxe, oclusão, Zoom ou seguimento de pessoas.
+
+O fluxo temporal limita níveis de pirâmide que deixariam menos de duas janelas no eixo curto da imagem. O modo explícito de deslocamento grande conserva a busca anterior. Limiares de correspondência e retenção permanecem; falta de suporte continua recusada.
+
 ## Replay privado do par usado pelo fluxo do alvo
 
 O observador pode conservar o primeiro par de rasters realmente comparados pelo fluxo: imagem selecionada e quadro seguinte, com pontos, captura, geometria da região e hash dos pixels. A retenção não reconstrói a imagem do detector a partir de um quadro posterior. Usa o gravador de replay existente após Stop e drenagem, com uma vaga `target-flow` e o mesmo limite global de armazenamento. O par exige espaço integral; recusa por memória, disco ou vaga ocupada preserva evidências anteriores.

@@ -3074,6 +3074,8 @@ class PanoramaService:
                         raise ValueError("Reconstruction geometry changed")
                     prepared = PanoramaLocalizer(
                         model, photographs, model_directory=self.root.parent / "panorama-matching-models")
+                    prepared.source_binding = {"camera_id": camera_id, "source_id": source_id,
+                        "source_artifact_id": binding["id"], "geometry_digest": key[1]}
                     # Optional causal records select only the direction of a
                     # short live probe. Missing legacy diagnostics grant no gain
                     # model and must not prevent viewing the reference.

@@ -1073,6 +1073,7 @@ class MotionFrameObservations:
                     ray = _rotation_basis(located["rotation_matrix"])[:, 2]
                     geometry = arrival_frame_geometry(frame, located, self.localizer.lens, ray)
                     if geometry is not None and not self.closed:
+                        geometry["source_binding"] = deepcopy(getattr(self.localizer, "source_binding", None))
                         record["frame_geometry"] = geometry
                         if frame.get("image_geometry") is not None:
                             record["image_geometry"] = deepcopy(frame["image_geometry"])
@@ -1100,6 +1101,7 @@ class MotionFrameObservations:
                     if seed is not None:
                         started_flow = time.monotonic()
                         flow = await asyncio.to_thread(lambda: seed.measure(frame, now=time.time(),
+                            frame_geometry=record.get("frame_geometry"),
                             retain_inputs=(lambda inputs: self._retain_target_inputs(inputs, record.get("frame_geometry")))
                             if self.target_inputs is None else None))
                         flow["measurement_elapsed_seconds"] = time.monotonic()-started_flow

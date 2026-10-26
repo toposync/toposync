@@ -908,7 +908,7 @@ def test_target_diagnostic_never_delays_pose_publication_or_certifies_arrival(mo
     entered, release = threading.Event(), threading.Event()
     records = []
 
-    def measure(frame, *, now, retain_inputs=None):
+    def measure(frame, *, now, retain_inputs=None, frame_geometry=None):
         entered.set()
         assert release.wait(2)
         if outcome == "failure":

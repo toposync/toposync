@@ -14,7 +14,11 @@ def track_image_points(previous: np.ndarray, current: np.ndarray, points: np.nda
     invalid = np.zeros(len(source), dtype=bool)
     if not len(source) or previous.shape != current.shape:
         return source.copy(), invalid
-    parameters = dict(winSize=(21, 21), maxLevel=4 if large_displacement else 3,
+    level = 4 if large_displacement else 3
+    # Temporal flow needs local context; wide-baseline anchors retain their coarse search.
+    while not large_displacement and level and min(previous.shape[:2]) / 2**level < 2 * 21:
+        level -= 1
+    parameters = dict(winSize=(21, 21), maxLevel=level,
                       criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01))
     following, status, _ = cv2.calcOpticalFlowPyrLK(
         previous, current, source.reshape(-1, 1, 2), None, **parameters)

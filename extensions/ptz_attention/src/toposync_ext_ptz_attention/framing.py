@@ -126,7 +126,24 @@ def target_image_seed(packet, observation, *, now):
         return None
     from toposync_ext_cameras.panorama_target_motion import TargetImageSeed
     try:
-        return TargetImageSeed(image, geometry, expected)
+        mapping = packet.payload.get("mapping")
+        mapping = mapping if isinstance(mapping, dict) else {}
+        located = mapping.get("visual_localization")
+        located = located if isinstance(located, dict) else {}
+        panorama = expected["panorama"]
+        pose = None
+        if (mapping.get("status") == "mapped" and mapping.get("pose_evidence") == "visual_frame_rotation"
+                and mapping.get("calibrated_view_id") == panorama["job_id"]
+                and mapping.get("composition_id") == panorama["composition_id"]
+                and mapping.get("panorama_revision") == located.get("revision") == panorama["revision"]
+                and located.get("capture_evidence") == packet.payload.get("capture_evidence")
+                and located.get("source_id") == observation.source_id
+                and all(located.get(key) == panorama[key] for key in ("source_artifact_id", "geometry_digest"))):
+            pose = {key: located.get(key) for key in ("capture_evidence", "lens", "rotation_matrix",
+                "analysis_width", "validation_matches", "validation_p95_pixels", "inlier_fraction", "reference_id")}
+            pose["source_binding"] = {key: expected[key] for key in ("camera_id", "source_id")} | {
+                key: panorama[key] for key in ("source_artifact_id", "geometry_digest")}
+        return TargetImageSeed(image, geometry, expected, frame_geometry=pose)
     except (ValueError, TypeError, KeyError, cv2.error):
         return None
 

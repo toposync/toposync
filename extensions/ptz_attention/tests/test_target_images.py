@@ -253,11 +253,48 @@ async def test_selected_image_reaches_navigation_and_is_released(finish):
         store.close()
 
 
-def test_untrackable_pixel_noise_is_refused_without_relaxing_flow_support():
+def test_translated_texture_is_measured_but_independent_noise_is_refused():
     packet = textured_packet()
     packet.artifacts["main"].data[:] = np.random.default_rng(1729).integers(
         0, 256, (101, 201, 3), np.uint8
     )
     seed = target_image_seed(packet, observation(packet), now=1000.0)
-    result = seed.measure(following_frame(packet), now=1000.2)
+    frame = following_frame(packet)
+    result = seed.measure(frame, now=1000.2)
+    assert result["status"] == "measured"
+    assert result["source_displacement_pixels"] == pytest.approx([4, 2], abs=0.001)
+    assert result["identity_verified"] is False
+    frame["image"] = np.random.default_rng(999).integers(0, 256, (101, 201, 3), np.uint8)
+    result = seed.measure(frame, now=1000.2)
     assert result["status"] == "unavailable" and result["reason"] == "target_flow_inconsistent"
+
+
+def test_original_pose_is_copied_from_the_same_selected_packet():
+    packet = textured_packet()
+    located = packet.payload["mapping"]["visual_localization"]
+    located.update(
+        analysis_width=201, validation_matches=20, validation_p95_pixels=0.2, inlier_fraction=0.9
+    )
+    framed = observation(packet)
+    seed = target_image_seed(packet, framed, now=1000.0)
+    assert seed.frame_geometry["capture_evidence"] == packet.payload["capture_evidence"]
+    assert seed.frame_geometry["source_binding"] == {
+        "camera_id": framed.camera_id,
+        "source_id": framed.source_id,
+        "source_artifact_id": "artifact",
+        "geometry_digest": "geometry",
+    }
+    located["rotation_matrix"][0][0] = 2
+    assert seed.frame_geometry["rotation_matrix"][0][0] == 1
+    located["capture_evidence"]["sequence"] += 1
+    rejected = target_image_seed(packet, framed, now=1000.0)
+    assert rejected is not None and rejected.frame_geometry is None
+
+
+@pytest.mark.parametrize("mapping", [[], {"visual_localization": []}])
+def test_malformed_origin_pose_does_not_invent_a_world_estimate(mapping):
+    packet = textured_packet()
+    framed = observation(packet)
+    packet.payload["mapping"] = mapping
+    seed = target_image_seed(packet, framed, now=1000.0)
+    assert seed is not None and seed.frame_geometry is None

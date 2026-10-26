@@ -71,7 +71,70 @@ def test_ffmpeg_http_capture_bounds_reads_and_samples_by_receipt_time(monkeypatc
         assert command.index("-use_wallclock_as_timestamps") < command.index("-i")
     else:
         assert "-use_wallclock_as_timestamps" not in command
-    assert command[command.index("-vf") + 1] == "fps=1.0"
+    assert command[command.index("-vf") + 1].startswith("select=")
+    assert command[command.index("-fps_mode") + 1] == "passthrough"
+
+
+@pytest.mark.parametrize(
+    "source_fps,target_fps,frame_count,timestamps,expected",
+    [
+        (5, 12, 5, None, list(range(5))),
+        (25, 25, 10, None, list(range(10))),
+        (25, 12, 25, None, None),
+        (25, 12.5, 25, None, None),
+        (25, 25, 4, "if(lt(N,2),N,N+48)", [0, 1, 2, 3]),
+        (25, 25, 6, "if(eq(N,2),1,if(lt(N,4),N,N-3))", [0, 1, 3, 4, 5]),
+        (25, 25, 4, "NAN", [0, 1, 2, 3]),
+    ],
+    ids=["low-rate", "same-rate", "downsample", "fractional-rate", "gap", "regression", "missing-time"],
+)
+def test_ffmpeg_sampling_never_synthesizes_observations(
+    monkeypatch, source_fps, target_fps, frame_count, timestamps, expected,
+):
+    """Exercise the production filter and MJPEG output with identifiable input images."""
+    from types import SimpleNamespace
+    import shutil
+    import subprocess
+    import toposync_ext_cameras.processing.frame_grabber as grabber
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("FFmpeg executable is required for capture sampling semantics")
+    commands = []
+    with monkeypatch.context() as patch:
+        def launch(args, **_kwargs):
+            commands.append(args)
+            return SimpleNamespace(stderr=None)
+        patch.setattr(grabber.subprocess, "Popen", launch)
+        reader = grabber.FfmpegFrameGrabber("rtsp://example/stream", target_fps=target_fps)
+        reader._start_process()
+        reader._stderr_thread.join(timeout=1)
+    output_args = commands[0][commands[0].index("-an"):]
+    if timestamps is not None:
+        index = output_args.index("-vf") + 1
+        output_args[index] = f"setpts='{timestamps}'," + output_args[index]
+    # Each grayscale frame encodes its source identity, independent of output timestamps.
+    values = [16 + index * 8 for index in range(frame_count)]
+    source = b"".join(bytes([value]) * (64 * 48) for value in values)
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "rawvideo",
+         "-pixel_format", "gray", "-video_size", "64x48", "-framerate", str(source_fps),
+         "-i", "pipe:0", *output_args],
+        input=source, capture_output=True, timeout=10, check=True,
+    )
+    identities = []
+    for part in result.stdout.split(b"\xff\xd9")[:-1]:
+        with Image.open(io.BytesIO(part + b"\xff\xd9")) as image:
+            value = image.convert("L").getpixel((32, 24))
+        nearest = min(range(frame_count), key=lambda index: abs(values[index] - value))
+        assert abs(values[nearest] - value) <= 2
+        identities.append(nearest)
+    assert len(set(identities)) == len(identities), identities
+    if expected is None:
+        assert 12 <= len(identities) <= 13
+        assert identities == sorted(identities)
+    else:
+        assert identities == expected
 
 
 @pytest.mark.parametrize("chunk_size", [3, 8192, 131072])

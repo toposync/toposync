@@ -1,5 +1,20 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Captura sem observações artificiais — 25/10/2026
+
+O capturador FFmpeg seleciona quadros de entrada sem duplicá-los para preencher a
+cadência solicitada. Lacunas, taxa baixa e timestamps regressivos/ausentes não
+viram cópias de uma observação antiga. O relógio interno do encoder JPEG é
+normalizado depois da seleção e descartado na saída; não certifica exposição.
+Recepção, publicação, identidade e geometria continuam no contrato existente.
+
+87 testes de captura/serviço/inicialização/hub passaram, incluindo sete cenários
+semânticos com FFmpeg real. Comparação sequencial A/B/A na Frente observou 38/0/50
+duplicatas consecutivas exatas; candidato final recebeu 228 quadros sem duplicatas,
+reinícios ou falhas de decodificação. Avisos de codec continuam registrados.
+Captura somente leitura, sem movimento ou recarga do backend principal. A mudança
+não certifica latência de atuação, enquadramento, Zoom, rastro ou seguimento móvel.
+
 ## Proveniência dos dois intervalos de taxa — 25/10/2026
 
 A taxa visual conserva os dois extremos de seu intervalo de comparação, inclusive

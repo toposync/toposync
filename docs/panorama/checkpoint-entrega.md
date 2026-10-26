@@ -1,5 +1,15 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Compensação relativa com a imagem exata do detector
+
+A semente visual conserva pontos distribuídos de fundo, fora da caixa do alvo e da margem de suporte do fluxo. Cada medição compara a mesma imagem original com o quadro atual; não encadeia orientações nem renova identidade. Correspondências que entram no envelope atual do alvo e sobreposições fixas são excluídas antes do ajuste compartilhado de rotação, com partição reservada e suporte geométrico inalterados.
+
+A alternativa relativa exige as duas poses globais qualificadas, mesma lente, capturas e referência. Só é usada se reduzir o escore de erro e concordar com a projeção global dentro do orçamento combinado. A orientação global publicada permanece intacta; método, rotação relativa, escore próprio e soma global ficam separados no diagnóstico. O consumidor verifica a conversão de escala do erro relativo antes de aplicá-lo à previsão existente. Os escores são critérios de engenharia, não limites probabilísticos garantidos.
+
+O ajuste compartilhado modela os dois primeiros coeficientes radiais. Lentes com outros coeficientes não nulos mantêm a compensação global; não são aproximadas silenciosamente. Falta de fundo distribuído, recorte material pequeno ou desacordo também conserva o caminho global qualificado. Perda do fluxo do alvo não pode ser substituída por movimento do fundo.
+
+O recorte em modo de movimento já preserva a imagem inteira e informa a região de inferência. A semente existente aproveita esses pixels; nenhum decoder, captura paralela ou cache global foi acrescentado. O replay limitado conserva também os pontos de fundo para reprodução. Testes com fundo/alvo independentes exercitam previsão e feedback, mas o candidato ainda precisa de ensaio físico com pessoa, enquadramento e recuperação. Recortes de diagnóstico em quadros antigos não equivalem a detecções reais.
+
 ## Previsão curta refinada pelo fluxo compensado
 
 O navegador compartilhado pode refinar uma previsão já admitida do detector com a taxa visual compensada pelo movimento da câmera. A medição precisa partir da última captura e direção confirmadas, manter fonte, lente e referência, superar o ruído de pose e concordar com a trajetória recente. A divergência do refinamento somada ao escore de qualidade deve caber em metade da tolerância vigente. Esse escore é um critério de engenharia, não uma garantia probabilística de erro físico.

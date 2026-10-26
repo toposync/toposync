@@ -2222,7 +2222,20 @@ class VisualNavigator:
                 return candidate, decision | {"reason": "target_flow_expired"}
             rate = np.asarray(compensation["world_direction_rate_per_second"], dtype=float)
             residual = np.asarray(compensation["source_residual_pixels"], dtype=float)
-            scores = np.asarray([compensation["pose_validation_error_sum_pixels"],
+            camera_error = compensation["pose_validation_error_sum_pixels"]
+            if compensation.get("method") == "relative_background_rotation":
+                relative = compensation["relative_camera_motion"]
+                if not isinstance(relative, dict) or relative.get("status") != "estimated" or relative.get("admitted") is not True:
+                    return candidate, decision | {"reason": "target_flow_relative_unqualified"}
+                width = float(relative["analysis_width"])
+                if not 0 < width <= self.localizer.lens["width"]:
+                    return candidate, decision | {"reason": "target_flow_relative_unqualified"}
+                expected_error = float(relative["validation_p95_pixels"]) * self.localizer.lens["width"] / width
+                camera_error = compensation["camera_motion_error_pixels"]
+                if (not np.isclose(camera_error, expected_error, atol=1e-9, rtol=0)
+                        or not camera_error < compensation["pose_validation_error_sum_pixels"]):
+                    return candidate, decision | {"reason": "target_flow_relative_unqualified"}
+            scores = np.asarray([camera_error,
                 compensation["residual_spread_p95_pixels"], flow["flow_bidirectional_error_limit_source_pixels"]], dtype=float)
             if (rate.shape != (3,) or residual.shape != (2,) or scores.shape != (3,)
                     or not np.isfinite(np.r_[rate, residual, scores]).all() or np.any(scores < 0)

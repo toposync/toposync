@@ -5,6 +5,8 @@ import math
 
 import numpy as np
 
+_TARGET_FLOW_ERROR_PIXELS = .75
+
 
 class TargetMotion:
     def __init__(self):
@@ -155,8 +157,19 @@ class TargetImageSeed:
         mask = cv2.bitwise_and(mask, support)[y:y+height, x:x+width]
         points = cv2.goodFeaturesToTrack(self.gray, 80, .01, 4, mask=mask)
         self.points = np.empty((0, 2), np.float32) if points is None else points.reshape(-1, 2)
+        from .processing.panorama_stability import VisualStabilityDetector
+        background = VisualStabilityDetector()._corners(self.gray) if min(self.gray.shape) >= 21 else None
+        background = np.empty((0, 2), np.float32) if background is None else background.reshape(-1, 2)
+        if len(background):
+            pixels = background.astype(int)
+            supported = support[y:y+height, x:x+width][pixels[:, 1], pixels[:, 0]] > 0
+            # Exclude the target and a full half-window of optical-flow support.
+            outside = np.any((background + [x, y] < box[0]-11) | (background + [x, y] > box[1]+11), axis=1)
+            background = background[supported & outside]
+        self.background_points = background
         self.gray.flags.writeable = False
         self.points.flags.writeable = False
+        self.background_points.flags.writeable = False
 
     def measure(self, frame, *, now, retain_inputs=None, frame_geometry=None):
         """Measure flow without renewing target identity or observed world trails."""
@@ -165,7 +178,7 @@ class TargetImageSeed:
         from .processing.panorama_correspondences import track_image_points
 
         seed = self.framing
-        maximum_flow_error = .75
+        maximum_flow_error = _TARGET_FLOW_ERROR_PIXELS
         panorama = seed.get("panorama") or {}
         capture = frame.get("capture_evidence") or {}
         result = {"kind": "visual_target_flow", "identity_verified": False,
@@ -222,6 +235,7 @@ class TargetImageSeed:
                     "pixels_sha256": hashlib.sha256(pixels.tobytes()).hexdigest(),
                     "physical_capture_verified": False}))
             records[0][1].update(framing=deepcopy(seed), points=self.points.tolist(),
+                                 background_points=self.background_points.tolist(),
                                  frame_geometry=deepcopy(self.frame_geometry))
             retain_inputs(records)
         following, valid = track_image_points(self.gray, current, self.points, maximum_flow_error)
@@ -232,12 +246,45 @@ class TargetImageSeed:
         displacement = np.median(following[valid]-self.points[valid], axis=0) / self.scale
         return result | {"status": "measured", "reason": "identity_requires_detector",
             "source_displacement_pixels": displacement.tolist(),
-            "camera_compensation": self._compensated_flow(following, valid, capture, frame_geometry),
+            "camera_compensation": self._compensated_flow(following, valid, capture, frame_geometry, current_pixels=current),
             "publication_interval_seconds": published-seed["published_at"],
             "seed_age_seconds": now-seed["published_at"], "physical_capture_verified": False}
 
-    def _compensated_flow(self, following, valid, capture, current):
+    def _relative_camera_motion(self, current_pixels, following, valid):
+        """Fit distributed background from the exact fixed seed, never advance its pose."""
+        from .processing.panorama_correspondences import track_image_points, stationary_overlay_points
+        from .processing.panorama_localization import fit_frame_rotation, MINIMUM_MATCHES
+
+        unavailable = {"status": "unavailable", "reason": "target_background_support_insufficient"}
+        if current_pixels is None or len(self.background_points) < MINIMUM_MATCHES:
+            return unavailable
+        # The shared rotation fitter models only the first two radial coefficients.
+        if any(value != 0 for value in (self.frame_geometry["lens"].get("distortion") or [])[2:]):
+            return unavailable | {"reason": "target_relative_lens_unsupported"}
+        after, retained = track_image_points(self.gray, current_pixels, self.background_points, _TARGET_FLOW_ERROR_PIXELS)
+        box = (np.asarray(self.framing["bbox01"]).reshape(2, 2) * (np.asarray(self.size)-1)
+               - self.region[:2])
+        displacement = following[valid]-self.points[valid]
+        lower, upper = box[0]+displacement.min(axis=0)-11, box[1]+displacement.max(axis=0)+11
+        retained &= np.any((after < lower) | (after > upper), axis=1)
+        before, after = self.background_points[retained], after[retained]
+        overlay = stationary_overlay_points(before, after)
+        details = {}
+        fitted = fit_frame_rotation((after[~overlay]+self.region[:2])/self.scale,
+            (before[~overlay]+self.region[:2])/self.scale, self.frame_geometry["lens"],
+            self.frame_geometry["rotation_matrix"], details)
+        diagnostics = {key: value for key, value in details.items()
+            if key not in ("current", "reference", "holdout", "residual_pixels")}
+        diagnostics.update(tracked_points=int(retained.sum()), overlay_points=int(overlay.sum()))
+        if fitted is None:
+            return unavailable | {"fit": diagnostics}
+        return {"status": "estimated", "reason": "fixed_seed_background_rotation", "fit": diagnostics,
+            **{key: fitted[key] for key in ("rotation_matrix", "validation_p95_pixels", "analysis_width",
+                                           "validation_matches", "inlier_fraction")}}
+
+    def _compensated_flow(self, following, valid, capture, current, *, current_pixels=None):
         """Estimate per-point world direction changes; no identity or actuation authority."""
+        import cv2
         from .panorama_navigation import localized_axis_measurement
         from .processing.panorama_mapping import image_pixel_to_ray, ray_to_image_pixel
 
@@ -269,12 +316,28 @@ class TargetImageSeed:
             current_points = (following[valid] + self.region[:2]) / self.scale
             origin_rays = np.asarray([image_pixel_to_ray(*point, origin["lens"],
                 rotation_matrix=origin["rotation_matrix"]) for point in source_points])
-            current_rays = np.asarray([image_pixel_to_ray(*point, current["lens"],
-                rotation_matrix=current["rotation_matrix"]) for point in current_points])
             static_pixels = [ray_to_image_pixel(ray, current["lens"],
                 rotation_matrix=current["rotation_matrix"]) for ray in origin_rays]
             if any(point is None for point in static_pixels):
                 return unavailable | {"reason": "target_static_projection_outside"}
+            global_error = sum(geometry["validation_p95_pixels"] * geometry["lens"]["width"]
+                / geometry["analysis_width"] for geometry in (origin, current))
+            method, camera_error, rotation = "global_frame_poses", global_error, current["rotation_matrix"]
+            relative = self._relative_camera_motion(current_pixels, following, valid)
+            if relative["status"] == "estimated":
+                proposed = [ray_to_image_pixel(ray, current["lens"], rotation_matrix=relative["rotation_matrix"])
+                            for ray in origin_rays]
+                relative_error = relative["validation_p95_pixels"] * current["lens"]["width"] / relative["analysis_width"]
+                disagreement = (float(np.max(np.linalg.norm(np.asarray(proposed)-static_pixels, axis=1)))
+                                if all(point is not None for point in proposed) else None)
+                relative.update(global_disagreement_source_pixels=disagreement, admitted=False)
+                # This is a consistency budget, not an independent bound on physical error.
+                if disagreement is not None and relative_error < global_error and disagreement <= global_error+relative_error:
+                    method, camera_error, rotation = "relative_background_rotation", relative_error, relative["rotation_matrix"]
+                    static_pixels = proposed
+                    relative["admitted"] = True
+            current_rays = np.asarray([image_pixel_to_ray(*point, current["lens"], rotation_matrix=rotation)
+                                      for point in current_points])
             residuals = current_points - np.asarray(static_pixels)
             residual = np.median(residuals, axis=0)
             delta = np.median(current_rays-origin_rays, axis=0)
@@ -284,9 +347,9 @@ class TargetImageSeed:
                 "residual_spread_p95_pixels": float(np.percentile(np.linalg.norm(residuals-residual, axis=1), 95)),
                 "world_direction_delta": delta.tolist(),
                 "world_direction_rate_per_second": (delta/interval).tolist(),
-                "pose_validation_error_sum_pixels": sum(geometry["validation_p95_pixels"]
-                    * geometry["lens"]["width"] / geometry["analysis_width"] for geometry in (origin, current)),
+                "method": method, "camera_motion_error_pixels": camera_error,
+                "relative_camera_motion": relative, "pose_validation_error_sum_pixels": global_error,
                 "timing_basis": "source_publication", "identity_verified": False,
                 "physical_capture_verified": False, "control_eligible": False}
-        except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError):
+        except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError, np.linalg.LinAlgError, cv2.error):
             return unavailable

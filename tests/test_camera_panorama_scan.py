@@ -11500,8 +11500,9 @@ def test_live_observation_guard_is_preserved_by_each_scanner_transport(tmp_path,
     assert not any(name in _event_names(camera) for name in ("velocity", "relative", "absolute"))
 
 
+@pytest.mark.parametrize('qualification', [False, True])
 @pytest.mark.parametrize('failure', ['no_capacity', 'write', 'rename'])
-def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_evidence(tmp_path, monkeypatch, failure):
+def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_evidence(tmp_path, monkeypatch, failure, qualification):
     from contextlib import nullcontext
     camera = SimulatedCamera()
     scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
@@ -11513,6 +11514,7 @@ def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_e
     attempt = scan._AttemptDiagnostic('movement')
     attempt.frame(asyncio.run(camera.frame()), {'code': 'moving'})
     attempt.value['outcome'] = 'motion_not_observed'
+    attempt.value['qualification_probe'] = qualification
     if failure == 'write':
         monkeypatch.setattr(np.lib.format, 'write_array', lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('disk unavailable')))
     elif failure == 'rename':
@@ -11778,3 +11780,62 @@ def test_contextual_return_still_requires_requested_pixel_limit(tmp_path, monkey
     scanner.return_comparator = AsyncMock(return_value={'verified': True, 'overlap': .99, 'displacement': displacement})
     asyncio.run(scanner._validate_return(frame['image'], frame, maximum_error_pixels=12))
     assert (scanner.physical_state == 'restored') is accepted
+
+
+@pytest.mark.parametrize("outcome", ["capture_stable", "motion_not_observed"])
+def test_qualification_replay_survives_regular_quota_without_replacing_evidence(tmp_path, outcome):
+    camera = SimulatedCamera()
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    frame = asyncio.run(camera.frame())
+    for category in ("accepted", "rejected"):
+        for index in range(2):
+            (tmp_path / f"replay-{category}-{index}.json").write_text("prior evidence")
+    prior = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    for _ in range(3):
+        attempt = scan._AttemptDiagnostic("movement")
+        attempt.frame(frame, {"code": "moving"})
+        attempt.value.update(outcome=outcome, qualification_probe=True)
+        asyncio.run(scanner._preserve_replay(attempt))
+    records = list(tmp_path.glob("replay-qualification-*.json"))
+    assert len(records) == 2
+    for record in records:
+        metadata = json.loads(record.read_text())
+        assert metadata["attempt"]["outcome"] == outcome
+        assert metadata["attempt"]["qualification_probe"] is True
+        assert metadata["frames"][0]["capture_evidence"] == frame.get("capture_evidence", {})
+        with np.load(record.with_suffix(".npz"), allow_pickle=False) as images:
+            np.testing.assert_array_equal(images["frame_0"], scan._gray(frame["image"]))
+    assert all(path.read_bytes() == content for path, content in prior.items())
+
+
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("preserve", [False, True])
+def test_pulse_forwards_qualification_replay_without_changing_motion(tmp_path, relative, preserve):
+    camera = SimulatedCamera()
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.capabilities = {"relative_supported" if relative else "velocity_supported": True,
+                            "axes": {"pan": True}}
+    async def move(command, **options):
+        return options
+    scanner._move = move
+    result = asyncio.run(scanner._pulse("pan", 1, .3, preserve_probe_replay=preserve))
+    assert result.get("preserve_probe_replay", False) is preserve
+    assert result["movement_intent"] == {"type": "seek_pulse", "axis": "pan", "direction": 1, "duration": .3}
+    if not relative:
+        assert result["requested_velocity"] == {"pan": .1, "tilt": 0.}
+        assert result["duration"] == .3
+
+
+def test_movement_qualification_replay_is_written_after_stop(tmp_path, monkeypatch):
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.capabilities = {"velocity_supported": True, "axes": {"pan": True}}
+    observed = []
+    async def preserve(attempt, **options):
+        assert "stop" in _event_names(camera)
+        observed.append(attempt.value.copy())
+    scanner._preserve_replay = preserve
+    asyncio.run(scanner._pulse("pan", 1, .3, preserve_probe_replay=True))
+    assert len(observed) == 1 and observed[0]["qualification_probe"] is True
+    assert observed[0]["stop_command_accepted"] is True

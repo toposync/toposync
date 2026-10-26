@@ -2322,7 +2322,10 @@ class _Scan:
 
     async def _preserve_replay(self, attempt: _AttemptDiagnostic, *, correction_failed: bool = False) -> None:
         """Persist only after Stop; never put private images in public telemetry."""
-        outcome = "correction-failed" if correction_failed else "accepted" if attempt.value["outcome"] == "capture_stable" else "rejected"
+        outcome = ("correction-failed" if correction_failed else
+                   "qualification" if attempt.value.get("qualification_probe") else
+                   "accepted" if attempt.value["outcome"] == "capture_stable" else "rejected")
+        # Ordinary preparation must not consume the bounded probe evidence quota.
         # Reserve one bounded replay for a failure identified after settling.
         limit = 1 if correction_failed else MAX_REPLAYS_PER_OUTCOME
         if not attempt.replay or len({path.stem for path in self.directory.glob(f"replay-{outcome}-*")}) >= limit:
@@ -3302,6 +3305,7 @@ class _Scan:
         movement_intent: dict[str, Any] | None = None,
         persist_recovery_return_intent: bool = False,
         connection_recovery_phase: str | None = None,
+        preserve_probe_replay: bool = False,
         attempt_seconds: float = ATTEMPT_SECONDS,
     ) -> dict:
         """Observe the actual movement concurrently with its controller command."""
@@ -3407,6 +3411,8 @@ class _Scan:
         observation_deadline = attempt_deadline
         detector.reset(now=start)
         diagnostic = _AttemptDiagnostic("movement", total_seconds=attempt_seconds)
+        if preserve_probe_replay:
+            diagnostic.value["qualification_probe"] = True
         diagnostic.value.update(
             movement_id=(transition or {}).get("movement_id"),
             command_kind="absolute"
@@ -5573,6 +5579,7 @@ class _Scan:
         duration: float,
         *,
         speed: float = DEFAULT_CONTINUOUS_PULSE_SPEED,
+        preserve_probe_replay: bool = False,
         expected_frame: dict | None = None,
         intent_type: str = "seek_pulse",
         intent_step: int | None = None,
@@ -5672,6 +5679,7 @@ class _Scan:
             return await self._move(
                 lambda: self.camera.move_relative(**delta),
                 allow_stationary=True,
+                **({"preserve_probe_replay": True} if preserve_probe_replay else {}),
                 **({"frame_observer": frame_observer} if frame_observer else {}),
                 **({"observation_guard": observation_guard} if observation_guard else {}),
                 **({"motion_stop_requested": motion_stop_requested} if motion_stop_requested else {}),
@@ -5702,6 +5710,7 @@ class _Scan:
             lambda: self.camera.move_velocity(**velocity, timeout_s=duration),
             duration=duration,
             allow_stationary=True,
+            **({"preserve_probe_replay": True} if preserve_probe_replay else {}),
             requested_velocity=velocity,
             **({"maximum_following_speed": maximum_following_speed} if maximum_following_speed is not None else {}),
             **({"motion_velocity_update": motion_velocity_update} if motion_velocity_update else {}),

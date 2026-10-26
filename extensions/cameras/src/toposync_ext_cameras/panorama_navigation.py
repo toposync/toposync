@@ -1737,6 +1737,8 @@ class VisualNavigator:
             capabilities = self.scanner.capabilities
             if capabilities.get("velocity_supported") or capabilities.get("relative_supported"):
                 options = {"speed": speed} if speed != DEFAULT_CONTINUOUS_PULSE_SPEED else {}
+                if self.trace[-1].get("kind") == "velocity_qualification":
+                    options["preserve_probe_replay"] = True
                 if maximum_following_speed is not None:
                     options["maximum_following_speed"] = maximum_following_speed
                 if self.observation_guard is not None:

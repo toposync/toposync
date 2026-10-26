@@ -1482,3 +1482,8 @@ A preparação local e seu estado passivo exigem resposta bidirecional no eixo, 
 ### Orçamento da qualificação visual
 
 `qualify-attention` aceita `maximum_commands`, inteiro de1 a64, preservando64 quando omitido. O mesmo navegador contabiliza origem, chegada, volta, sondagem e atualizações de velocidade; etapas não renovam o limite. A recuperação da referência original usa seu orçamento separado e persistente, que deve ser reservado pelo chamador. Esgotar navegação mantém parada e a pendência de retorno, sem certificar qualificação.
+
+
+### Evidência das sondagens de resposta
+
+Sondagens explícitas de velocidade preservam até dois replays privados em cota própria, para que os movimentos iniciais não consumam toda a evidência antes da medição de resposta. O escritor compartilhado continua limitado por memória e armazenamento e grava após a parada, preservando os resultados negativos e os replays anteriores. Falha de diagnóstico não substitui o resultado do comando ou a recuperação. A categoria registra quadros consumidos pela observação, não todos os quadros do decoder; não certifica exposição, velocidade de cruzeiro ou seguimento físico.

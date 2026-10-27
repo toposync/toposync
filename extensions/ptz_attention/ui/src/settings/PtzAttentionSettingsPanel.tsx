@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PhysicalStatusNotice } from "./PhysicalStatusNotice";
 import type { HostApi, HostI18n, SettingsPanel } from "@toposync/plugin-api";
 
 import {
@@ -664,7 +665,7 @@ function SessionCockpit({
         {!bindingReady ? <SessionNotice tone="warning">{t("ext.ptz_attention.session.binding_notice", {}, "No enabled pipeline binding is ready for this profile.")}</SessionNotice> : null}
         {sharedObserver ? <SessionNotice tone="warning">{t("ext.ptz_attention.session.shared_observer_notice", {}, "The event observer and PTZ actuator are the same camera; focus movement changes the observed scene.")}</SessionNotice> : null}
         {state === "MANUAL_OVERRIDE" ? <SessionNotice tone="warning">{t("ext.ptz_attention.session.manual_notice", {}, "Manual control owns the camera.")}</SessionNotice> : null}
-        {state === "FAULT" ? <SessionNotice tone="danger">{t("ext.ptz_attention.session.fault_notice", {}, "Automation stopped after a fault.")}</SessionNotice> : null}
+        <PhysicalStatusNotice session={stale ? null : session} t={t} />
         {canConfigure && editBlocked ? <SessionNotice tone="warning">{t("ext.ptz_attention.profile.edit.active", {}, "Pause the active session before editing this profile.")}</SessionNotice> : null}
         {liveResumeBlocked ? <SessionNotice tone="warning">{t("ext.ptz_attention.profile.resume.blocked", {}, "Live movement cannot resume until the readiness check succeeds.")}</SessionNotice> : null}
         {canConfigure && !editBlocked && !deleteAllowed ? <SessionNotice tone="neutral">{t("ext.ptz_attention.profile.delete.blocked", {}, "Pause or disable the profile and wait for the camera to be released before deleting it.")}</SessionNotice> : null}

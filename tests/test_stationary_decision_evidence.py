@@ -7,6 +7,38 @@ from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 from toposync.runtime.pipelines.inspection import InspectionVisual
 
 
+def test_brief_vehicle_motion_can_merge_without_masking_sustained_departure():
+    async def scenario(merge_gap):
+        runtime = StationaryEventRuntime({"require_arrival": False, "min_stationary_seconds": 5,
+            "min_valid_samples": 3, "close_after_moving_seconds": .75,
+            "merge_moving_gap_seconds": merge_gap, "max_stationary_distance_m": .35})
+        async def observe(at, stopped):
+            return await runtime.process_packet(Packet.create(stream_id="front", lifecycle=Lifecycle.UPDATE,
+                payload={"frame_ts": at, "subject": {"id": "vehicle"}, "world": {"x": 0., "z": 0.},
+                    "velocity": {"valid": True, "stopped": stopped, "speed_mps": .01 if stopped else 1.}}), None)
+        assert await observe(1, True) == []
+        assert await observe(3, True) == []
+        opened = await observe(6, True)
+        assert opened[0].lifecycle == Lifecycle.OPEN
+        assert await observe(7, False) == []
+        brief = await observe(8, False)
+        recovered = await observe(8.2, True)
+        if merge_gap == 0:
+            assert brief[0].lifecycle == Lifecycle.CLOSE
+            assert recovered == []
+        else:
+            assert brief == []
+            assert recovered[0].lifecycle == Lifecycle.UPDATE
+            assert recovered[0].payload["subject"]["id"] == opened[0].payload["subject"]["id"]
+            assert recovered[0].payload["stationary_event"]["reason"] == "merged_moving_gap"
+            assert recovered[0].payload["stationary_event"]["stationary_seconds"] == 5
+            assert await observe(9, False) == []
+            departure = await observe(11, False)
+            assert departure[0].lifecycle == Lifecycle.CLOSE
+    asyncio.run(scenario(0))
+    asyncio.run(scenario(1.25))
+
+
 def test_stationary_restarts_are_visible_without_emitting_unconfirmed_events():
     async def scenario():
         observations = []

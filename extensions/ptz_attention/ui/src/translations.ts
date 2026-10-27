@@ -1,4 +1,9 @@
 const en = {
+  "ext.ptz_attention.physical.unavailable": "Physical PTZ status unavailable. Movement is not confirmed.",
+  "ext.ptz_attention.physical.blocked": "Physical PTZ blocked. New events will not move the camera.",
+  "ext.ptz_attention.physical.paused": "Physical PTZ paused. New events will not move the camera.",
+  "ext.ptz_attention.physical.analysis_independent": "Detection and image storage can continue independently of physical PTZ.",
+  "ext.ptz_attention.reason.process_restarted_position_unknown": "Position unconfirmed after restart. Verify return to the monitoring point before resuming.",
   "ext.ptz_attention.framing.observed_after_arrival": "Event box observed with margin after arrival in the selected source. This confirms the received sample only; identity and visibility between frames are not verified.",
   "ext.ptz_attention.framing.unavailable": "Framing assessment unavailable at this arrival.",
   "ext.ptz_attention.framing.inside": "Projected extent inside the image at arrival.",
@@ -364,6 +369,11 @@ const en = {
 } as const;
 
 const ptBR: Record<keyof typeof en, string> = {
+  "ext.ptz_attention.physical.unavailable": "Estado físico do PTZ indisponível. Movimento não confirmado.",
+  "ext.ptz_attention.physical.blocked": "PTZ físico bloqueado. Novos eventos não moverão a câmera.",
+  "ext.ptz_attention.physical.paused": "PTZ físico pausado. Novos eventos não moverão a câmera.",
+  "ext.ptz_attention.physical.analysis_independent": "Detecção e armazenamento de imagens podem continuar independentemente do PTZ físico.",
+  "ext.ptz_attention.reason.process_restarted_position_unknown": "Posição não confirmada após reinício. Verifique o retorno ao ponto de monitoramento antes de retomar.",
   "ext.ptz_attention.framing.observed_after_arrival": "Caixa do evento observada com margem após a chegada na fonte selecionada. A confirmação vale apenas para a amostra recebida; identidade e visibilidade entre quadros não foram verificadas.",
   "ext.ptz_attention.framing.unavailable": "Avaliação do enquadramento indisponível nesta chegada.",
   "ext.ptz_attention.framing.inside": "Extensão projetada dentro da imagem na chegada.",

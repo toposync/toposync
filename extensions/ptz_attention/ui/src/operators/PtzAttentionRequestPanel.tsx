@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import type { HostApi, PipelineOperatorPanel } from "@toposync/plugin-api";
 
 import { fetchAttentionCatalog, fetchAttentionStatus, fetchAttentionProfiles } from "../api";
+import { PhysicalStatusNotice } from "../settings/PhysicalStatusNotice";
 import type {
   AttentionCameraCatalogItem,
   AttentionCatalogResponse,
@@ -74,21 +75,27 @@ function PtzAttentionRequestPanel({
 
   useEffect(() => {
     setPreview(null);
-    if (!current.preview_follow_views || !current.camera_id) return;
+    if (!current.profile_id && (!current.preview_follow_views || !current.camera_id)) return;
     const controller = new AbortController();
     let refreshing = false;
     const refresh = () => {
       if (refreshing || controller.signal.aborted) return;
       refreshing = true;
-      void fetchAttentionStatus(api, controller.signal).then((status) => {
-      if (!controller.signal.aborted) setPreview(status.devices.find((device) => device.ptz_device_id === current.camera_id && device.follow_view_updates === true) ?? null);
+      void Promise.all([fetchAttentionStatus(api, controller.signal),
+        current.profile_id ? fetchAttentionProfiles(api, controller.signal) : Promise.resolve(null),
+      ]).then(([status, saved]) => {
+        if (controller.signal.aborted) return;
+        if (saved) setProfiles(saved.profiles);
+        setPreview(status.devices.find((device) => current.profile_id
+          ? device.profile_id === current.profile_id
+          : device.ptz_device_id === current.camera_id && device.follow_view_updates === true) ?? null);
       }).catch(() => { if (!controller.signal.aborted) setPreview(null); })
         .finally(() => { refreshing = false; });
     };
     refresh();
     const timer = window.setInterval(refresh, 2500);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [api, current.camera_id, current.preview_follow_views]);
+  }, [api, current.profile_id, current.camera_id, current.preview_follow_views]);
 
   const selectedProfile = profiles.find((profile) => profile.id === current.profile_id);
   const selectedCamera = catalog?.cameras.find((camera) => camera.id === current.camera_id) ?? null;
@@ -126,6 +133,7 @@ function PtzAttentionRequestPanel({
         {selectedProfile.mode === "shadow"
           ? ` ${t("ext.ptz_attention.wizard.mode.shadow.desc")}` : ""}
       </div> : null}
+      {current.profile_id ? <PhysicalStatusNotice session={preview} t={t} /> : null}
       {!current.profile_id ? <details open={Boolean(current.camera_id)}><summary>{t("ext.ptz_attention.panorama.legacy_operator")}</summary>
       <label className="pipelinesCheckbox">
         <input type="checkbox" checked={Boolean(current.preview_follow_views)} onChange={(event) => updateConfig({ preview_follow_views: event.target.checked })} />

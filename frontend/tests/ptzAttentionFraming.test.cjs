@@ -16,6 +16,7 @@ function load(file, imports = {}, expose = '') {
 }
 const { ptzAttentionTranslations } = load('translations.ts');
 const { ArrivalFramingNotice, ObservedFramingNotice } = load('settings/ArrivalFramingNotice.tsx');
+const { PhysicalStatusNotice } = load('settings/PhysicalStatusNotice.tsx');
 function render(details, language = 'pt-BR', action = 'focus_acquired') {
   const t = key => {
     assert.ok(key in ptzAttentionTranslations[language], key);
@@ -58,6 +59,7 @@ test('missing, old, invalid or inconsistent evidence does not become a framing s
 test('decision history actually renders the framing assessment beside arrival, not as present visibility', () => {
   const { DecisionReview, SessionCockpit } = load('settings/PtzAttentionSettingsPanel.tsx', {
     '../api': {}, './PtzAttentionWizard': {}, './ArrivalFramingNotice': { ArrivalFramingNotice, ObservedFramingNotice },
+    './PhysicalStatusNotice': { PhysicalStatusNotice },
   }, '\nexport { DecisionReview, SessionCockpit };');
   const t = (key, args, fallback) => ptzAttentionTranslations['pt-BR'][key] || fallback || key;
   const decision = {id: 'arrival', action: 'focus_acquired', created_at: 10, state: 'FOCUSED', details: {
@@ -76,6 +78,24 @@ test('decision history actually renders the framing assessment beside arrival, n
   }));
   assert.ok(session.includes('Ocorrência selecionada'));
   assert.ok(session.includes('Presença atual do sujeito não confirmada'));
+});
+
+test('physical status distinguishes fault, pause and unavailable without claiming analysis is running', () => {
+  for (const language of ['pt-BR', 'en']) {
+    const translations = ptzAttentionTranslations[language];
+    const t = (key, args, fallback) => translations[key] || fallback;
+    const render = session => renderToStaticMarkup(React.createElement(PhysicalStatusNotice, { session, t }));
+    for (const [session, key] of [[null, 'unavailable'], [{paused: true}, 'paused'],
+      [{state: 'FAULT', paused: true, fault: 'process_restarted_position_unknown'}, 'blocked']]) {
+      const html = render(session);
+      assert.ok(html.includes(translations[`ext.ptz_attention.physical.${key}`]));
+      assert.ok(html.includes(translations['ext.ptz_attention.physical.analysis_independent']));
+      assert.ok(html.includes('role="status"'));
+    }
+    assert.ok(render({state: 'FAULT', fault: 'process_restarted_position_unknown'})
+      .includes(translations['ext.ptz_attention.reason.process_restarted_position_unknown']));
+    assert.equal(render({state: 'FOCUSED', paused: false, fault: ''}), '');
+  }
 });
 
 test('observed framing expires locally and requires explicit source and arrival qualification', () => {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import json
 import re
 import uuid
 from typing import Any, Literal
@@ -374,6 +375,20 @@ class AttentionIntent(StrictModel):
     framing_observation: FramingObservation | None = None
     group_framing: GroupFramingEstimate | None = None
     group_member_event_ids: tuple[str, ...] | None = None
+    event_evidence: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("event_evidence", mode="before")
+    @classmethod
+    def _bounded_event_evidence(cls, value):
+        if not isinstance(value, dict):
+            return {}
+        try:
+            encoded = json.dumps({key: value[key] for key in (
+                "member_decisions", "matched_member_event_ids", "coordinate_space", "distance", "dwell_seconds")
+                if key in value}, allow_nan=False)
+            return json.loads(encoded) if len(encoded.encode()) <= 8192 else {}
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return {}
 
     @field_validator("group_member_event_ids")
     @classmethod

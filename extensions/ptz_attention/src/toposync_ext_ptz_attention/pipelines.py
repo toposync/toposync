@@ -295,6 +295,7 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             preferred_view_id=preferred_view_id,
             event_at=float(packet.created_at or now),
             received_at=now,
+            event_evidence=packet.payload.get("spatial_relation_event") or {},
             capture_evidence=(packet.payload["capture_evidence"] if profile.follow_view_updates
                               and isinstance(packet.payload.get("capture_evidence"), dict) else None),
         )

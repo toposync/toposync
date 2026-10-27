@@ -7,6 +7,31 @@ from test_panorama_attention import environment, event, panorama_profile
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [None, "large", "nonfinite", "type"])
+async def test_decision_evidence_is_bounded_persisted_and_never_changes_admission(invalid):
+    from toposync_ext_ptz_attention.models import AttentionIntent
+    clock, _, _, _, _, _, store, controller = environment(mode="shadow", qualified=True)
+    value = {"dwell_seconds": .5, "member_decisions": {"person": {"stationary_seconds": 2}}, "unrelated": "omit"}
+    if invalid == "large":
+        value["member_decisions"] = {"person": "x" * 9000}
+    elif invalid == "nonfinite":
+        value["dwell_seconds"] = float("nan")
+    elif invalid == "type":
+        value = []
+    intent = AttentionIntent.model_validate({**event(clock).model_dump(), "event_evidence": value})
+    await controller.submit_intent(intent)
+    decisions, _ = store.list_decisions()
+    opened = next(d for d in decisions if d.action == "candidate_opened")
+    assert bool(opened.details.get("event_evidence")) is (invalid is None)
+    if invalid is None:
+        assert "unrelated" not in opened.details["event_evidence"]
+        value["member_decisions"].clear()
+        assert opened.details["event_evidence"]["member_decisions"]
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["priority", "recency", "rate_limit", "same_target", "unconfirmed", "stale"])
 async def test_static_acquisition_arbitrates_before_arrival(case):
     clock, camera, _, _, calls, cancelled, store, controller = environment(

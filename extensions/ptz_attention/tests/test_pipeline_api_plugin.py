@@ -170,6 +170,7 @@ async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_on
         lifecycle=Lifecycle.OPEN,
         payload={
             "event_id": "relation-one",
+            "spatial_relation_event": {"dwell_seconds": .5, "member_decisions": {"person": {"stationary_seconds": 2}}},
             "world_envelope": {"center": {"x": 1.0, "z": 2.0}, "radius_meters": 1.0},
         },
     )
@@ -181,6 +182,9 @@ async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_on
     submitted = controller.submit_intent.await_args.args[0]
     assert submitted.event_type == "operator:events:attention"
     assert submitted.event_id == "relation-one"
+    assert submitted.event_evidence["member_decisions"]["person"]["stationary_seconds"] == 2
+    packet.payload["spatial_relation_event"]["member_decisions"].clear()
+    assert submitted.event_evidence["member_decisions"]
     store.close()
 
 

@@ -3183,6 +3183,8 @@ class PtzAttentionController:
                 payload.setdefault("target", tracked.resolved.panorama.model_dump(mode="json"))
         if intent is not None:
             payload.setdefault("event_type", intent.event_type)
+            if intent.event_evidence:
+                payload.setdefault("event_evidence", deepcopy(intent.event_evidence))
             if intent.group_member_event_ids is not None:
                 payload.setdefault("group_member_event_ids", list(intent.group_member_event_ids))
             if intent.group_framing is not None:

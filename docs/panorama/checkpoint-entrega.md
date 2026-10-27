@@ -1,5 +1,13 @@
 # Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
 
+## Candidato de latência e arbitragem, 26/10
+
+O apontamento estático arbitra novas ocorrências durante a aquisição e o retorno ordinário. Reutiliza o cancelamento, Stop e concessão existentes; limite de frequência impede cancelar uma viagem quando o novo alvo não pode ser admitido. Retorno manual, recuperação e encerramento por prazo/orçamento permanecem protegidos. O produto encerra novas saídas ao atingir a reserva de retorno, sem cancelar o próprio retorno em andamento.
+
+O navegador compartilhado considera marcos nativos intermediários já verificados somente quando encurtam materialmente o trajeto. Confirma a imagem no marco antes da correção final. A preparação explícita da vista atual exige uma saída curta e um retorno nativo observado, com no máximo dois movimentos, vínculo de fonte/geometria e Stop confirmado. Não é executada implicitamente pela aquisição. Falha de retorno preserva o recurso e a pendência para reconciliação.
+
+Uma sonda curta eficaz pode orientar a duração inicial de outra sonda, na mesma referência, região e direção, por até um dia. Não reutiliza ganho, não amplia o limite de pulso e mede novamente a resposta física. Referências inválidas ou indisponíveis conservam o caminho visual anterior. Testes de software exercitam as transições e recusas; redução real de latência, enquadramento de pessoas e seguimento móvel exigem observações físicas distintas.
+
 ## Compensação relativa com a imagem exata do detector
 
 A semente visual conserva pontos distribuídos de fundo, fora da caixa do alvo e da margem de suporte do fluxo. Cada medição compara a mesma imagem original com o quadro atual; não encadeia orientações nem renova identidade. Correspondências que entram no envelope atual do alvo e sobreposições fixas são excluídas antes do ajuste compartilhado de rotação, com partição reservada e suporte geométrico inalterados.

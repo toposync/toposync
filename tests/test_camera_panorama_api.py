@@ -1473,11 +1473,28 @@ def test_configuration_summary_reuses_active_validity_without_device_reads(envir
     assert before == (len(controller.commands), controller.snapshot_calls)
 
 
-def test_new_manual_approach_points_are_retired_before_any_motion(environment):
-    client, controller, _ = environment
+def test_native_preparation_rejects_unbound_reference_before_any_motion(environment):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    client, controller, service = environment
+    service.app.state.camera_source_panorama = SimpleNamespace(
+        _authorize=lambda *args, **kwargs: None,
+        _context=AsyncMock(return_value=({}, {}, {})))
     response = client.post(BASE + "/native-reference", json={"preparation_id": "b" * 32,
                            "source_id": "main", "artifact_id": "a" * 32, "revision": 1})
-    assert response.status_code == 410
+    assert response.status_code == 409
+    assert controller.commands == [] and controller.snapshot_calls == 0
+
+
+def test_native_preparation_route_uses_authorized_shared_service(environment, monkeypatch):
+    from unittest.mock import AsyncMock
+    client, controller, service = environment
+    prepare = AsyncMock(return_value={"id": "b" * 32, "status": "ready", "commands": 2})
+    monkeypatch.setattr(service, "prepare_native_reference", prepare)
+    response = client.post(BASE + "/native-reference", json={"preparation_id": "b" * 32,
+                           "source_id": "main", "artifact_id": "a" * 32, "revision": 1})
+    assert response.status_code == 200 and response.json()["commands"] == 2
+    assert prepare.await_args.args[1] == "simulated"
     assert controller.commands == [] and controller.snapshot_calls == 0
 
 

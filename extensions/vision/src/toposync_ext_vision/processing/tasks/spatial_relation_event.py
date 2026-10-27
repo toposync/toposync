@@ -6,6 +6,7 @@ import math
 import time
 import uuid
 from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -462,6 +463,12 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
                 f"{self._config.visit_window_seconds:g} s de acompanhamento contínuo. "
             )
         relation = {
+            "member_decisions": {
+                member["event_id"]: deepcopy(member["stationary_event"])
+                for member in (source_payload.get("subject") or {}).get("members", [])
+                if isinstance(member, dict) and member.get("event_id") in matched_member_ids
+                and isinstance(member.get("stationary_event"), dict)
+            },
             "source_group_event_id": state.group_event_id,
             "source_group_event_code": state.group_event_code,
             "required_categories": {

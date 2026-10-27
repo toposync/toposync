@@ -1165,6 +1165,7 @@ class VisualNavigator:
         self.response_rotations: dict[str, np.ndarray] = {}
         self.trace: list[dict[str, Any]] = []
         self.prior_probe_observations: list[dict[str, Any]] = []
+        self.probe_starts: list[dict[str, Any]] = []
         self._direction_localization: tuple | None = None
         self.dispatch_guard: Callable[[], None] | None = None
         self.observation_guard: Callable[[], None] | None = None
@@ -2111,6 +2112,23 @@ class VisualNavigator:
         axis = max(axes, key=lambda name: abs(error[0 if name == "pan" else 1]))
         direction = self._probe_direction(axis, target, located)
         amount = self.probe_durations.get(axis, DEFAULT_NAVIGATION_PROBE_SECONDS) * (direction if direction is not None else 1)
+        if not near and direction is not None and axis not in self.probe_durations:
+            for sample in self.probe_starts:
+                try:
+                    if (sample["axis"] != axis or sample["direction"] != direction
+                            or not 0 <= time.time() - sample["observed_at"] <= 86400
+                            or not DEFAULT_NAVIGATION_PROBE_SECONDS < sample["duration_seconds"] <= .24):
+                        continue
+                    current = _rotation_basis(located["rotation_matrix"])
+                    if any(np.arccos(np.clip((np.trace(_rotation_basis(sample[key]).T @ current)-1)/2, -1, 1))
+                           > np.radians(MAXIMUM_RESPONSE_VIEW_CHANGE_DEGREES)
+                           for key in ("before_rotation", "after_rotation")):
+                        continue
+                    # A known short probe still measures response afresh; it never supplies a gain or longer pulse capacity.
+                    amount = direction * sample["duration_seconds"]
+                    break
+                except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
+                    continue
         from .panorama_approach import approach_pulse
         approximation = getattr(self.localizer, "approach", {})
         predicted = (approach_pulse(approximation, axis, np.asarray(target), np.asarray(located["rotation_matrix"]))
@@ -2118,6 +2136,21 @@ class VisualNavigator:
         if predicted is not None and not near:
             amount = predicted
         return axis, amount, direction, predicted
+
+    def observed_probe_starts(self) -> list[dict]:
+        observations = {item["command_id"]: item for item in navigation_probe_observations(self.trace, now=time.monotonic())}
+        selected = {}
+        for command in self.trace:
+            observation = observations.get(((command.get("movement_observation") or {}).get("command_receipt") or {}).get("command_id"))
+            amount = _finite(command.get("amount"))
+            if observation is None or command.get("kind") != "probe" or amount is None or not DEFAULT_NAVIGATION_PROBE_SECONDS < abs(amount) <= .24:
+                continue
+            selected[(observation["axis"], observation["direction"])] = {
+                **{key: observation[key] for key in ("axis", "direction", "command_id")},
+                "before_rotation": command["response_before"]["rotation_matrix"],
+                "after_rotation": command["response_after"]["rotation_matrix"],
+                "duration_seconds": abs(amount), "observed_at": time.time()}
+        return list(selected.values())
 
     def _movement_axes(self, measured, error, final, maximum_error_pixels):
         axes = [

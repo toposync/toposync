@@ -61,7 +61,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "metadata_geometry", "metadata_refresh_failure", "moving_during_cleanup", "lost_during_cleanup",
     "parallel_reference", "parallel_reference_failure", "metadata_cancelled",
     "metadata_expired", "metadata_control_failure", "metadata_stop_failure", "metadata_combined",
-    "prepared_reference", "dynamic_reference_ignored", "cancel_initial_localization",
+    "prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "cancel_initial_localization",
     "continuous_preparation", "continuous_preparation_cancelled", "cancel_cleanup", "failed_cleanup", "external_cancel_cleanup",
     "response_cancelled", "response_expired", "response_empty", "response_stop_failure", "response_control_failure",
     "local_preparation", "local_preparation_long", "local_preparation_native", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
@@ -169,10 +169,14 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             navigator.response = {}
         if reuse == "response_stop_failure":
             service._attention_stopped_control.return_value = False
-    if reuse in {"prepared_reference", "dynamic_reference_ignored", "local_preparation_native"}:
+    if reuse in {"prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "local_preparation_native"}:
         reference = {"destination": {"kind": "preset", "token": "prepared"}}
         service.native_references = Mock(return_value=[reference])
         monkeypatch.setattr(panorama_navigation, "select_direct_native_reference", Mock(return_value=reference))
+        if reuse == "intermediate_reference":
+            reference["ray"] = [.1, 0, .995]
+            monkeypatch.setattr(panorama_navigation, "select_direct_native_reference", Mock(return_value=None))
+            monkeypatch.setattr(panorama_navigation, "select_native_reference", Mock(return_value=reference))
         camera.bind_reference_destination = AsyncMock()
         navigator.approach_reference = AsyncMock()
         if reuse == "local_preparation_native":
@@ -541,9 +545,9 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     if reuse == "continuous_preparation":
         camera.prepare_continuous_move.assert_awaited_once()
         assert preparation_finished.is_set()
-    if reuse == "prepared_reference":
+    if reuse in {"prepared_reference", "intermediate_reference"}:
         camera.bind_reference_destination.assert_awaited_once_with(reference["destination"])
-        navigator.approach_reference.assert_awaited_once_with(reference["destination"], [0, 0, 1])
+        navigator.approach_reference.assert_awaited_once_with(reference["destination"], reference.get("ray", [0, 0, 1]))
         navigator.aim.assert_awaited_once_with([0, 0, 1], maximum_error_pixels=11)
     elif reuse == "dynamic_reference_ignored":
         service.native_references.assert_not_called()
@@ -1361,6 +1365,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         navigator.approach_reference.side_effect = PanoramaCaptureError('visual_native_reference_unconfirmed')
     selector = Mock(return_value=None if outcome == 'reference_not_selected' else reference)
     monkeypatch.setattr(panorama_navigation, 'select_direct_native_reference', selector)
+    if outcome == 'reference_not_selected':
+        monkeypatch.setattr(panorama_navigation, 'select_native_reference', Mock(return_value=None))
     if outcome in {'cleanup_failure', 'pending_cleanup_failure'}:
         camera.remove_return.side_effect = PanoramaCaptureError('return_cleanup_unconfirmed')
     if outcome == 'pending_cleanup_partial':

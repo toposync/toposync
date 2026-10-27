@@ -1,0 +1,111 @@
+"""Arbitration during static pointing uses simulated control, never hardware."""
+import asyncio
+
+import pytest
+
+from test_panorama_attention import environment, event, panorama_profile
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["priority", "recency", "rate_limit", "same_target", "unconfirmed", "stale"])
+async def test_static_acquisition_arbitrates_before_arrival(case):
+    clock, camera, _, _, calls, cancelled, store, controller = environment(
+        mode="live_panorama", qualified=True, blocked=True)
+    store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=False,
+        candidate_confirm_seconds=.25, min_focus_seconds=0, settle_timeout_seconds=60,
+        max_movements_per_minute=1 if case == "rate_limit" else 3,
+        equal_priority_policy="newest_confirmed" if case == "recency" else "keep_current"))
+    await controller.submit_intent(event(clock, name="old", x=.1))
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    original = controller._devices["front"].navigation_task
+    clock.advance(.1)
+    await controller.submit_intent(event(clock, name="new", kind="low" if case == "recency" else "high",
+        x=.1 if case == "same_target" else -.5))
+    clock.advance(6 if case == "stale" else .1 if case == "unconfirmed" else .3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    changed = case in {"priority", "recency", "same_target"}
+    assert cancelled.is_set() is changed
+    assert controller.status()[0].active_event_key.endswith(":new") is changed
+    assert controller.status()[0].state == "ACQUIRING", "Retargeting is never proof of arrival"
+    assert len(calls) == (2 if changed else 1)
+    assert camera.acquires == 1, "Retain control ownership across destinations"
+    if not changed:
+        assert controller._devices["front"].navigation_task is original and not original.done()
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guard", [None, "manual", "recovery", "preparation", "rate_limit"])
+async def test_new_event_redirects_only_an_ordinary_return(guard):
+    clock, _, _, _, calls, cancelled, store, controller = environment(
+        mode="live_panorama", qualified=True, blocked=True)
+    current = panorama_profile(mode="live_panorama", follow_view_updates=False,
+        candidate_confirm_seconds=.25, settle_timeout_seconds=60,
+        max_movements_per_minute=1 if guard == "rate_limit" else 3)
+    store.replace_profile(current)
+    await controller.submit_intent(event(clock, name="old"))
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    await controller.submit_intent(event(clock, name="old", lifecycle="close"))
+    runtime = controller._devices["front"]
+    assert await controller._begin_return(current, runtime, clock(), reason="event_closed")
+    await asyncio.sleep(0)
+    original = runtime.navigation_task
+    cancelled.clear()
+    if guard == "manual":
+        runtime.manual_return_deadline_monotonic = clock() + 60
+    elif guard == "recovery":
+        runtime.recovery_required = True
+        store.replace_profile(current.model_copy(update={"mode": "paused", "resume_mode": "live_panorama"}))
+    elif guard == "preparation":
+        runtime.command_event_key = "__prepare_response__"
+    await controller.submit_intent(event(clock, name="new", kind="high", x=-.5))
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    if guard is None:
+        assert cancelled.is_set() and runtime.state == "ACQUIRING"
+        assert runtime.active_key.endswith(":new") and len(calls) == 3
+        assert not calls[-1].get("returning")
+    else:
+        assert not cancelled.is_set() and runtime.state == "RETURNING"
+        assert runtime.navigation_task is original and len(calls) == 2
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_returning", [False, True])
+async def test_reserved_budget_finishes_campaign_without_cancelling_owned_return(already_returning):
+    clock, _, _, _, calls, cancelled, store, controller = environment(
+        mode="live_panorama", qualified=True, blocked=True)
+    current = panorama_profile(mode="live_panorama", campaign_ends_at=clock()+600,
+        campaign_command_budget={"maximum_commands": 4, "return_commands_reserved": 2})
+    store.replace_profile(current)
+    await controller.submit_intent(event(clock))
+    await asyncio.sleep(0)
+    runtime = controller._devices["front"]
+    if already_returning:
+        assert await controller._begin_return(current, runtime, clock(), reason="event_closed")
+        await asyncio.sleep(0)
+    previous_return = runtime.navigation_task
+    cancelled.clear()
+    assert store.reserve_campaign_command(current, returning=False)
+    assert store.reserve_campaign_command(current, returning=already_returning)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    assert store.get_profile(current.id).mode == "paused"
+    assert runtime.campaign_finishing and runtime.state == "RETURNING"
+    assert len(calls) == 2
+    if already_returning:
+        assert runtime.navigation_task is previous_return and not cancelled.is_set()
+    assert store.reserve_campaign_command(current, returning=False) is None
+    assert store.reserve_campaign_command(current, returning=True)
+    assert any(d.reason == "campaign_return_budget" for d in store.list_decisions()[0])
+    await controller.shutdown()
+    store.close()

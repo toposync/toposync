@@ -384,7 +384,8 @@ class PtzAttentionController:
                 return
             if runtime.recovery_required:
                 runtime.fault = runtime.fault or _RECOVERY_FAULT
-                self._set_state(runtime, "FAULT", now)
+                if runtime.state != "RETURNING":
+                    self._set_state(runtime, "FAULT", now)
                 self._record(
                     profile,
                     runtime,
@@ -1160,15 +1161,18 @@ class PtzAttentionController:
         return remaining is not None and 0 < remaining <= profile.settle_timeout_seconds + self._tick_interval_seconds
 
     async def _finish_campaign(self, profile: AttentionProfile, runtime: _DeviceRuntime) -> bool:
+        budget = self.store.campaign_command_budget(profile)
+        exhausted = bool(budget and budget["consumed"] >= budget["maximum_commands"] - budget["return_commands_reserved"])
         if (profile.mode in {"paused", "disabled"} or runtime.state in {"FAULT", "MANUAL_OVERRIDE"}
-                or not self._campaign_return_due(profile, runtime)):
+                or not (exhausted or self._campaign_return_due(profile, runtime))):
             return False
         paused = profile.model_copy(update={"mode": "paused", "resume_mode": profile.mode})
         self.store.replace_profile(paused)
         runtime.campaign_finishing = True
         runtime.events.clear()
         runtime.candidate_key = ""
-        self._record(paused, runtime, action="campaign_finishing", reason="campaign_return_window",
+        self._record(paused, runtime, action="campaign_finishing",
+            reason="campaign_return_budget" if exhausted else "campaign_return_window",
             details={"campaign_ends_at": profile.campaign_ends_at,
                      "remaining_seconds": self._campaign_remaining(profile, runtime)})
         if runtime.state == "RETURNING":
@@ -1254,13 +1258,18 @@ class PtzAttentionController:
             if runtime.state == "FAULT":
                 return
         if runtime.state in {"ACQUIRING", "FOLLOWING", "RETURNING"}:
-            if runtime.state in {"ACQUIRING", "FOLLOWING"} and profile.follow_view_updates and effective_mode(profile) == "live_panorama":
+            ordinary_return = (runtime.state == "RETURNING" and runtime.manual_return_deadline_monotonic is None
+                and not runtime.recovery_required and not runtime.campaign_finishing
+                and runtime.command_event_key == "__return_home__")
+            if effective_mode(profile) == "live_panorama" and (runtime.state != "RETURNING" or ordinary_return):
                 active = runtime.events.get(runtime.active_key)
                 best = self._best_event(runtime, profile, now)
-                expired = active is None or not active.open or (
-                    now - active.last_seen_monotonic >= profile.follow_observation_timeout_seconds)
-                preemption_reason = self._preemption_reason(profile, runtime, active, best, now)
-                preempt = bool(preemption_reason and now - best.opened_monotonic >= profile.candidate_confirm_seconds)
+                expired = profile.follow_view_updates and not ordinary_return and (active is None or not active.open or (
+                    now - active.last_seen_monotonic >= profile.follow_observation_timeout_seconds))
+                preemption_reason = ("event_during_return" if ordinary_return and best is not None else
+                    self._preemption_reason(profile, runtime, active, best, now))
+                preempt = bool(preemption_reason and now - best.opened_monotonic >= profile.candidate_confirm_seconds
+                    and self._focus_rate_allowed(profile, runtime, best, now))
                 if expired or preempt:
                     if not await self._stop_following_move(profile, runtime, now):
                         return
@@ -1557,6 +1566,18 @@ class PtzAttentionController:
         self._set_state(runtime, "FOCUSED", now)
         await self._evaluate(profile, runtime, now)
 
+    def _focus_rate_allowed(self, profile: AttentionProfile, runtime: _DeviceRuntime,
+                            tracked: _TrackedEvent, now: float) -> bool:
+        self._trim_movements(runtime, now)
+        if len(runtime.movement_times) < profile.max_movements_per_minute:
+            runtime.last_rate_limit_key = ""
+            return True
+        if runtime.last_rate_limit_key != tracked.intent.key:
+            runtime.last_rate_limit_key = tracked.intent.key
+            self._record(profile, runtime, action="movement_blocked", reason="movement_rate_limit",
+                intent=tracked.intent, preset_token=tracked.resolved.preset_token if tracked.resolved else "")
+        return False
+
     async def _begin_focus(
         self,
         profile: AttentionProfile,
@@ -1572,25 +1593,14 @@ class PtzAttentionController:
             return
         if tracked.resolved is None:
             return
-        self._trim_movements(runtime, now)
-        if len(runtime.movement_times) >= profile.max_movements_per_minute:
-            if runtime.last_rate_limit_key != tracked.intent.key:
-                runtime.last_rate_limit_key = tracked.intent.key
-                self._record(
-                    profile,
-                    runtime,
-                    action="movement_blocked",
-                    reason="movement_rate_limit",
-                    intent=tracked.intent,
-                    preset_token=tracked.resolved.preset_token,
-                )
+        if not self._focus_rate_allowed(profile, runtime, tracked, now):
             return
-        runtime.last_rate_limit_key = ""
         runtime.fault = ""
         previous = runtime.events.get(runtime.active_key)
         if (
             previous is not None
             and previous.resolved
+            and runtime.state in {"FOCUSED", "GRACE"}
             and previous.resolved.target_key == tracked.resolved.target_key
         ):
             tracked.arrival_geometry = deepcopy(previous.arrival_geometry) if runtime.state == "FOCUSED" else None

@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -151,6 +151,7 @@ class _StationaryEventState:
     arrival_reset_at: float = float("-inf")
     observation_started_at: float | None = None
     decision: str = "awaiting_evidence"
+    decision_history: list[dict[str, Any]] = field(default_factory=list)
     confirmed: bool = False
     moving_since: float | None = None
     last_event_packet: Packet | None = None
@@ -1143,6 +1144,7 @@ class StationaryEventRuntime(TransformOperatorRuntime):
             "distance_m": float(distance_m),
             "arrival_observed": bool(state.arrival_observed),
             "reason": str(reason or "").strip() or None,
+            "decision_history": [dict(item) for item in state.decision_history],
         }
         return replace(packet, payload=payload)
 
@@ -1154,13 +1156,37 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         state.previous_stationary_timestamp = None
 
     async def process_packet(self, packet: Packet, context) -> list[Packet]:
+        key = (str(packet.payload.get("source_stream_id") or packet.stream_id),
+               str(packet.payload.get("camera_id") or ""), _resolve_key(packet, self._config.key_field))
+        previous = self._state_by_key.get(key)
         outputs = await self._process_packet(packet, context)
+        state = self._state_by_key.get(key) or previous
+        reason = state.decision if state is not None else "unavailable"
+        if state is not None:
+            entry = {"reason": reason, "candidate_since": state.candidate_since,
+                     "capture_instance": state.capture[0] if state.capture else None,
+                     "generation": state.capture[1] if state.capture else None}
+            last = state.decision_history[-1] if state.decision_history else {}
+            if any(last.get(name) != value for name, value in entry.items()):
+                state.decision_history.append({**entry, "at": _resolve_packet_event_time(packet)})
+                del state.decision_history[:-8]
+        inspect = getattr(context, "inspect", None)
+        if callable(inspect) and getattr(context, "inspection_active", lambda: False)():
+            properties = {"required_seconds": self._config.min_stationary_seconds,
+                          "maximum_speed_mps": self._config.max_speed_mps,
+                          "required_samples": self._config.min_valid_samples}
+            speed = _resolve_number_field(packet, self._config.speed_field)
+            if speed is not None:
+                properties["speed_mps"] = speed
+            if state is not None:
+                properties.update(sample_count=state.sample_count, stationary_seconds=state.stationary_seconds)
+                if state.candidate_since is not None:
+                    properties["candidate_since"] = state.candidate_since
+            inspect("analyzed", packet, reason=reason, visuals=[{
+                "layer": "stationary", "kind": "points", "points": [],
+                "subject_id": str(key[2])[:128], "state": reason, "properties": properties}])
         observe = getattr(context, "observe_telemetry_numeric", None)
         if callable(observe):
-            key = (str(packet.payload.get("source_stream_id") or packet.stream_id),
-                   str(packet.payload.get("camera_id") or ""), _resolve_key(packet, self._config.key_field))
-            state = self._state_by_key.get(key)
-            reason = state.decision if state is not None else "unavailable"
             now = time.time()
             if now - self._last_decision_telemetry.get(reason, float("-inf")) >= 1:
                 observe(f"stationary.decision.{reason}", 1.0, now_s=now)

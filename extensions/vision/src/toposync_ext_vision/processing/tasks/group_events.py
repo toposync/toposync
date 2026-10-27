@@ -220,6 +220,8 @@ class _MemberState:
     mapping: dict[str, Any] | None = None
     image_observation: dict[str, Any] | None = None
     stationary_event: dict[str, Any] | None = None
+    world_projection: dict[str, Any] | None = None
+    source_anchor: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -558,6 +560,8 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
                 "capture_evidence": dict(member.capture_evidence) if member.capture_evidence else None,
                 "image_observation": deepcopy(member.image_observation),
                 "stationary_event": deepcopy(member.stationary_event),
+                "world_projection": deepcopy(member.world_projection),
+                "source_anchor": deepcopy(member.source_anchor),
             }
             if member.world_anchor:
                 item["world_anchor"] = dict(member.world_anchor)
@@ -771,6 +775,8 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
             mapping=(deepcopy(member.packet.payload["mapping"])
                      if isinstance(member.packet.payload.get("mapping"), dict) else None),
             image_observation=_member_image_observation(member.packet),
+            world_projection=deepcopy(member.packet.payload.get("world_projection")),
+            source_anchor=deepcopy(member.subject.get("source_anchor")),
             stationary_event=(deepcopy(member.packet.payload["stationary_event"])
                               if isinstance(member.packet.payload.get("stationary_event"), dict) else None),
         )

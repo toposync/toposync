@@ -384,7 +384,8 @@ class AttentionIntent(StrictModel):
             return {}
         try:
             encoded = json.dumps({key: value[key] for key in (
-                "member_decisions", "matched_member_event_ids", "coordinate_space", "distance", "dwell_seconds")
+                "member_decisions", "matched_member_event_ids", "matched_members", "distance_quality",
+                "coordinate_space", "distance", "dwell_seconds")
                 if key in value}, allow_nan=False)
             return json.loads(encoded) if len(encoded.encode()) <= 8192 else {}
         except (ValueError, TypeError, OverflowError, RecursionError):

@@ -4400,6 +4400,14 @@ def create_app() -> FastAPI:
         snapshot = stats_store.snapshot(pipeline.name, node_ids=node_ids or None)
         return PipelineStatsResponse.model_validate(snapshot)
 
+    @app.get("/api/pipeline-image-evidence")
+    async def read_pipeline_image_evidence(request: Request, rel_path: str = Query(max_length=2048)):
+        # Reuse the file's current authorization, including notification visibility.
+        await get_user_file(request, rel_path)
+        manager = request.app.state.pipeline_storage_manager
+        evidence = await asyncio.to_thread(manager.image_evidence, rel_path)
+        return JSONResponse({"evidence": evidence}, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/pipelines/{pipeline_name}/storage", response_model=PipelineStorageResponse)
     async def get_pipeline_storage(
         request: Request,

@@ -159,6 +159,7 @@ class _Member:
     panorama_reference: tuple[Any, ...] | None
     active: bool
     media_ts: float
+    evidence: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +297,15 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
                 or not 0 <= resolve_media_ts(packet) - member_ts <= self._config.stale_timeout_seconds
             ):
                 continue
+            evidence_details = deepcopy({key: raw[key] for key in (
+                "capture_evidence", "image_observation", "source_anchor", "world_projection"
+            ) if key in raw})
+            mapping = raw.get("mapping")
+            if isinstance(mapping, dict):
+                evidence_details["mapping"] = deepcopy({key: mapping[key] for key in (
+                    "status", "composition_id", "calibrated_view_id", "panorama_revision",
+                    "projection_model", "pose_evidence", "quality"
+                ) if key in mapping})
             members.append(
                 _Member(
                     event_id=event_id,
@@ -306,6 +316,7 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
                     panorama_reference=_panorama_reference(raw),
                     active=bool(raw.get("active", True)),
                     media_ts=float(member_ts),
+                    evidence=evidence_details,
                 )
             )
         bbox01 = _bbox(packet.payload.get("group_bbox01")) or _bbox(subject.get("bbox01"))
@@ -430,6 +441,19 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
             [match.left.event_id, match.right.event_id] if match is not None else []
         )
         active_members = [member for member in state.last_members if member.active]
+        selected_members = [
+            {"id": member.event_id, "label": member.category, "confidence": member.confidence,
+             "bbox01": list(member.bbox01), "world_anchor": member.world_anchor, **member.evidence}
+            for member in ((match.left, match.right) if match else ())
+        ]
+        projections = [item["world_projection"] if isinstance(item.get("world_projection"), dict) else {}
+                       for item in selected_members]
+        distance_quality = (
+            "image" if match and match.coordinate_space == "image" else
+            "extrapolated" if any(p.get("extrapolated") is True for p in projections) else
+            "within_support" if len(projections) == 2 and all(p.get("extrapolated") is False for p in projections) else
+            "unknown"
+        )
         active_member_ids = sorted(member.event_id for member in active_members)
         confidence_members = (
             (match.left, match.right) if match is not None else tuple(active_members)
@@ -463,6 +487,8 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
                 f"{self._config.visit_window_seconds:g} s de acompanhamento contínuo. "
             )
         relation = {
+            "matched_members": selected_members,
+            "distance_quality": distance_quality,
             "member_decisions": {
                 member["event_id"]: deepcopy(member["stationary_event"])
                 for member in (source_payload.get("subject") or {}).get("members", [])
@@ -494,6 +520,12 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
         }
         for field_name in ("world", "world_anchor", "world_envelope"):
             source_payload.pop(field_name, None)
+        source_payload["image_evidence"] = {
+            "annotations": selected_members,
+            "distance": relation["distance"],
+            "coordinate_space": relation["coordinate_space"],
+            "distance_quality": distance_quality,
+        }
         source_payload.update(
             {
                 "event_id": state.relation_event_id,

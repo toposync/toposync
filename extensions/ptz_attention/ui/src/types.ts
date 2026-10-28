@@ -248,5 +248,6 @@ export type AttentionRequestOperatorConfig = {
   world_envelope_field: string;
   world_anchor_field: string;
   bbox01_field: string;
+  target_member_role?: string;
   preferred_view_id_field: string;
 };

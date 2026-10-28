@@ -17,6 +17,23 @@ function load(file, imports = {}, expose = '') {
 const { ptzAttentionTranslations } = load('translations.ts');
 const { ArrivalFramingNotice, ObservedFramingNotice } = load('settings/ArrivalFramingNotice.tsx');
 const { PhysicalStatusNotice } = load('settings/PhysicalStatusNotice.tsx');
+test('relation participant focus is optional, translated and preserved in the operator panel', () => {
+  const { PtzAttentionRequestPanel } = load('operators/PtzAttentionRequestPanel.tsx', {
+    '../api': {}, '../settings/PhysicalStatusNotice': { PhysicalStatusNotice },
+  }, '\nexport { PtzAttentionRequestPanel };');
+  for (const language of ['en', 'pt-BR']) {
+    const t = (key, args, fallback) => ptzAttentionTranslations[language][key] || fallback || key;
+    const renderPanel = (showAdvanced, config) => renderToStaticMarkup(React.createElement(PtzAttentionRequestPanel, {
+      api: {}, i18n: { useI18n: () => ({ t }) }, config: { profile_id: 'front', ...config },
+      showAdvanced, updateConfig: () => {},
+    }));
+    const label = t('ext.ptz_attention.operator.member_role');
+    assert.ok(!renderPanel(false, {}).includes(label));
+    assert.ok(renderPanel(true, {}).includes(label));
+    assert.ok(renderPanel(true, { target_member_role: 'observer' }).includes('value="observer"'));
+    assert.ok(renderPanel(true, {}).includes(t('ext.ptz_attention.operator.member_role_help')));
+  }
+});
 function render(details, language = 'pt-BR', action = 'focus_acquired') {
   const t = key => {
     assert.ok(key in ptzAttentionTranslations[language], key);

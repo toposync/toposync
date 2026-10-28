@@ -569,6 +569,10 @@ async def test_following_refreshes_same_subject_without_new_approach_or_corrupti
     assert continuity["consecutive_observations"] == 2
     assert continuity["observed_span_seconds"] == pytest.approx(.8)
     await submit(fresh, "update")
+    assert controller.status()[0].observed_framing["continuity"] == continuity
+    assert calls[0]["target_provider"]()["framing"]["sequence"] == 5
+    # Identical republication is harmless; changed pixels attributed to the same capture are not.
+    await submit(fresh.model_copy(update={"bbox01": (.3, .1, .6, .5)}), "update")
     assert controller.status()[0].observed_framing["continuity"]["consecutive_observations"] == 0
     with pytest.raises(RuntimeError, match="following_target_unqualified"):
         calls[0]["target_provider"]()

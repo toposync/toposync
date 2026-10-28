@@ -29,6 +29,7 @@ const DEFAULT_CONFIG: AttentionRequestOperatorConfig = {
   world_envelope_field: "payload.world_envelope",
   world_anchor_field: "payload.world_anchor",
   bbox01_field: "payload.subject.bbox01",
+  target_member_role: "",
   preferred_view_id_field: "payload.ptz_attention.preferred_view_id",
 };
 
@@ -206,6 +207,8 @@ function PtzAttentionRequestPanel({
       {showAdvanced ? (
         <>
           <div className="sectionDivider" />
+          <PacketPathField label={t("ext.ptz_attention.operator.member_role")} value={current.target_member_role ?? ""} onChange={(target_member_role) => updateConfig({ target_member_role })} />
+          <div className="pipelinesStepHint">{t("ext.ptz_attention.operator.member_role_help")}</div>
           <PacketPathField label={t("ext.ptz_attention.operator.event_id_path", {}, "Event identifier path")} value={current.event_id_field} onChange={(event_id_field) => updateConfig({ event_id_field })} />
           <PacketPathField label={t("ext.ptz_attention.operator.event_type_path", {}, "Event type path")} value={current.event_type_field} onChange={(event_type_field) => updateConfig({ event_type_field })} />
           <PacketPathField label={t("ext.ptz_attention.operator.target.world_envelope", {}, "World envelope")} value={current.world_envelope_field} onChange={(world_envelope_field) => updateConfig({ world_envelope_field })} />

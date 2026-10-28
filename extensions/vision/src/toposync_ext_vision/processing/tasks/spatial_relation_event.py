@@ -304,7 +304,7 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
             if isinstance(mapping, dict):
                 evidence_details["mapping"] = deepcopy({key: mapping[key] for key in (
                     "status", "composition_id", "calibrated_view_id", "panorama_revision",
-                    "projection_model", "pose_evidence", "quality"
+                    "projection_model", "pose_evidence", "quality", "visual_localization"
                 ) if key in mapping})
             members.append(
                 _Member(
@@ -443,9 +443,13 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
         active_members = [member for member in state.last_members if member.active]
         selected_members = [
             {"id": member.event_id, "label": member.category, "confidence": member.confidence,
-             "bbox01": list(member.bbox01), "world_anchor": member.world_anchor, **member.evidence}
+             "bbox01": list(member.bbox01), "world_anchor": member.world_anchor, **deepcopy(member.evidence)}
             for member in ((match.left, match.right) if match else ())
         ]
+        # Stored annotations stay compact; control consumers need the member's own pose below.
+        for member in selected_members:
+            if isinstance(member.get("mapping"), dict):
+                member["mapping"].pop("visual_localization", None)
         projections = [item["world_projection"] if isinstance(item.get("world_projection"), dict) else {}
                        for item in selected_members]
         distance_quality = (
@@ -473,6 +477,15 @@ class VisionSpatialRelationEventRuntime(TransformOperatorRuntime):
             "bbox01": list(state.last_bbox01),
             "member_event_ids": active_member_ids,
             "matched_member_event_ids": matched_member_ids,
+            "members": [
+                {"event_id": member.event_id, "role": role, "category": member.category,
+                 "confidence": member.confidence, "bbox01": list(member.bbox01),
+                 "world_anchor": deepcopy(member.world_anchor), "frame_ts": member.media_ts,
+                 "active": member.active and member.event_id in active_member_ids,
+                 **deepcopy(member.evidence)}
+                for role, member in zip(self._config.required_categories,
+                    (match.left, match.right) if match else ())
+            ],
         }
         if trusted_world_envelope is not None:
             subject["world_envelope"] = dict(trusted_world_envelope)

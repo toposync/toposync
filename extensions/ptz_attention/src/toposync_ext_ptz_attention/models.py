@@ -519,6 +519,7 @@ class PtzAttentionRequestConfig(StrictModel):
     world_envelope_field: str = "payload.world_envelope"
     world_anchor_field: str = "payload.world_anchor"
     bbox01_field: str = "payload.subject.bbox01"
+    target_member_role: str = Field(default="", max_length=128)
     preferred_view_id_field: str = "payload.ptz_attention.preferred_view_id"
 
     @field_validator("profile_id", "camera_id", "source_id", "composition_id", mode="before")
@@ -526,7 +527,7 @@ class PtzAttentionRequestConfig(StrictModel):
     def _profile_id(cls, value: Any) -> str:
         return str(value or "").strip()
 
-    @field_validator("event_type", mode="before")
+    @field_validator("event_type", "target_member_role", mode="before")
     @classmethod
     def _event_type(cls, value: Any) -> str:
         return str(value or "").strip()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -17,7 +18,7 @@ from toposync.runtime.pipelines.runtime import Packet
 from .bindings import attention_bindings, live_observer_binding_issue
 from .constants import EXTENSION_ID, OPERATOR_ID_REQUEST
 from .controller import PtzAttentionController
-from .framing import declared_group_members, estimate_group_framing, observe_framing
+from .framing import declared_group_members, estimate_group_framing, observe_framing, observe_member_framing
 from .models import (
     AttentionIntent,
     AttentionProfile,
@@ -59,6 +60,29 @@ def _target_from_packet(
         except ValidationError:
             continue
     return None
+
+
+def _relation_member(packet: Packet, role: str) -> dict | None:
+    subject, relation = packet.payload.get("subject"), packet.payload.get("spatial_relation_event")
+    if not isinstance(subject, dict) or subject.get("type") != "spatial_relation_event" or not isinstance(relation, dict):
+        return None
+    members, expected = subject.get("members"), subject.get("matched_member_event_ids")
+    categories = relation.get("required_categories")
+    active = relation.get("active_member_event_ids")
+    if (not isinstance(members, list) or not isinstance(expected, list) or not expected
+            or any(not isinstance(name, str) or not name for name in expected)
+            or len(set(expected)) != len(expected)
+            or any(not isinstance(member, dict) or not isinstance(member.get("event_id"), str) for member in members)
+            or {member.get("event_id") for member in members} != set(expected)
+            or len(members) != len(expected)
+            or relation.get("matched_member_event_ids") != expected
+            or not isinstance(active, list)
+            or not isinstance(categories, dict) or not isinstance(categories.get(role), list)
+            or relation.get("coordinate_space") != "world"):
+        return None
+    selected = [member for member in members if member.get("role") == role]
+    return selected[0] if (len(selected) == 1 and selected[0].get("category") in categories[role]
+                          and selected[0]["event_id"] in active) else None
 
 
 def _ptz_attention_diagnostics(
@@ -258,8 +282,26 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             if event_id not in self._event_types and len(self._event_types) >= 4096:
                 self._event_types.pop(next(iter(self._event_types)))
             self._event_types[event_id] = event_type
-        target = _target_from_packet(packet, self.config) if lifecycle in {"open", "update"} else None
-        group_members = declared_group_members(packet)
+        observation_packet = packet
+        capture_evidence = packet.payload.get("capture_evidence")
+        if self.config.target_member_role and lifecycle in {"open", "update"}:
+            member = _relation_member(packet, self.config.target_member_role)
+            framing = observe_member_framing(packet, member) if member is not None else None
+            target = None
+            if framing is not None:
+                try:
+                    target = AttentionTarget(world_anchor=member.get("world_anchor"))
+                except ValidationError:
+                    framing = None
+                capture_evidence = member.get("capture_evidence")
+                # Pixels keep their original capture; an older member cannot seed current image flow.
+                observation_packet = replace(packet, payload={**packet.payload, "mapping": member["mapping"]})
+            group_members, group_framing = None, None
+        else:
+            target = _target_from_packet(packet, self.config) if lifecycle in {"open", "update"} else None
+            framing = observe_framing(packet, _packet_value(packet, self.config.bbox01_field), target)
+            group_members = declared_group_members(packet)
+            group_framing = estimate_group_framing(packet, target)
         if lifecycle == "open" and target is None and not (profile.panorama_element_id and group_members is not None):
             self.controller.record_operator_rejection(
                 profile_id=profile.id,
@@ -288,18 +330,17 @@ class PtzAttentionRequestRuntime(SinkRuntime):
                 self.config.hold_after_close_seconds if direct_operator else None
             ),
             target=target,
-            framing_observation=(observe_framing(packet, _packet_value(packet, self.config.bbox01_field), target)
-                                 if lifecycle in {"open", "update"} else None),
-            group_framing=(estimate_group_framing(packet, target) if lifecycle in {"open", "update"} else None),
+            framing_observation=framing,
+            group_framing=group_framing,
             group_member_event_ids=group_members,
             preferred_view_id=preferred_view_id,
             event_at=float(packet.created_at or now),
             received_at=now,
             event_evidence=packet.payload.get("spatial_relation_event") or {},
-            capture_evidence=(packet.payload["capture_evidence"] if profile.follow_view_updates
-                              and isinstance(packet.payload.get("capture_evidence"), dict) else None),
+            capture_evidence=(capture_evidence if profile.follow_view_updates
+                              and isinstance(capture_evidence, dict) else None),
         )
-        await self.controller.submit_intent(intent, observation_packet=packet)
+        await self.controller.submit_intent(intent, observation_packet=observation_packet)
         if lifecycle == "close":
             self._event_types.pop(event_id, None)
         return []

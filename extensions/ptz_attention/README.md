@@ -22,6 +22,21 @@ when the recovered box is inside the original image. This observation does not
 certify arrival, subject completeness or association with another lens. A single
 subject box is not used as evidence for a world-space group envelope.
 
+For spatial relations, `target_member_role` optionally selects one participant by
+the role configured in `required_categories` (for example `person`). The relation
+producer preserves the matched participants in `subject.members`, including their
+own capture, image transformation and visual pose; stored annotations remain
+compact. The request retains the relation's identity, policy and lifecycle, but
+uses the selected participant's ground anchor for admission and its body extent
+for framing. Unknown, ambiguous, inactive or unqualified participants do not fall
+back to the pair center. An image-space relation alone is insufficient for this
+mapped request. An older member's valid pose can describe that older observation;
+it cannot refresh its age or seed image flow with the group's newer pixels.
+Identical framed republications are ignored without extending presence or sampled
+continuity. A changed target attributed to the same capture is still rejected.
+Leaving the role empty preserves existing event targeting. This selection does
+not extend the relation after it closes or certify physical tracking.
+
 For `group_event`, an observed union is available only when every declared member
 is active and represented once, the world envelope count agrees, and all boxes
 have the same source, capture, pixel transform and visual localization. The group

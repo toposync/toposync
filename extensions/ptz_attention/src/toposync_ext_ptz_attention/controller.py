@@ -504,6 +504,8 @@ class PtzAttentionController:
                 governed = governed.model_copy(update={"group_member_event_ids": tuple(sorted(
                     incoming_members if previous_members.issubset(incoming_members) else previous_members))})
             observation_age = max(0.0, max(self._clock(), governed.received_at) - governed.event_at)
+            if governed.framing_observation:
+                observation_age = max(observation_age, self._clock() - governed.framing_observation.published_at)
             if governed.group_framing:
                 observation_age = max(observation_age, self._clock() - governed.group_framing.oldest_published_at)
             if profile.follow_view_updates and governed.lifecycle != "close":
@@ -524,6 +526,16 @@ class PtzAttentionController:
                     or capture.get("generation") != previous_capture.get("generation")
                 ):
                     reason = "tracking_capture_epoch_changed"
+                elif (not reason and existing and governed.lifecycle == "update"
+                        and governed.framing_observation is not None
+                        and governed.framing_observation == existing.intent.framing_observation
+                        and governed.target == existing.intent.target
+                        and governed.group_member_event_ids == existing.intent.group_member_event_ids
+                        and governed.group_framing == existing.intent.group_framing
+                        and capture == previous_capture
+                        and observation_age < self._observation_timeout(profile)):
+                    # Another relation member may publish without a new observation of this target.
+                    return
                 elif previous_capture and not reason and capture["sequence"] <= previous_capture["sequence"]:
                     reason = "non_increasing_capture_sequence"
                 elif previous_capture and not reason and capture["published_at"] <= previous_capture["published_at"]:

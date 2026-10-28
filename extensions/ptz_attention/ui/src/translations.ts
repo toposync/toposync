@@ -1,4 +1,8 @@
 const en = {
+  "ext.ptz_attention.decision.qualification_closed": "Relation ended; bounded participant attention remains",
+  "ext.ptz_attention.reason.relation_ended": "Only fresh observations of the admitted participant may continue attention within the remaining time",
+  "ext.ptz_attention.reason.attention_continuation_expired": "Participant attention time expired",
+  "ext.ptz_attention.reason.target_member_changed": "The participant changed within the same interest",
   "ext.ptz_attention.physical.unavailable": "Physical PTZ status unavailable. Movement is not confirmed.",
   "ext.ptz_attention.physical.blocked": "Physical PTZ blocked. New events will not move the camera.",
   "ext.ptz_attention.physical.paused": "Physical PTZ paused. New events will not move the camera.",
@@ -371,6 +375,10 @@ const en = {
 } as const;
 
 const ptBR: Record<keyof typeof en, string> = {
+  "ext.ptz_attention.decision.qualification_closed": "Relação encerrada; atenção ao participante mantida por tempo limitado",
+  "ext.ptz_attention.reason.relation_ended": "Somente observações recentes do participante admitido podem continuar a atenção no tempo restante",
+  "ext.ptz_attention.reason.attention_continuation_expired": "Tempo de atenção ao participante encerrado",
+  "ext.ptz_attention.reason.target_member_changed": "O participante mudou dentro do mesmo interesse",
   "ext.ptz_attention.physical.unavailable": "Estado físico do PTZ indisponível. Movimento não confirmado.",
   "ext.ptz_attention.physical.blocked": "PTZ físico bloqueado. Novos eventos não moverão a câmera.",
   "ext.ptz_attention.physical.paused": "PTZ físico pausado. Novos eventos não moverão a câmera.",

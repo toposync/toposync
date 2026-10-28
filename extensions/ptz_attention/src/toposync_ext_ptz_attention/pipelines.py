@@ -257,6 +257,10 @@ class PtzAttentionRequestRuntime(SinkRuntime):
                             reason="observer_binding_safety_interlock",
                         )
             return []
+        subject = packet.payload.get("subject")
+        if self.config.target_member_role and isinstance(subject, dict) and subject.get("type") == "event":
+            await self.controller.observe_member(profile.id, context.pipeline_name, context.node_id, packet)
+            return []
         if not event_id:
             self.controller.record_operator_rejection(
                 profile_id=profile.id,
@@ -283,6 +287,7 @@ class PtzAttentionRequestRuntime(SinkRuntime):
                 self._event_types.pop(next(iter(self._event_types)))
             self._event_types[event_id] = event_type
         observation_packet = packet
+        member = None
         capture_evidence = packet.payload.get("capture_evidence")
         if self.config.target_member_role and lifecycle in {"open", "update"}:
             member = _relation_member(packet, self.config.target_member_role)
@@ -333,6 +338,7 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             framing_observation=framing,
             group_framing=group_framing,
             group_member_event_ids=group_members,
+            target_member_event_id=member["event_id"] if member is not None else "",
             preferred_view_id=preferred_view_id,
             event_at=float(packet.created_at or now),
             received_at=now,

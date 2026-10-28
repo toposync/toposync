@@ -35,7 +35,26 @@ it cannot refresh its age or seed image flow with the group's newer pixels.
 Identical framed republications are ignored without extending presence or sampled
 continuity. A changed target attributed to the same capture is still rejected.
 Leaving the role empty preserves existing event targeting. This selection does
-not extend the relation after it closes or certify physical tracking.
+not certify physical tracking.
+
+To continue the same participant after the relation ends, feed both the relation
+and the original mapped individual events (before `core.stationary_event`) through
+`core.merge_streams` into this request, with `target_member_role` selected and the
+profile's `follow_view_updates` enabled. Individual observations cannot start an
+interest. They update only an admitted participant with the same event identifier,
+source, capture epoch, pipeline and request node; visual freshness, region and
+framing checks still apply. Lost identities are not joined by proximity.
+
+Closing the relation records `qualification_closed`; it never marks the person
+stationary again. The existing close hold/grace becomes a fixed continuation
+window, capped by `max_focus_seconds` from admission. Repeated closes, fresh frames
+and reacquisition cannot renew it. Participant attention is capped from admission
+even if the relation has not closed or acquisition has not completed. A missing observation still stops following
+through the existing stopped-grace path. A participant CLOSE ends continuation;
+late updates cannot reopen it. Expiry also applies while acquiring and in the
+navigator's target provider. Ordinary preemption and protected recovery remain
+unchanged. Storage stays connected to the relation, so walking updates do not
+manufacture new stationary-event images.
 
 For `group_event`, an observed union is available only when every declared member
 is active and represented once, the world envelope count agrees, and all boxes

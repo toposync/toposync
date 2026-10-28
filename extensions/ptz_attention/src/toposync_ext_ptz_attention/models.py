@@ -375,6 +375,7 @@ class AttentionIntent(StrictModel):
     framing_observation: FramingObservation | None = None
     group_framing: GroupFramingEstimate | None = None
     group_member_event_ids: tuple[str, ...] | None = None
+    target_member_event_id: str = Field(default="", max_length=512)
     event_evidence: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("event_evidence", mode="before")
@@ -412,6 +413,7 @@ class AttentionIntent(StrictModel):
         "pipeline_name",
         "node_id",
         "preferred_view_id",
+        "target_member_event_id",
         mode="before",
     )
     @classmethod

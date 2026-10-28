@@ -12,9 +12,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from pydantic import ValidationError
+
 from toposync.runtime.notifications.events import EventBroadcaster
 from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness
+from toposync.runtime.pipelines.inspection import frame_reference
 from toposync.runtime.pipelines.runtime import Packet
 from toposync_ext_cameras.panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
 from toposync_ext_cameras.capture_service import navigation_capture_fps
@@ -22,6 +25,7 @@ from toposync_ext_cameras.capture_service import navigation_capture_fps
 from .models import (
     AttentionIntent,
     AttentionProfile,
+    AttentionTarget,
     ControllerState,
     DeviceStatus,
     EventPolicy,
@@ -32,7 +36,7 @@ from .models import (
     target_in_region,
 )
 from .store import AttentionStore, ProfileNotFoundError
-from .framing import FramingContinuity, framing_status, group_framing_status
+from .framing import FramingContinuity, framing_status, group_framing_status, observe_framing
 
 
 _LIVE_SERVICES = (
@@ -79,6 +83,7 @@ class _TrackedEvent:
     framing_continuity: FramingContinuity = field(default_factory=FramingContinuity)
     arrival_geometry: dict | None = None
     interest_started_monotonic: float | None = None
+    qualification_closed_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         if self.interest_started_monotonic is None:
@@ -337,8 +342,54 @@ class PtzAttentionController:
         # Refresh before the adapter's 30-second metadata validity expires.
         self._preparations[profile.ptz_device_id] = (task, now + 15)
 
-    async def submit_intent(self, intent: AttentionIntent, *, observation_packet: Packet | None = None) -> None:
-        await self._submit_intent(intent)
+    async def observe_member(self, profile_id: str, pipeline_name: str, node_id: str, packet: Packet) -> None:
+        """Update an already admitted participant; raw passages cannot open attention."""
+        profile = self.store.get_profile(profile_id)
+        subject = packet.payload.get("subject")
+        reference = frame_reference(packet)
+        if (profile is None or not profile.follow_view_updates or not profile.panorama_element_id
+                or not isinstance(subject, dict) or subject.get("type") != "event"
+                or not subject.get("id") or subject.get("id") != packet.payload.get("event_id")
+                or reference is None):
+            return
+        runtime = self._runtime_for(profile)
+        for tracked in list(runtime.events.values()):
+            previous = tracked.intent.framing_observation
+            if (tracked.resolved is None or previous is None
+                    or tracked.intent.profile_id != profile.id
+                    or tracked.intent.pipeline_name != pipeline_name or tracked.intent.node_id != node_id
+                    or tracked.intent.target_member_event_id != subject["id"]
+                    or (not tracked.open and not tracked.observation_expired)
+                    or self._monotonic_clock() >= self._continuation_deadline(profile, tracked)
+                    or any(reference[key] != value for key, value in (
+                        ("device_id", previous.camera_id), ("source_id", previous.source_id),
+                        ("capture_instance", previous.capture_instance), ("generation", previous.generation)))):
+                continue
+            participants = tracked.intent.event_evidence.get("matched_members", [])
+            if any(member.get("id") == subject["id"] and member.get("label") != subject.get("category")
+                   for member in participants if isinstance(member, dict)):
+                continue
+            # Merge delivery may lag behind the relation branch's newer observation.
+            if reference["sequence"] < previous.sequence:
+                continue
+            try:
+                target = AttentionTarget(world_anchor=packet.payload.get("world_anchor"))
+            except ValidationError:
+                target = None
+            framing = observe_framing(packet, subject.get("bbox01"), target)
+            if framing is None or framing.panorama is None:
+                target = None
+            intent = tracked.intent.model_copy(update={
+                "lifecycle": "close" if packet.lifecycle.value == "close" else "update",
+                "target": target, "framing_observation": framing,
+                "capture_evidence": packet.payload.get("capture_evidence"),
+                "event_at": packet.created_at, "received_at": self._clock(),
+            })
+            await self.submit_intent(intent, observation_packet=packet, member_observation=True)
+
+    async def submit_intent(self, intent: AttentionIntent, *, observation_packet: Packet | None = None,
+                            member_observation: bool = False) -> None:
+        await self._submit_intent(intent, member_observation=member_observation)
         profile = self.store.get_profile(intent.profile_id)
         if profile is None or not profile.follow_view_updates:
             return
@@ -354,7 +405,7 @@ class PtzAttentionController:
         # One selected image per device, never one image per queued occurrence.
         runtime.target_image = (intent.key, seed) if seed is not None else None
 
-    async def _submit_intent(self, intent: AttentionIntent) -> None:
+    async def _submit_intent(self, intent: AttentionIntent, *, member_observation: bool = False) -> None:
         profile = self.store.get_profile(intent.profile_id)
         if profile is None:
             self._record_missing_profile(intent)
@@ -496,6 +547,21 @@ class PtzAttentionController:
                 )
 
             existing = runtime.events.get(governed.key)
+            if member_observation and (existing is None or existing.resolved is None
+                    or not governed.target_member_event_id
+                    or governed.target_member_event_id != existing.intent.target_member_event_id):
+                return
+            if existing and now >= self._continuation_deadline(profile, existing):
+                await self._evaluate(profile, runtime, now)
+                return
+            if (existing and governed.lifecycle != "close" and existing.intent.target_member_event_id
+                    and governed.target_member_event_id != existing.intent.target_member_event_id):
+                existing.invalidate_following("target_member_changed")
+                self._record(profile, runtime, action="intent_rejected", reason="target_member_changed", intent=governed)
+                return
+            if (existing and existing.qualification_closed_monotonic is not None
+                    and not member_observation and governed.lifecycle != "close"):
+                return
             if (existing and (existing.open or existing.observation_expired)
                     and existing.expected_group_member_event_ids is not None and governed.lifecycle != "close"):
                 # Missing metadata or partial membership cannot downgrade a known group to a point request.
@@ -526,6 +592,15 @@ class PtzAttentionController:
                     or capture.get("generation") != previous_capture.get("generation")
                 ):
                     reason = "tracking_capture_epoch_changed"
+                elif (not reason and existing and existing.intent.target_member_event_id
+                        and governed.framing_observation is not None
+                        and existing.intent.framing_observation is not None
+                        and governed.framing_observation.camera_id == existing.intent.framing_observation.camera_id
+                        and governed.framing_observation.source_id == existing.intent.framing_observation.source_id
+                        and previous_capture and capture["sequence"] < previous_capture["sequence"]
+                        and capture["published_at"] <= previous_capture["published_at"]):
+                    # The relation and raw participant branches can deliver out of order.
+                    return
                 elif (not reason and existing and governed.lifecycle == "update"
                         and governed.framing_observation is not None
                         and governed.framing_observation == existing.intent.framing_observation
@@ -627,6 +702,16 @@ class PtzAttentionController:
                     return
 
             if governed.lifecycle == "close":
+                if (not member_observation and profile.follow_view_updates and profile.panorama_element_id
+                        and existing and existing.intent.target_member_event_id and existing.resolved is not None
+                        and (existing.open or existing.observation_expired)):
+                    if existing.qualification_closed_monotonic is None:
+                        existing.qualification_closed_monotonic = now
+                        self._record(profile, runtime, action="qualification_closed", reason="relation_ended",
+                            intent=existing.intent, details={"continuation_seconds_remaining": max(0.,
+                                self._continuation_deadline(profile, existing) - now)})
+                    await self._evaluate(profile, runtime, now)
+                    return
                 if existing is not None:
                     existing.observation_expired = False
                 if existing is None or not existing.open:
@@ -682,6 +767,7 @@ class PtzAttentionController:
                             intent=governed, resolved=None, opened_monotonic=now,
                             last_seen_monotonic=observed_monotonic, resolution_reason=reason,
                             interest_started_monotonic=existing.interest_started_monotonic if existing else now,
+                            qualification_closed_monotonic=existing.qualification_closed_monotonic if existing else None,
                         )
                     if existing is None or existing.resolution_reason != reason:
                         self._record(
@@ -720,6 +806,7 @@ class PtzAttentionController:
                 last_seen_monotonic=observed_monotonic,
                 candidate_received_monotonic=now,
                 interest_started_monotonic=existing.interest_started_monotonic if existing else now,
+                qualification_closed_monotonic=existing.qualification_closed_monotonic if existing else None,
             )
             runtime.events[governed.key].framing_continuity.observe(governed.framing_observation, profile, self._clock())
             if existing and existing.observation_expired and runtime.active_key == governed.key and runtime.state == "GRACE":
@@ -1207,6 +1294,12 @@ class PtzAttentionController:
     async def _evaluate(
         self, profile: AttentionProfile, runtime: _DeviceRuntime, now: float
     ) -> None:
+        for tracked in runtime.events.values():
+            if (tracked.open or tracked.observation_expired) and now >= self._continuation_deadline(profile, tracked):
+                tracked.closed_monotonic = self._continuation_deadline(profile, tracked)
+                tracked.observation_expired = False
+                tracked.invalidate_following("attention_continuation_expired")
+                self._record(profile, runtime, action="event_closed", reason="attention_continuation_expired", intent=tracked.intent)
         if runtime.target_image is not None and (runtime.target_image[0] != runtime.active_key
                 or not 0 <= self._clock()-runtime.target_image[1].framing["published_at"] <= 1):
             runtime.target_image = None
@@ -1385,6 +1478,8 @@ class PtzAttentionController:
                             else profile.close_grace_seconds
                         ),
                     )
+                    runtime.grace_deadline_monotonic = min(runtime.grace_deadline_monotonic,
+                        self._continuation_deadline(profile, active))
                     self._set_state(runtime, "GRACE", now)
                     self._record(
                         profile,
@@ -1685,6 +1780,7 @@ class PtzAttentionController:
                     def latest_target():
                         current = runtime.events.get(tracked.intent.key)
                         if (current is None or not current.open
+                                or self._monotonic_clock() >= self._continuation_deadline(profile, current)
                                 or self._monotonic_clock() - current.last_seen_monotonic
                                 > profile.follow_observation_timeout_seconds):
                             raise RuntimeError("following_observation_expired")
@@ -2929,6 +3025,17 @@ class PtzAttentionController:
         return None
 
     @staticmethod
+    def _continuation_deadline(profile: AttentionProfile, tracked: _TrackedEvent) -> float:
+        if not profile.follow_view_updates or not tracked.intent.target_member_event_id:
+            return math.inf
+        deadline = tracked.interest_started_monotonic + profile.max_focus_seconds
+        if tracked.qualification_closed_monotonic is None:
+            return deadline
+        hold = (tracked.intent.hold_after_close_seconds if tracked.intent.hold_after_close_seconds is not None
+                else profile.close_grace_seconds)
+        return min(tracked.qualification_closed_monotonic + hold, deadline)
+
+    @staticmethod
     def _observation_timeout(profile: AttentionProfile) -> float:
         return (min(profile.stale_timeout_seconds, profile.follow_observation_timeout_seconds)
                 if profile.follow_view_updates and effective_mode(profile) == "live_panorama"
@@ -2942,6 +3049,7 @@ class PtzAttentionController:
             item
             for item in runtime.events.values()
             if item.open
+            and now < self._continuation_deadline(profile, item)
             and item.resolved is not None
             and not item.following_invalid_reason
             and 0 <= now - item.last_seen_monotonic < timeout
@@ -3195,6 +3303,12 @@ class PtzAttentionController:
                 payload.setdefault("target", tracked.resolved.panorama.model_dump(mode="json"))
         if intent is not None:
             payload.setdefault("event_type", intent.event_type)
+            if intent.target_member_event_id:
+                payload.setdefault("target_member_event_id", intent.target_member_event_id)
+            if tracked is not None and tracked.qualification_closed_monotonic is not None:
+                payload.setdefault("qualification_closed", True)
+                payload.setdefault("continuation_seconds_remaining", max(0.,
+                    self._continuation_deadline(profile, tracked) - self._monotonic_clock()))
             if intent.event_evidence:
                 payload.setdefault("event_evidence", deepcopy(intent.event_evidence))
             if intent.group_member_event_ids is not None:

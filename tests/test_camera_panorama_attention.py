@@ -67,6 +67,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "local_preparation", "local_preparation_long", "local_preparation_native", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
     "local_preparation_extension", "local_preparation_extension_degraded", "local_preparation_extension_cancelled",
     "local_preparation_extension_return_failed", "local_preparation_extension_rejected",
+    "local_preparation_within_tolerance", "local_preparation_outside_tolerance",
     "target_history", "target_history_changed", "target_history_expired", "return_boundary_jitter", "return_outside_limit"])
 async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_image(monkeypatch, tmp_path, reuse):
     import numpy as np
@@ -293,6 +294,17 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             return {"center_error_pixels": .3}
         navigator._target_measurement.side_effect = measured_after_update
     if reuse.startswith("local_preparation"):
+        if reuse in {"local_preparation_within_tolerance", "local_preparation_outside_tolerance"}:
+            async def near_limit_return(*args, **kwargs):
+                if navigator.aim.await_count == 2:
+                    # Recorded return was already inside 12px before a needless pulse diverged.
+                    measured_error = 11.482800202253374
+                    if kwargs["maximum_error_pixels"] < measured_error:
+                        raise PanoramaCaptureError("visual_correction_diverged")
+                    navigator._target_measurement.return_value = {
+                        "center_error_pixels": 12.1 if reuse.endswith("outside_tolerance") else measured_error}
+                return navigator.aim.return_value
+            navigator.aim.side_effect = near_limit_return
         async def local_probe(**kwargs):
             extending = navigator.qualify_velocity.await_count == 2
             assert navigator.aim.await_count == (2 if extending else 1)
@@ -363,9 +375,12 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         assert not service._navigation_scanners
         return
     if reuse.startswith("local_preparation"):
-        if reuse in {"local_preparation", "local_preparation_long", "local_preparation_extension", "local_preparation_native"}:
+        if reuse in {"local_preparation", "local_preparation_long", "local_preparation_extension", "local_preparation_native", "local_preparation_within_tolerance"}:
             _, evidence = await operation
             assert evidence["response_preparation"]["response_qualified"] is True
+            if reuse == "local_preparation_within_tolerance":
+                assert evidence["measurement"]["center_error_pixels"] == pytest.approx(11.482800202253374)
+                assert navigator.aim.call_args.kwargs["maximum_error_pixels"] == tolerance
             if reuse.endswith('extension'):
                 assert evidence['response_preparation']['initial_preparation']['returned_pulse_limit_seconds'] == .9627502441406248
             cached = service._attention_responses["camera"]
@@ -379,8 +394,11 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
                 navigator._bidirectional_response_qualified.assert_called_with("pan")
             assert not cached["response"]["probe_durations"], "Old axes cannot gain a new expiry"
         else:
-            with pytest.raises(module.asyncio.CancelledError if reuse.endswith("cancelled") else HTTPException):
+            with pytest.raises(module.asyncio.CancelledError if reuse.endswith("cancelled") else HTTPException) as failure:
                 await operation
+            if reuse == "local_preparation_outside_tolerance":
+                assert failure.value.detail["code"] == "visual_arrival_unconfirmed"
+                assert job["_attention_navigation_trace"]["final_arrival_observation"]["accepted"] is False
             assert not service._attention_responses
         expected_aims = (2 if reuse.endswith('cancelled') else 3) if reuse.startswith('local_preparation_extension') else (1 if reuse.endswith('cancelled') else 2)
         assert navigator.aim.await_count == expected_aims

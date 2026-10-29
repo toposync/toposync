@@ -1921,7 +1921,8 @@ class PanoramaService:
                         for attempt in range(2):
                             probe = await navigator.qualify_velocity(**probe_request)
                             # A native recall invalidates the response this visual return must qualify.
-                            evidence = await navigator.aim(target["ray"], maximum_error_pixels=planning_error_pixels)
+                            # A probe return inside the accepted tolerance must not trigger another fine pulse.
+                            evidence = await navigator.aim(target["ray"], maximum_error_pixels=maximum_error_pixels)
                             limit = navigator.pulse_limits.get(response_preparation["axis"], 0)
                             preparations.append({**probe, "returned_pulse_limit_seconds": limit})
                             if not (attempt == 0 and probe.get("response_qualified") is True

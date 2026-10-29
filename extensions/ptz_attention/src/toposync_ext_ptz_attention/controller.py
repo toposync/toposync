@@ -1664,7 +1664,28 @@ class PtzAttentionController:
         return True
 
     async def _expire_following_observation(self, profile: AttentionProfile, runtime: _DeviceRuntime, now: float) -> None:
+        now = self._monotonic_clock()
         active = runtime.events.get(runtime.active_key)
+        if (active is not None and active.open and active.resolved is not None
+                and not active.following_invalid_reason
+                and runtime.command_started_monotonic is not None
+                and active.last_seen_monotonic > runtime.command_started_monotonic
+                and 0 <= now - active.last_seen_monotonic < self._observation_timeout(profile)
+                and now < self._continuation_deadline(profile, active)):
+            # Navigator cleanup can finish after a newer qualified observation.
+            active.resolved = active.following_view or active.resolved
+            active.following_view = None
+            active.following_since = None
+            active.following_confirmed = False
+            active.arrival_geometry = None
+            active.opened_monotonic = now
+            runtime.active_key = ""
+            runtime.candidate_key = active.intent.key
+            self._clear_command(runtime)
+            self._set_state(runtime, "CANDIDATE", now)
+            self._record(profile, runtime, action="candidate_opened", reason="following_view_observed",
+                         intent=active.intent)
+            return
         if active is not None and active.open:
             active.closed_monotonic = now
             active.observation_expired = True

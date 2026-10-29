@@ -184,6 +184,11 @@ view change. Reuse never substitutes for fresh arrival evidence, extends its own
 expiry, or survives a process restart. Uncertain stop or navigation failures
 discard it; observation expiry does not qualify a new response.
 
+If a navigator reports observation expiry after a newer qualified observation
+has arrived, confirmed Stop permits that observation to re-enter candidate
+confirmation. It is not a verified arrival. Freshness, admission lifetime and
+movement limits still apply; expired or invalid observations remain in grace.
+
 Software tests do not qualify hardware. Live attention requires an exact private
 qualification record for the mapping revision, source identity, composition,
 source artifact and geometry, with independently verified arrival and return.

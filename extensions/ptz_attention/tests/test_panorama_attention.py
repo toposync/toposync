@@ -218,6 +218,73 @@ async def test_navigator_observation_expiry_between_ticks_enters_grace_only_afte
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["fresh", "expired", "invalid", "rate_limited"])
+async def test_delayed_navigation_expiry_preserves_new_observation_for_reacquisition(outcome):
+    from fastapi import HTTPException
+    clock, camera, services, _, calls, _, store, controller = environment(
+        mode="live_panorama", qualified=True)
+    current = panorama_profile(mode="live_panorama", follow_view_updates=True,
+        candidate_confirm_seconds=.25, close_grace_seconds=5, settle_timeout_seconds=10,
+        max_movements_per_minute=1 if outcome == "rate_limited" else 6)
+    store.replace_profile(current)
+    cleanup_finished = asyncio.Event()
+
+    async def navigate(**request):
+        calls.append(request)
+        if len(calls) == 1:
+            await cleanup_finished.wait()
+            raise HTTPException(409, detail={"code": "following_observation_expired"})
+        await asyncio.Event().wait()
+
+    services.register("cameras.panorama.navigate_attention", navigate)
+
+    async def observe(sequence, x, lifecycle):
+        await controller.submit_intent(event(clock, x=x, lifecycle=lifecycle).model_copy(update={
+            "capture_evidence": {"capture_instance": "decoder", "generation": 1,
+                                 "sequence": sequence, "published_at": clock()}}))
+
+    await observe(1, .1, "open")
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    clock.advance(2.1)
+    with pytest.raises(RuntimeError, match="following_observation_expired"):
+        calls[0]["target_provider"]()
+    # A new packet arrives while the failed navigator finishes its Stop/cleanup.
+    await observe(2, .7, "update")
+    runtime = controller._runtime_for(current)
+    tracked = runtime.events[event(clock).key]
+    admission_started = tracked.interest_started_monotonic
+    if outcome == "expired":
+        clock.advance(current.follow_observation_timeout_seconds)
+    elif outcome == "invalid":
+        tracked.invalidate_following("following_target_unqualified")
+    cleanup_finished.set()
+    await asyncio.sleep(0)
+    await controller.tick_once()
+    if outcome in {"expired", "invalid"}:
+        assert controller.status()[0].state == "GRACE"
+        assert not tracked.open and len(calls) == 1
+        assert not any(d.action == "focus_acquired" for d in store.list_decisions()[0])
+        await controller.shutdown()
+        store.close()
+        return
+    assert controller.status()[0].state == "CANDIDATE"
+    assert tracked.open and tracked.interest_started_monotonic == admission_started
+    assert not any(d.action in {"event_stale", "focus_acquired"} for d in store.list_decisions()[0])
+    assert len(calls) == 1, "A fresh observation still requires candidate confirmation"
+    clock.advance(.3)
+    await controller.tick_once()
+    await asyncio.sleep(0)
+    assert len(calls) == (1 if outcome == "rate_limited" else 2)
+    if outcome == "fresh":
+        assert calls[-1]["destination"]["ray"][0] == pytest.approx(.7 / math.sqrt(1.49))
+    assert camera.acquires == 1
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
 async def test_lost_active_target_outside_region_keeps_last_qualified_grace_position():
     clock, _, _, _, _, _, store, controller = environment(
         mode="live_panorama", qualified=True, blocked=True)

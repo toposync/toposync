@@ -373,6 +373,55 @@ def environment(mode="shadow", qualified=False, failure=None, blocked=False):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["home", "acquiring", "focused"])
+@pytest.mark.parametrize("mode", ["live_panorama", "shadow"])
+async def test_pause_requires_return_after_new_excursion_even_after_previous_return(stage, mode):
+    clock, camera, services, _, calls, cancelled, store, controller = environment(
+        mode=mode, qualified=True)
+    current = store.list_profiles()[0]
+    await controller.submit_intent(event(clock))
+    await asyncio.sleep(0)
+    await controller.tick_once()
+    assert await controller.return_home(current.id)
+    await asyncio.sleep(0)
+    await controller.tick_once()
+    assert not store.is_recovery_required(current.ptz_device_id)
+
+    if stage != "home":
+        clock.advance(current.cooldown_seconds + 1)
+        if stage == "acquiring":
+            async def waiting_navigation(**request):
+                calls.append(request)
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+            services.register("cameras.panorama.navigate_attention", waiting_navigation)
+        await controller.submit_intent(event(clock, "second"))
+        await asyncio.sleep(0)
+        await controller.tick_once()
+
+    movement_count = len(calls)
+    await controller.pause(current.id)
+    required = mode == "live_panorama" and stage != "home"
+    assert store.is_recovery_required(current.ptz_device_id) is required
+    assert not controller.status()[0].lease_id
+    assert len(calls) == movement_count, "Pause stops; it must not start an unsolicited return"
+    if mode == "live_panorama" and stage == "acquiring":
+        assert cancelled.is_set()
+    await controller.shutdown()
+    restarted = PtzAttentionController(store=store, services=services, clock=clock)
+    if required:
+        with pytest.raises(RuntimeError, match="return_home_required"):
+            await restarted.resume(current.id)
+    else:
+        assert (await restarted.resume(current.id)).mode == mode
+    await restarted.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("finish", ["pause", "shutdown", "fault", "takeover", "expiry", "return"])
 async def test_session_capture_survives_navigation_and_is_released_at_session_end(finish):
     clock, camera, services, _, calls, _, store, controller = environment(mode="live_panorama", qualified=True)
@@ -983,7 +1032,8 @@ async def test_pause_cancels_pending_navigation_before_fenced_release():
     await asyncio.sleep(0)
     await controller.pause("front_attention")
     assert cancelled.is_set() and camera.releases == 1
-    assert controller.status()[0].state == "MANUAL_OVERRIDE"
+    assert controller.status()[0].state == "FAULT"
+    assert store.is_recovery_required("front")
     assert not any(call.get("returning") for call in calls)
     await controller.shutdown()
     store.close()

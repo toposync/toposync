@@ -841,6 +841,8 @@ class PtzAttentionController:
             if profile.mode != "paused":
                 paused = profile.model_copy(update={"mode": "paused", "resume_mode": profile.mode})
                 self.store.replace_profile(paused)
+            if self._position_may_require_recovery(runtime, profile=profile):
+                self._mark_recovery_required(runtime, reason="paused_before_return")
             released = await self._stop_and_release(runtime, profile=paused, emergency=True)
             if not released:
                 self._mark_recovery_required(runtime, reason="pause_cleanup_failed")

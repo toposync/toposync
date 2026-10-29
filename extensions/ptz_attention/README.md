@@ -237,6 +237,12 @@ records do not establish camera exposure time or independently certify tracking.
 
 ### Bounded campaigns
 
+Pausing a live excursion stops and releases control but does not certify a
+return home. The existing recovery requirement is persisted before closing the
+session and prevents resume until an explicit return is verified. A previous
+successful return cannot cover a subsequent excursion. Pausing at an already
+verified home position or in shadow mode creates no new recovery requirement.
+
 Profiles may set `campaign_ends_at` to a finite positive Unix timestamp, also
 editable as a local date and time in the policy form. Omitting it retains the
 existing continuous profile behavior. The end time is persisted; a monotonic

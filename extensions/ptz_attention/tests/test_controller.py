@@ -708,10 +708,14 @@ async def test_pause_and_shutdown_stop_and_release_owned_live_control() -> None:
     await controller.tick_once()
     paused = await controller.pause("front_attention")
     assert paused.mode == "paused"
-    assert controller.status()[0].state == "MANUAL_OVERRIDE"
+    assert controller.status()[0].state == "FAULT"
     assert [item["command"]["kind"] for item in camera.commands] == ["goto_preset", "stop"]
     assert camera.releases == 1
 
+    with pytest.raises(RuntimeError, match="return_home_required"):
+        await controller.resume("front_attention")
+    assert await controller.return_home("front_attention")
+    await controller.tick_once()
     await controller.resume("front_attention")
     await controller.submit_intent(intent("two", "low", "open", clock))
     await controller.tick_once()
@@ -720,9 +724,10 @@ async def test_pause_and_shutdown_stop_and_release_owned_live_control() -> None:
         "goto_preset",
         "stop",
         "goto_preset",
+        "goto_preset",
         "stop",
     ]
-    assert camera.releases == 2
+    assert camera.releases == 3
     store.close()
 
 
@@ -789,7 +794,7 @@ async def test_stop_failure_uses_guarded_emergency_without_orphaning_lease() -> 
     paused = await controller.pause("front_attention")
 
     assert paused.mode == "paused"
-    assert controller.status()[0].state == "MANUAL_OVERRIDE"
+    assert controller.status()[0].state == "FAULT"
     assert controller.status()[0].lease_id == ""
     assert camera.lease is None
     assert camera.releases == 0
@@ -802,7 +807,7 @@ async def test_stop_failure_uses_guarded_emergency_without_orphaning_lease() -> 
             "expected_fence": 7,
         }
     ]
-    assert store.is_recovery_required("front") is False
+    assert store.is_recovery_required("front") is True
     await controller.shutdown()
     store.close()
 

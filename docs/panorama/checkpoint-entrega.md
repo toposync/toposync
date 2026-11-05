@@ -11,12 +11,19 @@ um offset pode ser refinado pelo navegador existente, dentro do mesmo orçamento
 e tolerância. Falta de confiança, substituição do alvo e parada incerta continuam
 interrompendo a operação. Uma correção não cria um offset global de calibração.
 
-Esses contratos passaram por regressão de software. O editor de pontos, a fila
-persistente e sua integração completa com os consumidores ainda estão em execução.
-O ensaio curto da Frente demonstrou deslocamento e retorno por imagem; isso não
-certifica cobertura, ganho de velocidade ou rastreamento. A Garagem ainda requer
-resolver a captura de vídeo antes de outra atuação observada. O aceite físico
-integral permanece pendente.
+O catálogo, os rascunhos, a aplicação da configuração e a fila de preparação
+persistem suas revisões e resultados. A criação registra a intenção antes de
+acionar a câmera; a reconciliação distingue um preset ausente de outro que
+reutilizou seu número. Existência e propriedade não certificam localização ou
+retorno. Uma falha de retorno preserva também a causa anterior da preparação.
+
+Esses contratos passaram por regressão de software. O editor e o preparo ainda
+estão em validação integrada. A captura da Garagem funciona pelo MediaMTX, e um
+preset existente teve reconhecimento e retorno visual confirmados. A criação
+de outro preset foi reconciliada, mas seu retorno inicial permanece sem
+confirmação. O ensaio curto da Frente demonstrou deslocamento e retorno por
+imagem. Esses resultados não certificam cobertura, ganho de velocidade ou
+rastreamento; o aceite físico integral permanece pendente.
 
 Referências sem telemetria óptica podem exigir compatibilidade visual com o
 modelo panorâmico vinculado. Essa política não declara zoom fixo: a imagem

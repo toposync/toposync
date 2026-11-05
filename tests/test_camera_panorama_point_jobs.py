@@ -1,0 +1,546 @@
+"""Preparation orchestration against durable state; no camera hardware is contacted."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from copy import deepcopy
+import json
+from functools import wraps
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import numpy as np
+import pytest
+
+from toposync_ext_cameras.navigation_points import NavigationPointError, NavigationPointStore
+from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+from toposync_ext_cameras.panorama_point_jobs import PanoramaPointJobs
+from toposync_ext_cameras.panorama_scan import _Stopped
+from test_camera_navigation_points import binding, draft
+
+
+def async_test(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        return asyncio.run(function(*args, **kwargs))
+    return wrapped
+
+
+class Camera:
+    def __init__(self, world, **kwargs):
+        self.world = world
+        self.owner_id = kwargs["job_id"]
+        self.dispatch_guard = None
+        self.closed = False
+        world["cameras"].append(self)
+
+    async def discover(self):
+        return {"motion_automation": {}}
+
+    async def acquire(self):
+        self.world["acquires"] += 1
+
+    async def close(self):
+        self.closed = True
+
+    async def stop(self):
+        self.world["stops"] += 1
+        self.world["release"].set()
+
+    async def _preset_inventory(self):
+        return deepcopy(self.world["presets"])
+
+    def native_binding(self):
+        return {"profile_token": "profile-1", "node_token": "node-1"}
+
+    async def save_return(self, role="original", *, before_create=None, destination_kind="auto", **kwargs):
+        self.dispatch_guard()
+        if role == "original" or destination_kind == "absolute":
+            return {"kind": "absolute", "role": role, "pan": .1, "tilt": .2, "zoom": None,
+                    "space": "native", "binding": self.native_binding(), "preserve_zoom": role == "reference"}
+        pending = {"kind": "pending_preset", "role": role, "owner_id": self.owner_id,
+                   "preset_name": "Pano " + self.owner_id, "idempotency_key": self.owner_id + "-create",
+                   "binding": self.native_binding(), "zoom": None, "preserve_zoom": True}
+        await before_create(pending)
+        self.dispatch_guard()
+        self.world["creates"] += 1
+        token = str(len(self.world["presets"]) + 1)
+        self.world["presets"].append({"token": token, "name": pending["preset_name"]})
+        if self.world["lose_receipt"]:
+            self.world["lose_receipt"] = False
+            raise PanoramaCaptureError("return_creation_unconfirmed")
+        return {**pending, "kind": "preset", "preset_token": token}
+
+    async def bind_reference_destination(self, saved, **kwargs):
+        self.world["bound"].append(saved)
+
+    async def external_preset_reference(self, preset_token, expected_name, **kwargs):
+        return {"kind": "preset", "role": "reference", "ownership": "external", "preset_token": preset_token,
+                "preset_name": expected_name, "binding": self.native_binding(), "preserve_zoom": True}
+
+    async def verify_return_optical_state(self, saved):
+        if self.world["bad_optics"]:
+            raise PanoramaCaptureError("return_optical_state_mismatch")
+
+    async def return_to(self, saved):
+        self.dispatch_guard()
+        self.world["returns"].append(saved)
+
+    async def remove_return(self, saved):
+        self.world["removed"].append(saved)
+
+
+class Scan:
+    def __init__(self, camera, directory, progress, cancelled, checkpoint):
+        self.camera, self.directory, self.progress, self.cancelled = camera, Path(directory), progress, cancelled
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.checkpoint = checkpoint
+        self.point_session_id = None
+        self.physical_state = "unknown"
+        self.acquired = self.returning = False
+        self.last_frame = {"image": np.zeros((8, 8, 3), dtype=np.uint8)}
+        self.last_pose = {}
+        self.saved_return = None
+        self.stops = 0
+
+    def _check(self):
+        if self.cancelled():
+            raise _Stopped
+
+    async def _persist(self):
+        await self.progress({})
+
+    async def _confirm_stop(self, **kwargs):
+        self.stops += 1
+        self.physical_state = "stop_unconfirmed" if self.camera.world["uncertain_stop"] and self.stops > 1 else "stopped"
+
+    async def _reference_window(self):
+        self._check()
+        return self.last_frame
+
+    async def _move(self, command, **kwargs):
+        self._check()
+        await command()
+        self.physical_state = "stopped"
+        return {"frame": self.last_frame, "pose": {}, "stable": True}
+
+    async def _restore(self, *, direction_provider):
+        self._check()
+        assert direction_provider.__self__.scanner is self
+        assert direction_provider.__func__ is Navigator.return_probe_direction
+        self.camera.world["original_returns"] += 1
+        self.camera.world.setdefault("return_epochs", []).append(self.checkpoint.get("return_epoch"))
+        await self.camera.return_to(self.saved_return)
+        if self.camera.world["fail_original"]:
+            raise PanoramaCaptureError("point_original_return_unconfirmed")
+        self.physical_state = "restored"
+        (self.directory / "return-validation.json").write_text(json.dumps({"displacement": 1.0, "verified": True, "overlap": .99}))
+
+
+class Navigator:
+    def __init__(self, scanner, localizer):
+        self.scanner, self.localizer, self.departed = scanner, localizer, False
+
+    async def return_probe_direction(self, axis, frame, matching):
+        return None
+
+    async def locate(self):
+        self.scanner._check()
+        if self.scanner.camera.world["ambiguous"]:
+            raise PanoramaCaptureError("panorama_visual_localization_failed")
+        return {"rotation_matrix": np.eye(3).tolist()}
+
+    async def aim(self, ray, **kwargs):
+        self.scanner._check()
+        world = self.scanner.camera.world
+        world["aims"] += 1
+        if world["block_aim"]:
+            world["entered"].set()
+            await world["release"].wait()
+            self.scanner._check()
+        self.departed = False
+        return {"verified": True, "kind": "visual_aim_verified", "measurement": {"center_error_pixels": 1}}
+
+    async def _pulse(self, *args):
+        self.scanner._check()
+        self.departed = True
+        self.scanner.camera.world["departures"] += 1
+
+    async def _target_measurement(self, *args):
+        return {"center_error_pixels": 30 if self.departed else 1}
+
+    def _reserve_command(self):
+        pass
+
+    async def approach_reference(self, destination, ray):
+        await self.scanner.camera.verify_return_optical_state(destination)
+        await self.scanner.camera.return_to(destination)
+        self.departed = False
+        return {"state": "observed", "verified": True, "arrival_verified": True, "purpose": "destination",
+                "measurement": {"center_error_pixels": 1}, "native_measurement": {"center_error_pixels": 20}}
+
+
+@asynccontextmanager
+async def hold(*args, **kwargs):
+    yield
+
+
+def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset"):
+    import toposync_ext_cameras.panorama_point_jobs as module
+    monkeypatch.setattr(module, "_Scan", Scan)
+    monkeypatch.setattr(module, "VisualNavigator", Navigator)
+    monkeypatch.setattr(module, "require_motion_automation", lambda *args: None)
+    world = {"cameras": [], "presets": [], "bound": [], "returns": [], "removed": [], "acquires": 0,
+             "stops": 0, "creates": 0, "aims": 0, "departures": 0, "original_returns": 0,
+             "lose_receipt": False, "bad_optics": False, "uncertain_stop": False, "fail_original": False,
+             "ambiguous": False, "block_aim": False, "entered": asyncio.Event(), "release": asyncio.Event()}
+    store = NavigationPointStore(tmp_path / "points")
+    points = [draft(persistence=persistence) for _ in range(count)]
+    state = store.save_draft("camera", "main", expected_revision=0, binding=binding(), points=points)
+    if kind == "recognize":
+        world["presets"] = [{"token": "external", "name": "User's own preset"}]
+        state = store.merge_inventory("camera", [{"node_token": "node-1", "profile_tokens": ["profile-1"],
+            "configuration_tokens": [], "status": "consulted", "presets": world["presets"]}])
+        points = [point for point in state["points"].values() if point.get("resource")]
+    panorama = SimpleNamespace(root=tmp_path / "panorama", services=None,
+        app=SimpleNamespace(state=SimpleNamespace()), reference_coordinator=SimpleNamespace(hold=hold),
+        reference_localizer=AsyncMock(return_value=SimpleNamespace(model_digest="a" * 64, lens={"width": 8, "height": 8}, target_reference=lambda ray: None)),
+        camera_factory=lambda **kwargs: Camera(world, **kwargs),
+        _read=lambda path: json.loads(path.read_text()) if path.exists() else None)
+    service = SimpleNamespace(store=store, panorama=panorama)
+    worker = PanoramaPointJobs(service)
+    worker._binding = AsyncMock(return_value=({}, {}, {}))
+    job = store.create_job("camera", "main", expected_revision=state["revision"], idempotency_key="start",
+                           kind=kind, binding=binding(), point_ids=[point["id"] for point in points])
+    return worker, store, job, points, world
+
+
+async def run(worker, job):
+    worker.schedule(job)
+    return await worker.wait("camera", job["id"])
+
+
+@async_test
+@pytest.mark.parametrize("persistence", ["preset", "absolute", "visual"])
+async def test_preparation_observes_departure_return_and_original_before_ready(tmp_path, monkeypatch, persistence):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, persistence=persistence)
+    result = await run(worker, job)
+    assert result["status"] == "completed", result
+    assert result["recovery"]["state"] == "returned" and result["recovery"]["cleanup_confirmed"]
+    assert world["departures"] == world["original_returns"] == 1
+    point = store.snapshot("camera")["points"][points[0]["id"]]
+    assert point["status"] == "ready" and point["destination"]["kind"] == persistence
+    assert point["bindings"]["main"]["evidence"]["observed_rotation_matrix"] == np.eye(3).tolist()
+    assert all(camera.closed for camera in world["cameras"])
+    assert world["creates"] == (1 if persistence == "preset" else 0)
+
+
+@async_test
+async def test_existing_resource_is_recognized_without_creation_ownership_or_deletion(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    result = await run(worker, job)
+    assert result["status"] == "completed", result
+    point = store.snapshot("camera")["points"][points[0]["id"]]
+    assert point["ownership"] == "external" and point["resource"]["token"] == "external"
+    assert point["bindings"]["main"]["u"] == pytest.approx(.5)
+    assert world["creates"] == 0 and world["removed"] == []
+
+
+@async_test
+async def test_failed_durable_intent_does_not_dispatch_setpreset(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    def fail(*args, **kwargs):
+        raise OSError("disk unavailable")
+    monkeypatch.setattr(store, "begin_creation", fail)
+    result = await run(worker, job)
+    assert result["status"] == "partial"
+    assert result["items"][0]["status"] == "failed"
+    assert world["creates"] == 0 and world["original_returns"] == 1
+
+
+@async_test
+async def test_lost_receipt_is_reconciled_and_resume_does_not_create_again(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["lose_receipt"] = True
+    result = await run(worker, job)
+    assert result["status"] == "partial", result
+    assert result["items"][0]["creation"]["status"] == "resolved"
+    assert world["creates"] == 1
+    resumed = await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None))
+    result = await worker.wait("camera", resumed["id"])
+    assert result["status"] == "completed", result
+    assert world["creates"] == 1 and len(world["bound"]) == 1
+
+
+@async_test
+async def test_uncertain_final_stop_blocks_the_next_item(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, count=2)
+    world["uncertain_stop"] = True
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required", result
+    assert result["items"][1]["status"] == "interrupted"
+    assert len(world["cameras"]) == 1 and world["creates"] == 1
+
+
+@async_test
+async def test_stop_keeps_original_recovery_and_does_not_recall_after_user_stop(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["block_aim"] = True
+    worker.schedule(job)
+    await world["entered"].wait()
+    await worker.stop("camera", job["id"])
+    result = await worker.wait("camera", job["id"])
+    assert result["status"] == "recovery_required"
+    assert world["original_returns"] == 0 and world["creates"] == 0
+    assert result["recovery"]["destination"] and not result["recovery"]["cleanup_confirmed"]
+    assert all(camera.closed for camera in world["cameras"])
+
+
+@async_test
+async def test_changed_optics_cannot_promote_a_point(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    world["bad_optics"] = True
+    result = await run(worker, job)
+    assert result["status"] == "partial", result
+    assert result["items"][0]["error"] == "return_optical_state_mismatch"
+    assert world["departures"] == 0 and world["original_returns"] == 1
+    assert store.snapshot("camera")["points"][points[0]["id"]]["status"] == "unlocated"
+
+
+@async_test
+async def test_ambiguous_initial_match_never_moves_or_creates(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["ambiguous"] = True
+    result = await run(worker, job)
+    assert result["status"] == "partial", result
+    assert not world["returns"] and not world["creates"] and not world["departures"]
+
+
+@async_test
+async def test_old_stop_and_dispatch_guard_cannot_reach_a_successor_session(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    await run(worker, job)
+    camera = world["cameras"][0]
+    before = world["stops"]
+    await worker.stop("camera", job["id"])
+    assert world["stops"] == before
+    with pytest.raises(_Stopped):
+        camera.dispatch_guard()
+
+
+@async_test
+async def test_resume_revision_conflict_performs_no_physical_read_or_write(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    with pytest.raises(NavigationPointError, match="point_job_revision_conflict"):
+        await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=999, point_ids=None))
+    assert not world["cameras"]
+
+
+@async_test
+async def test_ready_point_survives_failed_original_return_and_resume_only_recovers(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["fail_original"] = True
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required"
+    assert result["items"][0]["status"] == "ready"
+    assert not result["recovery"]["cleanup_confirmed"]
+    world["fail_original"] = False
+    resumed = await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None))
+    result = await worker.wait("camera", resumed["id"])
+    assert result["status"] == "completed", result
+    assert world["creates"] == 1 and world["departures"] == 1
+    assert world["return_epochs"][1].startswith("point-resumption-")
+    assert world["return_epochs"][1] != world["return_epochs"][0]
+
+
+@async_test
+async def test_return_failure_preserves_the_preparation_failure(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world.update(lose_receipt=True, fail_original=True)
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required"
+    assert result["error"] == "point_original_return_unconfirmed"
+    assert result["items"][0]["error"] == "return_creation_unconfirmed"
+    assert result["items"][0]["creation"]["status"] == "resolved"
+    assert world["creates"] == 1 and world["original_returns"] == 1
+    assert all(camera.closed for camera in world["cameras"])
+
+
+@async_test
+async def test_resume_reconciles_created_preset_even_when_original_return_still_fails(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    reconcile = store.reconcile_creation
+    def conflict(*args, **kwargs):
+        raise NavigationPointError("point_resource_conflict")
+    monkeypatch.setattr(store, "reconcile_creation", conflict)
+    world["fail_original"] = True
+    result = await run(worker, job)
+    assert result["items"][0]["creation"]["status"] == "uncertain"
+    monkeypatch.setattr(store, "reconcile_creation", reconcile)
+    with pytest.raises(NavigationPointError, match="point_original_return_unconfirmed"):
+        await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None))
+    result = worker.get("camera", job["id"])
+    assert result["status"] == "recovery_required"
+    assert result["items"][0]["creation"]["status"] == "resolved"
+    assert world["creates"] == 1 and world["original_returns"] == 2
+
+
+@async_test
+async def test_resume_final_stop_failure_cannot_requeue(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["lose_receipt"] = True
+    result = await run(worker, job)
+    world["uncertain_stop"] = True
+    with pytest.raises(NavigationPointError, match="point_stop_observation_required|stop_unconfirmed"):
+        await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None))
+    result = worker.get("camera", job["id"])
+    assert result["status"] != "queued"
+    assert job["id"] not in worker.tasks and not worker.sessions
+    assert world["creates"] == 1
+
+
+@async_test
+async def test_partial_resume_preserves_ready_items_and_their_resources(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, count=2)
+    world["lose_receipt"] = True
+    result = await run(worker, job)
+    assert [item["status"] for item in result["items"]] == ["failed", "ready"], result
+    ready_before = deepcopy(store.snapshot("camera")["points"][points[1]["id"]])
+    await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=[points[0]["id"]]))
+    result = await worker.wait("camera", job["id"])
+    assert result["status"] == "completed", result
+    assert store.snapshot("camera")["points"][points[1]["id"]] == ready_before
+    assert world["creates"] == 2
+
+
+@async_test
+async def test_progress_storage_failure_still_stops_and_releases_the_camera(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    def fail(*args, **kwargs):
+        raise OSError("disk unavailable")
+    monkeypatch.setattr(store, "observe_recovery", fail)
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required"
+    assert not world["creates"]
+    assert all(camera.closed for camera in world["cameras"])
+    assert not worker.sessions
+
+
+@async_test
+async def test_source_cancelled_before_worker_dispatch_does_not_acquire_or_move(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    worker.schedule(job, cancelled=lambda: True)
+    result = await worker.wait("camera", job["id"])
+    assert result["status"] == "recovery_required"
+    assert world["acquires"] == world["creates"] == world["departures"] == 0
+
+
+@async_test
+async def test_departure_tries_opposite_only_after_qualified_stationary_observation():
+    scanner = SimpleNamespace(_check=lambda: None, physical_state="stopped", last_frame={},
+                              _reference_window=AsyncMock(return_value={}))
+    navigator = SimpleNamespace(_pulse=AsyncMock(), locate=AsyncMock(return_value={}),
+                                _target_measurement=AsyncMock(side_effect=[{"center_error_pixels": 1}, {"center_error_pixels": 30}]))
+    result = await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1])
+    assert result["center_error_pixels"] == 30
+    assert [call.args for call in navigator._pulse.await_args_list] == [("pan", .24), ("pan", -.24)]
+
+
+@async_test
+@pytest.mark.parametrize("failure", ["stop_unconfirmed", "panorama_visual_localization_failed", "visual_navigation_budget_exhausted"])
+async def test_departure_never_retries_uncertain_observation_or_exhausted_budget(failure):
+    scanner = SimpleNamespace(_check=lambda: None, physical_state="stopped", last_frame={},
+                              _reference_window=AsyncMock(return_value={}))
+    navigator = SimpleNamespace(_pulse=AsyncMock(), locate=AsyncMock(return_value={}),
+                                _target_measurement=AsyncMock(return_value={"center_error_pixels": 0}))
+    if failure == "stop_unconfirmed":
+        scanner.physical_state = "stop_unconfirmed"
+    elif failure == "panorama_visual_localization_failed":
+        navigator.locate.side_effect = PanoramaCaptureError(failure)
+    else:
+        navigator._pulse.side_effect = PanoramaCaptureError(failure)
+    with pytest.raises(PanoramaCaptureError, match=failure):
+        await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1])
+    assert navigator._pulse.await_count == 1
+
+
+@async_test
+async def test_intermediate_reference_uses_approach_without_refining_its_center(tmp_path, monkeypatch):
+    import toposync_ext_cameras.panorama_point_jobs as module
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    result = await run(worker, job)
+    assert result["status"] == "completed"
+    selected = {}
+    def choose(localizer, located, ray, references):
+        selected.update(references[0])
+        return references[0]
+    monkeypatch.setattr(module, "select_direct_native_reference", lambda *args: None)
+    monkeypatch.setattr(module, "select_native_reference", choose)
+    camera = SimpleNamespace(bind_reference_destination=AsyncMock())
+    navigator = SimpleNamespace(localizer=SimpleNamespace(model_digest="a" * 64), locate=AsyncMock(return_value={}),
+                                approach_reference=AsyncMock())
+    await worker._approach(job, [0, 1, 0], camera, navigator)
+    navigator.approach_reference.assert_awaited_once_with(selected["destination"], selected["ray"], purpose="approach")
+
+
+@async_test
+async def test_stop_during_resume_context_read_cannot_be_cleared_before_acquire(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["lose_receipt"] = True
+    result = await run(worker, job)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def delayed_binding(job):
+        entered.set()
+        await release.wait()
+        return {}, {}, {}
+    worker._binding = delayed_binding
+    before = world["acquires"]
+    resuming = asyncio.create_task(worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None)))
+    await entered.wait()
+    await worker.stop("camera", job["id"])
+    release.set()
+    with pytest.raises(NavigationPointError, match="point_interrupted"):
+        await resuming
+    assert world["acquires"] == before
+    assert job["id"] not in worker.tasks
+
+
+@async_test
+async def test_unknown_preset_rejects_visual_optics_before_departure(tmp_path, monkeypatch):
+    import toposync_ext_cameras.panorama_point_jobs as module
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    original = Camera.external_preset_reference
+    async def visual_reference(self, *args, **kwargs):
+        destination = await original(self, *args, **kwargs)
+        destination["optical_validation"] = {"mode": "visual_model", "model_sha256": "a" * 64}
+        return destination
+    monkeypatch.setattr(Camera, "external_preset_reference", visual_reference)
+    def reject(*args, **kwargs):
+        raise PanoramaCaptureError("return_optical_visual_unconfirmed")
+    monkeypatch.setattr(module, "validate_reference_visual_optics", reject)
+    result = await run(worker, job)
+    assert result["status"] == "partial"
+    assert result["items"][0]["error"] == "return_optical_visual_unconfirmed"
+    assert world["departures"] == world["creates"] == 0
+    assert world["original_returns"] == 1
+
+
+@async_test
+async def test_new_job_reuses_reconciled_unqualified_resource_without_losing_ownership(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    world["lose_receipt"] = True
+    result = await run(worker, job)
+    assert result["status"] == "partial"
+    state = store.snapshot("camera")
+    point = state["points"][points[0]["id"]]
+    assert point["resource"]["present"] and point["ownership"] == "toposync"
+    assert point["status"] == "unlocated" and not point["bindings"]
+    recognizing = store.create_job("camera", "main", expected_revision=state["revision"], idempotency_key="recognize-created",
+        kind="recognize", binding=job["binding"], point_ids=[point["id"]])
+    result = await run(worker, recognizing)
+    assert result["status"] == "completed", result
+    point = store.snapshot("camera")["points"][point["id"]]
+    assert point["ownership"] == "toposync" and point["origin"] == "toposync_created"
+    assert point["destination"]["owner_id"] == "native-" + point["id"]
+    assert point["destination"].get("ownership") != "external"
+    assert world["creates"] == 1

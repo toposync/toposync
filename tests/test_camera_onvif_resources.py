@@ -160,6 +160,78 @@ def test_catalog_partial_results_cache_and_no_mutating_calls(monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("manufacturer", ["Reolink", "TP-Link", "Unrelated camera"])
+@pytest.mark.parametrize("maximums,missing_presets,expected_state,expected_available", [
+    ((2, 2), False, "consulted", 0),
+    ((8, 8), False, "consulted", 6),
+    ((None, 8), False, "consulted", 6),
+    ((8, 1), False, "contradictory", None),
+    ((8, 8), True, "unknown", None),
+])
+def test_catalog_presets_are_shared_by_node_and_reading_is_not_physical_qualification(
+    monkeypatch, manufacturer, maximums, missing_presets, expected_state, expected_available,
+):
+    from toposync_ext_cameras.onvif import capabilities as module
+    from toposync_ext_cameras.onvif.client import OnvifPtzPreset, OnvifPtzStatus
+    calls = []
+
+    class ReadOnlyClient:
+        def __init__(self, **kwargs):
+            pass
+        async def get_device_information(self):
+            return {"manufacturer": manufacturer, "model": "Fixture", "firmware_version": "1"}
+        async def get_capabilities(self):
+            return "http://camera.invalid/media", "http://camera.invalid/ptz"
+        async def get_profiles(self, address):
+            return [OnvifProfile(f"profile-{index}", f"View {index}", has_ptz=True,
+                ptz_configuration_token=f"config-{index}") for index in range(2)]
+        async def get_ptz_capabilities(self, address, *, profile_token, configuration_token):
+            calls.append(("capabilities", profile_token))
+            return {"node_token": "physical-head", "configuration_token": configuration_token,
+                "presets": {"maximum_count": maximums[int(profile_token[-1])]}, "reasons": []}
+        async def get_ptz_status(self, address, *, profile_token):
+            calls.append(("status", profile_token))
+            return OnvifPtzStatus(pan=.25, tilt=-.5, move_status="UNKNOWN", error="0")
+        async def get_ptz_presets(self, address, *, profile_token):
+            calls.append(("presets", profile_token))
+            if missing_presets:
+                raise OnvifError("password: must not escape the read failure")
+            return [OnvifPtzPreset("one", "Entrance", .25, -.5, pan_tilt_space="urn:camera:pan"),
+                OnvifPtzPreset("two", "Unreported position")]
+
+    class Events:
+        def __init__(self, client):
+            pass
+        async def get_services(self):
+            return []
+    class Manager:
+        async def list_descriptors(self, *args, **kwargs):
+            return {"events": []}
+    monkeypatch.setattr(module, "OnvifClient", ReadOnlyClient)
+    monkeypatch.setattr(module, "OnvifEventsClient", Events)
+
+    async def resolve(camera_id):
+        return OnvifCameraEventContext(camera_id, "Camera", "http://camera.invalid/device")
+    result = asyncio.run(OnvifCapabilitiesCatalog(resolve, Manager()).inspect("camera"))
+    assert len(result["ptz_nodes"]) == 1
+    inventory = result["ptz_nodes"][0]
+    assert inventory["profile_tokens"] == ["profile-0", "profile-1"]
+    assert inventory["configuration_tokens"] == ["config-0", "config-1"]
+    assert inventory["status"] == expected_state
+    assert inventory["available_count"] == expected_available
+    assert inventory["used_count"] == (None if missing_presets else 2)
+    assert [call for call in calls if call[0] == "presets"] == [("presets", "profile-0")]
+    assert result["read_only"] is True
+    assert result["physical_validation"] == inventory["physical_validation"] == "not_performed"
+    assert result["profiles"][0]["ptz_status"]["move_status"] == "UNKNOWN"
+    assert result["profiles"][0]["ptz_status"]["zoom"] is None
+    assert "password:" not in str(result)
+    if not missing_presets:
+        assert inventory["presets"][0]["pan_tilt_space"] == "urn:camera:pan"
+        assert inventory["presets"][1]["pan"] is None
+        assert inventory["presets"][1]["zoom"] is None
+
+
 def test_soap_payload_limits_entities_and_redirects():
     import io
     from toposync_ext_cameras.onvif.client import _read_soap_payload, _parse_xml, _NoSoapRedirects, _MAX_SOAP_RESPONSE_BYTES

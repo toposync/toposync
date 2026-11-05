@@ -77,6 +77,8 @@ class OnvifPtzPreset:
     pan: float | None = None
     tilt: float | None = None
     zoom: float | None = None
+    pan_tilt_space: str = ""
+    zoom_space: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,7 +453,8 @@ def _published_pan_tilt_space(
     x_range = _published_range(element.find(f"{{{TT_NS}}}XRange"))
     y_range = _published_range(element.find(f"{{{TT_NS}}}YRange"))
     if (
-        (uri in NORMALIZED_PAN_TILT_SPACES and uri != expected_uri)
+        not uri
+        or (uri in NORMALIZED_PAN_TILT_SPACES and uri != expected_uri)
         or x_range is None
         or y_range is None
     ):
@@ -619,6 +622,61 @@ def _populate_pan_tilt_capabilities(
     })
 
 
+def _reconcile_ptz_advertisements(result: dict, node: ET.Element | None) -> None:
+    """A configured default cannot establish support contradicted by the device."""
+    node_spaces = node.find(f"{{{TT_NS}}}SupportedPTZSpaces") if node is not None else None
+    for mode, tag, uri in (
+        ("absolute", "AbsolutePanTiltPositionSpace", NORMALIZED_PAN_TILT_POSITION_SPACE),
+        ("relative", "RelativePanTiltTranslationSpace", NORMALIZED_PAN_TILT_TRANSLATION_SPACE),
+        ("continuous", "ContinuousPanTiltVelocitySpace", NORMALIZED_PAN_TILT_VELOCITY_SPACE),
+        ("absolute_zoom", "AbsoluteZoomPositionSpace", NORMALIZED_ZOOM_POSITION_SPACE),
+    ):
+        value = result[mode]
+        state = "unknown" if value is None else "announced" if value else "not_announced"
+        default = result["defaults"][mode]
+        options = result["spaces"][mode]
+        if value is not None and default and not any(space["uri"] == default for space in options):
+            state = "contradictory"
+            result["reasons"].append(f"{mode}_default_not_advertised")
+        if node_spaces is not None:
+            axes = ("x",) if mode == "absolute_zoom" else ("x", "y")
+            elements = node_spaces.findall(f"{{{TT_NS}}}{tag}")
+            parsed = [
+                _published_zoom_space(element) if mode == "absolute_zoom"
+                else _published_pan_tilt_space(element, expected_uri=uri)
+                for element in elements
+            ]
+            result["node_spaces"][mode] = [space for space in parsed if space is not None]
+            if any(space is None for space in parsed):
+                state = "unknown"
+                result["reasons"].append(f"invalid_node_{mode}_space")
+            elif value is not None and any(
+                not any(
+                    candidate["uri"] == option["uri"]
+                    and all(
+                        candidate[axis]["min"] <= option[axis]["min"]
+                        <= option[axis]["max"] <= candidate[axis]["max"]
+                        for axis in axes
+                    )
+                    for candidate in parsed
+                ) for option in options
+            ):
+                state = "contradictory"
+                result["reasons"].append(f"{mode}_configuration_node_mismatch")
+        if state in {"unknown", "contradictory"}:
+            result[mode] = None
+            if mode == "absolute":
+                result["limits"].update(pan=None, tilt=None)
+                result["limits_kind"] = None
+            elif mode == "absolute_zoom":
+                result["limits"]["zoom"] = None
+        result["advertisement"][mode] = state
+    maximum = result["presets"]["maximum_count"]
+    result["advertisement"]["presets"] = (
+        "unknown" if maximum is None else "announced" if maximum > 0 else "not_announced"
+    )
+
+
 def _parse_capabilities(payload: bytes, *, soap_ns: str) -> tuple[str | None, str | None]:
     root = _parse_xml(payload)
     _raise_if_fault(root, soap_ns=soap_ns)
@@ -685,20 +743,25 @@ def _attr_float(el: ET.Element | None, name: str) -> float | None:
     if raw is None:
         return None
     try:
-        return float(str(raw).strip())
+        value = float(str(raw).strip())
+        return value if math.isfinite(value) else None
     except Exception:
         return None
 
 
 def _parse_ptz_presets(payload: bytes, *, soap_ns: str) -> list[OnvifPtzPreset]:
-    root = _parse_xml(payload)
-    _raise_if_fault(root, soap_ns=soap_ns)
+    root = _response_body(payload, soap_ns=soap_ns)
+    responses = root.findall(f"{{{PTZ_NS}}}GetPresetsResponse")
+    if len(responses) != 1:
+        raise OnvifError("Missing or ambiguous ONVIF GetPresets response")
+    if any(element.tag != f"{{{PTZ_NS}}}Preset" for element in responses[0]):
+        raise OnvifError("Unrecognized entry in ONVIF preset inventory")
 
     out: list[OnvifPtzPreset] = []
-    for preset in root.findall(f".//{{{PTZ_NS}}}Preset"):
+    for preset in responses[0].findall(f"{{{PTZ_NS}}}Preset"):
         token = str(preset.get("token") or "").strip()
         if not token:
-            continue
+            raise OnvifError("ONVIF preset has no usable token")
 
         name = _findtext(preset, f".//{{{TT_NS}}}Name", default="") or _findtext(preset, ".//Name", default="")
         pan_tilt = preset.find(f".//{{{TT_NS}}}PTZPosition/{{{TT_NS}}}PanTilt")
@@ -710,6 +773,8 @@ def _parse_ptz_presets(payload: bytes, *, soap_ns: str) -> list[OnvifPtzPreset]:
                 pan=_attr_float(pan_tilt, "x"),
                 tilt=_attr_float(pan_tilt, "y"),
                 zoom=_attr_float(zoom_el, "x"),
+                pan_tilt_space=str(pan_tilt.get("space") or "").strip() if pan_tilt is not None else "",
+                zoom_space=str(zoom_el.get("space") or "").strip() if zoom_el is not None else "",
             )
         )
     return out
@@ -746,10 +811,12 @@ def _parse_ptz_mutation_response(payload: bytes, *, soap_ns: str) -> ET.Element:
 
 
 def _parse_ptz_status(payload: bytes, *, soap_ns: str) -> OnvifPtzStatus:
-    root = _parse_xml(payload)
-    _raise_if_fault(root, soap_ns=soap_ns)
+    root = _response_body(payload, soap_ns=soap_ns)
+    responses = root.findall(f"{{{PTZ_NS}}}GetStatusResponse")
+    if len(responses) != 1:
+        raise OnvifError("Missing or ambiguous ONVIF GetStatus response")
 
-    status = root.find(f".//{{{PTZ_NS}}}PTZStatus")
+    status = responses[0].find(f"{{{PTZ_NS}}}PTZStatus")
     position = status.find(f".//{{{TT_NS}}}Position") if status is not None else None
     pan_tilt = position.find(f".//{{{TT_NS}}}PanTilt") if position is not None else None
     zoom_el = position.find(f".//{{{TT_NS}}}Zoom") if position is not None else None
@@ -1079,12 +1146,17 @@ class OnvifClient:
         configuration = supplied or known or ""
         result: dict = {
             "status": "unknown",
+            "read_only": True,
+            "physical_validation": "not_performed",
             "profile_token": profile,
             "configuration_token": configuration or None,
             "node_token": None,
             "absolute": None, "continuous": None, "relative": None,
             "absolute_zoom": None,
             "spaces": {"absolute": [], "continuous": [], "relative": [], "absolute_zoom": []},
+            "node_spaces": {"absolute": None, "continuous": None, "relative": None, "absolute_zoom": None},
+            "advertisement": {mode: "unknown" for mode in ("absolute", "continuous", "relative", "absolute_zoom", "presets")},
+            "status_reporting": {"position": None, "move_status": None},
             "defaults": {"absolute": None, "continuous": None, "relative": None, "absolute_zoom": None},
             "limits": {"pan": None, "tilt": None, "zoom": None},
             "limits_kind": None,
@@ -1115,7 +1187,7 @@ class OnvifClient:
         selected = matches[0]
         node_token = _findtext(selected, f"{{{TT_NS}}}NodeToken")
         result["node_token"] = node_token or None
-        options, nodes = await asyncio.gather(
+        options, nodes, service_capabilities = await asyncio.gather(
             self._call_read_only_response(
                 url=url, namespace=PTZ_NS, method="GetConfigurationOptions",
                 arguments_xml=(
@@ -1124,6 +1196,7 @@ class OnvifClient:
                 ),
             ),
             self._call_read_only_response(url=url, namespace=PTZ_NS, method="GetNodes"),
+            self._call_read_only_response(url=url, namespace=PTZ_NS, method="GetServiceCapabilities"),
             return_exceptions=True,
         )
         if isinstance(options, BaseException):
@@ -1132,6 +1205,7 @@ class OnvifClient:
             result["reasons"].append("configuration_options_unavailable")
         else:
             _populate_pan_tilt_capabilities(result, selected, options)
+        node = None
         if isinstance(nodes, BaseException):
             if not isinstance(nodes, OnvifError):
                 raise nodes
@@ -1151,8 +1225,22 @@ class OnvifClient:
                     "maximum_count": int(maximum) if maximum.isdigit() else None,
                     "home_supported": {"true": True, "1": True, "false": False, "0": False}.get(home),
                 }
+        if isinstance(service_capabilities, BaseException):
+            if not isinstance(service_capabilities, OnvifError):
+                raise service_capabilities
+            result["reasons"].append("service_capabilities_unavailable")
+        else:
+            entries = service_capabilities.findall(f"{{{PTZ_NS}}}Capabilities")
+            if len(entries) != 1:
+                result["reasons"].append("service_capabilities_not_unique")
+            else:
+                result["status_reporting"] = {
+                    key: {"true": True, "1": True, "false": False, "0": False}.get(entries[0].get(attribute, ""))
+                    for key, attribute in (("position", "StatusPosition"), ("move_status", "MoveStatus"))
+                }
+        _reconcile_ptz_advertisements(result, node)
         if any(result[mode] is not None for mode in ("absolute", "continuous", "relative", "absolute_zoom")):
-            result["status"] = "partial" if result["reasons"] else "verified"
+            result["status"] = "partial" if result["reasons"] else "consulted"
         self._continuous_timeout_ranges[(url, profile)] = result["continuous_timeout_s"]
         return result
 

@@ -58,6 +58,7 @@ def responses() -> dict[str, str]:
             '<tt:Name>Main</tt:Name><tt:PTZConfiguration token="ptz-main" />'
             "</trt:Profiles></trt:GetProfilesResponse>"
         ),
+        "GetServiceCapabilities": '<tptz:GetServiceCapabilitiesResponse><tptz:Capabilities MoveStatus="true" StatusPosition="true"/></tptz:GetServiceCapabilitiesResponse>',
     }
 
 
@@ -118,7 +119,10 @@ def test_capabilities_use_exact_profile_configuration_and_node(monkeypatch: pyte
     profiles = asyncio.run(client.get_profiles("http://camera.test/media"))
     assert profiles[0].ptz_configuration_token == "ptz-main"
     result = discover(client)
-    assert result["status"] == "verified"
+    assert result["status"] == "consulted"
+    assert result["read_only"] is True
+    assert result["physical_validation"] == "not_performed"
+    assert result["advertisement"]["absolute"] == "announced"
     assert result["absolute"] is True and result["continuous"] is True
     assert result["relative"] is False
     assert result["limits"]["pan"] == {
@@ -126,7 +130,7 @@ def test_capabilities_use_exact_profile_configuration_and_node(monkeypatch: pyte
     }
     assert result["limits_kind"] == "configuration"
     assert result["presets"] == {"maximum_count": 8, "home_supported": False}
-    assert {method for method, _ in calls} == {"GetProfiles", "GetConfigurations", "GetNodes", "GetConfigurationOptions"}
+    assert {method for method, _ in calls} == {"GetProfiles", "GetConfigurations", "GetNodes", "GetConfigurationOptions", "GetServiceCapabilities"}
     options_body = next(body for method, body in calls if method == "GetConfigurationOptions")
     assert ET.fromstring(options_body).findtext(f".//{{{onvif.PTZ_NS}}}ConfigurationToken") == "ptz-main"
 
@@ -139,6 +143,125 @@ def test_no_configuration_binding_does_not_guess_or_make_requests(monkeypatch: p
     assert result["limits"]["pan"] is None
     assert result["reasons"] == ["missing_profile_configuration"]
     assert calls == []
+    assert set(result["advertisement"].values()) == {"unknown"}
+    assert result["physical_validation"] == "not_performed"
+
+
+def test_default_without_advertised_space_is_contradictory_not_supported(monkeypatch):
+    payloads = responses()
+    payloads["GetConfigurations"] = payloads["GetConfigurations"].replace(
+        "</tptz:PTZConfiguration>",
+        f"<tt:DefaultAbsoluteZoomPositionSpace>{ZOOM_POSITION_SPACE}</tt:DefaultAbsoluteZoomPositionSpace>"
+        "</tptz:PTZConfiguration>",
+    )
+    install_transport(monkeypatch, payloads)
+    result = discover(configuration_token="ptz-main")
+    assert result["absolute_zoom"] is None
+    assert result["advertisement"]["absolute_zoom"] == "contradictory"
+    assert result["limits"]["zoom"] is None
+    assert result["physical_validation"] == "not_performed"
+
+
+@pytest.mark.parametrize("node_space,expected", [
+    (space(), "announced"),
+    (space(minimum="-0.5", maximum="0.5"), "contradictory"),
+    (space(minimum="NaN"), "unknown"),
+    ("", "unknown"),
+])
+def test_node_and_configuration_spaces_must_agree(monkeypatch, node_space, expected):
+    payloads = responses()
+    payloads["GetNodes"] = payloads["GetNodes"].replace(
+        '<tptz:PTZNode token="node-main">',
+        '<tptz:PTZNode token="node-main"><tt:SupportedPTZSpaces>'
+        f'<tt:AbsolutePanTiltPositionSpace>{node_space}</tt:AbsolutePanTiltPositionSpace>'
+        f'<tt:ContinuousPanTiltVelocitySpace>{space(VELOCITY_SPACE)}</tt:ContinuousPanTiltVelocitySpace>'
+        '</tt:SupportedPTZSpaces>',
+    )
+    install_transport(monkeypatch, payloads)
+    result = discover(configuration_token="ptz-main")
+    assert result["advertisement"]["absolute"] == expected
+    assert result["absolute"] is (True if expected == "announced" else None)
+    assert (result["limits"]["pan"] is not None) == (expected == "announced")
+    assert result["continuous"] is True
+
+
+@pytest.mark.parametrize("attributes,expected", [
+    ('StatusPosition="true" MoveStatus="false"', {"position": True, "move_status": False}),
+    ('StatusPosition="0" MoveStatus="1"', {"position": False, "move_status": True}),
+    ('', {"position": None, "move_status": None}),
+    ('StatusPosition="invalid"', {"position": None, "move_status": None}),
+])
+def test_status_reporting_is_only_the_optional_service_announcement(monkeypatch, attributes, expected):
+    payloads = responses()
+    payloads["GetServiceCapabilities"] = (
+        f'<tptz:GetServiceCapabilitiesResponse><tptz:Capabilities {attributes}/></tptz:GetServiceCapabilitiesResponse>'
+    )
+    install_transport(monkeypatch, payloads)
+    result = discover(configuration_token="ptz-main")
+    assert result["status_reporting"] == expected
+    assert result["physical_validation"] == "not_performed"
+
+
+def test_unavailable_service_capabilities_do_not_invent_position_or_motion_status(monkeypatch):
+    payloads = responses()
+    del payloads["GetServiceCapabilities"]
+    install_transport(monkeypatch, payloads)
+    result = discover(configuration_token="ptz-main")
+    assert result["status_reporting"] == {"position": None, "move_status": None}
+    assert result["absolute"] is True
+    assert result["status"] == "partial"
+    assert result["reasons"] == ["service_capabilities_unavailable"]
+
+
+@pytest.mark.parametrize("soap_namespace", [onvif.SOAP11_NS, onvif.SOAP12_NS])
+def test_preset_positions_preserve_spaces_missing_axes_and_body_provenance(soap_namespace):
+    body = (
+        '<tptz:GetPresetsResponse><tptz:Preset token="existing">'
+        '<tt:Name>Entrance</tt:Name><tt:PTZPosition>'
+        '<tt:PanTilt x="0.25" y="-0.5" space="urn:camera:pan"/>'
+        '</tt:PTZPosition></tptz:Preset><tptz:Preset token="unreported"/>'
+        '<tptz:Preset token="invalid"><tt:PTZPosition><tt:PanTilt x="NaN" y="inf"/>'
+        '<tt:Zoom x="nan" space="urn:camera:zoom"/></tt:PTZPosition></tptz:Preset>'
+        '</tptz:GetPresetsResponse>'
+    )
+    presets = onvif._parse_ptz_presets(envelope(body, header=body.replace('existing', 'header'),
+        soap_namespace=soap_namespace), soap_ns=soap_namespace)
+    assert [preset.token for preset in presets] == ["existing", "unreported", "invalid"]
+    assert presets[0].pan == .25 and presets[0].tilt == -.5
+    assert presets[0].pan_tilt_space == "urn:camera:pan"
+    assert presets[0].zoom is None and presets[0].zoom_space == ""
+    assert presets[1].pan is None and presets[1].pan_tilt_space == ""
+    assert presets[2].pan is None and presets[2].tilt is None and presets[2].zoom is None
+    assert presets[2].zoom_space == "urn:camera:zoom"
+
+
+def test_status_does_not_take_position_or_idle_from_soap_header():
+    header = ('<tptz:GetStatusResponse><tptz:PTZStatus><tt:Position>'
+        '<tt:PanTilt x="1" y="1"/></tt:Position><tt:MoveStatus>IDLE</tt:MoveStatus>'
+        '</tptz:PTZStatus></tptz:GetStatusResponse>')
+    status = onvif._parse_ptz_status(envelope('<tptz:GetStatusResponse/>', header=header), soap_ns=onvif.SOAP12_NS)
+    assert status.pan is None and status.tilt is None and status.zoom is None
+    assert status.move_status == ""
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_missing_or_ambiguous_response_is_not_an_empty_inventory_or_observed_status(count):
+    for method, parse in (("GetPresets", onvif._parse_ptz_presets), ("GetStatus", onvif._parse_ptz_status)):
+        with pytest.raises(onvif.OnvifError):
+            parse(envelope(f'<tptz:{method}Response/>' * count), soap_ns=onvif.SOAP12_NS)
+
+
+@pytest.mark.parametrize("token", ['', ' token=""', ' token=" "'])
+def test_unidentified_preset_does_not_make_capacity_look_available(token):
+    body = f'<tptz:GetPresetsResponse><tptz:Preset token="known"/><tptz:Preset{token}/></tptz:GetPresetsResponse>'
+    with pytest.raises(onvif.OnvifError, match="preset has no usable token"):
+        onvif._parse_ptz_presets(envelope(body), soap_ns=onvif.SOAP12_NS)
+
+
+def test_unrecognized_inventory_entry_does_not_become_empty_inventory():
+    body = '<tptz:GetPresetsResponse><tt:Preset token="wrong-namespace"/></tptz:GetPresetsResponse>'
+    with pytest.raises(onvif.OnvifError, match="Unrecognized entry"):
+        onvif._parse_ptz_presets(envelope(body), soap_ns=onvif.SOAP12_NS)
 
 
 def test_configuration_conflict_with_discovered_profile_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,7 +382,7 @@ def test_read_only_discovery_negotiates_soap11(monkeypatch: pytest.MonkeyPatch) 
         return envelope(payloads[kwargs["soap_action"].rsplit("/", 1)[-1]], soap_namespace=onvif.SOAP11_NS)
 
     monkeypatch.setattr(onvif, "_http_post_soap", post)
-    assert discover(configuration_token="ptz-main")["status"] == "verified"
+    assert discover(configuration_token="ptz-main")["status"] == "consulted"
     assert "1.1" in calls
 
 
@@ -297,7 +420,7 @@ def test_absolute_zoom_selects_matching_default_and_intersects_configuration_lim
     assert result["limits"]["zoom"] == {
         "min": .2, "max": .7, "space": ZOOM_POSITION_SPACE, "normalized": True,
     }
-    assert result["status"] == "verified"
+    assert result["status"] == "consulted"
 
 
 @pytest.mark.parametrize("default,duplicate", [("", False), ("urn:missing", False), (ZOOM_POSITION_SPACE, True)])
@@ -310,9 +433,9 @@ def test_absolute_zoom_missing_or_ambiguous_default_has_no_usable_limits(monkeyp
         )
     install_transport(monkeypatch, payloads)
     result = discover(configuration_token="ptz-main")
-    assert result["absolute_zoom"] is True
+    assert result["absolute_zoom"] is (None if default == "urn:missing" else True)
     assert result["limits"]["zoom"] is None
-    assert result["reasons"] == ["absolute_zoom_default_space_not_unique"]
+    assert result["reasons"] == ["absolute_zoom_default_space_not_unique"] + (["absolute_zoom_default_not_advertised"] if default == "urn:missing" else [])
 
 
 @pytest.mark.parametrize("minimum,maximum", [("NaN", "1"), ("0", "inf"), ("2", "1"), ("", "1")])
@@ -359,6 +482,9 @@ def test_absolute_zoom_is_independent_of_pan_tilt_support(monkeypatch: pytest.Mo
     payloads["GetConfigurationOptions"] = (
         "<tptz:GetConfigurationOptionsResponse><tptz:PTZConfigurationOptions><tt:Spaces>"
         "</tt:Spaces></tptz:PTZConfigurationOptions></tptz:GetConfigurationOptionsResponse>"
+    )
+    payloads["GetConfigurations"] = payloads["GetConfigurations"].replace(
+        f"<tt:DefaultAbsolutePantTiltPositionSpace>{POSITION_SPACE}</tt:DefaultAbsolutePantTiltPositionSpace>", "",
     )
     add_zoom(payloads)
     install_transport(monkeypatch, payloads)

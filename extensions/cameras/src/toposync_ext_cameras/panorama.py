@@ -3132,13 +3132,13 @@ class PanoramaService:
                     departure = await navigator.locate()
                     departure_measurement = await navigator._target_measurement(ray, departure)
                     record["departure_measurement"] = departure_measurement
-                    await navigator.approach_reference(destination, ray)
+                    arrival = await navigator.approach_reference(destination, ray)
                     home_verified = True
                     displacement = (departure_measurement or {}).get("center_error_pixels")
                     if (type(displacement) not in (int, float) or not math.isfinite(displacement)
                             or displacement <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
                         raise PanoramaCaptureError("native_reference_departure_unconfirmed")
-                    record["validation"] = navigator.trace[-1]
+                    record["validation"] = arrival
                     _, current_camera, current_source = await sources._context(camera_id, body.source_id, request)
                     current, _ = self._source_artifact(current_camera, current_source, body.artifact_id, body.revision)
                     if current["geometry"] != binding["geometry"] or current["source_identity"] != binding["source_identity"]:

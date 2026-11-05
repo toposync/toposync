@@ -147,6 +147,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
 
         scanner._move = move
         navigator = VisualNavigator(scanner, None, maximum_commands=0 if failure == "budget" else 1)
+        navigator.aim = AsyncMock(wraps=navigator.aim)
         if failure == "campaign_budget":
             navigator.command_reservation = lambda: None
         navigator.response = {"pan": np.array([1, 0])}
@@ -174,22 +175,108 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             with pytest.raises(asyncio.CancelledError if failure == "cancel" else PanoramaCaptureError):
                 await navigator.approach_reference(destination, [0, 0, 1])
         else:
-            assert await navigator.approach_reference(destination, [0, 0, 1]) == {"status": "localized"}
+            arrival = await navigator.approach_reference(destination, [0, 0, 1])
+            assert arrival["verified"] is True
+            assert arrival["native_measurement"] == arrival["measurement"] == {"center_error_pixels": 1}
+            assert arrival["refinement_commands"] == 0
             assert navigator.trace[-1]["state"] == "observed"
         rejected_before_dispatch = failure in {"budget", "campaign_budget", "old_frame", "moving", "optical_policy"}
         assert navigator.commands == (0 if rejected_before_dispatch else 1)
         assert camera.return_to.await_count == navigator.commands
+        navigator.aim.assert_not_awaited()
         if not rejected_before_dispatch:
             assert not navigator.response and not navigator.response_rotations
             assert not navigator.direction_response_samples
         if failure and failure != "expired_once" and not rejected_before_dispatch:
-            assert navigator.trace[-1]["state"] == "pending"
+            assert navigator.trace[-1]["state"] == ("failed" if failure == "wrong_reference" else "pending")
+        if failure == "wrong_reference":
+            assert navigator.trace[-1]["native_measurement"]["center_error_pixels"] == 13
+            assert navigator.trace[-1]["failure_code"] == "visual_navigation_budget_exhausted"
         if failure in {"expired_once", "expired_always"}:
             scanner._reference_window.assert_not_awaited()
             assert scanner.refresh_stopped_frame.await_count == 2
             assert navigator._target_measurement.await_count == 2
         if failure in {"optics", "cancel", "unstable"} or rejected_before_dispatch:
             navigator.locate.assert_not_awaited()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
+@pytest.mark.parametrize("failure", ["native_ambiguous", "native_unmeasured", "refinement_ambiguous",
+    "cancel_before_refinement", "stop_before_refinement", "cancel_during_refinement", "retarget_after_refinement",
+    "unverified_final", "wrong_target", "wrong_capture", "final_offset", "final_nan", "stop", "old_frame"])
+def test_native_refinement_never_promotes_uncertain_arrival(destination_kind, failure):
+    import time
+    from toposync_ext_cameras.panorama_scan import _Stopped
+
+    async def run():
+        cancelled = False
+        frame = {"received_monotonic": time.monotonic(), "capture_evidence": {"sequence": 1}}
+        camera = SimpleNamespace(return_to=AsyncMock(return_value={"accepted": True}),
+                                 verify_return_optical_state=AsyncMock())
+
+        def check():
+            if cancelled:
+                raise _Stopped() if failure == "stop_before_refinement" else asyncio.CancelledError()
+
+        async def persist():
+            nonlocal cancelled
+            if failure in {"cancel_before_refinement", "stop_before_refinement"} and navigator.trace[0].get("state") == "refining":
+                cancelled = True
+
+        scanner = SimpleNamespace(camera=camera, physical_state="stopped", last_frame=frame,
+                                  checkpoint={}, _check=check, _persist=persist,
+                                  refresh_stopped_frame=AsyncMock(return_value=frame))
+
+        async def move(command, **options):
+            await command()
+            return {"frame": frame, "stable": True}
+
+        scanner._move = move
+        navigator = VisualNavigator(scanner, None, maximum_commands=3)
+        navigator.locate = AsyncMock(return_value={"status": "localized"})
+        if failure == "native_ambiguous":
+            navigator.locate.side_effect = PanoramaCaptureError("panorama_visual_localization_ambiguous")
+        navigator._target_measurement = AsyncMock(return_value=(
+            None if failure == "native_unmeasured" else {"center_error_pixels": 40}))
+
+        async def refine(ray, **options):
+            nonlocal cancelled
+            assert options == {"maximum_error_pixels": MAXIMUM_LIVE_CENTER_ERROR_PIXELS}
+            if failure == "refinement_ambiguous":
+                raise PanoramaCaptureError("panorama_visual_localization_ambiguous")
+            navigator._reserve_command()
+            navigator.trace.append({"kind": "probe", "state": "observed"})
+            if failure == "cancel_during_refinement":
+                raise asyncio.CancelledError()
+            if failure == "retarget_after_refinement":
+                cancelled = True
+            scanner.last_frame = {"received_monotonic": time.monotonic(), "capture_evidence": {"sequence": 2}}
+            if failure == "old_frame":
+                scanner.last_frame["received_monotonic"] -= 2
+            if failure == "stop":
+                scanner.physical_state = "unknown"
+            return {"verified": failure != "unverified_final", "kind": "visual_aim_verified",
+                    "measurement": {"center_error_pixels": (
+                        13 if failure == "final_offset" else float("nan") if failure == "final_nan" else 1)},
+                    "target_ray": [1, 0, 0] if failure == "wrong_target" else list(ray),
+                    "capture_evidence": {"sequence": 1 if failure == "wrong_capture" else 2}}
+
+        navigator.aim = AsyncMock(side_effect=refine)
+        cancelled_case = failure.startswith("cancel_") or failure in {"retarget_after_refinement", "stop_before_refinement"}
+        expected_error = _Stopped if failure == "stop_before_refinement" else asyncio.CancelledError if cancelled_case else PanoramaCaptureError
+        with pytest.raises(expected_error):
+            await navigator.approach_reference(
+                {"kind": destination_kind, "preserve_zoom": True, "pan": .2, "tilt": .3}, [0, 0, 1])
+        assert camera.return_to.await_count == 1
+        assert navigator.trace[0].get("verified") is not True
+        before_refinement = failure in {"native_ambiguous", "native_unmeasured", "cancel_before_refinement", "stop_before_refinement"}
+        assert navigator.aim.await_count == (0 if before_refinement else 1)
+        if failure not in {"native_ambiguous", "native_unmeasured"}:
+            assert navigator.trace[0]["native_measurement"] == {"center_error_pixels": 40}
+            assert navigator.trace[0]["state"] == ("interrupted" if cancelled_case else "failed")
+            assert navigator.trace[0]["refinement_commands"] == navigator.commands - 1
+
     asyncio.run(run())
 
 
@@ -793,7 +880,8 @@ def test_navigation_without_frame_identity_does_not_probe_a_motor():
 @pytest.mark.parametrize("target_yaw,inverted", [(0.12, False), (0.95, True)])
 @pytest.mark.parametrize("continuous", [False, True])
 @pytest.mark.parametrize("nearby_departure", [False, True])
-def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw, inverted, continuous, nearby_departure):
+@pytest.mark.parametrize("native_kind", [None, "preset", "absolute"])
+def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw, inverted, continuous, nearby_departure, native_kind):
     import math
     import time
 
@@ -807,6 +895,8 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
         checkpoint = {}
         last_frame = None
         last_pose = {}
+        physical_state = "stopped"
+        native_calls = 0
 
         def _check(self):
             pass
@@ -821,10 +911,25 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
                 "capture_evidence": {
                     "capture_instance": "simulator",
                     "generation": 1,
-                    "sequence": len(self.commands) + 1,
+                    "sequence": len(self.commands) + self.native_calls + 1,
                 },
             }
             return self.last_frame
+
+        async def refresh_stopped_frame(self):
+            return await self._reference_window()
+
+        async def return_to(self, destination):
+            assert destination["kind"] == native_kind
+            self.native_calls += 1
+            # Native coordinates/presets repeat with a physical offset; only
+            # the image model below observes the true resulting orientation.
+            self.angles = np.array([target_yaw - .06, .03])
+            return {"accepted": True}
+
+        async def _move(self, command, **options):
+            await command()
+            return {"frame": await self._reference_window(), "pose": {}, "stable": True}
 
         async def _pulse(self, axis, sign, amount, **_options):
             self.commands.append((axis, sign * amount))
@@ -838,6 +943,7 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
 
     origin = basis(0, 0)
     plant = Plant()
+    plant.camera = SimpleNamespace(return_to=plant.return_to, verify_return_optical_state=AsyncMock())
     lens = {"width": 960, "height": 540, "fx": 650, "fy": 650, "cx": 479.5, "cy": 269.5}
     references = [
         {"id": str(i), "rotation_matrix": (origin.T @ basis(yaw, 0)).tolist()}
@@ -880,6 +986,16 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
         if nearby_departure:
             plant.angles = np.array([target_yaw * .8, 0])
             await plant._reference_window()
+        if native_kind:
+            result = await navigator.approach_reference(
+                {"kind": native_kind, "preserve_zoom": True, "pan": .2, "tilt": .3}, target)
+            assert result["native_measurement"]["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+            assert result["measurement"]["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+            assert result["refinement_commands"] == len(plant.commands)
+            assert result["command"] == 1
+            assert navigator.commands == len(plant.commands) + 1
+            assert navigator.trace[0]["native_measurement"] != result["measurement"]
+            return result
         return await navigator.aim(target, maximum_error_pixels=3 if nearby_departure else 12)
 
     if continuous:

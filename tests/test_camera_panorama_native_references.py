@@ -150,7 +150,9 @@ async def test_preparation_publishes_only_observed_reference_and_does_not_retry_
             self.commands += 1
             if fault == "recall":
                 raise PanoramaCaptureError("visual_native_reference_unconfirmed")
-            self.trace.append({"state": "observed", "measurement": {"center_error_pixels": 1.2}})
+            arrival = {"state": "observed", "measurement": {"center_error_pixels": 1.2}}
+            self.trace.append(arrival)
+            return arrival
 
     monkeypatch.setattr(scan_module, "_Scan", Scanner)
     monkeypatch.setattr(navigation_module, "VisualNavigator", Navigator)

@@ -23,6 +23,7 @@ from .panorama_scan import (
     MAXIMUM_FOLLOWING_WINDOW_SECONDS,
     MINIMUM_CONTINUOUS_PULSE_SECONDS,
     _Scan,
+    _Stopped,
     _exact_velocity_supported,
     _append_return_correction_command,
     _match,
@@ -1341,7 +1342,7 @@ class VisualNavigator:
             * ANALYSIS_WIDTH / self.localizer.lens["width"]))
 
     async def approach_reference(self, destination: dict, ray: Any) -> dict:
-        """Recall a prepared native point and verify it before visual refinement.
+        """Recall a native point and refine its observed offset before arrival.
 
         The caller owns reference selection/provenance and the operation's
         existing finally/Stop path. A native receipt is never arrival evidence.
@@ -1418,13 +1419,52 @@ class VisualNavigator:
                 # expiry never authorizes another recall or an old-frame pass.
                 self.scanner.last_frame = await self._renew_localization_frame(error)
         error = measurement.get("center_error_pixels") if isinstance(measurement, dict) else None
-        if (not isinstance(error, (int, float)) or isinstance(error, bool)
-                or not 0 <= error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
+        if type(error) not in (int, float) or not np.isfinite(error) or error < 0:
             raise PanoramaCaptureError("visual_native_reference_unconfirmed")
-        step.update(state="observed", measurement=measurement)
+        native_commands = self.commands
+        step.update(native_measurement=deepcopy(measurement),
+                    native_capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
+                    refinement_commands=0)
+        if error > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+            step["state"] = "refining"
+            await self.scanner._persist()
+            try:
+                self.scanner._check()
+                if self.commands >= self.maximum_commands:
+                    raise PanoramaCaptureError("visual_navigation_budget_exhausted")
+                # The ordinary navigator requalifies each image and spends the
+                # same command budget; the native offset is never a learned gain.
+                refined = await self.aim(target, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
+                self.scanner._check()
+                measurement = refined.get("measurement") or {}
+                final_error = measurement.get("center_error_pixels")
+                if (refined.get("verified") is not True
+                        or refined.get("kind") != "visual_aim_verified"
+                        or type(final_error) not in (int, float)
+                        or not 0 <= final_error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+                        or not np.array_equal(refined.get("target_ray"), target)
+                        or refined.get("capture_evidence") != self.scanner.last_frame.get("capture_evidence", {})):
+                    raise PanoramaCaptureError("visual_native_reference_unconfirmed")
+                if self.scanner.physical_state != "stopped":
+                    raise PanoramaCaptureError("stop_unconfirmed")
+                if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
+                    raise PanoramaCaptureError("panorama_frame_not_recent")
+                elapsed_seconds["refinement_verified"] = time.monotonic() - started
+            except BaseException as failure:
+                interrupted = isinstance(failure, (asyncio.CancelledError, _Stopped))
+                step.update(state="interrupted" if interrupted else "failed",
+                            failure_code=getattr(failure, "code", "capture_cancelled"
+                                if interrupted else "native_refinement_failed"),
+                            refinement_commands=self.commands - native_commands)
+                await self.scanner._persist()
+                raise
+        self.scanner._check()
+        step.update(state="observed", verified=True, measurement=deepcopy(measurement),
+                    capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
+                    refinement_commands=self.commands - native_commands)
         await self.scanner._persist()
         self.scanner._check()
-        return located
+        return deepcopy(step)
 
     def _motion_stop_reason(self, observer: MotionFrameObservations, axis: str, direction: int) -> str | None:
         """Interrupt an obsolete correction, never certify arrival or learn a gain."""

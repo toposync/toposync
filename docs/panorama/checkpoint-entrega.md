@@ -1,4 +1,24 @@
-# Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
+# Pontos de navegação — preparação em execução, 05/11/2026
+
+A descoberta ONVIF distingue capacidades anunciadas, desconhecidas e contraditórias
+de uma validação física. O inventário agrupa presets pelo nó PTZ, preserva espaços
+de coordenadas e informa capacidade ocupada sem transformar uma leitura incompleta
+em vaga disponível. Consultar o catálogo não certifica criação ou chegada.
+
+A aproximação nativa compartilhada mede separadamente o erro após preset ou
+movimento absoluto e o erro final. Com parada, óptica e localização qualificadas,
+um offset pode ser refinado pelo navegador existente, dentro do mesmo orçamento
+e tolerância. Falta de confiança, substituição do alvo e parada incerta continuam
+interrompendo a operação. Uma correção não cria um offset global de calibração.
+
+Esses contratos passaram por regressão de software. O editor de pontos, a fila
+persistente e sua integração completa com os consumidores ainda estão em execução.
+O ensaio curto da Frente demonstrou deslocamento e retorno por imagem; isso não
+certifica cobertura, ganho de velocidade ou rastreamento. A Garagem ainda requer
+resolver a captura de vídeo antes de outra atuação observada. O aceite físico
+integral permanece pendente.
+
+## Histórico de seguimento móvel — 20/10/2026
 
 ## Candidato de latência e arbitragem, 26/10
 

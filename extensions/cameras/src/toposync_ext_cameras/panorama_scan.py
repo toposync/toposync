@@ -46,6 +46,7 @@ MAX_ATTEMPTS = 3
 FRAME_BUFFER_BYTES = 96 * 1024**2
 ATTEMPT_SECONDS = 12.0
 MAX_RETURN_ATTEMPT_SECONDS = 60.0
+MAXIMUM_RETURN_DISPLACEMENT_PIXELS = 3.0
 DEVICE_ARRIVAL_TOLERANCE = 0.018
 ANALYSIS_WIDTH = 960
 CORRECTION_PRECONDITION_PIXELS = 1.0
@@ -3786,6 +3787,7 @@ class _Scan:
         stop_operation: asyncio.Task[bool] | None = None
         pose_time = start - 1
         pose_matches = 0
+        pose_operation = None
         endpoint_probe_attempts = 0
         # Device status is quantized and sometimes leads the motor. This fixed
         # gate only establishes coarse command proximity, never angular accuracy
@@ -3798,6 +3800,47 @@ class _Scan:
             for axis, value in target.items()
         )
         last_result: dict = {}
+
+        async def read_pose():
+            started = time.monotonic()
+            try:
+                return await self._absolute_readback()
+            finally:
+                diagnostic.value["position_readback_seconds"] = time.monotonic() - started
+
+        def poll_pose():
+            nonlocal pose_operation, pose_time, pose_matches
+            if target is None or not operation.done():
+                return
+            if pose_operation is not None and pose_operation.done():
+                self.last_pose = pose_operation.result()
+                pose_operation = None
+                pose_time = time.monotonic()
+                at_target = all(
+                    _finite(self.last_pose.get(axis)) is not None
+                    and abs(self.last_pose[axis] - value) <= DEVICE_ARRIVAL_TOLERANCE
+                    for axis, value in target.items()
+                )
+                diagnostic.value["arrival_delta_device_units"] = {
+                    axis: self.last_pose[axis] - value
+                    if _finite(self.last_pose.get(axis)) is not None else None
+                    for axis, value in target.items()
+                }
+                diagnostic.value["coarse_device_arrival"] = at_target
+                pose_matches = pose_matches + 1 if at_target else 0
+                if at_target:
+                    diagnostic.value.setdefault("first_target_readback_seconds", pose_time - start)
+            if pose_operation is None and time.monotonic() - pose_time >= (.25 if stopped else .15):
+                pose_operation = asyncio.create_task(read_pose())
+
+        async def terminal_readback():
+            nonlocal pose_operation
+            if pose_operation is not None:
+                # Drain transport before a fresh terminal query; cancelling its
+                # coroutine alone may leave a device request running in a thread.
+                await asyncio.shield(pose_operation)
+                pose_operation = None
+            return await self._movement_readback(target=target, diagnostic=diagnostic)
 
         def deadline_code() -> str:
             if diagnostic.value["frame_count"] <= 1:
@@ -4007,6 +4050,7 @@ class _Scan:
             while time.monotonic() < observation_deadline:
                 self._check(budget=not self.returning)
                 poll_motion_feedback()
+                poll_pose()
                 if stop_operation is not None and stop_operation.done() and not stopped:
                     if update_operation is not None:
                         await asyncio.shield(update_operation)
@@ -4035,26 +4079,6 @@ class _Scan:
                 if now >= observation_deadline:
                     diagnostic.value["budget_hit"] = "total"
                 if operation.done() and not stopped and stop_operation is None:
-                    if target is not None and now - pose_time >= 0.15:
-                        self.last_pose = await self._absolute_readback()
-                        pose_time = now
-                        diagnostic.value["arrival_delta_device_units"] = {
-                            axis: self.last_pose[axis] - value
-                            if _finite(self.last_pose.get(axis)) is not None
-                            else None
-                            for axis, value in target.items()
-                        }
-                        at_target = all(
-                            _finite(self.last_pose.get(axis)) is not None
-                            and abs(self.last_pose[axis] - value) <= DEVICE_ARRIVAL_TOLERANCE
-                            for axis, value in target.items()
-                        )
-                        diagnostic.value["coarse_device_arrival"] = at_target
-                        pose_matches = pose_matches + 1 if at_target else 0
-                        if at_target:
-                            diagnostic.value.setdefault(
-                                "first_target_readback_seconds", now - start
-                            )
                     # Absolute-position reports can lead the physical mechanism.
                     # Only finite pulses stop on their command duration; absolute
                     # travel waits for observed motion followed by settling.
@@ -4068,12 +4092,6 @@ class _Scan:
                         velocity_deadline if velocity_deadline is not None else start + pulse_deadline)
                     if stop_due:
                         start_stop("pulse_deadline")
-                # Continuous/preset moves settle from video. Repeated native
-                # position sessions can block that observer past its gap limit;
-                # their final position is read once the visual window passes.
-                if stopped and target is not None and now - pose_time >= 0.25:
-                    self.last_pose = await self._absolute_readback()
-                    pose_time = now
                 self._check(budget=not self.returning)
                 if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
                     # Start bounded localization before stability work ages the frame.
@@ -4167,9 +4185,7 @@ class _Scan:
                             if key in last_result
                         }
                         diagnostic.value["endpoint_recovery_timing"] = "early"
-                        self.last_pose = await self._movement_readback(
-                            target=target, diagnostic=diagnostic
-                        )
+                        self.last_pose = await terminal_readback()
                         if not await self._commit_endpoint_frame(
                             late_capture["frame"],
                             diagnostic,
@@ -4209,7 +4225,7 @@ class _Scan:
                     async def read_endpoint_pose():
                         endpoint_started = time.monotonic()
                         try:
-                            return await self._movement_readback(target=target, diagnostic=diagnostic)
+                            return await terminal_readback()
                         finally:
                             diagnostic.value["endpoint_readback_seconds"] = time.monotonic() - endpoint_started
 
@@ -4372,9 +4388,7 @@ class _Scan:
                         if not await asyncio.shield(stop_operation):
                             raise PanoramaCaptureError("stop_unconfirmed")
                         stopped = True
-                    self.last_pose = terminal_pose or await self._movement_readback(
-                        target=target, diagnostic=diagnostic
-                    )
+                    self.last_pose = terminal_pose or await terminal_readback()
                     if 0 <= time.monotonic() - frame["received_monotonic"] <= 1.0:
                         self.physical_state = "stopped"
                         diagnostic.value.update(
@@ -4411,9 +4425,7 @@ class _Scan:
                     for key in _AttemptDiagnostic._RESULT_KEYS
                     if key in last_result
                 }
-                self.last_pose = await self._movement_readback(
-                    target=target, diagnostic=diagnostic
-                )
+                self.last_pose = await terminal_readback()
                 if await self._commit_endpoint_frame(
                     late_capture["frame"],
                     diagnostic,
@@ -4449,13 +4461,17 @@ class _Scan:
             if not operation.done():
                 operation.cancel()
             await asyncio.gather(operation, return_exceptions=True)
-            if stop_operation is not None:
-                # Do not abandon or duplicate an in-flight Stop on timeout,
-                # cancellation or observer failure. The executor bounds it.
-                stopped = await asyncio.shield(stop_operation)
-                diagnostic.value["stop_command_accepted"] = stopped
-            elif not stopped:
-                await request_stop("attempt_cleanup")
+            try:
+                if stop_operation is not None:
+                    # Do not abandon or duplicate an in-flight Stop on timeout,
+                    # cancellation or observer failure. The executor bounds it.
+                    stopped = await asyncio.shield(stop_operation)
+                    diagnostic.value["stop_command_accepted"] = stopped
+                elif not stopped:
+                    await request_stop("attempt_cleanup")
+            finally:
+                if pose_operation is not None:
+                    await asyncio.shield(asyncio.gather(pose_operation, return_exceptions=True))
             diagnostic.value["physical_state"] = self.physical_state
             diagnostic.value["last_pose"] = {
                 key: _finite(self.last_pose.get(key))
@@ -9183,7 +9199,7 @@ class _Scan:
                 axis, matching, self.saved_return, capture.get("pose", {}), kind="persisted_pilot"
             )
 
-    async def _validate_return(self, reference: np.ndarray, frame: dict, *, maximum_error_pixels: float = 3) -> dict:
+    async def _validate_return(self, reference: np.ndarray, frame: dict, *, maximum_error_pixels: float = MAXIMUM_RETURN_DISPLACEMENT_PIXELS) -> dict:
         comparison = dict(await _return_match(self, reference, frame["image"]))
         for key in ("overlap", "displacement", "shift_x", "shift_y"):
             if key in comparison and _finite(comparison[key]) is None:
@@ -9202,7 +9218,7 @@ class _Scan:
                 self.checkpoint["restored_return_epoch"] = epoch_value
         return comparison
 
-    async def _restore(self, *, maximum_error_pixels: float = 3,
+    async def _restore(self, *, maximum_error_pixels: float = MAXIMUM_RETURN_DISPLACEMENT_PIXELS,
                        direction_provider: Callable[[str, dict, dict], Awaitable[int | None]] | None = None) -> None:
         from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
         if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:

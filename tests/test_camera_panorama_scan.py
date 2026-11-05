@@ -11950,3 +11950,75 @@ def test_following_replay_has_one_slot_independent_of_preparation(tmp_path, outc
         assert metadata["frames"][0]["capture_evidence"] == frame.get("capture_evidence", {})
         with np.load(record.with_suffix(".npz"), allow_pickle=False) as images:
             np.testing.assert_array_equal(images["frame_0"], scan._gray(frame["image"]))
+
+
+@pytest.mark.parametrize("outcome", ["arrival", "readback_error", "cancelled", "task_cancelled"])
+def test_absolute_status_does_not_block_video_and_drains_before_release(tmp_path, monkeypatch, outcome):
+    class SlowStatus(SimulatedCamera):
+        def __init__(self):
+            super().__init__()
+            self.release_status = asyncio.Event()
+            self.pending_status = False
+            self.delayed_once = False
+            self.frames_while_pending = 0
+            self.active_queries = self.maximum_queries = 0
+            self.cancel_requested = False
+            self.stop_before_release = False
+
+        async def position(self):
+            self.active_queries += 1
+            self.maximum_queries = max(self.maximum_queries, self.active_queries)
+            try:
+                if "absolute" in _event_names(self) and not self.delayed_once:
+                    self.delayed_once = self.pending_status = True
+                    await self.release_status.wait()
+                    self.pending_status = False
+                    if outcome == "readback_error":
+                        raise PanoramaCaptureError("position_unavailable")
+                return await super().position()
+            finally:
+                self.active_queries -= 1
+
+        async def frame(self, **options):
+            frame = await super().frame(**options)
+            if self.pending_status:
+                self.frames_while_pending += 1
+                if self.frames_while_pending >= 3:
+                    if outcome == "task_cancelled":
+                        self.movement_task.cancel()
+                    elif outcome == "cancelled":
+                        self.cancel_requested = True
+                    else:
+                        self.release_status.set()
+            return frame
+
+        async def stop(self):
+            if self.pending_status:
+                self.stop_before_release = not self.release_status.is_set()
+                self.release_status.set()
+            return await super().stop()
+
+    camera = SlowStatus()
+    _clock(monkeypatch, camera)
+
+    async def scenario():
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: camera.cancel_requested, None)
+        scanner.last_pose = await camera.position()
+        operation = asyncio.create_task(scanner._move(lambda: camera.move_absolute(pan=.1, tilt=.05),
+                                  target={"pan": .1, "tilt": .05}))
+        camera.movement_task = operation
+        if outcome == "arrival":
+            assert (await operation)["stable"]
+        elif outcome == "readback_error":
+            with pytest.raises(PanoramaCaptureError, match="position_unavailable"):
+                await operation
+        else:
+            with pytest.raises(asyncio.CancelledError if outcome == "task_cancelled" else scan._Stopped):
+                await operation
+            assert camera.stop_before_release
+        assert camera.frames_while_pending >= 3
+        assert camera.maximum_queries == 1
+        assert camera.active_queries == 0
+        assert "stop" in _event_names(camera)
+
+    asyncio.run(scenario())

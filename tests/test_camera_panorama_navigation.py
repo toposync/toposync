@@ -202,6 +202,187 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
 
 
 @pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
+@pytest.mark.parametrize("purpose", ["destination", "approach"])
+@pytest.mark.parametrize("failure", [None, "policy", "null_policy", "native_state", "digest", "model", "changed_model",
+                                     "unlocalized", "quality", "capture", "old_frame", "moving"])
+def test_native_visual_optics_require_the_bound_model_and_current_qualified_image(destination_kind, purpose, failure):
+    import time
+
+    async def run():
+        lens = {"width": 960, "height": 540, "fx": 650, "fy": 650, "cx": 479.5, "cy": 269.5}
+        model_digest = "a" * 64
+        localizer = SimpleNamespace(lens=lens, model_digest=model_digest)
+        frame = {"image": np.zeros((540, 960), np.uint8), "received_monotonic": time.monotonic(),
+                 "capture_evidence": {"capture_instance": "visual-optics", "generation": 1, "sequence": 2}}
+        camera = SimpleNamespace(return_to=AsyncMock(return_value={"accepted": True}),
+                                 verify_return_optical_state=AsyncMock(side_effect=AssertionError("No native optical state")))
+        scanner = SimpleNamespace(camera=camera, physical_state="stopped", last_frame=frame,
+                                  checkpoint={}, _check=lambda: None, _persist=AsyncMock(),
+                                  refresh_stopped_frame=AsyncMock(return_value=frame))
+
+        async def move(command, **_options):
+            await command()
+            if failure == "changed_model":
+                localizer.model_digest = "b" * 64
+            return {"frame": frame, "stable": True}
+
+        scanner._move = move
+        located = {"status": "localized", "rotation_matrix": np.eye(3).tolist(),
+                   "capture_evidence": frame["capture_evidence"].copy(), "reference_id": "original",
+                   "analysis_width": 960, "validation_matches": 20, "validation_p95_pixels": 1,
+                   "inlier_fraction": .9}
+        if failure == "quality":
+            located["validation_p95_pixels"] = 9
+        if failure == "capture":
+            located["capture_evidence"]["sequence"] = 1
+        navigator = VisualNavigator(scanner, localizer, maximum_commands=2)
+        navigator.locate = AsyncMock(return_value=located)
+        if failure == "unlocalized":
+            navigator.locate.side_effect = PanoramaCaptureError("panorama_visual_localization_ambiguous")
+
+        async def measure(*_args):
+            if failure == "old_frame":
+                frame["received_monotonic"] -= 2
+            if failure == "moving":
+                scanner.physical_state = "unknown"
+            return {"center_error_pixels": 1}
+
+        navigator._target_measurement = AsyncMock(side_effect=measure)
+        navigator.aim = AsyncMock()
+        policy = {"mode": "telemetry" if failure == "policy" else "visual_model",
+                  "model_sha256": "bad" if failure == "digest" else "b" * 64 if failure == "model" else model_digest}
+        destination = {"kind": destination_kind, "preserve_zoom": True, "pan": .2, "tilt": .3,
+                       "optical_validation": None if failure == "null_policy" else policy}
+        if failure == "native_state":
+            destination["optical_state"] = {"source": "ONVIF.GetStatus", "position": .5}
+        if failure:
+            with pytest.raises(PanoramaCaptureError):
+                await navigator.approach_reference(destination, _rotation_basis(np.eye(3))[:, 2], purpose=purpose)
+            assert all(step.get("verified") is not True for step in navigator.trace)
+        else:
+            result = await navigator.approach_reference(destination, _rotation_basis(np.eye(3))[:, 2], purpose=purpose)
+            assert result["purpose"] == purpose
+            assert result["verified"] == result["arrival_verified"] == (purpose == "destination")
+            assert result["native_optical_validation"] == result["optical_validation"]
+            assert result["optical_validation"] == {
+                **policy, "state": "visual_compatible", "method": "fixed_lens_feature_localization",
+                "capture_evidence": frame["capture_evidence"], "analysis_width": 960,
+                "validation_matches": 20, "validation_p95_pixels": 1, "inlier_fraction": .9}
+        before_dispatch = failure in {"policy", "null_policy", "native_state", "digest", "model"}
+        assert camera.return_to.await_count == (0 if before_dispatch else 1)
+        camera.verify_return_optical_state.assert_not_awaited()
+        navigator.aim.assert_not_awaited()
+        assert all("optical_state_verified" not in step["elapsed_seconds"] for step in navigator.trace)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("purpose", ["destination", "approach", "invalid"])
+@pytest.mark.parametrize("error", [1, 20])
+def test_native_intermediate_keeps_observed_offset_without_refining_its_centre(purpose, error):
+    import time
+
+    async def run():
+        frame = {"received_monotonic": time.monotonic(), "capture_evidence": {"sequence": 1}}
+        camera = SimpleNamespace(return_to=AsyncMock(return_value={"accepted": True}),
+                                 verify_return_optical_state=AsyncMock())
+        scanner = SimpleNamespace(camera=camera, physical_state="stopped", last_frame=frame, checkpoint={},
+                                  _check=lambda: None, _persist=AsyncMock(),
+                                  refresh_stopped_frame=AsyncMock(return_value=frame))
+
+        async def move(command, **_options):
+            await command()
+            return {"frame": frame, "stable": True}
+
+        scanner._move = move
+        navigator = VisualNavigator(scanner, None, maximum_commands=3)
+        navigator.locate = AsyncMock(return_value={"status": "localized"})
+        navigator._target_measurement = AsyncMock(return_value={"center_error_pixels": error})
+
+        async def refine(ray, **options):
+            assert options == {"maximum_error_pixels": MAXIMUM_LIVE_CENTER_ERROR_PIXELS}
+            navigator._reserve_command()
+            scanner.last_frame = {**frame, "capture_evidence": {"sequence": 2}}
+            return {"kind": "visual_aim_verified", "verified": True, "target_ray": ray.tolist(),
+                    "capture_evidence": scanner.last_frame["capture_evidence"], "measurement": {"center_error_pixels": 1}}
+
+        navigator.aim = AsyncMock(side_effect=refine)
+        destination = {"kind": "preset", "preserve_zoom": True}
+        if purpose == "invalid":
+            with pytest.raises(PanoramaCaptureError, match="native_reference_purpose_invalid"):
+                await navigator.approach_reference(destination, [0, 0, 1], purpose=purpose)
+            assert navigator.commands == 0
+            camera.return_to.assert_not_awaited()
+            return
+        result = await navigator.approach_reference(destination, [0, 0, 1], purpose=purpose)
+        refined = purpose == "destination" and error > MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+        assert result["state"] == "observed"
+        assert result["purpose"] == purpose
+        assert result["verified"] == result["arrival_verified"] == (purpose == "destination")
+        assert result["native_measurement"]["center_error_pixels"] == error
+        assert result["measurement"]["center_error_pixels"] == (1 if refined else error)
+        assert result["refinement_commands"] == navigator.aim.await_count == int(refined)
+        assert camera.return_to.await_count == 1
+        camera.verify_return_optical_state.assert_awaited_once()
+        navigator.locate.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["missing", "capture", "lens", "quality", "model"])
+def test_native_visual_optics_reject_unbound_refinement_geometry(failure):
+    import time
+
+    async def run():
+        lens = {"width": 960, "height": 540, "fx": 650, "fy": 650, "cx": 479.5, "cy": 269.5}
+        localizer = SimpleNamespace(lens=lens, model_digest="a" * 64)
+        frame = {"image": np.zeros((540, 960), np.uint8), "received_monotonic": time.monotonic(),
+                 "capture_evidence": {"capture_instance": "visual-optics", "generation": 1, "sequence": 2}}
+        camera = SimpleNamespace(return_to=AsyncMock(return_value={"accepted": True}),
+                                 verify_return_optical_state=AsyncMock())
+        scanner = SimpleNamespace(camera=camera, physical_state="stopped", last_frame=frame, checkpoint={},
+                                  _check=lambda: None, _persist=AsyncMock(),
+                                  refresh_stopped_frame=AsyncMock(return_value=frame),
+                                  _move=AsyncMock(return_value={"frame": frame, "stable": True}))
+        located = {"status": "localized", "rotation_matrix": np.eye(3).tolist(),
+                   "capture_evidence": frame["capture_evidence"].copy(), "reference_id": "original",
+                   "analysis_width": 960, "validation_matches": 20, "validation_p95_pixels": 1,
+                   "inlier_fraction": .9}
+        navigator = VisualNavigator(scanner, localizer, maximum_commands=3)
+        navigator.locate = AsyncMock(return_value=located)
+        navigator._target_measurement = AsyncMock(return_value={"center_error_pixels": 40})
+
+        async def refine(ray, **_options):
+            navigator._reserve_command()
+            scanner.last_frame = {**frame, "capture_evidence": {**frame["capture_evidence"], "sequence": 3}}
+            geometry = {**located, "lens": lens.copy(), "capture_evidence": scanner.last_frame["capture_evidence"].copy()}
+            if failure == "capture":
+                geometry["capture_evidence"]["sequence"] = 2
+            if failure == "lens":
+                geometry["lens"]["fx"] += 5
+            if failure == "quality":
+                geometry["validation_matches"] = 11
+            if failure == "model":
+                localizer.model_digest = "b" * 64
+            return {"verified": True, "kind": "visual_aim_verified", "target_ray": ray.tolist(),
+                    "measurement": {"center_error_pixels": 1}, "capture_evidence": scanner.last_frame["capture_evidence"],
+                    "frame_geometry": None if failure == "missing" else geometry}
+
+        navigator.aim = AsyncMock(side_effect=refine)
+        with pytest.raises(PanoramaCaptureError, match="return_optical_"):
+            await navigator.approach_reference({"kind": "preset", "preserve_zoom": True,
+                "optical_validation": {"mode": "visual_model", "model_sha256": localizer.model_digest}},
+                _rotation_basis(np.eye(3))[:, 2])
+        assert navigator.trace[0]["native_optical_validation"]["capture_evidence"]["sequence"] == 2
+        assert navigator.trace[0]["state"] == "failed"
+        assert navigator.trace[0].get("verified") is not True
+        assert "optical_validation" not in navigator.trace[0]
+        camera.verify_return_optical_state.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
 @pytest.mark.parametrize("failure", ["native_ambiguous", "native_unmeasured", "refinement_ambiguous",
     "cancel_before_refinement", "stop_before_refinement", "cancel_during_refinement", "retarget_after_refinement",
     "unverified_final", "wrong_target", "wrong_capture", "final_offset", "final_nan", "stop", "old_frame"])
@@ -880,11 +1061,13 @@ def test_navigation_without_frame_identity_does_not_probe_a_motor():
 @pytest.mark.parametrize("target_yaw,inverted", [(0.12, False), (0.95, True)])
 @pytest.mark.parametrize("continuous", [False, True])
 @pytest.mark.parametrize("nearby_departure", [False, True])
-@pytest.mark.parametrize("native_kind", [None, "preset", "absolute"])
+@pytest.mark.parametrize("native_kind", [None, "preset", "absolute", "visual_preset", "visual_absolute"])
 def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw, inverted, continuous, nearby_departure, native_kind):
     import math
     import time
 
+    visual_optics = bool(native_kind and native_kind.startswith("visual_"))
+    native_kind = native_kind.removeprefix("visual_") if native_kind else None
     # Physical plant: yaw/height respond with unknown signs and cross coupling.
     class Plant:
         angles = np.zeros(2)
@@ -955,6 +1138,9 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
             return {
                 "status": "localized",
                 "rotation_matrix": (origin.T @ basis(*plant.angles)).tolist(),
+                "capture_evidence": plant.last_frame["capture_evidence"].copy(),
+                "analysis_width": 960, "validation_matches": 20,
+                "validation_p95_pixels": 1, "inlier_fraction": .9,
                 "reference_id": str(
                     int(np.argmin(abs(np.array([0, 0.35, 0.7, 1.05]) - plant.angles[0])))
                 ),
@@ -977,6 +1163,7 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
 
     localizer = Localizer()
     localizer.references, localizer.lens = references, lens
+    localizer.model_digest = "a" * 64
     localizer.model = {"overlap_links": [["0", "1"], ["1", "2"], ["2", "3"]]}
     target = basis(target_yaw, 0.05)[:, 2]
 
@@ -987,14 +1174,22 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
             plant.angles = np.array([target_yaw * .8, 0])
             await plant._reference_window()
         if native_kind:
+            optical_policy = ({"optical_validation": {"mode": "visual_model", "model_sha256": localizer.model_digest}}
+                              if visual_optics else {})
             result = await navigator.approach_reference(
-                {"kind": native_kind, "preserve_zoom": True, "pan": .2, "tilt": .3}, target)
+                {"kind": native_kind, "preserve_zoom": True, "pan": .2, "tilt": .3, **optical_policy}, target)
             assert result["native_measurement"]["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS
             assert result["measurement"]["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
             assert result["refinement_commands"] == len(plant.commands)
             assert result["command"] == 1
             assert navigator.commands == len(plant.commands) + 1
             assert navigator.trace[0]["native_measurement"] != result["measurement"]
+            if visual_optics:
+                plant.camera.verify_return_optical_state.assert_not_awaited()
+                assert result["native_optical_validation"]["capture_evidence"]["sequence"] == 2
+                assert result["optical_validation"]["capture_evidence"] == result["capture_evidence"]
+                assert result["optical_validation"]["capture_evidence"]["sequence"] > 2
+                assert result["optical_validation"]["model_sha256"] == localizer.model_digest
             return result
         return await navigator.aim(target, maximum_error_pixels=3 if nearby_departure else 12)
 

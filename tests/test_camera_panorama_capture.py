@@ -50,6 +50,66 @@ def test_pan_tilt_only_absolute_return_never_requires_or_commands_zoom(zoom, rol
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("absolute_supported", [False, True])
+def test_explicit_preset_request_creates_hardware_even_when_absolute_is_available(absolute_supported):
+    async def run():
+        camera, _, _, services, _ = environment()
+        await camera.acquire()
+        camera._capabilities["absolute_supported"] = absolute_supported
+        camera._return_optical_state = AsyncMock(return_value={"source": "test", "position": .5})
+        intents = []
+
+        async def persist(intent):
+            assert not services.presets
+            intents.append(copy.deepcopy(intent))
+
+        try:
+            saved = await camera.save_return("reference", preserve_zoom=True,
+                                             destination_kind="preset", before_create=persist)
+            assert saved["kind"] == "preset"
+            assert len(intents) == 1 and intents[0]["kind"] == "pending_preset"
+            assert len(services.presets) == 1
+            assert await camera.save_return("reference", preserve_zoom=True,
+                                            destination_kind="preset", before_create=persist) == saved
+            assert sum(name == "cameras.ptz.set_preset" for name, _ in services.calls) == 1
+            with pytest.raises(PanoramaCaptureError, match="return_destination_kind_changed"):
+                await camera.save_return("reference", preserve_zoom=True,
+                                         destination_kind="absolute", before_create=persist)
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind,absolute_supported,maximum,expected", [
+    ("preset", True, 0, "return_capacity_unavailable"),
+    ("absolute", False, 8, "return_absolute_unavailable"),
+    ("absolute", True, 0, None),
+])
+def test_explicit_destination_never_silently_changes_storage_kind(kind, absolute_supported, maximum, expected):
+    async def run():
+        camera, _, client, services, _ = environment()
+        client.get_ptz_status.return_value = OnvifPtzStatus(pan=.2, tilt=-.3, zoom=None)
+        await camera.acquire()
+        camera._capabilities["absolute_supported"] = absolute_supported
+        camera._capabilities["presets"] = {"maximum_count": maximum}
+        camera._return_optical_state = AsyncMock(return_value={"source": "test", "position": .5})
+        journal = AsyncMock()
+        try:
+            if expected:
+                with pytest.raises(PanoramaCaptureError, match=expected):
+                    await camera.save_return("reference", preserve_zoom=True,
+                                             destination_kind=kind, before_create=journal)
+            else:
+                saved = await camera.save_return("reference", preserve_zoom=True,
+                                                 destination_kind=kind, before_create=journal)
+                assert saved["kind"] == "absolute" and saved["zoom"] is None
+            assert not services.presets
+            journal.assert_not_awaited()
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("change", [None, "profile", "discovery_failure", "control_lost", "cancel"])
 def test_metadata_rediscovery_preserves_lease_capture_and_rejects_invalid_identity(change):
     async def run():
@@ -310,6 +370,100 @@ def test_unknown_zoom_blocks_only_optically_bound_preset_creation():
                 await camera.save_return("work", preserve_zoom=True)
             assert not any(name == "cameras.ptz.set_preset" for name, _ in services.calls)
             assert (await camera.save_return("work"))["kind"] == "preset"
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [None, "name", "position", "missing", "binding"])
+def test_external_preset_is_read_only_bound_and_never_owned_for_cleanup(change):
+    async def run():
+        camera, _, _, services, _ = environment()
+        await camera.acquire()
+        camera._return_optical_state = AsyncMock(return_value={"source": "test", "position": .5})
+        services.presets = [{"token": "first", "name": "Portão", "pan": .2},
+                            {"token": "second", "name": "Portão", "pan": .5}]
+        try:
+            saved = await camera.external_preset_reference("first", "Portão")
+            assert saved["ownership"] == "external" and "owner_id" not in saved
+            assert not camera._temporary_presets
+            assert not any(name == "cameras.ptz.set_preset" for name, _ in services.calls)
+            if change == "name":
+                services.presets[0]["name"] = "Mudou"
+            elif change == "position":
+                services.presets[0]["pan"] = .3
+            elif change == "missing":
+                services.presets.pop(0)
+            elif change == "binding":
+                saved["binding"]["node_token"] = "another"
+            before = sum(name == "cameras.control.submit" for name, _ in services.calls)
+            if change:
+                with pytest.raises(PanoramaCaptureError):
+                    await camera.return_to(saved)
+                assert sum(name == "cameras.control.submit" for name, _ in services.calls) == before
+            else:
+                await camera.return_to(saved)
+                assert services.calls[-1][1]["command"] == {"kind": "goto_preset", "preset_token": "first"}
+            with pytest.raises(PanoramaCaptureError, match="return_owner_mismatch"):
+                await camera.remove_return(saved)
+            assert not any(name == "cameras.ptz.remove_preset" for name, _ in services.calls)
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_unknown_zoom_requires_explicit_visual_model_and_never_claims_telemetry(external):
+    async def run():
+        camera, _, _, services, _ = environment()
+        await camera.acquire()
+        camera.owner_id = "native-" + "a" * 32
+        camera._capabilities["absolute_supported"] = False
+        digest = "b" * 64
+        try:
+            if external:
+                services.presets = [{"token": "existing", "name": "Portão"}]
+                saved = await camera.external_preset_reference("existing", "Portão", visual_model_sha256=digest)
+            else:
+                journal = AsyncMock()
+                saved = await camera.save_return("reference", preserve_zoom=True, destination_kind="preset",
+                                                 before_create=journal, visual_model_sha256=digest)
+                assert journal.await_args.args[0]["optical_validation"]["model_sha256"] == digest
+            assert saved["zoom"] is None and "optical_state" not in saved
+            assert saved["optical_validation"] == {"mode": "visual_model", "model_sha256": digest}
+            with pytest.raises(PanoramaCaptureError, match="return_visual_optics_required"):
+                await camera.verify_return_optical_state(saved)
+            await camera.return_to(saved)
+            camera.owner_id = "another-session"
+            camera._reference_destination = None
+            camera._reference_visual_model_sha256 = None
+            before = sum(name == "cameras.control.submit" for name, _ in services.calls)
+            for wrong in (None, "c" * 64, "bad"):
+                with pytest.raises(PanoramaCaptureError, match="return_optical_policy_unverified"):
+                    await camera.bind_reference_destination(saved, visual_model_sha256=wrong)
+                with pytest.raises(PanoramaCaptureError):
+                    await camera.return_to(saved)
+            assert sum(name == "cameras.control.submit" for name, _ in services.calls) == before
+            await camera.bind_reference_destination(saved, visual_model_sha256=digest)
+            await camera.return_to(saved)
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
+def test_expected_optical_telemetry_failure_does_not_fall_back_to_visual_policy():
+    async def run():
+        camera, _, _, services, _ = environment()
+        await camera.acquire()
+        camera._capabilities["absolute_supported"] = False
+        camera._capabilities["defaults"]["absolute_zoom"] = "expected-zoom-space"
+        camera._return_optical_state = AsyncMock(side_effect=PanoramaCaptureError("return_optical_state_unavailable"))
+        try:
+            with pytest.raises(PanoramaCaptureError, match="return_optical_state_unavailable"):
+                await camera.save_return("reference", preserve_zoom=True, before_create=AsyncMock(),
+                                         visual_model_sha256="b" * 64)
+            assert not any(name == "cameras.ptz.set_preset" for name, _ in services.calls)
+            assert camera._reference_visual_model_sha256 is None
         finally:
             await camera.close()
     asyncio.run(run())
@@ -922,7 +1076,8 @@ def test_configuration_change_blocks_moves_but_allows_owned_stop():
 
 
 @pytest.mark.parametrize("origin_type", ["onvif_profile", "rtsp"])
-def test_direct_fallback_is_exact_profile_ephemeral_and_does_not_forge_media_time(origin_type):
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_configured_video_route_is_preserved_on_failure_or_stale_frames(origin_type, unavailable):
     async def run():
         camera, configuration, client, services, capture = environment()
         configuration["devices"][0]["sources"][0]["origin"].update(
@@ -930,8 +1085,15 @@ def test_direct_fallback_is_exact_profile_ephemeral_and_does_not_forge_media_tim
             stream_username="relay-user", stream_password="relay-password",
         )
         before = copy.deepcopy(configuration)
-        capture.fail_configured = True
+        capture.fail_configured = unavailable
         try:
+            if unavailable:
+                with pytest.raises(PanoramaCaptureError, match="video_unavailable"):
+                    await camera.frame(timeout_s=.05)
+                assert len(capture.requests) == 1
+                client.get_stream_uri.assert_not_awaited()
+                assert configuration == before and services.calls == []
+                return
             result = await camera.frame(timeout_s=.05)
             assert result["media_time"] is None
             assert result["received_monotonic"] == 123.4
@@ -939,24 +1101,24 @@ def test_direct_fallback_is_exact_profile_ephemeral_and_does_not_forge_media_tim
             assert result["capture_instance"] == "capture-one"
             assert result["capture_evidence"]["capture_instance"] == "capture-one"
             assert result["physical_timestamp_verified"] is False
-            assert result["transport"] == "direct"
-            assert result["transport_fallback_reason"] == "video_unavailable"
-            client.get_stream_uri.assert_awaited_once_with("http://camera/media", profile_token="profile")
-            assert len(capture.requests) == 2
-            assert capture.requests[1].rtsp_url == "rtsp://camera/exact-profile"
-            assert capture.requests[1].camera_id == "camera"
-            assert capture.requests[1].source_id == "wide"
-            assert capture.requests[1].username == "camera-user"
-            assert capture.requests[1].password == "camera-password"
+            assert result["transport"] == "configured"
+            assert "transport_fallback_reason" not in result
+            client.get_stream_uri.assert_not_awaited()
+            assert len(capture.requests) == 1
+            assert capture.requests[0].rtsp_url == ""
+            assert capture.requests[0].camera_id == "camera"
+            assert capture.requests[0].source_id == "wide"
             assert configuration == before
             assert services.calls == []
             result["image"][:] = 255
             assert not capture.sample.frame.any()
             with pytest.raises(PanoramaCaptureError, match="fresh_frame_unavailable"):
                 await camera.frame(timeout_s=.025)
+            assert len(capture.requests) == 1
+            client.get_stream_uri.assert_not_awaited()
         finally:
             await camera.close()
-        assert capture.released == ["video-2"]
+        assert capture.released == ["video-1"]
     asyncio.run(run())
 
 
@@ -1039,7 +1201,7 @@ def test_frame_identity_distinguishes_capture_instances_with_reused_counters():
     asyncio.run(run())
 
 
-def test_direct_fallback_rejects_rtsp_without_explicit_profile_binding():
+def test_configured_rtsp_failure_does_not_require_alternative_profile_binding():
     async def run():
         camera, configuration, client, services, capture = environment()
         configuration["devices"][0]["sources"][0]["origin"].update(
@@ -1048,7 +1210,7 @@ def test_direct_fallback_rejects_rtsp_without_explicit_profile_binding():
         before = copy.deepcopy(configuration)
         capture.fail_configured = True
         try:
-            with pytest.raises(PanoramaCaptureError, match="direct_source_binding_unverified"):
+            with pytest.raises(PanoramaCaptureError, match="video_unavailable"):
                 await camera.frame(timeout_s=.05)
             client.get_stream_uri.assert_not_awaited()
             assert len(capture.requests) == 1

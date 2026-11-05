@@ -10,7 +10,7 @@ import asyncio
 import time
 from collections import Counter, deque
 from copy import deepcopy
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 import numpy as np
 
@@ -1341,18 +1341,46 @@ class VisualNavigator:
             * np.array([self.localizer.lens["fx"], self.localizer.lens["fy"]])
             * ANALYSIS_WIDTH / self.localizer.lens["width"]))
 
-    async def approach_reference(self, destination: dict, ray: Any) -> dict:
-        """Recall a native point and refine its observed offset before arrival.
+    async def approach_reference(
+        self, destination: dict, ray: Any, *, purpose: Literal["destination", "approach"] = "destination",
+    ) -> dict:
+        """Observe a native point; only a destination needs its centre refined.
 
         The caller owns reference selection/provenance and the operation's
         existing finally/Stop path. A native receipt is never arrival evidence.
         """
         self.scanner._check()
+        if purpose not in {"destination", "approach"}:
+            raise PanoramaCaptureError("native_reference_purpose_invalid")
         target = np.asarray(ray, dtype=float)
         if target.shape != (3,) or not np.isfinite(target).all() or not np.isclose(np.linalg.norm(target), 1):
             raise PanoramaCaptureError("visual_target_unreachable")
         if destination.get("preserve_zoom") is not True:
             raise PanoramaCaptureError("return_optical_policy_unverified")
+        visual_policy = deepcopy(destination.get("optical_validation"))
+        if "optical_validation" in destination:
+            model_digest = visual_policy.get("model_sha256") if isinstance(visual_policy, dict) else None
+            if ("optical_state" in destination or not isinstance(visual_policy, dict) or visual_policy.get("mode") != "visual_model"
+                    or not isinstance(model_digest, str) or len(model_digest) != 64
+                    or any(character not in "0123456789abcdef" for character in model_digest)):
+                raise PanoramaCaptureError("return_optical_policy_unverified")
+            if model_digest != getattr(self.localizer, "model_digest", None):
+                raise PanoramaCaptureError("return_optical_model_mismatch")
+
+        def visual_validation(geometry: dict | None) -> dict:
+            frame = self.scanner.last_frame or {}
+            if visual_policy["model_sha256"] != getattr(self.localizer, "model_digest", None):
+                raise PanoramaCaptureError("return_optical_model_mismatch")
+            if (self.scanner.physical_state != "stopped" or not isinstance(geometry, dict)
+                    or geometry.get("lens") != self.localizer.lens
+                    or geometry.get("capture_evidence") != frame.get("capture_evidence")
+                    or arrival_frame_geometry(frame, geometry, self.localizer.lens, target) is None):
+                raise PanoramaCaptureError("return_optical_visual_unconfirmed")
+            return {**visual_policy, "state": "visual_compatible", "method": "fixed_lens_feature_localization",
+                    "capture_evidence": deepcopy(geometry["capture_evidence"]),
+                    **{key: geometry[key] for key in (
+                        "analysis_width", "validation_matches", "validation_p95_pixels", "inlier_fraction")}}
+
         if self.commands >= self.maximum_commands:
             raise PanoramaCaptureError("visual_navigation_budget_exhausted")
         if self.scanner.physical_state != "stopped":
@@ -1364,7 +1392,7 @@ class VisualNavigator:
         elapsed_seconds = {}
         reservation = self._reserve_command()
         step = {**reservation, "command": self.commands, "kind": "native_reference", "state": "pending",
-                "target_ray": target.tolist(), "destination_kind": destination.get("kind"),
+                "target_ray": target.tolist(), "destination_kind": destination.get("kind"), "purpose": purpose,
                 "elapsed_seconds": elapsed_seconds}
         self.trace.append(step)
         self.scanner.checkpoint["navigation_commands"] = self.trace
@@ -1392,12 +1420,13 @@ class VisualNavigator:
         self.scanner.last_pose = result.get("pose", {})
         if result.get("stable") is not True or self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
-        # Both reads qualify the observed stop. Geometry waits for both; an
-        # optical failure must drain the frame task before releasing control.
+        # Native telemetry and frame renewal overlap. Visual-only optics are
+        # qualified below, never by treating missing telemetry as a fixed lens.
         observation = asyncio.create_task(self.scanner.refresh_stopped_frame())
         try:
-            await self.scanner.camera.verify_return_optical_state(destination)
-            elapsed_seconds["optical_state_verified"] = time.monotonic() - started
+            if visual_policy is None:
+                await self.scanner.camera.verify_return_optical_state(destination)
+                elapsed_seconds["optical_state_verified"] = time.monotonic() - started
             self.scanner._check()
             self.scanner.last_frame = await observation
         finally:
@@ -1421,11 +1450,18 @@ class VisualNavigator:
         error = measurement.get("center_error_pixels") if isinstance(measurement, dict) else None
         if type(error) not in (int, float) or not np.isfinite(error) or error < 0:
             raise PanoramaCaptureError("visual_native_reference_unconfirmed")
+        optical_validation = None
+        if visual_policy is not None:
+            if located.get("capture_evidence") != self.scanner.last_frame.get("capture_evidence"):
+                raise PanoramaCaptureError("return_optical_visual_unconfirmed")
+            optical_validation = visual_validation(
+                arrival_frame_geometry(self.scanner.last_frame, located, self.localizer.lens, target))
+            step["native_optical_validation"] = deepcopy(optical_validation)
         native_commands = self.commands
         step.update(native_measurement=deepcopy(measurement),
                     native_capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
                     refinement_commands=0)
-        if error > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+        if purpose == "destination" and error > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             step["state"] = "refining"
             await self.scanner._persist()
             try:
@@ -1449,6 +1485,8 @@ class VisualNavigator:
                     raise PanoramaCaptureError("stop_unconfirmed")
                 if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
                     raise PanoramaCaptureError("panorama_frame_not_recent")
+                if visual_policy is not None:
+                    optical_validation = visual_validation(refined.get("frame_geometry"))
                 elapsed_seconds["refinement_verified"] = time.monotonic() - started
             except BaseException as failure:
                 interrupted = isinstance(failure, (asyncio.CancelledError, _Stopped))
@@ -1459,9 +1497,17 @@ class VisualNavigator:
                 await self.scanner._persist()
                 raise
         self.scanner._check()
-        step.update(state="observed", verified=True, measurement=deepcopy(measurement),
+        if purpose == "approach":
+            if self.scanner.physical_state != "stopped":
+                raise PanoramaCaptureError("stop_unconfirmed")
+            if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
+                raise PanoramaCaptureError("panorama_frame_not_recent")
+        step.update(state="observed", verified=purpose == "destination", arrival_verified=purpose == "destination",
+                    measurement=deepcopy(measurement),
                     capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
                     refinement_commands=self.commands - native_commands)
+        if optical_validation is not None:
+            step["optical_validation"] = optical_validation
         await self.scanner._persist()
         self.scanner._check()
         return deepcopy(step)

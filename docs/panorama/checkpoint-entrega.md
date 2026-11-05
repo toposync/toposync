@@ -18,6 +18,23 @@ certifica cobertura, ganho de velocidade ou rastreamento. A Garagem ainda requer
 resolver a captura de vídeo antes de outra atuação observada. O aceite físico
 integral permanece pendente.
 
+Referências sem telemetria óptica podem exigir compatibilidade visual com o
+modelo panorâmico vinculado. Essa política não declara zoom fixo: a imagem
+recente, a lente, o suporte geométrico e a validação reservada continuam
+obrigatórios depois da chegada. Telemetria esperada que falhou não é convertida
+silenciosamente em prova visual. Presets importados permanecem externos e não
+ganham propriedade de limpeza pela associação.
+
+Uma referência intermediária pode encurtar o percurso sem exigir centragem
+exata no próprio marco. Sua chegada observada não certifica o alvo final; a
+precisão continua sendo verificada no destino solicitado. A captura respeita
+a transmissão configurada, inclusive centralizadores, e não abre um stream
+direto na câmera como alternativa silenciosa após falha de vídeo.
+
+A entrega atual prioriza o preparo completo na configuração da câmera.
+Consumo em eventos de posição fixa é a integração posterior prioritária;
+rastreamento contínuo de alvos móveis permanece uma etapa futura.
+
 ## Histórico de seguimento móvel — 20/10/2026
 
 ## Candidato de latência e arbitragem, 26/10

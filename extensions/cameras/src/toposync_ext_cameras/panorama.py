@@ -1817,15 +1817,18 @@ class PanoramaService:
                     departure = await navigator.locate()
                     reference = select_direct_native_reference(localizer, ray, references, departure)
                     reference_ray = ray
+                    purpose = "destination"
                     if reference is None:
                         reference = select_native_reference(localizer, departure, ray, references)
                         if reference is not None:
                             reference_ray = reference["ray"]
+                            purpose = "approach"
                     if reference is None:
                         return
-                    await camera.bind_reference_destination(reference["destination"])
+                    await camera.bind_reference_destination(
+                        reference["destination"], visual_model_sha256=localizer.model_digest)
                     try:
-                        await navigator.approach_reference(reference["destination"], reference_ray)
+                        await navigator.approach_reference(reference["destination"], reference_ray, purpose=purpose)
                     except PanoramaCaptureError as error:
                         if error.code == "visual_native_reference_unconfirmed":
                             self.invalidate_native_reference(reference, error.code)

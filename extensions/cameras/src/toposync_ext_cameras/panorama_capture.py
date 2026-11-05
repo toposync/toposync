@@ -15,7 +15,7 @@ import math
 import re
 import time
 import uuid
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 import numpy as np
 
@@ -140,13 +140,12 @@ class PanoramaCamera:
         self._renewal: asyncio.Task[Any] | None = None
         self._control_error: str | None = None
         self._last_frame_key: tuple[str, int, int] | None = None
-        self._direct_attempted = False
-        self._transport_fallback_reason: str | None = None
         self._dimensions: tuple[int, int] | None = None
         self._temporary_presets: set[str] = set()
         self._return_destinations: dict[str, dict[str, Any]] = {}
         self._return_creations: dict[str, dict[str, Any]] = {}
         self._reference_destination: dict[str, Any] | None = None
+        self._reference_visual_model_sha256: str | None = None
         self._return_may_change_zoom = False
         self._automation: dict[str, bool | None] = {"auto_tracking": None, "automatic_return": None}
         self._continuous_preparation: asyncio.Task | None = None
@@ -678,36 +677,16 @@ class PanoramaCamera:
                 await asyncio.sleep(0.1)
         raise PanoramaCaptureError("movement_unconfirmed")
 
-    async def _open_frames(self, *, direct: bool = False) -> None:
+    async def _open_frames(self) -> None:
         await self.discover()
         if self._capture_lease is not None:
             await self.capture_service.release(self._capture_lease.lease_id)
             self._capture_lease = None
-        parameters: dict[str, Any] = {}
-        if direct:
-            self._direct_attempted = True
-            # A configured RTSP relay can retain an explicit ONVIF profile
-            # binding. Require that exact binding, independently of transport;
-            # discovery already verified its unique profile and source identity.
-            configured_token = self._source.get("origin", {}).get("profile_token")
-            if not configured_token or configured_token != self._profile_token:
-                raise PanoramaCaptureError("direct_source_binding_unverified")
-            try:
-                uri = await self._client.get_stream_uri(
-                    self._media_xaddr, profile_token=self._profile_token
-                )
-            except Exception:
-                raise PanoramaCaptureError("direct_source_unavailable") from None
-            # A configured relay may have different credentials. This URI came
-            # from the camera's authenticated ONVIF session, not that relay.
-            parameters.update(
-                rtsp_url=uri, username=self._client.username, password=self._client.password,
-            )
         # Keep snapshot consumers from replacing the decoder during a physical observation.
         source_fps = navigation_capture_fps(self._source.get("video", {}).get("fps"))
         request = CameraCaptureRequest(
             owner_id=f"panorama:{self.owner_id}", camera_id=self.camera_id,
-            source_id=self.source_id, fps=source_fps, **parameters,
+            source_id=self.source_id, fps=source_fps,
         )
         try:
             self._capture_lease = await self.capture_service.open(request, self.dependencies)
@@ -748,12 +727,7 @@ class PanoramaCamera:
                 "physical_timestamp_verified": bool(sample.physical_capture_verified),
                 "captured_monotonic": sample.captured_monotonic or None,
                 "width": width, "height": height,
-                "transport": "direct" if self._direct_attempted else "configured",
-                **(
-                    {"transport_fallback_reason": self._transport_fallback_reason}
-                    if self._direct_attempted and self._transport_fallback_reason
-                    else {}
-                ),
+                "transport": "configured",
                 "capture_evidence": sample.evidence(),
             }
         return None
@@ -766,13 +740,9 @@ class PanoramaCamera:
         if self._control_error:
             raise PanoramaCaptureError(self._control_error)
         if self._capture_lease is None:
-            try:
-                await self._open_frames()
-            except PanoramaCaptureError as error:
-                if self._direct_attempted:
-                    raise
-                self._transport_fallback_reason = error.code
-                await self._open_frames(direct=True)
+            # A relay is an intentional video route, not permission to open
+            # another upstream camera session when that route is unavailable.
+            await self._open_frames()
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if self._control_error:
@@ -782,10 +752,6 @@ class PanoramaCamera:
                 self._last_frame_key = (frame["capture_instance"], frame["generation"], frame["sequence"])
                 return frame
             await asyncio.sleep(0.025)
-        if not self._direct_attempted:
-            self._transport_fallback_reason = "configured_fresh_frame_unavailable"
-            await self._open_frames(direct=True)
-            return await self.frame(timeout_s=timeout_s)
         raise PanoramaCaptureError("fresh_frame_unavailable")
 
     def _return_binding(self) -> dict[str, Any]:
@@ -887,10 +853,16 @@ class PanoramaCamera:
         self, role: str = "original", *,
         before_create: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         preserve_zoom: bool = False,
+        destination_kind: Literal["auto", "preset", "absolute"] = "auto",
+        visual_model_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Save one immutable destination per role; never retry an uncertain creation."""
         if role not in {"original", "work", "reference"}:
             raise PanoramaCaptureError("return_role_invalid")
+        if destination_kind not in {"auto", "preset", "absolute"}:
+            raise PanoramaCaptureError("return_destination_kind_invalid")
+        if visual_model_sha256 is not None and role != "reference":
+            raise PanoramaCaptureError("return_optical_policy_unverified")
         if role == "reference" and (not preserve_zoom or before_create is None):
             # Durable reference preparation must persist ownership before any
             # device mutation and must never restore an optical zoom setting.
@@ -898,12 +870,18 @@ class PanoramaCamera:
         await self._guard()
         if role in self._return_destinations:
             saved = self._return_destinations[role]
+            if destination_kind != "auto" and saved.get("kind") != destination_kind:
+                raise PanoramaCaptureError("return_destination_kind_changed")
             if preserve_zoom != saved.get("preserve_zoom", False):
+                raise PanoramaCaptureError("return_optical_policy_changed")
+            if saved.get("optical_validation", {}).get("model_sha256") not in {None, visual_model_sha256}:
                 raise PanoramaCaptureError("return_optical_policy_changed")
             await self._verify_return_binding(saved)
             if saved["kind"] == "preset":
                 await self._verify_return_preset(saved)
             return dict(saved)
+        if role in self._return_creations and destination_kind == "absolute":
+            raise PanoramaCaptureError("return_destination_kind_changed")
         binding = self._return_binding()
         if role not in self._return_creations:
             try:
@@ -913,7 +891,8 @@ class PanoramaCamera:
                     raise
                 pose = {"pan": None, "tilt": None, "zoom": None}
             if (
-                self._capabilities and self._capabilities.get("absolute_supported")
+                destination_kind != "preset"
+                and self._capabilities and self._capabilities.get("absolute_supported")
                 and pose.get("pan_tilt_space", "") in {"", self._capabilities.get("defaults", {}).get("absolute")}
                 and all(_finite(pose.get(axis)) is not None and -1 <= pose[axis] <= 1 for axis in ("pan", "tilt"))
                 and all(not self._capabilities.get("limits", {}).get(axis) or
@@ -932,9 +911,14 @@ class PanoramaCamera:
                     saved["preserve_zoom"] = True
                 if role == "reference":
                     saved["owner_id"] = self.owner_id
+                    if visual_model_sha256 is not None:
+                        saved.update(await self._reference_optical_fields(visual_model_sha256))
                 self._return_destinations[role] = saved
                 return dict(saved)
-            optical_state = await self._return_optical_state() if preserve_zoom else None
+            if destination_kind == "absolute":
+                raise PanoramaCaptureError("return_absolute_unavailable")
+            optical_fields = (await self._reference_optical_fields(visual_model_sha256)
+                              if preserve_zoom else {})
             inventory = await self._preset_inventory()
             name = self._return_name(role)
             if any(item.get("name") == name for item in inventory):
@@ -953,8 +937,8 @@ class PanoramaCamera:
                 # A later session may recreate a preset already removed by this job.
                 "idempotency_key": f"panorama-return:{self.owner_id}:{role}:{uuid.uuid4().hex}",
             }
-            if optical_state is not None:
-                pending["optical_state"] = optical_state
+            if optical_fields:
+                pending.update(optical_fields)
                 pending["preserve_zoom"] = True
             self._return_creations[role] = pending
             if before_create is not None:
@@ -975,6 +959,8 @@ class PanoramaCamera:
         pending = self._return_creations[role]
         if preserve_zoom != pending.get("preserve_zoom", False):
             raise PanoramaCaptureError("return_optical_policy_changed")
+        if pending.get("optical_validation", {}).get("model_sha256") not in {None, visual_model_sha256}:
+            raise PanoramaCaptureError("return_optical_policy_changed")
         await self._verify_return_binding(pending)
         if pending.get("error_code") in {"return_preset_changed", "return_authorization_failed"}:
             raise PanoramaCaptureError(pending["error_code"])
@@ -990,8 +976,10 @@ class PanoramaCamera:
         if pending.get("resolved_token") and token != pending["resolved_token"]:
             raise PanoramaCaptureError("return_preset_changed")
         saved = {key: pending[key] for key in ("role", "binding", "preset_name", "owner_id", "zoom")}
-        if "optical_state" in pending:
-            saved["optical_state"] = pending["optical_state"]
+        for optical_key in ("optical_state", "optical_validation"):
+            if optical_key in pending:
+                saved[optical_key] = copy.deepcopy(pending[optical_key])
+        if pending.get("preserve_zoom") is True:
             saved["preserve_zoom"] = True
         saved.update(kind="preset", preset_token=token)
         pending["resolved_token"] = token
@@ -1005,6 +993,56 @@ class PanoramaCamera:
     def pending_return_destinations(self) -> list[dict[str, Any]]:
         """Persist these ownership intents if a creation cannot be reconciled."""
         return [dict(value) for value in self._return_creations.values()]
+
+    async def _reference_optical_fields(self, visual_model_sha256: str | None) -> dict[str, Any]:
+        if visual_model_sha256 is None:
+            return {"optical_state": await self._return_optical_state()}
+        if not isinstance(visual_model_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", visual_model_sha256):
+            raise PanoramaCaptureError("return_optical_policy_unverified")
+        try:
+            pose = await self.position()
+        except PanoramaCaptureError as error:
+            if error.code != "position_unavailable":
+                raise
+            pose = {}
+        space = pose.get("zoom_space") or (self._capabilities or {}).get("defaults", {}).get("absolute_zoom")
+        if self._reolink is not None or space:
+            # A failed expected telemetry read must not silently become visual proof.
+            return {"optical_state": await self._return_optical_state()}
+        self._reference_visual_model_sha256 = visual_model_sha256
+        return {"optical_validation": {"mode": "visual_model", "model_sha256": visual_model_sha256}}
+
+    def _verify_visual_reference_policy(self, saved: dict[str, Any]) -> None:
+        policy = saved.get("optical_validation")
+        if (saved.get("role") != "reference" or saved.get("preserve_zoom") is not True
+                or not isinstance(policy, dict) or set(policy) != {"mode", "model_sha256"}
+                or policy["mode"] != "visual_model" or "optical_state" in saved
+                or not isinstance(policy["model_sha256"], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", policy["model_sha256"])
+                or policy["model_sha256"] != self._reference_visual_model_sha256):
+            raise PanoramaCaptureError("return_optical_policy_unverified")
+
+    async def external_preset_reference(
+        self, preset_token: str, expected_name: str, *, visual_model_sha256: str | None = None,
+    ) -> dict[str, Any]:
+        """Associate an existing preset for observation without acquiring cleanup ownership."""
+        await self._guard()
+        inventory = await self._preset_inventory()
+        matches = [item for item in inventory if item["token"] == preset_token]
+        if len(matches) != 1 or matches[0].get("name") != expected_name:
+            raise PanoramaCaptureError("return_preset_changed")
+        resource = matches[0]
+        saved = {
+            "kind": "preset", "role": "reference", "ownership": "external",
+            "binding": self._return_binding(), "preset_token": preset_token,
+            "preset_name": expected_name, "zoom": resource.get("zoom"), "preserve_zoom": True,
+            "preset_position": {key: resource[key] for key in
+                                ("pan", "tilt", "zoom", "pan_tilt_space", "zoom_space")
+                                if resource.get(key) is not None},
+            **await self._reference_optical_fields(visual_model_sha256),
+        }
+        await self.bind_reference_destination(saved, visual_model_sha256=visual_model_sha256)
+        return copy.deepcopy(saved)
 
     async def _return_optical_state(self) -> dict[str, Any]:
         """Read comparable native coordinates; do not infer magnification."""
@@ -1024,6 +1062,8 @@ class PanoramaCamera:
 
     async def verify_return_optical_state(self, saved: dict[str, Any]) -> None:
         """Also call after observed arrival; a preset receipt cannot prove zoom."""
+        if "optical_validation" in saved:
+            raise PanoramaCaptureError("return_visual_optics_required")
         if saved.get("preserve_zoom") is True and saved.get("kind") == "preset" and "optical_state" not in saved:
             raise PanoramaCaptureError("return_optical_state_unavailable")
         if "optical_state" not in saved:
@@ -1037,6 +1077,9 @@ class PanoramaCamera:
         await self._verify_return_binding(saved)
         if saved.get("role", "original") not in {"original", "work", "reference"}:
             raise PanoramaCaptureError("return_role_invalid")
+        visual_optics = "optical_validation" in saved
+        if visual_optics:
+            self._verify_visual_reference_policy(saved)
         if saved.get("role") == "reference":
             if saved.get("preserve_zoom") is not True:
                 raise PanoramaCaptureError("reference_preparation_unqualified")
@@ -1047,8 +1090,9 @@ class PanoramaCamera:
         if saved.get("kind") == "preset":
             # Independent reads, both required before dispatch. Drain failed or
             # cancelled checks before the caller can release camera ownership.
-            checks = [asyncio.create_task(self.verify_return_optical_state(saved)),
-                      asyncio.create_task(self._verify_return_preset(saved))]
+            checks = [asyncio.create_task(self._verify_return_preset(saved))]
+            if not visual_optics:
+                checks.append(asyncio.create_task(self.verify_return_optical_state(saved)))
             try:
                 await asyncio.gather(*checks)
             finally:
@@ -1056,7 +1100,7 @@ class PanoramaCamera:
                     if not check.done():
                         check.cancel()
                 await asyncio.gather(*checks, return_exceptions=True)
-        else:
+        elif not visual_optics:
             await self.verify_return_optical_state(saved)
         if saved.get("kind") == "absolute":
             if "space" in saved and saved["space"] != (self._capabilities or {}).get("defaults", {}).get("absolute"):
@@ -1103,24 +1147,40 @@ class PanoramaCamera:
         if role not in {"original", "work", "reference"} or saved.get("owner_id") != self.owner_id or saved.get("preset_name") not in names:
             raise PanoramaCaptureError("return_owner_mismatch")
 
-    async def bind_reference_destination(self, saved: dict[str, Any]) -> None:
+    async def bind_reference_destination(
+        self, saved: dict[str, Any], *, visual_model_sha256: str | None = None,
+    ) -> None:
         """Bind a server-loaded reference without transferring its cleanup ownership.
 
         The caller validates the persisted panorama/model association. Device
         identity, optical state and inventory remain checked on every recall.
         """
         owner = saved.get("owner_id")
+        external = saved.get("ownership") == "external"
+        if (external and (not isinstance(saved.get("preset_token"), str) or not saved["preset_token"]
+                          or not isinstance(saved.get("preset_name"), str)
+                          or not isinstance(saved.get("preset_position"), dict))):
+            raise PanoramaCaptureError("return_preset_unverified")
         if (saved.get("role") != "reference" or saved.get("preserve_zoom") is not True
-                or not isinstance(owner, str) or not owner.startswith("native-")
-                or len(owner) != 39 or any(character not in "0123456789abcdef" for character in owner[7:])):
+                or (external and (owner is not None or saved.get("kind") != "preset"))
+                or (not external and (not isinstance(owner, str) or not owner.startswith("native-")
+                    or len(owner) != 39 or any(character not in "0123456789abcdef" for character in owner[7:])))):
             raise PanoramaCaptureError("return_owner_mismatch")
-        if saved.get("kind") == "preset":
+        if saved.get("kind") == "preset" and not external:
             expected = f"Pano R {hashlib.sha256(owner.encode()).hexdigest()[:16]}"
             if saved.get("preset_name") != expected:
                 raise PanoramaCaptureError("return_owner_mismatch")
-        elif saved.get("kind") != "absolute":
+        elif saved.get("kind") not in {"absolute", "preset"}:
             raise PanoramaCaptureError("return_unavailable")
         await self._verify_return_binding(saved)
+        if "optical_validation" in saved:
+            previous = self._reference_visual_model_sha256
+            self._reference_visual_model_sha256 = visual_model_sha256
+            try:
+                self._verify_visual_reference_policy(saved)
+            except Exception:
+                self._reference_visual_model_sha256 = previous
+                raise
         # JSON records contain only values; keep caller mutations from changing
         # the exact destination authorized for this adapter's lifetime.
         self._reference_destination = copy.deepcopy(saved)
@@ -1134,7 +1194,9 @@ class PanoramaCamera:
             return False
         if len(matches) != 1 or matches[0].get("name") != saved["preset_name"]:
             raise PanoramaCaptureError("return_preset_changed")
-        if sum(item.get("name") == saved["preset_name"] for item in inventory) != 1:
+        if any(matches[0].get(key) != value for key, value in saved.get("preset_position", {}).items()):
+            raise PanoramaCaptureError("return_preset_changed")
+        if saved.get("ownership") != "external" and sum(item.get("name") == saved["preset_name"] for item in inventory) != 1:
             raise PanoramaCaptureError("return_preset_ambiguous")
         return True
 
@@ -1148,6 +1210,8 @@ class PanoramaCamera:
                 del self._return_creations[role]
 
     async def remove_return(self, saved: dict[str, Any]) -> None:
+        if saved.get("ownership") == "external":
+            raise PanoramaCaptureError("return_owner_mismatch")
         if saved.get("kind") == "pending_preset":
             self._verify_return_owner(saved)
             if "role" not in saved:

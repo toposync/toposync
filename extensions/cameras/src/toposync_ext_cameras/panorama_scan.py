@@ -926,10 +926,6 @@ class _AttemptDiagnostic:
             self.value["capture_instance"] = frame.get("capture_instance")
             self.value["capture_generation"] = frame.get("generation")
             self.value["first_sequence"] = frame.get("sequence")
-            if frame.get("transport_fallback_reason"):
-                self.value["capture_transport_fallback_reason"] = frame[
-                    "transport_fallback_reason"
-                ]
             self.value["physical_timestamp_verified"] = bool(frame.get("physical_timestamp_verified", False))
         code = str(result.get("code", "unknown"))
         counts = self.value["code_counts"]

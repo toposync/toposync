@@ -7,7 +7,7 @@ import json
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -218,6 +218,27 @@ def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset
 async def run(worker, job):
     worker.schedule(job)
     return await worker.wait("camera", job["id"])
+
+
+@async_test
+async def test_preparation_reuses_bound_return_comparator_only_for_missing_support(tmp_path, monkeypatch):
+    from toposync_ext_cameras.panorama_scan import _return_match
+
+    worker, _, job, points, _ = setup(tmp_path, monkeypatch)
+    localizer = worker.panorama.reference_localizer.return_value
+    recovered = {"verified": True, "overlap": .99, "displacement": 8.0}
+    localizer.compare_reference = Mock(return_value=recovered)
+    async with worker._session(job, points[0]["id"]) as (_, scanner, navigator):
+        reference = scanner.last_frame["image"]
+        image = reference.copy()
+        comparison = await _return_match(scanner, reference, image,
+            matcher=lambda *_: {"verified": False, "code": "insufficient_correspondences"})
+        assert comparison["displacement"] == 8.0
+        assert comparison["verified"] is True
+        assert navigator.localizer is localizer
+        localizer.compare_reference.assert_called_once_with(reference, image)
+        assert await _return_match(scanner, reference, image, matcher=lambda *_: recovered) == recovered
+        assert localizer.compare_reference.call_count == 1
 
 
 @async_test

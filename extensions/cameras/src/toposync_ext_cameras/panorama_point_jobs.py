@@ -145,6 +145,11 @@ class PanoramaPointJobs:
 
         scanner = _Scan(camera, directory, progress, lambda: self.is_cancelled(job["id"]), checkpoint)
         scanner.point_session_id = session_id
+
+        async def compare_return(reference, image):
+            return await asyncio.to_thread(localizer.compare_reference, reference, image)
+
+        scanner.return_comparator = compare_return
         navigator = VisualNavigator(scanner, localizer)
         self.sessions[job["id"]] = (camera, scanner)
         camera.dispatch_guard = lambda: self._guard(job["camera_id"], job["id"], camera)

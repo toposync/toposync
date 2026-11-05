@@ -3397,6 +3397,9 @@ class PanoramaService:
         return {"deleted": True, "id": job_id}
 
     async def shutdown(self) -> None:
+        points = getattr(self.app.state, "camera_panorama_points", None)
+        if points is not None:
+            await points.shutdown()
         native_tasks = []
         for identifier, (_, _, task) in list(self._native_preparations.items()):
             self.cancelled.add(f"native-{identifier}")
@@ -3434,6 +3437,8 @@ def register_panorama_routes(
         reference_coordinator=reference_coordinator,
     )
     app.state.camera_panorama = service
+    from .panorama_points import register_panorama_points_routes
+    register_panorama_points_routes(app, service)
     services.register("cameras.panorama.get_active", service.get_active)
     services.register("cameras.panorama.localize_frame", service.localize_frame)
     services.register("cameras.panorama.resolve_target", service.resolve_target)

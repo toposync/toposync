@@ -1,0 +1,318 @@
+const { test: base, expect } = require("@playwright/test");
+const { randomUUID } = require("node:crypto");
+
+// Run with source_panorama_browser_fixture.py on 8108 and the real app on 5178.
+// Only /panorama/points* is mocked; acquisition, images, coverage and crop storage
+// belong to the synthetic fixture. This suite never connects to a real camera.
+const backend = "http://127.0.0.1:8108";
+const cameraId = "source-panorama-synthetic-camera";
+const sourceId = "synthetic-wide";
+const resource = `/api/cameras/cameras/${cameraId}/sources/${sourceId}/panorama`;
+const pointsPath = `${resource}/points`;
+const fixturePath = "/api/__source_panorama_fixture";
+const readyId = "a".repeat(32);
+const unlocatedId = "b".repeat(32);
+const draftId = "c".repeat(32);
+const settingsPath = `/settings?panel=com.toposync.cameras&camera_id=${cameraId}&source_id=${sourceId}`;
+const clone = value => structuredClone(value);
+const input = ({ id, name, u, v, persistence }) => ({ id, name, u, v, persistence });
+
+async function fixture(request, action) {
+  const response = action ? await request.post(`${backend}${fixturePath}/${action}`) : await request.get(`${backend}${fixturePath}`);
+  expect(response.ok()).toBeTruthy();
+  const body = await response.json();
+  expect(body.synthetic).toBe(true);
+  return body;
+}
+
+async function sourceState(request) {
+  const response = await request.get(`${backend}${resource}`);
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+
+async function createSyntheticPanorama(request) {
+  // Verify the isolated fixture before the first write.
+  await fixture(request);
+  await fixture(request, "reset");
+  const response = await request.post(`${backend}${resource}/jobs`, {
+    data: { idempotency_key: randomUUID(), operation: "capture", recognize_presets: false },
+  });
+  expect(response.ok()).toBeTruthy();
+  await expect.poll(async () => (await sourceState(request)).job?.status).toBe("ready");
+  const { active } = await sourceState(request);
+  expect(active).toBeTruthy();
+  expect(active.quality.status).toBe("ready");
+  expect(active.coverage_url).toBeTruthy();
+  return active;
+}
+
+async function mockPoints(page, request, initialArtifact) {
+  let artifact = clone(initialArtifact);
+  const requests = [];
+  const existing = (id, name, u, v, status) => ({
+    id, name, display_name: name, u, v, status, persistence: "preset", origin: "camera_existing",
+    ownership: "external", eligible: u !== null, reason: u === null ? "point_unlocated" : null,
+    resource_present: true, source_supported: true,
+  });
+  const catalog = {
+    revision: 11, source_id: sourceId, artifact_id: artifact.id, artifact_revision: artifact.revision,
+    points: [existing(readyId, "Courtyard gate", .2, .35, "ready"), existing(unlocatedId, "Unlocated garage", null, null, "unlocated"),
+      { id: draftId, name: "New walkway", display_name: "New walkway", u: .7, v: .6, persistence: "preset", status: "draft", origin: null,
+        ownership: null, eligible: true, reason: null, resource_present: null, source_supported: true }],
+    draft: null,
+    inventory: { status: "current", error: null, nodes: [{ node_token: "synthetic-node", profile_tokens: ["synthetic-profile"],
+      status: "current", stale: false, maximum_count: 8, used_count: 2, available_count: 6 }] },
+    capabilities: { profile_token: "synthetic-profile", status: "announced", physical_validation: "not_performed",
+      advertised: { advertisement: { presets: "announced", continuous: "announced", absolute: "not_announced" }, presets: { maximum_count: 8 } } },
+    application: null, jobs: [],
+  };
+  catalog.draft = { revision: 7, binding_compatible: true, crop: clone(artifact.crop), points: catalog.points.filter(point => point.u !== null).map(input) };
+  const writes = () => requests.filter(entry => entry.method !== "GET");
+  await page.route(url => url.pathname === pointsPath || url.pathname.startsWith(`${pointsPath}/`), async route => {
+    const incoming = route.request();
+    const url = new URL(incoming.url());
+    const suffix = url.pathname.slice(pointsPath.length);
+    const method = incoming.method();
+    const body = method === "GET" ? null : incoming.postDataJSON();
+    requests.push({ method, suffix, refresh: url.searchParams.get("refresh"), body });
+    if (method === "GET" && !suffix) {
+      expect(url.searchParams.get("artifact_id")).toBe(artifact.id);
+      expect(url.searchParams.get("revision")).toBe(String(artifact.revision));
+      if (url.searchParams.get("refresh") === "true") catalog.revision += 1;
+      return route.fulfill({ json: clone(catalog) });
+    }
+    if (method === "PUT" && !suffix) {
+      expect(body.expected_revision).toBe(catalog.revision);
+      expect(body.artifact_id).toBe(artifact.id);
+      expect(body.revision).toBe(artifact.revision);
+      for (const point of body.points) {
+        expect(Object.keys(point).sort()).toEqual(["id", "name", "persistence", "u", "v"]);
+        expect(point.id).toMatch(/^[a-f0-9]{32}$/);
+      }
+      catalog.points = body.points.map(point => {
+        const previous = catalog.points.find(row => row.id === point.id);
+        return { ...previous, ...point, display_name: point.name ?? previous?.display_name ?? "New point",
+          status: previous?.status ?? "draft", origin: previous?.origin ?? null,
+          eligible: point.u !== null, resource_present: previous?.resource_present ?? null, source_supported: true };
+      });
+      catalog.revision += 1;
+      catalog.draft = { revision: catalog.draft.revision + 1, binding_compatible: true, crop: clone(body.crop), points: body.points.filter(point => point.u !== null).map(input) };
+      return route.fulfill({ json: clone(catalog) });
+    }
+    if (method === "POST" && suffix === "/apply") {
+      expect(body.expected_revision).toBe(catalog.revision);
+      expect(body.expected_crop_revision).toBe(artifact.crop_revision);
+      expect(body.idempotency_key).toBeTruthy();
+      const previousRevision = artifact.crop_revision;
+      // Keep the real fixture's source polling consistent with this mocked apply.
+      const applied = await request.patch(`${backend}${resource}/crop`, { data: {
+        artifact_id: artifact.id, expected_revision: artifact.crop_revision, crop: catalog.draft.crop,
+      } });
+      expect(applied.ok()).toBeTruthy();
+      artifact = (await applied.json()).artifact;
+      expect(artifact.crop_revision).toBe(previousRevision + 1);
+      catalog.revision += 1;
+      catalog.application = { id: "d".repeat(32), status: "applied", draft_revision: catalog.draft.revision,
+        expected_crop_revision: previousRevision, applied_crop_revision: artifact.crop_revision,
+        updated_at: Date.now() / 1000, error: null, retry_request: null };
+      return route.fulfill({ json: { artifact: clone(artifact), catalog: clone(catalog), application: clone(catalog.application) } });
+    }
+    if (method === "POST" && suffix === "/jobs") {
+      expect(body.expected_revision).toBe(catalog.revision);
+      expect(body.kind).toBe("prepare");
+      expect(catalog.application?.status).toBe("applied");
+      expect(body.point_ids).toEqual(catalog.points.filter(point => ["draft", "pending"].includes(point.status)).map(point => point.id));
+      const now = Date.now() / 1000;
+      const job = { id: "e".repeat(32), revision: 1, camera_id: cameraId, source_id: sourceId, kind: "prepare",
+        status: "running", phase: "aiming", physical_state: "moving", current_point_id: body.point_ids[0],
+        created_at: now, updated_at: now, last_observation_at: now, error: null, idempotency_key: body.idempotency_key,
+        counts: { pending: body.point_ids.length - 1, running: 1, ready: 0, failed: 0, unlocated: 0, interrupted: 0 },
+        items: body.point_ids.map((point_id, index) => ({ point_id, status: index ? "pending" : "running", phase: index ? "pending" : "aiming", error: null })),
+        can_stop: true, can_resume: false };
+      catalog.jobs = [job];
+      catalog.revision += 1;
+      catalog.points = catalog.points.map(point => body.point_ids.includes(point.id) ? { ...point, status: "preparing" } : point);
+      return route.fulfill({ json: { job: clone(job), revision: catalog.revision } });
+    }
+    const job = catalog.jobs[0];
+    if (job && method === "GET" && suffix === `/jobs/${job.id}`) return route.fulfill({ json: { job: clone(job), revision: catalog.revision } });
+    if (job && method === "POST" && suffix === `/jobs/${job.id}/stop`) {
+      Object.assign(job, { revision: job.revision + 1, status: "interrupted", phase: "interrupted", physical_state: "stopped",
+        can_stop: false, can_resume: true, updated_at: Date.now() / 1000, last_observation_at: Date.now() / 1000 });
+      job.items = job.items.map(item => ({ ...item, status: "interrupted", phase: "interrupted" }));
+      job.counts = { pending: 0, running: 0, ready: 0, failed: 0, unlocated: 0, interrupted: job.items.length };
+      catalog.points = catalog.points.map(point => job.items.some(item => item.point_id === point.id) ? { ...point, status: "interrupted" } : point);
+      catalog.revision += 1;
+      return route.fulfill({ json: { job: clone(job), revision: catalog.revision } });
+    }
+    throw new Error(`Unexpected synthetic point request: ${method} ${suffix}`);
+  });
+  return { requests, writes, catalog, artifact: () => clone(artifact), removeDraft() {
+    catalog.points = catalog.points.filter(point => point.id !== draftId);
+    catalog.draft.points = catalog.draft.points.filter(point => point.id !== draftId);
+  } };
+}
+
+const test = base.extend({
+  points: async ({ page, request }, use) => {
+    const artifact = await createSyntheticPanorama(request);
+    const baseline = (await fixture(request)).events;
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+      localStorage.setItem("toposync.locale", "en");
+      if (!localStorage.getItem("toposync.theme")) localStorage.setItem("toposync.theme", "topo-day");
+    });
+    const points = await mockPoints(page, request, artifact);
+    await use(points);
+    expect((await fixture(request)).events).toEqual(baseline);
+    expect(errors).toEqual([]);
+  },
+});
+// The loopback fixture is shared; reset/capture must not overlap between cases.
+test.describe.configure({ mode: "default" });
+
+async function openSection(page) {
+  await page.goto(settingsPath);
+  const section = page.getByTestId("camera-source-panorama");
+  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeEnabled();
+  return section;
+}
+
+async function openEditor(page, section = page.getByTestId("camera-source-panorama"), preparing = false) {
+  await section.getByRole("button", { name: "Edit useful area and points", exact: true }).click();
+  const editor = page.getByTestId("panorama-crop-editor");
+  await expect(editor).toBeVisible();
+  if (preparing) await expect(editor.getByRole("button", { name: "Add point", exact: true })).toBeDisabled();
+  else await expect(editor.getByRole("button", { name: "Add point", exact: true })).toBeEnabled();
+  return editor;
+}
+
+async function closeEditor(page, editor) {
+  await editor.getByRole("button", { name: "Close editor", exact: true }).first().click();
+  await expect(page.getByTestId("panorama-crop-dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeFocused();
+}
+
+test("opening and selecting points is read-only; camera inventory refresh is explicit", async ({ page, points }) => {
+  const section = await openSection(page);
+  expect(points.requests.filter(entry => entry.refresh === "true")).toHaveLength(0);
+  const editor = await openEditor(page, section);
+  await editor.getByRole("button", { name: /Unlocated garage.*Not yet located/ }).click();
+  await expect(editor.getByLabel("Name (optional)", { exact: true })).toHaveValue("Unlocated garage");
+  const marker = editor.getByRole("button", { name: "Courtyard gate · Return verified", exact: true });
+  await marker.focus();
+  await marker.press("Enter");
+  await expect(marker).toHaveAttribute("aria-pressed", "true");
+  expect(points.writes()).toEqual([]);
+  await closeEditor(page, editor);
+  await section.getByRole("button", { name: "Refresh camera presets", exact: true }).click();
+  await expect.poll(() => points.requests.filter(entry => entry.refresh === "true").length).toBe(1);
+  expect(points.writes()).toEqual([]);
+});
+
+test("renaming an unlocated preset and adding a keyboard pin saves only a draft", async ({ page, points }) => {
+  const editor = await openEditor(page, await openSection(page));
+  await editor.getByRole("button", { name: /Unlocated garage.*Not yet located/ }).click();
+  await editor.getByLabel("Name (optional)", { exact: true }).fill("Garage entrance");
+  await editor.getByRole("button", { name: "Add point", exact: true }).click();
+  const stage = editor.getByRole("group", { name: "Panorama navigation points", exact: true });
+  await expect(stage).toBeFocused();
+  await stage.press("ArrowRight");
+  await stage.press("Enter");
+  await editor.getByLabel("Name (optional)", { exact: true }).fill("Keyboard destination");
+  expect(points.writes()).toEqual([]);
+  await editor.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect.poll(() => points.writes().length).toBe(1);
+  await expect(editor.getByRole("button", { name: "Save draft", exact: true })).toBeEnabled();
+  const saved = points.writes()[0];
+  expect([saved.method, saved.suffix]).toEqual(["PUT", ""]);
+  expect(saved.body.points.find(point => point.id === unlocatedId)).toEqual({ id: unlocatedId, name: "Garage entrance", u: null, v: null, persistence: "preset" });
+  const added = saved.body.points.find(point => point.name === "Keyboard destination");
+  expect(added.u).toBeGreaterThan(.5);
+  expect(added.v).toBe(.5);
+  await closeEditor(page, editor);
+  const reopened = await openEditor(page);
+  await expect(reopened.getByRole("button", { name: /Garage entrance.*Not yet located/ })).toBeVisible();
+  await expect(reopened.getByRole("button", { name: "Keyboard destination · To prepare", exact: true })).toBeVisible();
+  expect(points.writes().map(entry => entry.suffix)).toEqual([""]);
+});
+
+test("Prepare saves, applies and starts one job; close and reload retain progress and Stop remains available", async ({ page, points }) => {
+  let editor = await openEditor(page, await openSection(page));
+  await editor.locator(".sourcePanoramaPointRow").filter({ hasText: "New walkway" }).click();
+  await editor.getByLabel("Name (optional)", { exact: true }).fill("Prepared walkway");
+  await editor.getByRole("button", { name: /^Prepare 1 point/ }).click();
+  await expect.poll(() => points.writes().map(entry => `${entry.method} ${entry.suffix}`)).toEqual(["PUT ", "POST /apply", "POST /jobs"]);
+  await expect(editor.getByTestId("panorama-point-job")).toHaveAttribute("data-state", "running");
+  await expect(editor.getByText("Camera movement observed", { exact: true })).toBeVisible();
+  await expect(editor.getByRole("button", { name: "Add point", exact: true })).toBeDisabled();
+  await closeEditor(page, editor);
+  await expect(page.getByTestId("panorama-point-job")).toHaveAttribute("data-state", "running");
+  await openSection(page); // A new React tree must recover the persisted mock job.
+  editor = await openEditor(page, undefined, true);
+  await expect(editor.getByTestId("panorama-point-job")).toHaveAttribute("data-state", "running");
+  await editor.getByRole("button", { name: "Stop preparation", exact: true }).first().click();
+  await expect(editor.getByTestId("panorama-point-job")).toHaveAttribute("data-state", "interrupted");
+  await expect(editor.getByText("Camera stop confirmed", { exact: true })).toBeVisible();
+  expect(points.writes().filter(entry => entry.suffix === "/jobs")).toHaveLength(1);
+  expect(points.writes().filter(entry => entry.suffix.endsWith("/stop"))).toHaveLength(1);
+});
+
+test("an area-only change applies the configuration without scheduling a point job", async ({ page, points }) => {
+  points.removeDraft();
+  const editor = await openEditor(page, await openSection(page));
+  await editor.getByText("Adjust selection without dragging", { exact: true }).click();
+  await editor.getByRole("button", { name: "Narrower", exact: true }).click();
+  await editor.getByRole("button", { name: "Apply configuration", exact: true }).click();
+  await expect.poll(() => points.writes().map(entry => `${entry.method} ${entry.suffix}`)).toEqual(["PUT ", "POST /apply"]);
+  await expect(editor.getByRole("button", { name: "Apply configuration", exact: true })).toBeEnabled();
+  expect(points.artifact().crop.u_width).toBeLessThan(1);
+  expect(points.catalog.jobs).toEqual([]);
+  await closeEditor(page, editor);
+});
+
+for (const theme of ["topo-day", "topo-night"]) for (const width of [375, 768, 1440]) {
+  test(`point editor keeps focus and usable layout at ${width}px in ${theme}`, async ({ page, points }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.addInitScript(value => localStorage.setItem("toposync.theme", value), theme);
+    const section = await openSection(page);
+    expect(await page.evaluate(() => localStorage.getItem("toposync.theme"))).toBe(theme);
+    const editor = await openEditor(page, section);
+    const area = editor.getByRole("button", { name: "Draw an area", exact: true });
+    await expect(area).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(editor.getByRole("button", { name: "Navigation points", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    const marker = editor.getByRole("button", { name: "Courtyard gate · Return verified", exact: true });
+    await marker.scrollIntoViewIfNeeded();
+    await expect(marker).toBeInViewport();
+    await testInfo.attach(`navigation-points-panorama-${width}-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
+    await editor.getByRole("button", { name: /Unlocated garage.*Not yet located/ }).click();
+    await editor.getByLabel("Name (optional)", { exact: true }).focus();
+    await expect(editor.getByLabel("Name (optional)", { exact: true })).toBeFocused();
+    const layout = await editor.evaluate(element => {
+      const dialog = element.closest("dialog");
+      const rectangle = dialog.getBoundingClientRect();
+      return { left: rectangle.left, right: rectangle.right, overflow: dialog.scrollWidth - dialog.clientWidth,
+        editorOverflow: element.scrollWidth - element.clientWidth, pageOverflow: document.documentElement.scrollWidth - innerWidth };
+    });
+    expect(layout.left).toBeGreaterThanOrEqual(-1);
+    expect(layout.right).toBeLessThanOrEqual(width + 1);
+    expect(layout.overflow).toBeLessThanOrEqual(1);
+    expect(layout.editorOverflow).toBeLessThanOrEqual(1);
+    expect(layout.pageOverflow).toBeLessThanOrEqual(1);
+    const undersized = await editor.locator("button:visible").evaluateAll(elements => elements.filter(element => {
+      const rectangle = element.getBoundingClientRect();
+      return rectangle.width < 43.9 || rectangle.height < 43.9;
+    }).map(element => element.getAttribute("aria-label") || element.textContent));
+    expect(undersized).toEqual([]);
+    await testInfo.attach(`navigation-points-${width}-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("panorama-crop-dialog")).toHaveCount(0);
+    await expect(section.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeFocused();
+    expect(points.writes()).toEqual([]);
+  });
+}

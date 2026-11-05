@@ -62,6 +62,10 @@ class ResumePointJob(_Input):
     point_ids: list[str] | None = Field(default=None, min_length=1, max_length=512)
 
 
+class StopPointRequest(_Input):
+    idempotency_key: str = Field(min_length=1, max_length=256)
+
+
 def _in_crop(u: float, v: float, crop: dict) -> bool:
     return ((u - crop["u_start"]) % 1 <= crop["u_width"] + 1e-9
             and crop["v_start"] - 1e-9 <= v <= crop["v_start"] + crop["v_height"] + 1e-9)
@@ -369,6 +373,20 @@ def register_panorama_points_routes(app: FastAPI, panorama: Any) -> PanoramaPoin
             return service._job_response(camera_id, job)
         except NavigationPointError as error:
             raise _error(error.code, "Esta preparação não está disponível.") from None
+
+    @app.post(route + "/jobs/stop-request")
+    async def stop_request(request: Request, camera_id: str, source_id: str, body: StopPointRequest) -> dict:
+        try:
+            sources = app.state.camera_source_panorama
+            sources._authorize(request, camera_id, control=True, write=True)
+            await sources._context(camera_id, source_id, request)
+            job = service.store.cancel_job_request(camera_id, source_id, body.idempotency_key)
+            if job is not None:
+                job = await service.stop_job(camera_id, job["id"])
+            return {"job": service.job_public(job) if job else None,
+                    "revision": service.store.snapshot(camera_id)["revision"], "cancelled": True}
+        except NavigationPointError as error:
+            raise _error(error.code, "Não foi possível interromper esta solicitação.") from None
 
     @app.post(route + "/jobs/{job_id}/stop")
     async def stop_job(request: Request, camera_id: str, source_id: str, job_id: str) -> dict:

@@ -1,0 +1,196 @@
+const assert = require("node:assert/strict");
+const { test, before, after } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const typescript = require("typescript");
+const { chromium } = require("playwright");
+
+let browser;
+before(async () => { browser = await chromium.launch({ headless: true }); });
+after(async () => { await browser?.close(); });
+
+// Real editor and DOM events; the viewport has fixed geometry and callbacks replace transport.
+async function editor(options = {}) {
+  const context = await browser.newContext();
+  await context.route("**/*", (route) => route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.setContent('<div id="root"></div>');
+  for (const name of ["react", "react-dom"]) {
+    await page.addScriptTag({ path: path.join(path.dirname(require.resolve(name)), `umd/${name}.development.js`) });
+  }
+  const modules = {};
+  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop"]) {
+    const extension = name.startsWith("Panorama") ? "tsx" : "ts";
+    modules[`./${name}`] = typescript.transpileModule(fs.readFileSync(path.join(__dirname, `../src/settings/${name}.${extension}`), "utf8"), {
+      compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
+    }).outputText;
+  }
+  await page.evaluate(({ modules, options }) => {
+    const cache = { react: React, "react-dom": ReactDOM, "@toposync/plugin-api": { resolveToposyncUrl: (url) => url } };
+    const load = (name) => {
+      if (cache[name]) return cache[name];
+      if (!modules[name]) throw new Error(`Unexpected editor dependency: ${name}`);
+      const module = { exports: {} };
+      new Function("require", "module", "exports", modules[name])(load, module, module.exports);
+      return cache[name] = module.exports;
+    };
+    const Editor = load("./PanoramaCropEditor").PanoramaCropEditor;
+    const ui = { NavigableViewport: ({ children, className }) => React.createElement("div", { className, style: { width: 800, height: 400 } }, children) };
+    window.calls = { save: [], apply: [], prepare: [], stop: 0, close: 0 };
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    const points = options.points ?? [{ id: "a".repeat(32), name: "Existing", u: .2, v: .2, persistence: "preset", status: "ready", origin: "camera_existing" }];
+    let props = {
+      ui,
+      artifact: {
+        id: "b".repeat(32), revision: 1, crop_revision: 1, projection: "equirectangular", width: 800, height: 400, crop: null,
+        image_url: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="gray"/></svg>')}`,
+      },
+      busy: false, contextLabel: "Editor test", text: (key) => key, locale: "en", points,
+      coverage: options.coverage === null ? null : { width: 8, height: 4, data: new Uint8Array(32).fill(255) },
+      presetCapacity: options.presetCapacity ?? null,
+      persistenceOptions: options.persistenceOptions ?? ["preset"],
+      onSave: async (crop, points) => {
+        calls.save.push(structuredClone({ crop, points }));
+        if (options.rejectSave) throw new Error("Simulated connection failure");
+        return true;
+      },
+      onPrepare: async (crop, points) => {
+        calls.prepare.push(structuredClone({ crop, points }));
+        if (options.deferPreparation) return new Promise((resolve) => { window.finishPreparation = resolve; });
+        return true;
+      },
+      onApply: async (crop, points) => {
+        calls.apply.push(structuredClone({ crop, points }));
+        return true;
+      },
+      onStopPreparation: () => { calls.stop += 1; },
+      onClose: () => { calls.close += 1; root.unmount(); },
+    };
+    window.updateEditor = (next) => { props = { ...props, ...next }; root.render(React.createElement(Editor, props)); };
+    updateEditor({});
+  }, { modules, options });
+  await page.getByTestId("panorama-crop-editor").waitFor();
+  return { page, close: async () => { await context.close(); assert.deepEqual(errors, [], "editor has no uncaught browser errors"); } };
+}
+
+test("Enter on an existing marker selects it instead of placing the pending cursor or preparing", async () => {
+  const { page, close } = await editor();
+  try {
+    await page.getByRole("button", { name: "point_add", exact: true }).click();
+    const marker = page.locator(".sourcePanoramaPointMarker");
+    await marker.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await marker.count(), 1, "selecting a marker must not create a draft");
+    assert.equal(await marker.getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("Space");
+    assert.equal(await marker.count(), 1);
+    assert.deepEqual(await page.evaluate(() => calls), { save: [], apply: [], prepare: [], stop: 0, close: 0 });
+  } finally { await close(); }
+});
+
+test("preparation is dispatched once and its editor remains stoppable and closable", async () => {
+  const draft = { id: "c".repeat(32), name: "Gate", u: .6, v: .6, persistence: "preset", status: "draft", origin: null };
+  const { page, close } = await editor({ points: [draft], deferPreparation: true });
+  try {
+    await page.locator(".sourcePanoramaPointRow").click();
+    assert.equal(await page.evaluate(() => calls.prepare.length), 0);
+    const prepare = page.getByRole("button", { name: "prepare_point", exact: true });
+    await prepare.click();
+    assert.equal(await prepare.count(), 0, "the active preparation replaces the start action with Stop");
+    assert.equal(await page.evaluate(() => calls.prepare.length), 1);
+    assert.deepEqual(await page.evaluate(() => calls.prepare[0].points), [draft]);
+    await page.evaluate(() => updateEditor({ preparing: true, busy: true }));
+    await page.getByRole("button", { name: "points_job_stop", exact: true }).click();
+    assert.equal(await page.evaluate(() => calls.stop), 1);
+    const closeButton = page.getByRole("button", { name: "close_editor", exact: true }).first();
+    assert.equal(await closeButton.isEnabled(), true);
+    await closeButton.click();
+    assert.equal(await page.getByTestId("panorama-crop-dialog").count(), 0);
+    assert.equal(await page.evaluate(() => calls.close), 1);
+    await page.evaluate(() => finishPreparation(true));
+  } finally { await close(); }
+});
+
+test("failed Save preserves the edited name, shows an error and protects unsaved changes on close", async () => {
+  const { page, close } = await editor({ points: [], rejectSave: true });
+  try {
+    await page.getByRole("button", { name: "point_add", exact: true }).click();
+    await page.keyboard.press("Enter");
+    await page.getByRole("textbox", { name: "point_name", exact: true }).fill("Portão");
+    await page.getByRole("button", { name: "save_draft", exact: true }).click();
+    await page.getByText("point_save_failed", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("textbox", { name: "point_name", exact: true }).inputValue(), "Portão");
+    assert.equal(await page.evaluate(() => calls.save.length), 1);
+    assert.equal(await page.evaluate(() => calls.prepare.length), 0);
+    await page.getByRole("button", { name: "close_editor", exact: true }).first().click();
+    await page.getByText("unsaved_points", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => calls.close), 0);
+    await page.getByRole("button", { name: "continue_editing", exact: true }).click();
+    assert.equal(await page.getByRole("textbox", { name: "point_name", exact: true }).inputValue(), "Portão");
+  } finally { await close(); }
+});
+
+test("an unlocated preset can be renamed and saved without coverage, while placement stays disabled", async () => {
+  const preset = { id: "d".repeat(32), name: "Entrada", u: null, v: null, persistence: "preset", status: "unlocated", origin: "camera_existing" };
+  const { page, close } = await editor({ points: [preset], coverage: null });
+  try {
+    assert.equal(await page.getByRole("button", { name: "point_add", exact: true }).isDisabled(), true);
+    assert.equal(await page.locator(".sourcePanoramaPointMarker").count(), 0, "unknown coordinates must not produce a guessed marker");
+    await page.locator(".sourcePanoramaPointRow").click();
+    const name = page.getByRole("textbox", { name: "point_name", exact: true });
+    assert.equal(await name.isEnabled(), true);
+    await name.fill("Entrada da garagem");
+    await page.getByRole("button", { name: "save_draft", exact: true }).click();
+    await page.waitForFunction(() => calls.save.length === 1);
+    assert.deepEqual(await page.evaluate(() => calls.save[0].points), [{ ...preset, name: "Entrada da garagem" }]);
+    assert.equal(await name.inputValue(), "Entrada da garagem");
+    assert.deepEqual(await page.evaluate(() => ({ apply: calls.apply, prepare: calls.prepare, stop: calls.stop })), { apply: [], prepare: [], stop: 0 });
+  } finally { await close(); }
+});
+
+test("a missing preset is identified without inventing a location or moving the camera", async () => {
+  const preset = { id: "d".repeat(32), name: "Removed", u: null, v: null, persistence: "preset", status: "unlocated", origin: "camera_existing", resource_present: false };
+  const { page, close } = await editor({ points: [preset], coverage: null });
+  try {
+    await page.locator(".sourcePanoramaPointRow").getByText("point_preset_missing", { exact: true }).waitFor();
+    assert.equal(await page.locator(".sourcePanoramaPointMarker").count(), 0);
+    assert.deepEqual(await page.evaluate(() => calls.prepare), []);
+  } finally { await close(); }
+});
+
+test("full preset capacity blocks preparation until the draft explicitly changes to absolute position", async () => {
+  const draft = { id: "e".repeat(32), name: "Portão", u: .6, v: .6, persistence: "preset", status: "draft", origin: null };
+  const { page, close } = await editor({ points: [draft], presetCapacity: 0, persistenceOptions: ["preset", "absolute"] });
+  try {
+    const prepare = page.getByRole("button", { name: "prepare_point", exact: true });
+    assert.equal(await prepare.isDisabled(), true);
+    await page.getByText("points_capacity_full", { exact: true }).waitFor();
+    await prepare.evaluate((button) => button.click());
+    assert.equal(await page.evaluate(() => calls.prepare.length), 0, "capacity must be enforced by the action control");
+    await page.locator(".sourcePanoramaPointRow").click();
+    await page.getByRole("combobox", { name: "point_persistence", exact: true }).selectOption("absolute");
+    assert.equal(await prepare.isEnabled(), true);
+    assert.equal(await page.getByText("points_capacity_full", { exact: true }).count(), 0);
+    await prepare.click();
+    await page.waitForFunction(() => calls.prepare.length === 1);
+    assert.deepEqual(await page.evaluate(() => calls.prepare[0].points), [{ ...draft, persistence: "absolute" }]);
+    assert.equal(await page.evaluate(() => calls.apply.length), 0);
+  } finally { await close(); }
+});
+
+test("a visual draft offers Apply configuration and never dispatches physical preparation", async () => {
+  const draft = { id: "f".repeat(32), name: "Referência visual", u: .4, v: .6, persistence: "visual", status: "draft", origin: null };
+  const { page, close } = await editor({ points: [draft], persistenceOptions: ["visual"] });
+  try {
+    assert.equal(await page.getByRole("button", { name: /^prepare_points?$/ }).count(), 0);
+    const apply = page.getByRole("button", { name: "points_apply_configuration", exact: true });
+    assert.equal(await apply.isEnabled(), true);
+    await apply.click();
+    await page.waitForFunction(() => calls.apply.length === 1);
+    assert.deepEqual(await page.evaluate(() => calls.apply[0].points), [draft]);
+    assert.deepEqual(await page.evaluate(() => ({ save: calls.save, prepare: calls.prepare, stop: calls.stop })), { save: [], prepare: [], stop: 0 });
+    assert.equal(await page.getByRole("button", { name: /^prepare_points?$/ }).count(), 0);
+  } finally { await close(); }
+});

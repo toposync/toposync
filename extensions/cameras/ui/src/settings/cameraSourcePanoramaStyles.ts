@@ -23,6 +23,9 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaEmpty > p { max-width: 58ch; color: var(--color-text-muted); }
 .sourcePanoramaEmpty > i { font-size: 30px; color: var(--color-text-muted); }
 .sourcePanoramaJob { display: grid; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-panel); background: var(--color-application-background-secondary); }
+.sourcePanoramaPointCatalog { display: grid; gap: var(--space-3); min-width: 0; border-top: 1px solid var(--color-border-subtle); padding-block-start: var(--space-4); }
+.sourcePanoramaRecognitionOption { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; line-height: var(--line-height-relaxed); }
+.sourcePanoramaRecognitionOption input { flex: 0 0 auto; }
 .sourcePanoramaMilestones { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); padding: 0; margin: 0 0 var(--space-2); list-style: none; }
 .sourcePanoramaMilestones > li { display: flex; align-items: center; gap: var(--space-2); border-bottom: 2px solid var(--color-border-subtle); padding-block: var(--space-2); color: var(--color-text-muted); font-size: var(--font-size-13); }
 .sourcePanoramaMilestones > li[aria-current=step] { color: var(--color-text-primary); border-color: var(--color-accent-teal); font-weight: var(--font-weight-semibold); }
@@ -90,6 +93,27 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaHandle::after { content: ''; position: absolute; inset: 15px; background: var(--color-surface-solid); border: 1px solid var(--color-text-primary); border-radius: 2px; }
 .sourcePanoramaHandle:focus-visible { outline-offset: -4px; background: var(--color-surface-solid); }
 .sourcePanoramaFirstCorner { position: absolute; transform: translate(-50%, -50%) scale(var(--viewport-inverse-scale, 1)); width: 16px; height: 16px; border: 3px solid var(--color-surface-solid); outline: 1px solid var(--color-text-primary); border-radius: 50%; pointer-events: none; }
+.sourcePanoramaEditorWorkspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); align-items: start; gap: var(--space-4); }
+.sourcePanoramaEditorCanvas, .sourcePanoramaPoints, .sourcePanoramaPointInspector { display: grid; min-width: 0; gap: var(--space-3); }
+.sourcePanoramaPointList { display: grid; gap: var(--space-1); list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; }
+.sourcePanoramaPointRow { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; padding: var(--space-2); text-align: start; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--color-text-primary); }
+.sourcePanoramaPointRow > span:last-child { display: grid; min-width: 0; gap: var(--space-1); overflow-wrap: anywhere; }
+.sourcePanoramaPointRow strong { font-weight: var(--font-weight-medium); }
+.sourcePanoramaPointSymbol, .sourcePanoramaPointMarker > span { display: grid; place-items: center; flex: 0 0 auto; min-width: 24px; height: 24px; border: 2px solid var(--color-text-primary); border-radius: 50%; color: var(--color-text-primary); background: var(--color-surface-solid); font-size: var(--font-size-12); font-weight: var(--font-weight-semibold); }
+.sourcePanoramaPointMarker { position: absolute; display: grid; place-items: center; transform: translate(-50%, -50%) scale(var(--viewport-inverse-scale, 1)); width: 44px; height: 44px; padding: 0; border: 0; color: var(--color-text-primary); background: transparent; z-index: 3; }
+.sourcePanoramaPointMarker > i { position: absolute; inset: auto 0 0 auto; background: var(--color-surface-solid); color: var(--color-danger); border-radius: var(--radius-control); padding: 2px; }
+.sourcePanoramaPointSymbol.is-draft, .sourcePanoramaPointSymbol.is-pending, .sourcePanoramaPointSymbol.is-estimated,
+.sourcePanoramaPointMarker.is-draft > span, .sourcePanoramaPointMarker.is-pending > span, .sourcePanoramaPointMarker.is-estimated > span { border-style: dashed; }
+.sourcePanoramaPointSymbol.is-ready, .sourcePanoramaPointMarker.is-ready > span { background: var(--color-text-primary); color: var(--color-surface-solid); }
+.sourcePanoramaPointSymbol.is-failed, .sourcePanoramaPointSymbol.is-interrupted, .sourcePanoramaPointMarker.is-failed > span, .sourcePanoramaPointMarker.is-interrupted > span { border-radius: var(--radius-control); border-style: double; }
+.sourcePanoramaPointMarker[aria-pressed=true] { border: 2px solid var(--color-accent-border); border-radius: var(--radius-control); }
+.sourcePanoramaPointCursor { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; transform: translate(-50%, -50%) scale(var(--viewport-inverse-scale, 1)); color: var(--color-text-primary); background: var(--color-surface-solid); border: 2px dashed var(--color-text-primary); border-radius: 50%; pointer-events: none; z-index: 4; }
+.sourcePanoramaPointInspector { border-top: 1px solid var(--color-border-subtle); padding-top: var(--space-3); }
+.sourcePanoramaPointInspector input, .sourcePanoramaPointInspector select { width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; }
+@media (max-width: 900px) {
+  .sourcePanoramaEditorWorkspace { grid-template-columns: minmax(0, 1fr); }
+  .sourcePanoramaPointList { max-height: 240px; }
+}
 @media (max-width: 600px) {
   .sourcePanoramaDialog { width: calc(100vw - 8px); max-height: calc(100dvh - 8px); border-radius: var(--radius-control); }
   .sourcePanoramaDialog > .sourcePanoramaCrop { max-height: calc(100dvh - 10px); }

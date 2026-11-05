@@ -178,6 +178,20 @@ def test_restart_does_not_repeat_uncertain_creation_or_claim_the_camera_stopped(
                              binding=binding(), stopped_observation_at=time.time())
 
 
+def test_cancelled_request_survives_restart_and_cannot_affect_another_source(tmp_path):
+    store = NavigationPointStore(tmp_path)
+    assert store.cancel_job_request("camera", "main", "cancel-before-create") is None
+    restarted = NavigationPointStore(tmp_path)
+    before = restarted.snapshot("camera")
+    with pytest.raises(NavigationPointError, match="point_job_unavailable"):
+        restarted.cancel_job_request("camera", "other", "cancel-before-create")
+    assert restarted.snapshot("camera") == before
+    with pytest.raises(NavigationPointError, match="point_interrupted"):
+        restarted.create_job("camera", "main", expected_revision=0, idempotency_key="cancel-before-create",
+                             kind="prepare", binding=binding(), point_ids=["a" * 32])
+    assert restarted.snapshot("camera") == before
+
+
 @pytest.mark.parametrize("inventory", [[], [{"token": "1", "name": "name"}],
     [{"token": "2", "name": "name"}, {"token": "3", "name": "name"}]])
 def test_reconciliation_requires_one_new_token_and_never_reissues_creation(tmp_path, inventory):

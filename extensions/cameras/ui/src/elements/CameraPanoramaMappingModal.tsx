@@ -7,6 +7,7 @@ import { createUniqueId } from "../parsing";
 import type { CameraPanoramaContext, CameraPanoramaJob, CameraPanoramaPoint } from "../types";
 import { SubModal } from "../ui/SubModal";
 import { cameraPanoramaStyles } from "./cameraPanoramaStyles";
+import { loadPanoramaCoverage } from "./panoramaCoverage";
 import { createPanoramaProjector, insideSupport } from "./panoramaProjection";
 import type { PanoramaCoverageMask } from "./panoramaProjection";
 
@@ -190,27 +191,14 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
 
 
   useEffect(() => {
-    if (!open || !job?.coverage_url) { setCoverage(null); return; }
-    let cancelled = false;
+    setCoverage(null);
+    if (!open || !job?.coverage_url) return;
     const url = job.coverage_url;
-    const image = new Image();
-    image.onload = () => {
-      if (cancelled) return;
-      try {
-        if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 64_000_000) return;
-        const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-        const context = canvas.getContext("2d", { willReadFrequently: true });
-        if (!context) return;
-        context.drawImage(image, 0, 0);
-        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-        const data = new Uint8Array(canvas.width * canvas.height);
-        for (let index = 0; index < data.length; index++) data[index] = pixels[index * 4 + 3] ? pixels[index * 4] : 0;
-        setCoverage({ url, mask: { width: canvas.width, height: canvas.height, data } });
-      } catch { setCoverage(null); }
-    };
-    image.onerror = () => { if (!cancelled) setCoverage(null); };
-    image.src = resolveToposyncUrl(url);
-    return () => { cancelled = true; };
+    const controller = new AbortController();
+    void loadPanoramaCoverage(url, controller.signal).then(mask => {
+      if (!controller.signal.aborted) setCoverage({ url, mask });
+    }).catch(() => { if (!controller.signal.aborted) setCoverage(null); });
+    return () => controller.abort();
   }, [open, job?.coverage_url]);
 
   useEffect(() => () => window.cancelAnimationFrame(cursorFrame.current), []);

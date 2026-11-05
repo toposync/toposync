@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { CameraPanoramaRequestError, createCameraSourcePanorama, fetchCameraSourcePanorama, fetchCameraSourcePanoramaJob, finalizeCameraSourcePanoramaReplacement, operateCameraSourcePanorama, saveCameraSourcePanoramaCrop } from "../api/camerasApi";
+import { createCameraSourcePanorama, fetchCameraSourcePanorama, fetchCameraSourcePanoramaJob, finalizeCameraSourcePanoramaReplacement, operateCameraSourcePanorama, saveCameraSourcePanoramaCrop } from "../api/camerasApi";
 import { createUniqueId } from "../parsing";
-import { fetchPanoramaNativeReferences, operatePanoramaNativeReference, type PanoramaNativeReference } from "../api/camerasApi";
 import type { CameraSourcePanorama, CameraSourcePanoramaArtifact, CameraSourcePanoramaCrop, CameraSourcePanoramaJob } from "../types";
 
 export function isPanoramaJobRunning(job: CameraSourcePanoramaJob | null | undefined): boolean {
@@ -20,16 +19,12 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
   const operation = useRef<{ generation: number; name: string; jobId?: string } | null>(null);
   const mounted = useRef(true);
   const pendingCaptureMode = useRef<"capture" | "capture_static">("capture");
+  const pendingRecognition = useRef(true);
   const idempotencyKey = useRef<string | null>(null);
   const previousJobAtStart = useRef<string | null>(null);
   const latestJobId = useRef<string | null>(null);
   const latestJob = useRef<CameraSourcePanoramaJob | null>(null);
   const replacementAttempt = useRef<string | null>(null);
-  const [nativeReferences, setNativeReferences] = useState<PanoramaNativeReference[] | null>(null);
-  const [nativeError, setNativeError] = useState<unknown>(null);
-  const nativeConnectionError = Boolean(nativeError);
-  const [nativeInspection, setNativeInspection] = useState("");
-  const inspectNativeResources = nativeInspection === `${cameraId}/${sourceId}`;
 
   useEffect(() => {
     mounted.current = true;
@@ -43,7 +38,6 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     let failures = 0;
-    let rejectedReference: string | null = null;
     async function poll() {
       if (cancelled) return;
       controller = new AbortController();
@@ -67,7 +61,8 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
             setConnectionError(null);
             failures = 0;
             delay = 1_500;
-            return;
+            // Recognition already has a saved image. Load it while the physical step continues.
+            if (!["recognizing_presets", "stopping_recognition"].includes(nextJob.phase)) return;
           }
         }
         let next = await fetchCameraSourcePanorama(cameraId, sourceId, controller.signal);
@@ -82,31 +77,6 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
           }
         }
         if (cancelled) return;
-        const referenceArtifact = next.active;
-        let nativeRunning = false;
-        const referenceKey = referenceArtifact ? `${referenceArtifact.id}:${referenceArtifact.revision}` : null;
-        if (inspectNativeResources && referenceArtifact && referenceKey !== rejectedReference) {
-          try {
-            const catalog = await fetchPanoramaNativeReferences(cameraId, sourceId, referenceArtifact.id, referenceArtifact.revision, controller.signal);
-            if (cancelled) return;
-            if (generation === mutationGeneration.current) {
-              setNativeReferences(catalog.references);
-              setNativeError(null);
-            }
-            nativeRunning = catalog.references.some((reference) => ["queued", "preparing", "stopping"].includes(reference.status));
-          } catch (error) {
-            if (cancelled) return;
-            if (generation === mutationGeneration.current) {
-              setNativeError(error);
-              setNativeReferences(null);
-              if (error instanceof CameraPanoramaRequestError && ["source_panorama_changed", "source_panorama_unavailable", "source_panorama_revision_conflict"].includes(error.code)) rejectedReference = referenceKey;
-            }
-          }
-        } else if ((!referenceArtifact || !inspectNativeResources) && generation === mutationGeneration.current) {
-          setNativeReferences(null);
-          setNativeError(null);
-          rejectedReference = null;
-        }
         if (generation === mutationGeneration.current) {
           setData(next);
           latestJobId.current = next.job?.id ?? null;
@@ -115,7 +85,7 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
         }
         setConnectionError(null);
         failures = 0;
-        delay = isPanoramaJobRunning(next.job) || operation.current || nativeRunning ? 1_500 : 10_000;
+        delay = isPanoramaJobRunning(next.job) || operation.current ? 1_500 : 10_000;
       } catch (error) {
         if (cancelled) return;
         setConnectionError(error);
@@ -137,7 +107,7 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
       controller?.abort();
       window.removeEventListener("focus", onFocus);
     };
-  }, [cameraId, sourceId, enabled, refreshCount, refresh, inspectNativeResources]);
+  }, [cameraId, sourceId, enabled, refreshCount, refresh]);
 
   const perform = useCallback(async <T,>(name: string, action: () => Promise<T>, accept: (result: T) => void, jobId?: string): Promise<T | null> => {
     if (operation.current && (name !== "stop" || operation.current.name === "stop")) return null;
@@ -171,14 +141,15 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
     setData((previous) => ({ ...previous, camera_id: cameraId, source_id: sourceId, active: previous?.active ?? null, previous: previous?.previous ?? null, candidate: previous?.candidate ?? null, job }));
   }, [cameraId, sourceId]);
 
-  const start = useCallback((captureMode: "capture" | "capture_static" = "capture") => {
+  const start = useCallback((captureMode: "capture" | "capture_static" = "capture", recognizePresets = true) => {
     // An uncertain create must reuse its key, even if the user clicks Retry.
     if (!idempotencyKey.current || pendingCaptureMode.current !== captureMode) {
       pendingCaptureMode.current = captureMode;
+      pendingRecognition.current = recognizePresets;
       idempotencyKey.current = createUniqueId();
       previousJobAtStart.current = latestJobId.current;
     }
-    return perform("start", () => createCameraSourcePanorama(cameraId, sourceId, idempotencyKey.current!, captureMode), (job) => {
+    return perform("start", () => createCameraSourcePanorama(cameraId, sourceId, idempotencyKey.current!, captureMode, pendingRecognition.current), (job) => {
       idempotencyKey.current = null;
       acceptJob(job);
     });
@@ -198,12 +169,11 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
       { artifact_id: data.candidate!.id, expected_revision: data.revision! }), setData);
   }, [cameraId, sourceId, data, perform]);
 
-  const operateReference = useCallback((artifact: CameraSourcePanoramaArtifact, action: "stop" | "remove", identifier: string) => {
-    return perform(action === "stop" ? "stop" : "remove_reference",
-      () => operatePanoramaNativeReference(cameraId, sourceId, artifact.id, artifact.revision, identifier, action),
-      () => { });
-  }, [cameraId, sourceId, perform]);
+  const acceptArtifact = useCallback((next: CameraSourcePanoramaArtifact) => {
+    mutationGeneration.current += 1;
+    setData((previous) => previous ? previous.active?.id === next.id ? { ...previous, active: next } : { ...previous, candidate: next } : previous);
+    refresh();
+  }, [refresh]);
 
-  return { data, loading, connectionError, actionError, busy, refresh, start, operate, saveCrop, selectCandidate,
-    nativeReferences, nativeError, nativeConnectionError, inspectNativeResources: () => setNativeInspection(`${cameraId}/${sourceId}`), operateReference, clearActionError: () => setActionError(null) };
+  return { data, loading, connectionError, actionError, busy, refresh, start, operate, saveCrop, selectCandidate, acceptArtifact, clearActionError: () => setActionError(null) };
 }

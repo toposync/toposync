@@ -246,7 +246,7 @@ class NavigationPointStore:
         path = self._path(camera_id)
         if not path.exists():
             return {"schema_version": 1, "camera_id": camera_id, "revision": 0,
-                    "points": {}, "inventories": {}, "drafts": {}, "jobs": {}, "applications": {}}
+                    "points": {}, "inventories": {}, "drafts": {}, "jobs": {}, "applications": {}, "cancelled_requests": {}}
         try:
             value = json.loads(path.read_text())
             if (not isinstance(value, dict) or value.get("schema_version") != 1
@@ -254,7 +254,7 @@ class NavigationPointStore:
                     or any(not isinstance(value.get(key), dict) for key in ("points", "inventories", "drafts", "jobs"))):
                 raise ValueError
             _safe_document(value)
-            if not isinstance(value.get("applications", {}), dict):
+            if any(not isinstance(value.get(key, {}), dict) for key in ("applications", "cancelled_requests")):
                 raise ValueError
             return value
         except (ValueError, OSError) as error:
@@ -530,6 +530,26 @@ class NavigationPointStore:
                     self._write(state)
         return recovered
 
+    def cancel_job_request(self, camera_id: str, source_id: str, idempotency_key: str) -> dict | None:
+        source_id, idempotency_key = _identifier(source_id), _identifier(idempotency_key)
+        with self._lock:
+            state = self._read(camera_id)
+            job = next((job for job in state["jobs"].values() if job["idempotency_key"] == idempotency_key), None)
+            cancelled = state.setdefault("cancelled_requests", {})
+            previous = cancelled.get(idempotency_key)
+            if (job and job["source_id"] != source_id) or (previous and previous["source_id"] != source_id):
+                raise NavigationPointError("point_job_unavailable")
+            changed = previous is None
+            if changed:
+                cancelled[idempotency_key] = {"source_id": source_id, "cancelled_at": time.time()}
+            if job and job["status"] in {"queued", "running"}:
+                job.update(status="stopping", phase="stopping")
+                self._touch_job(job)
+                changed = True
+            if changed:
+                self._write(state)
+            return deepcopy(job)
+
     def create_job(self, camera_id: str, source_id: str, *, expected_revision: int,
                    idempotency_key: str, kind: Literal["recognize", "prepare"],
                    binding: dict, point_ids: list[str]) -> dict:
@@ -547,6 +567,10 @@ class NavigationPointStore:
                     if job["request"] != request:
                         raise NavigationPointError("point_idempotency_conflict")
                     return deepcopy(job)
+            cancelled = state.get("cancelled_requests", {}).get(idempotency_key)
+            if cancelled:
+                raise NavigationPointError("point_interrupted" if cancelled["source_id"] == source_id
+                                           else "point_idempotency_conflict")
             self._revision(state, expected_revision)
             if _configuration_pending(state, source_id):
                 raise NavigationPointError("point_configuration_busy")

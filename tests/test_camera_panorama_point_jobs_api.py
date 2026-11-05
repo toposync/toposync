@@ -57,6 +57,42 @@ def start_recognition(client, env):
     return body, response.json()["job"]
 
 
+@pytest.mark.parametrize("created", [False, True])
+def test_stop_request_fences_delayed_creation_and_replays(job_environment, created):
+    env = job_environment
+    with TestClient(env.app) as client:
+        body = recognition_request(client, env)
+        if created:
+            assert client.post(BASE + "/jobs", json=body).status_code == 200
+        env.service.worker.schedule.reset_mock()
+        stopped = client.post(BASE + "/jobs/stop-request", json={"idempotency_key": body["idempotency_key"]})
+        assert stopped.status_code == 200, stopped.json()
+        assert stopped.json()["cancelled"] is True
+        assert bool(stopped.json()["job"]) == created
+        if created:
+            assert stopped.json()["job"]["status"] == "stopping"
+        before = env.service.store.snapshot("camera")
+        assert client.post(BASE + "/jobs/stop-request", json={"idempotency_key": body["idempotency_key"]}).json() == stopped.json()
+        assert env.service.store.snapshot("camera") == before
+        result = client.post(BASE + "/jobs", json=body)
+        if created:
+            assert result.json()["job"]["status"] == "stopping"
+        else:
+            assert result.status_code == 409 and result.json()["detail"]["code"] == "point_interrupted"
+            env.service.worker.schedule.assert_not_called()
+        env.service.panorama.camera_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("denied", ["core:camera:read", "core:camera:control", "core:settings:write"])
+def test_stop_request_requires_control_and_write_before_persisting(job_environment, denied):
+    env = job_environment
+    before = env.service.store.snapshot("camera")
+    with TestClient(env.app) as client:
+        response = client.post(BASE + "/jobs/stop-request", json={"idempotency_key": "unknown"}, headers={"x-deny": denied})
+    assert response.status_code == 403
+    assert env.service.store.snapshot("camera") == before
+
+
 def apply_saved_draft(env):
     """Model a confirmed configuration write through the real journal/readback."""
     state = env.service.store.snapshot("camera")

@@ -391,12 +391,24 @@ class Fixture:
         model = {
             "synthetic": True,
             "not_hardware_validation": True,
+            # Exercise the production pixel/ray boundary with a valid canonical
+            # model. This is a schema fixture, not evidence of reconstruction or
+            # physical camera calibration. The colored bands are the independent
+            # oracle for coordinates, seam wrapping and exported crops.
+            "algorithm_version": "automatic_rotation_brown_v3",
+            "status": "estimated_for_visual_panorama_only",
+            "reference_frame": "estimated_presentation_right_down_forward_SO3_then_canonical_panorama_basis",
+            "captures": [
+                {"rotation_matrix": np.eye(3).tolist(), "synthetic": True}
+                for _capture in captures
+            ],
             # This fixture declares a complete reachable-domain scan. Its
             # presentation orientation must therefore carry the same explicit
             # evidence required from the production reconstruction result.
             "presentation": {
                 "status": "verified",
                 "method": "synthetic_horizontal_axis",
+                "rotation_matrix": np.eye(3).tolist(),
             },
         }
         (output / "model.json").write_text(json.dumps(model))
@@ -426,7 +438,7 @@ class Fixture:
             },
             "quality": quality,
             "model": model,
-            "algorithm_version": "browser-boundary-fixture",
+            "algorithm_version": model["algorithm_version"],
             "files": {
                 "panorama": "panorama.png",
                 "thumbnail": "thumbnail.jpg",

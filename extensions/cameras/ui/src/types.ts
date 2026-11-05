@@ -759,6 +759,12 @@ export type CameraSourcePanoramaTelemetry = {
 };
 
 export type CameraSourcePanoramaJob = {
+  recognize_presets?: boolean;
+  preset_recognition?: {
+    status: "pending" | "deferred" | "not_applicable" | "starting" | "running" | "queued" | "completed" | "partial" | "failed" | "interrupted" | "recovery_required" | "skipped" | "unavailable";
+    artifact_id?: string; artifact_revision?: number; job_id?: string; reason?: string;
+    started_at?: number; finished_at?: number; progress?: CameraNavigationPointJob; progress_available?: boolean;
+  };
   quick_approach?: { status: "preparing" | "ready" | "unavailable" | "interrupted"; reason?: string; preparation_id?: string; physical_state?: string };
   outcomes?: CameraSourcePanoramaOutcomes;
   capture_goal?: "initial_region" | "reachable_domain";
@@ -834,6 +840,80 @@ export type CameraSourcePanorama = {
   candidate?: CameraSourcePanoramaArtifact | null;
   replacement_pending?: boolean;
   job: CameraSourcePanoramaJob | null;
+};
+
+export type CameraNavigationPointPersistence = "preset" | "absolute" | "visual";
+export type CameraNavigationPoint = {
+  id: string;
+  name: string | null;
+  display_name?: string;
+  u: number | null;
+  v: number | null;
+  persistence: CameraNavigationPointPersistence;
+  status: "draft" | "pending" | "preparing" | "ready" | "unlocated" | "failed" | "interrupted" | "needs_revalidation";
+  origin: "camera_existing" | "toposync_created" | "local_position" | null;
+  ownership?: string | null;
+  eligible?: boolean;
+  estimated?: boolean;
+  reason?: string | null;
+  resource_present?: boolean | null;
+  source_supported?: boolean;
+};
+export type CameraNavigationPointInput = Pick<CameraNavigationPoint, "id" | "name" | "u" | "v" | "persistence">;
+export type CameraNavigationPointJob = {
+  id: string;
+  revision: number;
+  camera_id: string;
+  source_id: string;
+  kind: "recognize" | "prepare";
+  status: "queued" | "running" | "stopping" | "interrupted" | "completed" | "partial" | "failed" | "recovery_required";
+  phase: string;
+  physical_state: "unknown" | "moving" | "settling" | "stopped" | "stop_unconfirmed";
+  current_point_id: string | null;
+  created_at: number;
+  updated_at: number;
+  last_observation_at: number | null;
+  error: string | null;
+  counts: Record<"pending" | "running" | "ready" | "failed" | "unlocated" | "interrupted", number>;
+  items: Array<{ point_id: string; status: "pending" | "running" | "ready" | "failed" | "unlocated" | "interrupted"; phase: string; error: string | null }>;
+  idempotency_key?: string;
+  can_stop?: boolean;
+  can_resume?: boolean;
+};
+export type CameraNavigationPointApplication = {
+  id: string;
+  idempotency_key?: string;
+  status: "applying" | "uncertain" | "applied" | "conflict";
+  draft_revision: number;
+  expected_crop_revision: number;
+  applied_crop_revision?: number;
+  updated_at: number;
+  error?: string | null;
+  retry_request?: null | { artifact_id: string; revision: number; expected_revision: number; expected_crop_revision: number; idempotency_key: string };
+};
+export type CameraNavigationPoints = {
+  revision: number;
+  source_id: string;
+  artifact_id: string;
+  artifact_revision: number;
+  points: CameraNavigationPoint[];
+  draft: null | { revision: number; binding_compatible: boolean; crop: CameraSourcePanoramaCrop | null; points: CameraNavigationPointInput[] };
+  inventory: {
+    status: "unknown" | "not_queried" | "contradictory" | "stale" | "current";
+    error: string | null;
+    nodes: Array<{ node_token: string | null; profile_tokens: string[]; status: string; stale: boolean; maximum_count: number | null; used_count: number | null; available_count: number | null; queried_at?: number | null; valid_until?: number | null }>;
+  };
+  capabilities: {
+    profile_token: string | null;
+    status: "unknown" | "stale" | "announced";
+    physical_validation: string;
+    advertised: null | {
+      advertisement: Partial<Record<"absolute" | "relative" | "continuous" | "presets" | "absolute_zoom", "unknown" | "announced" | "not_announced" | "contradictory">>;
+      presets?: { maximum_count: number | null };
+    };
+  };
+  application?: CameraNavigationPointApplication | null;
+  jobs: CameraNavigationPointJob[];
 };
 
 export type CameraOnvifState = {

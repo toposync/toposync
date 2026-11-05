@@ -409,6 +409,42 @@ def arrival_frame_geometry(frame: dict, located: dict, lens: dict, ray: Any) -> 
             "validation_p95_pixels", "inlier_fraction", "reference_id")}})
 
 
+def validate_reference_optical_policy(destination: dict, localizer: Any) -> dict | None:
+    """Validate the server-bound optical contract before native dispatch."""
+    if destination.get("preserve_zoom") is not True:
+        raise PanoramaCaptureError("return_optical_policy_unverified")
+    if "optical_validation" not in destination:
+        return None
+    policy = destination["optical_validation"]
+    digest = policy.get("model_sha256") if isinstance(policy, dict) else None
+    if ("optical_state" in destination or not isinstance(policy, dict) or policy.get("mode") != "visual_model"
+            or not isinstance(digest, str) or len(digest) != 64
+            or any(character not in "0123456789abcdef" for character in digest)):
+        raise PanoramaCaptureError("return_optical_policy_unverified")
+    if digest != getattr(localizer, "model_digest", None):
+        raise PanoramaCaptureError("return_optical_model_mismatch")
+    return deepcopy(policy)
+
+
+def validate_reference_visual_optics(destination: dict, localizer: Any, scanner: Any,
+                                     ray: Any, located_or_geometry: dict | None, *, from_localization: bool = False) -> dict:
+    """Qualify visual optics for both unknown-preset visits and known arrivals."""
+    policy = validate_reference_optical_policy(destination, localizer)
+    frame = scanner.last_frame or {}
+    geometry = located_or_geometry
+    if (policy is None or scanner.physical_state != "stopped" or not isinstance(geometry, dict)
+            or geometry.get("capture_evidence") != frame.get("capture_evidence")
+            or (not from_localization or "lens" in geometry) and geometry.get("lens") != localizer.lens):
+        raise PanoramaCaptureError("return_optical_visual_unconfirmed")
+    geometry = arrival_frame_geometry(frame, geometry, localizer.lens, ray)
+    if geometry is None:
+        raise PanoramaCaptureError("return_optical_visual_unconfirmed")
+    return {**policy, "state": "visual_compatible", "method": "fixed_lens_feature_localization",
+            "capture_evidence": deepcopy(geometry["capture_evidence"]),
+            **{key: geometry[key] for key in (
+                "analysis_width", "validation_matches", "validation_p95_pixels", "inlier_fraction")}}
+
+
 def group_framing_update_valid(previous: dict, updated: dict | None) -> bool:
     if updated is None or not set(previous["members"]).issubset(updated["members"]):
         return False
@@ -656,6 +692,7 @@ def _qualified_response_counts(trace: list[dict[str, Any]], *, return_epoch: str
     correction trace so a restart cannot reset this physical confidence.
     """
     counts = {"pan": 0, "tilt": 0}
+    identities = {}
     for entry in trace:
         if (
             isinstance(entry, dict)
@@ -663,7 +700,12 @@ def _qualified_response_counts(trace: list[dict[str, Any]], *, return_epoch: str
             and entry.get("response_qualified") is True
             and entry.get("axis") in counts
         ):
-            counts[entry["axis"]] += 1
+            axis = entry["axis"]
+            identity = (entry.get("response_direction"), entry.get("response_velocity"))
+            if identities.get(axis) != identity:
+                counts[axis] = 0
+            identities[axis] = identity
+            counts[axis] += 1
     return counts
 
 
@@ -724,65 +766,30 @@ def _startup_pulse_seconds(error: np.ndarray, observed_delta: np.ndarray,
 
 
 def _continuous_pulse_plan(
-    response: np.ndarray,
-    error: np.ndarray,
-    requested_amount: float,
+    response: np.ndarray, error: np.ndarray, requested_amount: float,
+    *, measured_speed: float = DEFAULT_CONTINUOUS_PULSE_SPEED,
 ) -> tuple[float, float, float] | None:
-    """Choose a legal pulse and its equivalent response unit.
-
-    Response is measured in pixels per second at the default continuous
-    velocity. ONVIF defines continuous displacement as velocity multiplied by
-    time, up to acceleration and positional inaccuracies. For a sub-floor
-    correction, use bounded velocity levels and legal durations up to 150 ms.
-    The resulting image is still required to qualify the device's
-    actual response before another correction can use it.
-    """
-    if (
-        response.shape != (2,)
-        or error.shape != (2,)
-        or not np.isfinite(response).all()
-        or not np.isfinite(error).all()
-        or not np.isfinite(requested_amount)
-        or abs(requested_amount) < 0.001
-    ):
+    """Plan in seconds at the measured velocity, never scale another velocity's gain."""
+    if (response.shape != (2,) or error.shape != (2,)
+            or not np.isfinite(response).all() or not np.isfinite(error).all()
+            or not np.isfinite(requested_amount) or abs(requested_amount) < .001
+            or measured_speed not in FINE_CONTINUOUS_SPEEDS):
         return None
-    direction = 1.0 if requested_amount > 0 else -1.0
-    if abs(requested_amount) >= MINIMUM_CONTINUOUS_PULSE_SECONDS:
-        duration = min(abs(requested_amount), 0.15)
-        return duration, DEFAULT_CONTINUOUS_PULSE_SPEED, direction * duration
-
-    current_error = float(np.linalg.norm(error))
-    minimum_improvement = max(0.25, current_error * 0.05)
-    candidates: list[tuple[bool, float, float, float, float]] = []
-    for speed in FINE_CONTINUOUS_SPEEDS:
-        duration = float(np.clip(abs(requested_amount) * DEFAULT_CONTINUOUS_PULSE_SPEED / speed,
-                                MINIMUM_CONTINUOUS_PULSE_SECONDS, .15))
-        equivalent_amount = (
-            direction
-            * duration
-            * speed
-            / DEFAULT_CONTINUOUS_PULSE_SPEED
-        )
-        predicted_delta = response * equivalent_amount
-        predicted_error = float(np.linalg.norm(error + predicted_delta))
-        if (
-            np.linalg.norm(predicted_delta) >= MINIMUM_QUALIFIED_RESPONSE_PIXELS
-            and predicted_error <= current_error - minimum_improvement
-        ):
-            candidates.append(
-                (
-                    float(error @ (error + predicted_delta)) < -1e-12,
-                    predicted_error,
-                    speed,
-                    duration,
-                    equivalent_amount,
-                )
-            )
-    if not candidates:
+    direction = 1. if requested_amount > 0 else -1.
+    duration = float(np.clip(abs(requested_amount), MINIMUM_CONTINUOUS_PULSE_SECONDS, .15))
+    delta = response * direction * duration
+    if abs(requested_amount) < MINIMUM_CONTINUOUS_PULSE_SECONDS and (
+            float(error @ (error + delta)) < -1e-12
+            or np.linalg.norm(delta) < MINIMUM_QUALIFIED_RESPONSE_PIXELS
+            or np.linalg.norm(error + delta) > np.linalg.norm(error) - max(.25, np.linalg.norm(error) * .05)):
         return None
-    # Prefer an improving pulse that does not cross the target when one is observable.
-    _, _, speed, duration, equivalent_amount = min(candidates)
-    return duration, speed, equivalent_amount
+    return duration, measured_speed, direction * duration
+
+
+def _unmeasured_fine_speed(capabilities: dict, axis: str, direction: int, measured_speed: float) -> float | None:
+    return next((speed for speed in FINE_CONTINUOUS_SPEEDS
+                 if speed < measured_speed and _exact_velocity_supported(
+                     capabilities, {"pan": 0., "tilt": 0., axis: direction * speed})), None)
 
 
 def _fine_correction_has_measured_response(
@@ -1355,31 +1362,7 @@ class VisualNavigator:
         target = np.asarray(ray, dtype=float)
         if target.shape != (3,) or not np.isfinite(target).all() or not np.isclose(np.linalg.norm(target), 1):
             raise PanoramaCaptureError("visual_target_unreachable")
-        if destination.get("preserve_zoom") is not True:
-            raise PanoramaCaptureError("return_optical_policy_unverified")
-        visual_policy = deepcopy(destination.get("optical_validation"))
-        if "optical_validation" in destination:
-            model_digest = visual_policy.get("model_sha256") if isinstance(visual_policy, dict) else None
-            if ("optical_state" in destination or not isinstance(visual_policy, dict) or visual_policy.get("mode") != "visual_model"
-                    or not isinstance(model_digest, str) or len(model_digest) != 64
-                    or any(character not in "0123456789abcdef" for character in model_digest)):
-                raise PanoramaCaptureError("return_optical_policy_unverified")
-            if model_digest != getattr(self.localizer, "model_digest", None):
-                raise PanoramaCaptureError("return_optical_model_mismatch")
-
-        def visual_validation(geometry: dict | None) -> dict:
-            frame = self.scanner.last_frame or {}
-            if visual_policy["model_sha256"] != getattr(self.localizer, "model_digest", None):
-                raise PanoramaCaptureError("return_optical_model_mismatch")
-            if (self.scanner.physical_state != "stopped" or not isinstance(geometry, dict)
-                    or geometry.get("lens") != self.localizer.lens
-                    or geometry.get("capture_evidence") != frame.get("capture_evidence")
-                    or arrival_frame_geometry(frame, geometry, self.localizer.lens, target) is None):
-                raise PanoramaCaptureError("return_optical_visual_unconfirmed")
-            return {**visual_policy, "state": "visual_compatible", "method": "fixed_lens_feature_localization",
-                    "capture_evidence": deepcopy(geometry["capture_evidence"]),
-                    **{key: geometry[key] for key in (
-                        "analysis_width", "validation_matches", "validation_p95_pixels", "inlier_fraction")}}
+        visual_policy = validate_reference_optical_policy(destination, self.localizer)
 
         if self.commands >= self.maximum_commands:
             raise PanoramaCaptureError("visual_navigation_budget_exhausted")
@@ -1454,7 +1437,7 @@ class VisualNavigator:
         if visual_policy is not None:
             if located.get("capture_evidence") != self.scanner.last_frame.get("capture_evidence"):
                 raise PanoramaCaptureError("return_optical_visual_unconfirmed")
-            optical_validation = visual_validation(
+            optical_validation = validate_reference_visual_optics(destination, self.localizer, self.scanner, target,
                 arrival_frame_geometry(self.scanner.last_frame, located, self.localizer.lens, target))
             step["native_optical_validation"] = deepcopy(optical_validation)
         native_commands = self.commands
@@ -1486,7 +1469,8 @@ class VisualNavigator:
                 if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
                     raise PanoramaCaptureError("panorama_frame_not_recent")
                 if visual_policy is not None:
-                    optical_validation = visual_validation(refined.get("frame_geometry"))
+                    optical_validation = validate_reference_visual_optics(
+                        destination, self.localizer, self.scanner, target, refined.get("frame_geometry"))
                 elapsed_seconds["refinement_verified"] = time.monotonic() - started
             except BaseException as failure:
                 interrupted = isinstance(failure, (asyncio.CancelledError, _Stopped))
@@ -2511,6 +2495,7 @@ class VisualNavigator:
         initial_target_refreshed = False
         prediction_refreshes = 0
         velocity_evidence = None
+        fine_responses = {}
 
         def target_is_current() -> bool:
             if target_provider is None or np.allclose(read_target(), ray, atol=1e-7, rtol=0):
@@ -2532,6 +2517,7 @@ class VisualNavigator:
                 updated = np.asarray(read_target())
                 if not np.allclose(updated, ray, atol=1e-7, rtol=0):
                     ray = updated
+                    fine_responses.clear()
                     reference = self.localizer.target_reference(ray)
                     if reference is None:
                         raise PanoramaCaptureError("visual_target_unreachable")
@@ -2714,7 +2700,22 @@ class VisualNavigator:
                 plan = _continuous_pulse_plan(self.response[axis] * pixel_derivative,
                     np.asarray(measured["error_pixels"]), amount)
                 if plan is None:
-                    raise PanoramaCaptureError("visual_control_resolution_unverified")
+                    fine_model = fine_responses.get(direction_key)
+                    if fine_model is None:
+                        speed = _unmeasured_fine_speed(self.scanner.capabilities, axis, direction_key[1], DEFAULT_CONTINUOUS_PULSE_SPEED)
+                        if speed is None:
+                            raise PanoramaCaptureError("visual_control_resolution_unverified")
+                        evidence = await self.qualify_velocity(axis, direction_key[1], speed)
+                        fine_responses[direction_key] = (speed, np.asarray(evidence["response"]))
+                        last_error = None
+                        continue
+                    speed, response = fine_model
+                    fine_error = np.asarray(measured["error_pixels"])
+                    fine_response = response * pixel_derivative
+                    fine_amount = -.8 * float(fine_error @ fine_response) / float(fine_response @ fine_response)
+                    plan = _continuous_pulse_plan(fine_response, fine_error, fine_amount, measured_speed=speed)
+                    if plan is None or np.sign(fine_amount) != direction_key[1]:
+                        raise PanoramaCaptureError("visual_control_resolution_unverified")
                 duration, pulse_speed, equivalent_amount = plan
                 pulse_amount = float(np.copysign(duration, amount))
                 amount = equivalent_amount
@@ -2867,7 +2868,7 @@ class VisualNavigator:
                 self.trace[-1]["stationary_verified"] = False
                 last_error = None
                 continue
-            self.trace[-1]["response_equivalent_amount"] = amount
+            self.trace[-1]["response_duration_seconds"] = amount
             expired_measurements = 0
             after = await self.locate()
             self.trace[-1]["response_after"] = _response_frame_observation(after, self.scanner.last_frame)
@@ -2881,8 +2882,11 @@ class VisualNavigator:
                 motion_match=_response_motion_match(self.last_pulse_match),
             )
             if pulse_speed != DEFAULT_CONTINUOUS_PULSE_SPEED:
-                # Match the return controller's check before reusing a scaled velocity model.
-                expected_delta = self.response[axis] * amount
+                # Compare only with a response actually measured at this speed.
+                fine_model = fine_responses.get(direction_key)
+                if fine_model is None or fine_model[0] != pulse_speed:
+                    raise PanoramaCaptureError("visual_response_unavailable")
+                expected_delta = fine_model[1] * amount
                 observed_delta = updated - before
                 ratio = float(np.linalg.norm(observed_delta) / max(np.linalg.norm(expected_delta), 1e-6))
                 self.trace[-1].update(response_ratio=ratio, response=response.tolist(), response_qualified=False)
@@ -3059,7 +3063,11 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             break
         _, comparison_displacement, shift_x, shift_y = measurement
         if comparison_displacement <= maximum_error_pixels:
-            terminal_state = "complete"
+            terminal_state = (
+                "rejected" if trace and isinstance(trace[-1], dict) and trace[-1].get("initial_fine_probe") is True
+                and getattr(scanner, "physical_state", None) not in {"stopped", "restored"}
+                else "complete"
+            )
             break
         if not model_loaded:
             small_probe = (trace[-1] if trace and _small_return_probe(trace[-1], return_epoch)
@@ -3212,8 +3220,20 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             if command_kind not in {"outbound_inverse_probe", "outbound_direction_probe"}:
                 command_kind = "direction_probe" if axis in responses else "probe"
         pulse_seconds = abs(amount)
-        pulse_speed = DEFAULT_CONTINUOUS_PULSE_SPEED
+        pulse_speed = response_speeds[axis] if measured_direction else DEFAULT_CONTINUOUS_PULSE_SPEED
         effective_amount = amount
+        velocity_probe = False
+        initial_fine_probe = bool(
+            not command_trace and command_kind == "probe"
+            and comparison_displacement <= maximum_error_pixels + MINIMUM_QUALIFIED_RESPONSE_PIXELS
+            and scanner.capabilities.get("velocity_supported") is True
+        )
+        if initial_fine_probe:
+            pulse_speed = next((speed for speed in FINE_CONTINUOUS_SPEEDS
+                if speed < DEFAULT_CONTINUOUS_PULSE_SPEED and _exact_velocity_supported(
+                    scanner.capabilities, {"pan": 0., "tilt": 0., axis: direction * speed})),
+                DEFAULT_CONTINUOUS_PULSE_SPEED)
+            initial_fine_probe = pulse_speed != DEFAULT_CONTINUOUS_PULSE_SPEED
         startup_delta = None
         direction_key = (axis, direction)
         if measured_direction and direction_key in stationary_durations and direction_key in directional_responses:
@@ -3224,7 +3244,13 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             effective_amount = direction * pulse_seconds
             startup_delta = observed_delta * (pulse_seconds - stationary_duration) / (observed_duration - stationary_duration)
         elif measured_direction and scanner.capabilities.get("velocity_supported"):
-            plan = _continuous_pulse_plan(responses[axis], error, amount)
+            plan = _continuous_pulse_plan(responses[axis], error, amount, measured_speed=pulse_speed)
+            if plan is None:
+                speed = _unmeasured_fine_speed(scanner.capabilities, axis, direction, pulse_speed)
+                if speed is not None:
+                    velocity_probe = True
+                    command_kind = "velocity_probe"
+                    plan = (MINIMUM_CONTINUOUS_PULSE_SECONDS, speed, direction * MINIMUM_CONTINUOUS_PULSE_SECONDS)
             if plan is None:
                 trace.append(
                     {
@@ -3247,7 +3273,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             and response_speeds.get(axis, DEFAULT_CONTINUOUS_PULSE_SPEED) == pulse_speed
         )
         expected_delta = (startup_delta if startup_delta is not None else
-                          responses[axis] * effective_amount if measured_direction else None)
+                          responses[axis] * effective_amount if velocity_measured else None)
         entry = {
             "kind": command_kind,
             "axis": axis,
@@ -3255,6 +3281,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             "requested_amount": amount,
             "pulse_seconds": pulse_seconds,
             "velocity": pulse_speed,
+            **({"initial_fine_probe": True} if initial_fine_probe else {}),
             "before_pixels": comparison_displacement,
             "before_overlap": measurement[0],
             "before_shift": [shift_x, shift_y],
@@ -3269,8 +3296,6 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 "finite_response_with_startup" if startup_delta is not None else
                 "measured_velocity"
                 if velocity_measured
-                else "onvif_velocity_time_equivalence"
-                if measured_direction
                 else None
             ),
             "outbound_seed": outbound_seed,
@@ -3351,6 +3376,19 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 await persist()
             terminal_state = "rejected"
             break
+        if (initial_fine_probe or velocity_probe) and getattr(scanner, "physical_state", None) != "stopped":
+            entry["reason"] = "stop_unconfirmed"
+            terminal_state = "rejected"
+            if callable(persist):
+                await persist()
+            break
+        if initial_fine_probe and observed_displacement <= maximum_error_pixels:
+            # Arrival can be observed even when the small response cannot qualify a motor gain.
+            entry["arrival_verified"] = True
+            terminal_state = "complete"
+            if callable(persist):
+                await persist()
+            break
         updated = np.array([observed_shift_x, observed_shift_y])
         if np.linalg.norm(updated - error) < 2:
             entry["reason"] = "visual_response_unavailable"
@@ -3410,6 +3448,19 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 await persist()
             terminal_state = "rejected"
             break
+        if initial_fine_probe:
+            # The response belongs to this velocity; never promote it to the default-speed model.
+            entry["reason"] = "visual_control_resolution_unverified"
+            terminal_state = "rejected"
+            if callable(persist):
+                await persist()
+            break
+        if velocity_probe or response_directions.get(axis) != direction:
+            response_samples[axis] = 0
+            for key in [key for key in directional_responses if key[0] == axis]:
+                directional_responses.pop(key, None)
+                directional_samples.pop(key, None)
+                stationary_durations.pop(key, None)
         directional_responses[direction_key] = (pulse_seconds, updated - error)
         directional_samples[direction_key] = directional_samples.get(direction_key, 0) + 1
         responses[axis] = (updated - error) / effective_amount

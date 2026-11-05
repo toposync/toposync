@@ -160,7 +160,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             else PanoramaCaptureError("stop_unconfirmed"))
     if reuse == "cancel_initial_localization":
         service.localize_frame.side_effect = module.asyncio.CancelledError()
-    service._localizers = {("artifact", "geometry"): SimpleNamespace(lens=arrival_lens)}
+    service._localizers = {("artifact", "geometry"): SimpleNamespace(lens=arrival_lens, model_digest="a" * 64)}
     service._attention_stopped_control = AsyncMock(return_value=True)
     if reuse.startswith("response_"):
         navigator.aim.side_effect = (module.asyncio.CancelledError() if reuse == "response_cancelled"
@@ -183,7 +183,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         if reuse == "local_preparation_native":
             # Real recall invalidation must participate in preparation, not an inert mock.
             scanner.camera = camera
-            navigator.scanner, navigator.localizer = scanner, SimpleNamespace(lens=arrival_lens)
+            navigator.scanner, navigator.localizer = scanner, SimpleNamespace(lens=arrival_lens, model_digest="a" * 64)
             navigator.maximum_commands, navigator.trace, navigator.stable_frame_observer = 64, [], None
             navigator._reserve_command = real_navigator._reserve_command.__get__(navigator)
             scanner._check, scanner._persist = lambda: None, AsyncMock()
@@ -193,8 +193,8 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
                 await command()
                 return {"frame": frame, "stable": True}
             scanner._move = native_move
-            async def native_reference(destination, ray):
-                return await real_navigator.approach_reference(navigator, destination, ray)
+            async def native_reference(destination, ray, **options):
+                return await real_navigator.approach_reference(navigator, destination, ray, **options)
             navigator.approach_reference = AsyncMock(side_effect=native_reference)
             navigator._response_pixel_delta = real_navigator._response_pixel_delta.__get__(navigator)
             navigator._bidirectional_response_qualified = real_navigator._bidirectional_response_qualified.__get__(navigator)
@@ -564,8 +564,9 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         camera.prepare_continuous_move.assert_awaited_once()
         assert preparation_finished.is_set()
     if reuse in {"prepared_reference", "intermediate_reference"}:
-        camera.bind_reference_destination.assert_awaited_once_with(reference["destination"])
-        navigator.approach_reference.assert_awaited_once_with(reference["destination"], reference.get("ray", [0, 0, 1]))
+        camera.bind_reference_destination.assert_awaited_once_with(reference["destination"], visual_model_sha256="a" * 64)
+        navigator.approach_reference.assert_awaited_once_with(reference["destination"], reference.get("ray", [0, 0, 1]),
+            purpose="approach" if reuse == "intermediate_reference" else "destination")
         navigator.aim.assert_awaited_once_with([0, 0, 1], maximum_error_pixels=11)
     elif reuse == "dynamic_reference_ignored":
         service.native_references.assert_not_called()
@@ -635,7 +636,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             job["revision"] += 1
         if reuse == "metadata_geometry":
             job["source_panorama"]["geometry"]["model_digest"] = "changed"
-            service._localizers[("artifact", "changed")] = SimpleNamespace(lens={})
+            service._localizers[("artifact", "changed")] = SimpleNamespace(lens={}, model_digest='a' * 64)
         if reuse == "metadata_refresh_failure":
             following.refresh_discovery_observations.side_effect = PanoramaCaptureError("camera_configuration_changed")
             scanner.acquired = False
@@ -1404,7 +1405,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     service._save = lambda job: None
     service._current = AsyncMock()
     service.localize_frame = AsyncMock(return_value={'status': 'localized', 'rotation_matrix': np.eye(3).tolist()})
-    service._localizers = {('artifact', 'geometry'): SimpleNamespace(lens={})}
+    service._localizers = {('artifact', 'geometry'): SimpleNamespace(lens={}, model_digest='a' * 64)}
     service.native_references = Mock(return_value=[reference] if outcome in reference_outcomes else [])
     service.invalidate_native_reference = Mock()
     service._image_write = lambda *args: None

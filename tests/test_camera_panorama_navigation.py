@@ -1216,64 +1216,27 @@ def test_navigation_converges_or_refuses_unattainable_motor_precision(target_yaw
     )
 
 
-@pytest.mark.parametrize("response_ratio", [1., 3.08, -1., .0871122299, .2])
 @pytest.mark.parametrize("stopped", [True, False])
-def test_navigation_checks_low_velocity_response_before_another_correction(response_ratio, stopped):
-    lens = {"width": 960, "height": 540, "fx": 573.3, "fy": 573.3,
-            "cx": 479.5, "cy": 269.5}
+def test_navigation_does_not_invent_support_for_a_fine_velocity(stopped):
+    lens = {"width": 960, "height": 540, "fx": 573.3, "fy": 573.3, "cx": 479.5, "cy": 269.5}
     reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
     scanner = SimpleNamespace(capabilities={"velocity_supported": True, "axes": {"pan": True}},
-                              checkpoint={}, last_frame={"capture_evidence": {}},
-                              physical_state="stopped" if stopped else "unknown")
-    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []},
-                                target_reference=lambda _: reference)
-
+        checkpoint={}, last_frame={"capture_evidence": {}}, physical_state="stopped" if stopped else "unknown")
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []}, target_reference=lambda _: reference)
     class Navigator(VisualNavigator):
-        def __init__(self):
-            super().__init__(scanner, localizer)
-            # Recorded planning error/gain before the failed fine return.
-            self.error = np.array([-.005886505, 0.])
-            self.response = {"pan": np.array([-.28619564, 0.])}
-            self.speeds = []
-
         async def locate(self):
             return {**reference, "reference_id": "reference"}
-
         def _error(self, *_):
-            return self.error.copy()
-
+            return np.array([-.005886505, 0.])
         async def _target_measurement(self, *_):
-            pixels = np.tan(self.error) * lens["fx"]
-            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)),
-                    "analysis_width": 960}
-
-        async def _pulse(self, axis, amount, *, speed=.1):
-            assert self.commands == 0, "A contradicted speed model must not authorize another pulse"
-            self.commands += 1
-            self.speeds.append(speed)
-            self.trace.append({"axis": axis, "amount": amount, "speed": speed, "state": "observed"})
-            self.error += self.response[axis] * amount * speed / .1 * response_ratio
-
-    navigator = Navigator()
-    if response_ratio == 1. or response_ratio == .2 and stopped:
-        result = asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
-        assert result["verified"] and result["measurement"]["center_error_pixels"] <= 3
-    else:
-        with pytest.raises(PanoramaCaptureError, match="visual_response_inconsistent"):
-            asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
-        assert navigator.trace[-1]["response_qualified"] is False
-        assert navigator.trace[-1]["failure_code"] == "visual_response_inconsistent"
-    assert "observed_error_radians" in navigator.trace[-1]
-    assert "motion_match" in navigator.trace[-1]
-    assert navigator.trace[-1]["response_pixel_delta"] >= 0
-    assert navigator.speeds == [.025]
-    assert navigator.trace[-1]["response_ratio"] == pytest.approx(abs(response_ratio))
-    if response_ratio == .2 and stopped:
-        assert not navigator.response
-        assert navigator.trace[-1]["arrival_after_unmodeled_velocity"] is True
-        assert navigator.trace[-1]["response_qualified"] is False
-    else:
-        assert navigator.response["pan"] == pytest.approx([-.28619564, 0.])
+            return {"error_pixels": [-3.375, 0.], "center_error_pixels": 3.375, "analysis_width": 960}
+        async def _pulse(self, *args, **kwargs):
+            pytest.fail("No normalized fine velocity has been announced")
+    navigator = Navigator(scanner, localizer)
+    navigator.response = {"pan": np.array([-.28619564, 0.])}
+    with pytest.raises(PanoramaCaptureError, match="visual_control_resolution_unverified"):
+        asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
+    assert navigator.commands == 0
 
 
 def test_minimum_pulse_is_used_only_when_observed_response_predicts_improvement():
@@ -1290,7 +1253,9 @@ def test_continuous_micro_pulse_uses_legal_duration_and_bounded_velocity():
     plan = _continuous_pulse_plan(
         np.array([-320.0, 0.0]), np.array([4.0, 0.0]), 0.01
     )
-    assert plan == pytest.approx((0.05, 0.025, 0.0125))
+    assert plan is None
+    assert _continuous_pulse_plan(np.array([-80., 0.]), np.array([4., 0.]), .04,
+                                  measured_speed=.025) == pytest.approx((.05, .025, .05))
     assert _continuous_pulse_plan(
         np.array([-20.0, 0.0]), np.array([4.0, 0.0]), 0.01
     ) is None
@@ -1306,10 +1271,7 @@ def test_fine_pulse_quantization_does_not_plan_a_target_crossing(direction):
     response = np.array([-.12022948398630345, -.0013143753309662071]) * 573.3
     requested = direction * .03695734173046558
     plan = _continuous_pulse_plan(response, error, requested)
-    assert plan == pytest.approx((abs(requested) * 4, .025, requested))
-    predicted = error + response * plan[2]
-    assert error @ predicted >= 0
-    assert np.linalg.norm(predicted) < np.linalg.norm(error)
+    assert plan is None
 
 
 def test_reference_return_qualifies_lower_velocity_from_the_resulting_image(monkeypatch):
@@ -1336,8 +1298,11 @@ def test_reference_return_qualifies_lower_velocity_from_the_resulting_image(monk
 
     monkeypatch.setattr(navigation, "_match", match)
     scanner = SimpleNamespace(
-        checkpoint={},
+        checkpoint={}, physical_state="stopped",
         capabilities={
+            "defaults": {"continuous": "normalized"},
+            "spaces": {"continuous": [{"uri": "normalized", "normalized": True,
+                "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]},
             "continuous_supported": True,
             "velocity_supported": True,
             "axes": {"pan": True, "tilt": True},
@@ -1358,9 +1323,12 @@ def test_reference_return_qualifies_lower_velocity_from_the_resulting_image(monk
     assert [command[4] for command in commands] == pytest.approx([0.08, 0.0125])
     assert np.linalg.norm(state) <= 3
     correction = scanner.checkpoint["return_corrections"][-1]
-    assert correction["prediction_basis"] == "onvif_velocity_time_equivalence"
+    assert correction["prediction_basis"] is None
+    assert correction["expected_shift_delta"] is None
+    assert correction["kind"] == "velocity_probe"
     assert correction["velocity_measured"] is False
-    assert correction["response_ratio"] == pytest.approx(1.0)
+    assert "response_ratio" not in correction
+    assert correction["response_vector"] == pytest.approx([-81.25, 0.])
 
 
 @pytest.mark.parametrize(
@@ -1401,8 +1369,11 @@ def test_reference_return_stops_after_unqualified_lower_velocity(
 
     monkeypatch.setattr(navigation, "_match", match)
     scanner = SimpleNamespace(
-        checkpoint={},
+        checkpoint={}, physical_state="stopped",
         capabilities={
+            "defaults": {"continuous": "normalized"},
+            "spaces": {"continuous": [{"uri": "normalized", "normalized": True,
+                "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]},
             "velocity_supported": True,
             "axes": {"pan": True, "tilt": True},
         },
@@ -2657,11 +2628,10 @@ def test_live_return_allows_only_one_small_observed_target_crossing(outcome, con
     navigator = Navigator()
     operation = navigator.aim([1, 0, 0], maximum_error_pixels=3)
     if continuous:
-        # These fixed endpoints contradict the scaled low-speed prediction.
-        # A bounded crossing cannot authorize reuse of that contradicted model.
-        with pytest.raises(PanoramaCaptureError, match="visual_response_inconsistent"):
+        # No lower speed was announced; the next fine pulse is not authorized.
+        with pytest.raises(PanoramaCaptureError, match="visual_control_resolution_unverified"):
             asyncio.run(operation)
-        assert navigator.commands == 2 and navigator.trace[-1]["speed"] < .1
+        assert navigator.commands == 1
         assert not any(item.get("bounded_overshoot_recovery") for item in navigator.trace)
         return
     if outcome == "corrected":
@@ -2712,6 +2682,12 @@ def test_unqualified_small_or_lower_velocity_effect_does_not_replace_measured_ga
             self.error = np.array([.0071 if small_effect and self.commands == 1 else .001, 0.])
 
     navigator = Navigator()
+    if not small_effect:
+        with pytest.raises(PanoramaCaptureError, match="visual_control_resolution_unverified"):
+            asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
+        assert not navigator.amounts
+        np.testing.assert_array_equal(navigator.response["pan"], [-.2, 0.])
+        return
     result = asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
     assert result["verified"] and navigator.commands == (2 if small_effect else 1)
     if small_effect:
@@ -4671,3 +4647,208 @@ def test_campaign_reservation_precedes_navigation_transport_and_cannot_be_refund
     with pytest.raises(PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
         asyncio.run(second._pulse("pan", .1))
     assert calls == ["reserved", "transport"] and second.commands == 0
+
+
+def _initial_fine_return_plant(monkeypatch, initial=(4., 0.), behavior="proportional"):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    state, calls = np.array(initial, dtype=float), []
+    frame = {"image": np.zeros((1, 1), np.uint8)}
+    scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", capabilities={
+        "velocity_supported": True, "axes": {"pan": True, "tilt": True},
+        "defaults": {"continuous": "normalized"}, "spaces": {"continuous": [{
+            "uri": "normalized", "normalized": True,
+            "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.},
+        }]},
+    })
+
+    def match(*_):
+        if behavior == "ambiguous_before" or behavior == "ambiguous_after" and calls:
+            return {"verified": False, "code": "correspondences_not_distributed"}
+        return {"verified": True, "overlap": .99, "displacement": float(np.linalg.norm(state)),
+                "shift_x": state[0], "shift_y": state[1]}
+
+    async def pulse(axis, direction, duration, **options):
+        speed = options.get("speed", .1)
+        entry = scanner.checkpoint["return_correction_commands"][-1]
+        assert entry["state"] == "planned"
+        calls.append((axis, direction, duration, speed))
+        before = state.copy()
+        if behavior != "startup_delay":
+            effective_speed = .1 if behavior == "quantized" else speed
+            gain = 40 if behavior == "weak" else -160 if behavior == "reversed" else 160
+            state[0 if axis == "pan" else 1] -= gain * direction * duration * effective_speed / .1
+        if behavior == "stop_unknown":
+            scanner.physical_state = "unknown"
+        return {"frame": frame, "stationary": bool(np.array_equal(state, before)),
+                "match": {"verified": True, "overlap": .99,
+                          "displacement": float(np.linalg.norm(state - before)),
+                          "shift_x": state[0] - before[0], "shift_y": state[1] - before[1]}}
+
+    scanner._pulse = pulse
+    monkeypatch.setattr(navigation, "_match", match)
+    return scanner, frame, state, calls
+
+
+@pytest.mark.parametrize("behavior, initial", [("proportional", (4., 0.)), ("weak", (3.7, 0.))])
+def test_first_small_return_probe_observes_arrival_without_promoting_lower_velocity_gain(monkeypatch, behavior, initial):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    scanner, frame, state, calls = _initial_fine_return_plant(monkeypatch, initial, behavior)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls == [("pan", 1, .08, .025)]
+    assert np.linalg.norm(state) <= 3
+    entry = scanner.checkpoint["return_corrections"][0]
+    assert entry["initial_fine_probe"] is True and entry["arrival_verified"] is True
+    assert entry["response_qualified"] is False and "response_vector" not in entry
+    assert entry["expected_shift_delta"] is None
+    assert scanner.checkpoint["return_correction_state"] == "complete"
+
+
+@pytest.mark.parametrize("behavior, reason", [
+    ("quantized", "visual_error_increased"),
+    ("reversed", "visual_error_increased"),
+    ("startup_delay", "visual_response_unavailable"),
+    ("ambiguous_after", "correspondences_not_distributed"),
+    ("stop_unknown", "stop_unconfirmed"),
+])
+def test_first_small_return_probe_rejects_unqualified_plant_and_cannot_repeat(monkeypatch, behavior, reason):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    from copy import deepcopy
+    scanner, frame, _, calls = _initial_fine_return_plant(monkeypatch, behavior=behavior)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls == [("pan", 1, .08, .025)]
+    entry = scanner.checkpoint["return_corrections"][0]
+    assert entry["reason"] == reason and entry["response_qualified"] is False
+    assert "next_probe_seconds" not in entry and "response_vector" not in entry
+    assert scanner.checkpoint["return_correction_state"] == "rejected"
+    ledger = deepcopy(scanner.checkpoint["return_correction_commands"])
+    scanner.checkpoint = deepcopy(scanner.checkpoint)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert len(calls) == 1
+    assert scanner.checkpoint["return_correction_commands"] == ledger
+    assert scanner.checkpoint["return_correction_state"] != "complete"
+
+
+def test_first_small_return_probe_does_not_reuse_a_lower_velocity_model_for_remaining_axis(monkeypatch):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    scanner, frame, state, calls = _initial_fine_return_plant(monkeypatch, (3.5, 3.5))
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls == [("pan", 1, .08, .025)]
+    assert 3 < np.linalg.norm(state) < np.linalg.norm([3.5, 3.5])
+    entry = scanner.checkpoint["return_corrections"][0]
+    assert entry["reason"] == "visual_control_resolution_unverified"
+    assert entry["response_qualified"] is False and "response_vector" not in entry
+
+
+@pytest.mark.parametrize("space_case, expected_speed", [
+    ("missing", .1), ("wrong_default", .1), ("not_normalized", .1),
+    ("ambiguous", .1), ("out_of_bounds", .1), ("only_middle_speed", .05),
+])
+def test_first_small_return_probe_uses_only_an_exact_advertised_velocity(monkeypatch, space_case, expected_speed):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    scanner, frame, _, calls = _initial_fine_return_plant(monkeypatch)
+    spaces = scanner.capabilities["spaces"]["continuous"]
+    if space_case == "missing":
+        scanner.capabilities.pop("spaces")
+    elif space_case == "wrong_default":
+        scanner.capabilities["defaults"]["continuous"] = "other"
+    elif space_case == "not_normalized":
+        spaces[0]["normalized"] = False
+    elif space_case == "ambiguous":
+        spaces.append(dict(spaces[0]))
+    else:
+        spaces[0]["x"]["min"] = .075 if space_case == "out_of_bounds" else .04
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls[0] == ("pan", 1, .08, expected_speed)
+    assert all(duration >= .05 for _, _, duration, _ in calls)
+
+
+@pytest.mark.parametrize("initial, behavior, expected_speed", [
+    ((3., 0.), "proportional", None), ((4., 0.), "ambiguous_before", None),
+    ((6., 0.), "proportional", .1),
+])
+def test_first_small_return_probe_preserves_arrival_confidence_and_distant_policy(monkeypatch, initial, behavior, expected_speed):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    scanner, frame, _, calls = _initial_fine_return_plant(monkeypatch, initial, behavior)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    if expected_speed is None:
+        assert calls == []
+    else:
+        assert calls[0][3] == expected_speed
+    assert len(calls) <= navigation.MAXIMUM_FINE_CORRECTIONS
+
+
+def test_return_reuses_only_the_measured_gain_at_the_new_velocity(monkeypatch):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    state = [31.]
+    calls = []
+    frame = {"image": np.zeros((1, 1), np.uint8)}
+    def match(*_):
+        return {"verified": True, "overlap": 1., "displacement": abs(state[0]),
+                "shift_x": state[0], "shift_y": 0.}
+    async def pulse(axis, sign, duration, **options):
+        speed = options.get("speed", .1)
+        calls.append((speed, duration))
+        # The measured fine gain is deliberately not one quarter of the default gain.
+        state[0] -= sign * duration * (325 if speed == .1 else 45)
+        return {"frame": frame}
+    monkeypatch.setattr(navigation, "_match", match)
+    scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", _pulse=pulse, capabilities={
+        "velocity_supported": True, "axes": {"pan": True},
+        "defaults": {"continuous": "normalized"},
+        "spaces": {"continuous": [{"uri": "normalized", "normalized": True,
+            "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]},
+    })
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}, maximum_error_pixels=1))
+    assert calls == [(.1, .08), (.025, .05), (.025, .05)]
+    assert abs(state[0]) <= 1
+    trace = scanner.checkpoint["return_corrections"]
+    assert trace[1]["expected_shift_delta"] is None
+    assert trace[1]["response_vector"] == pytest.approx([-45., 0.])
+    assert trace[2]["expected_shift_delta"] == pytest.approx([-2.25, 0.])
+    assert trace[2]["prediction_basis"] == "measured_velocity"
+    assert trace[2]["qualified_response_samples"] == 1
+    assert navigation._qualified_response_counts(trace, return_epoch="final")["pan"] == 2
+
+
+def test_aim_identifies_fine_speed_before_using_its_independent_gain():
+    lens = {"width": 960, "height": 540, "fx": 560, "fy": 560, "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", last_frame={"capture_evidence": {}}, capabilities={
+        "velocity_supported": True, "axes": {"pan": True},
+        "defaults": {"continuous": "normalized"},
+        "spaces": {"continuous": [{"uri": "normalized", "normalized": True,
+            "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]},
+    })
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []}, target_reference=lambda _: reference)
+    class Navigator(VisualNavigator):
+        def __init__(self):
+            super().__init__(scanner, localizer)
+            self.error = np.array([.02, 0.])
+            self.response = {"pan": np.array([-.6, 0.])}
+            self.actions = []
+        async def locate(self):
+            return {**reference, "reference_id": "reference"}
+        def _error(self, *_):
+            return self.error.copy()
+        async def _target_measurement(self, *_):
+            pixels = np.tan(self.error) * 560
+            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)), "analysis_width": 960}
+        async def qualify_velocity(self, axis, direction, speed):
+            self.actions.append("measure")
+            assert (axis, direction, speed) == ("pan", 1, .025)
+            self.error[0] -= .08 * .08
+            self.commands += 1
+            return {"response": [-.08, 0.]}
+        async def _pulse(self, axis, amount, *, speed=.1):
+            assert self.actions == ["measure"]
+            self.actions.append("correct")
+            assert speed == .025
+            self.commands += 1
+            self.trace.append({"axis": axis, "amount": amount, "speed": speed})
+            self.error[0] -= .08 * amount
+    navigator = Navigator()
+    result = asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
+    assert result["verified"] and result["measurement"]["center_error_pixels"] <= 3
+    assert navigator.actions == ["measure", "correct"]
+    np.testing.assert_array_equal(navigator.response["pan"], [-.6, 0.])
+    assert navigator.trace[-1]["response_ratio"] == pytest.approx(1.)

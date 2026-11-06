@@ -11769,29 +11769,53 @@ def test_movement_observation_binds_receipts_and_clears_previous_attempt(tmp_pat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("native, alternative, expected, calls", [
-    ({"verified": True, "displacement": 14}, {"verified": True, "displacement": 0}, True, 0),
-    ({"verified": False, "code": "dimensions_changed"}, {"verified": True}, False, 0),
-    ({"verified": False, "code": "correspondence_model_folded"}, {"verified": True}, False, 0),
-    ({"verified": False, "code": "insufficient_correspondences"}, {"verified": True, "displacement": 14}, True, 1),
-    ({"verified": False, "code": "insufficient_texture"}, {"verified": False}, False, 1),
-    ({"verified": False, "code": "correspondences_not_distributed"}, OSError("unavailable"), False, 1),
+@pytest.mark.parametrize("native, calibrated, selected, native_calls", [
+    ({"verified": True, "overlap": .99, "displacement": 14},
+     {"verified": True, "overlap": .99, "displacement": 0}, "calibrated", 0),
+    ({"verified": True, "overlap": .99, "displacement": 0},
+     {"verified": True, "overlap": .99, "displacement": 14}, "calibrated", 0),
+    ({"verified": True, "displacement": 0},
+     {"verified": False, "code": "calibrated_correspondences_unqualified"}, "calibrated", 0),
+    ({"verified": True, "displacement": 0},
+     {"verified": False, "code": "dimensions_changed"}, "calibrated", 0),
+    ({"verified": True, "displacement": 0},
+     {"verified": False, "code": "correspondence_model_folded"}, "calibrated", 0),
+    ({"verified": True, "overlap": .99, "displacement": 14},
+     {"verified": False, "code": "contextual_matching_unavailable"}, "native", 1),
+    ({"verified": False, "code": "insufficient_correspondences"},
+     {"verified": False, "code": "contextual_matching_unavailable"}, "native", 1),
+    ({"verified": True, "displacement": 0}, OSError("unavailable"), "failure", 0),
 ])
-def test_return_matching_preserves_valid_measurements_and_fails_closed(native, alternative, expected, calls, monkeypatch):
+def test_return_selects_bound_calibrated_method_before_considering_error(
+        native, calibrated, selected, native_calls):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    monkeypatch.setattr(scan, '_match', lambda *args: native)
-    comparator = (AsyncMock(side_effect=alternative) if isinstance(alternative, Exception)
-                  else AsyncMock(return_value=alternative))
+    from unittest.mock import AsyncMock, Mock
+    comparator = (AsyncMock(side_effect=calibrated) if isinstance(calibrated, Exception)
+                  else AsyncMock(return_value=calibrated))
+    matcher = Mock(return_value=native)
     scanner = SimpleNamespace(return_comparator=comparator)
     image = np.zeros((20, 30), np.uint8)
-    result = asyncio.run(scan._return_match(scanner, image, image))
-    assert (result.get('verified') is True) is expected
-    assert comparator.await_count == calls
-    if native.get('verified'):
-        assert result is native and result['displacement'] == 14
-    if isinstance(alternative, Exception):
-        assert result['contextual_failure'] == 'OSError'
+    result = asyncio.run(scan._return_match(scanner, image, image, matcher=matcher))
+    assert comparator.await_count == 1
+    assert matcher.call_count == native_calls
+    if selected == "failure":
+        assert result == {"verified": False, "code": "correspondence_model_failed", "contextual_failure": "OSError"}
+    else:
+        expected = native if selected == "native" else calibrated
+        assert result == expected
+        assert scan._return_confirmed(result, 3) == scan._return_confirmed(expected, 3)
+
+
+def test_return_without_bound_comparator_uses_native_measurement():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    measured = {"verified": True, "overlap": .99, "displacement": 8}
+    matcher = Mock(return_value=measured)
+    image = np.zeros((20, 30), np.uint8)
+    result = asyncio.run(scan._return_match(SimpleNamespace(), image, image, matcher=matcher))
+    assert result is measured
+    matcher.assert_called_once_with(image, image)
+    assert not scan._return_confirmed(result, 3)
 
 
 @pytest.mark.parametrize('displacement, accepted', [(0, True), (12, True), (12.01, False), (float('nan'), False)])

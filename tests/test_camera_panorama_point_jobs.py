@@ -221,7 +221,7 @@ async def run(worker, job):
 
 
 @async_test
-async def test_preparation_reuses_bound_return_comparator_only_for_missing_support(tmp_path, monkeypatch):
+async def test_preparation_reuses_bound_return_comparator_before_native_measurement(tmp_path, monkeypatch):
     from toposync_ext_cameras.panorama_scan import _return_match
 
     worker, _, job, points, _ = setup(tmp_path, monkeypatch)
@@ -238,7 +238,7 @@ async def test_preparation_reuses_bound_return_comparator_only_for_missing_suppo
         assert navigator.localizer is localizer
         localizer.compare_reference.assert_called_once_with(reference, image)
         assert await _return_match(scanner, reference, image, matcher=lambda *_: recovered) == recovered
-        assert localizer.compare_reference.call_count == 1
+        assert localizer.compare_reference.call_count == 2
 
 
 @async_test

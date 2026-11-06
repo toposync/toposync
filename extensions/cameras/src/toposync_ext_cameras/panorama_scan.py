@@ -1831,21 +1831,18 @@ def _return_confirmed(comparison: dict, maximum_error_pixels: float) -> bool:
 
 
 async def _return_match(scanner: Any, reference: np.ndarray, image: np.ndarray, *, matcher=None) -> dict:
-    """Optional bound-reference fallback; a valid ordinary measurement is final."""
-    comparison = await asyncio.to_thread(matcher or _match, reference, image)
+    """Choose calibrated reference evidence before evaluating the arrival error."""
     contextual = getattr(scanner, "return_comparator", None)
-    if comparison.get("verified") is True or not callable(contextual) or comparison.get("code") not in {
-        "insufficient_texture", "insufficient_correspondences",
-        "correspondences_not_distributed", "correspondence_model_failed",
-    }:
-        return comparison
-    try:
-        alternative = await contextual(reference, image)
-    except Exception as error:
-        return {**comparison, "contextual_failure": type(error).__name__}
-    if alternative.get("verified") is True:
-        return {**alternative, "native_attempt": comparison}
-    return {**comparison, "contextual_attempt": alternative}
+    if callable(contextual):
+        try:
+            comparison = await contextual(reference, image)
+        except Exception as error:
+            return {"verified": False, "code": "correspondence_model_failed",
+                    "contextual_failure": type(error).__name__}
+        # Missing optional weights allow native matching; a geometric rejection does not.
+        if comparison.get("code") != "contextual_matching_unavailable":
+            return comparison
+    return await asyncio.to_thread(matcher or _match, reference, image)
 
 
 def _command_match(first: np.ndarray, second: np.ndarray) -> dict[str, Any]:

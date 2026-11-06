@@ -306,15 +306,25 @@ def _soap_fault_text(root: ET.Element, *, soap_ns: str) -> str | None:
 
     # SOAP 1.2
     text = fault.findtext(f".//{{{soap_ns}}}Reason/{{{soap_ns}}}Text")
-    if text:
-        return str(text).strip() or "ONVIF SOAP fault"
+    if text and text.strip():
+        return text.strip()
 
     # SOAP 1.1
     text = fault.findtext("faultstring")
-    if text:
-        return str(text).strip() or "ONVIF SOAP fault"
+    if text and text.strip():
+        return text.strip()
 
-    return "ONVIF SOAP fault"
+    # Some devices leave Reason empty but still supply actionable fault codes.
+    codes = [fault.findtext("faultcode", default="")]
+    code = fault.find(f"{{{soap_ns}}}Code")
+    for _ in range(4):
+        if code is None:
+            break
+        codes.append(code.findtext(f"{{{soap_ns}}}Value", default=""))
+        code = code.find(f"{{{soap_ns}}}Subcode")
+    codes = [value.strip() for value in codes if len(value) <= 100
+             and re.fullmatch(r"(?:[A-Za-z_][\w.-]*:)?[A-Za-z_][\w.-]*", value.strip())]
+    return "ONVIF SOAP fault" + (f" ({' / '.join(codes)})" if codes else "")
 
 
 _MAX_SOAP_RESPONSE_BYTES = 4 * 1024 * 1024

@@ -305,3 +305,18 @@ test("an internal draft save updates its baseline even when subsequent apply fai
     assert.equal(await page.evaluate(() => calls.some(({ name }) => name === "create")), false);
   } finally { await close(); }
 });
+
+
+test("recovery button resumes with no selected points, leaving the pending queue untouched", async () => {
+  const { page, close } = await fixture();
+  try {
+    await page.evaluate(() => {
+      server.revision += 1;
+      server.jobs = [{ id: "recovery", revision: 1, status: "recovery_required", created_at: 10, updated_at: 20, can_resume: true, can_stop: false }];
+      hook.refresh();
+    });
+    await page.waitForFunction(() => hook.latestJob?.can_resume);
+    await page.evaluate(() => run("resume"));
+    assert.deepEqual(await page.evaluate(() => calls.find((call) => call.name === "resume").arguments.slice(3)), ["resume", 1, []]);
+  } finally { await close(); }
+});

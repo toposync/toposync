@@ -571,9 +571,9 @@ export function fetchCameraNavigationPointJob(cameraId: string, sourceId: string
   return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/jobs/${encodeURIComponent(jobId)}`, { signal });
 }
 
-export function operateCameraNavigationPointJob(cameraId: string, sourceId: string, jobId: string, action: "stop" | "resume", revision?: number): Promise<CameraNavigationPointJobResponse> {
+export function operateCameraNavigationPointJob(cameraId: string, sourceId: string, jobId: string, action: "stop" | "resume", revision?: number, pointIds?: string[]): Promise<CameraNavigationPointJobResponse> {
   return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/jobs/${encodeURIComponent(jobId)}/${action}`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(action === "resume" ? { expected_revision: revision } : {}),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(action === "resume" ? { expected_revision: revision, point_ids: pointIds } : {}),
   });
 }
 

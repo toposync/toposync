@@ -20,7 +20,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
   const seconds = Math.max(0, Math.floor((running ? now / 1000 : job.updated_at) - job.created_at));
   const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   const current = catalog?.points.find((point) => point.id === job.current_point_id);
-  const phase = job.status === "recovery_required" ? "recovery_required" : job.phase;
+  const phase = job.status === "recovery_required" && !running ? "recovery_required" : job.phase;
   const knownPhase = ["starting", "preparing", "locating", "saving_original", "visiting", "centralizing", "saving_point", "validating_return", "returning_original", "reconciling", "recovering", "recovery_required"].includes(phase);
   const lastObservation = job.last_observation_at ? new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(job.last_observation_at * 1000)) : null;
   return <div className="sourcePanoramaJob" data-testid="panorama-point-job" data-state={job.status}>
@@ -40,7 +40,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
       const point = catalog?.points.find((candidate) => candidate.id === item.point_id);
       return <li key={item.point_id}>{point ? panoramaPointLabel(point, catalog!.points.indexOf(point), text) : text("point_unnamed", { count: index + 1 })}: {text(item.status === "running" ? "point_preparing" : `point_${item.status}`)}{item.error ? ` · ${diagnostic(item.error)}` : ""}</li>;
     })}</ul></details> : null}
-    {onResume && job.can_resume && !running ? <button type="button" className="chipButton" disabled={Boolean(busy)} onClick={onResume}>{text("points_job_resume")}</button> : null}
+    {onResume && job.can_resume && !running ? <>{job.status === "recovery_required" ? <p className="cardMeta">{text("points_job_recover_only_hint")}</p> : null}<button type="button" className="chipButton" disabled={Boolean(busy)} onClick={onResume}>{text(job.status === "recovery_required" ? "points_job_recover_only" : "points_job_resume")}</button></> : null}
   </div>;
 }
 

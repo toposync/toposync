@@ -1,4 +1,6 @@
 const en = {
+  points_job_recover_only: "Return camera to the starting view",
+  points_job_recover_only_hint: "Moves the camera to recover and verify the starting view. Pending points will not be resumed.",
   diagnostic_visual_error_increased: "The adjustment moved the image farther from the starting view. Preparation stopped and verified points were preserved.",
   diagnostic_visual_response_inconsistent: "The camera moved differently from the measured response. Preparation stopped and verified points were preserved.",
   points_job_phase_recovering: "Checking the previous camera operation before resuming",
@@ -643,6 +645,8 @@ const en = {
 };
 
 const pt: Record<keyof typeof en, string> = {
+  points_job_recover_only: "Retornar câmera ao enquadramento inicial",
+  points_job_recover_only_hint: "Movimenta a câmera para recuperar e verificar o enquadramento inicial. Os pontos pendentes não serão retomados.",
   diagnostic_visual_error_increased: "O ajuste afastou a imagem do enquadramento inicial. A preparação parou e os pontos já verificados foram preservados.",
   diagnostic_visual_response_inconsistent: "A câmera se moveu de forma diferente da resposta medida. A preparação parou e os pontos já verificados foram preservados.",
   points_job_phase_recovering: "Conferindo a operação anterior da câmera antes de retomar",

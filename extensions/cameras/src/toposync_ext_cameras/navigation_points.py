@@ -1185,7 +1185,7 @@ class NavigationPointStore:
                 raise NavigationPointError("point_preparation_busy")
             available = {item["point_id"] for item in job["items"] if item["status"] != "ready"}
             selected = available if point_ids is None else set(point_ids)
-            if ((not selected and point_ids is not None) or not selected <= available
+            if (not selected <= available
                     or point_ids is not None and len(selected) != len(point_ids)):
                 raise NavigationPointError("point_job_request_invalid")
             for item in job["items"]:
@@ -1195,6 +1195,9 @@ class NavigationPointStore:
                     item.update(status="pending", phase="pending", error=None)
             job.update(status="queued", phase="queued", physical_state="stopped",
                        current_point_id=None, last_observation_at=stopped_observation_at, error=None)
+            if point_ids == []:
+                job.update(status="interrupted" if available else "completed",
+                           phase="interrupted" if available else "complete")
             if job.get("resumption"):
                 job["resumption"].update(status="completed", finished_at=time.time())
             self._touch_job(job)

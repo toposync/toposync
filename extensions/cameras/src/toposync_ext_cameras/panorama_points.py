@@ -59,7 +59,8 @@ class StartPointJob(_Input):
 
 class ResumePointJob(_Input):
     expected_revision: int = Field(ge=1, strict=True)
-    point_ids: list[str] | None = Field(default=None, min_length=1, max_length=512)
+    point_ids: list[str] | None = Field(default=None, max_length=512,
+        description="Omit to resume pending points; an empty list only recovers the starting view.")
 
 
 class StopPointRequest(_Input):

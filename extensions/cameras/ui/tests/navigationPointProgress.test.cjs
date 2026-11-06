@@ -55,7 +55,7 @@ test("pending recovery keeps inventory and resume available but disables a new r
   }));
   const recovering = renderPanel("recovery_required");
   assert.match(recovering, /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
-  assert.match(recovering, /<button type="button" class="chipButton">points_job_resume<\/button>/);
+  assert.match(recovering, /<button type="button" class="chipButton">points_job_recover_only<\/button>/);
   assert.match(recovering, /<button class="chipButton" type="button">points_inventory_refresh<\/button>/);
   assert.doesNotMatch(renderPanel("partial"), /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
 });

@@ -536,7 +536,7 @@ class PanoramaPointJobs:
             if job_id in self.tasks or job["status"] not in {"interrupted", "partial", "failed", "recovery_required"}:
                 raise NavigationPointError("point_job_not_resumable")
             available = {item["point_id"] for item in job["items"] if item["status"] != "ready"}
-            if body.point_ids is not None and (not body.point_ids or not set(body.point_ids) <= available
+            if body.point_ids is not None and (not set(body.point_ids) <= available
                     or len(set(body.point_ids)) != len(body.point_ids)):
                 raise NavigationPointError("point_job_request_invalid")
             from .navigation_points import _blocks_motion
@@ -573,7 +573,8 @@ class PanoramaPointJobs:
                 job = self.store.resume_job(camera_id, job_id,
                     expected_revision=self.get(camera_id, job_id)["revision"], binding=job["binding"],
                     stopped_observation_at=time.time(), point_ids=body.point_ids)
-            self.schedule(job)
+            if job["status"] == "queued":
+                self.schedule(job)
             return job
 
     async def shutdown(self) -> None:

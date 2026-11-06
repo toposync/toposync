@@ -274,7 +274,8 @@ export function useCameraNavigationPoints(cameraId: string, sourceId: string, ar
     requireNoPending();
     const job = latestNavigationPointJob(jobsRef.current);
     if (!job?.can_resume) return null;
-    const result = await operateCameraNavigationPointJob(cameraId, sourceId, job.id, "resume", job.revision);
+    const result = await operateCameraNavigationPointJob(cameraId, sourceId, job.id, "resume", job.revision,
+      job.status === "recovery_required" ? [] : undefined);
     if (!valid()) throw cancelled;
     acceptJob(result);
     const stopEpoch = cancelledResumes.current.get(job.id);

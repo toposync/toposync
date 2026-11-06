@@ -611,3 +611,40 @@ async def test_new_job_reuses_reconciled_unqualified_resource_without_losing_own
     assert point["destination"]["owner_id"] == "native-" + point["id"]
     assert point["destination"].get("ownership") != "external"
     assert world["creates"] == 1
+
+
+@async_test
+async def test_recovery_only_preserves_pending_points_without_scheduling_them(tmp_path, monkeypatch):
+    from toposync_ext_cameras.panorama_points import ResumePointJob
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, count=3)
+    world["fail_original"] = True
+    interrupted = await run(worker, job)
+    assert interrupted["status"] == "recovery_required"
+    before = deepcopy(interrupted["items"])
+    world["fail_original"] = False
+    result = await worker.resume("camera", job["id"], ResumePointJob(expected_revision=interrupted["revision"], point_ids=[]))
+    assert result["status"] == "interrupted"
+    assert result["physical_state"] == "stopped"
+    assert result["recovery"]["state"] == "returned" and result["recovery"]["cleanup_confirmed"]
+    assert result["items"] == before
+    assert world["creates"] == 1 and world["departures"] == 1
+    assert job["id"] not in worker.tasks and not worker.sessions
+    assert worker.public(result)["can_resume"] is True
+    resumed = await worker.resume("camera", job["id"], ResumePointJob(expected_revision=result["revision"]))
+    final = await worker.wait("camera", resumed["id"])
+    assert final["status"] == "completed"
+    assert world["creates"] == 3
+
+
+@async_test
+async def test_recovery_only_never_accepts_an_unconfirmed_final_stop(tmp_path, monkeypatch):
+    from toposync_ext_cameras.panorama_points import ResumePointJob
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, count=2)
+    world["fail_original"] = True
+    interrupted = await run(worker, job)
+    world.update(fail_original=False, uncertain_stop=True)
+    with pytest.raises(NavigationPointError, match="point_stop_observation_required|stop_unconfirmed"):
+        await worker.resume("camera", job["id"], ResumePointJob(expected_revision=interrupted["revision"], point_ids=[]))
+    assert worker.get("camera", job["id"])["status"] == "recovery_required"
+    assert job["id"] not in worker.tasks
+    assert world["creates"] == 1

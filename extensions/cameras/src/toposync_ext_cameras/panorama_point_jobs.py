@@ -15,7 +15,7 @@ from typing import Any
 from .navigation_points import NavigationPointError, created_resource_destination
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
 from .panorama_navigation import (
-    VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
+    VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, _ExpiredQualifiedFrame,
     select_direct_native_reference, select_native_reference, validate_reference_visual_optics,
 )
 from .panorama_scan import _Scan, _Stopped, _write_image
@@ -353,8 +353,16 @@ class PanoramaPointJobs:
             arrival = await navigator.approach_reference(destination, ray)
         if arrival.get("verified") is not True or scanner.physical_state != "stopped":
             raise PanoramaCaptureError("visual_aim_unverified")
-        located = await navigator.locate()
-        final_measurement = await navigator._target_measurement(ray, located)
+        for attempt in range(2):
+            located = await navigator.locate()
+            try:
+                final_measurement = await navigator._target_measurement(ray, located)
+                break
+            except _ExpiredQualifiedFrame as error:
+                if attempt == 1:
+                    raise
+                # Persistence can age a confirmed arrival; renew its observation, never its movement.
+                scanner.last_frame = await navigator._renew_localization_frame(error)
         final_error = (final_measurement or {}).get("center_error_pixels")
         if type(final_error) not in (int, float) or not math.isfinite(final_error) or not 0 <= final_error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             raise PanoramaCaptureError("visual_aim_unverified")

@@ -648,3 +648,38 @@ async def test_recovery_only_never_accepts_an_unconfirmed_final_stop(tmp_path, m
     assert worker.get("camera", job["id"])["status"] == "recovery_required"
     assert job["id"] not in worker.tasks
     assert world["creates"] == 1
+
+
+@pytest.mark.parametrize("expirations", [1, 2])
+@async_test
+async def test_final_confirmation_renews_only_expired_observation_without_repeating_movement(tmp_path, monkeypatch, expirations):
+    from toposync_ext_cameras.panorama_navigation import _ExpiredQualifiedFrame
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    measure = Navigator._target_measurement
+    attempts = 0
+    renewals = []
+
+    async def expired_measurement(self, *args):
+        nonlocal attempts
+        if not self.departed:
+            attempts += 1
+            if attempts <= expirations:
+                raise _ExpiredQualifiedFrame()
+        return await measure(self, *args)
+
+    async def renew(self, error):
+        assert isinstance(error, _ExpiredQualifiedFrame)
+        assert self.scanner.physical_state == "stopped"
+        renewals.append(world["departures"])
+        return {**self.scanner.last_frame, "capture_evidence": {"sequence": 2}}
+
+    monkeypatch.setattr(Navigator, "_target_measurement", expired_measurement)
+    monkeypatch.setattr(Navigator, "_renew_localization_frame", renew, raising=False)
+    result = await run(worker, job)
+    assert renewals == [1]
+    assert attempts == 2
+    assert world["creates"] == 1 and world["departures"] == 1 and world["aims"] == 1
+    assert result["status"] == ("completed" if expirations == 1 else "partial")
+    assert result["items"][0]["error"] == (None if expirations == 1 else "panorama_frame_not_recent")
+    assert result["physical_state"] == "stopped"
+    assert result["recovery"]["cleanup_confirmed"]

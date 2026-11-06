@@ -179,6 +179,10 @@ export function useCameraNavigationPoints(cameraId: string, sourceId: string, ar
   const requireNoPending = () => {
     if (pendingRef.current) throw new CameraPanoramaRequestError("point_request_pending", "Confirme a solicitação pendente antes de iniciar outra.", 409);
   };
+  const requireMotionAvailable = () => {
+    if (jobsRef.current.some((job) => job.status === "recovery_required")) throw new CameraPanoramaRequestError("point_recovery_pending", "Confira a recuperação pendente antes de iniciar outra preparação.", 409);
+    if (jobsRef.current.some(isNavigationPointJobRunning)) throw new CameraPanoramaRequestError("point_preparation_busy", "Já existe uma preparação em andamento.", 409);
+  };
   const save = async (crop: CameraSourcePanoramaCrop, points: CameraNavigationPointInput[], epoch: number, expectedRevision?: number) => {
     requireNoPending();
     const current = requireCatalog();
@@ -227,6 +231,7 @@ export function useCameraNavigationPoints(cameraId: string, sourceId: string, ar
     return result && "catalog" in result ? result : null;
   });
   const prepare = (crop: CameraSourcePanoramaCrop, points: CameraNavigationPointInput[], expectedRevision?: number) => perform("prepare", async (epoch) => {
+    requireMotionAvailable();
     const saved = await save(crop, points, epoch, expectedRevision);
     assertCurrent(epoch);
     const applied = await applySaved(saved);
@@ -238,6 +243,7 @@ export function useCameraNavigationPoints(cameraId: string, sourceId: string, ar
     return result && "id" in result ? result : null;
   });
   const recognize = (pointIds?: string[]) => perform("recognize", async () => {
+    requireMotionAvailable();
     requireNoPending();
     const current = requireCatalog();
     const identifiers = pointsToRecognize(current.points).filter((id) => !pointIds || pointIds.includes(id));

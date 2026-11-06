@@ -142,6 +142,28 @@ test("uncertain apply persists its exact request, survives reopening and retry n
   } finally { await close(); }
 });
 
+test("pending recovery blocks a new physical job before saving or applying, while drafts and inventory remain available", async () => {
+  const { page, close } = await fixture();
+  try {
+    await page.evaluate(async () => {
+      server.jobs = [{ id: "recovery", revision: 1, status: "recovery_required", created_at: 10, updated_at: 20, can_resume: true, can_stop: false }];
+      server.revision += 1;
+      await run("refreshInventory");
+    });
+    await page.waitForFunction(() => hook.latestJob?.status === "recovery_required");
+    for (const action of ["prepare", "recognize"]) {
+      await page.evaluate(async (action) => { calls.length = 0; await run(action, action === "prepare" ? [crop, points] : []); }, action);
+      assert.equal(await page.evaluate(() => hook.actionError?.code), "point_recovery_pending");
+      assert.equal(await page.evaluate(() => calls.some(({ name }) => ["save", "apply", "create"].includes(name))), false);
+    }
+    await page.evaluate(() => run("saveDraft", [crop, points]));
+    assert.equal(await page.evaluate(() => savedDrafts.length), 1);
+    assert.equal(await page.evaluate(() => hook.actionError), null);
+    await page.evaluate(() => run("refreshInventory"));
+    assert.equal(await page.evaluate(() => calls.some(({ name }) => name === "create")), false);
+  } finally { await close(); }
+});
+
 test("Stop during apply supersedes the chain and does not dispatch a physical job", async () => {
   const { page, close } = await fixture();
   try {

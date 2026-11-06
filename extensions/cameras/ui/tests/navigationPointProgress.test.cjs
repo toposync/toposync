@@ -15,7 +15,7 @@ for (const file of ["navigationPoints.ts", "PanoramaPointList.tsx", "CameraNavig
   new Function("module", "exports", "require", source)(module, module.exports, (name) => modules[name] ?? require(name));
   modules[`./${file.replace(/\.tsx?$/, "")}`] = module.exports;
 }
-const { CameraNavigationPointProgress } = modules["./CameraNavigationPointsPanel"];
+const { CameraNavigationPointProgress, CameraNavigationPointsPanel } = modules["./CameraNavigationPointsPanel"];
 const translations = modules["./sourcePanoramaTranslations"].sourcePanoramaTranslations;
 
 function render(status, reason, locale = "pt-BR") {
@@ -45,4 +45,17 @@ test("completed recovery hides old diagnostics and identical errors appear only 
   assert.ok(!render("completed", "visual_error_increased").includes(message));
   const common = translations["pt-BR"]["ext.cameras.source_panorama.diagnostic_point_original_return_unconfirmed"];
   assert.equal(render("recovery_required", "point_original_return_unconfirmed").split(common).length - 1, 1);
+});
+
+test("pending recovery keeps inventory and resume available but disables a new recognition", () => {
+  const renderPanel = (status) => renderToStaticMarkup(React.createElement(CameraNavigationPointsPanel, {
+    catalog: { capabilities: {}, inventory: { status: "current" }, points: [{ id: "point", status: "unlocated", resource_present: true, source_supported: true }] },
+    job: { status, phase: "failed", physical_state: "stopped", created_at: 10, updated_at: 20, counts: { ready: 0 }, items: [], can_resume: true },
+    text: (key) => key, diagnostic: (key) => key, locale: "pt-BR", onResume: () => {}, onStop: () => {},
+  }));
+  const recovering = renderPanel("recovery_required");
+  assert.match(recovering, /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
+  assert.match(recovering, /<button type="button" class="chipButton">points_job_resume<\/button>/);
+  assert.match(recovering, /<button class="chipButton" type="button">points_inventory_refresh<\/button>/);
+  assert.doesNotMatch(renderPanel("partial"), /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
 });

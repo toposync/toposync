@@ -167,6 +167,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
   const pointOptions = navigationPointPersistenceOptions(pointCatalog);
   const pointInventory = navigationPointInventory(pointCatalog);
   const pointPreparationReason = !enabled ? text("points_source_unavailable") : running ? text("points_pending_edits_locked")
+    : pointActions.latestJob?.status === "recovery_required" ? diagnostic("point_recovery_pending")
     : pointInventory?.available_count === 0 && pointOptions.length === 1 && pointOptions[0] === "preset" ? text("points_capacity_full") : undefined;
   const pointsPanel = <CameraNavigationPointsPanel catalog={pointCatalog} loading={pointActions.loading} connectionError={pointActions.connectionError}
     actionError={pointActions.actionError} busy={pointActions.busy} job={pointActions.latestJob} text={text} diagnostic={diagnostic} locale={locale}

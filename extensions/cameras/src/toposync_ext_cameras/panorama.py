@@ -1811,7 +1811,9 @@ class PanoramaService:
                 navigator = make_navigator(localizer)
 
                 async def approach_native_reference(ray: list[float]) -> None:
-                    references = self.native_references(job["camera_id"], job["source_id"], binding)
+                    _, _, source = await self.app.state.camera_source_panorama._context(
+                        job["camera_id"], job["source_id"], request)
+                    references = self.native_references(job["camera_id"], job["source_id"], binding, source=source)
                     if not references:
                         return
                     departure = await navigator.locate()
@@ -2930,56 +2932,20 @@ class PanoramaService:
             self._save(job)
             return result
 
-    def native_references(self, camera_id: str, source_id: str, binding: dict) -> list[dict]:
-        """Read separate native points only for this exact panorama geometry."""
-        from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
-        if not _IDENTIFIER.fullmatch(str(binding.get("id", ""))):
+    def native_references(self, camera_id: str, source_id: str, binding: dict, *, source: dict) -> list[dict]:
+        """Consume prepared points against the current source, never legacy files."""
+        from .navigation_points import NavigationPointError
+        points = self.app.state.camera_panorama_points
+        try:
+            points.ensure_camera_available(camera_id)
+        except NavigationPointError as error:
+            raise _error(error.code, "Conclua ou recupere a preparação dos pontos antes de navegar.") from None
+        if source.get("id") != source_id or source.get("enabled") is not True:
             return []
-        directory = self.root.parent / "source-panorama" / "artifacts" / binding["id"] / "native-references"
-        references = []
-        for path in sorted(directory.glob("*/reference.json")):
-            record = self._read(path) or {}
-            if not _IDENTIFIER.fullmatch(path.parent.name):
-                continue
-            if (record.get("schema_version") != 1 or record.get("status") != "ready"
-                    or record.get("camera_id") != camera_id or record.get("source_id") != source_id
-                    or record.get("artifact_id") != binding["id"]
-                    or record.get("artifact_revision") != binding["revision"]
-                    or record.get("geometry") != binding["geometry"]
-                    or record.get("source_identity") != binding["source_identity"]
-                    or record.get("id") != path.parent.name):
-                continue
-            validation = record.get("validation") or {}
-            if not isinstance(validation, dict) or not isinstance(validation.get("measurement"), dict):
-                continue
-            error = (validation.get("measurement") or {}).get("center_error_pixels")
-            if (record.get("physical_state") != "stopped" or validation.get("state") != "observed"
-                    or type(error) not in (int, float) or not 0 <= error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
-                continue
-            destination = record.get("destination")
-            if (not isinstance(destination, dict) or destination.get("role") != "reference"
-                    or destination.get("owner_id") != f"native-{record['id']}"
-                    or destination.get("preserve_zoom") is not True):
-                continue
-            try:
-                ray = np.asarray(record["ray"], dtype=float)
-                if ray.shape != (3,) or not np.isfinite(ray).all() or abs(np.linalg.norm(ray) - 1) > 1e-6:
-                    continue
-            except (KeyError, ValueError, TypeError):
-                continue
-            references.append(record)
-        return references
+        return points.store.prepared_references(camera_id, source_id, points.point_binding(source, binding))
 
     def invalidate_native_reference(self, record: dict, reason: str) -> None:
-        """A changed device point needs preparation again, not another blind recall."""
-        if not all(_IDENTIFIER.fullmatch(str(record.get(key, ""))) for key in ("id", "artifact_id")):
-            return
-        path = (self.root.parent / "source-panorama" / "artifacts" / record["artifact_id"]
-                / "native-references" / record["id"] / "reference.json")
-        current = self._read(path)
-        if current == record:
-            self._atomic(path, {**current, "status": "unverified", "invalidated_reason": reason,
-                                "revision": current["revision"] + 1})
+        self.app.state.camera_panorama_points.store.invalidate_reference(record, reason)
 
     async def list_native_references(self, request: Request, camera_id: str, source_id: str,
                                      artifact_id: str, revision: int) -> dict:
@@ -2992,11 +2958,7 @@ class PanoramaService:
         if (artifact.get("id") != artifact_id or artifact.get("camera_id") != camera_id
                 or artifact.get("source_id") != source_id or artifact.get("revision") != revision):
             raise _error("native_reference_unavailable", "Referência panorâmica inválida.")
-        try:
-            binding, _ = self._source_artifact(camera, source, artifact_id, revision, require_active=False)
-            ready = {item["id"] for item in self.native_references(camera_id, source_id, binding)}
-        except HTTPException:
-            ready = set()
+        # Old journals remain visible only for diagnosis and owned-resource cleanup.
         directory = self.root.parent / "source-panorama" / "artifacts" / artifact_id / "native-references"
         records = []
         for path in sorted(directory.glob("*/reference.json")):
@@ -3011,7 +2973,7 @@ class PanoramaService:
                        and active[1].artifact_id == artifact_id and active[1].revision == revision
                        and not active[2].done())
             status = ("stopping" if f"native-{identifier}" in self.cancelled else "preparing") if running else (
-                "ready" if identifier in ready else "unverified")
+                "unverified")
             # Device tokens, native coordinates and ownership records remain
             # private. A stale 'preparing' journal is never a running operation.
             records.append({"id": identifier, "status": status, "created_at": record.get("created_at"),
@@ -3024,7 +2986,7 @@ class PanoramaService:
                 records.append({"id": identifier,
                                 "status": "stopping" if f"native-{identifier}" in self.cancelled else "queued",
                                 "physical_state": "unknown", "cleanup_confirmed": False})
-        return {"references": records}
+        return {"references": records, "retired": True}
 
     async def stop_native_reference(self, request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
         self.app.state.camera_source_panorama._authorize(request, camera_id, control=True, write=True)
@@ -3037,148 +2999,8 @@ class PanoramaService:
         return {"id": body.preparation_id, "status": "stopping"}
 
     async def prepare_native_reference(self, request: Request | None, camera_id: str, body: PrepareNativeReference, *, generated_job: dict | None = None) -> dict:
-        from .panorama_scan import _Stopped
-
-        if generated_job is not None:
-            raise _error("native_reference_retired", "A aquisição não pode iniciar uma preparação física implícita.", 410)
-
         self.app.state.camera_source_panorama._authorize(request, camera_id, control=True, write=True)
-        if body.preparation_id in self._native_preparations:
-            raise _error("native_reference_busy", "Esta preparação já está em andamento.")
-        key = f"native-{body.preparation_id}"
-        self._native_preparations[body.preparation_id] = (camera_id, body, asyncio.current_task())
-        try:
-            return await self._prepare_native_reference(request, camera_id, body)
-        except _Stopped:
-            return {"id": body.preparation_id, "status": "interrupted"}
-        except asyncio.CancelledError:
-            if key not in self.cancelled:
-                raise
-            return {"id": body.preparation_id, "status": "interrupted"}
-        finally:
-            self._native_preparations.pop(body.preparation_id, None)
-            self.cancelled.discard(key)
-
-    async def _prepare_native_reference(self, request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
-        """Prepare the currently observed view; never navigate to a requested ray.
-
-        This belongs to panorama preparation. Live clicks only consume its
-        persisted result. Repeating an interrupted request cannot create another
-        device preset, and an unverified point never enters navigation.
-        """
-        from .panorama_capture import PanoramaCaptureError, require_motion_automation
-        from .panorama_navigation import VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS
-        from .panorama_scan import _Scan, _Stopped
-
-        sources = self.app.state.camera_source_panorama
-        sources._authorize(request, camera_id, control=True, write=True)
-        async with self.reference_coordinator.hold(
-                camera_id, body.source_id, cancelled=lambda: f"native-{body.preparation_id}" in self.cancelled):
-            if f"native-{body.preparation_id}" in self.cancelled:
-                raise _Stopped
-            _, settings, source = await sources._context(camera_id, body.source_id, request)
-            binding, _ = self._source_artifact(settings, source, body.artifact_id, body.revision)
-            directory = (self.root.parent / "source-panorama" / "artifacts" / body.artifact_id
-                         / "native-references" / body.preparation_id)
-            path = directory / "reference.json"
-            if path.exists():
-                if any(record["id"] == body.preparation_id for record in self.native_references(camera_id, body.source_id, binding)):
-                    return {"id": body.preparation_id, "status": "ready", "reused": True}
-                raise _error("native_reference_reconciliation_required", "Esta preparação exige reconciliação antes de outra tentativa.")
-            localizer = await self.reference_localizer(camera_id, body.source_id, binding)
-            record = {"schema_version": 1, "revision": 1, "id": body.preparation_id,
-                      "camera_id": camera_id, "source_id": body.source_id,
-                      "artifact_id": body.artifact_id, "artifact_revision": body.revision,
-                      "geometry": binding["geometry"], "source_identity": binding["source_identity"],
-                      "status": "preparing", "created_at": time.time()}
-            self._atomic(path, record)
-            camera = self.camera_factory(services=self.services, camera_id=camera_id, source_id=body.source_id,
-                                         settings={}, job_id=f"native-{body.preparation_id}", output_dir=directory)
-
-            async def progress(event: dict) -> None:
-                pass
-
-            scanner = _Scan(camera, directory, progress, lambda: f"native-{body.preparation_id}" in self.cancelled, {})
-            navigator = VisualNavigator(scanner, localizer, maximum_commands=2)
-            destination = None
-            home_verified = False
-            final_stop_confirmed = False
-            scanner.replay_storage_guard = lambda: storage_capacity(self.root, _MAX_STORAGE, reserved_bytes=5 * _MAX_IMAGE_BYTES)
-            try:
-                async with asyncio.timeout(60):
-                    scanner.capabilities = await camera.discover()
-                    require_motion_automation(scanner.capabilities.get("motion_automation", {}), settings)
-                    scanner._check()
-                    await camera.acquire()
-                    scanner.acquired = True
-                    scanner._check()
-                    if not await scanner._stop():
-                        raise PanoramaCaptureError("stop_unconfirmed")
-                    scanner.last_frame = await scanner._reference_window()
-                    scanner.physical_state = "stopped"
-                    located = await navigator.locate()
-                    ray = _rotation_basis(located["rotation_matrix"])[:, 2]
-
-                    async def persist_intent(pending: dict) -> None:
-                        record["destination"] = pending
-                        self._atomic(path, record)
-
-                    scanner._check()
-                    destination = await camera.save_return("reference", preserve_zoom=True, before_create=persist_intent)
-                    record.update(destination=destination, ray=ray.tolist(), rotation_matrix=located["rotation_matrix"])
-                    self._atomic(path, record)
-                    # A recall at the saved position proves no movement. Use
-                    # one bounded departure through the existing navigator,
-                    # then verify the native return with independent imagery.
-                    scanner.last_frame = await scanner._reference_window()
-                    await navigator._pulse("pan", .24)
-                    departure = await navigator.locate()
-                    departure_measurement = await navigator._target_measurement(ray, departure)
-                    record["departure_measurement"] = departure_measurement
-                    arrival = await navigator.approach_reference(destination, ray)
-                    home_verified = True
-                    displacement = (departure_measurement or {}).get("center_error_pixels")
-                    if (type(displacement) not in (int, float) or not math.isfinite(displacement)
-                            or displacement <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
-                        raise PanoramaCaptureError("native_reference_departure_unconfirmed")
-                    record["validation"] = arrival
-                    _, current_camera, current_source = await sources._context(camera_id, body.source_id, request)
-                    current, _ = self._source_artifact(current_camera, current_source, body.artifact_id, body.revision)
-                    if current["geometry"] != binding["geometry"] or current["source_identity"] != binding["source_identity"]:
-                        raise PanoramaCaptureError("return_binding_changed")
-                    scanner._check()
-                    record["status"] = "ready"
-            except BaseException:
-                record["status"] = "unverified"
-                raise
-            finally:
-                try:
-                    if scanner.acquired:
-                        await scanner._confirm_stop(observation_timeout=10)
-                        final_stop_confirmed = scanner.physical_state == "stopped"
-                        if not final_stop_confirmed:
-                            record["status"] = "unverified"
-                        record["recovery_pending"] = bool(navigator.commands and
-                            (not home_verified or not final_stop_confirmed))
-                        if record["status"] != "ready" and not record["recovery_pending"]:
-                            for saved in ([destination] if destination else camera.pending_return_destinations()):
-                                await camera.remove_return(saved)
-                            record["cleanup_confirmed"] = True
-                except BaseException:
-                    record["status"] = "unverified"
-                    raise
-                finally:
-                    record["physical_state"] = scanner.physical_state
-                    record["commands"] = navigator.commands
-                    record["recovery_pending"] = bool(navigator.commands and
-                        (not home_verified or not final_stop_confirmed))
-                    try:
-                        self._atomic(path, record)
-                    finally:
-                        await camera.close()
-            if record["status"] != "ready":
-                raise PanoramaCaptureError("stop_unconfirmed")
-            return {"id": body.preparation_id, "status": "ready", "commands": navigator.commands}
+        raise _error("native_reference_retired", "Prepare os pontos pelo catálogo da panorâmica.", 410)
 
     async def remove_native_reference(self, request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
         """Retire only this preparation's device resource; keep its audit record."""

@@ -487,3 +487,98 @@ def test_profile_binding_survives_late_node_discovery_but_rejects_other_profile(
     with pytest.raises(NavigationPointError, match="point_node_binding_changed"):
         other.create_job("camera", "main", expected_revision=state["revision"], idempotency_key="recognize",
             kind="recognize", binding=binding(source_identity={"profile_token": "different"}), point_ids=list(state["points"]))
+
+
+@pytest.mark.parametrize("fault", [None, "source", "geometry", "profile", "node", "missing", "unready", "rotation", "missing_native_pose", "visual", "unobserved", "moving", "unverified", "measurement", "optics"])
+def test_prepared_references_are_read_only_and_bound_to_observed_pose(tmp_path, fault):
+    from toposync_ext_cameras.processing.panorama_mapping import _rotation_basis
+    store, points, job = setup_job(tmp_path)
+    point = points[0]
+    destination, _ = create_and_reconcile(store, point, job)
+    job = store.snapshot("camera")["jobs"][job["id"]]
+    rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    store.confirm_binding("camera", job["id"], point["id"], expected_revision=job["revision"],
+                          position=position(point), destination=destination,
+                          evidence=evidence(observed_rotation_matrix=[[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+                                            native_rotation_matrix=rotation))
+    state = store.snapshot("camera")
+    saved = state["points"][point["id"]]
+    linked = saved["bindings"]["main"]
+    requested = binding()
+    source = "main"
+    if fault == "source":
+        source = "other"
+    elif fault == "geometry":
+        requested["geometry"] = {"model_digest": "different"}
+    elif fault == "profile":
+        requested["source_identity"]["profile_token"] = "different"
+    elif fault == "node":
+        saved["resource"]["node_token"] = "different"
+    elif fault == "missing":
+        saved["resource"]["present"] = False
+    elif fault == "unready":
+        linked["status"] = "needs_revalidation"
+    elif fault == "missing_native_pose":
+        linked["evidence"].pop("native_rotation_matrix")
+    elif fault == "rotation":
+        linked["evidence"]["native_rotation_matrix"] = [[0, 0, 0]] * 3
+    elif fault == "visual":
+        saved["destination"]["kind"] = "visual"
+    elif fault == "unobserved":
+        linked["evidence"]["state"] = "pending"
+    elif fault == "moving":
+        linked["evidence"]["physical_state"] = "moving"
+    elif fault == "unverified":
+        linked["evidence"]["verified"] = False
+    elif fault == "measurement":
+        linked["evidence"]["measurement"] = []
+    elif fault == "optics":
+        saved["destination"]["preserve_zoom"] = False
+    store._write(state)
+    before = store.snapshot("camera")
+    references = store.prepared_references("camera", source, requested)
+    assert store.snapshot("camera") == before
+    assert bool(references) is (fault is None)
+    if references:
+        reference = references[0]
+        assert reference["ray"] == _rotation_basis(rotation)[:, 2].tolist()
+        assert reference["revision"] == saved["revision"]
+        assert reference["binding"] == requested
+        reference["destination"]["preset_token"] = "changed"
+        reference["binding"]["geometry"].clear()
+        assert store.snapshot("camera") == before
+
+
+@pytest.mark.parametrize("changed", [None, "revision", "binding", "destination"])
+def test_reference_invalidation_is_source_local_and_rejects_stale_failure(tmp_path, changed):
+    store, points, job = setup_job(tmp_path)
+    point = points[0]
+    destination, _ = create_and_reconcile(store, point, job)
+    job = store.snapshot("camera")["jobs"][job["id"]]
+    store.confirm_binding("camera", job["id"], point["id"], expected_revision=job["revision"],
+                          position=position(point), destination=destination,
+                          evidence=evidence(observed_rotation_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]], native_rotation_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
+    reference = store.prepared_references("camera", "main", binding())[0]
+    state = store.snapshot("camera")
+    saved = state["points"][point["id"]]
+    saved["bindings"]["other"] = deepcopy(saved["bindings"]["main"])
+    if changed == "revision":
+        saved["revision"] += 1
+    elif changed == "binding":
+        saved["bindings"]["main"]["geometry"] = {"model_digest": "new"}
+    elif changed == "destination":
+        saved["destination"]["preset_token"] = "new"
+    store._write(state)
+    before = store.snapshot("camera")
+    assert store.invalidate_reference(reference, "visual_native_reference_unconfirmed") is (changed is None)
+    after = store.snapshot("camera")
+    if changed:
+        assert after == before
+    else:
+        updated = after["points"][point["id"]]
+        assert updated["bindings"]["main"]["status"] == "needs_revalidation"
+        assert updated["bindings"]["other"] == before["points"][point["id"]]["bindings"]["other"]
+        assert updated["status"] == "ready"
+        assert updated["ownership"] == saved["ownership"]
+        assert updated["resource"] == saved["resource"]
+        assert not store.invalidate_reference(reference, "late_failure")

@@ -400,20 +400,7 @@ class PanoramaPointJobs:
         raise PanoramaCaptureError("native_reference_departure_unconfirmed")
 
     async def _approach(self, job: dict, ray: list[float], camera: Any, navigator: VisualNavigator) -> None:
-        references = []
-        for point in self.store.snapshot(job["camera_id"])["points"].values():
-            linked = point.get("bindings", {}).get(job["source_id"])
-            destination = point.get("destination")
-            if (not linked or linked.get("status") != "ready" or not destination
-                    or destination["kind"] not in {"absolute", "preset"}
-                    or any(linked.get(key) != value for key, value in job["binding"].items())
-                    or point.get("resource") and point["resource"].get("present") is not True):
-                continue
-            rotation = linked.get("evidence", {}).get("observed_rotation_matrix")
-            if rotation is None:
-                continue
-            references.append({"id": point["id"], "destination": destination, "rotation_matrix": rotation,
-                               "ray": _rotation_basis(rotation)[:, 2].tolist()})
+        references = self.store.prepared_references(job["camera_id"], job["source_id"], job["binding"])
         if not references:
             return
         departure = await navigator.locate()

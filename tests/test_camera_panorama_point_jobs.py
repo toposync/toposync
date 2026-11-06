@@ -268,11 +268,14 @@ async def test_existing_resource_is_recognized_without_creation_ownership_or_del
 
 
 @async_test
-async def test_return_terminal_diagnostic_is_persisted_before_recovery_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reason", [None, "visual_error_increased", "visual_response_inconsistent"])
+async def test_return_terminal_diagnostic_is_persisted_before_recovery_failure(tmp_path, monkeypatch, reason):
     worker, _, job, _, _ = setup(tmp_path, monkeypatch)
 
     async def failed_restore(scanner, **kwargs):
         scanner.checkpoint["issues"] = [{"code": "return_framing_unconfirmed", "reason": "panorama_frame_not_recent"}]
+        if reason:
+            scanner.checkpoint["return_corrections"] = [{"reason": reason, "state": "observed"}]
         scanner.physical_state = "stopped"
 
     monkeypatch.setattr(Scan, "_restore", failed_restore)
@@ -281,6 +284,7 @@ async def test_return_terminal_diagnostic_is_persisted_before_recovery_failure(t
     assert result["error"] == "point_original_return_unconfirmed"
     assert result["recovery"]["checkpoint"]["issues"] == [
         {"code": "return_framing_unconfirmed", "reason": "panorama_frame_not_recent"}]
+    assert worker.public(result)["recovery"]["error"] == (reason or "point_original_return_unconfirmed")
 
 
 @async_test
@@ -401,6 +405,30 @@ async def test_return_failure_preserves_the_preparation_failure(tmp_path, monkey
     assert result["items"][0]["creation"]["status"] == "resolved"
     assert world["creates"] == 1 and world["original_returns"] == 1
     assert all(camera.closed for camera in world["cameras"])
+
+
+@async_test
+async def test_interrupted_queue_keeps_the_point_that_requires_recovery(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, count=3)
+    world["fail_original"] = True
+    observations = []
+    update_job = store.update_job
+
+    def observe(*args, **kwargs):
+        result = update_job(*args, **kwargs)
+        observations.append(result["current_point_id"])
+        return result
+
+    monkeypatch.setattr(store, "update_job", observe)
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required"
+    assert result["current_point_id"] == points[0]["id"]
+    assert set(observations) == {None, points[0]["id"]}
+    assert [item["status"] for item in result["items"]] == ["ready", "interrupted", "interrupted"]
+    assert world["creates"] == 1 and len(world["cameras"]) == 1
+    # The durable recovery reference also identifies the point in an older interrupted record.
+    result["current_point_id"] = points[-1]["id"]
+    assert worker.public(result)["current_point_id"] == points[0]["id"]
 
 
 @async_test

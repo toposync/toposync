@@ -1,0 +1,48 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const typescript = require("typescript");
+const React = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+
+const modules = {};
+for (const file of ["navigationPoints.ts", "PanoramaPointList.tsx", "CameraNavigationPointsPanel.tsx", "sourcePanoramaTranslations.ts"]) {
+  const source = typescript.transpileModule(fs.readFileSync(path.join(__dirname, "../src/settings", file), "utf8"), {
+    compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
+  }).outputText;
+  const module = { exports: {} };
+  new Function("module", "exports", "require", source)(module, module.exports, (name) => modules[name] ?? require(name));
+  modules[`./${file.replace(/\.tsx?$/, "")}`] = module.exports;
+}
+const { CameraNavigationPointProgress } = modules["./CameraNavigationPointsPanel"];
+const translations = modules["./sourcePanoramaTranslations"].sourcePanoramaTranslations;
+
+function render(status, reason, locale = "pt-BR") {
+  const messages = translations[locale];
+  const text = (key, values = {}) => (messages[`ext.cameras.source_panorama.${key}`] ?? key)
+    .replace(/{{(\w+)}}/g, (_, name) => values[name] ?? name);
+  return renderToStaticMarkup(React.createElement(CameraNavigationPointProgress, {
+    job: { status, phase: "failed", physical_state: "stopped", current_point_id: "current", created_at: 10, updated_at: 20,
+      counts: { ready: 1 }, items: [], error: "point_original_return_unconfirmed", recovery: { error: reason }, can_resume: true },
+    catalog: { points: [{ id: "current", name: "Portão" }] }, text, diagnostic: (code) => text(`diagnostic_${code}`), locale,
+  }));
+}
+
+test("recovery names the physical point and explains the specific failure in both locales", () => {
+  for (const locale of ["pt-BR", "en"]) {
+    for (const reason of ["visual_error_increased", "visual_response_inconsistent"]) {
+      const html = render("recovery_required", reason, locale);
+      assert.ok(html.includes("Portão"));
+      assert.ok(html.includes(translations[locale][`ext.cameras.source_panorama.diagnostic_${reason}`]));
+      assert.match(html, /role="status"/);
+    }
+  }
+});
+
+test("completed recovery hides old diagnostics and identical errors appear only once", () => {
+  const message = translations["pt-BR"]["ext.cameras.source_panorama.diagnostic_visual_error_increased"];
+  assert.ok(!render("completed", "visual_error_increased").includes(message));
+  const common = translations["pt-BR"]["ext.cameras.source_panorama.diagnostic_point_original_return_unconfirmed"];
+  assert.equal(render("recovery_required", "point_original_return_unconfirmed").split(common).length - 1, 1);
+});

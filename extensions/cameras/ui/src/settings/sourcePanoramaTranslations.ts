@@ -1,4 +1,6 @@
 const en = {
+  diagnostic_visual_error_increased: "The adjustment moved the image farther from the starting view. Preparation stopped and verified points were preserved.",
+  diagnostic_visual_response_inconsistent: "The camera moved differently from the measured response. Preparation stopped and verified points were preserved.",
   points_job_phase_recovering: "Checking the previous camera operation before resuming",
   points_job_phase_recovery_required: "Recovery could not be confirmed; review the diagnostic before retrying",
   diagnostic_capture_return_unconfirmed: "Preset location was deferred because return from panorama capture was not confirmed.",
@@ -633,6 +635,8 @@ const en = {
 };
 
 const pt: Record<keyof typeof en, string> = {
+  diagnostic_visual_error_increased: "O ajuste afastou a imagem do enquadramento inicial. A preparação parou e os pontos já verificados foram preservados.",
+  diagnostic_visual_response_inconsistent: "A câmera se moveu de forma diferente da resposta medida. A preparação parou e os pontos já verificados foram preservados.",
   points_job_phase_recovering: "Conferindo a operação anterior da câmera antes de retomar",
   points_job_phase_recovery_required: "A recuperação não foi confirmada; confira o diagnóstico antes de tentar novamente",
   diagnostic_capture_return_unconfirmed: "A localização dos presets foi adiada porque o retorno da captura da panorâmica não foi confirmado.",

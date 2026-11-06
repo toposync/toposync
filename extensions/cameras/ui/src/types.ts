@@ -879,6 +879,7 @@ export type CameraNavigationPointJob = {
   idempotency_key?: string;
   can_stop?: boolean;
   can_resume?: boolean;
+  recovery?: null | { error?: string | null };
 };
 export type CameraNavigationPointApplication = {
   id: string;

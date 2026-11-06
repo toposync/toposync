@@ -35,6 +35,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
     {running ? <p className="cardMeta">{text("points_job_background")}</p> : null}
     {connectionError ? <p className="sourcePanoramaNotice" role="status">{text("points_job_refresh_failed")}</p> : null}
     {job.error ? <p className="sourcePanoramaNotice" role="status">{diagnostic(job.error)}</p> : null}
+    {job.status === "recovery_required" && job.recovery?.error && job.recovery.error !== job.error ? <p className="sourcePanoramaNotice" role="status">{diagnostic(job.recovery.error)}</p> : null}
     {job.items.length ? <details><summary>{text("points_job_results")}</summary><ul>{job.items.map((item, index) => {
       const point = catalog?.points.find((candidate) => candidate.id === item.point_id);
       return <li key={item.point_id}>{point ? panoramaPointLabel(point, catalog!.points.indexOf(point), text) : text("point_unnamed", { count: index + 1 })}: {text(item.status === "running" ? "point_preparing" : `point_${item.status}`)}{item.error ? ` · ${diagnostic(item.error)}` : ""}</li>;

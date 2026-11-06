@@ -49,6 +49,8 @@ class PanoramaPointJobs:
         live = bool(task and not task.done())
         recovery = job.get("recovery")
         return {**{key: deepcopy(job.get(key)) for key in fields},
+                "current_point_id": (recovery.get("reference", {}).get("point_id", job.get("current_point_id"))
+                    if recovery and job["status"] == "recovery_required" else job.get("current_point_id")),
                 "items": [{key: item.get(key) for key in ("point_id", "status", "phase", "error")} for item in job["items"]],
                 "can_stop": job["status"] in _ACTIVE or live,
                 "can_resume": not live and job["status"] in {"interrupted", "partial", "failed", "recovery_required"},
@@ -245,6 +247,10 @@ class PanoramaPointJobs:
         await scanner._restore(direction_provider=navigator.return_probe_direction)
         await scanner._persist()
         if scanner.physical_state != "restored":
+            corrections = scanner.checkpoint.get("return_corrections") or [{}]
+            self.store.observe_recovery(job["camera_id"], job["id"],
+                expected_revision=self.get(job["camera_id"], job["id"])["revision"],
+                state="returning", error=corrections[-1].get("reason") or "point_original_return_unconfirmed")
             raise PanoramaCaptureError("point_original_return_unconfirmed")
         comparison = self.panorama._read(scanner.directory / "return-validation.json") or {}
         evidence = {"state": "observed", "physical_state": "stopped", "return_observed": True,
@@ -463,7 +469,9 @@ class PanoramaPointJobs:
             if current["status"] in _ACTIVE:
                 for item in current["items"]:
                     if item["status"] in {"pending", "running"}:
-                        self._item(camera_id, job_id, item["point_id"], status="interrupted", phase="interrupted",
+                        # Interrupting queued items must not move the physical progress marker.
+                        self.store.update_item(camera_id, job_id, item["point_id"],
+                                   expected_revision=self.get(camera_id, job_id)["revision"], status="interrupted", phase="interrupted",
                                    error="point_interrupted" if self.is_cancelled(job_id) else getattr(error, "code", "point_preparation_failed"))
                 recovery = self.get(camera_id, job_id).get("recovery")
                 pending_return = bool(recovery and (recovery["state"] != "returned" or not recovery.get("cleanup_confirmed")))

@@ -183,7 +183,9 @@ def test_cleanup_does_not_release_a_recovery_required_job(tmp_path):
 
 @pytest.mark.parametrize("changes", [
     {"state": "accepted"}, {"physical_state": "unknown"}, {"return_observed": False},
-    {"measurement": {"displacement": 3.01, "verified": True, "overlap": .99}},
+    {"measurement": {"displacement": 12.01, "maximum_error_pixels": 100, "verified": True, "overlap": .99}},
+    {"measurement": {"displacement": -1, "verified": True, "overlap": .99}},
+    {"measurement": {"displacement": float("nan"), "verified": True, "overlap": .99}},
     {"measurement": {"displacement": 1, "verified": False, "overlap": .99}},
     {"measurement": {"displacement": 1, "verified": True, "overlap": .84}},
     {"measurement": {"center_error_pixels": 1}}, {"measurement": {"center_error_pixels": -1}},
@@ -197,6 +199,15 @@ def test_original_return_requires_observed_stopped_arrival_within_tolerance(tmp_
     assert store.snapshot("camera") == before
     with pytest.raises(NavigationPointError, match="point_recovery_unconfirmed"):
         store.complete_recovery_cleanup("camera", job["id"], expected_revision=job["revision"])
+
+
+@pytest.mark.parametrize("displacement", [3.01, 11.8, 12])
+def test_original_return_uses_same_framing_tolerance_as_prepared_destination(tmp_path, displacement):
+    store, job, _ = setup_recovery(tmp_path, absolute=True)
+    returned = observed_return(store, job,
+        measurement={"displacement": displacement, "verified": True, "overlap": .99})
+    assert returned["recovery"]["state"] == "returned"
+    assert returned["recovery"]["cleanup_confirmed"] is False
 
 
 def test_stop_observation_is_fresh_and_does_not_claim_original_return(tmp_path):

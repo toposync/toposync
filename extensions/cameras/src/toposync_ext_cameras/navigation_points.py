@@ -1014,7 +1014,8 @@ class NavigationPointStore:
                          observed_at: float | None = None, evidence: dict | None = None,
                          error: str | None = None, checkpoint: dict | None = None) -> dict:
         """Journal cleanup even for a blocked job without making it runnable."""
-        from .panorama_scan import MAXIMUM_RETURN_DISPLACEMENT_PIXELS, _return_confirmed
+        from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+        from .panorama_scan import _return_confirmed
         if state is not None and state not in {"returning", "returned", "stopped", "interrupted"}:
             raise NavigationPointError("point_recovery_state_invalid")
         if physical_state is not None and physical_state not in {"unknown", "moving", "settling", "stopped", "stop_unconfirmed"}:
@@ -1034,7 +1035,7 @@ class NavigationPointStore:
             if state == "returned":
                 measurement = evidence.get("measurement")
                 if (evidence.get("return_observed") is not True or not isinstance(measurement, dict)
-                        or not _return_confirmed(measurement, MAXIMUM_RETURN_DISPLACEMENT_PIXELS)):
+                        or not _return_confirmed(measurement, MAXIMUM_LIVE_CENTER_ERROR_PIXELS)):
                     raise NavigationPointError("point_return_unconfirmed")
         with self._lock:
             document = self._read(camera_id)

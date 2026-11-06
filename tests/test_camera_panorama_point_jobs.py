@@ -135,7 +135,7 @@ class Scan:
         if self.camera.world["fail_original"]:
             raise PanoramaCaptureError("point_original_return_unconfirmed")
         self.physical_state = "restored"
-        (self.directory / "return-validation.json").write_text(json.dumps({"displacement": 1.0, "verified": True, "overlap": .99}))
+        (self.directory / "return-validation.json").write_text(json.dumps({"displacement": 11.8, "verified": True, "overlap": .99}))
 
 
 class Navigator:

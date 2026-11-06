@@ -17,12 +17,20 @@ async function editor(options = {}) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setContent('<div id="root"></div>');
+  if (options.preview) {
+    const source = typescript.transpileModule(fs.readFileSync(path.join(__dirname, "../src/settings/cameraSourcePanoramaStyles.ts"), "utf8"), {
+      compilerOptions: { module: typescript.ModuleKind.CommonJS },
+    }).outputText;
+    const module = { exports: {} };
+    new Function("exports", source)(module.exports);
+    await page.addStyleTag({ content: module.exports.cameraSourcePanoramaStyles });
+  }
   for (const name of ["react", "react-dom"]) {
     await page.addScriptTag({ path: path.join(path.dirname(require.resolve(name)), `umd/${name}.development.js`) });
   }
   const modules = {};
-  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop"]) {
-    const extension = name.startsWith("Panorama") ? "tsx" : "ts";
+  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop", "CameraNavigationPointsPanel", "navigationPoints"]) {
+    const extension = (name.startsWith("Panorama") || name === "CameraNavigationPointsPanel") ? "tsx" : "ts";
     modules[`./${name}`] = typescript.transpileModule(fs.readFileSync(path.join(__dirname, `../src/settings/${name}.${extension}`), "utf8"), {
       compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
     }).outputText;
@@ -36,7 +44,7 @@ async function editor(options = {}) {
       new Function("require", "module", "exports", modules[name])(load, module, module.exports);
       return cache[name] = module.exports;
     };
-    const Editor = load("./PanoramaCropEditor").PanoramaCropEditor;
+    const Editor = options.panel ? load("./CameraNavigationPointsPanel").CameraNavigationPointsPanel : load("./PanoramaCropEditor")[options.preview ? "PanoramaImage" : "PanoramaCropEditor"];
     const ui = { NavigableViewport: ({ children, className }) => React.createElement("div", { className, style: { width: 800, height: 400 } }, children) };
     window.calls = { save: [], apply: [], prepare: [], stop: 0, close: 0 };
     const root = ReactDOM.createRoot(document.getElementById("root"));
@@ -47,6 +55,7 @@ async function editor(options = {}) {
         id: "b".repeat(32), revision: 1, crop_revision: 1, projection: "equirectangular", width: 800, height: 400, crop: null,
         image_url: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="gray"/></svg>')}`,
       },
+      crop: options.crop, label: "Panorama preview", errorLabel: "Image unavailable",
       busy: false, contextLabel: "Editor test", text: (key) => key, locale: "en", points,
       coverage: options.coverage === null ? null : { width: 8, height: 4, data: new Uint8Array(32).fill(255) },
       presetCapacity: options.presetCapacity ?? null,
@@ -68,10 +77,16 @@ async function editor(options = {}) {
       onStopPreparation: () => { calls.stop += 1; },
       onClose: () => { calls.close += 1; root.unmount(); },
     };
+    if (options.panel) {
+      calls.refresh = 0;
+      calls.recognize = 0;
+      props = { ...props, catalog: { capabilities: {}, inventory: { status: "current" }, points },
+        diagnostic: (code) => code, onRefresh: () => { calls.refresh += 1; }, onRecognize: () => { calls.recognize += 1; } };
+    }
     window.updateEditor = (next) => { props = { ...props, ...next }; root.render(React.createElement(Editor, props)); };
     updateEditor({});
   }, { modules, options });
-  await page.getByTestId("panorama-crop-editor").waitFor();
+  await page.locator(options.panel ? '[data-testid="panorama-point-catalog"]' : options.preview ? ".sourcePanoramaPreviewViewport" : '[data-testid="panorama-crop-editor"]').waitFor();
   return { page, close: async () => { await context.close(); assert.deepEqual(errors, [], "editor has no uncaught browser errors"); } };
 }
 
@@ -207,5 +222,67 @@ test("a visual draft offers Apply configuration and never dispatches physical pr
     assert.deepEqual(await page.evaluate(() => calls.apply[0].points), [draft]);
     assert.deepEqual(await page.evaluate(() => ({ save: calls.save, prepare: calls.prepare, stop: calls.stop })), { save: [], prepare: [], stop: 0 });
     assert.equal(await page.getByRole("button", { name: /^prepare_points?$/ }).count(), 0);
+  } finally { await close(); }
+});
+
+
+test("main panorama shows centered points across its seam and selection never moves the camera", async () => {
+  const { page, close } = await editor({ preview: true, crop: { u_start: .9, u_width: .2, v_start: .2, v_height: .4 }, points: [
+    { id: "located", name: "Gate", u: .95, v: .3, status: "ready" },
+    { id: "draft", name: "Draft", u: .05, v: .5, status: "draft" },
+    { id: "outside", name: "Outside", u: .5, v: .3, status: "ready" },
+    { id: "unknown", name: "Unknown", u: null, v: null, status: "unlocated" },
+  ] });
+  try {
+    const markers = page.locator(".sourcePanoramaPointMarker");
+    assert.equal(await markers.count(), 2);
+    const positions = await markers.evaluateAll((nodes) => nodes.map((node) => [parseFloat(node.style.left), parseFloat(node.style.top)]));
+    positions.forEach((position, index) => position.forEach((value) => assert.ok(Math.abs(value - (index ? 75 : 25)) < .00001)));
+    await markers.first().click();
+    assert.match(await page.getByRole("status").innerText(), /Gate.*point_ready/);
+    await markers.nth(1).focus();
+    await page.keyboard.press("Enter");
+    assert.match(await page.getByRole("status").innerText(), /Draft.*point_draft/);
+    assert.deepEqual(await page.evaluate(() => calls), { save: [], apply: [], prepare: [], stop: 0, close: 0 });
+    await page.locator("summary").click();
+    assert.equal(await page.locator(".sourcePanoramaPointRow").count(), 4);
+    await page.locator(".sourcePanoramaPointRow").filter({ hasText: "Outside" }).click();
+    assert.match(await page.getByRole("status").innerText(), /point_outside_view/);
+    await page.locator(".sourcePanoramaPointRow").filter({ hasText: "Unknown" }).click();
+    assert.match(await page.getByRole("status").innerText(), /point_unlocated/);
+  } finally { await close(); }
+});
+
+test("main panorama filters invalid coordinates and follows the displayed crop", async () => {
+  const { page, close } = await editor({ preview: true, points: [
+    { id: "valid", name: "Gate", u: .2, v: .2, status: "ready" },
+    { id: "invalid", name: "Invalid", u: 1.2, v: .2, status: "ready" },
+  ] });
+  try {
+    assert.equal(await page.locator(".sourcePanoramaPointMarker").count(), 1);
+    await page.evaluate(() => updateEditor({ crop: { u_start: .5, u_width: .2, v_start: .1, v_height: .5 } }));
+    await page.waitForFunction(() => document.querySelectorAll(".sourcePanoramaPointMarker").length === 0);
+  } finally { await close(); }
+});
+
+
+test("opening update choices and mapping explanation does not dispatch camera movement", async () => {
+  const { page, close } = await editor({ panel: true, points: [
+    { id: "existing", name: "Gate", u: null, v: null, status: "unlocated", resource_present: true, source_supported: true },
+  ] });
+  try {
+    const recognize = page.getByRole("button", { name: "points_recognize", exact: true });
+    assert.equal(await recognize.isVisible(), false);
+    await page.locator("summary").filter({ hasText: "preparation_update" }).click();
+    assert.equal(await recognize.isVisible(), false);
+    await page.getByRole("button", { name: "points_inventory_refresh", exact: true }).click();
+    assert.equal(await page.evaluate(() => calls.refresh), 1);
+    assert.equal(await page.evaluate(() => calls.recognize), 0);
+    await page.locator("summary").filter({ hasText: "points_mapping_review" }).focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await recognize.isVisible(), true);
+    assert.equal(await page.evaluate(() => calls.recognize), 0);
+    await recognize.click();
+    assert.equal(await page.evaluate(() => calls.recognize), 1);
   } finally { await close(); }
 });

@@ -3021,6 +3021,8 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
     """Use the remaining shared return budget for visually observed pulses."""
     if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
         raise PanoramaCaptureError("invalid_target")
+    # Acquisition keeps its ranked photograph; correction uses the committed live observation.
+    result = {**result, "frame": result.get("observation_frame", result["frame"])}
     responses: dict[str, np.ndarray] = {}
     response_directions: dict[str, int] = {}
     response_speeds: dict[str, float] = {}
@@ -3341,6 +3343,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             if callable(persist):
                 await persist()
             raise
+        moved = {**moved, "frame": moved.get("observation_frame", moved["frame"])}
         observed = await _return_match(scanner, reference, moved["frame"]["image"], matcher=_match)
         result = moved
         observed_measurement = _visual_measurement(observed)

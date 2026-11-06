@@ -1274,6 +1274,43 @@ def test_fine_pulse_quantization_does_not_plan_a_target_crossing(direction):
     assert plan is None
 
 
+def test_reference_correction_uses_committed_observation_before_and_after_pulse(monkeypatch):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    def frame(error, sequence):
+        return {"image": np.full((2, 2), error), "capture_evidence": {"sequence": sequence}}
+
+    photograph, observation = frame(30., 1), frame(25., 2)
+    captured_after, observed_after = frame(6., 3), frame(2., 4)
+    scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", last_frame=observation,
+        capabilities={"velocity_supported": True, "axes": {"pan": True}})
+
+    def match(reference, image):
+        error = float(image[0, 0])
+        return {"verified": True, "overlap": .99, "displacement": abs(error), "shift_x": error, "shift_y": 0.}
+
+    async def direction(axis, current, comparison):
+        assert current is scanner.last_frame is observation
+        assert comparison["displacement"] == 25.
+        return 1
+
+    async def pulse(axis, sign, duration, **options):
+        assert options["expected_frame"] is observation
+        scanner.last_frame = observed_after
+        return {"frame": captured_after, "observation_frame": observed_after}
+
+    scanner._pulse = AsyncMock(side_effect=pulse)
+    monkeypatch.setattr(navigation, "_match", match)
+    result = asyncio.run(navigation.correct_reference(scanner, np.zeros((2, 2)),
+        {"frame": photograph, "observation_frame": observation}, direction_provider=direction))
+    assert result["frame"] is observed_after
+    assert scanner._pulse.await_count == 1
+    correction, = scanner.checkpoint["return_corrections"]
+    assert correction["before_pixels"] == 25.
+    assert correction["after_pixels"] == 2.
+    assert scanner.checkpoint["return_correction_state"] == "complete"
+
+
 def test_reference_return_qualifies_lower_velocity_from_the_resulting_image(monkeypatch):
     from toposync_ext_cameras import panorama_navigation as navigation
 

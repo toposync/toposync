@@ -268,6 +268,22 @@ async def test_existing_resource_is_recognized_without_creation_ownership_or_del
 
 
 @async_test
+async def test_return_terminal_diagnostic_is_persisted_before_recovery_failure(tmp_path, monkeypatch):
+    worker, _, job, _, _ = setup(tmp_path, monkeypatch)
+
+    async def failed_restore(scanner, **kwargs):
+        scanner.checkpoint["issues"] = [{"code": "return_framing_unconfirmed", "reason": "panorama_frame_not_recent"}]
+        scanner.physical_state = "stopped"
+
+    monkeypatch.setattr(Scan, "_restore", failed_restore)
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required"
+    assert result["error"] == "point_original_return_unconfirmed"
+    assert result["recovery"]["checkpoint"]["issues"] == [
+        {"code": "return_framing_unconfirmed", "reason": "panorama_frame_not_recent"}]
+
+
+@async_test
 async def test_failed_durable_intent_does_not_dispatch_setpreset(tmp_path, monkeypatch):
     worker, store, job, points, world = setup(tmp_path, monkeypatch)
     def fail(*args, **kwargs):

@@ -243,6 +243,7 @@ class PanoramaPointJobs:
         scanner.saved_return = recovery["destination"]
         scanner.checkpoint.setdefault("initial_path", recovery["reference"]["path"])
         await scanner._restore(direction_provider=navigator.return_probe_direction)
+        await scanner._persist()
         if scanner.physical_state != "restored":
             raise PanoramaCaptureError("point_original_return_unconfirmed")
         comparison = self.panorama._read(scanner.directory / "return-validation.json") or {}

@@ -73,6 +73,33 @@ def _configure_camera(client: TestClient) -> None:
     )
 
 
+def test_preparation_inventory_preserves_onvif_coordinate_spaces(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from toposync_ext_cameras.onvif import OnvifPtzPreset
+
+    preset = OnvifPtzPreset(token="4", name="Saved point", pan=.2, tilt=-.3, zoom=.4,
+        pan_tilt_space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace",
+        zoom_space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace")
+
+    class FakeOnvifClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def get_ptz_presets(self, *args, **kwargs):
+            return [preset]
+
+    monkeypatch.setattr("toposync_ext_cameras.plugin.OnvifClient", FakeOnvifClient)
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+
+        async def scenario():
+            inventory = await client.app.state.services.call("cameras.ptz.list_presets",
+                camera_id="cam1", camera_source_id="zoom")
+            assert inventory == [asdict(preset)]
+
+        client.portal.call(scenario)
+
+
 @pytest.mark.parametrize("phase", ["pending", "active"])
 @pytest.mark.parametrize("catalog_change", ["unchanged", "renamed", "removed", "unavailable"])
 def test_preset_catalog_invalidates_reused_return_reference(

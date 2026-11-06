@@ -2647,6 +2647,8 @@ class CamerasExtension(BaseExtension):
                     "pan": p.pan,
                     "tilt": p.tilt,
                     "zoom": p.zoom,
+                    "pan_tilt_space": p.pan_tilt_space,
+                    "zoom_space": p.zoom_space,
                 }
                 for p in presets
                 if str(p.token or "").strip()

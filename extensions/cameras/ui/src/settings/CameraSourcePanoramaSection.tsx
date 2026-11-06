@@ -326,7 +326,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           {notice && pointsAvailable ? <p className="sourcePanoramaSuccess" role="status">{text(notice)}</p> : null}
           {pointsAvailable && coverageLoading ? <p role="status">{text("points_coverage_loading")}</p> : null}
           {pointsAvailable && (coverageFailed || !editingArtifact.coverage_url) ? <p className="sourcePanoramaNotice" role="status">{text("points_coverage_failed")}</p> : null}
-          {pointsAvailable && pointOptions[0] === "visual" ? <p className="cardMeta">{text("points_no_fast_movement")}</p> : pointsAvailable ? <p className="cardMeta">{text("points_capability_unverified")}</p> : null}
+          {pointsAvailable ? <p className="cardMeta">{text(pointCatalog?.capabilities.status !== "announced" ? "points_capability_refresh" : pointOptions[0] === "visual" ? "points_no_fast_movement" : "points_capability_unverified")}</p> : null}
           {editingReview ? <p className="sourcePanoramaNotice" role="status" data-testid="panorama-crop-quality-warning">{text(`quality_${editingReview}_warning`)}</p> : null}
           {actionError ? <div className="sourcePanoramaError" role="alert"><p>{actionErrorMessage}</p>{requestError?.message ? <details><summary>{text("original_diagnostic")}</summary><p>{requestError.message}</p></details> : null}</div> : null}
           {editingStale || pointDraftConflict ? <div className="sourcePanoramaNotice" role="status"><p>{text(pointDraftConflict ? "points_draft_conflict" : "crop_changed")}</p><button type="button" className="chipButton" onClick={() => artifact ? openEditor(artifact) : closeEditor()}>{text("reload_selection")}</button></div> : null}

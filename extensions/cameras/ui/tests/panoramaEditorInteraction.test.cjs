@@ -75,6 +75,21 @@ async function editor(options = {}) {
   return { page, close: async () => { await context.close(); assert.deepEqual(errors, [], "editor has no uncaught browser errors"); } };
 }
 
+test("a full camera still allows applying the area with a pending preset without movement", async () => {
+  const draft = { id: "a".repeat(32), name: "Gate", u: .5, v: .5, persistence: "preset", status: "draft" };
+  const { page, close } = await editor({ points: [draft], presetCapacity: 0 });
+  try {
+    const apply = page.getByRole("button", { name: "points_apply_configuration", exact: true });
+    assert.equal(await apply.count(), 1);
+    assert.equal(await apply.isEnabled(), true);
+    assert.equal(await page.getByRole("button", { name: "prepare_point", exact: true }).isDisabled(), true);
+    await apply.click();
+    await page.waitForFunction(() => calls.apply.length === 1);
+    assert.deepEqual(await page.evaluate(() => calls.apply[0].points), [draft]);
+    assert.deepEqual(await page.evaluate(() => calls.prepare), []);
+  } finally { await close(); }
+});
+
 test("Enter on an existing marker selects it instead of placing the pending cursor or preparing", async () => {
   const { page, close } = await editor();
   try {

@@ -4889,3 +4889,38 @@ def test_aim_identifies_fine_speed_before_using_its_independent_gain():
     assert navigator.actions == ["measure", "correct"]
     np.testing.assert_array_equal(navigator.response["pan"], [-.6, 0.])
     assert navigator.trace[-1]["response_ratio"] == pytest.approx(1.)
+
+
+@pytest.mark.parametrize("persistent_expiry", [False, True])
+def test_velocity_qualification_renews_expired_pretransport_frame_without_double_dispatch(monkeypatch, persistent_expiry):
+    import toposync_ext_cameras.panorama_navigation as navigation
+    clock = [100.]
+    monkeypatch.setattr(navigation.time, "monotonic", lambda: clock[0])
+    lens = {"width": 960, "height": 540, "fx": 560, "fy": 560, "cx": 479.5, "cy": 269.5, "distortion": []}
+    baseline = {"received_monotonic": 99.3, "capture_evidence": {"sequence": 1}}
+    refreshed = {"received_monotonic": 102., "capture_evidence": {"sequence": 2}}
+    observed = {"received_monotonic": 102., "capture_evidence": {"sequence": 3}}
+    match = {"verified": True, "support_scope": "distributed_scene", "overlap": .9,
+        "analysis_size": [960, 540], "homography": [[1., 0, 4.], [0, 1., 0], [0, 0, 1.]]}
+    async def persist():
+        clock[0] += 2 if persistent_expiry or scanner.last_frame is baseline else 0
+    scanner = SimpleNamespace(last_frame=baseline, checkpoint={}, _check=lambda: None,
+        _persist=persist, _pulse=AsyncMock(return_value={"frame": observed, "stable": True, "stationary": False, "match": match}),
+        capabilities={"velocity_supported": True}, physical_state="stopped")
+    navigator = VisualNavigator(scanner, SimpleNamespace(lens=lens))
+    navigator.locate = AsyncMock(return_value={"rotation_matrix": np.eye(3)})
+    navigator._renew_localization_frame = AsyncMock(return_value=refreshed)
+    navigator._error = lambda *_: np.array([.008 if scanner._pulse.await_count else 0., 0.])
+    if persistent_expiry:
+        with pytest.raises(navigation._ExpiredQualifiedFrame):
+            asyncio.run(navigator.qualify_velocity("pan", 1, .05))
+        scanner._pulse.assert_not_awaited()
+    else:
+        result = asyncio.run(navigator.qualify_velocity("pan", 1, .05))
+        assert result["response_qualified"]
+        scanner._pulse.assert_awaited_once()
+        assert navigator.trace[-1]["response_before"]["capture_evidence"] == {"sequence": 2}
+        assert navigator.trace[-1]["response_after"]["capture_evidence"] == {"sequence": 3}
+    navigator._renew_localization_frame.assert_awaited_once()
+    assert navigator.commands == 2
+    assert navigator.trace[0]["state"] == "rejected_before_transport"

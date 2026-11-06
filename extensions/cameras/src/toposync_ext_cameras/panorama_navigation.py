@@ -2068,19 +2068,27 @@ class VisualNavigator:
             raise PanoramaCaptureError("invalid_velocity")
         if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
-        located = await self.locate()
-        duration_limit = self._retained_pulse_limit(axis, located)
-        if duration_seconds > MAXIMUM_NAVIGATION_PULSE_SECONDS and (
-                not self._bidirectional_response_qualified(axis) or duration_seconds > duration_limit):
-            raise PanoramaCaptureError("visual_response_unavailable")
-        target = _rotation_basis(located["rotation_matrix"])[:, 2]
-        before = self._error(target, located)
-        amount = direction * duration_seconds
-        self.scanner.checkpoint["navigation_step"] = {"kind": "velocity_qualification",
-            "response_qualified": False, "axis": axis, "speed": speed, "direction": direction,
-            "qualified_duration_limit_seconds": duration_limit,
-            "response_before": _response_frame_observation(located, self.scanner.last_frame)}
-        await self._pulse(axis, amount, speed=speed)
+        for attempt in range(2):
+            located = await self.locate()
+            duration_limit = self._retained_pulse_limit(axis, located)
+            if duration_seconds > MAXIMUM_NAVIGATION_PULSE_SECONDS and (
+                    not self._bidirectional_response_qualified(axis) or duration_seconds > duration_limit):
+                raise PanoramaCaptureError("visual_response_unavailable")
+            target = _rotation_basis(located["rotation_matrix"])[:, 2]
+            before = self._error(target, located)
+            amount = direction * duration_seconds
+            self.scanner.checkpoint["navigation_step"] = {"kind": "velocity_qualification",
+                "response_qualified": False, "axis": axis, "speed": speed, "direction": direction,
+                "qualified_duration_limit_seconds": duration_limit,
+                "response_before": _response_frame_observation(located, self.scanner.last_frame)}
+            try:
+                await self._pulse(axis, amount, speed=speed)
+                break
+            except _ExpiredQualifiedFrame as error:
+                if attempt == 1 or self.scanner.physical_state != "stopped":
+                    raise
+                # A pretransport expiry must reobserve the baseline, not learn from an old view.
+                self.scanner.last_frame = await self._renew_localization_frame(error)
         after = await self.locate()
         self.trace[-1]["response_after"] = _response_frame_observation(after, self.scanner.last_frame)
         updated = self._error(target, after)

@@ -817,6 +817,45 @@ def test_ptz_controller_faults_closed_and_emergency_stop_recovers(tmp_path: Path
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure", ["timeout", "device_fault"])
+def test_emergency_stop_logs_classified_failure_without_transport_secrets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: str,
+) -> None:
+    async def scenario() -> None:
+        class FailedStop(_Transport):
+            async def execute(self, **kwargs: Any) -> dict[str, Any]:
+                self.calls.append(dict(kwargs))
+                if failure == "timeout":
+                    await asyncio.Event().wait()
+                raise OnvifError("SOAP Fault at http://private-user:private-password@camera")
+
+        transport = FailedStop()
+        controller, _, _ = _controller(tmp_path, transport=transport)
+        controller._stop_command_timeout_s = 0.1
+        with pytest.raises(PtzControlError):
+            await controller.emergency_stop(camera_id="wide")
+        snapshot = await controller.snapshot(camera_id="wide")
+        assert snapshot["state"] == "fault"
+        assert snapshot["geometry_safe"] is False
+        assert len(transport.calls) == 1
+        records = [record for record in caplog.records if record.message.startswith("PTZ Stop failed:")]
+        assert len(records) == 1
+        record = records[0]
+        code, stage, elapsed, timeout = record.args
+        assert code == (
+            "transport_timeout" if failure == "timeout" else "onvif_fault"
+        )
+        assert stage == (
+            "command_dispatch" if failure == "timeout" else "device_response"
+        )
+        assert elapsed >= 0
+        assert timeout == 0.1
+        assert record.exc_info is None
+        assert "private-password" not in repr(record.__dict__)
+
+    asyncio.run(scenario())
+
+
 class _HttpFailure(RuntimeError):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)

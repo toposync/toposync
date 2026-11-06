@@ -4,6 +4,7 @@ import asyncio
 import errno
 import inspect
 import json
+import logging
 import math
 import os
 import time
@@ -32,6 +33,7 @@ _ALLOWED_COMMANDS = {"goto_preset", "absolute_move", "relative_move", "continuou
 _COMMAND_RESULT_LIMIT = 256
 _PERSISTED_COMMAND_ID_LIMIT = 4096
 _COMMAND_ID_MAX_LENGTH = 128
+_LOGGER = logging.getLogger(__name__)
 
 
 class PtzFailureCode(StrEnum):
@@ -1907,16 +1909,27 @@ class PtzController:
         }
         if transport_binding is not None:
             execute_kwargs["transport_context"] = transport_binding.context
-        raw = self._execute_command(**execute_kwargs)
-        value = await asyncio.wait_for(
-            raw if inspect.isawaitable(raw) else _as_awaitable(raw),
-            timeout=self._stop_command_timeout_s,
-        )
-        payload = dict(value) if isinstance(value, dict) else {"ok": True}
-        payload.setdefault("ok", True)
-        if not bool(payload.get("ok")):
-            raise PtzControlError(str(payload.get("error") or "PTZ stop failed"))
-        return payload
+        started = self._monotonic()
+        try:
+            raw = self._execute_command(**execute_kwargs)
+            value = await asyncio.wait_for(
+                raw if inspect.isawaitable(raw) else _as_awaitable(raw),
+                timeout=self._stop_command_timeout_s,
+            )
+            payload = dict(value) if isinstance(value, dict) else {"ok": True}
+            payload.setdefault("ok", True)
+            if not bool(payload.get("ok")):
+                raise PtzControlError(str(payload.get("error") or "PTZ stop failed"))
+            return payload
+        except Exception as error:
+            code, stage = _classify_execution_failure(error)
+            # Transport exceptions may contain credentials; log only classified evidence.
+            _LOGGER.warning(
+                "PTZ Stop failed: %s/%s after %.3fs (timeout %.3fs)",
+                code.value, stage.value, self._monotonic() - started,
+                self._stop_command_timeout_s,
+            )
+            raise
 
     @staticmethod
     def _stop_is_current_locked(

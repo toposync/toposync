@@ -9250,6 +9250,26 @@ class _Scan:
                         await self._validate_return(reference, self.last_frame, maximum_error_pixels=maximum_error_pixels)
                     if self.physical_state == "restored":
                         return
+            if self.checkpoint.get("return_correction_state") == "rejected":
+                from .panorama_navigation import correct_reference, observed_return_requalification
+
+                await self._confirm_stop()
+                if self.physical_state != "stopped":
+                    raise PanoramaCaptureError("stop_unconfirmed")
+                initial_comparison = await self._validate_return(reference, self.last_frame,
+                    maximum_error_pixels=maximum_error_pixels)
+                if self.physical_state == "restored":
+                    return
+                if observed_return_requalification(self, initial_comparison) is None:
+                    return_issue = {"code": "return_framing_unconfirmed", "reason": "return_correction_previously_rejected"}
+                    return
+                # Keep the observed residual: another native recall would invalidate this local evidence.
+                result = await correct_reference(self, reference, {"frame": self.last_frame},
+                    maximum_error_pixels=maximum_error_pixels, direction_provider=direction_provider)
+                await self._validate_return(reference, result["frame"], maximum_error_pixels=maximum_error_pixels)
+                if self.physical_state != "restored":
+                    return_issue = {"code": "return_framing_unconfirmed"}
+                return
             target = (
                 {axis: self.saved_return[axis] for axis in ("pan", "tilt")}
                 if self.saved_return.get("kind") == "absolute"

@@ -765,6 +765,89 @@ def _startup_pulse_seconds(error: np.ndarray, observed_delta: np.ndarray,
     return float(np.clip(duration, MINIMUM_CONTINUOUS_PULSE_SECONDS, limit))
 
 
+def observed_return_requalification(scanner: _Scan, comparison: dict) -> dict | None:
+    """One exact observed pulse after a shorter correction under-responded.
+
+    A deliberate recovery may remeasure this finite command, not resurrect its
+    rejected derivative. The original command ledger and four-command budget remain.
+    """
+    checkpoint = scanner.checkpoint
+    trace = checkpoint.get("return_corrections", [])
+    commands = checkpoint.get("return_correction_commands", [])
+    measurement = _visual_measurement(comparison)
+    if (checkpoint.get("return_correction_state") != "rejected"
+            or getattr(scanner, "physical_state", None) != "stopped"
+            or scanner.capabilities.get("velocity_supported") is not True
+            or not isinstance(trace, list) or not isinstance(commands, list)
+            or not 3 <= len(trace) <= len(commands) < MAXIMUM_RETURN_CORRECTIONS
+            or _return_history_failure(trace, commands) is not None
+            or measurement is None or measurement[0] < .85
+            or not 3 < measurement[1] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+            or comparison.get("support_scope") != "distributed_scene"):
+        return None
+    first, second, weak = trace[-3:]
+    epoch = weak.get("return_epoch")
+    current_epoch = checkpoint.get("return_epoch")
+    if (not isinstance(epoch, str) or not epoch or not isinstance(current_epoch, str) or not current_epoch
+            or current_epoch == epoch
+            or weak.get("reason") != "visual_response_unavailable" or weak.get("response_qualified") is not False
+            or weak.get("kind") != "correction" or any(item.get("requalification") for item in trace)
+            or any(type(item.get("correction_command_index")) is not int
+                   or item["correction_command_index"] != index for index, item in enumerate(trace, 1))
+            or any(item.get("response_qualified") is not True for item in trace[:-1])):
+        return None
+    try:
+        axis, amount, speed = first["axis"], first["amount"], first["velocity"]
+        error = np.asarray(measurement[2:])
+        deltas = []
+        for index, item in enumerate((first, second, weak)):
+            before, after = np.asarray(item["before_shift"], float), np.asarray(item["after_shift"], float)
+            if (item.get("return_epoch") != epoch or item.get("axis") != axis
+                    or item.get("velocity") != speed or item.get("modality") != "visual_continuous"
+                    or item.get("verified") is not True or item.get("before_match_verified") is not True
+                    or item.get("match_verified") is not True or item.get("state") != "observed"
+                    or before.shape != (2,) or after.shape != (2,)
+                    or not np.isfinite([*before, *after, item["amount"], speed,
+                        item["before_pixels"], item["after_pixels"], item["before_overlap"], item["after_overlap"]]).all()
+                    or min(item["before_overlap"], item["after_overlap"]) < .85
+                    or item["after_pixels"] >= item["before_pixels"] - .25
+                    or np.linalg.norm(after) >= np.linalg.norm(before)):
+                return None
+            if index < 2 and (item["amount"] != amount or item["pulse_seconds"] != abs(amount)
+                    or item.get("reason") is not None):
+                return None
+            deltas.append(after - before)
+        if (axis not in {"pan", "tilt"} or scanner.capabilities.get("axes", {}).get(axis) is not True
+                or speed not in FINE_CONTINUOUS_SPEEDS
+                or not MINIMUM_CONTINUOUS_PULSE_SECONDS <= abs(weak["amount"]) < abs(amount) <= .15
+                or np.sign(weak["amount"]) != np.sign(amount)
+                or not .5 <= np.linalg.norm(deltas[-1]) < MINIMUM_QUALIFIED_RESPONSE_PIXELS
+                or np.linalg.norm(error - np.asarray(weak["after_shift"])) > CORRECTION_PRECONDITION_PIXELS
+                or abs(measurement[1] - weak["after_pixels"]) > CORRECTION_PRECONDITION_PIXELS):
+            return None
+        identities = [frame_identity(item.get("expected_frame_evidence")) for item in (first, second, weak)]
+        if (any(identity is None for identity in identities)
+                or len(set(identities)) != 3
+                or frame_identity(first.get("after_frame_evidence")) != identities[1]
+                or frame_identity(second.get("after_frame_evidence")) != identities[2]):
+            return None
+        movement = _visual_measurement(weak.get("motion_match", {}))
+        if movement is None or movement[0] < .85 or not .5 <= movement[1] < 2.5:
+            return None
+        norms = [float(np.linalg.norm(delta)) for delta in deltas[:2]]
+        predicted = [float(np.linalg.norm(error + delta)) for delta in deltas[:2]]
+        if (min(norms) < 2 or max(norms) > min(norms) * 2
+                or any(float(delta @ deltas[-1]) <= 0 for delta in deltas[:2])
+                or max(predicted) + CORRECTION_PRECONDITION_PIXELS >= np.linalg.norm(error) * .8):
+            return None
+        return {"axis": axis, "amount": amount, "velocity": speed,
+                "sample_commands": [first["correction_command_index"], second["correction_command_index"]],
+                "rejected_command": weak["correction_command_index"], "previous_epoch": epoch,
+                "predicted_errors_pixels": predicted}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _continuous_pulse_plan(
     response: np.ndarray, error: np.ndarray, requested_amount: float,
     *, measured_speed: float = DEFAULT_CONTINUOUS_PULSE_SPEED,
@@ -3057,6 +3140,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         else "stopped"
     )
     model_loaded = False
+    requalification = None
     for _ in range(remaining_corrections):
         comparison = await _return_match(scanner, reference, result["frame"]["image"], matcher=_match)
         measurement = _visual_measurement(comparison)
@@ -3072,25 +3156,19 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             )
             break
         if not model_loaded:
+            requalification = observed_return_requalification(scanner, comparison)
             small_probe = (trace[-1] if trace and _small_return_probe(trace[-1], return_epoch)
                 and sum(_small_return_probe(item, return_epoch) for item in trace) == 1
                 and getattr(scanner, "physical_state", None) == "stopped"
                 and np.linalg.norm(np.asarray(trace[-1]["after_shift"]) - np.asarray(measurement[2:])) <= 1
                 else None)
-            (
-                responses,
-                response_directions,
-                response_speeds,
-                resume_failure,
-            ) = (
-                _persisted_return_responses(
-                    trace,
-                    measurement,
-                    return_epoch=return_epoch,
-                )
-                if history_failure is None
-                else ({}, {}, {}, history_failure)
-            )
+            if requalification is not None:
+                responses, response_directions, response_speeds, resume_failure = {}, {}, {}, None
+            elif history_failure is not None:
+                responses, response_directions, response_speeds, resume_failure = {}, {}, {}, history_failure
+            else:
+                responses, response_directions, response_speeds, resume_failure = _persisted_return_responses(
+                    trace, measurement, return_epoch=return_epoch)
             model_loaded = True
             if resume_failure is not None:
                 scanner.checkpoint["return_correction_resume"] = {
@@ -3101,11 +3179,11 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 terminal_state = "resume_unavailable"
                 break
             scanner.checkpoint["return_correction_resume"] = {
-                "state": "verified" if responses else "not_required",
+                "state": "requalifying" if requalification is not None else "verified" if responses else "not_required",
                 "axes": sorted(responses),
                 "return_epoch": return_epoch,
             }
-            if previous_state in {"failed", "rejected", "resume_unavailable"} and not (
+            if requalification is None and previous_state in {"failed", "rejected", "resume_unavailable"} and not (
                     previous_state == "rejected" and small_probe is not None):
                 terminal_state = "resume_unavailable"
                 scanner.checkpoint["return_correction_resume"].update(
@@ -3140,7 +3218,9 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         # probing another unknown sign. This is coordinate descent over the
         # observed local Jacobian and prevents a sequence of unrelated blind
         # pulses such as pan+, tilt+.
-        if known:
+        if requalification is not None:
+            axis, amount, command_kind = requalification["axis"], requalification["amount"], "observed_pulse_requalification"
+        elif known:
             try:
                 # A single measured probe establishes direction only.  Do not
                 # extrapolate it into a larger pulse until a second observed
@@ -3215,14 +3295,15 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             break
         direction = 1 if amount > 0 else -1
         measured_direction = axis in responses and response_directions[axis] == direction
-        if not measured_direction:
+        if not measured_direction and requalification is None:
             # Reversing an axis requires its own short observation; do not apply
             # the gain measured in the other direction to a larger correction.
             amount = direction * identification_seconds
             if command_kind not in {"outbound_inverse_probe", "outbound_direction_probe"}:
                 command_kind = "direction_probe" if axis in responses else "probe"
         pulse_seconds = abs(amount)
-        pulse_speed = response_speeds[axis] if measured_direction else DEFAULT_CONTINUOUS_PULSE_SPEED
+        pulse_speed = (requalification["velocity"] if requalification is not None else
+                       response_speeds[axis] if measured_direction else DEFAULT_CONTINUOUS_PULSE_SPEED)
         effective_amount = amount
         velocity_probe = False
         initial_fine_probe = bool(
@@ -3310,6 +3391,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             "match_verified": False,
             "response_qualified": False,
             "state": "planned",
+            **({"requalification": requalification} if requalification is not None else {}),
         }
         _append_return_correction_command(
             scanner.checkpoint,
@@ -3481,6 +3563,10 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             await persist()
         if observed_displacement <= maximum_error_pixels:
             terminal_state = "complete"
+            break
+        if requalification is not None:
+            entry["reason"] = "return_requalification_not_arrived"
+            terminal_state = "rejected"
             break
     else:
         if remaining_corrections:

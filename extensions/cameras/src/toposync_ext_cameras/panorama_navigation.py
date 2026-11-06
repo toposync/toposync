@@ -1432,7 +1432,7 @@ class VisualNavigator:
             * ANALYSIS_WIDTH / self.localizer.lens["width"]))
 
     async def approach_reference(
-        self, destination: dict, ray: Any, *, purpose: Literal["destination", "approach"] = "destination",
+        self, destination: dict, ray: Any, *, purpose: Literal["destination", "approach", "recall"] = "destination",
     ) -> dict:
         """Observe a native point; only a destination needs its centre refined.
 
@@ -1440,7 +1440,7 @@ class VisualNavigator:
         existing finally/Stop path. A native receipt is never arrival evidence.
         """
         self.scanner._check()
-        if purpose not in {"destination", "approach"}:
+        if purpose not in {"destination", "approach", "recall"}:
             raise PanoramaCaptureError("native_reference_purpose_invalid")
         target = np.asarray(ray, dtype=float)
         if target.shape != (3,) or not np.isfinite(target).all() or not np.isclose(np.linalg.norm(target), 1):
@@ -1525,6 +1525,7 @@ class VisualNavigator:
             step["native_optical_validation"] = deepcopy(optical_validation)
         native_commands = self.commands
         step.update(native_measurement=deepcopy(measurement),
+                    native_rotation_matrix=deepcopy(located.get("rotation_matrix")),
                     native_capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
                     refinement_commands=0)
         if purpose == "destination" and error > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
@@ -1564,7 +1565,7 @@ class VisualNavigator:
                 await self.scanner._persist()
                 raise
         self.scanner._check()
-        if purpose == "approach":
+        if purpose in {"approach", "recall"}:
             if self.scanner.physical_state != "stopped":
                 raise PanoramaCaptureError("stop_unconfirmed")
             if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:

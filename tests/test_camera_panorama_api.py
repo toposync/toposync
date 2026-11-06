@@ -1473,7 +1473,7 @@ def test_configuration_summary_reuses_active_validity_without_device_reads(envir
     assert before == (len(controller.commands), controller.snapshot_calls)
 
 
-def test_native_preparation_rejects_unbound_reference_before_any_motion(environment):
+def test_retired_native_preparation_never_dispatches_motion(environment):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     client, controller, service = environment
@@ -1482,7 +1482,8 @@ def test_native_preparation_rejects_unbound_reference_before_any_motion(environm
         _context=AsyncMock(return_value=({}, {}, {})))
     response = client.post(BASE + "/native-reference", json={"preparation_id": "b" * 32,
                            "source_id": "main", "artifact_id": "a" * 32, "revision": 1})
-    assert response.status_code == 409
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == "native_reference_retired"
     assert controller.commands == [] and controller.snapshot_calls == 0
 
 

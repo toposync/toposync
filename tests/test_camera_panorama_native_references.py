@@ -9,7 +9,6 @@ import numpy as np
 from fastapi import HTTPException
 
 from toposync_ext_cameras.panorama import PanoramaService, PrepareNativeReference
-from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
 
 
 @asynccontextmanager
@@ -38,162 +37,83 @@ def environment(tmp_path):
     return service, binding, body, path
 
 
-@pytest.mark.parametrize("fault", [None, "geometry", "source", "moving", "unobserved", "owner", "zoom", "invalid_measurement", "bad_ray"])
-def test_persisted_reference_is_bound_to_geometry_and_observed_arrival(tmp_path, fault):
+@pytest.mark.parametrize("fault", [None, "profile", "source", "disabled", "geometry", "legacy_only"])
+def test_navigation_consumes_current_source_catalog_only(tmp_path, fault):
+    from copy import deepcopy
+    from toposync_ext_cameras.navigation_points import NavigationPointStore
+    from toposync_ext_cameras.panorama_points import PanoramaPointsService
     service, binding, body, path = environment(tmp_path)
-    record = {"schema_version": 1, "revision": 1, "id": body.preparation_id, "camera_id": "camera", "source_id": "main",
-              "artifact_id": binding["id"], "artifact_revision": 1, "geometry": binding["geometry"],
-              "source_identity": binding["source_identity"], "status": "ready", "physical_state": "stopped",
-              "validation": {"state": "observed", "measurement": {"center_error_pixels": 1.2}},
-              "ray": [0, 0, 1], "destination": {"role": "reference", "owner_id": f"native-{body.preparation_id}",
-                                               "preserve_zoom": True}}
-    if fault == "geometry":
-        record["geometry"] = {"model_digest": "old"}
-    if fault == "source":
-        record["source_id"] = "other"
-    if fault == "moving":
-        record["physical_state"] = "moving"
-    if fault == "unobserved":
-        record["validation"]["state"] = "pending"
-    if fault == "invalid_measurement":
-        record["validation"]["measurement"] = []
-    if fault == "owner":
-        record["destination"]["owner_id"] = "acquisition"
-    if fault == "zoom":
-        record["destination"]["preserve_zoom"] = False
-    if fault == "bad_ray":
-        record["ray"] = [0, 0, 0]
-    service._atomic(path, record)
-    assert bool(service.native_references("camera", "main", binding)) == (fault is None)
-    if fault is None:
-        service.invalidate_native_reference(record, "return_preset_changed")
-        assert not service.native_references("camera", "main", binding)
-        assert service._read(path)["revision"] == 2
+    source = {"id": "main", "enabled": True, "origin": {"profile_token": "profile"}}
+    points = object.__new__(PanoramaPointsService)
+    points.store = NavigationPointStore(tmp_path / "points")
+    service.app.state.camera_panorama_points = points
+    bound = points.point_binding(source, binding)
+    state = points.store.snapshot("camera")
+    state["points"][body.preparation_id] = {
+        "id": body.preparation_id, "revision": 1, "status": "ready", "profile_tokens": ["profile"],
+        "resource": {"present": True},
+        "destination": {"kind": "preset", "preset_token": "private", "preserve_zoom": True},
+        "bindings": {"main": {**bound, "status": "ready", "evidence": {
+            "state": "observed", "physical_state": "stopped", "departure_observed": True,
+            "return_observed": True, "measurement": {"center_error_pixels": 2},
+            "native_rotation_matrix": np.eye(3).tolist()}}}}
+    if fault == "legacy_only":
+        service._atomic(path, {"status": "ready", **deepcopy(state["points"][body.preparation_id])})
+        state["points"].clear()
+    points.store._write(state)
+    if fault == "profile":
+        source["origin"]["profile_token"] = "changed"
+    elif fault == "source":
+        source["id"] = "other"
+    elif fault == "disabled":
+        source["enabled"] = False
+    elif fault == "geometry":
+        binding["geometry"] = {"model_digest": "changed"}
+    references = service.native_references("camera", "main", binding, source=source)
+    assert bool(references) == (fault is None)
+    if references:
+        service.invalidate_native_reference(references[0], "visual_native_reference_unconfirmed")
+        assert not service.native_references("camera", "main", binding, source=source)
+        assert points.store.snapshot("camera")["points"][body.preparation_id]["revision"] == 2
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fault", [None, "recall", "stop", "stop_exception", "journal", "stationary", "cancel_before_acquire", "cancel_after_create"])
-async def test_preparation_publishes_only_observed_reference_and_does_not_retry_creation(tmp_path, monkeypatch, fault):
-    import toposync_ext_cameras.panorama_scan as scan_module
-    import toposync_ext_cameras.panorama_navigation as navigation_module
-    service, binding, body, path = environment(tmp_path)
-    events = []
-
-    class Camera:
-        async def discover(self):
-            if fault == "cancel_before_acquire":
-                assert (await service.stop_native_reference(None, "camera", body))["status"] == "stopping"
-            return {"motion_automation": {"auto_tracking": False, "automatic_return": False}}
-
-        async def acquire(self):
-            events.append("acquire")
-
-        async def save_return(self, role, *, preserve_zoom, before_create):
-            pending = {"kind": "pending_preset", "role": role, "owner_id": f"native-{body.preparation_id}",
-                       "preserve_zoom": preserve_zoom}
-            await before_create(pending)
-            assert service._read(path)["destination"] == pending
-            if fault == "journal":
-                raise OSError("Device call never dispatched")
-            events.append("create")
-            if fault == "cancel_after_create":
-                await service.stop_native_reference(None, "camera", body)
-            return {**pending, "kind": "preset", "preset_token": "owned"}
-
-        def pending_return_destinations(self):
-            return []
-
-        async def remove_return(self, destination):
-            events.append("remove")
-
-        async def close(self):
-            events.append("close")
-
-    class Scanner:
-        def __init__(self, *args):
-            self.acquired = False
-            self.physical_state = "unknown"
-            self.cancelled = args[3]
-
-        def _check(self):
-            if self.cancelled():
-                raise scan_module._Stopped
-
-        async def _stop(self):
-            return True
-
-        async def _reference_window(self):
-            self._check()
-            return {}
-
-        async def _confirm_stop(self, **kwargs):
-            if fault == "stop_exception":
-                raise PanoramaCaptureError("stop_unconfirmed")
-            self.physical_state = "stop_unconfirmed" if fault == "stop" else "stopped"
-
-    class Navigator:
-        def __init__(self, *args, **kwargs):
-            self.commands = 0
-            self.trace = []
-
-        async def locate(self):
-            return {"rotation_matrix": np.eye(3).tolist()}
-
-        async def _pulse(self, axis, amount):
-            assert axis == "pan" and amount == .24
-            self.commands += 1
-
-        async def _target_measurement(self, ray, located):
-            return {"center_error_pixels": 1. if fault == "stationary" else 20.}
-
-        async def approach_reference(self, destination, ray):
-            self.commands += 1
-            if fault == "recall":
-                raise PanoramaCaptureError("visual_native_reference_unconfirmed")
-            arrival = {"state": "observed", "measurement": {"center_error_pixels": 1.2}}
-            self.trace.append(arrival)
-            return arrival
-
-    monkeypatch.setattr(scan_module, "_Scan", Scanner)
-    monkeypatch.setattr(navigation_module, "VisualNavigator", Navigator)
-    service.camera_factory = lambda **kwargs: Camera()
-    if fault in {"cancel_before_acquire", "cancel_after_create"}:
-        assert (await service.prepare_native_reference(None, "camera", body))["status"] == "interrupted"
-        record = service._read(path)
-        assert record["status"] == "unverified" and record["commands"] == 0
-        assert not service._native_preparations and not service.cancelled
-        if fault == "cancel_before_acquire":
-            assert events == ["close"]
-        else:
-            assert events == ["acquire", "create", "remove", "close"]
-            assert record["physical_state"] == "stopped" and record["cleanup_confirmed"]
-    elif fault:
-        with pytest.raises((PanoramaCaptureError, OSError)):
-            await service.prepare_native_reference(None, "camera", body)
-        assert service._read(path)["status"] == "unverified"
-        if fault in {"recall", "stop", "stop_exception"}:
-            assert service._read(path)["recovery_pending"] and "remove" not in events
-        if fault == "stationary":
-            assert not service._read(path)["recovery_pending"] and "remove" in events
-        assert not service.native_references("camera", "main", binding)
-        with pytest.raises(HTTPException):
-            await service.prepare_native_reference(None, "camera", body)
-    else:
-        assert (await service.prepare_native_reference(None, "camera", body))["status"] == "ready"
-        assert service.native_references("camera", "main", binding)
-        assert (await service.prepare_native_reference(None, "camera", body))["reused"] is True
-        assert events.count("create") == 1
-        assert (await service.remove_native_reference(None, "camera", body))["status"] == "retired"
-        assert not service.native_references("camera", "main", binding)
-    assert events[-1] == "close"
-
-
-@pytest.mark.anyio
-async def test_acquisition_cannot_implicitly_create_reference_resources(tmp_path):
+@pytest.mark.parametrize("generated", [False, True])
+async def test_retired_preparation_never_creates_or_modifies_resources(tmp_path, generated):
     service, _, body, path = environment(tmp_path)
+    service.camera_factory = lambda **kwargs: pytest.fail("Retired preparation contacted hardware")
+    record = {"status": "unverified", "recovery_pending": True}
+    service._atomic(path, record)
     with pytest.raises(HTTPException) as denied:
-        await service.prepare_native_reference(None, "camera", body, generated_job={"id": "c" * 32})
-    assert denied.value.status_code == 410 and not path.exists()
+        await service.prepare_native_reference(None, "camera", body,
+            **({"generated_job": {"id": "c" * 32}} if generated else {}))
+    assert denied.value.status_code == 410
+    assert service._read(path) == record
+    assert not service._native_preparations
+
+
+@pytest.mark.parametrize("pending", ["job", "recovery", "applying", "uncertain", "applied"])
+def test_navigation_blocks_pending_preparation_or_configuration(tmp_path, pending):
+    from toposync_ext_cameras.navigation_points import NavigationPointStore
+    from toposync_ext_cameras.panorama_points import PanoramaPointsService
+    service, binding, _, _ = environment(tmp_path)
+    points = object.__new__(PanoramaPointsService)
+    points.store = NavigationPointStore(tmp_path / "points")
+    service.app.state.camera_panorama_points = points
+    state = points.store.snapshot("camera")
+    if pending in {"job", "recovery"}:
+        state["jobs"]["job"] = {"status": "running" if pending == "job" else "completed", "items": [],
+            "recovery": None if pending == "job" else {"state": "returned", "cleanup_confirmed": False}}
+    else:
+        state["applications"]["application"] = {"source_id": "other", "status": pending}
+    points.store._write(state)
+    source = {"id": "main", "enabled": True}
+    if pending == "applied":
+        assert service.native_references("camera", "main", binding, source=source) == []
+    else:
+        with pytest.raises(HTTPException) as denied:
+            service.native_references("camera", "main", binding, source=source)
+        assert denied.value.detail["code"] == "point_preparation_busy"
 
 
 @pytest.mark.anyio
@@ -211,7 +131,7 @@ async def test_preparation_catalog_tracks_live_ownership_and_hides_device_detail
         service.cancelled.add(f"native-{body.preparation_id}")
     result = await service.list_native_references(None, "camera", "main", binding["id"], 1)
     if state == "foreign":
-        assert result == {"references": []}
+        assert result == {"references": [], "retired": True}
         with pytest.raises(HTTPException):
             await service.stop_native_reference(None, "camera", body)
         assert not service.cancelled

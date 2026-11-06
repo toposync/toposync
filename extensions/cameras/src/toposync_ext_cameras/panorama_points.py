@@ -260,7 +260,10 @@ class PanoramaPointsService:
 
     def blocks_camera(self, camera_id: str) -> bool:
         from .navigation_points import _blocks_motion
-        return any(_blocks_motion(job) for job in self.store.snapshot(camera_id)["jobs"].values())
+        state = self.store.snapshot(camera_id)
+        return (any(_blocks_motion(job) for job in state["jobs"].values())
+                or any(application["status"] in {"applying", "uncertain"}
+                       for application in state.get("applications", {}).values()))
 
     def ensure_camera_available(self, camera_id: str) -> None:
         if self.blocks_camera(camera_id):

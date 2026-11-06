@@ -316,6 +316,58 @@ class NavigationPointStore:
         with self._lock:
             return deepcopy(self._read(camera_id))
 
+    def prepared_references(self, camera_id: str, source_id: str, binding: dict) -> list[dict]:
+        """Project prepared views; callers still own motion admission and dispatch."""
+        from .processing.panorama_mapping import _rotation_basis
+        from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+
+        references = []
+        for point in self.snapshot(camera_id)["points"].values():
+            linked = point.get("bindings", {}).get(source_id)
+            destination = point.get("destination")
+            if (not linked or linked.get("status") != "ready" or not destination
+                    or destination["kind"] not in {"absolute", "preset"}
+                    or any(linked.get(key) != value for key, value in binding.items())
+                    or not _resource_matches_binding(point, binding)
+                    or point.get("resource") and point["resource"].get("present") is not True):
+                continue
+            evidence = linked.get("evidence") or {}
+            measurement = evidence.get("measurement") or {}
+            error = measurement.get("center_error_pixels") if isinstance(measurement, dict) else None
+            if (evidence.get("state") != "observed" or evidence.get("physical_state") != "stopped"
+                    or evidence.get("departure_observed") is not True or evidence.get("return_observed") is not True
+                    or evidence.get("purpose") == "approach" or evidence.get("verified") is False
+                    or evidence.get("arrival_verified") is False or not _finite(error)
+                    or not 0 <= error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+                    or destination.get("preserve_zoom") is not True):
+                continue
+            rotation = evidence.get("native_rotation_matrix")
+            try:
+                ray = _rotation_basis(rotation)[:, 2].tolist()
+            except (TypeError, ValueError):
+                continue
+            references.append({"id": point["id"], "camera_id": camera_id, "source_id": source_id,
+                               "revision": point["revision"], "binding": deepcopy(binding),
+                               "destination": destination, "rotation_matrix": rotation, "ray": ray})
+        return references
+
+    def invalidate_reference(self, reference: dict, reason: str) -> bool:
+        """A delayed failure cannot invalidate a newer observation or another source."""
+        with self._lock:
+            state = self._read(reference["camera_id"])
+            point = state["points"].get(reference["id"])
+            linked = (point or {}).get("bindings", {}).get(reference["source_id"])
+            if (not point or point["revision"] != reference["revision"] or not linked
+                    or any(linked.get(key) != value for key, value in reference["binding"].items())
+                    or point.get("destination") != reference["destination"]):
+                return False
+            linked.update(status="needs_revalidation", reason=reason)
+            point["revision"] += 1
+            if not any(item.get("status") == "ready" for item in point["bindings"].values()):
+                point["status"] = "needs_revalidation"
+            self._write(state)
+            return True
+
     def merge_inventory(self, camera_id: str, nodes: list[dict]) -> dict:
         """Only complete reads can establish disappearance; names never grant ownership."""
         with self._lock:

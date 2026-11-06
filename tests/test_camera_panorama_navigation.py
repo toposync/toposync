@@ -277,7 +277,7 @@ def test_native_visual_optics_require_the_bound_model_and_current_qualified_imag
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("purpose", ["destination", "approach", "invalid"])
+@pytest.mark.parametrize("purpose", ["destination", "approach", "recall", "invalid"])
 @pytest.mark.parametrize("error", [1, 20])
 def test_native_intermediate_keeps_observed_offset_without_refining_its_centre(purpose, error):
     import time
@@ -296,12 +296,14 @@ def test_native_intermediate_keeps_observed_offset_without_refining_its_centre(p
 
         scanner._move = move
         navigator = VisualNavigator(scanner, None, maximum_commands=3)
-        navigator.locate = AsyncMock(return_value={"status": "localized"})
+        located = {"status": "localized", "rotation_matrix": np.eye(3).tolist()}
+        navigator.locate = AsyncMock(return_value=located)
         navigator._target_measurement = AsyncMock(return_value={"center_error_pixels": error})
 
         async def refine(ray, **options):
             assert options == {"maximum_error_pixels": MAXIMUM_LIVE_CENTER_ERROR_PIXELS}
             navigator._reserve_command()
+            located["rotation_matrix"][1][1] = located["rotation_matrix"][2][2] = -1
             scanner.last_frame = {**frame, "capture_evidence": {"sequence": 2}}
             return {"kind": "visual_aim_verified", "verified": True, "target_ray": ray.tolist(),
                     "capture_evidence": scanner.last_frame["capture_evidence"], "measurement": {"center_error_pixels": 1}}
@@ -320,6 +322,9 @@ def test_native_intermediate_keeps_observed_offset_without_refining_its_centre(p
         assert result["purpose"] == purpose
         assert result["verified"] == result["arrival_verified"] == (purpose == "destination")
         assert result["native_measurement"]["center_error_pixels"] == error
+        assert result["native_rotation_matrix"] == np.eye(3).tolist()
+        assert (located["rotation_matrix"] != result["native_rotation_matrix"]) is refined
+        assert result["native_capture_evidence"] == frame["capture_evidence"]
         assert result["measurement"]["center_error_pixels"] == (1 if refined else error)
         assert result["refinement_commands"] == navigator.aim.await_count == int(refined)
         assert camera.return_to.await_count == 1

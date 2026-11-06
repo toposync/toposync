@@ -178,7 +178,8 @@ class Navigator:
         await self.scanner.camera.return_to(destination)
         self.departed = False
         return {"state": "observed", "verified": True, "arrival_verified": True, "purpose": "destination",
-                "measurement": {"center_error_pixels": 1}, "native_measurement": {"center_error_pixels": 20}}
+                "measurement": {"center_error_pixels": 1}, "native_measurement": {"center_error_pixels": 20},
+                "native_rotation_matrix": np.eye(3).tolist()}
 
 
 @asynccontextmanager

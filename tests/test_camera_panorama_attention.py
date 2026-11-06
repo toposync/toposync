@@ -127,6 +127,9 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     service._attention_metadata = {}
     service._save = lambda job: None
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     service.localize_frame = AsyncMock(return_value={"status": "localized"})
     if reuse.startswith("continuous_preparation"):
         preparation_started = module.asyncio.Event()
@@ -856,6 +859,9 @@ async def test_supervised_round_trip_is_the_only_qualification_writer(failure, p
     service._authorize = lambda *args, **kwargs: None
     service._job = lambda *args: job
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     service._save = lambda job: None
     service.get_active = AsyncMock(return_value={"job": None if failure == "inactive" else job})
     service._target = lambda job, point: {"ray": [point["x"], point["z"], 1]}
@@ -972,6 +978,9 @@ async def test_passive_attention_preparation_never_acquires_or_captures(monkeypa
     service.camera_factory = Mock(return_value=camera)
     service.root, service.busy, service._attention_metadata = tmp_path, {}, {}
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     if failure == "busy":
         service.busy["camera"] = "navigation"
     if failure == "unqualified":
@@ -1250,6 +1259,9 @@ async def test_return_route_admits_pending_cleanup_only_with_original_image(init
     service._authorize = Mock()
     service._job = Mock(return_value=job)
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     service._public = AsyncMock(return_value={})
     service._visual_operation = AsyncMock(return_value=('verified.jpg', {}))
     operation = service.return_framing(None, 'camera', job['id'], Revision(revision=job['revision']), verify_only=verify_only)
@@ -1404,12 +1416,17 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     service._attention_responses, service._attention_metadata = {}, {}
     service._save = lambda job: None
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     service.localize_frame = AsyncMock(return_value={'status': 'localized', 'rotation_matrix': np.eye(3).tolist()})
     service._localizers = {('artifact', 'geometry'): SimpleNamespace(lens={}, model_digest='a' * 64)}
     service.native_references = Mock(return_value=[reference] if outcome in reference_outcomes else [])
     service.invalidate_native_reference = Mock()
     service._image_write = lambda *args: None
     service._image_url = lambda job, name: name
+    service.reference_localizer = AsyncMock(return_value=SimpleNamespace(compare_reference=Mock(
+        return_value={'verified': False, 'code': 'contextual_matching_unavailable'})))
     if outcome.startswith('contextual_'):
         monkeypatch.setattr(panorama_scan, '_match', lambda *args: {
             'verified': False, 'code': 'insufficient_correspondences'})
@@ -1504,7 +1521,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         assert navigator.approach_reference.await_count == 3
         assert camera.bind_reference_destination.await_count == 3
         assert [call.kwargs['maximum_error_pixels'] for call in navigator.aim.await_args_list] == [12, 12, 12]
-        service.native_references.assert_called_with('camera', 'wide', job['source_panorama'])
+        service.native_references.assert_called_with('camera', 'wide', job['source_panorama'],
+            source={'id': 'wide', 'enabled': True})
     elif outcome in {'reference_binding_failed', 'reference_arrival_failed'}:
         navigator.aim.assert_not_awaited()
         camera.remove_return.assert_not_awaited()
@@ -1686,7 +1704,11 @@ async def test_return_session_reuses_only_bound_causal_directions(monkeypatch, t
     service._attention_responses, service._attention_metadata = {}, {}
     service._save = lambda job: None
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     service.localize_frame = AsyncMock(return_value={'status': 'localized'})
+    localizer.compare_reference = Mock(return_value={'verified': False, 'code': 'contextual_matching_unavailable'})
     service.reference_localizer = AsyncMock(return_value=localizer)
     service._localizers = {('artifact', 'geometry'): localizer}
     service._attention_stopped_control = AsyncMock(return_value=True)
@@ -1788,6 +1810,9 @@ async def test_verify_only_return_remains_pinned_to_the_current_reference():
     service = object.__new__(PanoramaService)
     service.reference_coordinator = SimpleNamespace(hold=hold)
     service._current = AsyncMock()
+    service.native_references = Mock(return_value=[])
+    service.app = SimpleNamespace(state=SimpleNamespace(camera_source_panorama=SimpleNamespace(
+        _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     async def verify(request, current_job, target, **options):
         assert held == [('camera', 'wide')]
         assert current_job is job and target is None and options == {'verify_return_only': True}

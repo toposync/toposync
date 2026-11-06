@@ -124,11 +124,12 @@ class Scan:
         self.physical_state = "stopped"
         return {"frame": self.last_frame, "pose": {}, "stable": True}
 
-    async def _restore(self, *, direction_provider):
+    async def _restore(self, *, direction_provider, maximum_error_pixels=3):
         self._check()
         assert direction_provider.__self__.scanner is self
         assert direction_provider.__func__ is Navigator.return_probe_direction
         self.camera.world["original_returns"] += 1
+        self.camera.world["return_tolerance"] = maximum_error_pixels
         self.camera.world.setdefault("return_epochs", []).append(self.checkpoint.get("return_epoch"))
         await self.camera.return_to(self.saved_return)
         if self.camera.world["fail_original"]:
@@ -249,6 +250,7 @@ async def test_preparation_observes_departure_return_and_original_before_ready(t
     assert result["status"] == "completed", result
     assert result["recovery"]["state"] == "returned" and result["recovery"]["cleanup_confirmed"]
     assert world["departures"] == world["original_returns"] == 1
+    assert world["return_tolerance"] == 12
     point = store.snapshot("camera")["points"][points[0]["id"]]
     assert point["status"] == "ready" and point["destination"]["kind"] == persistence
     assert point["bindings"]["main"]["evidence"]["observed_rotation_matrix"] == np.eye(3).tolist()

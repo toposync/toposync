@@ -244,7 +244,8 @@ class PanoramaPointJobs:
             self._update(job["camera_id"], job["id"], phase="returning_original")
         scanner.saved_return = recovery["destination"]
         scanner.checkpoint.setdefault("initial_path", recovery["reference"]["path"])
-        await scanner._restore(direction_provider=navigator.return_probe_direction)
+        await scanner._restore(maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
+                               direction_provider=navigator.return_probe_direction)
         await scanner._persist()
         if scanner.physical_state != "restored":
             corrections = scanner.checkpoint.get("return_corrections") or [{}]

@@ -3,13 +3,23 @@ export function isExternalMotionEpoch(previous: number | null, next: unknown, co
   return typeof next === 'number' && previous !== null && next !== previous && next !== completed;
 }
 
+export function hasCompletedLiveResult(result: { sequence: number; verified?: boolean; purpose?: string; state?: string } | null | undefined, sequence: number): boolean {
+  return result?.sequence === sequence && (result.verified === true || result.purpose === 'recall' && result.state === 'observed');
+}
+
 export const livePanoramaStyles = `.livePanorama { color: var(--text); height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--bg); box-sizing: border-box; }
 .livePanoramaEmpty { margin: auto; max-width: 440px; padding: 24px; color: var(--muted); text-align: center; }
-.livePanoramaControls { position: absolute; top: 14px; left: 14px; right: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; pointer-events: none; }
+.livePanoramaControls { position: absolute; z-index: 3; top: 14px; left: 14px; right: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; pointer-events: none; }
 .livePanoramaControls .iconButton { pointer-events: auto; }
 .livePanoramaStatus { min-height: 36px; display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panelSolid) 88%, transparent); box-shadow: 0 14px 38px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.10); backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate)); }
+.livePanoramaPresetLayer { position: absolute; inset: 0; overflow: clip; pointer-events: none; z-index: 2; }
+.livePanoramaPreset { position: absolute; z-index: 2; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; display: grid; place-items: center; cursor: pointer; pointer-events: auto; touch-action: manipulation; transform: translate(-50%, -50%); }
+.livePanoramaPreset::after { content: ''; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 1px solid white; background: var(--color-accent, #4fa6ff); box-shadow: 0 0 0 1px #151920; }
+.livePanoramaPreset:hover::after, .livePanoramaPreset:focus-visible::after { width: 12px; height: 12px; }
+.livePanoramaPreset:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -6px; }
+.livePanoramaPreset:disabled { cursor: default; opacity: .5; }
 .livePanoramaStop { margin-left: 4px; }
-.livePanoramaFooter { position: absolute; bottom: 0; left: 0; right: 0; min-height: 48px; display: flex; align-items: center; gap: 12px; padding: 6px 14px; box-sizing: border-box; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--panelSolid) 88%, transparent); backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate)); font-size: 12px; }
+.livePanoramaFooter { position: absolute; z-index: 3; bottom: 0; left: 0; right: 0; min-height: 48px; display: flex; align-items: center; gap: 12px; padding: 6px 14px; box-sizing: border-box; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--panelSolid) 88%, transparent); backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate)); font-size: 12px; }
 .livePanoramaAlert { color: var(--color-warning); }
 .livePanoramaReconnect { margin-left: auto; flex: 0 0 auto; }
 .livePanoramaFloatingPanel { position: absolute; overflow: hidden; border: 1px solid var(--borderStrong); border-radius: 12px; background: color-mix(in srgb, var(--panelSolid) 94%, transparent); box-shadow: 0 16px 42px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.08); backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate)); transition: opacity .16s ease, box-shadow .16s ease; }

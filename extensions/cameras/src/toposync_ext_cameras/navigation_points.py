@@ -347,6 +347,7 @@ class NavigationPointStore:
             except (TypeError, ValueError):
                 continue
             references.append({"id": point["id"], "camera_id": camera_id, "source_id": source_id,
+                               "name": point.get("name") or (point.get("resource") or {}).get("name"),
                                "revision": point["revision"], "binding": deepcopy(binding),
                                "destination": destination, "rotation_matrix": rotation, "ray": ray})
         return references

@@ -31,6 +31,7 @@ function harness() {
     externalMovingRef: { current: false }, setMarker() {}, setError() {},
     setExternalMoving: value => external.push(value), clear: () => cleared.push(true),
     isExternalMotionEpoch: helpers.exports.isExternalMotionEpoch,
+    hasCompletedLiveResult: helpers.exports.hasCompletedLiveResult,
   });
   vm.runInContext(code, context);
   return { context, cleared, external, inspect: () => vm.runInContext('inspect()', context),
@@ -83,6 +84,7 @@ function acceptance() {
   const cleared = [], states = [];
   const context = vm.createContext({
     alive: { current: true }, session: { current: 'session' }, sequence: { current: 1 },
+    hasCompletedLiveResult: helpers.exports.hasCompletedLiveResult,
     stateRef: { current: { session_id: 'session', sequence: 1, moving: false, result: { sequence: 1, verified: true } } },
     observationGeneration: { current: 0 }, pendingTarget: { current: null },
     setMarker() {}, clear: () => cleared.push(true), setState: state => states.push(state),
@@ -165,4 +167,25 @@ test('unconfirmed intent failure remains visible but obsolete failures cannot af
       assert.deepEqual(errors, ['', 'Response connection lost'], kind);
     }
   }
+});
+
+
+test('native recall completion survives late movement and transport failure without claiming centering', async () => {
+  const h = acceptance();
+  h.context.stateRef.current.result = { sequence: 1, verified: false, state: 'observed', purpose: 'recall' };
+  h.accept({ session_id: 'session', sequence: 1, moving: true, result: null });
+  assert.equal(h.states.length, 0);
+  assert.equal(h.context.stateRef.current.result.verified, false);
+  let reject;
+  const errors = [];
+  h.context.api = () => new Promise((resolve, fail) => { reject = fail; });
+  h.context.setError = error => errors.push(error);
+  vm.runInContext(dispatchCode, h.context);
+  vm.runInContext('dispatchIntent({x: .4, y: .5, marker: {x: 40, y: 50}, queuedAt: 0, point_id: "point", point_revision: 1})', h.context);
+  h.accept({ session_id: 'session', sequence: 2, moving: false, result: { sequence: 2, verified: false, state: 'observed', purpose: 'recall' } });
+  const confirmed = h.context.stateRef.current;
+  reject(new Error('Response connection lost'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.context.stateRef.current, confirmed);
+  assert.deepEqual(errors, ['']);
 });

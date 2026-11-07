@@ -164,6 +164,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     if reuse == "cancel_initial_localization":
         service.localize_frame.side_effect = module.asyncio.CancelledError()
     service._localizers = {("artifact", "geometry"): SimpleNamespace(lens=arrival_lens, model_digest="a" * 64)}
+    navigator.localizer = service._localizers[("artifact", "geometry")]
     service._attention_stopped_control = AsyncMock(return_value=True)
     if reuse.startswith("response_"):
         navigator.aim.side_effect = (module.asyncio.CancelledError() if reuse == "response_cancelled"
@@ -1421,6 +1422,7 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
         _context=AsyncMock(return_value=({}, {}, {"id": "wide", "enabled": True})))))
     service.localize_frame = AsyncMock(return_value={'status': 'localized', 'rotation_matrix': np.eye(3).tolist()})
     service._localizers = {('artifact', 'geometry'): SimpleNamespace(lens={}, model_digest='a' * 64)}
+    navigator.localizer = service._localizers[('artifact', 'geometry')]
     service.native_references = Mock(return_value=[reference] if outcome in reference_outcomes else [])
     service.invalidate_native_reference = Mock()
     service._image_write = lambda *args: None

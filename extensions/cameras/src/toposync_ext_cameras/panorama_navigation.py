@@ -1474,17 +1474,29 @@ class VisualNavigator:
         self.pulse_limits.clear()
         self.pulse_capacity.clear()
         transition_estimator = getattr(self.localizer, "calibrated_transition", None)
-        result = await self.scanner._move(
-            lambda: self.scanner.camera.return_to(destination), allow_stationary=True,
-            target={axis: destination[axis] for axis in ("pan", "tilt")}
-            if destination.get("kind") == "absolute" else None,
-            **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
-            **({"stable_frame_observer": self.stable_frame_observer} if self.stable_frame_observer else {}),
-        )
-        elapsed_seconds["movement_observed"] = time.monotonic() - started
-        self.scanner.last_frame = result.get("observation_frame", result["frame"])
-        self.scanner.last_pose = result.get("pose", {})
-        if result.get("stable") is not True or self.scanner.physical_state != "stopped":
+        try:
+            result = await self.scanner._move(
+                lambda: self.scanner.camera.return_to(destination), allow_stationary=True,
+                target={axis: destination[axis] for axis in ("pan", "tilt")}
+                if destination.get("kind") == "absolute" else None,
+                **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
+                **({"stable_frame_observer": self.stable_frame_observer} if self.stable_frame_observer else {}),
+            )
+        except PanoramaCaptureError as failure:
+            if failure.code != "motion_not_observed":
+                raise
+            # A native jump may lose frame overlap; observe its stopped endpoint without another recall.
+            step["transition_observation_error"] = failure.code
+            await self.scanner._confirm_stop(reuse_accepted=True)
+            self.scanner._check()
+            elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
+        else:
+            elapsed_seconds["movement_observed"] = time.monotonic() - started
+            self.scanner.last_frame = result.get("observation_frame", result["frame"])
+            self.scanner.last_pose = result.get("pose", {})
+            if result.get("stable") is not True:
+                raise PanoramaCaptureError("stop_unconfirmed")
+        if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
         # Native telemetry and frame renewal overlap. Visual-only optics are
         # qualified below, never by treating missing telemetry as a fixed lens.

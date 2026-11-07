@@ -124,7 +124,10 @@ def test_direct_reference_defers_already_centred_hint_to_fresh_visual_measuremen
 
 
 @pytest.mark.parametrize("failure", [None, "budget", "campaign_budget", "old_frame", "moving", "optical_policy",
-                                     "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always"])
+                                     "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always",
+                                     "missed_transition", "missed_transition_stop", "missed_transition_localization",
+                                     "missed_transition_optics", "missed_transition_frame", "missed_transition_cancel",
+                                     "transport_failure"])
 @pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
 def test_native_approach_shares_budget_and_requires_observed_reference(failure, destination_kind):
     import time
@@ -137,12 +140,27 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
                                   checkpoint={}, _check=lambda: None, _persist=AsyncMock(),
                                   refresh_stopped_frame=AsyncMock(return_value=frame))
 
+        async def confirm_stop(**kwargs):
+            assert kwargs == {"reuse_accepted": True}
+            if failure == "missed_transition_cancel":
+                raise asyncio.CancelledError()
+            scanner.physical_state = "stop_unconfirmed" if failure == "missed_transition_stop" else "stopped"
+
+        scanner._confirm_stop = AsyncMock(side_effect=confirm_stop)
+        if failure == "missed_transition_frame":
+            scanner.refresh_stopped_frame.side_effect = PanoramaCaptureError("fresh_frame_unavailable")
+
         async def move(command, **kwargs):
             assert kwargs == {"allow_stationary": True,
                               "target": {"pan": .2, "tilt": .3} if destination_kind == "absolute" else None}
             await command()
             if failure == "cancel":
                 raise asyncio.CancelledError()
+            if failure and failure.startswith("missed_transition"):
+                scanner.physical_state = "unknown"
+                raise PanoramaCaptureError("motion_not_observed")
+            if failure == "transport_failure":
+                raise PanoramaCaptureError("return_command_uncertain")
             return {"frame": frame, "stable": failure != "unstable"}
 
         scanner._move = move
@@ -154,6 +172,8 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         navigator.response_rotations = {"pan": np.eye(3)}
         navigator.direction_response_samples = {("pan", 1): 2}
         navigator.locate = AsyncMock(return_value={"status": "localized"})
+        if failure == "missed_transition_localization":
+            navigator.locate.side_effect = PanoramaCaptureError("panorama_visual_localization_ambiguous")
         error = 13 if failure == "wrong_reference" else float("nan") if failure == "nan" else 1
         navigator._target_measurement = AsyncMock(return_value={"center_error_pixels": error})
         if failure in {"expired_once", "expired_always"}:
@@ -169,10 +189,10 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             frame["received_monotonic"] -= 2
         if failure == "moving":
             scanner.physical_state = "moving"
-        if failure == "optics":
+        if failure in {"optics", "missed_transition_optics"}:
             camera.verify_return_optical_state.side_effect = PanoramaCaptureError("return_optical_state_mismatch")
-        if failure and failure != "expired_once":
-            with pytest.raises(asyncio.CancelledError if failure == "cancel" else PanoramaCaptureError):
+        if failure and failure not in {"expired_once", "missed_transition"}:
+            with pytest.raises(asyncio.CancelledError if failure in {"cancel", "missed_transition_cancel"} else PanoramaCaptureError):
                 await navigator.approach_reference(destination, [0, 0, 1])
         else:
             arrival = await navigator.approach_reference(destination, [0, 0, 1])
@@ -180,14 +200,19 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             assert arrival["native_measurement"] == arrival["measurement"] == {"center_error_pixels": 1}
             assert arrival["refinement_commands"] == 0
             assert navigator.trace[-1]["state"] == "observed"
+            if failure == "missed_transition":
+                assert arrival["transition_observation_error"] == "motion_not_observed"
+                assert "movement_observed" not in arrival["elapsed_seconds"]
+                assert "stopped_endpoint_observed" in arrival["elapsed_seconds"]
         rejected_before_dispatch = failure in {"budget", "campaign_budget", "old_frame", "moving", "optical_policy"}
         assert navigator.commands == (0 if rejected_before_dispatch else 1)
         assert camera.return_to.await_count == navigator.commands
+        assert scanner._confirm_stop.await_count == int(bool(failure and failure.startswith("missed_transition")))
         navigator.aim.assert_not_awaited()
         if not rejected_before_dispatch:
             assert not navigator.response and not navigator.response_rotations
             assert not navigator.direction_response_samples
-        if failure and failure != "expired_once" and not rejected_before_dispatch:
+        if failure and failure not in {"expired_once", "missed_transition"} and not rejected_before_dispatch:
             assert navigator.trace[-1]["state"] == ("failed" if failure == "wrong_reference" else "pending")
         if failure == "wrong_reference":
             assert navigator.trace[-1]["native_measurement"]["center_error_pixels"] == 13

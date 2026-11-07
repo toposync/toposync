@@ -157,6 +157,8 @@ class AttentionProfile(StrictModel):
     min_focus_seconds: float = Field(default=10.0, ge=0.0, le=3600.0)
     max_focus_seconds: float = Field(default=120.0, gt=0.0, le=7200.0)
     close_grace_seconds: float = Field(default=5.0, ge=0.0, le=3600.0)
+    border_grace_seconds: float = Field(default=3.0, ge=0.0, le=3600.0)
+    interior_grace_seconds: float = Field(default=12.0, ge=0.0, le=3600.0)
     cooldown_seconds: float = Field(default=10.0, ge=0.0, le=3600.0)
     stale_timeout_seconds: float = Field(default=12.0, ge=0.5, le=3600.0)
     settle_timeout_seconds: float = Field(default=8.0, ge=0.5, le=120.0)
@@ -367,6 +369,8 @@ class AttentionIntent(StrictModel):
     lifecycle: IntentLifecycle
     priority: int = Field(default=0, ge=-1000, le=1000)
     hold_after_close_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    close_cause: Literal["border", "interior", "unknown"] = "unknown"
+    unobserved_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     target: AttentionTarget | None = None
     preferred_view_id: str = ""
     event_at: float
@@ -513,7 +517,9 @@ class PtzAttentionRequestConfig(StrictModel):
     source_id: str = ""
     composition_id: str = ""
     priority: int = Field(default=0, ge=-1000, le=1000)
-    hold_after_close_seconds: float = Field(default=8.0, ge=0.0, le=3600.0)
+    hold_after_close_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    hold_after_border_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    hold_after_interior_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
     native_tracking_disabled_confirmed: bool = False
     event_type: str = ""
     event_type_field: str = "payload.event_type"

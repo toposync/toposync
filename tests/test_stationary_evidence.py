@@ -45,6 +45,7 @@ def test_idle_expiry_keeps_last_evidence_and_requires_new_dwell(monkeypatch):
         assert closed.payload["stationary_event"]["last_evidence_at"] == 1
         assert closed.payload["stationary_event"]["stationary_seconds"] == 1
         assert closed.payload["stationary_event"]["reason"] == "evidence_timeout"
+        assert closed.payload["event_end"] == {"event_id": opened.stream_id, "cause": "unknown", "unobserved_seconds": pytest.approx(6., abs=.01)}
         assert await runtime.on_idle(None) == []
         assert all(state.last_event_packet is None for state in runtime._state_by_key.values())
         assert await runtime.process_packet(observed(1, sequence=1000), None) == []
@@ -220,4 +221,41 @@ def test_actual_pipeline_closes_history_when_selected_area_stops_admitting(tmp_p
         finally:
             await runtime.stop()
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cause", ["border", "interior", "unknown"])
+def test_source_close_preserves_disappearance_time_without_refreshing_image(cause, monkeypatch):
+    clock = [100.]
+    monkeypatch.setattr("toposync.runtime.pipelines.operators_core.time.monotonic", lambda: clock[0])
+    async def scenario():
+        runtime = StationaryEventRuntime(CONFIGURATION)
+        await runtime.process_packet(observed(0), None)
+        opened = (await runtime.process_packet(observed(1), None))[0]
+        clock[0] += 6
+        ending = {"event_id": opened.stream_id, "cause": cause, "unobserved_seconds": 6.}
+        close = replace(opened, lifecycle=Lifecycle.CLOSE, payload={**opened.payload, "event_end": ending})
+        closed = (await runtime.process_packet(close, None))[0]
+        assert closed.payload["event_end"] == ending
+        assert closed.payload["stationary_event"]["reason"] == "source_closed"
+        assert closed.payload["capture_evidence"] == opened.payload["capture_evidence"]
+        assert closed.created_at >= opened.created_at
+        assert await runtime.process_packet(close, None) == []
+    asyncio.run(scenario())
+
+
+def test_delayed_source_close_preserves_delivery_age_for_downstream_hold(monkeypatch):
+    clock = [1000.]
+    monkeypatch.setattr("toposync.runtime.pipelines.operators_core.time.time", lambda: clock[0])
+    monkeypatch.setattr("toposync.runtime.pipelines.operators_core.time.monotonic", lambda: clock[0])
+    async def scenario():
+        runtime = StationaryEventRuntime(CONFIGURATION)
+        await runtime.process_packet(observed(0), None)
+        opened = (await runtime.process_packet(observed(1), None))[0]
+        source_close = replace(opened, lifecycle=Lifecycle.CLOSE, created_at=1004., payload={**opened.payload,
+            "event_end": {"event_id": opened.stream_id, "cause": "interior", "unobserved_seconds": 4.}})
+        clock[0] = 1009.
+        closed = (await runtime.process_packet(source_close, None))[0]
+        assert closed.created_at == 1004.
+        assert 12. - closed.payload["event_end"]["unobserved_seconds"] - (clock[0] - closed.created_at) == 3.
     asyncio.run(scenario())

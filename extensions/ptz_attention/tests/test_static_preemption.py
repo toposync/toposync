@@ -159,7 +159,7 @@ async def test_fixed_provider_keeps_region_and_expires_without_following(finish)
             await controller.submit_intent(event(clock, name="fixed", lifecycle="close"))
             clock.advance(1)
         else:
-            clock.advance(6)
+            clock.advance(4)
         assert first["target_provider"]() == initial, "The close hold still protects the fixed region"
         clock.advance(1.1)
         await controller.tick_once()
@@ -169,5 +169,38 @@ async def test_fixed_provider_keeps_region_and_expires_without_following(finish)
     assert cancelled.is_set()
     assert controller.status()[0].state == ("ACQUIRING" if finish == "replaced" else "RETURNING")
     assert len(calls) == 2
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause,hold", [("border", 3.), ("interior", 12.), ("unknown", 8.)])
+@pytest.mark.parametrize("acquiring", [False, True])
+async def test_fixed_loss_hold_deducts_detector_wait_and_duplicate_close_cannot_extend(cause, hold, acquiring):
+    clock, _, _, _, calls, _, store, controller = environment(
+        mode="live_panorama" if acquiring else "shadow", qualified=True, blocked=acquiring)
+    store.replace_profile(panorama_profile(mode="live_panorama" if acquiring else "shadow",
+        candidate_confirm_seconds=0, min_focus_seconds=0, close_grace_seconds=8,
+        border_grace_seconds=3, interior_grace_seconds=12, settle_timeout_seconds=60))
+    await controller.submit_intent(event(clock, name="fixed"))
+    await asyncio.sleep(0)
+    clock.advance(2)
+    closed = event(clock, name="fixed", lifecycle="close").model_copy(update={
+        "close_cause": cause, "unobserved_seconds": 2.})
+    await controller.submit_intent(closed)
+    runtime = controller._devices["front"]
+    deadline = controller._fixed_interest_deadline(store.list_profiles()[0], runtime.events[runtime.active_key])
+    assert deadline == pytest.approx(clock() + hold - 2.)
+    clock.advance(.4)
+    await controller.submit_intent(closed.model_copy(update={"event_at": clock(), "received_at": clock()}))
+    assert controller._fixed_interest_deadline(store.list_profiles()[0], runtime.events[runtime.active_key]) == deadline
+    clock.advance(hold - 2.5)
+    await controller.tick_once()
+    assert controller.status()[0].state == ("ACQUIRING" if acquiring else "GRACE")
+    clock.advance(.2)
+    await controller.tick_once()
+    assert controller.status()[0].state == ("RETURNING" if acquiring else "IDLE")
+    await asyncio.sleep(0)
+    assert len(calls) == (2 if acquiring else 0)
     await controller.shutdown()
     store.close()

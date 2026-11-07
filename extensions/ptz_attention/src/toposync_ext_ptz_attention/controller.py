@@ -154,6 +154,8 @@ class _OperatorBinding:
     composition_id: str
     priority: int
     hold_after_close_seconds: float
+    hold_after_border_seconds: float
+    hold_after_interior_seconds: float
     preview_follow_views: bool
 
 
@@ -223,7 +225,9 @@ class PtzAttentionController:
             source_id=config.source_id,
             composition_id=config.composition_id,
             priority=config.priority,
-            hold_after_close_seconds=config.hold_after_close_seconds,
+            hold_after_close_seconds=(8. if config.hold_after_close_seconds is None else config.hold_after_close_seconds),
+            hold_after_border_seconds=(3. if config.hold_after_border_seconds is None else config.hold_after_border_seconds),
+            hold_after_interior_seconds=(12. if config.hold_after_interior_seconds is None else config.hold_after_interior_seconds),
             preview_follow_views=config.preview_follow_views,
         )
         if any(other_key != key and other_key[0] == config.camera_id
@@ -513,7 +517,9 @@ class PtzAttentionController:
                 governed = intent.model_copy(
                     update={
                         "priority": operator_binding.priority,
-                        "hold_after_close_seconds": operator_binding.hold_after_close_seconds,
+                        "hold_after_close_seconds": (operator_binding.hold_after_border_seconds if intent.close_cause == "border"
+                            else operator_binding.hold_after_interior_seconds if intent.close_cause == "interior"
+                            else operator_binding.hold_after_close_seconds),
                     }
                 )
             else:
@@ -723,7 +729,10 @@ class PtzAttentionController:
                         intent=governed,
                     )
                     return
-                existing.last_seen_monotonic = now
+                existing.intent = existing.intent.model_copy(update={
+                    "close_cause": governed.close_cause,
+                    "unobserved_seconds": governed.unobserved_seconds + max(0., self._clock() - governed.event_at),
+                    "hold_after_close_seconds": governed.hold_after_close_seconds})
                 existing.closed_monotonic = now
                 existing.framing_continuity.interrupt("event_closed")
                 self._record(
@@ -1437,6 +1446,8 @@ class PtzAttentionController:
             timeout = self._observation_timeout(profile)
             if tracked.open and now - tracked.last_seen_monotonic >= timeout:
                 tracked.closed_monotonic = now
+                tracked.intent = tracked.intent.model_copy(update={"close_cause": "unknown",
+                    "unobserved_seconds": max(0., now - tracked.last_seen_monotonic)})
                 tracked.observation_expired = True
                 tracked.framing_continuity.interrupt("observation_expired")
                 self._record(
@@ -1478,11 +1489,7 @@ class PtzAttentionController:
                     runtime.grace_deadline_monotonic = max(
                         min_until,
                         closed_at
-                        + (
-                            active.intent.hold_after_close_seconds
-                            if active.intent.hold_after_close_seconds is not None
-                            else profile.close_grace_seconds
-                        ),
+                        + self._remaining_hold(profile, active.intent),
                     )
                     runtime.grace_deadline_monotonic = min(runtime.grace_deadline_monotonic,
                         self._continuation_deadline(profile, active))
@@ -1494,6 +1501,9 @@ class PtzAttentionController:
                         reason="active_event_ended",
                         intent=active.intent,
                         preset_token=active.resolved.preset_token if active.resolved else "",
+                        details={"close_cause": active.intent.close_cause,
+                            "unobserved_seconds": active.intent.unobserved_seconds,
+                            "remaining_seconds": max(0., runtime.grace_deadline_monotonic - now)},
                     )
 
         best = self._best_event(runtime, profile, now)
@@ -3063,12 +3073,18 @@ class PtzAttentionController:
         return None
 
     @staticmethod
+    def _remaining_hold(profile: AttentionProfile, intent: AttentionIntent) -> float:
+        hold = (intent.hold_after_close_seconds if intent.hold_after_close_seconds is not None else
+            profile.border_grace_seconds if intent.close_cause == "border" else
+            profile.interior_grace_seconds if intent.close_cause == "interior" else profile.close_grace_seconds)
+        return max(0., hold - intent.unobserved_seconds)
+
+    @staticmethod
     def _fixed_interest_deadline(profile: AttentionProfile, tracked: _TrackedEvent) -> float:
-        ended = (tracked.closed_monotonic if tracked.closed_monotonic is not None else
-            tracked.last_seen_monotonic + profile.stale_timeout_seconds)
-        hold = (tracked.intent.hold_after_close_seconds if tracked.intent.hold_after_close_seconds is not None
-            else profile.close_grace_seconds)
-        return ended + hold
+        remaining = PtzAttentionController._remaining_hold(profile, tracked.intent)
+        if tracked.closed_monotonic is not None:
+            return tracked.closed_monotonic + remaining
+        return tracked.last_seen_monotonic + max(profile.stale_timeout_seconds, remaining)
 
     @staticmethod
     def _continuation_deadline(profile: AttentionProfile, tracked: _TrackedEvent) -> float:

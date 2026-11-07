@@ -22,6 +22,22 @@ operation and requires a verified stopped control state before ordinary return.
 New confirmed occurrences at equal priority can preempt under `newest_confirmed`
 without waiting for minimum focus. A new frame never renews occurrence recency.
 
+Loss timing distinguishes `border`, `interior` and `unknown`. Tracking closure
+carries `event_end` with the same event identity and elapsed absence. Border loss
+means the last extent touched the outer three percent of the original source;
+it does not certify that the subject exited. Classification requires a newer
+capture from the same source/decoder epoch and the same verified stationary
+camera motion epoch. Camera motion, missing geometry and a crop-only boundary
+remain unknown. Interior loss does not assert occlusion.
+
+The stationary-event operator preserves this closure provenance; its own evidence
+timeout reports unknown loss and the elapsed absence. Attention deducts that
+elapsed time and delivery delay from the configured hold. Repeated closure cannot
+renew it. Heartbeat expiry similarly consumes the elapsed wait, while profile
+minimum/maximum focus and control limits still apply. The request panel exposes
+all three times. Unset values inherit the selected profile; explicit values apply
+to that operator. Direct operators default to 3/12/8 seconds respectively.
+
 The operator also preserves a subject's image box as `framing_observation` when
 its source, capture and image transformation are known. Ground coordinates remain
 the region/routing anchor. Status and decision details expose `observed_framing` with

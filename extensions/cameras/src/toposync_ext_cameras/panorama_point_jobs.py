@@ -139,8 +139,8 @@ class PanoramaPointJobs:
             if (current.get("recovery") or {}).get("reference", {}).get("session_id") == session_id:
                 self.store.observe_recovery(job["camera_id"], job["id"], expected_revision=current["revision"],
                     physical_state=physical, observed_at=time.time() if physical == "stopped" else None,
-                    checkpoint=deepcopy(scanner.checkpoint))
-            current = self.get(job["camera_id"], job["id"])
+                    checkpoint=scanner.checkpoint)
+                return
             if current["status"] in _ACTIVE:
                 self._update(job["camera_id"], job["id"], physical_state=physical,
                              last_observation_at=time.time() if physical == "stopped" else current["last_observation_at"])

@@ -17,13 +17,27 @@ acionar a câmera; a reconciliação distingue um preset ausente de outro que
 reutilizou seu número. Existência e propriedade não certificam localização ou
 retorno. Uma falha de retorno preserva também a causa anterior da preparação.
 
-Esses contratos passaram por regressão de software. O editor e o preparo ainda
-estão em validação integrada. A captura da Garagem funciona pelo MediaMTX, e um
-preset existente teve reconhecimento e retorno visual confirmados. A criação
-de outro preset foi reconciliada, mas seu retorno inicial permanece sem
-confirmação. O ensaio curto da Frente demonstrou deslocamento e retorno por
-imagem. Esses resultados não certificam cobertura, ganho de velocidade ou
-rastreamento; o aceite físico integral permanece pendente.
+Esses contratos passaram por regressão de software. A preparação de um ponto
+criado pela aplicação foi concluída em cada câmera, Frente e Garagem, com
+chegada e retorno original confirmados por imagem. A recuperação inicial da
+Garagem exigiu assistência explícita; ensaios posteriores comprovaram retorno
+autônomo. A captura usa o MediaMTX. Repetibilidade e comparação de desempenho
+continuam em validação; os resultados não certificam cobertura nem ganho de
+velocidade.
+
+A configuração mostra os pontos localizados na imagem principal e mantém os
+demais na lista, sem inventar posições. Selecionar um marcador não movimenta a
+câmera. Consulta do inventário, mapeamento físico e atualização da panorâmica
+ficam agrupados, com indicação explícita das ações que movimentam a câmera.
+Uma recuperação pode retornar ao enquadramento inicial sem retomar os pontos
+pendentes; essa retomada permanece uma ação separada.
+
+Preparação e consumidores compartilham o catálogo de referências verificadas,
+vinculadas à fonte e à geometria atuais. A posição observada após a chamada
+nativa permanece distinta da posição final refinada. O contrato permite chamar
+um preset sem refinamento mecânico, observando onde ele chegou; essa observação
+não equivale à confirmação do destino solicitado. A interface do vivo e os
+eventos de posição fixa ainda exigem validação integrada própria.
 
 Referências sem telemetria óptica podem exigir compatibilidade visual com o
 modelo panorâmico vinculado. Essa política não declara zoom fixo: a imagem

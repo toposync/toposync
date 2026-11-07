@@ -269,7 +269,7 @@ class NavigationPointStore:
         try:
             with temporary.open("w", encoding="utf-8") as handle:
                 os.chmod(temporary, 0o600)
-                json.dump(state, handle, ensure_ascii=False, allow_nan=False)
+                handle.write(json.dumps(state, ensure_ascii=False, allow_nan=False))
                 handle.flush()
                 os.fsync(handle.fileno())
             temporary.replace(path)
@@ -314,7 +314,7 @@ class NavigationPointStore:
 
     def snapshot(self, camera_id: str) -> dict:
         with self._lock:
-            return deepcopy(self._read(camera_id))
+            return self._read(camera_id)
 
     def prepared_references(self, camera_id: str, source_id: str, binding: dict) -> list[dict]:
         """Project prepared views; callers still own motion admission and dispatch."""

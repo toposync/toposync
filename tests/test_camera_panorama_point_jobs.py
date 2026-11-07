@@ -223,6 +223,32 @@ async def run(worker, job):
 
 
 @async_test
+@pytest.mark.parametrize("physical", ["moving", "stopped"])
+async def test_progress_persists_recovery_and_physical_state_once(tmp_path, monkeypatch, physical):
+    worker, store, job, points, _ = setup(tmp_path, monkeypatch)
+    job = store.update_job("camera", job["id"], expected_revision=job["revision"],
+                           status="running", phase="preparing", physical_state="unknown")
+    async with worker._session(job, points[0]["id"]) as (camera, scanner, _):
+        await worker._save_original(job, points[0]["id"], camera, scanner)
+        before = worker.get("camera", job["id"])
+        write = Mock(wraps=store._write)
+        monkeypatch.setattr(store, "_write", write)
+        scanner.physical_state = physical
+        scanner.checkpoint["progress_marker"] = {"sequence": 17}
+        await scanner._persist()
+        after = worker.get("camera", job["id"])
+        assert after["physical_state"] == after["recovery"]["physical_state"] == physical
+        assert after["recovery"]["checkpoint"]["progress_marker"] == {"sequence": 17}
+        assert after["status"] == before["status"] and after["phase"] == before["phase"]
+        assert after["last_observation_at"] >= before["last_observation_at"]
+        if physical == "moving":
+            assert after["last_observation_at"] == before["last_observation_at"]
+        scanner.checkpoint["progress_marker"]["sequence"] = 18
+        assert worker.get("camera", job["id"])["recovery"]["checkpoint"]["progress_marker"]["sequence"] == 17
+        assert write.call_count == 1
+
+
+@async_test
 async def test_preparation_reuses_bound_return_comparator_before_native_measurement(tmp_path, monkeypatch):
     from toposync_ext_cameras.panorama_scan import _return_match
 

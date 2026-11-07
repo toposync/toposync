@@ -76,6 +76,16 @@ def create_and_reconcile(store, point, job):
     return {**intent, "kind": "preset", "preset_token": "2"}, presets
 
 
+def test_snapshot_mutation_is_isolated_from_persisted_state_and_other_readers(tmp_path):
+    store, points, _ = setup_job(tmp_path)
+    before = store.snapshot("camera")
+    changed = store.snapshot("camera")
+    changed["points"][points[0]["id"]]["bindings"].clear()
+    changed["jobs"].clear()
+    assert store.snapshot("camera") == before
+    assert NavigationPointStore(tmp_path).snapshot("camera") == before
+
+
 def test_inventory_is_one_resource_per_node_not_profile_or_name(tmp_path):
     store = NavigationPointStore(tmp_path)
     first = node([{"token": "1", "name": "Same", "pan": .1, "tilt": -.2,

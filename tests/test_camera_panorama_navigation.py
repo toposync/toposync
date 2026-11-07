@@ -124,7 +124,10 @@ def test_direct_reference_defers_already_centred_hint_to_fresh_visual_measuremen
 
 
 @pytest.mark.parametrize("failure", [None, "budget", "campaign_budget", "old_frame", "moving", "optical_policy",
-                                     "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always"])
+                                     "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always",
+                                     "missed_transition", "missed_transition_stop", "missed_transition_localization",
+                                     "missed_transition_optics", "missed_transition_frame", "missed_transition_cancel",
+                                     "transport_failure"])
 @pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
 def test_native_approach_shares_budget_and_requires_observed_reference(failure, destination_kind):
     import time
@@ -137,12 +140,27 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
                                   checkpoint={}, _check=lambda: None, _persist=AsyncMock(),
                                   refresh_stopped_frame=AsyncMock(return_value=frame))
 
+        async def confirm_stop(**kwargs):
+            assert kwargs == {"reuse_accepted": True}
+            if failure == "missed_transition_cancel":
+                raise asyncio.CancelledError()
+            scanner.physical_state = "stop_unconfirmed" if failure == "missed_transition_stop" else "stopped"
+
+        scanner._confirm_stop = AsyncMock(side_effect=confirm_stop)
+        if failure == "missed_transition_frame":
+            scanner.refresh_stopped_frame.side_effect = PanoramaCaptureError("fresh_frame_unavailable")
+
         async def move(command, **kwargs):
             assert kwargs == {"allow_stationary": True,
                               "target": {"pan": .2, "tilt": .3} if destination_kind == "absolute" else None}
             await command()
             if failure == "cancel":
                 raise asyncio.CancelledError()
+            if failure and failure.startswith("missed_transition"):
+                scanner.physical_state = "unknown"
+                raise PanoramaCaptureError("motion_not_observed")
+            if failure == "transport_failure":
+                raise PanoramaCaptureError("return_command_uncertain")
             return {"frame": frame, "stable": failure != "unstable"}
 
         scanner._move = move
@@ -154,6 +172,8 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         navigator.response_rotations = {"pan": np.eye(3)}
         navigator.direction_response_samples = {("pan", 1): 2}
         navigator.locate = AsyncMock(return_value={"status": "localized"})
+        if failure == "missed_transition_localization":
+            navigator.locate.side_effect = PanoramaCaptureError("panorama_visual_localization_ambiguous")
         error = 13 if failure == "wrong_reference" else float("nan") if failure == "nan" else 1
         navigator._target_measurement = AsyncMock(return_value={"center_error_pixels": error})
         if failure in {"expired_once", "expired_always"}:
@@ -169,10 +189,10 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             frame["received_monotonic"] -= 2
         if failure == "moving":
             scanner.physical_state = "moving"
-        if failure == "optics":
+        if failure in {"optics", "missed_transition_optics"}:
             camera.verify_return_optical_state.side_effect = PanoramaCaptureError("return_optical_state_mismatch")
-        if failure and failure != "expired_once":
-            with pytest.raises(asyncio.CancelledError if failure == "cancel" else PanoramaCaptureError):
+        if failure and failure not in {"expired_once", "missed_transition"}:
+            with pytest.raises(asyncio.CancelledError if failure in {"cancel", "missed_transition_cancel"} else PanoramaCaptureError):
                 await navigator.approach_reference(destination, [0, 0, 1])
         else:
             arrival = await navigator.approach_reference(destination, [0, 0, 1])
@@ -180,14 +200,21 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             assert arrival["native_measurement"] == arrival["measurement"] == {"center_error_pixels": 1}
             assert arrival["refinement_commands"] == 0
             assert navigator.trace[-1]["state"] == "observed"
+            if failure == "missed_transition":
+                assert arrival["transition_observation_error"] == "motion_not_observed"
+                assert "movement_observed" not in arrival["elapsed_seconds"]
+                assert "stopped_endpoint_observed" in arrival["elapsed_seconds"]
         rejected_before_dispatch = failure in {"budget", "campaign_budget", "old_frame", "moving", "optical_policy"}
         assert navigator.commands == (0 if rejected_before_dispatch else 1)
         assert camera.return_to.await_count == navigator.commands
+        assert scanner._confirm_stop.await_count == int(bool(failure and failure.startswith("missed_transition")))
+        if failure == "missed_transition_stop":
+            assert "stopped_endpoint_observed" not in navigator.trace[-1]["elapsed_seconds"]
         navigator.aim.assert_not_awaited()
         if not rejected_before_dispatch:
             assert not navigator.response and not navigator.response_rotations
             assert not navigator.direction_response_samples
-        if failure and failure != "expired_once" and not rejected_before_dispatch:
+        if failure and failure not in {"expired_once", "missed_transition"} and not rejected_before_dispatch:
             assert navigator.trace[-1]["state"] == ("failed" if failure == "wrong_reference" else "pending")
         if failure == "wrong_reference":
             assert navigator.trace[-1]["native_measurement"]["center_error_pixels"] == 13
@@ -3190,6 +3217,50 @@ def test_expired_pulse_is_rejected_before_transport(monkeypatch, expires_during_
     assert navigator.commands == int(expires_during_persist)
     if expires_during_persist:
         assert navigator.trace[-1]["state"] == "rejected_before_transport"
+
+
+@pytest.mark.parametrize("diverges", [False, True])
+def test_navigation_compares_changed_intermediate_against_its_own_departure(monkeypatch, diverges):
+    import toposync_ext_cameras.panorama_navigation as navigation
+    rotation = cv2.Rodrigues(np.array([0., .8, 0.]))[0]
+    references = [{"id": name, "rotation_matrix": matrix.tolist()} for name, matrix in
+                  [("start", np.eye(3)), ("middle", rotation), ("end", np.eye(3))]]
+    middle = _rotation_basis(rotation)[:, 2]
+    target = np.array([0., 1., 0.])
+    scanner = SimpleNamespace(capabilities={"relative_supported": True, "axes": {"pan": True}},
+                              checkpoint={}, last_frame={"capture_evidence": {}})
+    localizer = SimpleNamespace(lens={"width": 960, "height": 540, "fx": 560, "fy": 560},
+        references=references, model={"overlap_links": [["start", "middle"], ["middle", "end"]]},
+        target_reference=lambda _: references[-1])
+
+    class Navigator(VisualNavigator):
+        async def locate(self):
+            return {"rotation_matrix": np.eye(3).tolist(), "reference_id": "start"}
+
+        def _error(self, ray, *_):
+            if np.array_equal(ray, middle):
+                return np.array([.4 if not self.commands else .2, 0.])
+            return np.array([.7 if self.commands == 1 else .95 if diverges else .5, 0.])
+
+        async def _target_measurement(self, ray, *_):
+            assert np.array_equal(ray, target) and self.commands == 2
+            return {"error_pixels": [0., 0.], "center_error_pixels": 0., "analysis_width": 960}
+
+        async def _pulse(self, axis, amount):
+            self.commands += 1
+            self.trace.append({"axis": axis, "amount": amount})
+
+    navigator = Navigator(scanner, localizer)
+    navigator.response = {"pan": np.array([-.5, 0.])}
+    monkeypatch.setattr(navigation, "ray_to_image_pixel", lambda ray, *_args, **_kwargs:
+        None if (np.array_equal(ray, target) and navigator.commands < 2
+                 or np.array_equal(ray, middle) and navigator.commands == 1) else (480, 270))
+    if diverges:
+        with pytest.raises(PanoramaCaptureError, match="visual_correction_diverged"):
+            asyncio.run(navigator.aim(target))
+    else:
+        assert asyncio.run(navigator.aim(target))["verified"]
+    assert navigator.commands == 2
 
 
 def test_navigation_leaves_overlap_route_as_soon_as_requested_target_is_visible(monkeypatch):

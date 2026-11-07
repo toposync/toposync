@@ -19,4 +19,3 @@ def observe_image(packet: Packet) -> dict | None:
         return None
     geometry = inspection_geometry(original, shape[1], shape[0], reference)
     return {"frame_reference": reference, "geometry": geometry} if geometry is not None else None
-

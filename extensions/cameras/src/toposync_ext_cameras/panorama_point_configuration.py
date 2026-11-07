@@ -52,15 +52,19 @@ def _public(application: dict) -> dict:
     return result
 
 
-def require_applied_configuration(state: dict, source_id: str, binding: dict, pointer: dict) -> dict:
-    """Gate dependent preparation against the current draft and effective pointer."""
-    draft = state["drafts"].get(source_id)
-    if draft and draft["binding"] == binding:
-        for application in reversed(list(state.get("applications", {}).values())):
-            if (application["source_id"] == source_id and application["status"] == "applied"
-                    and application["draft_revision"] == draft["revision"] and application["binding"] == binding
-                    and application["receipt"]["reference"] in (pointer.get("active"), pointer.get("candidate"))):
-                return deepcopy(application)
+def require_applied_configuration(state: dict, source_id: str, binding: dict, pointer: dict,
+                                  *, draft_revision: int | None = None) -> dict:
+    """Gate admission on the current draft, or a running job on its frozen revision."""
+    if draft_revision is None:
+        draft = state["drafts"].get(source_id)
+        if not draft or draft["binding"] != binding:
+            raise NavigationPointError("point_configuration_not_applied")
+        draft_revision = draft["revision"]
+    for application in reversed(list(state.get("applications", {}).values())):
+        if (application["source_id"] == source_id and application["status"] == "applied"
+                and application["draft_revision"] == draft_revision and application["binding"] == binding
+                and application["receipt"]["reference"] in (pointer.get("active"), pointer.get("candidate"))):
+            return deepcopy(application)
     raise NavigationPointError("point_configuration_not_applied")
 
 

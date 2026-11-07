@@ -214,3 +214,57 @@ def test_point_routes_register_before_source_service_during_plugin_startup(tmp_p
     service = register_panorama_points_routes(app, panorama)
     assert app.state.camera_panorama_points is service
     assert app.state.camera_point_configuration.store is service.store
+
+
+@pytest.mark.parametrize("draft_state", ["observed", "edited", "other_geometry"])
+def test_recognizing_preset_updates_only_its_observed_draft_position(tmp_path, draft_state):
+    from test_camera_navigation_points import evidence
+
+    app, service, source, camera, *_ = environment(tmp_path)
+    store = service.store
+    with TestClient(app) as client:
+        catalog = client.get(BASE, params={**QUERY, "refresh": True}).json()
+        point_id = catalog["points"][0]["id"]
+        artifact, _ = service.panorama._source_artifact(camera, source, ARTIFACT, 1, require_active=False)
+        binding = service.point_binding(source, artifact)
+        destination = {"kind": "preset", "preset_token": "1", "preset_name": "Portão"}
+
+        def recognize(key, u, v):
+            job = store.create_job("camera", "main", expected_revision=store.snapshot("camera")["revision"],
+                idempotency_key=key, kind="recognize", binding=binding, point_ids=[point_id])
+            job = store.update_job("camera", job["id"], expected_revision=job["revision"],
+                status="running", phase="locating", physical_state="stopped")
+            job = store.update_item("camera", job["id"], point_id, expected_revision=job["revision"],
+                status="running", phase="locating")
+            job = store.confirm_binding("camera", job["id"], point_id, expected_revision=job["revision"],
+                position={"u": u, "v": v, "ray": panorama_pixel_to_ray(u, v)},
+                destination=destination, evidence=evidence())
+            store.update_job("camera", job["id"], expected_revision=job["revision"],
+                status="completed", phase="complete", physical_state="stopped")
+
+        recognize("first", .25, .5)
+        saved = client.put(BASE, json=draft(expected_revision=store.snapshot("camera")["revision"],
+            points=[{"id": point_id, "name": "Entrada", "persistence": "preset", "u": .25, "v": .5}]))
+        assert saved.status_code == 200, saved.json()
+        state = store.snapshot("camera")
+        if draft_state == "edited":
+            state["drafts"]["main"]["points"][0].update(u=.4, ray=list(panorama_pixel_to_ray(.4, .5)))
+        elif draft_state == "other_geometry":
+            state["drafts"]["main"]["binding"]["geometry"]["model_digest"] = "other"
+        store._write(state)
+        before = deepcopy(state["drafts"]["main"])
+        recognize("reobserve", .251, .502)
+        after = store.snapshot("camera")["drafts"]["main"]
+        if draft_state == "observed":
+            assert after["points"][0] == {**before["points"][0], "u": .251, "v": .502,
+                "ray": list(panorama_pixel_to_ray(.251, .502))}
+            assert after["revision"] == before["revision"]
+            assert after["crop"] == before["crop"]
+            row = next(point for point in client.get(BASE, params={**QUERY, "refresh": True}).json()["points"]
+                       if point["id"] == point_id)
+            assert (row["status"], row["u"], row["v"], row["name"]) == ("ready", .251, .502, "Entrada")
+            assert client.put(BASE, json=draft(expected_revision=store.snapshot("camera")["revision"],
+                points=[{key: value for key, value in point.items() if key != "ray"}
+                        for point in after["points"]])).status_code == 200
+        else:
+            assert after == before

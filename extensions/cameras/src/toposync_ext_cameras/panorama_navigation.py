@@ -1474,17 +1474,30 @@ class VisualNavigator:
         self.pulse_limits.clear()
         self.pulse_capacity.clear()
         transition_estimator = getattr(self.localizer, "calibrated_transition", None)
-        result = await self.scanner._move(
-            lambda: self.scanner.camera.return_to(destination), allow_stationary=True,
-            target={axis: destination[axis] for axis in ("pan", "tilt")}
-            if destination.get("kind") == "absolute" else None,
-            **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
-            **({"stable_frame_observer": self.stable_frame_observer} if self.stable_frame_observer else {}),
-        )
-        elapsed_seconds["movement_observed"] = time.monotonic() - started
-        self.scanner.last_frame = result.get("observation_frame", result["frame"])
-        self.scanner.last_pose = result.get("pose", {})
-        if result.get("stable") is not True or self.scanner.physical_state != "stopped":
+        try:
+            result = await self.scanner._move(
+                lambda: self.scanner.camera.return_to(destination), allow_stationary=True,
+                target={axis: destination[axis] for axis in ("pan", "tilt")}
+                if destination.get("kind") == "absolute" else None,
+                **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
+                **({"stable_frame_observer": self.stable_frame_observer} if self.stable_frame_observer else {}),
+            )
+        except PanoramaCaptureError as failure:
+            if failure.code != "motion_not_observed":
+                raise
+            # A native jump may lose frame overlap; observe its stopped endpoint without another recall.
+            step["transition_observation_error"] = failure.code
+            await self.scanner._confirm_stop(reuse_accepted=True)
+            self.scanner._check()
+            if self.scanner.physical_state == "stopped":
+                elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
+        else:
+            elapsed_seconds["movement_observed"] = time.monotonic() - started
+            self.scanner.last_frame = result.get("observation_frame", result["frame"])
+            self.scanner.last_pose = result.get("pose", {})
+            if result.get("stable") is not True:
+                raise PanoramaCaptureError("stop_unconfirmed")
+        if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
         # Native telemetry and frame renewal overlap. Visual-only optics are
         # qualified below, never by treating missing telemetry as a fixed lens.
@@ -2578,6 +2591,7 @@ class VisualNavigator:
         waypoints.append(np.asarray(ray))
         fine = 0
         last_error: float | None = None
+        last_error_target = None
         final_measurement = None
         observations = []
         expired_measurements = 0
@@ -3078,6 +3092,9 @@ class VisualNavigator:
             self.trace[-1].update(error_radians=magnitude, response=response.tolist(),
                                  response_qualified=pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED,
                                  next_pulse_limit=self.pulse_limits.get(axis, MAXIMUM_NAVIGATION_PULSE_SECONDS))
+            if last_error is not None and not np.array_equal(last_error_target, target):
+                # A new overlap waypoint must compare departure and arrival for that same ray.
+                last_error = float(np.linalg.norm(before))
             if not missing and not direction_probe and last_error is not None and magnitude > last_error * 1.2:
                 index = 0 if axis == "pan" else 1
                 observed_pixels = np.linalg.norm(np.tan(updated)
@@ -3090,6 +3107,7 @@ class VisualNavigator:
                 overshoot_recovered = True
                 self.trace[-1]["bounded_overshoot_recovery"] = True
             last_error = magnitude
+            last_error_target = np.array(target, copy=True)
         if final_measurement is None:
             raise PanoramaCaptureError("visual_arrival_unconfirmed")
         if velocity_probe is not None and velocity_evidence is None:

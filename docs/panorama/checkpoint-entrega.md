@@ -53,9 +53,27 @@ Esses contratos passaram por regressão de software. A preparação de um ponto
 criado pela aplicação foi concluída em cada câmera, Frente e Garagem, com
 chegada e retorno original confirmados por imagem. A recuperação inicial da
 Garagem exigiu assistência explícita; ensaios posteriores comprovaram retorno
-autônomo. A captura usa o MediaMTX. Repetibilidade e comparação de desempenho
-continuam em validação; os resultados não certificam cobertura nem ganho de
-velocidade.
+autônomo. Três repetições de um ponto por câmera confirmaram chegada e retorno
+dentro de 12 pixels na análise de 960 pixels de largura. Dois novos pontos distantes
+da Frente também foram criados e validados; outro destino falhou na resposta vertical
+e permaneceu sem preset. A captura usa o MediaMTX. A comparação de seis destinos
+com três repetições continua pendente; esses resultados não certificam cobertura
+nem ganho de velocidade.
+
+Um salto nativo sem transição visual reconhecida pode exigir nova observação
+após Stop confirmado. O navegador não reenvia o comando: renova a imagem e mantém
+as verificações de localização, óptica e chegada. O diagnóstico distingue esse
+endpoint observado da transição efetivamente vista. Transporte incerto, parada
+inconclusiva ou imagem sem confiança não autorizam continuar.
+Esse caminho foi exercitado na validação física do segundo ponto distante:
+chegada de 11,49 pixels após nova observação, sem reenviar o comando nativo,
+e retorno original de 6,47 pixels. Isso não mede ganho de velocidade.
+
+Uma comparação física foi interrompida por falsa divergência na navegação visual:
+o ponto intermediário mudou, mas seu erro foi comparado ao do ponto anterior.
+O navegador agora compara partida e chegada do mesmo alvo quando ele muda;
+divergência real continua recusada. Regressão de software aprovada, revalidação
+física e comparação completa ainda pendentes.
 
 A configuração mostra os pontos localizados na imagem principal e mantém os
 demais na lista, sem inventar posições. Selecionar um marcador não movimenta a

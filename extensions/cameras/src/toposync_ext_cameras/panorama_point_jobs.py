@@ -108,9 +108,8 @@ class PanoramaPointJobs:
 
             state = self.store.snapshot(job["camera_id"])
             pointer = self.panorama.app.state.camera_source_panorama._pointer(source)
-            application = require_applied_configuration(state, job["source_id"], job["binding"], pointer)
-            if application["draft_revision"] != job["draft_revision"]:
-                raise NavigationPointError("point_configuration_not_applied")
+            require_applied_configuration(state, job["source_id"], job["binding"], pointer,
+                                          draft_revision=job["draft_revision"])
         return camera, binding, paths
 
     @asynccontextmanager

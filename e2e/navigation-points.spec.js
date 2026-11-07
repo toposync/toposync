@@ -220,6 +220,41 @@ test("opening and selecting points is read-only; camera inventory refresh is exp
   expect(points.writes()).toEqual([]);
 });
 
+for (const status of ["failed", "interrupted"]) test(`recognition ${status} before a point job remains visible without discarding the panorama`, async ({ page, points, request }, testInfo) => {
+  const source = await sourceState(request);
+  source.job.recognize_presets = true;
+  source.job.preset_recognition = { status, reason: status === "failed" ? "preset_recognition_failed" : "process_interrupted",
+    artifact_id: source.active.id, artifact_revision: source.active.revision };
+  await page.route(url => url.pathname === resource, route => route.fulfill({ json: source }));
+  const writes = [];
+  page.on("request", incoming => {
+    if (incoming.method() !== "GET" && new URL(incoming.url()).pathname.startsWith(resource)) writes.push(incoming.url());
+  });
+  for (const [locale, width, expected] of [
+    ["en", 1440, status === "failed"
+      ? "Preset mapping could not be completed. Your panorama is saved. You can try mapping again from this configuration."
+      : "Preset mapping was interrupted. Your panorama is saved. You can start mapping again from this configuration."],
+    ["pt-BR", 375, status === "failed"
+      ? "Não foi possível concluir o mapeamento dos presets. A panorâmica está salva. Você pode tentar mapear novamente nesta configuração."
+      : "O mapeamento dos presets foi interrompido. A panorâmica está salva. Você pode iniciar o mapeamento novamente nesta configuração."],
+  ]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.addInitScript(value => localStorage.setItem("toposync.locale", value), locale);
+    await page.goto(settingsPath);
+    const section = page.getByTestId("camera-source-panorama");
+    const notice = section.getByText(expected, { exact: true });
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute("role", "status");
+    await expect(section.locator(".sourcePanoramaImage")).toBeVisible();
+    await expect(section.getByTestId("panorama-point-job")).toHaveCount(0);
+    expect(await section.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    await notice.scrollIntoViewIfNeeded();
+    await testInfo.attach(`recognition-${status}-${locale}`, { body: await page.screenshot(), contentType: "image/png" });
+  }
+  expect(writes).toEqual([]);
+  expect(points.writes()).toEqual([]);
+});
+
 test("renaming an unlocated preset and adding a keyboard pin saves only a draft", async ({ page, points }) => {
   const editor = await openEditor(page, await openSection(page));
   await editor.getByRole("button", { name: /Unlocated garage.*Not yet located/ }).click();

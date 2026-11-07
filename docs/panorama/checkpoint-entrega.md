@@ -1706,3 +1706,5 @@ Sondagens explícitas de velocidade preservam até dois replays privados em cota
 O fluxo de área útil e pontos mantém seleção sem atuação, rascunho, aplicação e preparação como ações distintas. A documentação nos dois idiomas descreve presets físicos, posições absolutas locais, capacidade e verificação visual. Os testes acompanham os marcadores interativos e o menu agrupado de atualização.
 
 Sem imagem disponível, o resultado continua mostrando o trabalho e não anuncia uma panorâmica atualizada. Após a conclusão, os detalhes recolhidos preservam a contagem de fotografias e vistas; uma região inicial continua explicitamente distinta do alcance total da câmera. A verificação desta alteração usa dados sintéticos e não certifica nova cobertura, latência ou retorno físico.
+
+Falha ou interrupção do reconhecimento antes de existir um trabalho por ponto permanece visível na seção. O aviso distingue o resultado do mapeamento da panorâmica já salva e orienta uma nova tentativa explícita, sem reiniciar movimento ao abrir a tela.

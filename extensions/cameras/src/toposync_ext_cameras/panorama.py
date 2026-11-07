@@ -1607,7 +1607,7 @@ class PanoramaService:
     ) -> tuple[str, dict[str, Any]]:
         from .panorama_scan import _Scan, _Stopped, _write_image, _return_match, _return_confirmed
         from .panorama_capture import PanoramaCaptureError
-        from .panorama_navigation import VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current, select_direct_native_reference, select_native_reference
+        from .panorama_navigation import VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current
         from .panorama_target_motion import TargetMotion
 
         if verify_return_only and target is not None:
@@ -1811,30 +1811,8 @@ class PanoramaService:
                 navigator = make_navigator(localizer)
 
                 async def approach_native_reference(ray: list[float]) -> None:
-                    _, _, source = await self.app.state.camera_source_panorama._context(
-                        job["camera_id"], job["source_id"], request)
-                    references = self.native_references(job["camera_id"], job["source_id"], binding, source=source)
-                    if not references:
-                        return
-                    departure = await navigator.locate()
-                    reference = select_direct_native_reference(localizer, ray, references, departure)
-                    reference_ray = ray
-                    purpose = "destination"
-                    if reference is None:
-                        reference = select_native_reference(localizer, departure, ray, references)
-                        if reference is not None:
-                            reference_ray = reference["ray"]
-                            purpose = "approach"
-                    if reference is None:
-                        return
-                    await camera.bind_reference_destination(
-                        reference["destination"], visual_model_sha256=localizer.model_digest)
-                    try:
-                        await navigator.approach_reference(reference["destination"], reference_ray, purpose=purpose)
-                    except PanoramaCaptureError as error:
-                        if error.code == "visual_native_reference_unconfirmed":
-                            self.invalidate_native_reference(reference, error.code)
-                        raise
+                    await self.approach_prepared_reference(request, job["camera_id"], job["source_id"],
+                        binding, camera, navigator, ray)
 
                 if borrowed_control is not None or qualification_home is not None:
                     response_binding = navigation_binding
@@ -2931,6 +2909,47 @@ class PanoramaService:
                 "control": {key: final.get(key) for key in ("geometry_safe", "motion_state", "physical_updated_at")}}
             self._save(job)
             return result
+
+    async def approach_prepared_reference(
+        self, request: Request | None, camera_id: str, source_id: str, binding: dict,
+        camera: Any, navigator: Any, ray: Any, *, point_id: str | None = None, point_revision: int | None = None,
+    ) -> dict | None:
+        """Share native approach and dispatch revalidation across live and event consumers."""
+        from .panorama_capture import PanoramaCaptureError
+        from .panorama_navigation import select_direct_native_reference, select_native_reference
+
+        async def current_references() -> list[dict]:
+            _, _, source = await self.app.state.camera_source_panorama._context(camera_id, source_id, request)
+            return self.native_references(camera_id, source_id, binding, source=source)
+
+        references = await current_references()
+        if point_id is not None:
+            reference = next((item for item in references if item["id"] == point_id
+                              and item["revision"] == point_revision and item["destination"]["kind"] == "preset"), None)
+            if reference is None:
+                raise _error("navigation_point_changed", "O ponto mudou ou precisa ser revalidado. Atualize a panorâmica.")
+            reference_ray, purpose = reference["ray"], "recall"
+        else:
+            if not references:
+                return None
+            departure = await navigator.locate()
+            reference = select_direct_native_reference(navigator.localizer, ray, references, departure)
+            reference_ray, purpose = ray, "destination"
+            if reference is None:
+                reference = select_native_reference(navigator.localizer, departure, ray, references)
+                if reference is None:
+                    return None
+                reference_ray, purpose = reference["ray"], "approach"
+        try:
+            await camera.bind_reference_destination(reference["destination"], visual_model_sha256=navigator.localizer.model_digest)
+            # Binding can await device metadata; a changed point cannot authorize the later recall.
+            if reference not in await current_references():
+                raise _error("navigation_point_changed", "O ponto mudou antes do movimento. Escolha o destino novamente.")
+            return await navigator.approach_reference(reference["destination"], reference_ray, purpose=purpose)
+        except PanoramaCaptureError as error:
+            if error.code in {"visual_native_reference_unconfirmed", "return_preset_changed", "return_preset_ambiguous"}:
+                self.invalidate_native_reference(reference, error.code)
+            raise
 
     def native_references(self, camera_id: str, source_id: str, binding: dict, *, source: dict) -> list[dict]:
         """Consume prepared points against the current source, never legacy files."""

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { resolveToposyncUrl } from '@toposync/plugin-api';
-import type { LiveViewFrame, NavigableViewportController, ToposyncHost } from '@toposync/plugin-api';
+import type { LiveViewFrame, NavigableViewportController, NavigableViewportState, ToposyncHost } from '@toposync/plugin-api';
 import { createPanoramaVideoRenderer, createSessionPanoramaBackground, stationaryPhotoPair, sameRegisteredView, frameStillSharesRegisteredView, type RegisteredPhotoObservation, type VideoGeometry } from './panoramaVideo';
 import { FloatingVideoPanel } from './FloatingVideoPanel';
 import { validPanoramaCrop } from '../settings/panoramaCrop';
 import type { CameraSourcePanoramaArtifact } from '../types';
-import { isExternalMotionEpoch, livePanoramaStyles } from './livePanorama';
+import { hasCompletedLiveResult, isExternalMotionEpoch, livePanoramaStyles } from './livePanorama';
+import { PanoramaPresetMarkers, type PanoramaPresetPoint } from './PanoramaPresetMarkers';
 const root = '/api/cameras/live-panorama';
 async function request(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const response = await fetch(resolveToposyncUrl(path), { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, signal, keepalive: method === 'DELETE' }).catch(error => {
@@ -98,6 +99,7 @@ function useCatalog(): Catalog {
     useEffect(() => { void loadCatalog(); }, []);
     return value;
 }
+type ClickTarget = { x: number; y: number; marker: { x: number; y: number }; queuedAt: number; point_id?: string; point_revision?: number };
 type State = {
     can_control?: boolean;
     session_id: string;
@@ -111,9 +113,14 @@ type State = {
         sequence: number;
         verified: boolean;
         motion_epoch?: number;
+        purpose?: string;
+        state?: string;
     } | null;
 };
 const reasonLabel: Record<string, string> = { motion_automation_unqualified: 'Rastreamento e retorno automático precisam estar desativados e qualificados antes do apontamento.', external_automation_active: 'Uma automação da câmera está ativa. Apontamento suspenso.', source_panorama_changed: 'A referência mudou. Reabra a visualização antes de apontar.', panorama_frame_not_recent: 'A localização demorou além do limite de segurança. Aguardando uma nova imagem para alinhar e apontar.', panorama_visual_localization_failed: 'O vídeo atual não corresponde às referências com confiança suficiente. Apontamento indisponível.', panorama_visual_support_insufficient: 'Detalhes visuais insuficientes para localizar o vídeo.', panorama_visual_localization_ambiguous: 'Localização ambígua. Aguarde uma observação confiável.', panorama_source_geometry_changed: 'A geometria da fonte mudou. Reabra a visualização.', camera_control_permission_required: 'Sua permissão permite visualizar, mas não mover esta câmera.', stop_unconfirmed: 'Parada física não confirmada. Controle suspenso.', live_control_failed: 'Falha de controle. Verifique a câmera antes de tentar novamente.', visual_navigation_budget_exhausted: 'O limite de correções foi atingido sem confirmar a centralização.',
+    return_preset_ambiguous: 'Não foi possível identificar o preset com segurança. Revalide esse ponto.',
+    navigation_point_changed: 'O preset mudou ou precisa ser revalidado. Aguarde a atualização dos atalhos.',
+    point_preparation_busy: 'A preparação dos pontos está em andamento ou precisa de recuperação.',
     intention_expired: 'O destino expirou enquanto aguardava o controle. Escolha novamente o ponto desejado.',
     control_lost: 'O controle da câmera mudou. O apontamento foi interrompido; aguarde a liberação antes de escolher outro destino.',
     visual_target_unreachable: 'O ponto está fora da cobertura óptica qualificada. Escolha uma região coberta da panorâmica.',
@@ -190,6 +197,9 @@ function LiveSession({ host, choice, refreshReferences }: {
 }): React.ReactElement {
     const initialVisibility = typeof document === 'undefined' || document.visibilityState === 'visible';
     const [state, setState] = useState<State | null>(null), [error, setError] = useState(''), [aligned, setAligned] = useState(false), [connected, setConnected] = useState(false), [externalMoving, setExternalMoving] = useState(false), [visible, setVisible] = useState(initialVisibility), [telephotoMinimized, setTelephotoMinimized] = useState(false);
+    const [view, setView] = useState<NavigableViewportState | null>(null);
+    const [points, setPoints] = useState<PanoramaPresetPoint[]>([]);
+    const [pointsMessage, setPointsMessage] = useState('Carregando atalhos…');
     const [marker, setMarker] = useState<{
         x: number;
         y: number;
@@ -211,12 +221,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         epoch: string;
         verifiedAt: number;
     } | null>(null);
-    const pendingTarget = useRef<{
-        x: number;
-        y: number;
-        marker: { x: number; y: number };
-        queuedAt: number;
-    } | null>(null);
+    const pendingTarget = useRef<ClickTarget | null>(null);
     const estimator = useRef(false), lastEstimate = useRef(0), lastFrame = useRef(0), epoch = useRef(''), externalMovingRef = useRef(false), visibleRef = useRef(initialVisibility), hiddenAt = useRef(0);
     const localizationMisses = useRef(0);
     const observationGeneration = useRef(0);
@@ -235,7 +240,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         // still take precedence, as do reconciliation after uncertain requests.
         if (!next.blocked && next.moving && current?.session_id === next.session_id
             && current.sequence === next.sequence && !current.moving
-            && current.result?.verified && current.result.sequence === next.sequence)
+            && hasCompletedLiveResult(current.result, next.sequence))
             return;
         if (next.sequence > sequence.current) {
             // Another authorized controller can stop this session. Its newer
@@ -257,6 +262,8 @@ function LiveSession({ host, choice, refreshReferences }: {
         pendingTarget.current = null;
         stateRef.current = null;
         setState(null);
+        setPoints([]);
+        setPointsMessage('Carregando atalhos…');
         setMarker(null);
         clear();
         let identifier = '';
@@ -349,8 +356,8 @@ function LiveSession({ host, choice, refreshReferences }: {
                 const external = moving && !stateRef.current?.moving;
                 const nextEpoch = result?.control?.motion_epoch;
                 const completed = stateRef.current?.result;
-                const completedEpoch = completed?.verified && completed.sequence === stateRef.current?.sequence
-                    ? completed.motion_epoch ?? null : null;
+                const completedEpoch = hasCompletedLiveResult(completed, stateRef.current?.sequence ?? -1)
+                    ? completed?.motion_epoch ?? null : null;
                 const epochChanged = isExternalMotionEpoch(motionEpoch, nextEpoch, completedEpoch);
                 if (typeof nextEpoch === 'number')
                     motionEpoch = nextEpoch;
@@ -556,10 +563,34 @@ function LiveSession({ host, choice, refreshReferences }: {
             setError(e.message);
         } }).finally(() => { photograph.width = photograph.height = 1; estimator.current = false; });
     }, [choice.camera_id, choice.source_id]);
+    useEffect(() => {
+        const identifier = state?.session_id;
+        if (!identifier || !visible) return;
+        const controller = new AbortController();
+        let pending = false;
+        const update = async () => {
+            if (pending) return;
+            pending = true;
+            try {
+                const result = await api(`/sessions/${identifier}/points`, 'GET', undefined, controller.signal);
+                if (controller.signal.aborted) return;
+                setPoints(result.points);
+                setPointsMessage(result.reason ? reasonLabel[result.reason] ?? result.reason : result.points.length ? '' : 'Sem atalhos preparados');
+            } catch {
+                if (!controller.signal.aborted) {
+                    setPoints([]);
+                    setPointsMessage('Atalhos indisponíveis. Tentando atualizar…');
+                }
+            } finally { pending = false; }
+        };
+        void update();
+        const pointsInterval = setInterval(update, 5000);
+        return () => { controller.abort(); clearInterval(pointsInterval); };
+    }, [state?.session_id, visible]);
     function click(point: {
         x: number;
         y: number;
-    }) {
+    }, preset?: PanoramaPresetPoint) {
         const current = stateRef.current;
         if (!current) {
             setError('O controle ainda está iniciando.');
@@ -587,7 +618,8 @@ function LiveSession({ host, choice, refreshReferences }: {
             setError('Ponto fora da cobertura capturada.');
             return;
         }
-        const target = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now() };
+        const target: ClickTarget = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now(),
+            ...(preset ? { point_id: preset.id, point_revision: preset.revision } : {}) };
         setMarker(target.marker);
         if (!aligned && !current.moving) {
             pendingTarget.current = target;
@@ -596,7 +628,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         }
         dispatchIntent(target);
     }
-    function dispatchIntent(target: { x: number; y: number; marker: { x: number; y: number }; queuedAt: number }) {
+    function dispatchIntent(target: ClickTarget) {
         if (!session.current || !stateRef.current)
             return;
         pendingTarget.current = null;
@@ -607,12 +639,12 @@ function LiveSession({ host, choice, refreshReferences }: {
         const identifier = session.current;
         stateRef.current = { ...stateRef.current, moving: true, sequence: next, phase: 'moving' };
         setState(stateRef.current);
-        void api(`/sessions/${identifier}/intent`, 'POST', { sequence: next, x: target.x, y: target.y }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) {
+        void api(`/sessions/${identifier}/intent`, 'POST', { sequence: next, x: target.x, y: target.y, point_id: target.point_id, point_revision: target.point_revision }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) {
             // Polling may confirm arrival before the intent response fails.
             // A transport failure cannot undo that same intention's evidence.
             const current = stateRef.current;
             if (current?.session_id === identifier && current.sequence === next
-                && !current.moving && current.result?.verified && current.result.sequence === next)
+                && !current.moving && hasCompletedLiveResult(current.result, next))
                 return;
             stateRef.current = { ...stateRef.current!, moving: false, phase: 'error' };
             setState(stateRef.current);
@@ -629,7 +661,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         ? 'O último apontamento não foi concluído. O vídeo está localizado novamente; você pode escolher outro destino.'
         : state?.error || '');
     return <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-    <host.ui.NavigableViewport label="Panorama navegável" contentKey={choice.artifact.id} contentSize={{ width: width * 2, height }} initialBounds={bounds} controllerRef={navigation} onContentClick={click} style={{ width: '100%', height: '100%', minHeight: 0, background: '#151920' }}>
+    <host.ui.NavigableViewport label="Panorama navegável" contentKey={choice.artifact.id} contentSize={{ width: width * 2, height }} initialBounds={bounds} controllerRef={navigation} onViewChange={setView} onContentClick={point => click(point)} style={{ width: '100%', height: '100%', minHeight: 0, background: '#151920' }}>
       <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt="Panorama capturado — referência histórica" style={{ position: 'absolute', width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt="" style={{ position: 'absolute', left: width, width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <canvas ref={backgroundCanvas} aria-label="Fotografias confirmadas nesta sessão — referência histórica" style={{ position: 'absolute', width: width * 2, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
@@ -648,8 +680,12 @@ function LiveSession({ host, choice, refreshReferences }: {
     {choice.secondary_sources?.length && host.ui.LiveViewPlayer ? <FloatingVideoPanel title={`Teleobjetiva · ${choice.secondary_sources[0].name}`} initialLeft={396} minimizable onMinimizedChange={setTelephotoMinimized}>
       <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.secondary_sources[0].id} active={visible && !telephotoMinimized} controls={false} context="pip" style={{ height: '100%' }}/>
     </FloatingVideoPanel> : null}
+    {view && <PanoramaPresetMarkers points={points} width={width} height={height} center={view.center.x}
+      navigation={navigation.current} disabled={!connected || state?.blocked === true || state?.can_control === false}
+      onSelect={(point, position) => click(position, point)} onFocus={position => navigation.current?.centerOn(position)} />}
     <div className="livePanoramaFooter">
       <span>Panorama capturado{choice.artifact.created_at ? ' em ' + captureDate(choice.artifact.created_at) : ''} · {choice.kind === 'candidate' ? 'Candidato selecionado' : 'Referência ativa'} · revisão {choice.artifact.revision}</span>
+      {pointsMessage && <span>{pointsMessage}</span>}
       {backgroundError && <span>{backgroundError}</span>}
       {backgroundUpdatedAt && <>
         <span title="Fotografias históricas da sessão; não são vídeo ao vivo nem alteram a calibração.">Fundo atualizado nesta sessão · {backgroundUpdatedAt.toLocaleTimeString()}</span>

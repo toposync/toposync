@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import numpy as np
@@ -151,3 +151,51 @@ async def test_dismissing_confirmed_cleanup_never_contacts_camera(tmp_path):
     service.camera_factory = lambda **kwargs: opened.append(kwargs)
     assert (await service.remove_native_reference(None, "camera", body))["status"] == "retired"
     assert not opened and service._read(path) == {**record, "status": "retired", "revision": 2}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["direct", "approach", "current", "recall", "changed", "binding_failed", "preset_changed", "arrival_failed"])
+async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_recall(tmp_path, monkeypatch, mode):
+    from copy import deepcopy
+    from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+    import toposync_ext_cameras.panorama_navigation as navigation
+    service, binding, body, _ = environment(tmp_path)
+    reference = {"id": body.preparation_id, "revision": 2, "ray": [0, 1, 0],
+                 "destination": {"kind": "preset", "preserve_zoom": True}}
+    service.native_references = Mock(side_effect=[deepcopy([reference]), [] if mode == "changed" else deepcopy([reference])])
+    service.invalidate_native_reference = Mock()
+    direct = Mock(return_value=reference if mode not in {"approach", "current"} else None)
+    intermediate = Mock(return_value=reference if mode == "approach" else None)
+    monkeypatch.setattr(navigation, "select_direct_native_reference", direct)
+    monkeypatch.setattr(navigation, "select_native_reference", intermediate)
+    camera = SimpleNamespace(bind_reference_destination=AsyncMock())
+    navigator = SimpleNamespace(localizer=SimpleNamespace(model_digest="model"), locate=AsyncMock(return_value={}),
+                                approach_reference=AsyncMock(return_value={"state": "observed"}))
+    if mode == "binding_failed":
+        camera.bind_reference_destination.side_effect = PanoramaCaptureError("return_binding_changed")
+    if mode == "preset_changed":
+        camera.bind_reference_destination.side_effect = PanoramaCaptureError("return_preset_changed")
+    if mode == "arrival_failed":
+        navigator.approach_reference.side_effect = PanoramaCaptureError("visual_native_reference_unconfirmed")
+    operation = service.approach_prepared_reference(None, "camera", "main", binding, camera, navigator, [0, 0, 1],
+        **({"point_id": body.preparation_id, "point_revision": 2} if mode == "recall" else {}))
+    if mode in {"changed", "binding_failed", "preset_changed", "arrival_failed"}:
+        with pytest.raises(HTTPException if mode == "changed" else PanoramaCaptureError):
+            await operation
+    else:
+        result = await operation
+        assert result == (None if mode == "current" else {"state": "observed"})
+    if mode in {"current", "changed", "binding_failed", "preset_changed"}:
+        navigator.approach_reference.assert_not_awaited()
+    else:
+        purpose = mode if mode in {"approach", "recall"} else "destination"
+        navigator.approach_reference.assert_awaited_once_with(reference["destination"],
+            reference["ray"] if purpose != "destination" else [0, 0, 1], purpose=purpose)
+    if mode == "recall":
+        navigator.locate.assert_not_awaited()
+        direct.assert_not_called()
+    if mode in {"arrival_failed", "preset_changed"}:
+        service.invalidate_native_reference.assert_called_once_with(reference,
+            "visual_native_reference_unconfirmed" if mode == "arrival_failed" else "return_preset_changed")
+    else:
+        service.invalidate_native_reference.assert_not_called()

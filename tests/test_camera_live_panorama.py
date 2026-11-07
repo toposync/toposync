@@ -3,6 +3,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -382,7 +383,7 @@ async def test_serial_retarget_keeps_control_capture_and_reference_until_cleanup
             raise HTTPException(403)
 
     service.panorama = SimpleNamespace(root=tmp_path / 'panorama', services=None,
-        reference_coordinator=coordinator, camera_factory=factory, native_references=lambda *args: [],
+        reference_coordinator=coordinator, camera_factory=factory, approach_prepared_reference=AsyncMock(return_value=None),
         _atomic=lambda path, record: records.append(record))
     service.sources = SimpleNamespace(_authorize=authorize)
     service.current = current
@@ -657,7 +658,7 @@ def test_intention_cannot_expand_or_coerce_physical_command_budget(limit):
 @pytest.mark.parametrize("reusable_arrival", [False, True])
 @pytest.mark.parametrize("prepared", ["none", "fresh", "expired", "inflight"])
 async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epoch(
-    monkeypatch, tmp_path, superseded, confirmed_stop, command_limit, reusable_arrival, prepared, departure="none"
+    monkeypatch, tmp_path, superseded, confirmed_stop, command_limit, reusable_arrival, prepared, departure="none", point=False
 ):
     from contextlib import asynccontextmanager
     import toposync_ext_cameras.live_panorama as module
@@ -668,7 +669,6 @@ async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epo
     events = []
     reused = reusable_arrival and not superseded
     destination = {"kind": "preset", "preserve_zoom": True}
-    reference = {"destination": destination, "ray": [1, 0, 0]}
     monkeypatch.setattr(module, "select_direct_native_reference", lambda *args: pytest.fail("Retired native points must not be consulted"), raising=False)
     if departure in {"fresh", "expired"}:
         session.departure_hint = {"rotation_matrix": np.eye(3).tolist(),
@@ -757,12 +757,22 @@ async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epo
             session.pending = (Intention(sequence=2, x=0.51, y=0.5), time.monotonic() + 10)
             return {"verified": True}
 
+    async def approach(*args, **kwargs):
+        events.append("native-approach")
+        assert kwargs == {"point_id": "b" * 32 if point else None, "point_revision": 1 if point else None}
+        if point:
+            if superseded:
+                session.sequence = 2
+            session.pending = (Intention(sequence=2, x=.51, y=.5), time.monotonic() + 10)
+            return {"verified": False, "state": "observed", "purpose": "recall"}
+        return None
+
     service.panorama = SimpleNamespace(
         root=tmp_path / "panorama",
         services=None,
         reference_coordinator=SimpleNamespace(hold=hold),
         camera_factory=lambda **kwargs: Camera(),
-        native_references=lambda *args: [reference] if departure != "none" else [],
+        approach_prepared_reference=approach,
         _atomic=lambda *args: None,
     )
     service.sources = SimpleNamespace(_authorize=lambda *args, **kwargs: None)
@@ -781,15 +791,17 @@ async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epo
             session.prepared_at = time.monotonic() - (31 if prepared == "expired" else 0)
         else:
             assert not session.preparation.done() and session.prepared_at == 0
-    await service._operate(session, Intention(sequence=1, x=0.5, y=0.5, maximum_commands=command_limit), time.monotonic() + 10)
+    await service._operate(session, Intention(sequence=1, x=0.5, y=0.5, maximum_commands=command_limit,
+        point_id="b" * 32 if point else None, point_revision=1 if point else None), time.monotonic() + 10)
     assert events == [
         *(["close"] if prepared == "expired" else []),
         "refresh" if prepared in {"fresh", "inflight"} else "discover",
         "acquire",
         "initial-stop",
         "fresh-observation",
-        "prepare-view",
-        "aim",
+        *([] if point else ["prepare-view"]),
+        "native-approach",
+        *([] if point else ["aim"]),
         *([] if reused else ["confirm-stop"]),
         *(['final-epoch'] if (confirmed_stop or reused) and not superseded else []),
         "close",
@@ -799,12 +811,21 @@ async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epo
         assert session.error == "stop_unconfirmed"
     else:
         assert not session.blocked
-        assert session.result == (None if superseded else {'sequence': 1, 'verified': True, 'motion_epoch': 17})
+        assert session.result == (None if superseded else {'sequence': 1, 'verified': not point, 'motion_epoch': 17,
+            **({'state': 'observed', 'purpose': 'recall'} if point else {})})
     assert session.commands == 1
     assert session.departure_hint is None
     if confirmed_stop or reused:
         assert session.preparation is not None
         assert 0 <= time.monotonic() - session.prepared_at < 30
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("superseded", [False, True])
+@pytest.mark.parametrize("confirmed_stop", [False, True])
+async def test_live_preset_shortcut_skips_refinement_and_preserves_stop(monkeypatch, tmp_path, superseded, confirmed_stop):
+    await test_final_stop_fences_pending_result_and_binds_its_own_controller_epoch(
+        monkeypatch, tmp_path, superseded, confirmed_stop, 16, False, "fresh", point=True)
 
 
 @pytest.mark.anyio
@@ -1045,3 +1066,29 @@ async def test_slow_recognition_cannot_grant_pointing_authority(monkeypatch):
     assert "geometry" not in result and session.last_registration == 0
     with pytest.raises(HTTPException):
         service.intend(session, Intention(sequence=1, x=0.5, y=0.5))
+
+
+@pytest.mark.parametrize("fields", [{"point_id": "b" * 32}, {"point_revision": 1},
+    {"point_id": "b" * 32, "point_revision": True}, {"point_id": "bad", "point_revision": 1}])
+def test_preset_intention_requires_exact_identity_and_revision(fields):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        Intention(sequence=1, x=.5, y=.5, **fields)
+
+
+@pytest.mark.anyio
+async def test_live_points_expose_only_native_centres_and_no_device_credentials():
+    from unittest.mock import Mock
+    from toposync_ext_cameras.processing.panorama_mapping import panorama_pixel_to_ray
+    service, session = setup()
+    source = {"id": session.source_id, "enabled": True, "origin": {"profile_token": "current-profile"}}
+    service.current = AsyncMock()
+    service.sources = SimpleNamespace(_context=AsyncMock(return_value=({}, {}, source)))
+    reference = {"id": "b" * 32, "revision": 3, "name": "Portão", "ray": panorama_pixel_to_ray(.25, .5),
+                 "destination": {"kind": "preset", "preset_token": "private", "binding": {"profile_token": "secret"}}}
+    service.panorama = SimpleNamespace(native_references=Mock(return_value=[reference, {
+        **reference, "id": "c" * 32, "destination": {"kind": "absolute"}}]))
+    assert await service.points(session) == {"points": [{"id": "b" * 32, "revision": 3, "name": "Portão", "u": .25, "v": .5}], "reason": None}
+    service.panorama.native_references.assert_called_once_with(session.camera_id, session.source_id, session.binding, source=source)
+    service.panorama.native_references.side_effect = HTTPException(409, {"code": "point_preparation_busy"})
+    assert await service.points(session) == {"points": [], "reason": "point_preparation_busy"}

@@ -2591,6 +2591,7 @@ class VisualNavigator:
         waypoints.append(np.asarray(ray))
         fine = 0
         last_error: float | None = None
+        last_error_target = None
         final_measurement = None
         observations = []
         expired_measurements = 0
@@ -3091,6 +3092,9 @@ class VisualNavigator:
             self.trace[-1].update(error_radians=magnitude, response=response.tolist(),
                                  response_qualified=pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED,
                                  next_pulse_limit=self.pulse_limits.get(axis, MAXIMUM_NAVIGATION_PULSE_SECONDS))
+            if last_error is not None and not np.array_equal(last_error_target, target):
+                # A new overlap waypoint must compare departure and arrival for that same ray.
+                last_error = float(np.linalg.norm(before))
             if not missing and not direction_probe and last_error is not None and magnitude > last_error * 1.2:
                 index = 0 if axis == "pan" else 1
                 observed_pixels = np.linalg.norm(np.tan(updated)
@@ -3103,6 +3107,7 @@ class VisualNavigator:
                 overshoot_recovered = True
                 self.trace[-1]["bounded_overshoot_recovery"] = True
             last_error = magnitude
+            last_error_target = np.array(target, copy=True)
         if final_measurement is None:
             raise PanoramaCaptureError("visual_arrival_unconfirmed")
         if velocity_probe is not None and velocity_evidence is None:

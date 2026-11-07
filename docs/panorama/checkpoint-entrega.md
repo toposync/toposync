@@ -37,6 +37,12 @@ Esse caminho foi exercitado na validação física do segundo ponto distante:
 chegada de 11,49 pixels após nova observação, sem reenviar o comando nativo,
 e retorno original de 6,47 pixels. Isso não mede ganho de velocidade.
 
+Uma comparação física foi interrompida por falsa divergência na navegação visual:
+o ponto intermediário mudou, mas seu erro foi comparado ao do ponto anterior.
+O navegador agora compara partida e chegada do mesmo alvo quando ele muda;
+divergência real continua recusada. Regressão de software aprovada, revalidação
+física e comparação completa ainda pendentes.
+
 A configuração mostra os pontos localizados na imagem principal e mantém os
 demais na lista, sem inventar posições. Selecionar um marcador não movimenta a
 câmera. Consulta do inventário, mapeamento físico e atualização da panorâmica

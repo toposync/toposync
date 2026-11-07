@@ -3219,6 +3219,50 @@ def test_expired_pulse_is_rejected_before_transport(monkeypatch, expires_during_
         assert navigator.trace[-1]["state"] == "rejected_before_transport"
 
 
+@pytest.mark.parametrize("diverges", [False, True])
+def test_navigation_compares_changed_intermediate_against_its_own_departure(monkeypatch, diverges):
+    import toposync_ext_cameras.panorama_navigation as navigation
+    rotation = cv2.Rodrigues(np.array([0., .8, 0.]))[0]
+    references = [{"id": name, "rotation_matrix": matrix.tolist()} for name, matrix in
+                  [("start", np.eye(3)), ("middle", rotation), ("end", np.eye(3))]]
+    middle = _rotation_basis(rotation)[:, 2]
+    target = np.array([0., 1., 0.])
+    scanner = SimpleNamespace(capabilities={"relative_supported": True, "axes": {"pan": True}},
+                              checkpoint={}, last_frame={"capture_evidence": {}})
+    localizer = SimpleNamespace(lens={"width": 960, "height": 540, "fx": 560, "fy": 560},
+        references=references, model={"overlap_links": [["start", "middle"], ["middle", "end"]]},
+        target_reference=lambda _: references[-1])
+
+    class Navigator(VisualNavigator):
+        async def locate(self):
+            return {"rotation_matrix": np.eye(3).tolist(), "reference_id": "start"}
+
+        def _error(self, ray, *_):
+            if np.array_equal(ray, middle):
+                return np.array([.4 if not self.commands else .2, 0.])
+            return np.array([.7 if self.commands == 1 else .95 if diverges else .5, 0.])
+
+        async def _target_measurement(self, ray, *_):
+            assert np.array_equal(ray, target) and self.commands == 2
+            return {"error_pixels": [0., 0.], "center_error_pixels": 0., "analysis_width": 960}
+
+        async def _pulse(self, axis, amount):
+            self.commands += 1
+            self.trace.append({"axis": axis, "amount": amount})
+
+    navigator = Navigator(scanner, localizer)
+    navigator.response = {"pan": np.array([-.5, 0.])}
+    monkeypatch.setattr(navigation, "ray_to_image_pixel", lambda ray, *_args, **_kwargs:
+        None if (np.array_equal(ray, target) and navigator.commands < 2
+                 or np.array_equal(ray, middle) and navigator.commands == 1) else (480, 270))
+    if diverges:
+        with pytest.raises(PanoramaCaptureError, match="visual_correction_diverged"):
+            asyncio.run(navigator.aim(target))
+    else:
+        assert asyncio.run(navigator.aim(target))["verified"]
+    assert navigator.commands == 2
+
+
 def test_navigation_leaves_overlap_route_as_soon_as_requested_target_is_visible(monkeypatch):
     import toposync_ext_cameras.panorama_navigation as navigation
     from types import SimpleNamespace

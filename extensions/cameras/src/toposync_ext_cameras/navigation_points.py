@@ -891,6 +891,15 @@ class NavigationPointStore:
                 point.update(origin="toposync_created", ownership="toposync")
             elif destination["kind"] != "preset":
                 point.update(origin="local_position", ownership="none")
+            draft = state["drafts"].get(job["source_id"])
+            previous = point["bindings"].get(job["source_id"])
+            if (job["kind"] == "recognize" and draft and draft["binding"] == job["binding"]
+                    and previous and all(previous.get(key) == value for key, value in job["binding"].items())):
+                for entry in draft["points"]:
+                    if (entry["id"] == point_id and entry["persistence"] == "preset"
+                            and all(abs(entry[key] - previous[key]) <= 1e-9 for key in ("u", "v"))):
+                        # Reobserving the same immutable preset updates its location, not the user's edit revision.
+                        entry.update(u=target.u, v=target.v, ray=list(target.ray))
             point.update(resource=resource, destination=destination, status="ready", revision=point["revision"] + 1)
             point["bindings"][job["source_id"]] = {**deepcopy(job["binding"]),
                 "u": target.u, "v": target.v, "ray": list(target.ray), "status": "ready",

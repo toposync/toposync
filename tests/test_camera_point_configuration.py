@@ -95,7 +95,8 @@ def test_applied_candidate_survives_promotion_without_accepting_changed_configur
         return (require_applied_configuration(store.snapshot("camera"), "main", binding(), promoted)
                 if gate == "admission" else asyncio.run(worker._binding(job)))
 
-    if change == "promote" or change == "job_revision" and gate == "admission":
+    if (change == "promote" or change == "job_revision" and gate == "admission"
+            or change == "draft" and gate == "worker"):
         assert check()
     else:
         with pytest.raises(NavigationPointError, match="point_configuration_not_applied"):

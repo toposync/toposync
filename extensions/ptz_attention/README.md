@@ -12,6 +12,16 @@ boxes and legacy preferred destinations are rejected. Resolving through
 `cameras.panorama.resolve_target` is read-only and returns a normalized ray bound
 to source, composition, element, job and revision.
 
+With following disabled, a panorama command retains the spatial region admitted
+for the occurrence. Its provider checks continuing interest and command identity;
+new observations do not move that destination. Native prepared references can
+shorten the approach, while the shared navigator refines only the final target.
+The admitted image describes a region, not current subject visibility. A closed
+interest may continue only through its configured hold; expiration stops the
+operation and requires a verified stopped control state before ordinary return.
+New confirmed occurrences at equal priority can preempt under `newest_confirmed`
+without waiting for minimum focus. A new frame never renews occurrence recency.
+
 The operator also preserves a subject's image box as `framing_observation` when
 its source, capture and image transformation are known. Ground coordinates remain
 the region/routing anchor. Status and decision details expose `observed_framing` with

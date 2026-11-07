@@ -1600,6 +1600,7 @@ class PanoramaService:
         velocity_probe: dict[str, Any] | None = None,
         target_provider: Callable[[], list[float]] | None = None,
         target_observation_provider: Callable[[], dict | None] | None = None,
+        target_guard: Callable[[], None] | None = None,
         target_image_provider: Callable[[], Any] | None = None,
         following_observer: Callable[[dict], None] | None = None,
         response_preparation: dict | None = None,
@@ -1636,7 +1637,14 @@ class PanoramaService:
             job["navigation"] = {"phase": event.get("phase"), "physical_state": event.get("physical_state", "unknown")}
             self._save(job)
 
-        scanner = _Scan(camera, directory, progress, lambda: job["id"] in self.cancelled, checkpoint)
+        def cancelled() -> bool:
+            if job["id"] in self.cancelled:
+                return True
+            if target_guard is not None:
+                target_guard()
+            return False
+
+        scanner = _Scan(camera, directory, progress, cancelled, checkpoint)
 
         async def compare_return(reference, image):
             localizer = await self.reference_localizer(job["camera_id"], job["source_id"], job["source_panorama"])
@@ -1938,6 +1946,8 @@ class PanoramaService:
             failure_code = "capture_failed"
             raise _error(failure_code, "The visual camera operation could not be completed") from None
         finally:
+            # Expired interest must never interrupt mandatory Stop and recovery.
+            target_guard = None
             try:
                 restored = scanner.physical_state == "restored"
                 if scanner.acquired:
@@ -2030,7 +2040,7 @@ class PanoramaService:
                 if response_binding is not None:
                     # Losing the target does not invalidate a measured motor response after confirmed Stop.
                     if (not job.get("stop_confirmed") or (response_preparation is not None and failure_code is not None)
-                            or failure_code not in {None, "capture_cancelled", "following_observation_expired"}):
+                            or failure_code not in {None, "capture_cancelled", "following_observation_expired", "attention_interest_expired"}):
                         getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
                         job.pop("_attention_probe_starts", None)
                     elif (navigator is not None and (borrowed_control is not None or qualification_home is not None)
@@ -2722,6 +2732,7 @@ class PanoramaService:
     async def navigate_attention(self, *, destination: dict, lease_id: str, fence: int,
                                  command_id: str, returning: bool = False, prepare_response: bool = False,
                                  target_provider: Callable[[], dict] | None = None,
+                                 follow_target_updates: bool = False,
                                  target_image_provider: Callable[[], Any] | None = None,
                                  observation_timeout_seconds: float = 2.0,
                                  progress_observer: Callable[[dict], None] | None = None,
@@ -2730,6 +2741,8 @@ class PanoramaService:
                 or type(fence) is not int or fence < 1 or not isinstance(command_id, str) or not command_id.strip()
                 or (command_reservation is not None and not callable(command_reservation))
                 or (target_image_provider is not None and (not callable(target_image_provider) or target_provider is None or returning))
+                or type(follow_target_updates) is not bool
+                or (follow_target_updates and (target_provider is None or returning))
                 or type(returning) is not bool or type(prepare_response) is not bool
                 or (prepare_response and not returning)
                 or type(observation_timeout_seconds) not in (int, float) or not .5 <= observation_timeout_seconds <= 5
@@ -2763,18 +2776,21 @@ class PanoramaService:
                 raise _error("attention_physical_qualification_required", "Physical attention qualification is required")
             if returning and (target_provider is not None or destination.get("framing") is not None or destination.get("group_framing") is not None):
                 raise _error("invalid_target", "Return navigation cannot inherit subject framing", 422)
-            if progress_observer is not None and (not callable(progress_observer) or returning or target_provider is None):
+            if progress_observer is not None and (not callable(progress_observer) or not follow_target_updates):
                 raise _error("invalid_target", "Following progress requires a live target", 422)
             if target_provider is not None and not callable(target_provider):
                 raise _error("invalid_target", "The target provider is invalid", 422)
+            if target_image_provider is not None and not follow_target_updates:
+                raise _error("invalid_target", "Subject images require following navigation", 422)
             localizer = None
             if destination.get("framing") is not None or destination.get("group_framing") is not None or target_provider is not None:
                 localizer = await self.reference_localizer(camera_id, source_id, job["source_panorama"])
             entry_stage("localizer_ready")
             started_wall, started_monotonic = time.time(), time.monotonic()
             reached = copy.deepcopy(destination)
+            fixed_ray = None
 
-            def destination_ray(updated: dict) -> list[float]:
+            def destination_ray(updated: dict, *, check_freshness: bool = True) -> list[float]:
                 from .panorama_capture import PanoramaCaptureError
                 try:
                     anchor = np.asarray(updated.get("ray"), dtype=float)
@@ -2794,7 +2810,7 @@ class PanoramaService:
                 rays = self._attention_group_rays(job, group) if group is not None else self._attention_framing_rays(job, framing)
                 for observation in group["members"].values() if group is not None else (framing,):
                     age = started_wall + time.monotonic() - started_monotonic - observation["published_at"]
-                    if not 0 <= age < observation_timeout_seconds:
+                    if check_freshness and not 0 <= age < observation_timeout_seconds:
                         raise PanoramaCaptureError("following_observation_expired")
                 if any(localizer.target_reference(vector) is None for vector in rays):
                     raise PanoramaCaptureError("visual_target_unreachable")
@@ -2815,10 +2831,14 @@ class PanoramaService:
                 try:
                     updated = target_provider() if target_provider is not None else reached
                 except RuntimeError:
-                    raise PanoramaCaptureError("following_observation_expired") from None
+                    raise PanoramaCaptureError("following_observation_expired" if follow_target_updates
+                        else "attention_interest_expired") from None
                 if (not isinstance(updated, dict) or any(updated.get(key) != destination.get(key)
                         for key in ("camera_id", "source_id", "composition_id", "element_id", "job_id", "revision"))):
                     raise PanoramaCaptureError("panorama_reference_changed")
+                if not follow_target_updates:
+                    # Updates validate interest; the admitted spatial region remains fixed.
+                    return reached, fixed_ray
                 previous, observed = reached.get("framing"), updated.get("framing")
                 old_group, new_group = reached.get("group_framing"), updated.get("group_framing")
                 if old_group is not None:
@@ -2845,6 +2865,9 @@ class PanoramaService:
                 reached = copy.deepcopy(updated)
                 return vector
 
+            def guard_target() -> None:
+                checked_target()
+
             def current_image():
                 updated, _ = checked_target()
                 seed = target_image_provider()
@@ -2866,8 +2889,11 @@ class PanoramaService:
             if (owned.get("lease_id") != lease_id or owned.get("fence") != fence
                     or owned.get("owner_kind") != "automation" or snapshot.get("automation_ready") is not True):
                 raise _error("control_lost", "Attention no longer owns exclusive camera control")
-            follows_observation = target_provider is not None or destination.get("framing") is not None or destination.get("group_framing") is not None
+            follows_observation = follow_target_updates
             entry_stage("control_checked")
+            # A fixed provider validates continuing interest in previously admitted spatial evidence.
+            if not follows_observation:
+                fixed_ray = destination_ray(destination, check_freshness=target_provider is None)
             ray = current_ray()
             entry_stage("target_refreshed")
             response_preparation = self._attention_response_probe(job, ray) if prepare_response else None
@@ -2886,6 +2912,7 @@ class PanoramaService:
             _, evidence = await self._visual_operation_with_pinned_reference(None, job, {"ray": ray},
                 borrowed_control={"lease_id": lease_id, "fence": fence}, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
                 **({"target_provider": current_ray, "target_observation_provider": current_observation} if follows_observation else {}),
+                **({"target_guard": guard_target} if target_provider is not None and not follows_observation else {}),
                 **({"following_observer": following_progress} if progress_observer is not None else {}),
                 **({"target_image_provider": current_image} if target_image_provider is not None else {}),
                 **({"response_preparation": response_preparation} if prepare_response else {}),
@@ -2896,7 +2923,10 @@ class PanoramaService:
             if (owned.get("lease_id") != lease_id or owned.get("fence") != fence
                     or final.get("automation_ready") is not True or job.get("stop_confirmed") is not True):
                 raise _error("control_lost", "The stopped attention result no longer owns control")
-            if follows_observation and not np.allclose(destination_ray(reached), evidence.get("target_ray"), atol=1e-7, rtol=0):
+            if target_provider is not None:
+                checked_target()
+            if not np.allclose(destination_ray(reached, check_freshness=follows_observation),
+                    evidence.get("target_ray"), atol=1e-7, rtol=0):
                 raise _error("following_target_changed", "The verified direction no longer matches the subject")
             from .panorama_navigation import project_arrival_framing, project_group_framing
             evidence["framing_projection"] = project_arrival_framing(reached.get("framing"), evidence)

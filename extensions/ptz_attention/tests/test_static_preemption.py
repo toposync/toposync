@@ -37,7 +37,7 @@ async def test_static_acquisition_arbitrates_before_arrival(case):
     clock, camera, _, _, calls, cancelled, store, controller = environment(
         mode="live_panorama", qualified=True, blocked=True)
     store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=False,
-        candidate_confirm_seconds=.25, min_focus_seconds=0, settle_timeout_seconds=60,
+        candidate_confirm_seconds=.25, min_focus_seconds=30, settle_timeout_seconds=60,
         max_movements_per_minute=1 if case == "rate_limit" else 3,
         equal_priority_policy="newest_confirmed" if case == "recency" else "keep_current"))
     await controller.submit_intent(event(clock, name="old", x=.1))
@@ -52,12 +52,12 @@ async def test_static_acquisition_arbitrates_before_arrival(case):
     await controller.tick_once()
     await asyncio.sleep(0)
     changed = case in {"priority", "recency", "same_target"}
-    assert cancelled.is_set() is changed
+    assert cancelled.is_set() is (changed or case == "stale")
     assert controller.status()[0].active_event_key.endswith(":new") is changed
-    assert controller.status()[0].state == "ACQUIRING", "Retargeting is never proof of arrival"
-    assert len(calls) == (2 if changed else 1)
+    assert controller.status()[0].state == ("RETURNING" if case == "stale" else "ACQUIRING")
+    assert len(calls) == (2 if changed or case == "stale" else 1)
     assert camera.acquires == 1, "Retain control ownership across destinations"
-    if not changed:
+    if not changed and case != "stale":
         assert controller._devices["front"].navigation_task is original and not original.done()
     await controller.shutdown()
     store.close()
@@ -132,5 +132,42 @@ async def test_reserved_budget_finishes_campaign_without_cancelling_owned_return
     assert store.reserve_campaign_command(current, returning=False) is None
     assert store.reserve_campaign_command(current, returning=True)
     assert any(d.reason == "campaign_return_budget" for d in store.list_decisions()[0])
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["closed", "stale", "replaced"])
+async def test_fixed_provider_keeps_region_and_expires_without_following(finish):
+    clock, _, _, _, calls, cancelled, store, controller = environment(
+        mode="live_panorama", qualified=True, blocked=True)
+    store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=False,
+        candidate_confirm_seconds=0, min_focus_seconds=0, close_grace_seconds=2,
+        stale_timeout_seconds=5, settle_timeout_seconds=60))
+    await controller.submit_intent(event(clock, name="fixed", x=.1))
+    await asyncio.sleep(0)
+    first = calls[0]
+    assert first.get("follow_target_updates", False) is False
+    initial = first["target_provider"]()
+    clock.advance(1)
+    await controller.submit_intent(event(clock, name="fixed", lifecycle="update", x=.8))
+    assert first["target_provider"]() == initial
+    if finish == "replaced":
+        await controller.submit_intent(event(clock, name="new", kind="high", x=-.5))
+    else:
+        if finish == "closed":
+            await controller.submit_intent(event(clock, name="fixed", lifecycle="close"))
+            clock.advance(1)
+        else:
+            clock.advance(6)
+        assert first["target_provider"]() == initial, "The close hold still protects the fixed region"
+        clock.advance(1.1)
+        await controller.tick_once()
+    await asyncio.sleep(0)
+    with pytest.raises(RuntimeError, match="attention_interest_expired"):
+        first["target_provider"]()
+    assert cancelled.is_set()
+    assert controller.status()[0].state == ("ACQUIRING" if finish == "replaced" else "RETURNING")
+    assert len(calls) == 2
     await controller.shutdown()
     store.close()

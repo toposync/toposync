@@ -839,7 +839,7 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
             <option value="keep_current">{t("ext.ptz_attention.wizard.policy.keep_current", {}, "Keep the current interest")}</option>
             <option value="newest_confirmed">{t("ext.ptz_attention.wizard.policy.newest_confirmed", {}, "Prefer the newest confirmed occurrence")}</option>
           </select>
-          <small>{t("ext.ptz_attention.wizard.policy.recency_help", {}, "Waits for confirmation and minimum focus. Updates to the same occurrence do not make it newer. Higher priorities still take precedence.")}</small>
+          <small>{t("ext.ptz_attention.wizard.policy.recency_help", {}, "Waits for confirmation, without waiting for minimum focus. Updates to the same occurrence do not make it newer. Higher priorities still take precedence.")}</small>
         </label>
         <label className="ptzAttentionField">
           <span>{t("ext.ptz_attention.wizard.policy.minimum_focus", {}, "Minimum focus")} ({t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")})</span>

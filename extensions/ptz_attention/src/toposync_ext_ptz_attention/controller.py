@@ -1371,8 +1371,9 @@ class PtzAttentionController:
             if effective_mode(profile) == "live_panorama" and (runtime.state != "RETURNING" or ordinary_return):
                 active = runtime.events.get(runtime.active_key)
                 best = self._best_event(runtime, profile, now)
-                expired = profile.follow_view_updates and not ordinary_return and (active is None or not active.open or (
-                    now - active.last_seen_monotonic >= profile.follow_observation_timeout_seconds))
+                expired = not ordinary_return and (active is None or (
+                    (not active.open or now - active.last_seen_monotonic >= profile.follow_observation_timeout_seconds)
+                    if profile.follow_view_updates else now >= self._fixed_interest_deadline(profile, active)))
                 preemption_reason = ("event_during_return" if ordinary_return and best is not None else
                     self._preemption_reason(profile, runtime, active, best, now))
                 preempt = bool(preemption_reason and now - best.opened_monotonic >= profile.candidate_confirm_seconds
@@ -1383,7 +1384,10 @@ class PtzAttentionController:
                     if preempt:
                         await self._begin_focus(profile, runtime, best, now, reason=preemption_reason)
                         return
-                    await self._expire_following_observation(profile, runtime, now)
+                    if profile.follow_view_updates:
+                        await self._expire_following_observation(profile, runtime, now)
+                    else:
+                        await self._begin_return(profile, runtime, now, reason="attention_interest_expired")
                     return
             if effective_mode(profile) in {"live_preset", "live_panorama"}:
                 await self._observe_move(profile, runtime, now)
@@ -1799,7 +1803,19 @@ class PtzAttentionController:
                 options = self._command_budget_options(profile, returning=False)
                 if profile.follow_view_updates or tracked.resolved.panorama.framing is not None:
                     options["observation_timeout_seconds"] = profile.follow_observation_timeout_seconds
+                if not profile.follow_view_updates:
+                    submitted_command = runtime.command_id
+                    fixed_destination = tracked.resolved.panorama.model_dump(mode="json")
+                    def fixed_target():
+                        current = runtime.events.get(tracked.intent.key)
+                        if (current is None or runtime.command_id != submitted_command
+                                or runtime.active_key != tracked.intent.key
+                                or self._monotonic_clock() >= self._fixed_interest_deadline(profile, current)):
+                            raise RuntimeError("attention_interest_expired")
+                        return fixed_destination
+                    options["target_provider"] = fixed_target
                 if profile.follow_view_updates:
+                    options["follow_target_updates"] = True
                     def latest_target():
                         current = runtime.events.get(tracked.intent.key)
                         if (current is None or not current.open
@@ -2306,6 +2322,11 @@ class PtzAttentionController:
                 # The navigator can observe expiry between controller ticks.
                 if await self._stop_following_move(profile, runtime, now):
                     await self._expire_following_observation(profile, runtime, now)
+                return
+            if (code == "attention_interest_expired" and not profile.follow_view_updates
+                    and runtime.state == "ACQUIRING"):
+                if await self._stop_following_move(profile, runtime, now):
+                    await self._begin_return(profile, runtime, now, reason=code)
                 return
             if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code):
                 self._record(profile, runtime, action="arrival_rejected",
@@ -3034,18 +3055,20 @@ class PtzAttentionController:
             return None
         if candidate.intent.priority > active.intent.priority:
             return "higher_priority"
-        focus_started = runtime.focused_started_monotonic
-        if focus_started is None:
-            focus_started = runtime.command_started_monotonic
-        if focus_started is None:
-            focus_started = active.opened_monotonic
         if (profile.equal_priority_policy == "newest_confirmed"
                 and candidate.intent.priority == active.intent.priority
                 and candidate.interest_started_monotonic > active.interest_started_monotonic
-                and now - candidate.opened_monotonic >= profile.candidate_confirm_seconds
-                and now - focus_started >= profile.min_focus_seconds):
+                and now - candidate.opened_monotonic >= profile.candidate_confirm_seconds):
             return "newer_equal_priority"
         return None
+
+    @staticmethod
+    def _fixed_interest_deadline(profile: AttentionProfile, tracked: _TrackedEvent) -> float:
+        ended = (tracked.closed_monotonic if tracked.closed_monotonic is not None else
+            tracked.last_seen_monotonic + profile.stale_timeout_seconds)
+        hold = (tracked.intent.hold_after_close_seconds if tracked.intent.hold_after_close_seconds is not None
+            else profile.close_grace_seconds)
+        return ended + hold
 
     @staticmethod
     def _continuation_deadline(profile: AttentionProfile, tracked: _TrackedEvent) -> float:

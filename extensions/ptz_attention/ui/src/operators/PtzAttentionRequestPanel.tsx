@@ -117,7 +117,7 @@ function PtzAttentionRequestPanel({
       <div className="pipelinesStepHint">
         {current.preview_follow_views
           ? t("ext.ptz_attention.wizard.follow_preview_help")
-          : t("ext.ptz_attention.operator.summary", {}, "Moves one calibrated PTZ head to an active mapped event. A higher numeric priority may preempt a lower one; equal priority never interrupts focus.")}
+          : t("ext.ptz_attention.operator.summary", {}, "Focuses one calibrated PTZ camera on a fixed mapped region. Higher priorities interrupt; equal priorities follow the selected profile policy.")}
       </div>
       <label className="pipelinesLabel"><span>{t("ext.ptz_attention.panorama.profile")}</span>
         <select className="pipelinesSelect" value={current.profile_id} onChange={event => updateConfig({ profile_id: event.target.value,

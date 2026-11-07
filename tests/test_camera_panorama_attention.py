@@ -68,7 +68,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "local_preparation_extension", "local_preparation_extension_degraded", "local_preparation_extension_cancelled",
     "local_preparation_extension_return_failed", "local_preparation_extension_rejected",
     "local_preparation_within_tolerance", "local_preparation_outside_tolerance",
-    "target_history", "target_history_changed", "target_history_expired", "return_boundary_jitter", "return_outside_limit"])
+    "fixed_reference", "fixed_reference_expired", "target_history", "target_history_changed", "target_history_expired", "return_boundary_jitter", "return_outside_limit"])
 async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_image(monkeypatch, tmp_path, reuse):
     import numpy as np
     from toposync_ext_cameras import panorama_scan, panorama_navigation
@@ -114,7 +114,10 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             scanner._stop.side_effect = [True, False]
         if reuse == "cancel_receipt":
             camera.stop_receipt_is_current.side_effect = module.asyncio.CancelledError()
-    monkeypatch.setattr(panorama_scan, "_Scan", lambda *args: scanner)
+    def scan_factory(camera, directory, progress, cancelled, checkpoint):
+        scanner.cancelled = cancelled
+        return scanner
+    monkeypatch.setattr(panorama_scan, "_Scan", scan_factory)
     monkeypatch.setattr(panorama_scan, "_write_image", lambda *args: pytest.fail("Duplicate endpoint encoding"))
     real_navigator = panorama_navigation.VisualNavigator
     monkeypatch.setattr(panorama_navigation, "VisualNavigator", lambda *args: navigator)
@@ -174,7 +177,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             navigator.response = {}
         if reuse == "response_stop_failure":
             service._attention_stopped_control.return_value = False
-    if reuse in {"prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "local_preparation_native"}:
+    if reuse in {"prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "local_preparation_native", "fixed_reference", "fixed_reference_expired"}:
         reference = {"destination": {"kind": "preset", "token": "prepared"}}
         service.native_references = Mock(return_value=[reference])
         monkeypatch.setattr(panorama_navigation, "select_direct_native_reference", Mock(return_value=reference))
@@ -292,6 +295,20 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             return frame
         scanner._reference_window.side_effect = reference_with_target
         target_options = {"target_provider": observed_target, "target_observation_provider": lambda: observation}
+    if reuse.startswith("fixed_reference"):
+        expired = [False]
+        def guard():
+            if expired[0]:
+                raise PanoramaCaptureError("attention_interest_expired")
+        target_options = {"target_guard": guard}
+        async def recall(*args, **kwargs):
+            assert scanner.cancelled() is False
+            expired[0] = reuse.endswith("expired")
+            scanner.cancelled()
+        navigator.approach_reference.side_effect = recall
+        async def stop_after_interest(**kwargs):
+            assert scanner.cancelled() is False, "Interest expiry cannot veto mandatory Stop"
+        scanner._confirm_stop.side_effect = stop_after_interest
     if reuse == "moving_during_cleanup":
         async def measured_after_update(*args):
             current_direction[0] = [float(np.cos(.005)), float(np.sin(.005)), 0.]
@@ -456,6 +473,16 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         camera.close.assert_awaited_once()
         assert not service._navigation_scanners
         return
+    if reuse == "fixed_reference_expired":
+        with pytest.raises(HTTPException) as failure:
+            await operation
+        assert failure.value.detail["code"] == "attention_interest_expired"
+        navigator.approach_reference.assert_awaited_once()
+        navigator.aim.assert_not_awaited()
+        scanner._confirm_stop.assert_awaited_once()
+        assert job["stop_confirmed"] is True
+        camera.close.assert_awaited_once()
+        return
     if reuse in {"cancel_cleanup", "failed_cleanup"}:
         with pytest.raises(module.asyncio.CancelledError if reuse == "cancel_cleanup" else PanoramaCaptureError):
             await operation
@@ -567,7 +594,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     if reuse == "continuous_preparation":
         camera.prepare_continuous_move.assert_awaited_once()
         assert preparation_finished.is_set()
-    if reuse in {"prepared_reference", "intermediate_reference"}:
+    if reuse in {"prepared_reference", "intermediate_reference", "fixed_reference"}:
         camera.bind_reference_destination.assert_awaited_once_with(reference["destination"], visual_model_sha256="a" * 64)
         navigator.approach_reference.assert_awaited_once_with(reference["destination"], reference.get("ray", [0, 0, 1]),
             purpose="approach" if reuse == "intermediate_reference" else "destination")
@@ -751,7 +778,7 @@ async def test_attention_service_uses_borrowed_lease_and_live_precision_without_
         "automation_ready": True, "motion_epoch": 4}
     final = {**snapshot, "active_lease": snapshot["active_lease"].copy()}
     service.services = SimpleNamespace(call=AsyncMock(side_effect=[snapshot, final]))
-    service._visual_operation_with_pinned_reference = AsyncMock(return_value=({}, {"verified": True}))
+    service._visual_operation_with_pinned_reference = AsyncMock(return_value=({}, {"verified": True, "target_ray": [0, 0, 1]}))
     monkeypatch.setattr(module, "map_ray_to_world", lambda *args: (0, 0))
     monkeypatch.setattr(module, "mapping_extrapolated", lambda *args: False)
     destination = {key: job[key] for key in ("camera_id", "source_id", "composition_id", "element_id", "revision")}
@@ -1079,7 +1106,7 @@ async def test_temporal_group_drives_angular_navigation_and_checks_oldest_member
         return {}, {"target_ray": target["ray"], "verified": True}
     service._visual_operation_with_pinned_reference.side_effect = aim
     result = await service.navigate_attention(destination=destination, lease_id="attention", fence=7,
-        command_id="command", target_provider=lambda: updated, observation_timeout_seconds=1.)
+        command_id="command", follow_target_updates=True, target_provider=lambda: updated, observation_timeout_seconds=1.)
     assert result["destination"]["group_framing"] == updated["group_framing"]
     assert result["evidence"]["framing_projection"] is None
     projected = result["evidence"]["group_framing_projection"]
@@ -1140,7 +1167,7 @@ async def test_temporal_group_updates_keep_every_member_and_its_capture_order(mo
     service._visual_operation_with_pinned_reference.side_effect = aim
     with pytest.raises(PanoramaCaptureError, match="following_observation_expired"):
         await service.navigate_attention(destination=destination, lease_id="attention", fence=7,
-            command_id="command", target_provider=lambda: updated)
+            command_id="command", follow_target_updates=True, target_provider=lambda: updated)
 
 
 @pytest.mark.anyio
@@ -1163,7 +1190,7 @@ async def test_subject_center_drives_navigation_without_moving_world_anchor(monk
 
     service._visual_operation_with_pinned_reference.side_effect = aim
     result = await service.navigate_attention(destination=destination, lease_id="attention", fence=7,
-        command_id="command", target_provider=lambda: updated)
+        command_id="command", follow_target_updates=True, target_provider=lambda: updated)
     assert result["destination"] == updated
     assert result["destination"]["ray"] == [.6, 0, .8], "Keep the actual world anchor in returned destination"
     assert result["evidence"]["framing_projection"] == {"kind": "projected_observed_corners",
@@ -1242,7 +1269,7 @@ async def test_following_subject_is_rechecked_before_commands_and_arrival(monkey
     service._visual_operation_with_pinned_reference.side_effect = aim
     with pytest.raises((HTTPException, PanoramaCaptureError)):
         await service.navigate_attention(destination=destination, lease_id="attention", fence=7,
-            command_id="command", target_provider=lambda: updated)
+            command_id="command", follow_target_updates=True, target_provider=lambda: updated)
     assert "_attention_navigation_result" not in job
 
 
@@ -1551,7 +1578,7 @@ async def test_attention_progress_keeps_pinned_binding_and_does_not_replace_term
         return {}, {"target_ray": evidence["target_ray"], "verified": True}
     service._visual_operation_with_pinned_reference.side_effect = aim
     result = await service.navigate_attention(destination=destination, lease_id="attention", fence=7,
-        command_id="command", target_provider=lambda: destination, progress_observer=events.append)
+        command_id="command", follow_target_updates=True, target_provider=lambda: destination, progress_observer=events.append)
     assert events[0]["command_id"] == "command" and events[0]["lease_id"] == "attention" and events[0]["fence"] == 7
     assert events[0]["destination"] == destination
     assert events[0]["evidence"]["arrival_verified"] is False
@@ -1868,6 +1895,7 @@ async def test_target_image_provider_is_bound_to_the_observed_destination_withou
         lease_id="attention",
         fence=7,
         command_id="command",
+        follow_target_updates=True,
         target_provider=lambda: destination,
         target_image_provider=lambda: seed,
     )
@@ -1900,7 +1928,46 @@ async def test_image_diagnostic_does_not_advance_the_control_observation(monkeyp
         lease_id="attention",
         fence=7,
         command_id="command",
+        follow_target_updates=True,
         target_provider=lambda: latest[0],
         target_image_provider=lambda: seed,
     )
     assert result["destination"] == second
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["moving", "expired", "binding", "admitted_region"])
+async def test_fixed_interest_provider_never_turns_updates_into_tracking(monkeypatch, change):
+    from copy import deepcopy
+    service, job, _ = framing_service(monkeypatch)
+    destination = subject_destination(job, published_at=990. if change == "admitted_region" else 1000.)
+    updated = deepcopy(destination)
+    elapsed = [0.]
+    monkeypatch.setattr(module.time, "monotonic", lambda: 50. + elapsed[0])
+
+    def provider():
+        if change == "expired" and elapsed[0]:
+            raise RuntimeError("attention_interest_expired")
+        return updated
+
+    async def aim(request, current, target, **options):
+        assert "target_provider" not in options and "target_observation_provider" not in options
+        assert target["ray"] == destination["framing"]["panorama"]["center_ray"]
+        elapsed[0] = 10.
+        updated["ray"] = [1., 0., 0.]
+        updated["framing"]["panorama"]["center_ray"] = [1., 0., 0.]
+        if change == "binding":
+            updated["revision"] += 1
+        options["target_guard"]()
+        return {}, {"verified": True, "target_ray": target["ray"]}
+
+    service._visual_operation_with_pinned_reference.side_effect = aim
+    operation = service.navigate_attention(destination=destination, lease_id="attention", fence=7,
+        command_id="fixed", target_provider=provider)
+    if change in {"expired", "binding"}:
+        with pytest.raises(PanoramaCaptureError, match="attention_interest_expired" if change == "expired" else "panorama_reference_changed"):
+            await operation
+    else:
+        result = await operation
+        assert result["destination"] == destination
+        assert result["evidence"]["framing_projection"]["subject_visibility_verified"] is False

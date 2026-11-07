@@ -10,7 +10,7 @@ from test_controller import Clock, intent, profile, register_resolver
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("policy", ["keep_current", "newest_confirmed"])
-async def test_equal_priority_switch_waits_for_confirmation_and_minimum_focus(policy):
+async def test_equal_priority_switch_requires_confirmation_but_not_minimum_focus(policy):
     clock, services, calls = Clock(), ServiceRegistry(), []
     register_resolver(services, calls)
     store = AttentionStore(None)
@@ -22,10 +22,10 @@ async def test_equal_priority_switch_waits_for_confirmation_and_minimum_focus(po
     await controller.tick_once()
     clock.advance(.5)
     await controller.submit_intent(intent("new", "tie", "open", clock))
-    clock.advance(2)
+    clock.advance(1.9)
     await controller.tick_once()
-    assert controller.status()[0].active_event_key.endswith(":old"), "Minimum focus still applies"
-    clock.advance(.5)
+    assert controller.status()[0].active_event_key.endswith(":old"), "Confirmation still applies"
+    clock.advance(.1)
     await controller.tick_once()
     expected = "new" if policy == "newest_confirmed" else "old"
     assert controller.status()[0].active_event_key.endswith(":" + expected)

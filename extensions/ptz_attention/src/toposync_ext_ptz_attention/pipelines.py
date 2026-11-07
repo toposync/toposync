@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -27,6 +28,17 @@ from .models import (
     effective_mode,
     operator_profile_id,
 )
+
+
+
+def _event_end(packet: Packet, event_id: str, lifecycle: str) -> dict:
+    value = packet.payload.get("event_end")
+    if (lifecycle != "close" or not isinstance(value, dict) or value.get("event_id") != event_id
+            or not isinstance(value.get("cause"), str) or value["cause"] not in {"border", "interior", "unknown"}
+            or type(value.get("unobserved_seconds")) not in (int, float)
+            or not math.isfinite(value["unobserved_seconds"]) or value["unobserved_seconds"] < 0):
+        return {}
+    return {"close_cause": value["cause"], "unobserved_seconds": value["unobserved_seconds"]}
 
 
 def _packet_value(packet: Packet, path: str) -> Any:
@@ -321,6 +333,11 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             _packet_value(packet, self.config.preferred_view_id_field) or ""
         ).strip()
         now = time.time()
+        ending = _event_end(packet, event_id, lifecycle)
+        hold = (self.config.hold_after_border_seconds if ending.get("close_cause") == "border" else
+            self.config.hold_after_interior_seconds if ending.get("close_cause") == "interior" else self.config.hold_after_close_seconds)
+        if direct_operator and hold is None:
+            hold = {"border": 3., "interior": 12.}.get(ending.get("close_cause"), 8.)
         intent = AttentionIntent(
             key=f"{profile.ptz_device_id}:{context.pipeline_name}:{context.node_id}:{event_id}",
             event_id=event_id,
@@ -330,10 +347,9 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             pipeline_name=context.pipeline_name,
             node_id=context.node_id,
             lifecycle=lifecycle,
+            **ending,
             priority=self.config.priority if direct_operator else 0,
-            hold_after_close_seconds=(
-                self.config.hold_after_close_seconds if direct_operator else None
-            ),
+            hold_after_close_seconds=hold,
             target=target,
             framing_observation=framing,
             group_framing=group_framing,

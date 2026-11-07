@@ -121,6 +121,8 @@ export type AttentionProfile = {
   min_focus_seconds: number;
   max_focus_seconds: number;
   close_grace_seconds: number;
+  border_grace_seconds: number;
+  interior_grace_seconds: number;
   cooldown_seconds: number;
   stale_timeout_seconds: number;
   settle_timeout_seconds: number;
@@ -240,7 +242,9 @@ export type AttentionRequestOperatorConfig = {
   source_id: string;
   composition_id: string;
   priority: number;
-  hold_after_close_seconds: number;
+  hold_after_close_seconds: number | null;
+  hold_after_border_seconds: number | null;
+  hold_after_interior_seconds: number | null;
   native_tracking_disabled_confirmed: boolean;
   event_type: string;
   event_type_field: string;

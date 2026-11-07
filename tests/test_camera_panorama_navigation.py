@@ -208,6 +208,8 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         assert navigator.commands == (0 if rejected_before_dispatch else 1)
         assert camera.return_to.await_count == navigator.commands
         assert scanner._confirm_stop.await_count == int(bool(failure and failure.startswith("missed_transition")))
+        if failure == "missed_transition_stop":
+            assert "stopped_endpoint_observed" not in navigator.trace[-1]["elapsed_seconds"]
         navigator.aim.assert_not_awaited()
         if not rejected_before_dispatch:
             assert not navigator.response and not navigator.response_rotations

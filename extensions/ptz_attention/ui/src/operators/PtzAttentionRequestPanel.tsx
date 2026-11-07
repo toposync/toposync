@@ -21,7 +21,9 @@ const DEFAULT_CONFIG: AttentionRequestOperatorConfig = {
   source_id: "",
   composition_id: "",
   priority: 0,
-  hold_after_close_seconds: 8,
+  hold_after_close_seconds: null,
+  hold_after_border_seconds: null,
+  hold_after_interior_seconds: null,
   native_tracking_disabled_confirmed: false,
   event_type: "",
   event_type_field: "payload.event_type",
@@ -117,7 +119,7 @@ function PtzAttentionRequestPanel({
       <div className="pipelinesStepHint">
         {current.preview_follow_views
           ? t("ext.ptz_attention.wizard.follow_preview_help")
-          : t("ext.ptz_attention.operator.summary", {}, "Moves one calibrated PTZ head to an active mapped event. A higher numeric priority may preempt a lower one; equal priority never interrupts focus.")}
+          : t("ext.ptz_attention.operator.summary", {}, "Focuses one calibrated PTZ camera on a fixed mapped region. Higher priorities interrupt; equal priorities follow the selected profile policy.")}
       </div>
       <label className="pipelinesLabel"><span>{t("ext.ptz_attention.panorama.profile")}</span>
         <select className="pipelinesSelect" value={current.profile_id} onChange={event => updateConfig({ profile_id: event.target.value,
@@ -188,10 +190,7 @@ function PtzAttentionRequestPanel({
           <span>{t("ext.ptz_attention.operator.priority", {}, "Priority")}</span>
           <input className="pipelinesInput" type="number" value={current.priority} onChange={(event) => updateConfig({ priority: Number(event.target.value) || 0 })} />
         </label>
-        <label className="pipelinesLabel">
-          <span>{t("ext.ptz_attention.operator.hold", {}, "Hold after event (seconds)")}</span>
-          <input className="pipelinesInput" type="number" min="0" value={current.hold_after_close_seconds} onChange={(event) => updateConfig({ hold_after_close_seconds: Math.max(0, Number(event.target.value) || 0) })} />
-        </label>
+
       </div>
       {!current.preview_follow_views ? <label className="pipelinesCheckbox">
         <input
@@ -203,6 +202,20 @@ function PtzAttentionRequestPanel({
       </label> : null}
       {blocked ? <div className="pipelinesInlineError">{current.preview_follow_views ? t("ext.ptz_attention.operator.preview_setup") : t("ext.ptz_attention.operator.blocked", {}, "PTZ movement remains blocked until the camera, calibrated composition, and confirmation are complete.")}</div> : null}
       </details> : null}
+      <div className="ptzAttentionFields">
+        {(["border", "interior", "close"] as const).map(cause => {
+          const key = `hold_after_${cause}_seconds` as const;
+          return <label className="pipelinesLabel" key={key}>
+            <span>{t(`ext.ptz_attention.operator.hold_${cause}`)}</span>
+            <input className="pipelinesInput" type="number" min="0" max="3600" step="1"
+              value={current[key] ?? selectedProfile?.[`${cause}_grace_seconds`] ?? { border: 3, interior: 12, close: 8 }[cause]} onChange={event => updateConfig({ [key]: Math.min(3600, Math.max(0, Number(event.target.value) || 0)) })} />
+          </label>;
+        })}
+      </div>
+      <div className="pipelinesStepHint">{t("ext.ptz_attention.operator.hold_help")}</div>
+      {selectedProfile && [current.hold_after_border_seconds, current.hold_after_interior_seconds, current.hold_after_close_seconds].some(value => value != null)
+        ? <button type="button" className="chipButton" onClick={() => updateConfig({ hold_after_border_seconds: null, hold_after_interior_seconds: null, hold_after_close_seconds: null })}>
+          {t("ext.ptz_attention.operator.hold_inherit")}</button> : null}
       {error ? <div className="pipelinesInlineError">{error}</div> : null}
       {showAdvanced ? (
         <>

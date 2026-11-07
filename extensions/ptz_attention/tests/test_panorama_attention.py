@@ -181,18 +181,20 @@ async def test_live_follow_uses_latest_target_and_stops_on_loss(finish, during_p
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stopped", [True, False])
 @pytest.mark.parametrize("service_error", [False, True])
-async def test_navigator_observation_expiry_between_ticks_enters_grace_only_after_stop(stopped, service_error):
+@pytest.mark.parametrize("following", [False, True])
+async def test_navigator_observation_expiry_between_ticks_requires_stop(stopped, service_error, following):
     from fastapi import HTTPException
     clock, camera, services, _, calls, _, store, controller = environment(
         mode="live_panorama", qualified=True)
-    store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=True,
+    store.replace_profile(panorama_profile(mode="live_panorama", follow_view_updates=following,
         candidate_confirm_seconds=.25, close_grace_seconds=5))
 
+    code = "following_observation_expired" if following else "attention_interest_expired"
     async def expired(**kwargs):
         if service_error:
             from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
-            raise PanoramaCaptureError("following_observation_expired")
-        raise HTTPException(409, detail={"code": "following_observation_expired"})
+            raise PanoramaCaptureError(code)
+        raise HTTPException(409, detail={"code": code})
 
     services.register("cameras.panorama.navigate_attention", expired)
     await controller.submit_intent(event(clock).model_copy(update={"capture_evidence": {
@@ -211,7 +213,7 @@ async def test_navigator_observation_expiry_between_ticks_enters_grace_only_afte
 
         services.call = unknown_stop
     await controller.tick_once()
-    assert controller.status()[0].state == ("GRACE" if stopped else "FAULT")
+    assert controller.status()[0].state == (("GRACE" if following else "RETURNING") if stopped else "FAULT")
     assert not any(item.action == "focus_acquired" for item in store.list_decisions()[0])
     await controller.shutdown()
     store.close()

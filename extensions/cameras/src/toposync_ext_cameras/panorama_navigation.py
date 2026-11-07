@@ -1489,7 +1489,8 @@ class VisualNavigator:
             step["transition_observation_error"] = failure.code
             await self.scanner._confirm_stop(reuse_accepted=True)
             self.scanner._check()
-            elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
+            if self.scanner.physical_state == "stopped":
+                elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
         else:
             elapsed_seconds["movement_observed"] = time.monotonic() - started
             self.scanner.last_frame = result.get("observation_frame", result["frame"])

@@ -2160,3 +2160,48 @@ async def test_plugin_late_setup_failure_rolls_back_open_resources(
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         store._conn.execute("SELECT 1")
     await run_extension_shutdown_callbacks(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["border", "interior", "unknown"])
+@pytest.mark.parametrize("override", [False, True])
+async def test_request_preserves_bound_loss_cause_and_optional_operator_timing(monkeypatch, cause, override):
+    from test_panorama_attention import environment, panorama_profile
+    clock, _, services, _, _, _, store, controller = environment(mode="shadow", qualified=True)
+    monkeypatch.setattr("toposync_ext_ptz_attention.pipelines.time.time", clock)
+    profile = panorama_profile(mode="shadow", min_focus_seconds=0, candidate_confirm_seconds=0,
+        border_grace_seconds=3, interior_grace_seconds=12, close_grace_seconds=8)
+    store.replace_profile(profile)
+    config = {"profile_id": profile.id, "event_type": "low"}
+    if override:
+        config.update(hold_after_border_seconds=4, hold_after_interior_seconds=20, hold_after_close_seconds=9)
+    runtime = PtzAttentionRequestRuntime(config,
+        PipelineRuntimeDependencies(services=services, config_store=MutableConfigStore([attention_pipeline("front")])), controller)
+    context = SimpleNamespace(pipeline_name="events", node_id="attention")
+    packet = Packet.create(stream_id="fixed", lifecycle=Lifecycle.OPEN,
+        payload={"event_id": "fixed", "world_anchor": {"x": .5, "z": 0}})
+    await runtime.process_packet(packet, context)
+    clock.advance(2)
+    await runtime.process_packet(Packet.create(stream_id="fixed", lifecycle=Lifecycle.CLOSE,
+        payload={"event_id": "fixed", "event_end": {"event_id": "fixed", "cause": cause, "unobserved_seconds": 2.}}), context)
+    state = controller._devices["front"]
+    tracked = state.events[state.active_key]
+    assert tracked.intent.close_cause == cause and tracked.intent.unobserved_seconds == 2.
+    expected = ({"border": 4, "interior": 20, "unknown": 9} if override else {"border": 3, "interior": 12, "unknown": 8})[cause]
+    assert state.grace_deadline_monotonic == clock() + expected - 2
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.parametrize("change", ["event", "cause", "cause_shape", "negative", "nan", "boolean", "open", "payload"])
+def test_request_does_not_inherit_loss_from_another_event_or_invalid_evidence(change):
+    from toposync_ext_ptz_attention.pipelines import _event_end
+    ending = {"event_id": "one", "cause": "border", "unobserved_seconds": 2.}
+    if change == "event":
+        ending["event_id"] = "member_of_another_relation"
+    elif change in {"cause", "cause_shape"}:
+        ending["cause"] = "occluded_confirmed" if change == "cause" else []
+    elif change in {"negative", "nan", "boolean"}:
+        ending["unobserved_seconds"] = {"negative": -1, "nan": float("nan"), "boolean": True}[change]
+    packet = Packet.create(stream_id="one", payload={"event_end": [] if change == "payload" else ending})
+    assert _event_end(packet, "one", "open" if change == "open" else "close") == {}

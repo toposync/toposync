@@ -152,7 +152,7 @@ class AttentionProfile(StrictModel):
     home_view_id: str = ""
     eligible_view_ids: list[str] = Field(default_factory=list)
     event_policies: list[EventPolicy] = Field(default_factory=list)
-    equal_priority_policy: Literal["keep_current", "newest_confirmed"] = "keep_current"
+    equal_priority_policy: Literal["keep_current", "newest_confirmed"] = "newest_confirmed"
     candidate_confirm_seconds: float = Field(default=0.5, ge=0.0, le=60.0)
     min_focus_seconds: float = Field(default=10.0, ge=0.0, le=3600.0)
     max_focus_seconds: float = Field(default=120.0, gt=0.0, le=7200.0)

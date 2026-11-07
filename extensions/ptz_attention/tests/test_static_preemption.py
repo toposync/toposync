@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from test_panorama_attention import environment, event, panorama_profile
+from test_panorama_attention import environment, event, panorama_profile, complete_retarget
 
 
 @pytest.mark.asyncio
@@ -52,6 +52,8 @@ async def test_static_acquisition_arbitrates_before_arrival(case):
     await controller.tick_once()
     await asyncio.sleep(0)
     changed = case in {"priority", "recency", "same_target"}
+    if changed:
+        await complete_retarget(controller)
     assert cancelled.is_set() is (changed or case == "stale")
     assert controller.status()[0].active_event_key.endswith(":new") is changed
     assert controller.status()[0].state == ("RETURNING" if case == "stale" else "ACQUIRING")
@@ -94,6 +96,7 @@ async def test_new_event_redirects_only_an_ordinary_return(guard):
     await controller.tick_once()
     await asyncio.sleep(0)
     if guard is None:
+        await complete_retarget(controller)
         assert cancelled.is_set() and runtime.state == "ACQUIRING"
         assert runtime.active_key.endswith(":new") and len(calls) == 3
         assert not calls[-1].get("returning")
@@ -166,6 +169,8 @@ async def test_fixed_provider_keeps_region_and_expires_without_following(finish)
     await asyncio.sleep(0)
     with pytest.raises(RuntimeError, match="attention_interest_expired"):
         first["target_provider"]()
+    if finish == "replaced":
+        await complete_retarget(controller)
     assert cancelled.is_set()
     assert controller.status()[0].state == ("ACQUIRING" if finish == "replaced" else "RETURNING")
     assert len(calls) == 2
@@ -204,3 +209,94 @@ async def test_fixed_loss_hold_deducts_detector_wait_and_duplicate_close_cannot_
     assert len(calls) == (2 if acquiring else 0)
     await controller.shutdown()
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["newest", "lower_priority", "closed", "outside_region",
+    "late_success", "stop_uncertain", "other_owner", "all_closed", "stop_timeout"])
+async def test_newest_queued_occurrence_replaces_intermediate_target_while_stop_waits(outcome):
+    clock, _, services, _, calls, _, store, controller = environment(mode="live_panorama", qualified=True)
+    store.replace_profile(panorama_profile(mode="live_panorama", candidate_confirm_seconds=0,
+        min_focus_seconds=30, equal_priority_policy="newest_confirmed", stale_timeout_seconds=60,
+        settle_timeout_seconds=60))
+    stopping, stopped = asyncio.Event(), asyncio.Event()
+    async def navigate(**request):
+        calls.append(request)
+        first = len(calls) == 1
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if first:
+                stopping.set()
+                await stopped.wait()
+                if outcome == "late_success":
+                    return {**request, "returning": False, "stop_confirmed": True,
+                        "motion_epoch": 1, "evidence": {"verified": True, "kind": "visual_aim_verified",
+                        "measurement": {"center_error_pixels": 1}, "capture_evidence": {
+                            "capture_instance": "late", "generation": 1, "sequence": 1, "published_at": clock()}}}
+            raise
+    services.register("cameras.panorama.navigate_attention", navigate)
+    try:
+        await controller.submit_intent(event(clock, name="A", x=.1))
+        await asyncio.sleep(0)
+        clock.advance(1)
+        middle = asyncio.create_task(controller.submit_intent(event(clock, name="B", kind="high", x=.4)))
+        await asyncio.wait_for(stopping.wait(), 1)
+        clock.advance(1)
+        newest = asyncio.create_task(controller.submit_intent(event(clock, name="C",
+            kind="low" if outcome == "lower_priority" else "high",
+            x=-5 if outcome == "outside_region" else -.5)))
+        await asyncio.sleep(0)
+        assert middle.done(), "A pipeline must be free to deliver C while Stop is pending"
+        await asyncio.gather(middle, newest)
+        with pytest.raises(RuntimeError, match="attention_interest_expired"):
+            calls[0]["target_provider"]()
+        assert len(calls) == 1, "No destination can dispatch while the previous Stop is pending"
+        if outcome in {"closed", "all_closed"}:
+            await controller.submit_intent(event(clock, name="C", kind="high", lifecycle="close", x=-.5))
+        if outcome == "all_closed":
+            await controller.submit_intent(event(clock, name="B", kind="high", lifecycle="close", x=.4))
+            await controller.submit_intent(event(clock, name="A", lifecycle="close", x=.1))
+        original = services.call
+        async def snapshot_result(name, **kwargs):
+            result = await original(name, **kwargs)
+            if name == "cameras.control.snapshot":
+                if outcome == "stop_uncertain":
+                    result = {**result, "geometry_safe": False, "motion_state": "unknown"}
+                elif outcome == "other_owner":
+                    result = {**result, "active_lease": {"lease_id": "manual", "fence": 99}}
+            return result
+        services.call = snapshot_result
+        if outcome == "stop_timeout":
+            clock.advance(61)
+            await controller.tick_once()
+            assert controller.status()[0].state == "FAULT"
+            assert controller.status()[0].fault == "following_stop_unconfirmed"
+            assert controller._devices["front"].navigation_task is not None
+            assert store.is_recovery_required("front")
+            assert len(calls) == 1
+        stopped.set()
+        await asyncio.sleep(0)
+        await controller.tick_once()
+        await controller.tick_once()
+        await asyncio.sleep(0)
+        status = controller.status()[0]
+        assert not any(item.action == "focus_acquired" for item in store.list_decisions()[0])
+        if outcome in {"stop_uncertain", "other_owner", "stop_timeout"}:
+            assert len(calls) == 1
+            assert status.state == ("MANUAL_OVERRIDE" if outcome == "other_owner" else "FAULT")
+            if outcome != "other_owner":
+                assert status.fault == "following_stop_unconfirmed"
+        elif outcome == "all_closed":
+            assert len(calls) == 2 and calls[-1]["returning"] is True
+            assert status.state == "RETURNING"
+        else:
+            winner = "B" if outcome in {"lower_priority", "closed", "outside_region"} else "C"
+            assert len(calls) == 2, "Only the eligible winner may dispatch after Stop"
+            assert (calls[-1]["destination"]["ray"][0] < 0) is (winner == "C")
+            assert status.active_event_key.endswith(":" + winner)
+            assert status.state == "ACQUIRING"
+    finally:
+        stopped.set()
+        await controller.shutdown()
+        store.close()

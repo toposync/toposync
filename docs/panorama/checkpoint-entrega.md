@@ -1,5 +1,34 @@
 # Pontos de navegação — preparação em execução, 05/11/2026
 
+## Consumidores de pontos e interesse fixo — validação de software
+
+A panorâmica ao vivo e a atenção consomem o catálogo canônico de pontos preparados.
+Marcadores discretos representam o centro nativo observado acima da imagem
+sobreposta. Seu acionamento chama somente o preset; a localização da imagem não
+provoca refinamento mecânico. Clique livre e ocorrência fixa aproveitam a posição
+atual ou uma referência vantajosa e refinam apenas o destino final pelo navegador
+compartilhado. Coordenadas absolutas arbitrárias exigem conversão qualificada;
+pontos absolutos preparados não equivalem a essa conversão.
+
+A atenção fixa mantém a região admitida mesmo recebendo atualizações. Encerramentos
+podem distinguir borda, interior e causa desconhecida; a espera desconta a ausência
+já consumida no detector e na entrega. Os campos do operador herdam o perfil quando
+não há valor explícito. Atualização de quadro não renova a recência da ocorrência.
+
+Novos perfis preferem a ocorrência confirmada mais recente em caso de empate.
+A escolha explícita de manter o interesse atual continua válida. Durante a troca,
+o comando anterior é invalidado e cancelado; o pipeline continua admitindo eventos
+enquanto Stop conclui. Somente o vencedor ainda elegível parte após posse e parada
+confirmadas. Resultado antigo não restaura chegada. Se a limpeza exceder o prazo
+do movimento, o estado registra falha e recuperação, mantendo a tarefa até sua
+conclusão, sem autorizar nova movimentação.
+
+Testes sintéticos exercitam catálogo, interface, retenção e concorrência, inclusive
+A → B → C, perda de controle, Stop incerto, resultado tardio e retorno sem interesse.
+Esses testes não certificam latência, enquadramento ou permanência físicos. O aceite
+integrado pelo vivo e pelo pipeline real nas câmeras Frente e Garagem permanece
+pendente; preparo qualificado de presets não substitui esse aceite.
+
 A descoberta ONVIF distingue capacidades anunciadas, desconhecidas e contraditórias
 de uma validação física. O inventário agrupa presets pelo nó PTZ, preserva espaços
 de coordenadas e informa capacidade ocupada sem transformar uma leitura incompleta

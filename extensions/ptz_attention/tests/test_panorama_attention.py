@@ -18,6 +18,12 @@ def panorama_profile(**changes):
         home_view_id="", eligible_view_ids=[], event_policies=[{"event_type": "low", "priority": 10}, {"event_type": "high", "priority": 50}], **changes)
 
 
+async def complete_retarget(controller):
+    for _ in range(3):
+        await asyncio.sleep(0)
+        await controller.tick_once()
+
+
 def event(clock, name="one", kind="low", lifecycle="open", x=.5):
     return intent(name, kind, lifecycle, clock).model_copy(update={"target": AttentionTarget(world_anchor={"x": x, "z": 0})})
 
@@ -162,7 +168,9 @@ async def test_live_follow_uses_latest_target_and_stops_on_loss(finish, during_p
         clock.advance(.3)
         await controller.tick_once()
         await asyncio.sleep(0)
-        assert cancelled.is_set() and controller.status()[0].active_event_key.endswith(":priority")
+        assert cancelled.is_set()
+        await complete_retarget(controller)
+        assert controller.status()[0].active_event_key.endswith(":priority")
     else:
         if finish == "closed":
             clock.advance(.1)
@@ -911,6 +919,7 @@ async def test_session_summary_keeps_acquisition_evidence_and_interrupted_attemp
         await controller.submit_intent(observed(name="two", kind="high", x=-.5))
         clock.advance(.11)
         await controller.tick_once()
+        await complete_retarget(controller)
         outcome, elapsed = "preempted", 310
     else:
         clock.advance(.3)
@@ -1425,6 +1434,8 @@ async def test_expired_competitor_cannot_interrupt_fresh_following(policy, kind,
     clock.advance(competitor_age)
     await observe("active", "update", 2, .2)
     await asyncio.sleep(0)
+    if age_offset < 0:
+        await complete_retarget(controller)
     expected = "competitor" if age_offset < 0 else "active"
     assert controller.status()[0].active_event_key.endswith(":" + expected)
     assert cancelled.is_set() is (age_offset < 0)
@@ -1473,6 +1484,7 @@ async def test_unqualified_competitor_cannot_interrupt_fresh_following(policy, k
     await controller.submit_intent(observation("competitor", "update", 3, -.5, kind))
     await asyncio.sleep(0)
     assert not competitor.following_invalid_reason
+    await complete_retarget(controller)
     assert controller.status()[0].active_event_key.endswith(":competitor")
     assert cancelled.is_set() and len(calls) == 2
     await controller.shutdown()

@@ -64,6 +64,7 @@ def profile(
                 "preferred_view_id": "driveway",
             },
         ],
+        "equal_priority_policy": "keep_current",
         "candidate_confirm_seconds": 0,
         "min_focus_seconds": 0,
         "close_grace_seconds": 0,

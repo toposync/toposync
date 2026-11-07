@@ -10,7 +10,7 @@ from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
 from toposync.runtime.pipelines.operators_merge import _qualified_packet
 from toposync.runtime.pipelines.runtime import Lifecycle
 from toposync_ext_ptz_attention.pipelines import PtzAttentionRequestRuntime
-from test_panorama_attention import environment, panorama_profile
+from test_panorama_attention import environment, panorama_profile, complete_retarget
 from test_pipeline_api_plugin import MutableConfigStore, attention_pipeline
 from test_relation_framing import relation_packet
 
@@ -247,6 +247,7 @@ async def test_higher_priority_still_preempts_continuation_during_acquisition(mo
         await controller.tick_once()
         await asyncio.sleep(0)
         assert old_task.done()
+        await complete_retarget(controller)
         assert controller.status()[0].active_event_key.endswith(":urgent")
         assert len(calls) == 2 and camera.acquires == 1
     finally:

@@ -81,7 +81,9 @@ async def test_new_equal_priority_interest_can_replace_closed_interest_during_gr
 
 
 def test_recency_policy_defaults_and_persistence(tmp_path):
-    assert profile().equal_priority_policy == "keep_current"
+    from toposync_ext_ptz_attention.models import AttentionProfile
+    assert AttentionProfile.model_validate(profile().model_dump(exclude={"equal_priority_policy"})).equal_priority_policy == "newest_confirmed"
+    assert profile(equal_priority_policy="keep_current").equal_priority_policy == "keep_current"
     with pytest.raises(ValidationError):
         profile(equal_priority_policy="latest_frame")
     path = tmp_path / "attention.sqlite3"

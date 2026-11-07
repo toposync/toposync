@@ -124,6 +124,7 @@ class _DeviceRuntime:
     command_started_monotonic: float | None = None
     navigation_task: asyncio.Task | None = None
     navigation_progress: dict | None = None
+    retargeting: bool = False
     target_image: tuple[str, Any] | None = None
     capture_owner_id: str = ""
     capture_open_task: asyncio.Task | None = None
@@ -1142,6 +1143,7 @@ class PtzAttentionController:
                 home_view_id=home.view_id,
                 eligible_view_ids=home.eligible_view_ids,
                 event_policies=event_policies,
+                equal_priority_policy=existing.equal_priority_policy if existing else "newest_confirmed",
                 candidate_confirm_seconds=1.0 if config.preview_follow_views else 0.0,
                 min_focus_seconds=2.0 if config.preview_follow_views else 0.0,
                 max_focus_seconds=120.0,
@@ -1321,6 +1323,8 @@ class PtzAttentionController:
         elif await self._expire_campaign(profile, runtime):
             return
         if runtime.state == "FAULT":
+            if runtime.retargeting and runtime.navigation_task is not None and runtime.navigation_task.done():
+                await self._fault(profile, runtime, runtime.fault)
             return
         if await self._finish_campaign(profile, runtime):
             return
@@ -1373,6 +1377,28 @@ class PtzAttentionController:
             await self._renew_if_due(profile, runtime, now)
             if runtime.state == "FAULT":
                 return
+        if runtime.retargeting:
+            best = self._best_event(runtime, profile, now)
+            runtime.candidate_key = best.intent.key if best is not None else ""
+            if runtime.navigation_task is not None and not runtime.navigation_task.done():
+                if now >= runtime.settle_deadline:
+                    # Keep cleanup owned until it finishes; timeout never permits another movement.
+                    runtime.fault = "following_stop_unconfirmed"
+                    self._mark_recovery_required(runtime, reason=runtime.fault)
+                    self._set_state(runtime, "FAULT", now)
+                    self._record(profile, runtime, action="fault", reason=runtime.fault,
+                        details={"cleanup_confirmed": False})
+                return
+            runtime.retargeting = False
+            if not await self._stop_following_move(profile, runtime, now):
+                return
+            self._end_session(runtime, outcome="preempted")
+            runtime.active_key = ""
+            self._clear_command(runtime)
+            self._set_state(runtime, "CANDIDATE", now)
+            # Admit queued events before selecting the next destination.
+            self._navigation_finished.set()
+            return
         if runtime.state in {"ACQUIRING", "FOLLOWING", "RETURNING"}:
             ordinary_return = (runtime.state == "RETURNING" and runtime.manual_return_deadline_monotonic is None
                 and not runtime.recovery_required and not runtime.campaign_finishing
@@ -1387,11 +1413,20 @@ class PtzAttentionController:
                     self._preemption_reason(profile, runtime, active, best, now))
                 preempt = bool(preemption_reason and now - best.opened_monotonic >= profile.candidate_confirm_seconds
                     and self._focus_rate_allowed(profile, runtime, best, now))
-                if expired or preempt:
-                    if not await self._stop_following_move(profile, runtime, now):
+                if preempt:
+                    if runtime.navigation_task is None:
+                        await self._fault(profile, runtime, "panorama_navigation_missing")
                         return
-                    if preempt:
-                        await self._begin_focus(profile, runtime, best, now, reason=preemption_reason)
+                    runtime.retargeting = True
+                    runtime.candidate_key = best.intent.key
+                    cancelled_command = runtime.command_id
+                    runtime.command_id = ""
+                    runtime.navigation_task.cancel()
+                    self._record(profile, runtime, action="move_cancel_requested", reason=preemption_reason,
+                        intent=best.intent, details={"cancelled_command_id": cancelled_command})
+                    return
+                if expired:
+                    if not await self._stop_following_move(profile, runtime, now):
                         return
                     if profile.follow_view_updates:
                         await self._expire_following_observation(profile, runtime, now)
@@ -1579,6 +1614,9 @@ class PtzAttentionController:
 
         if active is None or not active.open:
             if best is None:
+                if runtime.state == "CANDIDATE" and runtime.lease_id:
+                    await self._begin_return(profile, runtime, now, reason="retarget_interest_ended")
+                    return
                 if runtime.state == "CANDIDATE":
                     self._set_state(runtime, "IDLE", now)
                 runtime.candidate_key = ""
@@ -1828,7 +1866,7 @@ class PtzAttentionController:
                     options["follow_target_updates"] = True
                     def latest_target():
                         current = runtime.events.get(tracked.intent.key)
-                        if (current is None or not current.open
+                        if (current is None or not current.open or runtime.command_id != submitted_command
                                 or self._monotonic_clock() >= self._continuation_deadline(profile, current)
                                 or self._monotonic_clock() - current.last_seen_monotonic
                                 > profile.follow_observation_timeout_seconds):
@@ -2690,6 +2728,7 @@ class PtzAttentionController:
         profile: AttentionProfile | None,
         emergency: bool,
     ) -> bool:
+        runtime.retargeting = False
         task, runtime.navigation_task = runtime.navigation_task, None
         if task is not None:
             task.cancel()
@@ -3225,6 +3264,7 @@ class PtzAttentionController:
 
     @staticmethod
     def _clear_command(runtime: _DeviceRuntime) -> None:
+        runtime.retargeting = False
         if runtime.navigation_task is not None:
             runtime.navigation_task.cancel()
             runtime.navigation_task = None

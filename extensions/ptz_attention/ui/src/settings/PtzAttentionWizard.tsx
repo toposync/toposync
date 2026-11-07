@@ -30,7 +30,7 @@ const DEFAULT_PROFILE: AttentionProfile = {
   home_view_id: "",
   eligible_view_ids: [],
   event_policies: [],
-  equal_priority_policy: "keep_current",
+  equal_priority_policy: "newest_confirmed",
   candidate_confirm_seconds: 3,
   min_focus_seconds: 10,
   max_focus_seconds: 120,
@@ -835,7 +835,7 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
         </label>
         <label className="ptzAttentionField">
           <span>{t("ext.ptz_attention.wizard.policy.equal_priority", {}, "When priorities are equal")}</span>
-          <select className="input" value={profile.equal_priority_policy ?? "keep_current"}
+          <select className="input" value={profile.equal_priority_policy ?? "newest_confirmed"}
             onChange={event => onChange({ ...profile,
               equal_priority_policy: event.target.value === "newest_confirmed" ? "newest_confirmed" : "keep_current" })}>
             <option value="keep_current">{t("ext.ptz_attention.wizard.policy.keep_current", {}, "Keep the current interest")}</option>

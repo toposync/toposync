@@ -1,0 +1,59 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const typescript = require("typescript");
+const React = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+
+function load(file, dependencies) {
+  const source = typescript.transpileModule(fs.readFileSync(path.join(__dirname, "../src/settings", file), "utf8"), {
+    compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
+  }).outputText;
+  const module = { exports: {} };
+  new Function("module", "exports", "require", source)(module, module.exports, (name) => {
+    if (!(name in dependencies)) throw new Error(`Unexpected dependency: ${name}`);
+    return dependencies[name];
+  });
+  return module.exports;
+}
+
+const navigationPoints = load("navigationPoints.ts", {});
+const crop = { u_start: 0, u_width: 1, v_start: 0, v_height: 1 };
+let recognition, latest;
+const { CameraSourcePanoramaSection } = load("CameraSourcePanoramaSection.tsx", {
+  react: React,
+  "@toposync/plugin-api": { resolveToposyncUrl: (value) => value },
+  "../api/camerasApi": { CameraPanoramaRequestError: class extends Error {} },
+  "./PanoramaCropEditor": {},
+  "./panoramaCrop": { FULL_PANORAMA_CROP: crop, validPanoramaCrop: () => false, samePanoramaCrop: () => true },
+  "./useCameraSourcePanorama": {
+    isPanoramaJobRunning: () => false,
+    useCameraSourcePanorama: () => ({ data: { job: { id: "capture", status: "partial", phase: "complete", physical_state: "stopped",
+      captures_accepted: 19, preset_recognition: { job_id: recognition.id, progress: recognition } } } }),
+  },
+  "./cameraSourcePanoramaStyles": {},
+  "./CameraPanoramaTelemetry": { CameraPanoramaTelemetry: () => null },
+  "./CameraNavigationPointsPanel": {
+    CameraNavigationPointsPanel: () => null,
+    CameraNavigationPointProgress: ({ job }) => React.createElement("span", { "data-recognition-job-id": job.id }),
+  },
+  "./useCameraNavigationPoints": { useCameraNavigationPoints: () => ({ latestJob: latest }) },
+  "./navigationPoints": navigationPoints,
+  "../elements/panoramaCoverage": {},
+});
+
+for (const [status, time, latestTime, visible] of [
+  ["partial", 10, 20, false], ["partial", 10, null, true], ["partial", 30, 20, true],
+  ["running", 10, 20, true], ["recovery_required", 10, 20, true],
+]) {
+  test(`recognition ${status} at ${time}, latest preparation at ${latestTime}: visible=${visible}`, () => {
+    recognition = { id: "recognition", status, created_at: time, updated_at: time };
+    latest = latestTime === null ? null : { id: "preparation", status: "completed", created_at: latestTime, updated_at: latestTime };
+    const markup = renderToStaticMarkup(React.createElement(CameraSourcePanoramaSection, {
+      cameraId: "camera", sourceId: "main", enabled: true, persisted: true, ui: {},
+      i18n: { useI18n: () => ({ locale: "pt-BR", t: (key) => key }) },
+    }));
+    assert.equal(markup.includes('data-recognition-job-id="recognition"'), visible);
+  });
+}

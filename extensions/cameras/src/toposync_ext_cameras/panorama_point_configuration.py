@@ -59,7 +59,7 @@ def require_applied_configuration(state: dict, source_id: str, binding: dict, po
         for application in reversed(list(state.get("applications", {}).values())):
             if (application["source_id"] == source_id and application["status"] == "applied"
                     and application["draft_revision"] == draft["revision"] and application["binding"] == binding
-                    and pointer.get(application["selected"]) == application["receipt"]["reference"]):
+                    and application["receipt"]["reference"] in (pointer.get("active"), pointer.get("candidate"))):
                 return deepcopy(application)
     raise NavigationPointError("point_configuration_not_applied")
 

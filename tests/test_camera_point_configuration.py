@@ -59,6 +59,49 @@ def test_configuration_freezes_draft_and_same_key_returns_history_without_new_re
         require_applied_configuration(store.snapshot("camera"), "main", binding(), applied_pointer(pointer))
 
 
+@pytest.mark.parametrize("gate", ["admission", "worker"])
+@pytest.mark.parametrize("change", ["promote", "crop", "previous", "draft", "job_revision"])
+def test_applied_candidate_survives_promotion_without_accepting_changed_configuration(tmp_path, gate, change):
+    from toposync_ext_cameras.panorama_point_jobs import PanoramaPointJobs
+
+    store, pointer, arguments = store_environment(tmp_path)
+    pointer["candidate"] = pointer.pop("active")
+    intent = store.begin_configuration("camera", "main", **arguments)
+    applied = deepcopy(pointer)
+    applied["candidate"].update(crop=NEW_CROP, crop_revision=3)
+    applied["revision"] += 1
+    store.reconcile_configuration("camera", intent["id"], pointer=applied, binding=binding())
+    promoted = {"revision": applied["revision"] + 1, "active": applied["candidate"]}
+    if change == "crop":
+        promoted["active"] = {**promoted["active"], "crop_revision": 4}
+    elif change == "previous":
+        promoted["previous"] = promoted.pop("active")
+    elif change == "draft":
+        store.save_draft("camera", "main", expected_revision=store.snapshot("camera")["revision"],
+                         binding=binding(), points=[], crop=CROP)
+
+    async def context(*args):
+        return None, {}, {"id": "main"}
+
+    sources = SimpleNamespace(_context=context, _pointer=lambda source: promoted)
+    panorama = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(camera_source_panorama=sources)),
+                               _source_artifact=lambda *args, **kwargs: (binding(), {}))
+    worker = PanoramaPointJobs(SimpleNamespace(store=store, panorama=panorama,
+                                               point_binding=lambda *args: binding()))
+    job = {"camera_id": "camera", "source_id": "main", "kind": "prepare",
+           "binding": binding(), "draft_revision": 2 if change == "job_revision" else 1}
+
+    def check():
+        return (require_applied_configuration(store.snapshot("camera"), "main", binding(), promoted)
+                if gate == "admission" else asyncio.run(worker._binding(job)))
+
+    if change == "promote" or change == "job_revision" and gate == "admission":
+        assert check()
+    else:
+        with pytest.raises(NavigationPointError, match="point_configuration_not_applied"):
+            check()
+
+
 @pytest.mark.parametrize("state", ["applying", "uncertain"])
 def test_pending_configuration_blocks_draft_and_preparation(tmp_path, state):
     store, _, arguments = store_environment(tmp_path)

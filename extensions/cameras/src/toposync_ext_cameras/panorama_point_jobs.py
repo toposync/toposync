@@ -104,12 +104,12 @@ class PanoramaPointJobs:
         if self.service.point_binding(source, binding) != job["binding"]:
             raise NavigationPointError("point_draft_binding_changed")
         if job["kind"] == "prepare":
+            from .panorama_point_configuration import require_applied_configuration
+
             state = self.store.snapshot(job["camera_id"])
             pointer = self.panorama.app.state.camera_source_panorama._pointer(source)
-            if not any(application["source_id"] == job["source_id"] and application["status"] == "applied"
-                    and application["draft_revision"] == job["draft_revision"] and application["binding"] == job["binding"]
-                    and pointer.get(application["selected"]) == application["receipt"]["reference"]
-                    for application in state.get("applications", {}).values()):
+            application = require_applied_configuration(state, job["source_id"], job["binding"], pointer)
+            if application["draft_revision"] != job["draft_revision"]:
                 raise NavigationPointError("point_configuration_not_applied")
         return camera, binding, paths
 

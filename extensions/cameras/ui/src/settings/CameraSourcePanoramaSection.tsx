@@ -11,7 +11,7 @@ import { cameraSourcePanoramaStyles } from "./cameraSourcePanoramaStyles";
 import { CameraPanoramaTelemetry } from "./CameraPanoramaTelemetry";
 import { CameraNavigationPointsPanel, CameraNavigationPointProgress } from "./CameraNavigationPointsPanel";
 import { useCameraNavigationPoints } from "./useCameraNavigationPoints";
-import { isNavigationPointJobRunning, navigationPointInventory, navigationPointPersistenceOptions, navigationPointInputs } from "./navigationPoints";
+import { isNavigationPointJobRunning, latestNavigationPointJob, navigationPointInventory, navigationPointPersistenceOptions, navigationPointInputs } from "./navigationPoints";
 import { loadPanoramaCoverage } from "../elements/panoramaCoverage";
 import type { PanoramaCoverageMask } from "../elements/panoramaProjection";
 
@@ -180,6 +180,11 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
     onResume={() => void pointActions.resume()} onRetryPending={() => void pointActions.retryPending()} />;
   const physicalPointJob = pointRunning ? pointActions.latestJob : job?.preset_recognition?.progress;
   const cameraStatusText = physicalPointJob && isNavigationPointJobRunning(physicalPointJob) ? text(`points_job_physical_${physicalPointJob.physical_state}`) : text(cameraFact);
+  const recognitionProgress = job?.preset_recognition?.progress;
+  const separateRecognitionProgress = recognitionProgress && recognitionProgress.id !== pointActions.latestJob?.id
+    && (recognitionProgress.status === "recovery_required" || latestNavigationPointJob([
+      recognitionProgress, ...(pointActions.latestJob ? [pointActions.latestJob] : []),
+    ])?.id === recognitionProgress.id) ? recognitionProgress : null;
 
 
   const compactLimitations = Boolean(artifact && !artifact.stale && panoramaQualityApproved(artifact) && !showJob
@@ -312,7 +317,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           {canReturn ? <button className="chipButton" type="button" disabled={Boolean(busy)} onClick={() => void operate(job.id, "return")}>{text("return_camera")}</button> : null}
         </div>
       </div> : null}
-      {job?.preset_recognition?.progress && job.preset_recognition.job_id !== pointActions.latestJob?.id ? <CameraNavigationPointProgress job={job.preset_recognition.progress} catalog={pointCatalog} text={text} diagnostic={diagnostic} locale={locale} connectionError={connectionError} busy={actionBusy} onStop={running ? () => void operate(job.id, "stop") : undefined} /> : null}
+      {separateRecognitionProgress ? <CameraNavigationPointProgress job={separateRecognitionProgress} catalog={pointCatalog} text={text} diagnostic={diagnostic} locale={locale} connectionError={connectionError} busy={actionBusy} onStop={running && job ? () => void operate(job.id, "stop") : undefined} /> : null}
       {job?.preset_recognition && !job.preset_recognition.progress && ["deferred", "unavailable", "skipped"].includes(job.preset_recognition.status) ? <p className="cardMeta" role="status">{text(job.preset_recognition.status === "deferred" ? "points_recognition_deferred" : job.preset_recognition.reason === "no_presets" ? "points_recognition_empty" : "points_recognition_unavailable")}</p> : null}
       {updated && !compactLimitations ? <p className={artifact?.coverage?.acquisition_complete === false ? "sourcePanoramaNotice" : "sourcePanoramaSuccess"} role="status">{text(artifact?.coverage?.acquisition_complete === false ? "panorama_updated_partial" : "panorama_updated")}</p> : null}
       {!showJob && canReturn && !compactLimitations ? <div className="sourcePanoramaNotice"><p>{cameraStatusText}</p><button className="chipButton" type="button" disabled={Boolean(busy)} onClick={() => void operate(job!.id, "return")}>{text("return_camera")}</button></div> : null}

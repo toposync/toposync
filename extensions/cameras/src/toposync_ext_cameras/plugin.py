@@ -604,6 +604,18 @@ class CameraPtzControlState(BaseModel):
     geometry_safe: bool = False
 
 
+def _public_ptz_control_state(snapshot: dict[str, Any]) -> CameraPtzControlState:
+    last_command = snapshot.get("last_command")
+    return CameraPtzControlState(
+        state=str(snapshot.get("state") or ""),
+        move_status=str(snapshot.get("move_status") or ""),
+        motion_state=str(snapshot.get("motion_state") or ""),
+        motion_epoch=snapshot.get("motion_epoch"),
+        last_command_kind=str(last_command.get("kind") or "") if isinstance(last_command, dict) else "",
+        geometry_safe=bool(snapshot.get("geometry_safe")),
+    )
+
+
 class CameraPtzCommandTelemetry(BaseModel):
     """Non-sensitive command timing exposed for PTZ diagnostics.
 
@@ -4785,18 +4797,7 @@ class CamerasExtension(BaseExtension):
                 except KeyError:
                     raw_control = None
                 if isinstance(raw_control, dict):
-                    control = CameraPtzControlState.model_validate(
-                        {
-                            "state": str(raw_control.get("state") or ""),
-                            "move_status": str(raw_control.get("move_status") or ""),
-                            "motion_state": str(raw_control.get("motion_state") or ""),
-                            "motion_epoch": raw_control.get("motion_epoch"),
-                            "last_command_kind": str(
-                                raw_control.get("last_command_kind") or ""
-                            ),
-                            "geometry_safe": bool(raw_control.get("geometry_safe")),
-                        }
-                    )
+                    control = _public_ptz_control_state(raw_control)
 
             return CameraPtzStatusResponse(
                 camera_id=cid,
@@ -4846,28 +4847,7 @@ class CamerasExtension(BaseExtension):
             return CameraPtzControlStateResponse(
                 camera_id=cid,
                 camera_source_id=str(source_id or "").strip() or None,
-                control=CameraPtzControlState.model_validate(
-                    {
-                        "state": str(raw_control.get("state") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "move_status": str(raw_control.get("move_status") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "motion_state": str(raw_control.get("motion_state") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "motion_epoch": raw_control.get("motion_epoch")
-                        if isinstance(raw_control, dict)
-                        else None,
-                        "last_command_kind": str(raw_control.get("last_command_kind") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "geometry_safe": bool(raw_control.get("geometry_safe"))
-                        if isinstance(raw_control, dict)
-                        else False,
-                    }
-                ),
+                control=_public_ptz_control_state(raw_control if isinstance(raw_control, dict) else {}),
             )
 
         @app.post(

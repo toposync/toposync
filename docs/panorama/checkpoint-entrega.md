@@ -1708,3 +1708,8 @@ O fluxo de área útil e pontos mantém seleção sem atuação, rascunho, aplic
 Sem imagem disponível, o resultado continua mostrando o trabalho e não anuncia uma panorâmica atualizada. Após a conclusão, os detalhes recolhidos preservam a contagem de fotografias e vistas; uma região inicial continua explicitamente distinta do alcance total da câmera. A verificação desta alteração usa dados sintéticos e não certifica nova cobertura, latência ou retorno físico.
 
 Falha ou interrupção do reconhecimento antes de existir um trabalho por ponto permanece visível na seção. O aviso distingue o resultado do mapeamento da panorâmica já salva e orienta uma nova tentativa explícita, sem reiniciar movimento ao abrir a tela.
+
+
+### Observação local do último comando PTZ
+
+Os dois endpoints de diagnóstico projetam o tipo do último comando a partir de `last_command.kind` do controlador. A resposta pública conserva apenas estado, tipo, época de movimento e segurança geométrica; identificadores de comando, concessão e preset continuam privados. `control-status` observa essa sequência sem consultar `GetStatus` da câmera. Testes do controlador real com transporte simulado e das rotas cobrem chamada, Stop e ausência de consulta física. Essa correção de observabilidade não certifica, por si, preempção mecânica.

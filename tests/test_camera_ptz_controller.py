@@ -102,6 +102,30 @@ def _controller(
     )
 
 
+def test_public_control_state_reads_real_snapshot_command_without_physical_poll(tmp_path):
+    from toposync_ext_cameras.plugin import _public_ptz_control_state
+
+    async def scenario():
+        controller, transport, _ = _controller(tmp_path)
+        initial = await controller.snapshot(camera_id="front", refresh_physical=False)
+        assert _public_ptz_control_state(initial).last_command_kind == ""
+        lease = await controller.acquire(camera_id="front", owner_kind="automation", owner_id="private-owner")
+        for kind, command in (
+            ("goto_preset", {"kind": "goto_preset", "preset_token": "private-preset"}),
+            ("stop", {"kind": "stop", "pan_tilt": True, "zoom": True}),
+        ):
+            await controller.submit(lease_id=lease["lease_id"], fence=lease["fence"],
+                command_id="private-" + kind, command=command)
+            status_calls = transport.status_calls
+            snapshot = await controller.snapshot(camera_id="front", refresh_physical=False)
+            public = _public_ptz_control_state(snapshot).model_dump()
+            assert public["last_command_kind"] == kind
+            assert transport.status_calls == status_calls
+            assert "private-" not in json.dumps(public)
+            assert set(public) == {"state", "move_status", "motion_state", "motion_epoch", "last_command_kind", "geometry_safe"}
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("wait_at", ["queue", "readiness", "none"])
 def test_dispatch_guard_rechecks_target_after_waits_without_faulting_or_blocking_stop(tmp_path, wait_at):
     async def scenario():

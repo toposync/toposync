@@ -1,3 +1,4 @@
+import { livePanoramaTranslations } from "./live/livePanoramaTranslations";
 import { sourcePanoramaTranslations } from "./settings/sourcePanoramaTranslations";
 import { catActivityTranslations } from "./settings/catActivityTranslations";
 import { audioTranslations } from "./settings/audioTranslations";
@@ -54,6 +55,7 @@ export const camerasTranslations = {
 
     ...catActivityTranslations.en,
     ...sourcePanoramaTranslations.en,
+    ...livePanoramaTranslations.en,
     ...audioTranslations.en,
     ...onvifTranslations.en,
     "ext.cameras.editor.ground_calibration": "Calibrate ground and metric geometry",
@@ -1001,6 +1003,7 @@ export const camerasTranslations = {
 
     ...catActivityTranslations["pt-BR"],
     ...sourcePanoramaTranslations["pt-BR"],
+    ...livePanoramaTranslations["pt-BR"],
     ...audioTranslations["pt-BR"],
     ...onvifTranslations["pt-BR"],
     "ext.cameras.editor.ground_calibration": "Calibrar chão e geometria métrica",

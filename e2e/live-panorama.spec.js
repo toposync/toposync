@@ -8,7 +8,7 @@ test.beforeEach(async({page})=>{
  await page.route('**/fixture-*.svg',route=>route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800" fill="${route.request().url().includes('coverage')?'white':'#adbccc'}"/><path d="M800 0V800M0 400H1600" stroke="#fff" stroke-width="2"/></svg>`}));
  const state=()=>({session_id:identifier,can_control:true,sequence,phase:mode,moving:mode==='moving',blocked:false,commands:0,error:lastIntentionError});
  await page.route('**/api/cameras/live-panorama**',async route=>{
-  const request=route.request(),path=new URL(request.url()).pathname,body=request.postDataJSON();
+  const request=route.request(),path=new URL(request.url()).pathname.replace(/^\/ingress\/check/,''),body=request.postDataJSON();
   if(path===root)return route.fulfill({json:{choices:[{camera_id:'synthetic',camera_name:'Câmera sintética',source_id:'wide',source_name:'Grande angular',kind:'active',artifact:currentArtifact,reason:null,secondary_sources:process.env.TOPOSYNC_PHOTOGRAPH_FIXTURE?[]:[{id:'tele',name:'Fonte sintética secundária'}]}]}});
   if(path===root+'/sessions'){identifier=`session-${++sessions}`;sequence=0;return route.fulfill({json:state()});}
   if(path.endsWith('/points'))return route.fulfill({json:{points:presetPoints,reason:null}});
@@ -289,3 +289,43 @@ test('preset markers wrap across the panorama seam without duplicating shortcuts
  expect(controls[0].x).toBeCloseTo(.98,5);expect(controls[1].x).toBeCloseTo(.02,5);
  expect(controls.map(value=>value.point_id)).toEqual(['b'.repeat(32),'c'.repeat(32)]);
 });
+
+for (const width of [1280,390]) {
+ test(`English shortcuts and Stop preserve ingress paths at ${width}px`,async({page})=>{
+  await page.setViewportSize({width,height:844});
+  presetPoints=[{id:'b'.repeat(32),revision:7,name:'Gate',u:.5,v:.5}];
+  await page.addInitScript(()=>{window.__TOPOSYNC_PUBLIC_BASE_PATH__='/ingress/check';});
+  const requests=[];
+  page.on('request',request=>{if(request.url().includes('/api/')||request.url().includes('/fixture-'))requests.push(new URL(request.url()).pathname);});
+  await page.goto('/ingress/check/?language=en');
+  await expect(page.getByRole('status')).toHaveText('Video aligned');
+  await expect(page.getByLabel('Navigable panorama',{exact:true})).toBeVisible();
+  const gate=page.getByRole('button',{name:'Go to Gate',exact:true});
+  await expect(gate).toBeVisible();
+  await gate.focus();await page.keyboard.press('Enter');
+  await expect.poll(()=>controls.length).toBe(1);
+  expect(controls[0].point_id).toBe('b'.repeat(32));
+  await expect(page.getByRole('status')).toHaveText('Moving');
+  await page.screenshot({path:test.info().outputPath('english-ingress-moving.png')});
+  await page.getByRole('button',{name:'Stop movement',exact:true}).click();
+  expect(controls.at(-1)).toEqual({stop:2});
+  mode='unlocalized';lastIntentionError='navigation_point_changed';
+  await expect(page.getByRole('alert')).toContainText('The preset changed or needs revalidation.');
+  await expect(page.getByRole('button',{name:'Reconnect',exact:true})).toBeVisible();
+  await expect(page.locator('.livePanoramaFooter')).toContainText('Active reference');
+  expect(requests.length).toBeGreaterThan(5);
+  expect(requests.every(path=>path.startsWith('/ingress/check/'))).toBe(true);
+  await expect(page.locator('body')).not.toContainText('ext.cameras.live_panorama.');
+  await page.screenshot({path:test.info().outputPath('english-ingress-error.png')});
+  mode='aligned';lastIntentionError=null;
+  await expect(page.getByRole('status')).toHaveText('Video aligned');
+  let rejections=0;
+  await page.route('**/api/cameras/live-panorama/sessions/*/intent',route=>{
+   rejections++;mode='unlocalized';lastIntentionError='navigation_point_changed';
+   return route.fulfill({status:409,json:{detail:{code:'navigation_point_changed',message:'O preset mudou.'}}});
+  });
+  await gate.click();
+  await expect.poll(()=>rejections).toBe(1);
+  await expect(page.getByRole('alert')).toContainText('The preset changed or needs revalidation.');
+ });
+}

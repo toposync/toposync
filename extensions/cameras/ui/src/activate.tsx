@@ -54,9 +54,9 @@ export function activate(host: ToposyncHost): void {
     description: { key: "ext.cameras.live_panorama.description", fallback: "Vídeo atual sobre o panorama capturado, com apontamento visual." },
     icon: "video", order: 35,
     toolbarSelector: {
-      title: "Selecionar câmera panorâmica",
-      renderTrigger: ({ open }) => <LivePanoramaSelectorTrigger open={open} />,
-      renderContent: ({ close }) => <LivePanoramaSelectorContent close={close} />,
+      title: { key: "ext.cameras.live_panorama.select_camera", fallback: "Selecionar câmera panorâmica" },
+      renderTrigger: ({ open }) => <LivePanoramaSelectorTrigger i18n={host.i18n} open={open} />,
+      renderContent: ({ close }) => <LivePanoramaSelectorContent i18n={host.i18n} close={close} />,
     },
     render: () => <LivePanoramaView host={host} />,
   });

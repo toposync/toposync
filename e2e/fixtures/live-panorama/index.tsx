@@ -1,11 +1,18 @@
 // Deterministic UI fixture: real shared viewport, renderer and presented-frame
 // hook; synthetic video and control API. This never connects to a camera.
+import '../../../frontend/src/ui/styles/tokens.base.css';
+import '../../../frontend/src/ui/styles/tokens.theme.topo-night.css';
+import '../../../frontend/src/ui/styles.css';
+import '@fortawesome/fontawesome-free/css/fontawesome.css';
+import '@fortawesome/fontawesome-free/css/solid.css';
 import React, {useEffect, useRef} from 'react';
 import {createRoot} from 'react-dom/client';
+import {livePanoramaTranslations} from '../../../extensions/cameras/ui/src/live/livePanoramaTranslations';
 import {LivePanoramaView} from '../../../extensions/cameras/ui/src/live/LivePanoramaView';
 import {NavigableViewport} from '../../../frontend/src/ui/NavigableViewport';
 import {usePresentedFrame} from '../../../frontend/src/ui/streams/usePresentedFrame';
 import type {LiveViewPlayerProps,ToposyncHost} from '@toposync/plugin-api';
+document.documentElement.dataset.toposyncTheme='topo-night';
 const photograph=(window as any).__photograph as undefined|{width:number;height:number};
 function FixturePlayer(props:LiveViewPlayerProps){
  const video=useRef<HTMLVideoElement>(null);
@@ -21,5 +28,9 @@ function FixturePlayer(props:LiveViewPlayerProps){
  },[active]);
  return <video data-source={props.sourceId} data-active={active} ref={video} muted playsInline style={{width:'100%',height:'100%'}}/>;
 }
-const host={ui:{NavigableViewport,LiveViewPlayer:FixturePlayer}} as unknown as ToposyncHost;
+const language=new URLSearchParams(location.search).get('language')==='en'?'en':'pt-BR';
+const strings=livePanoramaTranslations[language];
+const i18n={useI18n:()=>({locale:language,t:(key:string,params:Record<string,unknown>={},fallback?:string)=>
+ Object.entries(params).reduce((text,[name,value])=>text.replaceAll(`{{${name}}}`,String(value)),(strings as Record<string,string>)[key]??fallback??key)})};
+const host={i18n,ui:{NavigableViewport,LiveViewPlayer:FixturePlayer}} as unknown as ToposyncHost;
 createRoot(document.getElementById('root')!).render(<><LivePanoramaView host={host}/>{photograph&&<div style={{position:'absolute',top:12,left:20,background:'#783f00',padding:10}}>REPLAY DE FOTOGRAFIA — NÃO É VÍDEO AO VIVO</div>}</>);

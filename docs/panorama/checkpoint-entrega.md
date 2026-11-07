@@ -25,6 +25,9 @@ conclusão, sem autorizar nova movimentação.
 
 Testes sintéticos exercitam catálogo, interface, retenção e concorrência, inclusive
 A → B → C, perda de controle, Stop incerto, resultado tardio e retorno sem interesse.
+A interface usa o idioma selecionado, inclusive nos atalhos e nas recusas da API.
+Cenários de navegador verificam ingress, teclado, toque e sobreposição com os
+estilos reais do produto em telas ampla e pequena.
 Esses testes não certificam latência, enquadramento ou permanência físicos. O aceite
 integrado pelo vivo e pelo pipeline real nas câmeras Frente e Garagem permanece
 pendente; preparo qualificado de presets não substitui esse aceite.

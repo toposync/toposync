@@ -79,6 +79,8 @@ A configuração mostra os pontos localizados na imagem principal e mantém os
 demais na lista, sem inventar posições. Selecionar um marcador não movimenta a
 câmera. Consulta do inventário, mapeamento físico e atualização da panorâmica
 ficam agrupados, com indicação explícita das ações que movimentam a câmera.
+Conflitos entre a edição local e uma posição verificada são apresentados com
+orientação para recarregar os pontos, preservando o rascunho para revisão.
 Uma recuperação pode retornar ao enquadramento inicial sem retomar os pontos
 pendentes; essa retomada permanece uma ação separada.
 

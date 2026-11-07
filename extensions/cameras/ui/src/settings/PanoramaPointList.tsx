@@ -45,7 +45,7 @@ export function PanoramaPointList({ points, selectedId, editable, placementEnabl
       <label className="label" htmlFor={`panorama-point-name-${selected.id}`}>{text("point_name")}</label>
       <input id={`panorama-point-name-${selected.id}`} type="text" value={selected.name ?? ""} maxLength={128} disabled={!editable} onChange={(event) => rename(selected.id, event.target.value)} />
       <p className="cardMeta">{panoramaPointState(selected, text)}</p>
-      {selected.reason ? <p role="status">{selected.reason}</p> : null}
+      {selected.reason ? <p role="status">{selected.reason === "point_revision_conflict" ? text("diagnostic_point_revision_conflict") : selected.reason}</p> : null}
       {selected.status === "draft" && availablePersistence.length > 1 ? <>
         <label className="label" htmlFor={`panorama-point-persistence-${selected.id}`}>{text("point_persistence")}</label>
         <select id={`panorama-point-persistence-${selected.id}`} value={selected.persistence} disabled={!editable} onChange={(event) => changePersistence(selected.id, event.target.value as PanoramaEditorPoint["persistence"])}>

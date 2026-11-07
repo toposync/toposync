@@ -59,3 +59,21 @@ test("pending recovery keeps inventory and resume available but disables a new r
   assert.match(recovering, /<button class="chipButton" type="button">points_inventory_refresh<\/button>/);
   assert.doesNotMatch(renderPanel("partial"), /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
 });
+
+test("editor merge conflicts show guidance while existing translated reasons remain intact", () => {
+  const { PanoramaPointList } = modules["./PanoramaPointList"];
+  for (const locale of ["pt-BR", "en"]) {
+    const messages = translations[locale];
+    const text = (key) => messages[`ext.cameras.source_panorama.${key}`] ?? key;
+    const guidance = text("diagnostic_point_revision_conflict");
+    for (const reason of ["point_revision_conflict", guidance]) {
+      const html = renderToStaticMarkup(React.createElement(PanoramaPointList, {
+        points: [{ id: "conflict", name: "Portão", status: "needs_revalidation", reason,
+          persistence: "preset", u: .5, v: .5 }], selectedId: "conflict", editable: false,
+        persistenceOptions: ["preset"], text, eligible: () => true,
+      }));
+      assert.ok(html.includes(guidance), `${locale}: ${reason}`);
+      assert.ok(!html.includes("point_revision_conflict"));
+    }
+  }
+});

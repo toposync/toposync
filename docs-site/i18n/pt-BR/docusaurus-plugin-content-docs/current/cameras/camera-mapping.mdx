@@ -63,7 +63,7 @@ A fonte da câmera possui a panorâmica salva; cada elemento da composição pos
 
 A aquisição salva respostas causais dos movimentos junto à geometria final da reconstrução. Não cria um preset extra depois da montagem nem exige pontos manuais de aproximação. Um candidato de resposta contínua local só prevê um pulso limitado onde as observações são consistentes, com zoom óptico fixo. Vídeo atual com a câmera parada e a conferência independente da chegada continuam obrigatórios. Dados candidatos não constituem qualificação física; a previsão automática permanece desabilitada até ser qualificada. Na ausência dela, o navegador visual existente mede a resposta ao vivo.
 
-Os pontos de aproximação salvos foram retirados da navegação. Seus recursos gerenciados ainda podem ser limpos explicitamente; presets alheios são preservados. Abrir configurações, inspecionar mapeamento e editar recorte não move a câmera.
+Pontos de navegação preparados complementam a panorâmica salva. Presets verificados da câmera e posições absolutas locais podem encurtar movimentos posteriores; a imagem continua determinando onde a câmera realmente chegou. Abrir configurações, selecionar um marcador e editar a área útil não movimenta a câmera.
 
 A calibração métrica continua separada: mapear o chão não fornece altura da câmera nem pose tridimensional. Os registros métricos existentes continuam legíveis. Uma panorâmica ativa também impede a atenção de escolher silenciosamente um preset de vista obsoleto; o resolvedor canônico devolve raio e revisão sem mover a câmera. Os perfis de atenção agora escolhem o mapeamento panorâmico, uma região explícita e um ponto de retorno. A integração de software está disponível em simulação; chegada e retorno físicos exigem qualificação separada. O editor da câmera pode copiar os registros métricos existentes para `metric_calibrations` sem sobrescrever referências nem inferir lente ou pose.
 
@@ -114,6 +114,49 @@ decidem se ele é aceitável.
 Cada vista salva fica vinculada ao `view_id` físico, à fonte e à geometria da
 imagem. O mesmo nome de papel não basta: stream principal, zoom, recorte,
 espelhado ou outra lente precisam de calibração própria.
+
+## Preparar pontos de navegação {/* #navigation-points */}
+
+Em **Configurações → Câmeras**, escolha a câmera e a transmissão. Gere uma
+panorâmica ou abra a imagem salva. **Mapear presets após a captura (pode movimentar a câmera)**
+acrescenta uma etapa de preparação física depois da reconstrução;
+você pode adiá-la. Presets localizados aparecem como marcadores na imagem.
+Os que ainda não têm localização confirmada permanecem na lista, com seu
+resultado ou motivo.
+
+1. Abra **Editar área útil e pontos**, selecione a área útil e marque os
+   destinos desejados. Selecionar um marcador existente apenas mostra seus
+   detalhes. Nomes são opcionais; nomes locais não renomeiam presets na câmera.
+2. Use **Salvar rascunho** para guardar as edições sem movimentar a câmera.
+   **Aplicar configuração** salva a área útil sem iniciar a preparação.
+3. Escolha **Preparar pontos** quando quiser que o Toposync se movimente até os
+   destinos pendentes, confira as imagens e salve as posições solicitadas.
+   Acompanhe o ponto atual, a fase e os resultados individuais. Você pode sair
+   da tela e voltar enquanto o trabalho continua no servidor.
+4. Revise os resultados. Um ponto que falhou não descarta os pontos verificados
+   nem a panorâmica salva. **Retornar câmera ao enquadramento inicial** faz a
+   recuperação sem retomar pontos pendentes; retomar a preparação é outra ação.
+
+Os tipos de destino disponíveis dependem das capacidades da câmera:
+
+| Destino | O que fica salvo | Ocupa preset na câmera |
+| --- | --- | --- |
+| Preset na câmera | Um preset físico, criado após o alinhamento visual | Sim |
+| Posição salva no Toposync | Uma posição absoluta observada e sua referência visual | Não |
+| Ponto visual | Um destino visual para alinhamento posterior | Não |
+
+Uma lista cheia não transforma silenciosamente um pedido de preset em posição
+local. A posição absoluta precisa ser observada e verificada; coordenadas
+publicadas pelo ONVIF, por si só, não fornecem uma conversão calibrada para cada
+ponto da panorâmica. Mesmo um movimento absoluto pode precisar de refinamento
+pela imagem. Câmeras com controles limitados podem demorar mais na preparação.
+
+Em **Atualizar panorâmica e pontos da câmera**, **Consultar presets da câmera**
+apenas atualiza o inventário. **Movimentar câmera e mapear presets** visita os
+destinos existentes para localizá-los. Importar presets não os sobrescreve nem
+os apaga. Se a consulta falhar, o último inventário permanece visível como
+desatualizado. Mudanças de fonte, óptica ou panorâmica podem exigir nova
+verificação antes de usar um ponto novamente.
 
 ## Preparar uma panorâmica e revisar mapeamentos existentes {/* #panorama-mapping */}
 

@@ -176,7 +176,7 @@ test.describe.configure({ mode: "default" });
 async function openSection(page) {
   await page.goto(settingsPath);
   const section = page.getByTestId("camera-source-panorama");
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await expect(section.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeEnabled();
   return section;
 }
@@ -199,6 +199,12 @@ async function closeEditor(page, editor) {
 test("opening and selecting points is read-only; camera inventory refresh is explicit", async ({ page, points }) => {
   const section = await openSection(page);
   expect(points.requests.filter(entry => entry.refresh === "true")).toHaveLength(0);
+  const preview = section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]');
+  await expect(preview).toHaveAttribute("role", "group");
+  const previewMarker = preview.getByRole("button", { name: "Courtyard gate · Return verified", exact: true });
+  await previewMarker.click();
+  await expect(previewMarker).toHaveAttribute("aria-pressed", "true");
+  expect(points.writes()).toEqual([]);
   const editor = await openEditor(page, section);
   await editor.getByRole("button", { name: /Unlocated garage.*Not yet located/ }).click();
   await expect(editor.getByLabel("Name (optional)", { exact: true })).toHaveValue("Unlocated garage");
@@ -208,7 +214,8 @@ test("opening and selecting points is read-only; camera inventory refresh is exp
   await expect(marker).toHaveAttribute("aria-pressed", "true");
   expect(points.writes()).toEqual([]);
   await closeEditor(page, editor);
-  await section.getByRole("button", { name: "Refresh camera presets", exact: true }).click();
+  await section.getByText("Update panorama and camera points", { exact: true }).click();
+  await section.getByRole("button", { name: "Read camera presets", exact: true }).click();
   await expect.poll(() => points.requests.filter(entry => entry.refresh === "true").length).toBe(1);
   expect(points.writes()).toEqual([]);
 });

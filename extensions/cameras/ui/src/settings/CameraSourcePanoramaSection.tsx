@@ -144,9 +144,10 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
     ? job.resume_unavailable_code : null;
   const previewUrl = job?.preview_url ? `${job.preview_url}${job.preview_url.includes("?") ? "&" : "?"}version=${encodeURIComponent(String(job.updated_at))}` : null;
   const showJob = Boolean(job && (
-    running || physicalUnconfirmed || ownershipLost || job.error || jobReview || job.can_resume
+    !artifact || running || physicalUnconfirmed || ownershipLost || job.error || jobReview || job.can_resume
   ));
-  const updated = Boolean(job && !showJob && data?.active?.id === job.artifact_id && ["ready", "partial"].includes(job.status));
+  const updated = Boolean(job && !showJob && data?.active && data.active.id === job.artifact_id && ["ready", "partial"].includes(job.status));
+  const captureSummary = job ? `${text(job.captures_accepted === 1 ? "accepted_image" : "accepted_images", { count: number(job.captures_accepted) })}${initialRegion ? ` · ${regionalViews}` : job.coverage_progress ? ` · ${text(job.coverage_progress.bands_completed === 1 ? "completed_band" : "completed_bands", { count: number(job.coverage_progress.bands_completed) })}` : ""}` : "";
   const pointArtifact = editingArtifact ?? artifact;
   const pointsAvailable = Boolean(pointArtifact && pointArtifact.projection !== "image_plane" && !pointArtifact.stale && panoramaQualityApproved(pointArtifact));
   const onPointArtifactApplied = useCallback((next: CameraSourcePanoramaArtifact, catalog: CameraNavigationPoints) => {
@@ -299,7 +300,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           })}
         </ol> : null}
         <div className="sourcePanoramaJobHeading"><strong role="status" aria-live="polite">{job.phase === "recognizing_presets" || job.phase === "stopping_recognition" ? text(job.phase === "stopping_recognition" ? "points_job_status_stopping" : "points_job_status_running") : t(`ext.cameras.source_panorama.status_${phaseKey}`, {}, text("status_unknown"))}</strong>{canStop && (!physicalUnconfirmed || processingOnly) ? <button type="button" className="dangerButton" disabled={busy === "stop"} onClick={() => void operate(job.id, "stop")}>{text(processingOnly ? "stop_processing" : "stop")}</button> : null}</div>
-        {job.operation === "verify_control" ? <p>{text("control_checks_passed", { count: number(job.control_checks_passed ?? 0) })}</p> : <p>{text(job.captures_accepted === 1 ? "accepted_image" : "accepted_images", { count: number(job.captures_accepted) })}{initialRegion ? ` · ${regionalViews}` : job.coverage_progress ? ` · ${text(job.coverage_progress.bands_completed === 1 ? "completed_band" : "completed_bands", { count: number(job.coverage_progress.bands_completed) })}` : ""}{running && !processingOnly && minutes ? ` · ${text(minutes === 1 ? "remaining_one" : "remaining", { count: number(minutes) })}` : ""}</p>}
+        {job.operation === "verify_control" ? <p>{text("control_checks_passed", { count: number(job.control_checks_passed ?? 0) })}</p> : <p>{captureSummary}{running && !processingOnly && minutes ? ` · ${text(minutes === 1 ? "remaining_one" : "remaining", { count: number(minutes) })}` : ""}</p>}
         {job.outcomes ? <div data-testid="panorama-independent-outcomes">{(["acquisition", "reconstruction", "return"] as const).map((stage) => <p key={stage}><strong>{text(`outcome_${stage}`)}: </strong>{text(`outcome_${job.outcomes![stage]}`)}</p>)}</div> : null}
         {job.coverage_progress?.primary_complete === true ? <p className="sourcePanoramaSuccess" role="status">{text("reference_captured")}</p> : null}
         {continuingAroundPendingRegion ? <p className="sourcePanoramaNotice" role="status" data-testid="panorama-continuing-with-gaps">{text("continuing_with_gaps")}</p> : null}
@@ -346,7 +347,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
         {imageReview ? <p className="sourcePanoramaNotice" role="status" data-testid="panorama-quality-warning">{text(`quality_${imageReview}_warning`)}</p> : !compactLimitations && !updated && artifact.coverage?.acquisition_complete === false ? <p className="sourcePanoramaNotice">{text(artifact.capture_goal === "initial_region" ? "region_scope" : "partial_artifact")}</p> : null}
         {compactLimitations ? <details className="sourcePanoramaDetails sourcePanoramaLimitations" data-testid="panorama-limitations">
           <summary>{text("limitations_summary")}</summary>
-          {artifact.coverage?.acquisition_complete === false ? <p>{text("limitations_coverage")}</p> : null}
+          {artifact.coverage?.acquisition_complete === false ? <p>{text(artifact.capture_goal === "initial_region" ? "region_scope" : "limitations_coverage")}</p> : null}
           {artifact.presentation?.status === "unverified" ? <p>{text("presentation_warning")}</p> : null}
           {job?.physical_state === "stopped" && canReturn ? <><p>{text("limitations_return")}</p><button className="chipButton" type="button" disabled={Boolean(busy)} onClick={() => void operate(job.id, "return")}>{text("return_camera")}</button></> : null}
 
@@ -363,6 +364,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
       {!editingArtifact && (pointsAvailable || pointActions.latestJob || pointActions.pendingRequest) ? pointsPanel : null}
       {artifact && !staticImage ? <p role="status" className="cardMeta" data-testid="panorama-approach-status">{text(artifact.approach?.status === "qualified" ? "approach_qualified" : artifact.approach?.status === "candidate" ? "approach_candidate" : "approach_unavailable")}</p> : null}
       {artifact || job?.telemetry || issueCodes.length || job?.issues?.length || canCleanup || busy === "cleanup" || cleanupNotice ? <details className="sourcePanoramaDetails" data-testid="panorama-diagnostics"><summary ref={detailsSummary}>{text("details")}</summary>
+        {!showJob && job && job.operation !== "verify_control" ? <p>{captureSummary}</p> : null}
         {!showJob && job?.outcomes ? <div data-testid="panorama-independent-outcomes">{(["acquisition", "reconstruction", "return"] as const).map((stage) => <p key={stage}><strong>{text(`outcome_${stage}`)}: </strong>{text(`outcome_${job.outcomes![stage]}`)}</p>)}</div> : null}
         {!showJob && resumeUnavailableCode ? <p>{diagnostic(resumeUnavailableCode)}</p> : null}
         {!showJob && canReconstruct ? <div className="sourcePanoramaReconstruct"><button className="chipButton" type="button" disabled={Boolean(busy || editingArtifact)} onClick={() => void operate(job!.id, "reconstruct")}>{text(busy === "reconstruct" ? "reconstruct_starting" : "reconstruct")}</button><p className="cardMeta">{text("reconstruct_hint")}</p></div> : null}

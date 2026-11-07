@@ -1699,3 +1699,10 @@ A preparação local e seu estado passivo exigem resposta bidirecional no eixo, 
 ### Evidência das sondagens de resposta
 
 Sondagens explícitas de velocidade preservam até dois replays privados em cota própria, para que os movimentos iniciais não consumam toda a evidência antes da medição de resposta. O escritor compartilhado continua limitado por memória e armazenamento e grava após a parada, preservando os resultados negativos e os replays anteriores. Falha de diagnóstico não substitui o resultado do comando ou a recuperação. A categoria registra quadros consumidos pela observação, não todos os quadros do decoder; não certifica exposição, velocidade de cruzeiro ou seguimento físico.
+
+
+### Preparação na configuração: estados e documentação
+
+O fluxo de área útil e pontos mantém seleção sem atuação, rascunho, aplicação e preparação como ações distintas. A documentação nos dois idiomas descreve presets físicos, posições absolutas locais, capacidade e verificação visual. Os testes acompanham os marcadores interativos e o menu agrupado de atualização.
+
+Sem imagem disponível, o resultado continua mostrando o trabalho e não anuncia uma panorâmica atualizada. Após a conclusão, os detalhes recolhidos preservam a contagem de fotografias e vistas; uma região inicial continua explicitamente distinta do alcance total da câmera. A verificação desta alteração usa dados sintéticos e não certifica nova cobertura, latência ou retorno físico.

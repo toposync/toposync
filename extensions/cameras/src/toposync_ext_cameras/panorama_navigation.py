@@ -1401,12 +1401,10 @@ class VisualNavigator:
                             observation=observation)
         self.localization_replay.observe(frame, result, elapsed_seconds=time.monotonic() - started)
         result = {key: value for key, value in result.items() if key != "diagnostics"}
-        if not 0 <= time.monotonic() - frame.get("received_monotonic", 0) <= 1.0:
-            if result.get("status") == "localized":
-                raise _ExpiredQualifiedFrame()
-            raise PanoramaCaptureError("panorama_frame_not_recent")
         if result.get("status") != "localized":
             raise PanoramaCaptureError(result.get("reason", "panorama_visual_localization_failed"))
+        if not 0 <= time.monotonic() - frame.get("received_monotonic", 0) <= 1.0:
+            raise _ExpiredQualifiedFrame()
         rotation = np.asarray(result["rotation_matrix"])
         for axis, observed_rotation in list(self.response_rotations.items()):
             angle = np.arccos(

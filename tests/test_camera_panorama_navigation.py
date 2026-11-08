@@ -2370,18 +2370,23 @@ def test_reference_return_records_failed_pulse_without_retry(monkeypatch):
 
 
 @pytest.mark.parametrize('failures,reason,expected_calls', [(1, 'panorama_visual_localization_failed', 2), (4, 'panorama_visual_localization_failed', 3), (4, 'panorama_visual_localization_ambiguous', 1)])
-def test_localization_recovery_observes_new_frames_without_motor_or_threshold_changes(failures, reason, expected_calls):
-    import time
+@pytest.mark.parametrize('failure_seconds', [0., 3.])
+def test_localization_recovery_observes_new_frames_without_motor_or_threshold_changes(monkeypatch, failures, reason, expected_calls, failure_seconds):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    clock = [10.]
+    monkeypatch.setattr(navigation.time, 'monotonic', lambda: clock[0])
     calls = []
     scanner = SimpleNamespace(_check=lambda: None, last_frame=None, checkpoint={})
 
     async def frame():
-        scanner.last_frame = {'image': np.zeros((20, 20), np.uint8), 'received_monotonic': time.monotonic(),
+        scanner.last_frame = {'image': np.zeros((20, 20), np.uint8), 'received_monotonic': clock[0],
                               'capture_evidence': {'sequence': len(calls) + 1}}
         return scanner.last_frame
 
     def locate(image, evidence):
         calls.append(evidence['sequence'])
+        if len(calls) <= failures:
+            clock[0] += failure_seconds
         return {'status': 'unlocalized', 'reason': reason} if len(calls) <= failures else {'status': 'localized', 'rotation_matrix': np.eye(3).tolist()}
 
     scanner._reference_window = frame

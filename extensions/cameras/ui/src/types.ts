@@ -402,6 +402,8 @@ export type PanTiltZoomState = {
   pan?: number | null;
   tilt?: number | null;
   zoom?: number | null;
+  pan_tilt_space?: string;
+  zoom_space?: string;
   move_status?: string | null;
   utc_time?: string | null;
   error?: string | null;

@@ -580,6 +580,8 @@ class CameraPtzStatus(BaseModel):
     pan: float | None = None
     tilt: float | None = None
     zoom: float | None = None
+    pan_tilt_space: str = ""
+    zoom_space: str = ""
     move_status: str = ""
     error: str = ""
     utc_time: str = ""
@@ -3045,6 +3047,8 @@ class CamerasExtension(BaseExtension):
                 "pan": status.pan,
                 "tilt": status.tilt,
                 "zoom": status.zoom,
+                "pan_tilt_space": str(getattr(status, "pan_tilt_space", "") or ""),
+                "zoom_space": str(getattr(status, "zoom_space", "") or ""),
                 "move_status": move_status,
                 "error": error,
                 "utc_time": str(status.utc_time or "").strip(),

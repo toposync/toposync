@@ -530,6 +530,9 @@ class LiveCamera:
 
 def live_services(camera: LiveCamera) -> ServiceRegistry:
     services = ServiceRegistry()
+    async def no_panorama(**kwargs):
+        return {"applies": False}
+    services.register("cameras.panorama.get_active", no_panorama)
     services.register("cameras.views.resolve_target", camera.resolve)
     services.register("cameras.control.acquire", camera.acquire)
     services.register("cameras.control.renew", camera.renew)

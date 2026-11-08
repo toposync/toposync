@@ -475,6 +475,24 @@ class PanoramaService:
                 "source_artifact_revision": binding.get("revision"),
             }
             result["solution"] = {**job["solution"], "preview": preview}
+        if job.get("source_panorama"):
+            home_target = None
+            try:
+                trial = job.get("_attention_trial") or {}
+                stages = trial.get("stages", [])
+                if (result["active"] and self._attention_qualified(job) and trial.get("status") == "verified"
+                        and result.get("solution", {}).get("preview", {}).get("eligible") is True
+                        and job["solution"].get("type") == "panorama_ray_plane_v1"
+                        and [stage.get("stage") for stage in stages] == ["home", "arrival", "return"]):
+                    home, returned = (stages[index]["target"]["ray"] for index in (0, 2))
+                    if not np.allclose(home, returned, atol=1e-7, rtol=0):
+                        raise ValueError("Qualification did not return to its home target")
+                    world = map_ray_to_world(job["solution"], returned)
+                    if world is not None and not mapping_extrapolated(job["solution"], *world):
+                        home_target = {"x": world[0], "z": world[1]}
+            except (AttributeError, KeyError, TypeError, ValueError, np.linalg.LinAlgError):
+                pass  # Incomplete historical evidence cannot choose an automatic return target.
+            result["attention"] = {"qualified": home_target is not None, "home_target": home_target}
         return result
 
     async def _pointer(self, job: dict[str, Any]) -> dict[str, Any]:

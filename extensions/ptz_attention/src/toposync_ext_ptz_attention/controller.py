@@ -31,6 +31,8 @@ from .models import (
     EventPolicy,
     PtzAttentionRequestConfig,
     ResolvedTarget,
+    WorldAnchor,
+    simple_region,
     effective_mode,
     operator_profile_id,
     target_in_region,
@@ -1057,40 +1059,52 @@ class PtzAttentionController:
             and governed_event_type
         ):
             raise ValueError("operator_live_requirements_not_met")
-        if not (
-            self.has_service("cameras.views.resolve_target")
-            and self.has_service("cameras.control.snapshot")
-        ):
+        if not all(self.has_service(name) for name in ("cameras.control.snapshot", "cameras.panorama.get_active")):
             raise ValueError("operator_live_services_unavailable")
-        try:
-            home_raw = await self.services.call(
-                "cameras.views.resolve_target",
-                camera_id=config.camera_id,
-                source_id=config.source_id,
-                ptz_device_id=config.camera_id,
-                composition_id=config.composition_id,
-                target={"home": True},
-                preferred_view_id=None,
-                eligible_view_ids=None,
-            )
-            home = ResolvedTarget.model_validate(home_raw)
-            snapshot = await self.services.call(
-                "cameras.control.snapshot",
-                camera_id=config.camera_id,
-                source_id=config.source_id,
-                ptz_device_id=config.camera_id,
-            )
-        except Exception as error:
-            raise ValueError("operator_mapping_or_camera_not_ready") from error
-        if (
-            not isinstance(snapshot, dict)
-            or (not config.preview_follow_views and snapshot.get("automation_ready") is not True)
-            or str(snapshot.get("ptz_device_id") or "") != config.camera_id
-            or not home.eligible_view_ids
-        ):
-            raise ValueError("operator_mapping_or_camera_not_ready")
         device_id = config.camera_id
         async with self._lock_for(device_id):
+            panorama = None
+            home = None
+            try:
+                snapshot = await self.services.call(
+                    "cameras.control.snapshot", camera_id=config.camera_id, source_id=config.source_id,
+                    ptz_device_id=config.camera_id, refresh_physical=False)
+                active = await self.services.call("cameras.panorama.get_active", camera_id=config.camera_id,
+                    source_id=config.source_id, composition_id=config.composition_id)
+                if active.get("applies") is True:
+                    public = active.get("job") or {}
+                    attention = public.get("attention") or {}
+                    solution = public.get("solution") or {}
+                    if (any(public.get(key) != value for key, value in {
+                            "camera_id": config.camera_id, "source_id": config.source_id,
+                            "composition_id": config.composition_id}.items())
+                            or not public.get("element_id") or not public.get("source_panorama")
+                            or solution.get("type") != "panorama_ray_plane_v1"
+                            or attention.get("qualified") is not True):
+                        raise ValueError("Panorama attention is not qualified")
+                    home_target = WorldAnchor.model_validate(attention.get("home_target"))
+                    region = [WorldAnchor(x=x, z=z) for x, z in solution["support_polygon"]]
+                    if not simple_region(region) or not target_in_region(home_target, region):
+                        raise ValueError("Qualified home is outside the mapped region")
+                    panorama = {"panorama_element_id": public["element_id"],
+                                "home_target": home_target, "attention_region": region}
+                elif active.get("applies") is not False:
+                    raise ValueError("Panorama mapping is unavailable")
+                if panorama is None:
+                    home_raw = await self.services.call(
+                        "cameras.views.resolve_target", camera_id=config.camera_id, source_id=config.source_id,
+                        ptz_device_id=config.camera_id, composition_id=config.composition_id,
+                        target={"home": True}, preferred_view_id=None, eligible_view_ids=None)
+                    home = ResolvedTarget.model_validate(home_raw)
+            except Exception as error:
+                raise ValueError("operator_mapping_or_camera_not_ready") from error
+            if (
+                not isinstance(snapshot, dict)
+                or (not config.preview_follow_views and snapshot.get("automation_ready") is not True)
+                or str(snapshot.get("ptz_device_id") or "") != config.camera_id
+                or (panorama is None and (home is None or not home.eligible_view_ids))
+            ):
+                raise ValueError("operator_mapping_or_camera_not_ready")
             existing = self.store.get_profile_by_device(device_id)
             runtime = self._devices.get(device_id)
             if (existing is not None and existing.campaign_ends_at is not None
@@ -1106,8 +1120,11 @@ class PtzAttentionController:
                     runtime.lease_id
                     or runtime.state not in {"IDLE", "MANUAL_OVERRIDE", "FAULT"}
                 ):
-                    if existing.follow_view_updates != config.preview_follow_views:
+                    if (existing.follow_view_updates != config.preview_follow_views
+                            or existing.panorama_element_id != (panorama or {}).get("panorama_element_id", "")):
                         raise ValueError("camera_operator_profile_busy")
+                    return existing
+                if existing.mode == "paused":
                     return existing
             if runtime is not None and (
                 runtime.lease_id
@@ -1130,7 +1147,7 @@ class PtzAttentionController:
             desired = AttentionProfile(
                 id=existing.id if existing is not None else operator_profile_id(config.camera_id),
                 name=f"PTZ operator {config.camera_id}",
-                mode="shadow" if config.preview_follow_views else "live_preset",
+                mode="shadow" if config.preview_follow_views else "live_panorama" if panorama else "live_preset",
                 follow_view_updates=config.preview_follow_views,
                 campaign_ends_at=existing.campaign_ends_at if existing else None,
                 campaign_command_budget=existing.campaign_command_budget if existing else None,
@@ -1140,8 +1157,8 @@ class PtzAttentionController:
                 operator_managed=True,
                 same_head_observer_acknowledged=True,
                 composition_id=config.composition_id,
-                home_view_id=home.view_id,
-                eligible_view_ids=home.eligible_view_ids,
+                **(panorama if panorama is not None else {
+                    "home_view_id": home.view_id, "eligible_view_ids": home.eligible_view_ids}),
                 event_policies=event_policies,
                 equal_priority_policy=existing.equal_priority_policy if existing else "newest_confirmed",
                 candidate_confirm_seconds=1.0 if config.preview_follow_views else 0.0,
@@ -2456,7 +2473,24 @@ class PtzAttentionController:
 
     async def _resolve_home(self, profile: AttentionProfile) -> ResolvedTarget | None:
         if profile.panorama_element_id:
-            resolved, _ = await self._resolve_panorama(profile, {"world_anchor": profile.home_target.model_dump(exclude_none=True)})
+            home = profile.home_target.model_dump(exclude_none=True)
+            context = None
+            if profile.operator_managed:
+                try:
+                    active = await self.services.call("cameras.panorama.get_active", camera_id=profile.camera_id,
+                        source_id=profile.source_id, composition_id=profile.composition_id,
+                        element_id=profile.panorama_element_id)
+                    context = active.get("job") or {}
+                    if (active.get("applies") is not True or context.get("attention", {}).get("qualified") is not True
+                            or context["attention"].get("home_target") != home):
+                        return None
+                except Exception:
+                    return None
+            resolved, _ = await self._resolve_panorama(profile, {"world_anchor": home})
+            if context is not None and (resolved is None or resolved.panorama is None
+                    or resolved.panorama.job_id != context.get("id")
+                    or resolved.panorama.revision != context.get("revision")):
+                return None
             return resolved
         if not profile.home_view_id or not self.has_service("cameras.views.resolve_target"):
             return None

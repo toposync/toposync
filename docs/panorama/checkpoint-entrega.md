@@ -1715,3 +1715,27 @@ Após uma transição nativa sem estabilidade confirmada, a navegação pode obs
 ### Observação local do último comando PTZ
 
 Os dois endpoints de diagnóstico projetam o tipo do último comando a partir de `last_command.kind` do controlador. A resposta pública conserva apenas estado, tipo, época de movimento e segurança geométrica; identificadores de comando, concessão e preset continuam privados. `control-status` observa essa sequência sem consultar `GetStatus` da câmera. Testes do controlador real com transporte simulado e das rotas cobrem chamada, Stop e ausência de consulta física. Essa correção de observabilidade não certifica, por si, preempção mecânica.
+
+
+### Operador direto de atenção e retorno qualificado
+
+A configuração direta de `ptz_attention.request` por câmera, fonte e composição
+agora consome o mapeamento panorâmico ativo, sem criar um perfil de vistas antigas
+quando existe panorâmica selecionada. O contexto público informa `attention` com
+qualificação e origem de retorno derivadas da ida e volta verificada da mesma
+revisão, fonte, composição e geometria. Evidência incompleta, origem fora da região
+mapeada ou referência desatualizada bloqueiam o perfil automático. Consulta de
+prontidão e geração do perfil são serializadas por câmera; o retorno automático
+reconfere a origem qualificada e a revisão efetivamente resolvida.
+
+O perfil usa a região de suporte existente, preserva pausa e limites de campanha,
+e consulta prontidão local sem provocar leitura física a cada evento. Câmeras
+sem mapeamento panorâmico continuam usando suas vistas calibradas. A cobertura
+inclui a entrada real do operador, proveniência do retorno e recusa sem alternativa
+silenciosa. Testes de software não certificam ocorrência real, enquadramento ou
+retorno físico nas câmeras; esses aceites permanecem separados.
+
+Validação desta integração: 1.085 testes de atenção e API panorâmica aprovados,
+verificação de tipos da extensão de câmeras aprovada. As nove ocorrências de
+estilo já existentes no teste de atenção foram conferidas na base e preservadas;
+nenhuma ocorrência nova no trecho alterado.

@@ -1489,3 +1489,141 @@ async def test_unqualified_competitor_cannot_interrupt_fresh_following(policy, k
     assert cancelled.is_set() and len(calls) == 2
     await controller.shutdown()
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["ready", "pipeline", "paused", "budget", "busy", "context_changes",
+    "home_ready", "home_changed", "home_revision_changed", "home_unqualified",
+    "unqualified", "unavailable", "source_changed", "missing_home", "static", "service_missing"])
+async def test_direct_operator_uses_qualified_panorama_context(condition):
+    from toposync_ext_ptz_attention.models import PtzAttentionRequestConfig
+
+    clock, camera = Clock(), LiveCamera()
+    services, store = live_services(camera), AttentionStore(None)
+    context = {"applies": True, "job": {
+        "id": "mapping", "revision": 2, "camera_id": "front", "source_id": "wide",
+        "composition_id": "yard", "element_id": "camera-element",
+        "source_panorama": {"id": "artifact", "revision": 3},
+        "solution": {"type": "panorama_ray_plane_v1", "support_polygon": [[-2, -2], [2, -2], [2, 2], [-2, 2]]},
+        "attention": {"qualified": True, "home_target": {"x": 0., "z": 0.}},
+    }}
+    if condition == "unavailable":
+        context = {"applies": True, "reason": "panorama_revision_mismatch"}
+    elif condition == "unqualified":
+        context["job"]["attention"]["qualified"] = False
+    elif condition == "source_changed":
+        context["job"]["source_id"] = "zoom"
+    elif condition == "missing_home":
+        context["job"]["attention"]["home_target"] = None
+    elif condition == "static":
+        context["job"]["solution"]["type"] = "panorama_image_plane_v1"
+    calls = []
+    async def active(**kwargs):
+        calls.append(kwargs)
+        return context
+    services.register("cameras.panorama.get_active", active)
+    controller = PtzAttentionController(store=store, services=services, clock=clock)
+    config = PtzAttentionRequestConfig(camera_id="front", source_id="wide", composition_id="yard",
+        native_tracking_disabled_confirmed=True, priority=17)
+    event_type = controller.register_operator_binding(config, pipeline_name="people", node_id="attention")
+    try:
+        if condition == "service_missing":
+            original = controller.has_service
+            controller.has_service = lambda name: name != "cameras.panorama.get_active" and original(name)
+            with pytest.raises(ValueError, match="operator_live_services_unavailable"):
+                await controller.ensure_operator_profile(config, operator_event_type=event_type)
+            assert not store.list_profiles() and not camera.resolve_calls and camera.acquires == 0
+            return
+        if condition not in {"ready", "pipeline", "paused", "budget", "busy", "context_changes",
+                             "home_ready", "home_changed", "home_revision_changed", "home_unqualified"}:
+            with pytest.raises(ValueError, match="operator_mapping_or_camera_not_ready"):
+                await controller.ensure_operator_profile(config, operator_event_type=event_type)
+            assert store.list_profiles() == []
+        else:
+            if condition == "pipeline":
+                from types import SimpleNamespace
+                from unittest.mock import AsyncMock
+                from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
+                from toposync.runtime.pipelines.runtime import Lifecycle, Packet
+                from toposync_ext_ptz_attention.pipelines import PtzAttentionRequestRuntime
+                from test_pipeline_api_plugin import direct_attention_pipeline, MutableConfigStore
+
+                pipeline = direct_attention_pipeline(name="people")
+                pipeline.graph["nodes"][1]["config"].update(priority=17)
+                runtime = PtzAttentionRequestRuntime(pipeline.graph["nodes"][1]["config"],
+                    PipelineRuntimeDependencies(config_store=MutableConfigStore([pipeline])), controller)
+                controller.submit_intent = AsyncMock()
+                packet = Packet.create(stream_id="one", lifecycle=Lifecycle.OPEN,
+                    payload={"event_id": "one", "world_anchor": {"x": .5, "z": 0}})
+                assert await runtime.process_packet(packet, SimpleNamespace(pipeline_name="people", node_id="attention")) == []
+                generated = store.list_profiles()[0]
+                submitted = controller.submit_intent.await_args.args[0]
+                assert submitted.profile_id == generated.id and submitted.event_type == event_type
+            elif condition == "context_changes":
+                started, release = asyncio.Event(), asyncio.Event()
+                async def delayed_snapshot(**kwargs):
+                    started.set()
+                    await release.wait()
+                    return await camera.snapshot(**kwargs)
+                services.register("cameras.control.snapshot", delayed_snapshot)
+                first = asyncio.create_task(controller.ensure_operator_profile(config, operator_event_type=event_type))
+                await started.wait()
+                context["job"]["attention"]["home_target"] = {"x": .75, "z": 0.}
+                second = asyncio.create_task(controller.ensure_operator_profile(config, operator_event_type=event_type))
+                await asyncio.sleep(0)
+                assert not calls, "Read qualification after snapshot and inside the device lock"
+                release.set()
+                earlier, generated = await asyncio.gather(first, second)
+                assert earlier.home_target == generated.home_target
+                assert generated.home_target.x == .75
+                assert store.get_profile(generated.id) == generated
+            else:
+                generated = await controller.ensure_operator_profile(config, operator_event_type=event_type)
+            assert generated.mode == "live_panorama"
+            assert generated.panorama_element_id == "camera-element"
+            assert generated.home_target.model_dump(exclude_none=True) == {"x": .75 if condition == "context_changes" else 0., "z": 0.}
+            assert [(p.x, p.z) for p in generated.attention_region] == [(-2, -2), (2, -2), (2, 2), (-2, 2)]
+            assert generated.home_view_id == "" and generated.eligible_view_ids == []
+            assert generated.follow_view_updates is False
+            assert generated.event_policies[0].event_type == event_type
+            assert generated.event_policies[0].priority == 17
+        if condition in {"paused", "budget", "busy"}:
+            if condition == "paused":
+                generated = generated.model_copy(update={"mode": "paused", "resume_mode": "live_panorama"})
+            elif condition == "budget":
+                generated = type(generated).model_validate({**generated.model_dump(),
+                    "campaign_ends_at": clock() + 60,
+                    "campaign_command_budget": {"maximum_commands": 4, "return_commands_reserved": 1}})
+            store.replace_profile(generated)
+            if condition == "busy":
+                controller._runtime_for(generated).state = "ACQUIRING"
+                context["job"]["element_id"] = "replacement-element"
+                with pytest.raises(ValueError, match="camera_operator_profile_busy"):
+                    await controller.ensure_operator_profile(config, operator_event_type=event_type)
+                assert store.get_profile(generated.id) == generated
+            else:
+                refreshed = await controller.ensure_operator_profile(config, operator_event_type=event_type)
+                assert refreshed.mode == generated.mode
+                assert refreshed.campaign_ends_at == generated.campaign_ends_at
+                assert refreshed.campaign_command_budget == generated.campaign_command_budget
+        assert calls == [{"camera_id": "front", "source_id": "wide", "composition_id": "yard"}] * (2 if condition in {"paused", "budget", "busy", "context_changes"} else 1)
+        if condition.startswith("home_"):
+            if condition == "home_changed":
+                context["job"]["attention"]["home_target"] = {"x": 1., "z": 0.}
+            elif condition == "home_unqualified":
+                context["job"]["attention"]["qualified"] = False
+            async def resolve(**kwargs):
+                assert kwargs["target"] == {"world_anchor": {"x": 0., "z": 0.}}
+                return {"status": "ready", "camera_id": "front", "source_id": "wide",
+                    "composition_id": "yard", "element_id": "camera-element", "job_id": "mapping",
+                    "revision": 3 if condition == "home_revision_changed" else 2,
+                    "attention_qualified": True, "target": {"ray": [0, 0, 1]}}
+            services.register("cameras.panorama.resolve_target", resolve)
+            returned = await controller._resolve_home(generated)
+            assert (returned is not None) is (condition == "home_ready")
+        assert all(call.get("refresh_physical") is False for call in camera.snapshot_calls)
+        assert camera.resolve_calls == [], "An active panorama must never fall back to old calibrated views"
+        assert camera.acquires == 0
+    finally:
+        await controller.shutdown()
+        store.close()

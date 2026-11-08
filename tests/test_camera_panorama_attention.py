@@ -1971,3 +1971,54 @@ async def test_fixed_interest_provider_never_turns_updates_into_tracking(monkeyp
         result = await operation
         assert result["destination"] == destination
         assert result["evidence"]["framing_projection"]["subject_visibility_verified"] is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("condition", ["ready", "unqualified", "stale_revision", "inactive", "source_changed",
+    "failed_trial", "missing_return", "different_return", "outside_support", "invalid_ray", "malformed_stages"])
+async def test_public_attention_home_comes_only_from_current_verified_round_trip(tmp_path, condition):
+    from test_camera_panorama_mapping import _points, _ground_ray
+    from toposync_ext_cameras.processing.panorama_mapping import estimate_panorama_mapping
+
+    service = object.__new__(PanoramaService)
+    service.root = tmp_path
+    service.store = SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace(extensions={})))
+    service._current = AsyncMock()
+    job = bound_job()
+    job.update(state="ready", points=_points(), checks=[], coverage_bounds={"min_x": 0, "max_x": 1},
+        solution=estimate_panorama_mapping(_points()))
+    job["source_panorama"]["geometry"]["projection"] = "equirectangular"
+    home = _ground_ray(1, 2)
+    job["_attention_trial"] = {"status": "verified", "stages": [
+        {"stage": name, "target": {"ray": ray}} for name, ray in
+        [("home", home), ("arrival", _ground_ray(3, 3)), ("return", home)]]}
+    qualify(job)
+    pointer = {"job_id": job["id"], "revision": job["revision"]}
+    if condition == "unqualified":
+        job.pop("_attention_qualification")
+    elif condition == "stale_revision":
+        job["_attention_qualification"]["revision"] -= 1
+    elif condition == "inactive":
+        pointer = {}
+    elif condition == "source_changed":
+        service._current.side_effect = HTTPException(409, {"code": "source_changed"})
+    elif condition == "failed_trial":
+        job["_attention_trial"]["status"] = "failed"
+    elif condition == "missing_return":
+        job["_attention_trial"]["stages"].pop()
+    elif condition == "different_return":
+        job["_attention_trial"]["stages"][2]["target"]["ray"] = _ground_ray(2, 2)
+    elif condition in {"outside_support", "invalid_ray"}:
+        for index in (0, 2):
+            job["_attention_trial"]["stages"][index]["target"]["ray"] = (
+                _ground_ray(20, 20) if condition == "outside_support" else [float("nan"), 0, 1])
+    elif condition == "malformed_stages":
+        job["_attention_trial"]["stages"] = [None]
+    service._pointer = AsyncMock(return_value=pointer)
+    public = await service._public(job)
+    if condition == "ready":
+        assert public["attention"]["qualified"] is True
+        assert public["attention"]["home_target"] == pytest.approx({"x": 1., "z": 2.})
+    else:
+        assert public["attention"] == {"qualified": False, "home_target": None}
+    assert not any(key.startswith("_") for key in public)

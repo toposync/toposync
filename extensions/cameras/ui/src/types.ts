@@ -630,6 +630,7 @@ export type CameraPanoramaCheck = {
 };
 
 export type CameraPanoramaJob = {
+  attention?: { qualified: boolean; home_target: { x: number; z: number } | null };
   id: string;
   revision: number;
   camera_id: string;

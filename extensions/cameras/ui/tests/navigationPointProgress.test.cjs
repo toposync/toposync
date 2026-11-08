@@ -59,7 +59,7 @@ test("completed recovery hides old diagnostics and identical errors appear only 
 test("pending recovery keeps inventory and resume available but disables a new recognition", () => {
   const renderPanel = (status) => renderToStaticMarkup(React.createElement(CameraNavigationPointsPanel, {
     catalog: { capabilities: {}, inventory: { status: "current" }, points: [{ id: "point", status: "unlocated", resource_present: true, source_supported: true }] },
-    job: { status, phase: "failed", physical_state: "stopped", created_at: 10, updated_at: 20, counts: { ready: 0 }, items: [], can_resume: true },
+    job: { status, phase: "failed", physical_state: "stopped", created_at: 10, updated_at: 20, counts: { ready: 0 }, items: [], can_resume: true, recovery: { state: "returning" } },
     text: (key) => key, diagnostic: (key) => key, locale: "pt-BR", onResume: () => {}, onStop: () => {},
   }));
   const recovering = renderPanel("recovery_required");
@@ -67,6 +67,23 @@ test("pending recovery keeps inventory and resume available but disables a new r
   assert.match(recovering, /<button type="button" class="chipButton">points_job_recover_only<\/button>/);
   assert.match(recovering, /<button class="chipButton" type="button">points_inventory_refresh<\/button>/);
   assert.doesNotMatch(renderPanel("partial"), /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
+});
+
+test("failure before saving the initial view offers stop verification instead of a return", () => {
+  for (const locale of ["pt-BR", "en"]) {
+    const text = key => translations[locale][`ext.cameras.source_panorama.${key}`] ?? key;
+    const html = renderToStaticMarkup(React.createElement(CameraNavigationPointProgress, {
+      job: { status: "recovery_required", phase: "failed", physical_state: "stop_unconfirmed",
+        created_at: 10, updated_at: 20, counts: { ready: 0 }, items: [], can_resume: true,
+        recovery: null, error: "camera_discovery_failed" },
+      catalog: null, text, diagnostic: code => text(`diagnostic_${code}`), locale, onResume: () => {},
+    }));
+    assert.ok(html.includes(locale === "en" ? "Verify camera stop" : "Verificar parada da câmera"));
+    assert.ok(html.includes(text("diagnostic_camera_discovery_failed")));
+    assert.ok(!html.includes(text("points_job_recover_only")));
+    assert.ok(!html.includes(text("points_job_recover_only_hint")));
+    assert.match(html, /<button type="button" class="chipButton">/);
+  }
 });
 
 test("editor merge conflicts show guidance while existing translated reasons remain intact", () => {

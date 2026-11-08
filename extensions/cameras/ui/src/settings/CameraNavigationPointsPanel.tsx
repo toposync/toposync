@@ -11,6 +11,8 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
   onStop?: () => void; onResume?: () => void;
 }): React.ReactElement {
   const running = isNavigationPointJobRunning(job);
+  const stopVerification = job.status === "recovery_required" && !job.recovery;
+  const resumeAction = job.status === "recovery_required" ? stopVerification ? "points_job_verify_stop" : "points_job_recover_only" : "points_job_resume";
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!running) return;
@@ -24,11 +26,11 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
   const knownPhase = ["starting", "preparing", "locating", "saving_original", "visiting", "centralizing", "saving_point", "validating_return", "returning_original", "reconciling", "recovering", "recovery_required"].includes(phase);
   const lastObservation = job.last_observation_at ? new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(job.last_observation_at * 1000)) : null;
   return <div className="sourcePanoramaJob" data-testid="panorama-point-job" data-state={job.status}>
-    <div className="sourcePanoramaJobHeading"><strong role="status" aria-live="polite">{text(`points_job_status_${job.status}`)}</strong>
+    <div className="sourcePanoramaJobHeading"><strong role="status" aria-live="polite">{text(stopVerification ? "points_job_stop_verification_required" : `points_job_status_${job.status}`)}</strong>
       {onStop && (job.can_stop || running) ? <button type="button" className="dangerButton" disabled={busy === "stop"} onClick={onStop}>{text("points_job_stop")}</button> : null}
     </div>
     <p role="status">{text("points_job_progress", { ready: job.counts.ready, total: job.items.length })}{current ? ` · ${text("points_job_current", { name: panoramaPointLabel(current, catalog!.points.indexOf(current), text) })}` : ""}</p>
-    {running || job.status === "recovery_required" ? <p role="status">{text(knownPhase ? `points_job_phase_${phase}` : "points_job_phase_unknown")}</p> : null}
+    {running || job.status === "recovery_required" && !stopVerification ? <p role="status">{text(knownPhase ? `points_job_phase_${phase}` : "points_job_phase_unknown")}</p> : null}
     <p className="cardMeta">{text("points_job_elapsed", { time: elapsed })}</p>
     <p className={job.physical_state === "stop_unconfirmed" ? "sourcePanoramaError" : "cardMeta"} role="status">{text(`points_job_physical_${job.physical_state}`)}</p>
     {lastObservation ? <p className="cardMeta">{text("points_job_last_observation", { time: lastObservation })}</p> : null}
@@ -40,7 +42,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
       const point = catalog?.points.find((candidate) => candidate.id === item.point_id);
       return <li key={item.point_id}>{point ? panoramaPointLabel(point, catalog!.points.indexOf(point), text) : text("point_unnamed", { count: index + 1 })}: {text(item.status === "running" ? "point_preparing" : `point_${item.status}`)}{item.error ? ` · ${diagnostic(item.error)}` : ""}</li>;
     })}</ul></details> : null}
-    {onResume && job.can_resume && !running ? <>{job.status === "recovery_required" ? <p className="cardMeta">{text("points_job_recover_only_hint")}</p> : null}<button type="button" className="chipButton" disabled={Boolean(busy)} onClick={onResume}>{text(job.status === "recovery_required" ? "points_job_recover_only" : "points_job_resume")}</button></> : null}
+    {onResume && job.can_resume && !running ? <>{job.status === "recovery_required" ? <p className="cardMeta">{text(`${resumeAction}_hint`)}</p> : null}<button type="button" className="chipButton" disabled={Boolean(busy)} onClick={onResume}>{text(resumeAction)}</button></> : null}
   </div>;
 }
 

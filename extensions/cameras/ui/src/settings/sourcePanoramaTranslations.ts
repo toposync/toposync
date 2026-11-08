@@ -1,4 +1,7 @@
 const en = {
+  points_job_verify_stop: "Verify camera stop",
+  points_job_verify_stop_hint: "Stops any movement and verifies that the camera has stopped. Pending points will not be resumed.",
+  points_job_stop_verification_required: "Camera stop needs verification",
   points_job_recover_only: "Return camera to the starting view",
   points_job_recover_only_hint: "Moves the camera to recover and verify the starting view. Pending points will not be resumed.",
   diagnostic_visual_error_increased: "The adjustment moved the image farther from the starting view. Preparation stopped and verified points were preserved.",
@@ -647,6 +650,9 @@ const en = {
 };
 
 const pt: Record<keyof typeof en, string> = {
+  points_job_verify_stop: "Verificar parada da câmera",
+  points_job_verify_stop_hint: "Interrompe qualquer movimento e verifica a parada da câmera. Os pontos pendentes não serão retomados.",
+  points_job_stop_verification_required: "A parada da câmera precisa de verificação",
   points_job_recover_only: "Retornar câmera ao enquadramento inicial",
   points_job_recover_only_hint: "Movimenta a câmera para recuperar e verificar o enquadramento inicial. Os pontos pendentes não serão retomados.",
   diagnostic_visual_error_increased: "O ajuste afastou a imagem do enquadramento inicial. A preparação parou e os pontos já verificados foram preservados.",

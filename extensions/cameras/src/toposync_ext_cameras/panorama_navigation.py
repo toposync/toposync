@@ -2810,9 +2810,14 @@ class VisualNavigator:
                 stationary_duration = self.stationary_durations.get(direction_key, 0)
                 # Identification stays capped at .48 s; measured travel uses the existing overlap-qualified limit.
                 limit = self.pulse_limits.get(axis, MAXIMUM_NAVIGATION_PULSE_SECONDS)
+                samples = self.direction_response_samples.get(direction_key, 0)
                 duration = _startup_pulse_seconds(error, observed_delta, observed_duration,
                     stationary_duration, min(.48, limit) if fine_control else limit,
-                    qualified_samples=self.direction_response_samples.get(direction_key, 0))
+                    qualified_samples=samples)
+                if fine_control and samples == 1:
+                    # One response after reversal does not prove a startup delay on every later pulse.
+                    duration = min(duration, _startup_pulse_seconds(error, observed_delta,
+                        observed_duration, 0, min(.48, limit), qualified_samples=samples))
                 pulse_amount = amount = float(np.copysign(duration, amount))
             elif (fine_control and axis in self.response
                     and not fine_response_qualified):

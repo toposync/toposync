@@ -1816,3 +1816,19 @@ incluindo 13 cenários novos, e seis testes da verificação de continuidade.
 A revisão de código não encontrou impedimento. Não houve atuação física nesta
 validação; a redução de latência ainda deve ser medida no hardware. Os limites
 de parada, continuidade e frescor não foram ampliados.
+
+### Refinamento após resposta inicial de um sentido
+
+Uma sequência de pulsos sem efeito após inverter o sentido não comprova que o
+mesmo atraso se repete em cada movimento. Depois da primeira resposta medida,
+o ajuste fino considera também a hipótese de resposta sem esse atraso e usa o
+menor pulso previsto. Se a câmera continuar parada, a observação permite manter
+a compensação existente. A validação dos dados, os limites de comandos e de erro,
+e a rejeição de divergência permanecem ativos.
+
+A divergência foi reproduzida em teste a partir de uma sequência observada na
+Frente. O caso com atraso transitório e os casos com atraso permanente passaram,
+junto de 1.340 testes de navegação, panorâmica ao vivo e atenção. O cenário com
+atraso permanente exige uma observação adicional dentro do mesmo orçamento.
+A alteração ainda depende de confirmação física; a comparação interrompida
+não comprova a meta de ganho de velocidade.

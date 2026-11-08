@@ -3096,6 +3096,52 @@ def test_live_control_measures_each_direction_and_compensates_observed_startup_d
     assert any(.12 < pulse < .24 for pulse in navigator.pulses[4:])
 
 
+def test_live_control_does_not_reapply_transient_takeup_after_direction_responds():
+    lens = {"width": 960, "height": 540, "fx": 582, "fy": 582, "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(capabilities={"velocity_supported": True, "axes": {"tilt": True}},
+        checkpoint={}, last_frame={"capture_evidence": {}}, physical_state="stopped")
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []},
+        target_reference=lambda _: reference)
+
+    class Navigator(VisualNavigator):
+        def __init__(self):
+            super().__init__(scanner, localizer)
+            self.error = np.array([.00318, .03540])
+            self.responded = set()
+
+        async def locate(self):
+            return {**reference, "reference_id": "reference"}
+
+        def _error(self, *_):
+            return self.error.copy()
+
+        async def _target_measurement(self, *_):
+            pixels = np.tan(self.error) * 582
+            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)),
+                    "analysis_width": 960}
+
+        async def _pulse(self, axis, amount, *, speed=.1):
+            assert axis == "tilt" and speed == .1
+            self.commands += 1
+            self.trace.append({"axis": axis, "amount": amount})
+            direction = 1 if amount > 0 else -1
+            # Trial42: short reversal pulses were stationary, then the same direction responded faster.
+            startup = 0 if direction in self.responded else (.12 if direction > 0 else .24)
+            gain = .17447 if direction in self.responded else (.28 if direction > 0 else .197)
+            travel = max(0, abs(amount) - startup) * gain
+            self.last_pulse_stationary = travel == 0
+            self.last_pulse_match = {"verified": True, "overlap": .98, "displacement": travel * 582}
+            if travel:
+                self.responded.add(direction)
+            self.error[1] += direction * travel
+
+    navigator = Navigator()
+    result = asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=12))
+    assert result["verified"] and result["measurement"]["center_error_pixels"] <= 12
+    assert navigator.commands <= 16
+
+
 @pytest.mark.parametrize("outcome", ["arrival", "total_budget", "fine_budget"])
 def test_bidirectional_identification_preserves_bounded_fine_corrections(outcome):
     lens = {"width": 960, "height": 540, "fx": 560, "fy": 560,
@@ -3145,8 +3191,9 @@ def test_bidirectional_identification_preserves_bounded_fine_corrections(outcome
     if outcome == "arrival":
         result = asyncio.run(navigator.aim([1, 0, 0]))
         assert result["verified"] and result["measurement"]["center_error_pixels"] <= 12
-        assert navigator.commands == 7
-        assert navigator.feedback_commands == [7]
+        # A short conservative correction confirms that startup repeats after the first response.
+        assert navigator.commands == 8
+        assert navigator.feedback_commands == [7, 8]
     else:
         code = "visual_navigation_budget_exhausted" if outcome == "total_budget" else "visual_arrival_unconfirmed"
         with pytest.raises(PanoramaCaptureError, match=code):

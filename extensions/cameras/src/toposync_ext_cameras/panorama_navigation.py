@@ -1483,9 +1483,9 @@ class VisualNavigator:
                 **({"stable_frame_observer": self.stable_frame_observer} if self.stable_frame_observer else {}),
             )
         except PanoramaCaptureError as failure:
-            if failure.code != "motion_not_observed":
+            if failure.code not in {"motion_not_observed", "stability_timeout"}:
                 raise
-            # A native jump may lose frame overlap; observe its stopped endpoint without another recall.
+            # A native transition may remain unqualified; independently observe its stopped endpoint without another recall.
             step["transition_observation_error"] = failure.code
             await self.scanner._confirm_stop(reuse_accepted=True)
             self.scanner._check()

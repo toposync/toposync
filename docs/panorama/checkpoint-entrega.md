@@ -1709,6 +1709,8 @@ Sem imagem disponível, o resultado continua mostrando o trabalho e não anuncia
 
 Falha ou interrupção do reconhecimento antes de existir um trabalho por ponto permanece visível na seção. O aviso distingue o resultado do mapeamento da panorâmica já salva e orienta uma nova tentativa explícita, sem reiniciar movimento ao abrir a tela.
 
+Após uma transição nativa sem estabilidade confirmada, a navegação pode observar novamente o destino parado, assim como já fazia quando não conseguia observar o movimento. Isso não repete o comando nativo nem certifica chegada pelo timeout: continuam obrigatórias a confirmação de parada, imagem recente, óptica compatível e medição visual dentro da tolerância. Falha de transporte, cancelamento ou parada incerta continuam impedindo a chegada.
+
 
 ### Observação local do último comando PTZ
 

@@ -129,7 +129,8 @@ def test_direct_reference_defers_already_centred_hint_to_fresh_visual_measuremen
                                      "missed_transition_optics", "missed_transition_frame", "missed_transition_cancel",
                                      "transport_failure"])
 @pytest.mark.parametrize("destination_kind", ["preset", "absolute"])
-def test_native_approach_shares_budget_and_requires_observed_reference(failure, destination_kind):
+@pytest.mark.parametrize("transition_error", ["motion_not_observed", "stability_timeout"])
+def test_native_approach_shares_budget_and_requires_observed_reference(failure, destination_kind, transition_error):
     import time
 
     async def run():
@@ -158,7 +159,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
                 raise asyncio.CancelledError()
             if failure and failure.startswith("missed_transition"):
                 scanner.physical_state = "unknown"
-                raise PanoramaCaptureError("motion_not_observed")
+                raise PanoramaCaptureError(transition_error)
             if failure == "transport_failure":
                 raise PanoramaCaptureError("return_command_uncertain")
             return {"frame": frame, "stable": failure != "unstable"}
@@ -201,7 +202,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             assert arrival["refinement_commands"] == 0
             assert navigator.trace[-1]["state"] == "observed"
             if failure == "missed_transition":
-                assert arrival["transition_observation_error"] == "motion_not_observed"
+                assert arrival["transition_observation_error"] == transition_error
                 assert "movement_observed" not in arrival["elapsed_seconds"]
                 assert "stopped_endpoint_observed" in arrival["elapsed_seconds"]
         rejected_before_dispatch = failure in {"budget", "campaign_budget", "old_frame", "moving", "optical_policy"}

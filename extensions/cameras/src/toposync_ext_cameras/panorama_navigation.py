@@ -3360,7 +3360,9 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         velocity_probe = command_kind == "velocity_probe"
         initial_fine_probe = bool(
             not command_trace and command_kind == "probe"
-            and comparison_displacement <= maximum_error_pixels + MINIMUM_QUALIFIED_RESPONSE_PIXELS
+            # Preserve useful framing while measuring the first unqualified response.
+            and comparison_displacement <= max(MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
+                                               maximum_error_pixels + MINIMUM_QUALIFIED_RESPONSE_PIXELS)
             and scanner.capabilities.get("velocity_supported") is True
         )
         if initial_fine_probe:

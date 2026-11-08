@@ -4925,16 +4925,21 @@ def test_first_small_return_probe_uses_only_an_exact_advertised_velocity(monkeyp
 
 @pytest.mark.parametrize("initial, behavior, expected_speed", [
     ((3., 0.), "proportional", None), ((4., 0.), "ambiguous_before", None),
-    ((6., 0.), "proportional", .1),
+    ((6., 0.), "proportional", .025), ((8.62, 0.), "proportional", .025),
+    ((0., -8.62), "reversed", .025), ((12., 0.), "proportional", .025),
+    ((12.01, 0.), "proportional", .1),
 ])
-def test_first_small_return_probe_preserves_arrival_confidence_and_distant_policy(monkeypatch, initial, behavior, expected_speed):
+def test_first_return_probe_preserves_useful_framing_and_distant_policy(monkeypatch, initial, behavior, expected_speed):
     from toposync_ext_cameras import panorama_navigation as navigation
-    scanner, frame, _, calls = _initial_fine_return_plant(monkeypatch, initial, behavior)
+    scanner, frame, state, calls = _initial_fine_return_plant(monkeypatch, initial, behavior)
     asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
     if expected_speed is None:
         assert calls == []
     else:
         assert calls[0][3] == expected_speed
+        if expected_speed == .025:
+            assert np.linalg.norm(state) < np.linalg.norm(initial)
+            assert scanner.checkpoint["return_corrections"][0]["expected_shift_delta"] is None
     assert len(calls) <= navigation.MAXIMUM_FINE_CORRECTIONS
 
 

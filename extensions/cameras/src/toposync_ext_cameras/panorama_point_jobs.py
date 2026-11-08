@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
+import logging
 import math
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ from .processing.panorama_mapping import _rotation_basis, ray_to_panorama_pixel
 
 
 _ACTIVE = {"queued", "running", "stopping"}
+_LOGGER = logging.getLogger(__name__)
 
 
 class PanoramaPointJobs:
@@ -189,6 +191,15 @@ class PanoramaPointJobs:
                     finally:
                         if self.sessions.get(job["id"], (None,))[0] is camera:
                             self.sessions.pop(job["id"], None)
+                        try:
+                            await asyncio.to_thread(navigator.localization_replay.preserve,
+                                self.panorama.root.parent / "navigation-point-localization",
+                                {"job_id": job["id"], "point_id": point_id, "session_id": session_id,
+                                 "camera_id": job["camera_id"], "source_id": job["source_id"],
+                                 "source_artifact_id": job["binding"]["artifact_id"], "model_sha256": localizer.model_digest,
+                                 "physical_state": scanner.physical_state})
+                        except (OSError, ValueError):
+                            _LOGGER.warning("localization_replay_write_failed")
                 if scanner.acquired and scanner.physical_state != "stopped":
                     raise PanoramaCaptureError("stop_unconfirmed")
 

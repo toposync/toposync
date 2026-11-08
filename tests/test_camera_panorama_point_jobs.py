@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
 import json
+import zipfile
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,6 +142,8 @@ class Scan:
 class Navigator:
     def __init__(self, scanner, localizer):
         self.scanner, self.localizer, self.departed = scanner, localizer, False
+        from toposync_ext_cameras.processing.panorama_localization_replay import LocalizationReplay
+        self.localization_replay = LocalizationReplay()
 
     async def return_probe_direction(self, axis, frame, matching):
         return None
@@ -295,6 +298,52 @@ async def test_existing_resource_is_recognized_without_creation_ownership_or_del
     assert point["ownership"] == "external" and point["resource"]["token"] == "external"
     assert point["bindings"]["main"]["u"] == pytest.approx(.5)
     assert world["creates"] == 0 and world["removed"] == []
+
+
+@async_test
+@pytest.mark.parametrize("write_failure", [False, True])
+async def test_preparation_preserves_exact_localization_inputs_after_camera_release(tmp_path, monkeypatch, caplog, write_failure):
+    from toposync_ext_cameras.processing.panorama_localization_replay import LocalizationReplay
+
+    worker, _, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    original_locate, original_preserve = Navigator.locate, LocalizationReplay.preserve
+    image = np.arange(192, dtype=np.uint8).reshape(8, 8, 3)
+    writes = []
+
+    async def locate(self):
+        result = await original_locate(self)
+        self.localization_replay.observe({"image": image, "capture_evidence": {"sequence": 17},
+            "received_monotonic": 10.}, result)
+        return result
+
+    def preserve(self, directory, operation):
+        assert all(camera.closed for camera in world["cameras"])
+        assert job["id"] not in worker.sessions
+        assert world["original_returns"] == 1
+        writes.append(operation)
+        if write_failure:
+            raise OSError("private diagnostic must not enter public errors")
+        original_preserve(self, directory, operation)
+
+    monkeypatch.setattr(Navigator, "locate", locate)
+    monkeypatch.setattr(LocalizationReplay, "preserve", preserve)
+    result = await run(worker, job)
+    assert result["status"] == "completed" and result["physical_state"] == "stopped"
+    assert len(writes) == 1
+    assert writes[0]["job_id"] == job["id"] and writes[0]["point_id"] == points[0]["id"]
+    assert writes[0]["model_sha256"] == "a" * 64
+    if write_failure:
+        assert "localization_replay_write_failed" in caplog.text
+        assert "private diagnostic" not in caplog.text
+    else:
+        archives = list((tmp_path / "navigation-point-localization").glob("*.zip"))
+        assert len(archives) == 1
+        with zipfile.ZipFile(archives[0]) as archive:
+            metadata = json.loads(archive.read("manifest.json"))
+            assert metadata["operation"] == writes[0]
+            assert metadata["frames"][0]["capture_evidence"] == {"sequence": 17}
+            with archive.open("frame-0.npy") as stream:
+                np.testing.assert_array_equal(np.load(stream, allow_pickle=False), image)
 
 
 @async_test

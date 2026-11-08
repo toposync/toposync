@@ -3017,7 +3017,10 @@ def test_live_probe_escalation_is_bounded_and_requires_qualified_no_effect(stati
             assert all(amount == navigator.pulses[0] for amount in navigator.pulses)
         else:
             assert navigator.pulses[-1] == .48
-        assert .05 < navigator.pulses[0] <= .48
+        if initial_response is True:
+            assert navigator.pulses[0] == .05
+        else:
+            assert .05 < navigator.pulses[0] <= .48
         if stationary_verified:
             assert all(first < second <= .48 for first, second in zip(navigator.pulses, navigator.pulses[1:]))
     else:
@@ -4641,6 +4644,50 @@ def test_navigation_attempt_keeps_only_its_own_movement_receipt(failure, step):
         assert record["movement_observation"]["command_receipt"]["command_id"] == "current"
     assert "response_after" not in record
     assert record.get("response_qualified") is not True
+
+
+@pytest.mark.parametrize("axis,sign", [("pan", 1), ("pan", -1), ("tilt", 1), ("tilt", -1)])
+def test_fine_navigation_does_not_triple_a_weak_first_response_after_reversal(axis, sign):
+    """Trial72: 50 ms moved 2.76 px; the following 150 ms moved 51.67 px."""
+    lens = {"width": 960, "height": 540, "fx": 2179.218432536224 / 3,
+            "fy": 2148.327463441486 / 3, "cx": 479.5, "cy": 269.5}
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    scanner = SimpleNamespace(capabilities={"velocity_supported": True, "axes": {axis: True}},
+        checkpoint={}, last_frame={"capture_evidence": {}})
+    localizer = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []},
+        target_reference=lambda _: reference)
+    error = np.array([.029436362497857454, .00015106761033025138]) * sign
+    weak_response = np.array([-.06162258681521225, -.04486083220707698])
+    following_response = np.array([-.4739751557019525, -.005067587597648854])
+    if axis == "tilt":
+        error, weak_response, following_response = error[::-1], weak_response[::-1], following_response[::-1]
+
+    class Navigator(VisualNavigator):
+        async def locate(self):
+            return {**reference, "reference_id": "reference"}
+
+        def _error(self, *_):
+            return self.error.copy()
+
+        async def _target_measurement(self, *_):
+            pixels = np.tan(self.error) * [lens["fx"], lens["fy"]]
+            return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)), "analysis_width": 960}
+
+        async def _pulse(self, selected_axis, amount, *, speed=.1):
+            assert selected_axis == axis and speed == .1
+            assert amount == pytest.approx(sign * .05), "One weak response must not authorize a longer fine pulse"
+            self.commands += 1
+            self.trace.append({**scanner.checkpoint["navigation_step"], "state": "observed"})
+            self.error += following_response * amount
+
+    navigator = Navigator(scanner, localizer)
+    navigator.error = error
+    navigator.response[axis] = weak_response
+    navigator.direction_responses[(axis, sign)] = (.05, weak_response * sign * .05)
+    navigator.direction_response_samples[(axis, sign)] = 1
+    result = asyncio.run(navigator.aim([1, 0, 0]))
+    assert result["verified"] and result["measurement"]["center_error_pixels"] <= 12
+    assert navigator.commands == 1
 
 
 @pytest.mark.parametrize("axis,sign", [("pan", 1), ("pan", -1), ("tilt", 1), ("tilt", -1)])

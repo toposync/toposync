@@ -2803,9 +2803,12 @@ class VisualNavigator:
                     min(.48, max(DEFAULT_NAVIGATION_PROBE_SECONDS,
                         self.stationary_durations.get(direction_key, 0) * 2)), amount))
                 amount = pulse_amount
-            elif directional is not None and direction_key in self.stationary_durations:
+            elif directional is not None and (direction_key in self.stationary_durations
+                    or fine_control and self.direction_response_samples.get(direction_key, 0) < 2
+                    and abs(amount) > directional[0]):
                 observed_duration, observed_delta = directional
                 stationary_duration = self.stationary_durations.get(direction_key, 0)
+                # A weak first response can include startup even without a fully stationary pulse.
                 # Identification stays capped at .48 s; measured travel uses the existing overlap-qualified limit.
                 limit = self.pulse_limits.get(axis, MAXIMUM_NAVIGATION_PULSE_SECONDS)
                 samples = self.direction_response_samples.get(direction_key, 0)

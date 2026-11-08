@@ -40,6 +40,15 @@ test("recovery names the physical point and explains the specific failure in bot
   }
 });
 
+test("current point and verified count are announced without the elapsed clock", () => {
+  for (const locale of ["pt-BR", "en"]) {
+    const html = render("running", null, locale);
+    assert.match(html, /<p role="status">[^<]*Portão<\/p>/);
+    const announcements = [...html.matchAll(/<[^>]+role="status"[^>]*>(.*?)<\//g)].map(match => match[1]);
+    assert.ok(!announcements.some(text => text.includes(locale === "en" ? "Elapsed:" : "Tempo decorrido:")));
+  }
+});
+
 test("completed recovery hides old diagnostics and identical errors appear only once", () => {
   const message = translations["pt-BR"]["ext.cameras.source_panorama.diagnostic_visual_error_increased"];
   assert.ok(!render("completed", "visual_error_increased").includes(message));

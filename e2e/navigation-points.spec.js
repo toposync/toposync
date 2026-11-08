@@ -281,13 +281,35 @@ test("combined recognition shows one progress panel and publishes located pins b
   await expect(preview).toBeVisible();
   await expect(progress).toHaveCount(1);
   await expect(progress.getByText("Moving to the existing preset", { exact: true })).toBeVisible();
-  await expect(progress.getByText(/1 of 3 points verified.*Unlocated garage/)).toBeVisible();
+  await expect(progress.getByRole("status").filter({ hasText: /1 of 3 points verified.*Unlocated garage/ })).toBeVisible();
   await expect(progress.getByRole("button", { name: "Stop preparation", exact: true })).toBeEnabled();
   await expect(preview.locator(".sourcePanoramaPointMarker")).toHaveCount(2);
+  const stop = progress.getByRole("button", { name: "Stop preparation", exact: true });
+  await stop.focus();
+  await progress.evaluate(element => {
+    window.pointStatusChanges = [];
+    new MutationObserver(records => {
+      for (const record of records) {
+        const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+        const status = target.closest('[role="status"]');
+        if (status) window.pointStatusChanges.push(status.textContent);
+      }
+    }).observe(element, { subtree: true, childList: true, characterData: true });
+  });
+  const clock = progress.getByText(/^Elapsed:/);
+  const elapsed = await clock.textContent();
+  const observation = progress.getByText(/^Last physical observation:/);
+  const previousObservation = await observation.textContent();
+  job.last_observation_at += 2;
+  job.revision += 1;
+  points.catalog.revision += 1;
+  await expect(clock).not.toHaveText(elapsed);
+  await expect(observation).not.toHaveText(previousObservation);
+  expect(await page.evaluate(() => window.pointStatusChanges)).toEqual([]);
   Object.assign(points.catalog.points.find(point => point.id === unlocatedId), {
     u: .5, v: .4, status: "ready", eligible: true, reason: null,
   });
-  Object.assign(job, { revision: 2, phase: "visiting", physical_state: "moving", current_point_id: outsideId });
+  Object.assign(job, { revision: 3, phase: "visiting", physical_state: "moving", current_point_id: outsideId });
   job.items[1] = { point_id: unlocatedId, status: "ready", phase: "completed", error: null };
   job.items[2] = { point_id: outsideId, status: "running", phase: "visiting", error: null };
   job.counts.pending = 0;
@@ -296,9 +318,20 @@ test("combined recognition shows one progress panel and publishes located pins b
   const located = preview.getByRole("button", { name: "Unlocated garage · Return verified", exact: true });
   await expect(located).toBeVisible();
   await expect(progress).toHaveAttribute("data-state", "running");
-  await expect(progress.getByText(/2 of 3 points verified.*Outside view/)).toBeVisible();
+  await expect(progress.getByRole("status").filter({ hasText: /2 of 3 points verified.*Outside view/ })).toBeVisible();
+  await expect(stop).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.pointStatusChanges.join("\n"))).toMatch(/2 of 3 points verified.*Outside view/);
+  const cdp = await page.context().newCDPSession(page);
+  const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+  const countText = nodes.find(node => node.role?.value === "StaticText" && node.name?.value.startsWith("2 of 3 points verified"));
+  const announcement = nodes.find(node => node.nodeId === countText?.parentId);
+  expect(announcement?.role?.value).toBe("status");
+  const properties = Object.fromEntries(announcement.properties.map(property => [property.name, property.value.value]));
+  expect(properties).toMatchObject({ live: "polite", atomic: true });
+  await testInfo.attach("point-progress-accessibility", { body: JSON.stringify({ announcement, countText }), contentType: "application/json" });
+  await cdp.detach();
   await expect(progress).toHaveCount(1);
-  Object.assign(job, { revision: 3, status: "partial", phase: "complete", physical_state: "stopped",
+  Object.assign(job, { revision: 4, status: "partial", phase: "complete", physical_state: "stopped",
     current_point_id: null, can_stop: false, can_resume: true, updated_at: Date.now() / 1000 });
   job.items[2] = { point_id: outsideId, status: "failed", phase: "failed", error: "point_unlocated" };
   job.counts.running = 0;

@@ -5001,3 +5001,97 @@ def test_velocity_qualification_renews_expired_pretransport_frame_without_double
     navigator._renew_localization_frame.assert_awaited_once()
     assert navigator.commands == 2
     assert navigator.trace[0]["state"] == "rejected_before_transport"
+
+
+@pytest.mark.parametrize('change', [
+    'none', 'different_frame', 'command', 'receipt', 'unknown', 'unqualified',
+    'stale_before', 'stale_after', 'refresh_failure', 'expired_refresh', 'cancelled', 'cancelled_before_control', 'cancelled_after_control',
+])
+def test_repeated_qualified_localization_renews_only_the_same_stopped_epoch(monkeypatch, change):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    from toposync_ext_cameras.panorama_scan import _Stopped
+
+    clock, calls = [10.0], []
+    monkeypatch.setattr(navigation, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def frame(sequence):
+        return {'image': np.zeros((20, 20), np.uint8), 'received_monotonic': clock[0],
+                'capture_evidence': {'capture_instance': 'camera', 'generation': 1, 'sequence': sequence}}
+
+    original = frame(1)
+    receipt = {'command_kind': 'stop', 'command_id': 'stop-1', 'motion_epoch': 7,
+               'accepted': True, 'stale_after_execution': False}
+    scanner = SimpleNamespace(_check=lambda: None, last_frame=original, checkpoint={}, physical_state='stopped',
+                              last_stop_receipt=receipt, camera=SimpleNamespace(stop_receipt_is_current=AsyncMock(return_value=True)))
+
+    async def refresh():
+        if change == 'refresh_failure':
+            raise PanoramaCaptureError('stop_observation_unconfirmed')
+        clock[0] += .15
+        renewed = frame(2)
+        if change == 'expired_refresh':
+            renewed['received_monotonic'] -= 2
+        if change == 'cancelled':
+            scanner._check = lambda: (_ for _ in ()).throw(_Stopped())
+        return renewed
+
+    fallback = change in {'different_frame', 'command', 'receipt', 'unknown', 'unqualified'}
+    scanner.refresh_stopped_frame = AsyncMock(side_effect=refresh)
+    scanner._reference_window = AsyncMock(side_effect=(lambda: frame(3)) if fallback else AssertionError('Redundant full window'))
+
+    def locate(image, evidence):
+        calls.append(evidence['sequence'])
+        if len(calls) == 1:
+            clock[0] += .995
+        return {'status': 'localized', 'rotation_matrix': np.eye(3).tolist(), 'sequence': evidence['sequence']}
+
+    navigator = VisualNavigator(scanner, SimpleNamespace(locate=locate))
+
+    async def run():
+        nonlocal navigator
+        assert (await navigator._locate_current())['sequence'] == 1
+        clock[0] += .015
+        if change == 'different_frame':
+            scanner.last_frame = copy.deepcopy(original)
+        if change == 'command':
+            navigator.commands += 1
+        if change == 'receipt':
+            scanner.last_stop_receipt = {**receipt, 'motion_epoch': 8}
+        if change == 'unknown':
+            scanner.physical_state = 'unknown'
+        if change == 'unqualified':
+            navigator = VisualNavigator(scanner, SimpleNamespace(locate=locate))
+        if change in {'cancelled_before_control', 'cancelled_after_control'}:
+            async def control_current(_receipt):
+                expected = 1 if change == 'cancelled_before_control' else 2
+                if scanner.camera.stop_receipt_is_current.await_count == expected:
+                    scanner._check = lambda: (_ for _ in ()).throw(_Stopped())
+                return True
+            scanner.camera.stop_receipt_is_current.side_effect = control_current
+        if change == 'stale_before':
+            scanner.camera.stop_receipt_is_current.return_value = False
+        if change == 'stale_after':
+            scanner.camera.stop_receipt_is_current.side_effect = [True, False]
+        errors = {'stale_before': 'stop_unconfirmed', 'stale_after': 'stop_unconfirmed',
+                  'refresh_failure': 'stop_observation_unconfirmed', 'expired_refresh': 'panorama_frame_not_recent'}
+        if change in {'cancelled', 'cancelled_before_control', 'cancelled_after_control'}:
+            with pytest.raises(_Stopped):
+                await navigator._locate_current()
+        elif change in errors:
+            with pytest.raises(PanoramaCaptureError, match=errors[change]):
+                await navigator._locate_current()
+        else:
+            result = await navigator._locate_current()
+            assert result['sequence'] == (3 if fallback else 2)
+            assert scanner.last_frame['received_monotonic'] > original['received_monotonic']
+
+    asyncio.run(run())
+    assert original['received_monotonic'] == 10.0
+    assert scanner._reference_window.await_count == int(fallback)
+    assert scanner.refresh_stopped_frame.await_count == int(not fallback and change not in {'stale_before', 'cancelled_before_control'})
+    if change == 'none':
+        assert scanner.camera.stop_receipt_is_current.await_count == 2
+        assert calls == [1, 2]
+    elif change in {'stale_before', 'stale_after', 'refresh_failure', 'cancelled', 'cancelled_before_control', 'cancelled_after_control'}:
+        assert calls == [1]
+    assert navigator.commands == int(change == 'command')

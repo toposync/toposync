@@ -1258,6 +1258,7 @@ class VisualNavigator:
         self.prior_probe_observations: list[dict[str, Any]] = []
         self.probe_starts: list[dict[str, Any]] = []
         self._direction_localization: tuple | None = None
+        self._qualified_frame: tuple | None = None
         self.dispatch_guard: Callable[[], None] | None = None
         self.observation_guard: Callable[[], None] | None = None
         self.motion_feedback_target: Callable[[], tuple[Any, float]] | None = None
@@ -1337,6 +1338,7 @@ class VisualNavigator:
         return await self.scanner._reference_window()
 
     async def _locate_current(self) -> dict[str, Any]:
+        qualified, self._qualified_frame = self._qualified_frame, None
         self._direction_localization = None
         self.scanner._check()
         frame = self.scanner.last_frame
@@ -1350,7 +1352,20 @@ class VisualNavigator:
             started = time.monotonic()
             completed = False
             try:
-                frame = await self.scanner._reference_window()
+                if (qualified is not None and qualified[0] is frame and qualified[1] == self.commands
+                        and getattr(self.scanner, "physical_state", None) == "stopped"
+                        and qualified[2] == getattr(self.scanner, "last_stop_receipt", None)):
+                    # A just-qualified image can age between callers; renew its observed endpoint, never its timestamp.
+                    if await self.scanner.camera.stop_receipt_is_current(qualified[2]) is not True:
+                        raise PanoramaCaptureError("stop_unconfirmed")
+                    self.scanner._check()
+                    frame = await self.scanner.refresh_stopped_frame()
+                    self.scanner._check()
+                    if await self.scanner.camera.stop_receipt_is_current(qualified[2]) is not True:
+                        raise PanoramaCaptureError("stop_unconfirmed")
+                    self.scanner._check()
+                else:
+                    frame = await self.scanner._reference_window()
                 self.scanner.last_frame = frame
                 completed = True
             finally:
@@ -1418,6 +1433,9 @@ class VisualNavigator:
                 and frame.get("image_geometry") is None):
             self._direction_localization = (frame, result, frame_identity(frame.get("capture_evidence")),
                 frame.get("received_monotonic"), self.commands)
+        if (frame is self.scanner.last_frame and getattr(self.scanner, "physical_state", None) == "stopped"
+                and isinstance(getattr(self.scanner, "last_stop_receipt", None), dict)):
+            self._qualified_frame = (frame, self.commands, deepcopy(self.scanner.last_stop_receipt))
         return result
 
     def _error(self, ray: Any, located: dict) -> np.ndarray:

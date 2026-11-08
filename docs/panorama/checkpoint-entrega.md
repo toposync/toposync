@@ -1799,3 +1799,20 @@ o recurso já criado é reconciliado e o destino já verificado é preservado.
 Os 50 testes do worker passaram. Essa validação determinística complementa a
 recuperação física parcial observada, sem certificar latência ou interrupção
 mecânica durante movimento.
+
+### Renovação da imagem entre consultas de navegação
+
+Quando uma imagem recém-localizada envelhece entre a preparação e a seleção do
+destino, o navegador pode renovar a observação pela verificação de continuidade
+já existente. Isso exige o mesmo quadro, contador de comandos e recibo de Stop;
+a época do controle é conferida antes e depois da renovação. A imagem renovada
+passa novamente pela localização e pelo limite de um segundo. Mudança de quadro,
+comando, recibo ou estado mantém a janela completa; falhas não reaproveitam a
+qualificação antiga. Cancelamento durante a consulta impede outra localização.
+
+A espera redundante e o cancelamento tardio foram reproduzidos antes das
+correções. Passaram 1.339 testes do navegador, panorâmica ao vivo e atenção,
+incluindo 13 cenários novos, e seis testes da verificação de continuidade.
+A revisão de código não encontrou impedimento. Não houve atuação física nesta
+validação; a redução de latência ainda deve ser medida no hardware. Os limites
+de parada, continuidade e frescor não foram ampliados.

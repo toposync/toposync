@@ -96,6 +96,60 @@ def test_startup_plan_never_crosses_the_observed_pulse_limit(limit):
         navigation._startup_pulse_seconds(np.array([0., 30.]), np.array([0., -12.8]), .32, .16, limit)
 
 
+@pytest.mark.parametrize("initial", [31., 35.])
+@pytest.mark.parametrize("outcome", ["recovers", "persistent", "unverified", "not_stationary", "not_stopped", "interrupted"])
+def test_return_identifies_fine_velocity_startup_without_reusing_coarse_gain(monkeypatch, outcome, initial):
+    shift = [initial]
+    pulses = []
+    frame = {"image": np.zeros((1, 1), np.uint8)}
+
+    def match(*_):
+        return {"verified": True, "overlap": .97, "displacement": abs(shift[0]),
+                "shift_x": shift[0], "shift_y": 0.}
+
+    async def pulse(axis, direction, seconds, **options):
+        speed = options.get("speed", .1)
+        pulses.append((seconds, speed))
+        if outcome == "interrupted" and len(pulses) == 3:
+            raise PanoramaCaptureError("capture_failed")
+        delta = seconds * 325 if speed == .1 else max(0., seconds - .05) * 80 if outcome == "recovers" else 0.
+        shift[0] -= direction * delta
+        if speed != .1 and outcome == "not_stopped":
+            scanner.physical_state = "unknown"
+        return {"frame": frame, "stationary": delta == 0 and outcome != "not_stationary",
+                "match": {"verified": outcome != "unverified", "overlap": .97,
+                          "displacement": abs(delta), "shift_x": -direction * delta, "shift_y": 0.}}
+
+    scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", _pulse=pulse, capabilities={
+        "velocity_supported": True, "axes": {"pan": True}, "defaults": {"continuous": "normalized"},
+        "spaces": {"continuous": [{"uri": "normalized", "normalized": True,
+            "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]},
+    })
+    monkeypatch.setattr(navigation, "_match", match)
+    if outcome == "interrupted":
+        with pytest.raises(PanoramaCaptureError, match="capture_failed"):
+            asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+        assert pulses == [(.08, .1), (.05, .025), (.1, .025)]
+        assert scanner.checkpoint["return_correction_state"] == "failed"
+    else:
+        asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    if outcome == "recovers":
+        assert pulses == [(.08, .1), (.05, .025), (.1, .025)] + ([(.1, .025)] if initial == 35 else [])
+        assert abs(shift[0]) <= 3
+        assert scanner.checkpoint["return_correction_state"] == "complete"
+    elif outcome == "persistent":
+        assert pulses == [(.08, .1), (.05, .025), (.1, .025), (.15, .025)]
+        assert scanner.checkpoint["return_correction_state"] == "rejected"
+    elif outcome != "interrupted":
+        assert pulses == [(.08, .1), (.05, .025)]
+        assert scanner.checkpoint["return_correction_state"] == "rejected"
+    assert all(entry["expected_shift_delta"] is None for entry in scanner.checkpoint["return_corrections"][1:3])
+    assert len(pulses) <= navigation.MAXIMUM_FINE_CORRECTIONS
+    count = len(pulses)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert len(pulses) == count
+
+
 @pytest.mark.parametrize("samples,limit,expected", [(0, .48, .3), (1, .48, .3), (2, .48, .48), (2, .24, .24)])
 def test_startup_extrapolation_requires_repeated_response_in_the_same_direction(samples, limit, expected):
     # C20: a 0.30 s response must not immediately justify the divergent 0.48 s command.

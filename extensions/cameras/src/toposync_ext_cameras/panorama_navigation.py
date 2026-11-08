@@ -3162,7 +3162,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
     stationary_durations: dict[tuple[str, int], float] = {}
     directional_responses: dict[tuple[str, int], tuple[float, np.ndarray]] = {}
     directional_samples: dict[tuple[str, int], int] = {}
-    pending_probe: tuple[str, float] | None = None
+    pending_probe: tuple[str, float, float] | None = None
     previous = scanner.checkpoint.get("return_corrections", [])
     # The checkpoint belongs to one panorama job. Every return-only invocation
     # therefore sees the same physical-command budget. An uncertain or rejected
@@ -3299,10 +3299,11 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 _, axis, amount = min(candidates)
                 command_kind = "correction"
         identification_seconds = .08
+        probe_speed = None
         if pending_probe is not None:
-            axis, amount = pending_probe
+            axis, amount, probe_speed = pending_probe
             identification_seconds = abs(amount)
-            command_kind = "probe"
+            command_kind = "probe" if probe_speed == DEFAULT_CONTINUOUS_PULSE_SPEED else "velocity_probe"
             pending_probe = None
         if axis is None and missing and np.linalg.norm(residual) > 2:
             seeded = _outbound_inverse_probe(
@@ -3349,13 +3350,14 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             # Reversing an axis requires its own short observation; do not apply
             # the gain measured in the other direction to a larger correction.
             amount = direction * identification_seconds
-            if command_kind not in {"outbound_inverse_probe", "outbound_direction_probe"}:
+            if command_kind not in {"outbound_inverse_probe", "outbound_direction_probe", "velocity_probe"}:
                 command_kind = "direction_probe" if axis in responses else "probe"
         pulse_seconds = abs(amount)
-        pulse_speed = (requalification["velocity"] if requalification is not None else
+        pulse_speed = (probe_speed if probe_speed is not None else
+                       requalification["velocity"] if requalification is not None else
                        response_speeds[axis] if measured_direction else DEFAULT_CONTINUOUS_PULSE_SPEED)
         effective_amount = amount
-        velocity_probe = False
+        velocity_probe = command_kind == "velocity_probe"
         initial_fine_probe = bool(
             not command_trace and command_kind == "probe"
             and comparison_displacement <= maximum_error_pixels + MINIMUM_QUALIFIED_RESPONSE_PIXELS
@@ -3369,14 +3371,17 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             initial_fine_probe = pulse_speed != DEFAULT_CONTINUOUS_PULSE_SPEED
         startup_delta = None
         direction_key = (axis, direction)
-        if measured_direction and direction_key in stationary_durations and direction_key in directional_responses:
+        if not velocity_probe and measured_direction and direction_key in stationary_durations and direction_key in directional_responses:
             observed_duration, observed_delta = directional_responses[direction_key]
             stationary_duration = stationary_durations[direction_key]
             pulse_seconds = _startup_pulse_seconds(error, observed_delta, observed_duration, stationary_duration, .48,
                 qualified_samples=directional_samples.get(direction_key, 0))
+            if directional_samples.get(direction_key, 0) == 1:
+                pulse_seconds = min(pulse_seconds, _startup_pulse_seconds(error, observed_delta, observed_duration, 0, .48,
+                    qualified_samples=1))
             effective_amount = direction * pulse_seconds
             startup_delta = observed_delta * (pulse_seconds - stationary_duration) / (observed_duration - stationary_duration)
-        elif measured_direction and scanner.capabilities.get("velocity_supported"):
+        elif not velocity_probe and measured_direction and scanner.capabilities.get("velocity_supported"):
             plan = _continuous_pulse_plan(responses[axis], error, amount, measured_speed=pulse_speed)
             if plan is not None and response_samples.get(axis, 0) == 1:
                 # A weak reversal may include backlash; the previous gain only vetoes unsafe travel.
@@ -3539,15 +3544,16 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         if np.linalg.norm(updated - error) < 2:
             entry["reason"] = "visual_response_unavailable"
             movement = _visual_measurement(moved.get("match", {}))
-            if (command_kind in {"probe", "direction_probe"} and moved.get("stationary") is True
-                    and pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED
+            probe_limit = .15 if velocity_probe else .48
+            if (command_kind in {"probe", "direction_probe", "velocity_probe"} and moved.get("stationary") is True
+                    and (pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED or velocity_probe)
                     and scanner.capabilities.get("velocity_supported") is True
                     and getattr(scanner, "physical_state", None) == "stopped"
                     and movement is not None and movement[0] >= .85 and 0 <= movement[1] < 2
-                    and abs(observed_displacement - comparison_displacement) <= 1 and pulse_seconds < .48):
+                    and abs(observed_displacement - comparison_displacement) <= 1 and pulse_seconds < probe_limit):
                 # The same invocation may identify a stopped dead zone; a restart never renews its budget.
                 stationary_durations[direction_key] = pulse_seconds
-                pending_probe = (axis, direction * _next_probe_seconds(pulse_seconds))
+                pending_probe = (axis, direction * min(probe_limit, _next_probe_seconds(pulse_seconds)), pulse_speed)
                 entry["next_probe_seconds"] = abs(pending_probe[1])
                 if callable(persist):
                     await persist()
@@ -3603,10 +3609,13 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             break
         if velocity_probe or response_directions.get(axis) != direction:
             response_samples[axis] = 0
+            stationary_duration = stationary_durations.get(direction_key) if probe_speed == pulse_speed else None
             for key in [key for key in directional_responses if key[0] == axis]:
                 directional_responses.pop(key, None)
                 directional_samples.pop(key, None)
                 stationary_durations.pop(key, None)
+            if stationary_duration is not None:
+                stationary_durations[direction_key] = stationary_duration
         directional_responses[direction_key] = (pulse_seconds, updated - error)
         directional_samples[direction_key] = directional_samples.get(direction_key, 0) + 1
         responses[axis] = (updated - error) / effective_amount

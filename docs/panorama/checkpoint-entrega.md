@@ -1832,3 +1832,27 @@ junto de 1.340 testes de navegação, panorâmica ao vivo e atenção. O cenári
 atraso permanente exige uma observação adicional dentro do mesmo orçamento.
 A alteração ainda depende de confirmação física; a comparação interrompida
 não comprova a meta de ganho de velocidade.
+
+
+### Qualificação supervisionada da Garagem pelo consumidor
+
+Na revisão 87f2b7c6, um mapeamento da panorâmica atual foi aplicado temporariamente
+e qualificado pelo serviço de atenção, com os demais fluxos automáticos desligados.
+A única ida e volta levou 19,989 segundos: origem 0,568 pixel, chegada 3,470 pixels
+e retorno 0,528 pixel na análise de 960 pixels, dentro da tolerância de 12 pixels.
+Foram dois comandos, sem refinamento ou recuperação adicional. O registro mostra
+preset de Entrada na ida e posição absoluta na volta; não comprova ida absoluta.
+O desvio de 27,408 pixels da referência nativa é distinto do erro do alvo final.
+
+O catálogo de atenção reconheceu o mapa aplicado como pronto e qualificado, sem
+erros parciais. As fotografias foram inspecionadas pelo responsável e por revisor
+somente leitura: deslocamento visível e enquadramento original restaurado; a parte
+inferior do veículo continua parcialmente cortada. O serviço terminou com retorno
+verificado, parada confirmada e nenhuma recuperação pendente. O controle global
+ficou livre com Stop como último comando, mas ainda informou movimento e geometria
+insegura; essa inconsistência permanece pendente.
+
+A configuração anterior foi restaurada integralmente, os 35 fluxos ficaram desligados
+e o mapeamento temporário foi desativado, preservando o trabalho e suas evidências.
+Este resultado não certifica preempção, acionamento por evento real, permanência,
+marcador nativo, precisão métrica da planta ou ganho da correção de latência.

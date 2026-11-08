@@ -141,7 +141,9 @@ def create_router(
                     label = getattr(element, "name", "") or f"{camera['name']} ({getattr(position, 'x', '')}, {getattr(position, 'z', '')})"
                     mapping = {"composition_id": composition.id, "composition_name": getattr(composition, "name", ""),
                                "element_id": element.id, "element_name": label, "source_id": source_id,
-                               "ready": False, "reason": "active_mapping_required"}
+                               "ready": False, "reason": "active_mapping_required",
+                               "applies": props.get("panorama_mapping") is not None,
+                               "attention_qualified": False}
                     if source_id and controller.has_service("cameras.panorama.get_active"):
                         try:
                             active = await controller.services.call("cameras.panorama.get_active", camera_id=camera_id,
@@ -149,7 +151,9 @@ def create_router(
                             job = active.get("job")
                             mapping.update(ready=bool(job), reason=active.get("reason") or "")
                             if job:
-                                mapping.update(job_id=job["id"], revision=job["revision"])
+                                mapping.update(job_id=job["id"], revision=job["revision"],
+                                    attention_qualified=(active.get("applies") is True
+                                        and (job.get("attention") or {}).get("qualified") is True))
                         except Exception:
                             mapping["reason"] = "panorama_unavailable"
                     camera["panorama_mappings"].append(mapping)
@@ -205,7 +209,8 @@ def create_router(
                 "configure": _can_auth(request, action="core:camera:configure"),
                 "control": _can_auth(request, action="core:camera:control"),
             },
-            "services": controller.service_status(),
+            "services": {**controller.service_status(),
+                "cameras.panorama.get_active": controller.has_service("cameras.panorama.get_active")},
         }
 
     @router.get("/profiles")

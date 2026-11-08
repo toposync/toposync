@@ -1757,3 +1757,20 @@ Regressão reproduzida antes do reparo. Após a correção: 23 jornadas de inter
 11 testes de recorte e verificação de tipos aprovados. Uma jornada adicional com
 fotografia preservada confirmou o enquadramento offline; não certifica vídeo ao
 vivo, precisão de registro ou nova chegada física.
+
+
+### Seleção direta de composição panorâmica no operador
+
+A configuração direta de atenção oferece os mapeamentos panorâmicos do catálogo,
+inclusive quando a câmera não tem vistas antigas. A existência de um mapeamento
+é distinta de sua qualificação física de atenção. Fonte incompatível, múltiplos
+mapeamentos na composição ou qualificação pendente mantêm o aviso de bloqueio;
+uma panorâmica aplicada impede a alternativa silenciosa para vistas antigas.
+Sem panorâmica aplicada, as vistas calibradas existentes continuam disponíveis.
+
+O catálogo também informa a disponibilidade da consulta panorâmica obrigatória.
+Sem ela ou sem o diagnóstico local do controle, a configuração direta não parece
+pronta. A origem de retorno verificada só é descrita quando o mapeamento está
+qualificado; estas informações de interface não substituem as validações atuais
+do servidor no despacho. Validação: 62 testes de API, nove jornadas de interface,
+tipos, análise de estilo e build da extensão aprovados, sem movimentos físicos.

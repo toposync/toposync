@@ -21,7 +21,7 @@ async function setup(page, legacy = false) {
     if (pathname.endsWith('/catalog')) response = { generated_at: Date.now() / 1000, operator_id: 'ptz_attention.request', modes: ['shadow', 'live_panorama'], states: [],
       cameras: [{ id: 'front', name: 'Synthetic front camera', enabled: true, actuator_id: 'front', permissions: { configure: false, control: false },
         sources: [{ id: 'wide', name: 'Synthetic wide stream', enabled: true, kind: 'video', has_ptz: true }], views: [],
-        panorama_mappings: [{ composition_id: 'yard', composition_name: 'Synthetic yard', element_id: 'camera-element', element_name: 'Front mapping', source_id: 'wide', ready: true }] }],
+        panorama_mappings: [{ composition_id: 'yard', composition_name: 'Synthetic yard', element_id: 'camera-element', element_name: 'Front mapping', source_id: 'wide', ready: true, applies: true, attention_qualified: true, reason: '' }] }],
       event_types: [{ event_type: 'security.person', profile_ids: [] }], bindings: [], permissions: { configure: true, control: true }, services: {}, partial_errors: [] };
     else if (pathname.endsWith('/validate')) {
       const profile = request.postDataJSON() || profiles[0];

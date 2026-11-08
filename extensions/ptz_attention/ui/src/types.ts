@@ -64,7 +64,7 @@ export type AttentionCameraCatalogItem = {
     has_ptz: boolean;
   }>;
   views: AttentionViewCatalogItem[];
-  panorama_mappings?: Array<{ composition_id: string; composition_name: string; element_id: string; element_name?: string; source_id: string; ready: boolean; reason: string }>;
+  panorama_mappings?: Array<{ composition_id: string; composition_name: string; element_id: string; element_name?: string; source_id: string; ready: boolean; reason: string; applies: boolean; attention_qualified: boolean }>;
 
 };
 

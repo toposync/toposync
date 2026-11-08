@@ -1908,6 +1908,7 @@ def test_catalog_bootstraps_safe_cameras_views_and_graph_bindings() -> None:
     payload = TestClient(app).get("/api/ptz-attention/catalog").json()
 
     assert payload["partial_errors"] == []
+    assert payload["services"]["cameras.panorama.get_active"] is False
     camera = payload["cameras"][0]
     assert camera["actuator_id"] == "front"
     assert camera["control_source_id"] == "zoom"
@@ -2205,3 +2206,50 @@ def test_request_does_not_inherit_loss_from_another_event_or_invalid_evidence(ch
         ending["unobserved_seconds"] = {"negative": -1, "nan": float("nan"), "boolean": True}[change]
     packet = Packet.create(stream_id="one", payload={"event_end": [] if change == "payload" else ending})
     assert _event_end(packet, "one", "open" if change == "open" else "close") == {}
+
+
+@pytest.mark.parametrize("pointer,applies,qualified,expected", [
+    ({"source_id": "wide"}, True, True, True),
+    ({"source_id": "wide"}, True, False, False),
+    ({"source_id": "wide"}, True, None, False),
+    ({"source_id": "wide"}, True, "true", False),
+    ({"source_id": "wide"}, False, True, False),
+    ({}, True, True, False),
+    (None, True, True, False),
+])
+def test_catalog_exposes_panorama_attention_qualification(pointer, applies, qualified, expected):
+    services = ServiceRegistry()
+    services.register("cameras.catalog.list", AsyncMock(return_value={"cameras": [{
+        "id": "front", "name": "Front", "enabled": True,
+        "control": {"type": "onvif", "ptz_device_id": "front"},
+        "sources": [{"id": "wide", "name": "Wide", "kind": "video", "enabled": True, "has_ptz": True}],
+    }]}))
+    active = AsyncMock(return_value={"applies": applies, "job": {
+        "id": "panorama-job", "revision": 3, "attention": {"qualified": qualified},
+    }})
+    services.register("cameras.panorama.get_active", active)
+    config = AppConfig(compositions=[Composition(id="yard", name="Yard", elements=[
+        CompositionElement(id="camera-element", type="com.toposync.cameras.camera",
+            props={"camera_id": "front", "panorama_mapping": pointer}),
+    ])])
+    store = AttentionStore(None)
+    controller = PtzAttentionController(store=store, services=services)
+    app = FastAPI()
+    app.include_router(create_router(controller, store,
+        config_store=SimpleNamespace(get_config=AsyncMock(return_value=config))))
+    response = TestClient(app).get("/api/ptz-attention/catalog")
+    assert response.status_code == 200
+    assert response.json()["services"]["cameras.panorama.get_active"] is True
+    camera = response.json()["cameras"][0]
+    assert camera["views"] == []
+    mapping = camera["panorama_mappings"][0]
+    assert mapping["applies"] is (pointer is not None)
+    assert mapping["attention_qualified"] is expected
+    if pointer:
+        active.assert_awaited_once_with(camera_id="front", source_id="wide",
+            composition_id="yard", element_id="camera-element")
+        assert mapping["ready"] is True
+    else:
+        active.assert_not_awaited()
+        assert mapping["ready"] is False
+    store.close()

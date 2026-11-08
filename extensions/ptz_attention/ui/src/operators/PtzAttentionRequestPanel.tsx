@@ -104,15 +104,21 @@ function PtzAttentionRequestPanel({
   const selectedCamera = catalog?.cameras.find((camera) => camera.id === current.camera_id) ?? null;
   const sources = (selectedCamera?.sources ?? []).filter((source) => source.enabled && source.kind === "video" && source.has_ptz);
   const selectedSource = sources.find((source) => source.id === current.source_id) ?? null;
-  const compositions = Array.from(
-    new Map(
-      (selectedCamera?.views ?? [])
-        .filter((view) => view.pose_bound && view.quality === "ready" && viewSupportsSource(view, selectedCamera, selectedSource?.id ?? ""))
-        .map((view) => [view.composition_id, view]),
-    ).values(),
-  );
-  const hasMappedComposition = Boolean(current.composition_id && compositions.some((view) => view.composition_id === current.composition_id));
-  const blocked = !selectedCamera || !current.source_id || !hasMappedComposition || (!current.preview_follow_views && !current.native_tracking_disabled_confirmed);
+  const panoramaMappings = (selectedCamera?.panorama_mappings ?? []).filter(mapping => mapping.applies);
+  const compositions = Array.from(new Map([
+    ...(selectedCamera?.views ?? [])
+      .filter(view => view.pose_bound && view.quality === "ready" && viewSupportsSource(view, selectedCamera, selectedSource?.id ?? "")
+        && !panoramaMappings.some(mapping => mapping.composition_id === view.composition_id)),
+    ...panoramaMappings.filter(mapping => mapping.source_id === current.source_id),
+  ].map(item => [item.composition_id, item])).values());
+  const selectedMappings = panoramaMappings.filter(mapping => mapping.composition_id === current.composition_id);
+  const panoramaBlocked = selectedMappings.length > 0 && (selectedMappings.length !== 1
+    || selectedMappings[0].source_id !== current.source_id || !selectedMappings[0].ready
+    || !selectedMappings[0].attention_qualified);
+  const hasMappedComposition = Boolean(current.composition_id && compositions.some(view => view.composition_id === current.composition_id));
+  const servicesUnavailable = ["cameras.control.snapshot", "cameras.panorama.get_active"]
+    .some(name => catalog?.services?.[name] !== true);
+  const blocked = servicesUnavailable || !selectedCamera || !selectedSource || !hasMappedComposition || panoramaBlocked || (!current.preview_follow_views && !current.native_tracking_disabled_confirmed);
 
   return (
     <div className="pipelinesOperatorConfigCard ptzAttentionOperator">
@@ -183,7 +189,7 @@ function PtzAttentionRequestPanel({
         </select>
       </label>
       <div className="pipelinesStepHint">
-        {current.preview_follow_views ? t("ext.ptz_attention.operator.preview_home") : t("ext.ptz_attention.operator.home", {}, "After the event, the camera returns to the first calibrated view in this composition.")}
+        {selectedMappings.length ? (!panoramaBlocked ? t("ext.ptz_attention.operator.panorama_home") : null) : current.preview_follow_views ? t("ext.ptz_attention.operator.preview_home") : t("ext.ptz_attention.operator.home")}
       </div>
       <div className="pipelinesFieldGrid">
         <label className="pipelinesLabel">
@@ -200,7 +206,7 @@ function PtzAttentionRequestPanel({
         />
         <span>{t("ext.ptz_attention.operator.native_tracking_ack", {}, "I confirm native auto-tracking, monitor point, and automatic return are disabled for this camera.")}</span>
       </label> : null}
-      {blocked ? <div className="pipelinesInlineError">{current.preview_follow_views ? t("ext.ptz_attention.operator.preview_setup") : t("ext.ptz_attention.operator.blocked", {}, "PTZ movement remains blocked until the camera, calibrated composition, and confirmation are complete.")}</div> : null}
+      {blocked ? <div className="pipelinesInlineError">{servicesUnavailable ? t("ext.ptz_attention.operator.services_unavailable") : panoramaBlocked ? t("ext.ptz_attention.operator.panorama_pending") : current.preview_follow_views ? t("ext.ptz_attention.operator.preview_setup") : t("ext.ptz_attention.operator.blocked", {}, "PTZ movement remains blocked until the camera, calibrated composition, and confirmation are complete.")}</div> : null}
       </details> : null}
       <div className="ptzAttentionFields">
         {(["border", "interior", "close"] as const).map(cause => {

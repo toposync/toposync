@@ -144,7 +144,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
     ? job.resume_unavailable_code : null;
   const previewUrl = job?.preview_url ? `${job.preview_url}${job.preview_url.includes("?") ? "&" : "?"}version=${encodeURIComponent(String(job.updated_at))}` : null;
   const showJob = Boolean(job && (
-    !artifact || running || physicalUnconfirmed || ownershipLost || job.error || jobReview || job.can_resume
+    !artifact || running || physicalUnconfirmed || ownershipLost || job.error || jobReview || job.can_resume || canReturn
   ));
   const updated = Boolean(job && !showJob && data?.active && data.active.id === job.artifact_id && ["ready", "partial"].includes(job.status));
   const captureSummary = job ? `${text(job.captures_accepted === 1 ? "accepted_image" : "accepted_images", { count: number(job.captures_accepted) })}${initialRegion ? ` · ${regionalViews}` : job.coverage_progress ? ` · ${text(job.coverage_progress.bands_completed === 1 ? "completed_band" : "completed_bands", { count: number(job.coverage_progress.bands_completed) })}` : ""}` : "";

@@ -20,16 +20,16 @@ function load(file, dependencies) {
 
 const navigationPoints = load("navigationPoints.ts", {});
 const crop = { u_start: 0, u_width: 1, v_start: 0, v_height: 1 };
-let recognition, latest;
+let recognition, latest, sourceData;
 const { CameraSourcePanoramaSection } = load("CameraSourcePanoramaSection.tsx", {
   react: React,
   "@toposync/plugin-api": { resolveToposyncUrl: (value) => value },
   "../api/camerasApi": { CameraPanoramaRequestError: class extends Error {} },
-  "./PanoramaCropEditor": {},
-  "./panoramaCrop": { FULL_PANORAMA_CROP: crop, validPanoramaCrop: () => false, samePanoramaCrop: () => true },
+  "./PanoramaCropEditor": { PanoramaImage: () => null },
+  "./panoramaCrop": { FULL_PANORAMA_CROP: crop, panoramaPreviewCrop: () => crop, validPanoramaCrop: () => false, samePanoramaCrop: () => true },
   "./useCameraSourcePanorama": {
     isPanoramaJobRunning: () => false,
-    useCameraSourcePanorama: () => ({ data: { job: { id: "capture", status: "partial", phase: "complete", physical_state: "stopped",
+    useCameraSourcePanorama: () => ({ data: sourceData ?? { job: { id: "capture", status: "partial", phase: "complete", physical_state: "stopped",
       captures_accepted: 19, preset_recognition: { job_id: recognition.id, progress: recognition } } } }),
   },
   "./cameraSourcePanoramaStyles": {},
@@ -57,3 +57,24 @@ for (const [status, time, latestTime, visible] of [
     assert.equal(markup.includes('data-recognition-job-id="recognition"'), visible);
   });
 }
+
+test("an existing panorama does not hide an unconfirmed return behind collapsed details", () => {
+  latest = null;
+  sourceData = {
+    active: { id: "previous", created_at: 1, image_url: "/previous.jpg", quality: { status: "ready", reasons: [] } },
+    job: { id: "capture", status: "partial", phase: "complete", physical_state: "stopped", captures_accepted: 20,
+      can_return: true, can_resume: false, outcomes: { acquisition: "incomplete", reconstruction: "ready", return: "unverified" } },
+  };
+  try {
+    const markup = renderToStaticMarkup(React.createElement(CameraSourcePanoramaSection, {
+      cameraId: "camera", sourceId: "main", enabled: true, persisted: true, ui: {},
+      i18n: { useI18n: () => ({ locale: "pt-BR", t: (key) => key }) },
+    }));
+    const beforeDetails = markup.split("<details")[0];
+    assert.ok(beforeDetails.includes('data-testid="panorama-independent-outcomes"'));
+    assert.ok(beforeDetails.includes("ext.cameras.source_panorama.outcome_unverified"));
+    assert.ok(beforeDetails.includes("ext.cameras.source_panorama.return_camera"));
+  } finally {
+    sourceData = undefined;
+  }
+});

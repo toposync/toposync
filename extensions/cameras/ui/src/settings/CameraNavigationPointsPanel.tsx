@@ -11,6 +11,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
   onStop?: () => void; onResume?: () => void;
 }): React.ReactElement {
   const running = isNavigationPointJobRunning(job);
+  const physicalState = text(`points_job_physical_${job.physical_state}`);
   const stopVerification = job.status === "recovery_required" && !job.recovery;
   const resumeAction = job.status === "recovery_required" ? stopVerification ? "points_job_verify_stop" : "points_job_recover_only" : "points_job_resume";
   const [now, setNow] = useState(Date.now());
@@ -32,7 +33,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
     <p role="status">{text("points_job_progress", { ready: job.counts.ready, total: job.items.length })}{current ? ` · ${text("points_job_current", { name: panoramaPointLabel(current, catalog!.points.indexOf(current), text) })}` : ""}</p>
     {running || job.status === "recovery_required" && !stopVerification ? <p role="status">{text(knownPhase ? `points_job_phase_${phase}` : "points_job_phase_unknown")}</p> : null}
     <p className="cardMeta">{text("points_job_elapsed", { time: elapsed })}</p>
-    <p className={job.physical_state === "stop_unconfirmed" ? "sourcePanoramaError" : "cardMeta"} role="status">{text(`points_job_physical_${job.physical_state}`)}</p>
+    <p className={job.physical_state === "stop_unconfirmed" ? "sourcePanoramaError" : "cardMeta"} role="status">{!running && job.status !== "recovery_required" ? text("points_job_final_physical", { state: physicalState }) : physicalState}</p>
     {lastObservation ? <p className="cardMeta">{text("points_job_last_observation", { time: lastObservation })}</p> : null}
     {running ? <p className="cardMeta">{text("points_job_background")}</p> : null}
     {connectionError ? <p className="sourcePanoramaNotice" role="status">{text("points_job_refresh_failed")}</p> : null}

@@ -56,6 +56,18 @@ test("completed recovery hides old diagnostics and identical errors appear only 
   assert.equal(render("recovery_required", "point_original_return_unconfirmed").split(common).length - 1, 1);
 });
 
+test("finished jobs label their physical observation as historical while active recovery stays current", () => {
+  for (const locale of ["pt-BR", "en"]) {
+    const historical = locale === "en" ? "State when this preparation ended: Camera stop confirmed" : "Estado ao encerrar esta preparação: Parada da câmera confirmada";
+    for (const status of ["completed", "partial", "interrupted", "failed"]) {
+      assert.ok(render(status, null, locale).includes(historical), `${locale}: ${status}`);
+    }
+    for (const status of ["running", "stopping", "recovery_required"]) {
+      assert.ok(!render(status, null, locale).includes(historical), `${locale}: ${status}`);
+    }
+  }
+});
+
 test("pending recovery keeps inventory and resume available but disables a new recognition", () => {
   const renderPanel = (status) => renderToStaticMarkup(React.createElement(CameraNavigationPointsPanel, {
     catalog: { capabilities: {}, inventory: { status: "current" }, points: [{ id: "point", status: "unlocated", resource_present: true, source_supported: true }] },

@@ -106,6 +106,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
   const physicalUnconfirmed = job?.physical_state === "stop_unconfirmed";
   const ownershipLost = job?.physical_state === "ownership_lost";
   const processingOnly = job?.status === "processing" || ["queued_processing", "reconstructing", "stopping_processing", "interrupted_processing"].includes(job?.phase ?? "");
+  const recognizing = ["recognizing_presets", "stopping_recognition"].includes(job?.phase ?? "");
   const canStop = job && running && (processingOnly ? job.status !== "stopping" : (job.status !== "stopping" || physicalUnconfirmed) && !ownershipLost);
   const canReconstruct = job && !running && job.can_reconstruct === true && ["failed", "interrupted", "partial"].includes(job.status);
   const canReturn = job && !running && job.can_return === true && !ownershipLost;
@@ -293,19 +294,20 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
       {showJob && job ? <div className="sourcePanoramaJob" data-state={job.status}>
         {job.operation !== "verify_control" ? <ol className="sourcePanoramaMilestones" aria-label={text("milestones")} style={{ gridTemplateColumns: `repeat(${job.recognize_presets && job.operation !== "capture_static" ? 4 : 3}, minmax(0, 1fr))` }}>
           {(job.recognize_presets && job.operation !== "capture_static" ? ["capture", "assemble", "presets", "result"] : ["capture", "assemble", "result"]).map((step, index, steps) => {
-            const recognizing = ["recognizing_presets", "stopping_recognition"].includes(job.phase);
             const current = recognizing ? 2 : processingOnly ? 1 : ["ready", "partial"].includes(job.status) ? steps.length - 1 : 0;
-            const complete = (job.status === "ready" || regionReady || recognizing) && !jobReview && index < current && (step !== "presets" || job.preset_recognition?.status === "completed");
+            const complete = (job.status === "ready" || regionReady || recognizing) && !jobReview && index < current
+              && (step !== "capture" || !job.outcomes || ["completed", "sufficient"].includes(job.outcomes.acquisition))
+              && (step !== "presets" || job.preset_recognition?.status === "completed");
             return <li key={step} aria-current={index === current ? "step" : undefined} data-complete={complete ? "true" : undefined}><span aria-hidden="true">{complete ? "✓" : index + 1}</span>{text(`milestone_${step}`)}</li>;
           })}
         </ol> : null}
-        <div className="sourcePanoramaJobHeading"><strong role="status" aria-live="polite">{job.phase === "recognizing_presets" || job.phase === "stopping_recognition" ? text(job.phase === "stopping_recognition" ? "points_job_status_stopping" : "points_job_status_running") : t(`ext.cameras.source_panorama.status_${phaseKey}`, {}, text("status_unknown"))}</strong>{canStop && (!physicalUnconfirmed || processingOnly) ? <button type="button" className="dangerButton" disabled={busy === "stop"} onClick={() => void operate(job.id, "stop")}>{text(processingOnly ? "stop_processing" : "stop")}</button> : null}</div>
+        <div className="sourcePanoramaJobHeading"><strong role="status" aria-live="polite">{recognizing ? text(job.phase === "stopping_recognition" ? "points_job_status_stopping" : "points_job_status_running") : t(`ext.cameras.source_panorama.status_${phaseKey}`, {}, text("status_unknown"))}</strong>{canStop && (!physicalUnconfirmed || processingOnly) ? <button type="button" className="dangerButton" disabled={busy === "stop"} onClick={() => void operate(job.id, "stop")}>{text(processingOnly ? "stop_processing" : "stop")}</button> : null}</div>
         {job.operation === "verify_control" ? <p>{text("control_checks_passed", { count: number(job.control_checks_passed ?? 0) })}</p> : <p>{captureSummary}{running && !processingOnly && minutes ? ` · ${text(minutes === 1 ? "remaining_one" : "remaining", { count: number(minutes) })}` : ""}</p>}
         {job.outcomes ? <div data-testid="panorama-independent-outcomes">{(["acquisition", "reconstruction", "return"] as const).map((stage) => <p key={stage}><strong>{text(`outcome_${stage}`)}: </strong>{text(`outcome_${job.outcomes![stage]}`)}</p>)}</div> : null}
         {job.coverage_progress?.primary_complete === true ? <p className="sourcePanoramaSuccess" role="status">{text("reference_captured")}</p> : null}
         {continuingAroundPendingRegion ? <p className="sourcePanoramaNotice" role="status" data-testid="panorama-continuing-with-gaps">{text("continuing_with_gaps")}</p> : null}
         {running ? <>
-          <p className="cardMeta">{text(processingOnly ? "processing_background" : "capture_background")}</p>
+          <p className="cardMeta">{text(recognizing ? "recognition_background" : processingOnly ? "processing_background" : "capture_background")}</p>
           {previewUrl ? <figure className="sourcePanoramaPreview"><img src={resolveToposyncUrl(previewUrl)} alt={text("preview_alt")} /><figcaption>{text("preview_label")}</figcaption></figure> : null}
         </> : null}
         {job.error && !physicalUnconfirmed ? <div className="sourcePanoramaNotice"><p>{text(failureHelp(job))}</p>{job.error.code !== resumeUnavailableCode ? <p>{diagnostic(job.error.code)}</p> : null}{job.error.message ? <details><summary>{text("original_diagnostic")}</summary><p>{job.error.message}</p></details> : null}</div> : null}

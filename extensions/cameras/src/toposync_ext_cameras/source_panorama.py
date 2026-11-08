@@ -1241,7 +1241,8 @@ class SourcePanoramaService:
     @staticmethod
     def _regional_outcomes(job: dict[str, Any]) -> dict[str, str]:
         checkpoint = job.get("_checkpoint") or {}
-        acquiring = job.get("status") in {"preparing", "exploring", "capturing"}
+        acquiring = (job.get("status") in {"preparing", "exploring", "capturing"}
+                     and job.get("phase") not in {"recognizing_presets", "stopping_recognition"})
         return_attempted = job.get("_return_attempted") or any(
             isinstance(issue, dict) and issue.get("code") in {"return_failed", "return_framing_unconfirmed"}
             for issue in job.get("issues", [])
@@ -1274,11 +1275,11 @@ class SourcePanoramaService:
             try:
                 current = self._recognition_job(job)
                 if current is not None:
-                    recognition.update(job_id=current["id"], progress=points.job_public(current),
+                    recognition.update(job_id=current["id"], status=current["status"], progress=points.job_public(current),
                                        progress_available=True)
-                    if recognition.get("status") in {"starting", "running", "interrupted"}:
-                        recognition["status"] = current["status"]
-                    if job.get("phase") in {"recognizing_presets", "stopping_recognition"}:
+                    if (job.get("phase") in {"recognizing_presets", "stopping_recognition"}
+                            or (job.get("status") not in _ACTIVE
+                                and current.get("updated_at", 0) > job.get("updated_at", 0))):
                         output["physical_state"] = current["physical_state"]
                 else:
                     recognition["progress_available"] = False

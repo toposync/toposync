@@ -14,6 +14,24 @@ import pytest
 from test_camera_source_panorama_api import BASE, JOBS, FakeScanner, create, make_app, wait_done, wait_phase
 from toposync_ext_cameras.panorama import PanoramaService
 from toposync_ext_cameras.panorama_points import register_panorama_points_routes
+from toposync_ext_cameras.source_panorama import SourcePanoramaService
+
+
+@pytest.mark.parametrize("phase,acquisition", [
+    ("preparing", "running"),
+    ("recognizing_presets", "incomplete"),
+    ("stopping_recognition", "incomplete"),
+])
+def test_preset_preparation_does_not_restart_partial_acquisition(phase, acquisition):
+    job = {
+        "status": "preparing", "phase": phase, "physical_state": "moving",
+        "_acquisition_policy": {"version": 4},
+        "_checkpoint": {"captures": [{"id": "capture-0000"}]},
+        "_reconstruction_status": "ready", "_capture_return_state": "restored",
+    }
+    assert SourcePanoramaService._regional_outcomes(job) == {
+        "acquisition": acquisition, "reconstruction": "ready", "return": "verified",
+    }
 
 
 class GeometricScanner(FakeScanner):
@@ -263,6 +281,33 @@ def test_restart_reconciles_link_by_idempotency_without_restarting_movement(tmp_
         assert len(points.calls) == 1 and scanner.calls == 0
         blocked = client.post(BASE + "/jobs", json={"idempotency_key": "recognize-blocked"})
         assert blocked.status_code == 409 and scanner.calls == 0
+
+
+def test_recovered_recognition_updates_public_state_without_rewriting_capture_history(tmp_path):
+    app, _, source, points, _ = environment(tmp_path)
+    with TestClient(app) as client:
+        done = wait_done(client, create(client, "recognize-recovered"))
+        saved = source._job(done["id"])
+        saved.update(physical_state="stop_unconfirmed")
+        saved["preset_recognition"]["status"] = "recovery_required"
+        source._save(saved)
+        points.jobs["a" * 32].update(status="recovery_required", physical_state="stop_unconfirmed")
+        before = client.get(f"{JOBS}/{done['id']}").json()["job"]
+        assert before["physical_state"] == "stop_unconfirmed"
+
+        points.jobs["a" * 32].update(status="interrupted", physical_state="stopped", updated_at=time.time())
+        recovered = client.get(f"{JOBS}/{done['id']}").json()["job"]
+        assert recovered["preset_recognition"]["status"] == "interrupted"
+        assert recovered["physical_state"] == "stopped"
+        assert recovered["preset_recognition"]["progress"]["physical_state"] == "stopped"
+        assert source._job(done["id"])["physical_state"] == "stop_unconfirmed"
+        assert source._job(done["id"])["_capture_return_state"] == "restored"
+        assert len(points.calls) == 1
+
+        saved.update(status="returning", phase="returning", physical_state="returning")
+        source._save(saved)
+        returning = client.get(f"{JOBS}/{done['id']}").json()["job"]
+        assert returning["physical_state"] == "returning"
 
 
 def test_recognition_choice_is_strict_boolean_and_covered_by_initial_control_permission(tmp_path):

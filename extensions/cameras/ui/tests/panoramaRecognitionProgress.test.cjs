@@ -28,7 +28,7 @@ const { CameraSourcePanoramaSection } = load("CameraSourcePanoramaSection.tsx", 
   "./PanoramaCropEditor": { PanoramaImage: () => null },
   "./panoramaCrop": { FULL_PANORAMA_CROP: crop, panoramaPreviewCrop: () => crop, validPanoramaCrop: () => false, samePanoramaCrop: () => true },
   "./useCameraSourcePanorama": {
-    isPanoramaJobRunning: () => false,
+    isPanoramaJobRunning: (job) => ["preparing", "capturing", "processing", "stopping"].includes(job?.status),
     useCameraSourcePanorama: () => ({ data: sourceData ?? { job: { id: "capture", status: "partial", phase: "complete", physical_state: "stopped",
       captures_accepted: 19, preset_recognition: { job_id: recognition.id, progress: recognition } } } }),
   },
@@ -78,3 +78,27 @@ test("an existing panorama does not hide an unconfirmed return behind collapsed 
     sourceData = undefined;
   }
 });
+
+for (const phase of ["recognizing_presets", "stopping_recognition"]) {
+  test(`${phase} keeps partial acquisition visible without claiming capture is still running`, () => {
+    latest = null;
+    sourceData = { job: {
+      id: "capture", status: "preparing", phase, physical_state: "moving", captures_accepted: 22,
+      recognize_presets: true, operation: "capture",
+      outcomes: { acquisition: "incomplete", reconstruction: "ready", return: "verified" },
+    } };
+    try {
+      const markup = renderToStaticMarkup(React.createElement(CameraSourcePanoramaSection, {
+        cameraId: "camera", sourceId: "main", enabled: true, persisted: true, ui: {},
+        i18n: { useI18n: () => ({ locale: "pt-BR", t: (key) => key }) },
+      }));
+      const milestones = [...markup.matchAll(/<li([^>]*)>([\s\S]*?)<\/li>/g)];
+      const capture = milestones.find((item) => item[2].includes("milestone_capture"));
+      const assembly = milestones.find((item) => item[2].includes("milestone_assemble"));
+      assert.ok(capture && !capture[1].includes('data-complete="true"'));
+      assert.ok(assembly && assembly[1].includes('data-complete="true"'));
+      assert.ok(markup.includes("ext.cameras.source_panorama.recognition_background"));
+      assert.ok(!markup.includes("ext.cameras.source_panorama.capture_background"));
+    } finally { sourceData = undefined; }
+  });
+}

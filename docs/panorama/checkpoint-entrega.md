@@ -1774,3 +1774,18 @@ pronta. A origem de retorno verificada só é descrita quando o mapeamento está
 qualificado; estas informações de interface não substituem as validações atuais
 do servidor no despacho. Validação: 62 testes de API, nove jornadas de interface,
 tipos, análise de estilo e build da extensão aprovados, sem movimentos físicos.
+
+### Nova verificação de preset reprovada
+
+Quando o reconhecimento repete a ida e volta de um preset já localizado e essa
+verificação falha, sua qualificação anterior passa a exigir revalidação. O ponto
+continua na imagem com sua posição e evidências preservadas, mas deixa de ser
+oferecido como referência pronta. A invalidação usa a revisão, fonte, geometria
+e destino congelados; não afeta outra fonte nem uma observação posterior.
+Falha antes da visita não contradiz o retorno antigo, e falha ao restaurar a
+origem não desfaz um destino que acabou de ser verificado.
+
+A regressão reproduziu o marcador incorretamente pronto antes da correção.
+Após o reparo, 181 testes de preparação, persistência, recuperação e API passaram;
+outros 40 testes de recursos e catálogo também passaram. Validação de software
+não certifica a repetibilidade física do preset que motivou a correção.

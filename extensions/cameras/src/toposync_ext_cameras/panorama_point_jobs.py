@@ -433,6 +433,13 @@ class PanoramaPointJobs:
                                     await self._prepare_item(job, item, camera, scanner, navigator)
                             except BaseException as error:
                                 failure = error
+                                if (job["kind"] == "recognize" and isinstance(error, PanoramaCaptureError)
+                                        and self.get(camera_id, job_id)["phase"] == "validating_return"
+                                        and item["input"].get("destination")):
+                                    # A failed new round trip supersedes only the frozen source's old qualification.
+                                    self.store.invalidate_reference({"camera_id": camera_id, "source_id": job["source_id"],
+                                        "id": item["point_id"], "revision": item["point_revision"],
+                                        "binding": job["binding"], "destination": item["input"]["destination"]}, error.code)
                                 self._item(camera_id, job_id, item["point_id"],
                                     status="interrupted" if self.is_cancelled(job_id) else "failed",
                                     phase="interrupted" if self.is_cancelled(job_id) else "failed",

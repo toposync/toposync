@@ -297,6 +297,41 @@ async def test_existing_resource_is_recognized_without_creation_ownership_or_del
 
 
 @async_test
+@pytest.mark.parametrize("failure", ["return", "initial", "newer_observation"])
+async def test_failed_recognition_return_revalidates_only_its_frozen_reference(tmp_path, monkeypatch, failure):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    assert (await run(worker, job))["status"] == "completed"
+    identifier = points[0]["id"]
+    state = store.snapshot("camera")
+    state["points"][identifier]["bindings"]["other"] = deepcopy(state["points"][identifier]["bindings"]["main"])
+    store._write(state)
+    state = store.snapshot("camera")
+    previous = deepcopy(state["points"][identifier])
+    retry = store.create_job("camera", "main", expected_revision=state["revision"], idempotency_key="recognize-again",
+                             kind="recognize", binding=binding(), point_ids=[identifier])
+
+    async def failed_return(self, destination, ray):
+        if failure == "newer_observation":
+            current = store.snapshot("camera")
+            current["points"][identifier]["revision"] += 1
+            store._write(current)
+        raise PanoramaCaptureError("visual_correction_diverged")
+
+    monkeypatch.setattr(Navigator, "approach_reference", failed_return)
+    world["ambiguous"] = failure == "initial"
+    result = await run(worker, retry)
+    assert result["items"][0]["status"] == "failed"
+    current = store.snapshot("camera")["points"][identifier]
+    linked = current["bindings"]["main"]
+    assert linked["status"] == ("needs_revalidation" if failure == "return" else "ready")
+    assert linked["evidence"] == previous["bindings"]["main"]["evidence"]
+    assert current["bindings"]["other"] == previous["bindings"]["other"]
+    assert current["resource"] == previous["resource"] and current["ownership"] == "external"
+    assert world["creates"] == 0 and world["removed"] == []
+    assert bool(store.prepared_references("camera", "main", binding())) is (failure != "return")
+
+
+@async_test
 @pytest.mark.parametrize("reason", [None, "visual_error_increased", "visual_response_inconsistent"])
 async def test_return_terminal_diagnostic_is_persisted_before_recovery_failure(tmp_path, monkeypatch, reason):
     worker, _, job, _, _ = setup(tmp_path, monkeypatch)

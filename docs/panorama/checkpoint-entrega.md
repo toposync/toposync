@@ -1856,3 +1856,24 @@ A configuração anterior foi restaurada integralmente, os 35 fluxos ficaram des
 e o mapeamento temporário foi desativado, preservando o trabalho e suas evidências.
 Este resultado não certifica preempção, acionamento por evento real, permanência,
 marcador nativo, precisão métrica da planta ou ganho da correção de latência.
+
+### Interrupção e retomada do preparo na Frente
+
+Na mesma implementação 87f2b7c6, o retorno após verificar o primeiro de dois
+presets foi interrompido pelo serviço de preparação. O Stop foi solicitado
+43 milissegundos após o aceite do comando nativo. A imagem parada foi localizada
+entre o ponto verificado e a vista inicial, confirmando deslocamento interrompido;
+o recibo do comando, isoladamente, não foi usado como prova de movimento.
+
+A recuperação explícita restaurou a vista inicial sem retomar os itens. Depois,
+o mesmo trabalho concluiu somente o segundo ponto, preservando integralmente o
+resultado do primeiro. Os erros finais foram 3,793 e 2,266 pixels na análise de
+960 pixels. Retorno final, parada, limpeza do recurso temporário e inventário
+original foram conferidos. Não houve comando de movimento entre o pedido de Stop
+e a fotografia parada, anterior à recuperação explícita.
+
+O Chrome mostrou a recuperação pendente e, após recarregar, reencontrou o trabalho
+com o segundo ponto em execução; ao final mostrou dois pontos verificados. Este
+ensaio comprova esse percurso na Frente. A interrupção equivalente na Garagem,
+a validação com leitor de tela e a comparação completa de desempenho permanecem
+pendentes; não se infere aceite integral da configuração a partir deste resultado.

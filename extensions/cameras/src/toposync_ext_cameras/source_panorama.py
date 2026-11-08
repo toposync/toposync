@@ -1848,9 +1848,21 @@ class SourcePanoramaService:
                 continue
             checkpoint = job.get("_checkpoint")
             if isinstance(checkpoint, dict):
+                cursor = checkpoint.get("continuous_cursor")
+                reference = cursor.get("reference_destination") if isinstance(cursor, dict) else None
+                if not job.get("return_closure") and (checkpoint.get("return") or checkpoint.get("pending_returns") or reference):
+                    # Replacing a capture releases destinations, not the evidence of its unconfirmed return.
+                    job["return_closure"] = {
+                        "decision": "superseded_by_capture", "decided_at": now,
+                        "successor_id": successor_id,
+                        "physical_state_at_closure": job.get("physical_state"),
+                        "return_verified": checkpoint.get("restored_return_epoch") is not None,
+                        "references": copy.deepcopy({**{key: checkpoint.get(key) for key in
+                            ("return", "pending_returns", "initial_path")}, "reference_destination": reference}),
+                        "resources_released": True,
+                    }
                 checkpoint["return"] = None
                 checkpoint["pending_returns"] = []
-                cursor = checkpoint.get("continuous_cursor")
                 if isinstance(cursor, dict):
                     cursor.pop("reference_destination", None)
             job.update(

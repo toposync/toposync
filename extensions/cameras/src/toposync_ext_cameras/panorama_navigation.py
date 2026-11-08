@@ -3378,6 +3378,17 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
             startup_delta = observed_delta * (pulse_seconds - stationary_duration) / (observed_duration - stationary_duration)
         elif measured_direction and scanner.capabilities.get("velocity_supported"):
             plan = _continuous_pulse_plan(responses[axis], error, amount, measured_speed=pulse_speed)
+            if plan is not None and response_samples.get(axis, 0) == 1:
+                # A weak reversal may include backlash; the previous gain only vetoes unsafe travel.
+                for observation in reversed(trace):
+                    if (observation.get("return_epoch") == return_epoch and observation.get("axis") == axis
+                            and observation.get("response_qualified") is True
+                            and observation.get("response_direction") == -direction
+                            and observation.get("response_velocity") == pulse_speed):
+                        previous_response = np.asarray(observation["response_vector"], dtype=float)
+                        if np.linalg.norm(error + previous_response * plan[2]) > np.linalg.norm(error):
+                            plan = None
+                        break
             if plan is None:
                 speed = _unmeasured_fine_speed(scanner.capabilities, axis, direction, pulse_speed)
                 if speed is not None:

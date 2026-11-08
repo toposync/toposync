@@ -4938,6 +4938,44 @@ def test_first_small_return_probe_preserves_arrival_confidence_and_distant_polic
     assert len(calls) <= navigation.MAXIMUM_FINE_CORRECTIONS
 
 
+@pytest.mark.parametrize("fine_velocity", [True, False])
+def test_return_does_not_trust_one_weak_response_after_reversal(monkeypatch, fine_velocity):
+    from toposync_ext_cameras import panorama_navigation as navigation
+    state = [31.]
+    calls = []
+    frame = {"image": np.zeros((1, 1), np.uint8)}
+
+    def match(*_):
+        return {"verified": True, "overlap": 1., "displacement": abs(state[0]),
+                "shift_x": state[0], "shift_y": 0.}
+
+    async def pulse(axis, direction, duration, **options):
+        speed = options.get("speed", .1)
+        calls.append((direction, duration, speed))
+        # The first reversed pulse loses travel; following pulses recover the normal gain.
+        gain = 62.5 if len(calls) == 2 else 80 if speed == .025 else 500
+        state[0] -= direction * duration * gain
+        return {"frame": frame}
+
+    capabilities = {"velocity_supported": True, "axes": {"pan": True}}
+    if fine_velocity:
+        capabilities.update(defaults={"continuous": "normalized"}, spaces={"continuous": [
+            {"uri": "normalized", "normalized": True, "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}},
+        ]})
+    scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", capabilities=capabilities, _pulse=pulse)
+    monkeypatch.setattr(navigation, "_match", match)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls[:2] == [(1, .08, .1), (-1, .08, .1)]
+    if fine_velocity:
+        assert calls[2:] == [(-1, .05, .025)]
+        assert abs(state[0]) <= 3
+        assert scanner.checkpoint["return_correction_state"] == "complete"
+        assert scanner.checkpoint["return_corrections"][-1]["expected_shift_delta"] is None
+    else:
+        assert len(calls) == 2
+        assert scanner.checkpoint["return_corrections"][-1]["reason"] == "visual_control_resolution_unverified"
+
+
 def test_return_reuses_only_the_measured_gain_at_the_new_velocity(monkeypatch):
     from toposync_ext_cameras import panorama_navigation as navigation
     state = [31.]

@@ -1877,3 +1877,33 @@ com o segundo ponto em execução; ao final mostrou dois pontos verificados. Est
 ensaio comprova esse percurso na Frente. A interrupção equivalente na Garagem,
 a validação com leitor de tela e a comparação completa de desempenho permanecem
 pendentes; não se infere aceite integral da configuração a partir deste resultado.
+
+
+### Atalhos de preset da Frente pelo navegador
+
+Na revisão carregada 87f2b7c6, os seis presets elegíveis do catálogo canônico
+apareceram como marcadores discretos na panorâmica ao vivo. Uma sessão real do
+navegador foi localizada e alinhada; os marcadores permaneceram visíveis sobre o
+vídeo atual. Dois cliques, em “Rua em frente” e depois “Aproximação da frente”,
+executaram um GotoPreset cada, sem ContinuousMove ou refinamento. Cada sequência
+terminou com parada qualificada, sem erro, em aproximadamente 8,74 segundos.
+
+Os desvios dos centros nativos observados foram 3,286 e 3,380 pixels na análise
+de 960 pixels. O retorno ficou a 0,651 pixel da origem observada antes do ensaio.
+As imagens foram inspecionadas: deslocamento evidente para a rua, enquadramento
+útil e retorno coerente com portão, fachada, pavimento e limites da sobreposição.
+O ramo de atalho registra observação nativa, não qualificação de alvo livre;
+os campos `verified` e `arrival_verified` permaneceram falsos por esse contrato.
+
+A sessão foi encerrada e a transmissão Wide, única habilitada no ensaio, foi
+restaurada. A configuração final correspondeu integralmente à recebida; nenhum
+reinício ocorreu. O controle terminou livre, com Stop como último comando,
+movimento desconhecido e geometria ainda insegura. Esse estado global não deve
+ser promovido a estabilidade apenas pelo recibo de Stop.
+
+O ensaio comprova esses dois atalhos por clique e a sobreposição observada, sem
+certificar teclado/toque físico, interrupção durante movimento, eventos reais,
+permanência ou prioridade. O mapeamento aplicado da Frente continua rejeitado
+por `panorama_reference_invalid`, sem qualificação de atenção. Os timestamps
+físicos das capturas não foram verificados; o buffer de requisições do navegador
+foi truncado, preservando-se os resultados do serviço, replays e imagens.

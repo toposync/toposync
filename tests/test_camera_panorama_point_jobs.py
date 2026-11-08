@@ -200,7 +200,8 @@ def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset
     points = [draft(persistence=persistence) for _ in range(count)]
     state = store.save_draft("camera", "main", expected_revision=0, binding=binding(), points=points)
     if kind == "recognize":
-        world["presets"] = [{"token": "external", "name": "User's own preset"}]
+        world["presets"] = [{"token": "external" if index == 0 else f"external-{index}",
+                             "name": "User's own preset"} for index in range(count)]
         state = store.merge_inventory("camera", [{"node_token": "node-1", "profile_tokens": ["profile-1"],
             "configuration_tokens": [], "status": "consulted", "presets": world["presets"]}])
         points = [point for point in state["points"].values() if point.get("resource")]
@@ -293,6 +294,58 @@ async def test_existing_resource_is_recognized_without_creation_ownership_or_del
     point = store.snapshot("camera")["points"][points[0]["id"]]
     assert point["ownership"] == "external" and point["resource"]["token"] == "external"
     assert point["bindings"]["main"]["u"] == pytest.approx(.5)
+    assert world["creates"] == 0 and world["removed"] == []
+
+
+@async_test
+@pytest.mark.parametrize("reason,status", [
+    ("panorama_visual_localization_failed", "unlocated"),
+    ("panorama_visual_localization_ambiguous", "unlocated"),
+    ("panorama_visual_support_insufficient", "unlocated"),
+    ("panorama_frame_not_recent", "failed"),
+    ("control_lost", "failed"),
+])
+async def test_recognition_distinguishes_unlocated_preset_and_continues_after_return(tmp_path, monkeypatch, reason, status):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize", count=2)
+    inventory = deepcopy(world["presets"])
+    original_locate = Navigator.locate
+
+    async def locate(self):
+        current = worker.get("camera", job["id"])
+        if current["current_point_id"] == points[0]["id"] and current["phase"] == "visiting":
+            raise PanoramaCaptureError(reason)
+        return await original_locate(self)
+
+    monkeypatch.setattr(Navigator, "locate", locate)
+    result = await run(worker, job)
+    assert result["status"] == "partial" and result["physical_state"] == "stopped"
+    assert [item["status"] for item in result["items"]] == [status, "ready"]
+    assert result["items"][0]["error"] == reason
+    assert result["counts"][status] == 1 and result["counts"]["ready"] == 1
+    assert world["original_returns"] == 2
+    assert result["recovery"]["state"] == "returned" and result["recovery"]["cleanup_confirmed"]
+    point = store.snapshot("camera")["points"][points[0]["id"]]
+    assert point["ownership"] == "external" and point["bindings"] == {}
+    assert world["presets"] == inventory and world["creates"] == 0 and world["removed"] == []
+    assert worker.public(result)["items"][0]["status"] == status
+
+
+@async_test
+async def test_unlocated_preset_does_not_allow_queue_to_continue_without_original_return(tmp_path, monkeypatch):
+    worker, _, job, _, world = setup(tmp_path, monkeypatch, kind="recognize", count=2)
+    world["fail_original"] = True
+
+    async def locate(self):
+        if worker.get("camera", job["id"])["phase"] == "visiting":
+            raise PanoramaCaptureError("panorama_visual_localization_failed")
+        return {"rotation_matrix": np.eye(3).tolist()}
+
+    monkeypatch.setattr(Navigator, "locate", locate)
+    result = await run(worker, job)
+    assert result["status"] == "recovery_required"
+    assert [item["status"] for item in result["items"]] == ["unlocated", "interrupted"]
+    assert world["acquires"] == 1 and world["original_returns"] == 1
+    assert result["recovery"]["state"] != "returned"
     assert world["creates"] == 0 and world["removed"] == []
 
 

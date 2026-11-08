@@ -40,6 +40,26 @@ test("recovery names the physical point and explains the specific failure in bot
   }
 });
 
+test("unlocated presets retain their names and specific recognition reasons in results", () => {
+  for (const locale of ["pt-BR", "en"]) {
+    const text = key => translations[locale][`ext.cameras.source_panorama.${key}`] ?? key;
+    const reason = locale === "en" ? "More than one place matches this image." : "Mais de um lugar corresponde a esta imagem.";
+    const html = renderToStaticMarkup(React.createElement(CameraNavigationPointProgress, {
+      job: { status: "partial", phase: "complete", physical_state: "stopped", created_at: 10, updated_at: 20,
+        counts: { ready: 0, unlocated: 1 }, items: [{ point_id: "existing", status: "unlocated",
+          error: "panorama_visual_localization_ambiguous" }] },
+      catalog: { points: [{ id: "existing", name: "Janela" }] },
+      text, diagnostic: code => {
+        assert.equal(code, "panorama_visual_localization_ambiguous");
+        return reason;
+      }, locale,
+    }));
+    assert.ok(html.includes(`Janela: ${text("point_unlocated")}`));
+    assert.ok(html.includes(reason));
+    assert.ok(!html.includes("point_unlocated") && !html.includes("panorama_visual_localization_ambiguous"));
+  }
+});
+
 test("current point and verified count are announced without the elapsed clock", () => {
   for (const locale of ["pt-BR", "en"]) {
     const html = render("running", null, locale);

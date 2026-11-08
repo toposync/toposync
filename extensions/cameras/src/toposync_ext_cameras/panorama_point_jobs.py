@@ -433,16 +433,24 @@ class PanoramaPointJobs:
                                     await self._prepare_item(job, item, camera, scanner, navigator)
                             except BaseException as error:
                                 failure = error
+                                phase = self.get(camera_id, job_id)["phase"]
                                 if (job["kind"] == "recognize" and isinstance(error, PanoramaCaptureError)
-                                        and self.get(camera_id, job_id)["phase"] == "validating_return"
+                                        and phase == "validating_return"
                                         and item["input"].get("destination")):
                                     # A failed new round trip supersedes only the frozen source's old qualification.
                                     self.store.invalidate_reference({"camera_id": camera_id, "source_id": job["source_id"],
                                         "id": item["point_id"], "revision": item["point_revision"],
                                         "binding": job["binding"], "destination": item["input"]["destination"]}, error.code)
-                                self._item(camera_id, job_id, item["point_id"],
-                                    status="interrupted" if self.is_cancelled(job_id) else "failed",
-                                    phase="interrupted" if self.is_cancelled(job_id) else "failed",
+                                status = "failed"
+                                if (job["kind"] == "recognize" and phase == "visiting"
+                                        and isinstance(error, PanoramaCaptureError) and error.code in {
+                                            "panorama_visual_localization_failed", "panorama_visual_localization_ambiguous",
+                                            "panorama_visual_support_insufficient",
+                                        }):
+                                    status = "unlocated"
+                                if self.is_cancelled(job_id):
+                                    status = "interrupted"
+                                self._item(camera_id, job_id, item["point_id"], status=status, phase=status,
                                     error=getattr(error, "code", "point_preparation_failed"))
                             finally:
                                 if not self.is_cancelled(job_id) and scanner.acquired:
@@ -455,7 +463,7 @@ class PanoramaPointJobs:
                         current = self.get(camera_id, job_id)
                         if current["status"] in _ACTIVE:
                             current_item = next(value for value in current["items"] if value["point_id"] == item["point_id"])
-                            if current_item["status"] not in {"ready", "failed", "interrupted"}:
+                            if current_item["status"] not in {"ready", "failed", "unlocated", "interrupted"}:
                                 self._item(camera_id, job_id, item["point_id"], status="interrupted" if self.is_cancelled(job_id) else "failed",
                                            phase="interrupted" if self.is_cancelled(job_id) else "failed", error=code)
                         recovery = self.get(camera_id, job_id).get("recovery")

@@ -255,6 +255,141 @@ for (const status of ["failed", "interrupted"]) test(`recognition ${status} befo
   expect(points.writes()).toEqual([]);
 });
 
+test("combined recognition shows one progress panel and publishes located pins before a partial result", async ({ page, points, request }, testInfo) => {
+  const source = await sourceState(request);
+  const now = Date.now() / 1000;
+  const outsideId = "d".repeat(32);
+  points.catalog.points.push({ ...points.catalog.points.find(point => point.id === unlocatedId),
+    id: outsideId, name: "Outside view", display_name: "Outside view" });
+  const job = { id: "f".repeat(32), revision: 1, camera_id: cameraId, source_id: sourceId, kind: "recognize",
+    status: "running", phase: "visiting", physical_state: "moving", current_point_id: unlocatedId,
+    created_at: now, updated_at: now, last_observation_at: now, error: null,
+    counts: { pending: 1, running: 1, ready: 1, failed: 0, unlocated: 0, interrupted: 0 },
+    items: [{ point_id: readyId, status: "ready", phase: "completed", error: null },
+      { point_id: unlocatedId, status: "running", phase: "visiting", error: null },
+      { point_id: outsideId, status: "pending", phase: "pending", error: null }],
+    can_stop: true, can_resume: false };
+  points.catalog.jobs = [job];
+  Object.assign(source.job, { status: "preparing", phase: "recognizing_presets", recognize_presets: true,
+    physical_state: "moving", preset_recognition: { status: "running", progress: job,
+      artifact_id: source.active.id, artifact_revision: source.active.revision } });
+  await page.route(url => url.pathname === resource, route => route.fulfill({ json: source }));
+  await page.goto(settingsPath);
+  const section = page.getByTestId("camera-source-panorama");
+  const preview = section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]');
+  const progress = section.getByTestId("panorama-point-job");
+  await expect(preview).toBeVisible();
+  await expect(progress).toHaveCount(1);
+  await expect(progress.getByText("Moving to the existing preset", { exact: true })).toBeVisible();
+  await expect(progress.getByText(/1 of 3 points verified.*Unlocated garage/)).toBeVisible();
+  await expect(progress.getByRole("button", { name: "Stop preparation", exact: true })).toBeEnabled();
+  await expect(preview.locator(".sourcePanoramaPointMarker")).toHaveCount(2);
+  Object.assign(points.catalog.points.find(point => point.id === unlocatedId), {
+    u: .5, v: .4, status: "ready", eligible: true, reason: null,
+  });
+  Object.assign(job, { revision: 2, phase: "visiting", physical_state: "moving", current_point_id: outsideId });
+  job.items[1] = { point_id: unlocatedId, status: "ready", phase: "completed", error: null };
+  job.items[2] = { point_id: outsideId, status: "running", phase: "visiting", error: null };
+  job.counts.pending = 0;
+  job.counts.ready = 2;
+  points.catalog.revision += 1;
+  const located = preview.getByRole("button", { name: "Unlocated garage · Return verified", exact: true });
+  await expect(located).toBeVisible();
+  await expect(progress).toHaveAttribute("data-state", "running");
+  await expect(progress.getByText(/2 of 3 points verified.*Outside view/)).toBeVisible();
+  await expect(progress).toHaveCount(1);
+  Object.assign(job, { revision: 3, status: "partial", phase: "complete", physical_state: "stopped",
+    current_point_id: null, can_stop: false, can_resume: true, updated_at: Date.now() / 1000 });
+  job.items[2] = { point_id: outsideId, status: "failed", phase: "failed", error: "point_unlocated" };
+  job.counts.running = 0;
+  job.counts.failed = 1;
+  Object.assign(source.job, { status: "ready", phase: "complete", physical_state: "stopped" });
+  source.job.preset_recognition.status = "partial";
+  points.catalog.revision += 1;
+  await expect(progress).toHaveAttribute("data-state", "partial");
+  await expect(progress.getByText("Some points still need preparation", { exact: true })).toBeVisible();
+  await expect(progress.getByText("Camera stop confirmed", { exact: true })).toBeVisible();
+  await progress.getByText("Results by point", { exact: true }).click();
+  await expect(progress.getByRole("listitem").filter({ hasText: "Outside view" })).toContainText("Preparation failed");
+  await expect(located).toBeVisible();
+  await progress.scrollIntoViewIfNeeded();
+  await testInfo.attach("recognition-partial-progress", { body: await page.screenshot(), contentType: "image/png" });
+  const editor = await openEditor(page, section);
+  await expect(editor.getByRole("button", { name: "Unlocated garage · Return verified", exact: true })).toBeVisible();
+  await closeEditor(page, editor);
+  await openSection(page);
+  await expect(progress).toHaveCount(1);
+  await expect(progress).toHaveAttribute("data-state", "partial");
+  await expect(located).toBeVisible();
+  expect(points.writes()).toEqual([]);
+});
+
+test.describe("touch editing", () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 1000 } });
+  test("dragging does not add a pin; deliberate tap, point drag and undo remain a draft", async ({ page, points }, testInfo) => {
+    const editor = await openEditor(page, await openSection(page));
+    await editor.getByRole("button", { name: "Navigation points", exact: true }).tap();
+    const stage = editor.getByRole("group", { name: "Panorama navigation points", exact: true });
+    await stage.scrollIntoViewIfNeeded();
+    const bounds = await stage.boundingBox();
+    expect(bounds).toBeTruthy();
+    const start = { x: bounds.x + bounds.width * .4, y: bounds.y + bounds.height * .5 };
+    const end = { x: start.x + 40, y: start.y + 12 };
+    const session = await page.context().newCDPSession(page);
+    const drag = async (from, to) => {
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...from, id: 1 }] });
+      for (let step = 1; step <= 5; step++) await session.send("Input.dispatchTouchEvent", {
+        type: "touchMove", touchPoints: [{ x: from.x + (to.x - from.x) * step / 5, y: from.y + (to.y - from.y) * step / 5, id: 1 }],
+      });
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const markers = stage.locator(".sourcePanoramaPointMarker");
+    await expect(markers).toHaveCount(2);
+    await drag(start, end);
+    await expect(markers).toHaveCount(2);
+    await page.touchscreen.tap(start.x, start.y);
+    await expect(markers).toHaveCount(3);
+    const added = stage.locator('.sourcePanoramaPointMarker[aria-pressed="true"]');
+    const originalStyle = await added.getAttribute("style");
+    const position = await added.boundingBox();
+    const center = { x: position.x + position.width / 2, y: position.y + position.height / 2 };
+    await drag(center, { x: center.x + 30, y: center.y });
+    await expect(added).not.toHaveAttribute("style", originalStyle);
+    await expect(markers).toHaveCount(3);
+    await editor.getByRole("button", { name: "Undo", exact: true }).tap();
+    await expect(added).toHaveAttribute("style", originalStyle);
+    await editor.getByRole("button", { name: "Move view", exact: true }).tap();
+    await editor.getByRole("button", { name: "Magnify image", exact: true }).tap();
+    const canvas = editor.locator(".sourcePanoramaCropStage");
+    await canvas.scrollIntoViewIfNeeded();
+    const viewport = await editor.locator(".sourcePanoramaCropViewport").boundingBox();
+    const middle = { x: viewport.x + viewport.width / 2, y: viewport.y + viewport.height / 2 };
+    const beforePan = await canvas.boundingBox();
+    await drag(middle, { x: middle.x + 30, y: middle.y });
+    await expect.poll(async () => Math.abs((await canvas.boundingBox()).x - beforePan.x)).toBeGreaterThan(4);
+    await expect(canvas.locator(".sourcePanoramaPointMarker")).toHaveCount(3);
+    await editor.getByRole("button", { name: "Draw an area", exact: true }).tap();
+    await canvas.scrollIntoViewIfNeeded();
+    const area = await canvas.boundingBox();
+    await drag({ x: area.x + area.width * .3, y: area.y + area.height * .3 },
+      { x: area.x + area.width * .6, y: area.y + area.height * .7 });
+    await expect(canvas.locator(".sourcePanoramaSelection")).not.toHaveAttribute("style", /width: 100%/);
+    await expect(canvas.locator(".sourcePanoramaPointMarker")).toHaveCount(3);
+    await editor.getByRole("button", { name: "Undo", exact: true }).tap();
+    await editor.getByRole("button", { name: "Navigation points", exact: true }).tap();
+    await expect(added).toHaveAttribute("style", originalStyle);
+    expect(points.writes()).toEqual([]);
+    await testInfo.attach("touch-point-draft", { body: await page.screenshot(), contentType: "image/png" });
+    await editor.getByRole("button", { name: "Save draft", exact: true }).tap();
+    await expect.poll(() => points.writes().map(entry => `${entry.method} ${entry.suffix}`)).toEqual(["PUT "]);
+    const saved = points.writes()[0].body.points.filter(point => ![readyId, unlocatedId, draftId].includes(point.id));
+    expect(saved).toHaveLength(1);
+    expect(saved[0].u).toBeCloseTo(.4, 2);
+    expect(saved[0].v).toBeCloseTo(.5, 2);
+    await session.detach();
+  });
+});
+
 test("renaming an unlocated preset and adding a keyboard pin saves only a draft", async ({ page, points }) => {
   const editor = await openEditor(page, await openSection(page));
   await editor.getByRole("button", { name: /Unlocated garage.*Not yet located/ }).click();

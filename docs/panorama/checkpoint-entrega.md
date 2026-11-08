@@ -1789,3 +1789,13 @@ A regressão reproduziu o marcador incorretamente pronto antes da correção.
 Após o reparo, 181 testes de preparação, persistência, recuperação e API passaram;
 outros 40 testes de recursos e catálogo também passaram. Validação de software
 não certifica a repetibilidade física do preset que motivou a correção.
+
+### Interrupção nas etapas de preparação
+
+O Stop foi exercitado em nove fronteiras da preparação, da localização inicial
+ao retorno à origem, incluindo uma resposta de criação de preset que só chega
+depois da interrupção. Nenhum movimento ou criação adicional atravessa a parada;
+o recurso já criado é reconciliado e o destino já verificado é preservado.
+Os 50 testes do worker passaram. Essa validação determinística complementa a
+recuperação física parcial observada, sem certificar latência ou interrupção
+mecânica durante movimento.

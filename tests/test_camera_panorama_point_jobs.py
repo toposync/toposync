@@ -402,6 +402,55 @@ async def test_stop_keeps_original_recovery_and_does_not_recall_after_user_stop(
 
 
 @async_test
+@pytest.mark.parametrize("kind,owner,method,phase,late_receipt", [
+    ("prepare", Navigator, "locate", "locating", False),
+    ("prepare", Camera, "save_return", "saving_original", False),
+    ("prepare", Navigator, "aim", "centralizing", False),
+    ("prepare", Camera, "save_return", "saving_point", False),
+    ("prepare", Camera, "save_return", "saving_point", True),
+    ("recognize", Camera, "return_to", "visiting", False),
+    ("prepare", Navigator, "_pulse", "validating_return", False),
+    ("prepare", Navigator, "approach_reference", "validating_return", False),
+    ("prepare", Scan, "_restore", "returning_original", False),
+])
+async def test_stop_at_preparation_boundaries_prevents_late_mutations(
+    tmp_path, monkeypatch, kind, owner, method, phase, late_receipt,
+):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind=kind)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = getattr(owner, method)
+
+    async def delayed(self, *args, **kwargs):
+        if worker.get("camera", job["id"])["phase"] != phase:
+            return await original(self, *args, **kwargs)
+        result = await original(self, *args, **kwargs) if late_receipt else None
+        entered.set()
+        await release.wait()
+        return result if late_receipt else await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(owner, method, delayed)
+    worker.schedule(job)
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        before = {key: deepcopy(world[key]) for key in ("creates", "departures", "returns", "original_returns", "aims")}
+        await worker.stop("camera", job["id"])
+    finally:
+        release.set()
+    result = await worker.wait("camera", job["id"])
+    assert result["status"] in {"interrupted", "recovery_required"}
+    assert all(world[key] == value for key, value in before.items())
+    assert world["stops"] >= 1 and all(camera.closed for camera in world["cameras"])
+    assert not worker.sessions and job["id"] not in worker.tasks
+    if late_receipt:
+        assert world["creates"] == 1
+        assert result["items"][0]["creation"]["status"] == "resolved"
+        assert result["items"][0]["status"] == "interrupted"
+    if phase == "returning_original":
+        assert result["items"][0]["status"] == "ready"
+        assert store.snapshot("camera")["points"][points[0]["id"]]["bindings"]["main"]["status"] == "ready"
+
+
+@async_test
 async def test_changed_optics_cannot_promote_a_point(tmp_path, monkeypatch):
     worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
     world["bad_optics"] = True

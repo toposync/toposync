@@ -329,3 +329,18 @@ for (const width of [1280,390]) {
   await expect(page.getByRole('alert')).toContainText('The preset changed or needs revalidation.');
  });
 }
+
+for (const savedFullImage of [false,true]) {
+ test(`initial framing respects ${savedFullImage?'the explicitly saved full image':'photographed coverage'} without changing click coordinates`,async({page})=>{
+  currentArtifact={...artifact,crop:{u_start:0,u_width:1,v_start:0,v_height:1},crop_revision:savedFullImage?2:1,
+   coverage:{bounds_pixels:{left:640,top:400,right:1280,bottom:640}}};
+  await page.reload();await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');
+  await page.getByRole('button',{name:'Minimizar teleobjetiva'}).click();
+  expect(controls).toEqual([]);
+  await page.screenshot({path:test.info().outputPath('initial-framing.png')});
+  await click(page,.5,.5);
+  await expect.poll(()=>controls.length).toBe(1);
+  expect(controls[0].x).toBeCloseTo(savedFullImage ? .5 : .6,4);
+  expect(controls[0].y).toBeCloseTo(savedFullImage ? .5 : .65,4);
+ });
+}

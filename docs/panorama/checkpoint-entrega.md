@@ -1743,3 +1743,17 @@ Validação desta integração: 1.085 testes de atenção e API panorâmica apro
 verificação de tipos da extensão de câmeras aprovada. As nove ocorrências de
 estilo já existentes no teste de atenção foram conferidas na base e preservadas;
 nenhuma ocorrência nova no trecho alterado.
+
+
+### Enquadramento inicial da panorâmica ao vivo
+
+Sem recorte explicitamente salvo, a panorâmica ao vivo usa a mesma área fotografada
+já usada na configuração, pela função compartilhada de apresentação. Recortes
+salvos, inclusive a imagem integral e regiões que cruzam a costura, continuam
+prioritários. O ajuste muda somente a vista inicial; não grava recorte, altera
+coordenadas ou movimenta a câmera.
+
+Regressão reproduzida antes do reparo. Após a correção: 23 jornadas de interface,
+11 testes de recorte e verificação de tipos aprovados. Uma jornada adicional com
+fotografia preservada confirmou o enquadramento offline; não certifica vídeo ao
+vivo, precisão de registro ou nova chegada física.

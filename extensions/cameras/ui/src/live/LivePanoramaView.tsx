@@ -3,7 +3,7 @@ import { resolveToposyncUrl } from '@toposync/plugin-api';
 import type { HostI18n, LiveViewFrame, NavigableViewportController, NavigableViewportState, ToposyncHost } from '@toposync/plugin-api';
 import { createPanoramaVideoRenderer, createSessionPanoramaBackground, stationaryPhotoPair, sameRegisteredView, frameStillSharesRegisteredView, type RegisteredPhotoObservation, type VideoGeometry } from './panoramaVideo';
 import { FloatingVideoPanel } from './FloatingVideoPanel';
-import { validPanoramaCrop } from '../settings/panoramaCrop';
+import { panoramaPreviewCrop } from '../settings/panoramaCrop';
 import type { CameraSourcePanoramaArtifact } from '../types';
 import { hasCompletedLiveResult, isExternalMotionEpoch, livePanoramaStyles } from './livePanorama';
 import { PanoramaPresetMarkers, type PanoramaPresetPoint } from './PanoramaPresetMarkers';
@@ -212,7 +212,7 @@ function LiveSession({ host, choice, refreshReferences }: {
     const [bounds] = useState(() => savedBounds());
     const { width, height } = choice.artifact;
     // A second canonical copy lets seam-crossing saved crops remain contiguous.
-    function savedBounds() { const c = choice.artifact.crop; return validPanoramaCrop(c) ? { x: c.u_start * choice.artifact.width, y: c.v_start * choice.artifact.height, width: c.u_width * choice.artifact.width, height: c.v_height * choice.artifact.height } : { x: 0, y: 0, width: choice.artifact.width, height: choice.artifact.height }; }
+    function savedBounds() { const c = panoramaPreviewCrop(choice.artifact); return { x: c.u_start * choice.artifact.width, y: c.v_start * choice.artifact.height, width: c.u_width * choice.artifact.width, height: c.v_height * choice.artifact.height }; }
     function clear() { photoGeneration.current += 1; photoCandidate.current = null; registration.current = null; renderer.current?.clear(); setAligned(false); }
     function accept(next: State) {
         if (!alive.current || next.session_id !== session.current || next.sequence < sequence.current)

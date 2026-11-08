@@ -1711,6 +1711,8 @@ Falha ou interrupção do reconhecimento antes de existir um trabalho por ponto 
 
 Após uma transição nativa sem estabilidade confirmada, a navegação pode observar novamente o destino parado, assim como já fazia quando não conseguia observar o movimento. Isso não repete o comando nativo nem certifica chegada pelo timeout: continuam obrigatórias a confirmação de parada, imagem recente, óptica compatível e medição visual dentro da tolerância. Falha de transporte, cancelamento ou parada incerta continuam impedindo a chegada.
 
+O prazo de um pulso finito também é acompanhado durante a espera por vídeo ou análise visual, pelo observador compartilhado de movimento. A solicitação de parada não aguarda o próximo quadro; o trabalho visual em execução continua sendo encerrado antes de liberar o controle. Essa mudança não altera a tolerância de chegada nem substitui a confirmação física de parada. Movimentos absolutos continuam exigindo observação independente da chegada.
+
 
 ### Observação local do último comando PTZ
 

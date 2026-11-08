@@ -1452,6 +1452,66 @@ def test_slow_position_queries_do_not_interrupt_continuous_video_observation(tmp
     assert camera.now - result['observation_frame']['received_monotonic'] <= 1.0
 
 
+@pytest.mark.parametrize("slow_stage", ["frame", "observation"])
+def test_pulse_deadline_stops_while_waiting_for_visual_work(tmp_path, monkeypatch, slow_stage):
+    import threading
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    release_worker = threading.Event()
+
+    async def scenario():
+        entered, stopped, release_frame = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+        original_frame, original_stop, original_observation = camera.frame, camera.stop, scanner._observation
+        observations = 0
+
+        async def frame(**options):
+            result = await original_frame(**options)
+            if slow_stage == "frame" and camera.sequence == 2:
+                entered.set()
+                await release_frame.wait()
+            return result
+
+        def observe(*args):
+            nonlocal observations
+            observations += 1
+            if slow_stage == "observation" and observations == 2:
+                loop.call_soon_threadsafe(entered.set)
+                if not release_worker.wait(5):
+                    raise RuntimeError("Test observer was not released")
+            return original_observation(*args)
+
+        async def stop():
+            result = await original_stop()
+            stopped.set()
+            return result
+
+        camera.frame, camera.stop, scanner._observation = frame, stop, observe
+        await camera.acquire()
+        task = asyncio.create_task(scanner._move(
+            lambda: camera.move_velocity(pan=.2, timeout_s=.5), duration=.5))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert _event_names(camera).count("velocity") == 1
+            camera.now += 1
+            await asyncio.wait_for(stopped.wait(), .5)
+            assert not task.done()  # Stopping cannot release the still-running observer.
+            assert not release_worker.is_set() and not release_frame.is_set()
+        finally:
+            task.cancel()
+            release_worker.set()
+            release_frame.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        attempt = scanner.checkpoint["diagnostics"]["attempts"][-1]
+        assert attempt["stop_reason"] == "pulse_deadline"
+        assert _event_names(camera).count("stop") == 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('cancellation', ['retarget', 'task'])
 @pytest.mark.parametrize('worker_fails', [False, True])
 def test_cancel_stops_during_visual_work_and_drains_before_return(tmp_path, monkeypatch, cancellation, worker_fails):

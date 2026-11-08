@@ -3962,6 +3962,11 @@ class _Scan:
                         + max(0., receipt["pulse_remaining_seconds"])
                         if "pulse_remaining_seconds" in receipt else duration)
                     velocity_context["accepted_monotonic"] = start + diagnostic.value.get("command_accepted_seconds", 0)
+                # A finite pulse must stop while video or visual analysis is waiting;
+                # absolute travel still requires its independent arrival observation.
+                if (target is None and duration > 0 and not stopped and stop_operation is None
+                        and time.monotonic() >= velocity_deadline):
+                    start_stop("pulse_deadline")
                 if update_operation is not None and update_operation.done():
                     update_operation.result()
                     update_operation = None
@@ -4075,20 +4080,6 @@ class _Scan:
                 now = time.monotonic()
                 if now >= observation_deadline:
                     diagnostic.value["budget_hit"] = "total"
-                if operation.done() and not stopped and stop_operation is None:
-                    # Absolute-position reports can lead the physical mechanism.
-                    # Only finite pulses stop on their command duration; absolute
-                    # travel waits for observed motion followed by settling.
-                    receipt = diagnostic.value.get("command_receipt", {})
-                    pulse_deadline = (
-                        diagnostic.value.get("command_accepted_seconds", 0)
-                        + max(0.0, receipt["pulse_remaining_seconds"])
-                        if "pulse_remaining_seconds" in receipt else duration
-                    )
-                    stop_due = target is None and duration > 0 and now >= (
-                        velocity_deadline if velocity_deadline is not None else start + pulse_deadline)
-                    if stop_due:
-                        start_stop("pulse_deadline")
                 self._check(budget=not self.returning)
                 if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
                     # Start bounded localization before stability work ages the frame.

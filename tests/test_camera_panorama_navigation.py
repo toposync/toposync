@@ -123,6 +123,51 @@ def test_direct_reference_defers_already_centred_hint_to_fresh_visual_measuremen
     assert (selected is None) == (offset <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
 
 
+@pytest.mark.parametrize("transition", ["motion_not_observed", "stability_timeout", "stationary"])
+@pytest.mark.parametrize("superseded", [False, True])
+def test_native_observation_keeps_session_guard_during_endpoint_recovery(transition, superseded):
+    async def run():
+        camera = SimpleNamespace(return_to=AsyncMock())
+        scanner = SimpleNamespace(camera=camera, physical_state="stopped", _check=lambda: None)
+        navigator = VisualNavigator(scanner, None)
+        current = True
+
+        def guard():
+            if not current:
+                raise PanoramaCaptureError("point_job_interrupted")
+
+        navigator.dispatch_guard = guard
+
+        async def move(command, **kwargs):
+            assert kwargs["observation_guard"] is guard
+            guard()
+            await command()
+            if transition == "stationary":
+                return {"frame": {}, "stable": False, "stationary": True}
+            scanner.physical_state = "unknown"
+            raise PanoramaCaptureError(transition)
+
+        async def confirm_stop(**kwargs):
+            nonlocal current
+            assert kwargs == {"reuse_accepted": True}
+            scanner.physical_state = "stopped"
+            current = not superseded
+
+        scanner._move = move
+        scanner._confirm_stop = AsyncMock(side_effect=confirm_stop)
+        destination = {"kind": "preset", "preset_token": "one"}
+        if superseded:
+            with pytest.raises(PanoramaCaptureError, match="point_job_interrupted"):
+                await navigator.observe_native_reference(destination)
+        else:
+            reason = await navigator.observe_native_reference(destination)
+            assert reason == ("stationary_boundary_observed" if transition == "stationary" else transition)
+        camera.return_to.assert_awaited_once_with(destination)
+        scanner._confirm_stop.assert_awaited_once()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failure", [None, "budget", "campaign_budget", "old_frame", "moving", "optical_policy",
                                      "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always",
                                      "missed_transition", "missed_transition_stop", "missed_transition_localization",

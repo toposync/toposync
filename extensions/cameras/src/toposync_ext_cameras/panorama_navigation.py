@@ -1447,6 +1447,44 @@ class VisualNavigator:
             * np.array([self.localizer.lens["fx"], self.localizer.lens["fy"]])
             * ANALYSIS_WIDTH / self.localizer.lens["width"]))
 
+    async def observe_native_reference(self, destination: dict) -> str | None:
+        """Recall once and observe a stopped endpoint; callers still qualify optics and location."""
+        self.scanner._check()
+        transition_estimator = getattr(self.localizer, "calibrated_transition", None)
+        observer = getattr(self, "stable_frame_observer", None)
+        guard = getattr(self, "dispatch_guard", None)
+        try:
+            result = await self.scanner._move(
+                lambda: self.scanner.camera.return_to(destination), allow_stationary=True,
+                target={axis: destination[axis] for axis in ("pan", "tilt")}
+                if destination.get("kind") == "absolute" else None,
+                **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
+                **({"stable_frame_observer": observer} if observer else {}),
+                **({"observation_guard": guard} if guard else {}),
+            )
+        except PanoramaCaptureError as failure:
+            if failure.code not in {"motion_not_observed", "stability_timeout"}:
+                raise
+            reason = failure.code
+        else:
+            self.scanner.last_frame = result.get("observation_frame", result["frame"])
+            self.scanner.last_pose = result.get("pose", {})
+            if self.scanner.physical_state != "stopped":
+                raise PanoramaCaptureError("stop_unconfirmed")
+            if result.get("stable") is True:
+                return None
+            if result.get("stationary") is not True:
+                raise PanoramaCaptureError("stop_unconfirmed")
+            reason = "stationary_boundary_observed"
+        # Missing transition evidence permits a fresh stop observation, never another recall.
+        await self.scanner._confirm_stop(reuse_accepted=True)
+        self.scanner._check()
+        if guard:
+            guard()
+        if self.scanner.physical_state != "stopped":
+            raise PanoramaCaptureError("stop_unconfirmed")
+        return reason
+
     async def approach_reference(
         self, destination: dict, ray: Any, *, purpose: Literal["destination", "approach", "recall"] = "destination",
     ) -> dict:
@@ -1489,32 +1527,12 @@ class VisualNavigator:
         self.stationary_durations.clear()
         self.pulse_limits.clear()
         self.pulse_capacity.clear()
-        transition_estimator = getattr(self.localizer, "calibrated_transition", None)
-        try:
-            result = await self.scanner._move(
-                lambda: self.scanner.camera.return_to(destination), allow_stationary=True,
-                target={axis: destination[axis] for axis in ("pan", "tilt")}
-                if destination.get("kind") == "absolute" else None,
-                **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
-                **({"stable_frame_observer": self.stable_frame_observer} if self.stable_frame_observer else {}),
-            )
-        except PanoramaCaptureError as failure:
-            if failure.code not in {"motion_not_observed", "stability_timeout"}:
-                raise
-            # A native transition may remain unqualified; independently observe its stopped endpoint without another recall.
-            step["transition_observation_error"] = failure.code
-            await self.scanner._confirm_stop(reuse_accepted=True)
-            self.scanner._check()
-            if self.scanner.physical_state == "stopped":
-                elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
+        observation_error = await self.observe_native_reference(destination)
+        if observation_error:
+            step["transition_observation_error"] = observation_error
+            elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
         else:
             elapsed_seconds["movement_observed"] = time.monotonic() - started
-            self.scanner.last_frame = result.get("observation_frame", result["frame"])
-            self.scanner.last_pose = result.get("pose", {})
-            if result.get("stable") is not True:
-                raise PanoramaCaptureError("stop_unconfirmed")
-        if self.scanner.physical_state != "stopped":
-            raise PanoramaCaptureError("stop_unconfirmed")
         # Native telemetry and frame renewal overlap. Visual-only optics are
         # qualified below, never by treating missing telemetry as a fixed lens.
         observation = asyncio.create_task(self.scanner.refresh_stopped_frame())

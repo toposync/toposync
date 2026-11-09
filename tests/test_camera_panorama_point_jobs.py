@@ -122,7 +122,13 @@ class Scan:
     async def _move(self, command, **kwargs):
         self._check()
         await command()
+        transition = self.camera.world.get("native_transition")
+        if transition in {"motion_not_observed", "stability_timeout", "return_command_uncertain"}:
+            self.physical_state = "unknown"
+            raise PanoramaCaptureError(transition)
         self.physical_state = "stopped"
+        if transition == "stationary":
+            return {"frame": self.last_frame, "pose": {}, "stable": False, "stationary": True}
         return {"frame": self.last_frame, "pose": {}, "stable": True}
 
     async def _restore(self, *, direction_provider, maximum_error_pixels=3):
@@ -175,6 +181,10 @@ class Navigator:
 
     def _reserve_command(self):
         pass
+
+    async def observe_native_reference(self, destination):
+        from toposync_ext_cameras.panorama_navigation import VisualNavigator
+        return await VisualNavigator.observe_native_reference(self, destination)
 
     async def approach_reference(self, destination, ray):
         await self.scanner.camera.verify_return_optical_state(destination)
@@ -561,6 +571,24 @@ async def test_changed_optics_cannot_promote_a_point(tmp_path, monkeypatch):
     assert result["items"][0]["error"] == "return_optical_state_mismatch"
     assert world["departures"] == 0 and world["original_returns"] == 1
     assert store.snapshot("camera")["points"][points[0]["id"]]["status"] == "unlocated"
+
+
+@pytest.mark.parametrize("transition", ["motion_not_observed", "stability_timeout", "stationary", "return_command_uncertain"])
+@pytest.mark.parametrize("uncertain_stop", [False, True])
+@async_test
+async def test_recognition_reobserves_a_missed_native_transition_without_recalling(tmp_path, monkeypatch, transition, uncertain_stop):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    world.update(native_transition=transition, uncertain_stop=uncertain_stop)
+    result = await run(worker, job)
+    if transition == "return_command_uncertain" or uncertain_stop:
+        assert result["items"][0]["status"] == "failed"
+        assert world["departures"] == 0
+    else:
+        assert result["status"] == "completed", result
+        assert result["items"][0]["status"] == "ready"
+        assert world["departures"] == 1
+        # One initial visit, one required verification recall and one original return.
+        assert len(world["returns"]) == 3
 
 
 @async_test

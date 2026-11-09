@@ -330,11 +330,7 @@ class PanoramaPointJobs:
             destination = await self._destination(job, item, camera, scanner, navigator)
             self._item(camera_id, job_id, point_id, status="running", phase="visiting")
             navigator._reserve_command()
-            result = await scanner._move(lambda: camera.return_to(destination), allow_stationary=True,
-                                          observation_guard=camera.dispatch_guard)
-            scanner.last_frame, scanner.last_pose = result.get("observation_frame", result["frame"]), result.get("pose", {})
-            if result.get("stable") is not True or scanner.physical_state != "stopped":
-                raise PanoramaCaptureError("stop_unconfirmed")
+            await navigator.observe_native_reference(destination)
             if "optical_validation" not in destination:
                 await camera.verify_return_optical_state(destination)
             located = await navigator.locate()

@@ -339,6 +339,9 @@ class PanoramaPointJobs:
             ray = _rotation_basis(located["rotation_matrix"])[:, 2].tolist()
             if "optical_validation" in destination:
                 validate_reference_visual_optics(destination, navigator.localizer, scanner, ray, located, from_localization=True)
+            # Recognizing the view does not guarantee coverage of its optical centre.
+            if navigator.localizer.target_reference(ray) is None:
+                raise PanoramaCaptureError("panorama_target_outside_coverage")
             u, v = ray_to_panorama_pixel(ray)
             position = {"u": u, "v": v, "ray": ray}
         else:
@@ -488,7 +491,7 @@ class PanoramaPointJobs:
                                 if (job["kind"] == "recognize" and phase == "visiting"
                                         and isinstance(error, PanoramaCaptureError) and error.code in {
                                             "panorama_visual_localization_failed", "panorama_visual_localization_ambiguous",
-                                            "panorama_visual_support_insufficient",
+                                            "panorama_visual_support_insufficient", "panorama_target_outside_coverage",
                                         }):
                                     status = "unlocated"
                                 if self.is_cancelled(job_id):

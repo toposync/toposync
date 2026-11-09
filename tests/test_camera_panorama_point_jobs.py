@@ -220,7 +220,8 @@ def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset
         points = [point for point in state["points"].values() if point.get("resource")]
     panorama = SimpleNamespace(root=tmp_path / "panorama", services=None,
         app=SimpleNamespace(state=SimpleNamespace()), reference_coordinator=SimpleNamespace(hold=hold),
-        reference_localizer=AsyncMock(return_value=SimpleNamespace(model_digest="a" * 64, lens={"width": 8, "height": 8}, target_reference=lambda ray: None)),
+        reference_localizer=AsyncMock(return_value=SimpleNamespace(model_digest="a" * 64, lens={"width": 8, "height": 8},
+            target_reference=lambda ray: {"id": "covered"} if kind == "recognize" else None)),
         camera_factory=lambda **kwargs: Camera(world, **kwargs),
         _read=lambda path: json.loads(path.read_text()) if path.exists() else None)
     service = SimpleNamespace(store=store, panorama=panorama)
@@ -399,6 +400,26 @@ async def test_recognition_distinguishes_unlocated_preset_and_continues_after_re
     assert point["ownership"] == "external" and point["bindings"] == {}
     assert world["presets"] == inventory and world["creates"] == 0 and world["removed"] == []
     assert worker.public(result)["items"][0]["status"] == status
+
+
+@async_test
+async def test_recognition_rejects_uncovered_center_before_departing_and_continues(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize", count=2)
+    inventory = deepcopy(world["presets"])
+    localizer = worker.panorama.reference_localizer.return_value
+    localizer.target_reference = Mock(side_effect=[None, {"id": "covered"}])
+
+    result = await run(worker, job)
+
+    assert result["status"] == "partial" and result["physical_state"] == "stopped"
+    assert [item["status"] for item in result["items"]] == ["unlocated", "ready"]
+    assert result["items"][0]["error"] == "panorama_target_outside_coverage"
+    assert world["departures"] == 1 and world["aims"] == 0
+    assert world["original_returns"] == 2
+    assert result["recovery"]["state"] == "returned" and result["recovery"]["cleanup_confirmed"]
+    assert store.snapshot("camera")["points"][points[0]["id"]]["bindings"] == {}
+    assert world["presets"] == inventory and world["creates"] == 0 and world["removed"] == []
+    assert localizer.target_reference.call_count == 2
 
 
 @async_test
@@ -938,6 +959,7 @@ async def test_new_job_reuses_reconciled_unqualified_resource_without_losing_own
     assert point["status"] == "unlocated" and not point["bindings"]
     recognizing = store.create_job("camera", "main", expected_revision=state["revision"], idempotency_key="recognize-created",
         kind="recognize", binding=job["binding"], point_ids=[point["id"]])
+    worker.panorama.reference_localizer.return_value.target_reference = lambda ray: {"id": "covered"}
     result = await run(worker, recognizing)
     assert result["status"] == "completed", result
     point = store.snapshot("camera")["points"][point["id"]]

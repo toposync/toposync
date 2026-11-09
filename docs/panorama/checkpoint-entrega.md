@@ -82,6 +82,17 @@ invalida todos os vínculos afetados. Centro fora da área fotografada pode fica
 sem localização, preservando o preset. Esses dois ajustes passaram nos testes
 de software e ainda aguardam validação física na revisão atual.
 
+Um preset da Garagem permaneceu sem localização em um ensaio real; o fluxo
+restaurou o enquadramento inicial com erro de 1,70 pixel, confirmou a parada e
+preservou os oito presets e os oito pontos preparados. Isso valida o resultado
+parcial com recuperação, mas não comprova que a causa foi falta de cobertura.
+A mensagem de localização descreve somente essa falha; o retorno e a parada
+são informados separadamente pelo acompanhamento da operação.
+Quando o resultado pertence a outra panorâmica ou revisão, a interface avisa
+e não oferece retomar seus pontos a partir da imagem exibida. Parar a operação
+ou recuperar o enquadramento continua disponível. Esse contrato passou em
+testes de software; sua conferência na instância física aguarda atualização.
+
 Um salto nativo sem transição visual reconhecida pode exigir nova observação
 após Stop confirmado. O navegador não reenvia o comando: renova a imagem e mantém
 as verificações de localização, óptica e chegada. O diagnóstico distingue esse

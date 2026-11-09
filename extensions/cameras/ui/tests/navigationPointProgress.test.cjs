@@ -34,9 +34,9 @@ function render(status, reason, locale = "pt-BR", jobOverrides = {}) {
   const text = (key, values = {}) => (messages[`ext.cameras.source_panorama.${key}`] ?? key)
     .replace(/{{(\w+)}}/g, (_, name) => values[name] ?? name);
   return renderToStaticMarkup(React.createElement(CameraNavigationPointProgress, {
-    job: { status, phase: "failed", physical_state: "stopped", current_point_id: "current", created_at: 10, updated_at: 20,
+    job: { artifact_id: "active", artifact_revision: 1, status, phase: "failed", physical_state: "stopped", current_point_id: "current", created_at: 10, updated_at: 20,
       counts: { ready: 1 }, items: [], error: "point_original_return_unconfirmed", recovery: { error: reason }, can_resume: true, ...jobOverrides },
-    catalog: { points: [{ id: "current", name: "Portão" }] }, text, diagnostic: (code) => text(`diagnostic_${code}`), locale,
+    catalog: { artifact_id: "active", artifact_revision: 1, points: [{ id: "current", name: "Portão" }] }, text, diagnostic: (code) => text(`diagnostic_${code}`), locale, onResume: () => {},
   }));
 }
 
@@ -121,6 +121,29 @@ test("pending recovery keeps inventory and resume available but disables a new r
   assert.match(recovering, /<button type="button" class="chipButton">points_job_recover_only<\/button>/);
   assert.match(recovering, /<button class="chipButton" type="button">points_inventory_refresh<\/button>/);
   assert.doesNotMatch(renderPanel("partial"), /<button[^>]*disabled=""[^>]*>points_recognize<\/button>/);
+});
+
+test("preparation from another panorama is identified and cannot resume its points from this image", () => {
+  for (const locale of ["pt-BR", "en"]) {
+    const text = key => translations[locale][`ext.cameras.source_panorama.${key}`] ?? key;
+    for (const context of [{ artifact_id: "candidate", artifact_revision: 1 }, { artifact_id: "active", artifact_revision: 2 }]) {
+      for (const status of ["partial", "recovery_required", "running"]) {
+        const html = renderToStaticMarkup(React.createElement(CameraNavigationPointProgress, {
+          job: { ...context, status, phase: "locating", physical_state: "stopped", created_at: 10, updated_at: 20,
+            counts: { ready: 1 }, items: [], can_resume: true, recovery: { state: "returning" } },
+          catalog: { artifact_id: "active", artifact_revision: 1, points: [] }, text, diagnostic: code => code,
+          locale, onResume: () => {}, onStop: () => {},
+        }));
+        assert.ok(html.includes(text("points_job_other_panorama")), `${locale}: ${status}`);
+        assert.ok(!html.includes(`>${text("points_job_resume")}</button>`));
+        assert.equal(html.includes(`>${text("points_job_recover_only")}</button>`), status === "recovery_required");
+        assert.equal(html.includes(`>${text("points_job_stop")}</button>`), status === "running");
+      }
+    }
+    const matching = render("partial", null, locale, { artifact_id: "active", artifact_revision: 1 });
+    assert.ok(matching.includes(`>${text("points_job_resume")}</button>`));
+    assert.ok(!matching.includes(text("points_job_other_panorama")));
+  }
 });
 
 test("failure before saving the initial view offers stop verification instead of a return", () => {

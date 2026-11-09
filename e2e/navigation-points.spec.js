@@ -125,6 +125,7 @@ async function mockPoints(page, request, initialArtifact) {
       expect(body.point_ids).toEqual(catalog.points.filter(point => ["draft", "pending"].includes(point.status)).map(point => point.id));
       const now = Date.now() / 1000;
       const job = { id: "e".repeat(32), revision: 1, camera_id: cameraId, source_id: sourceId, kind: "prepare",
+        artifact_id: artifact.id, artifact_revision: artifact.revision,
         status: "running", phase: "aiming", physical_state: "moving", current_point_id: body.point_ids[0],
         created_at: now, updated_at: now, last_observation_at: now, error: null, idempotency_key: body.idempotency_key,
         counts: { pending: body.point_ids.length - 1, running: 1, ready: 0, failed: 0, unlocated: 0, interrupted: 0 },
@@ -220,6 +221,39 @@ test("opening and selecting points is read-only; camera inventory refresh is exp
   expect(points.writes()).toEqual([]);
 });
 
+test("another panorama preparation is explained without resuming its points or hiding recovery", async ({ page, points }, testInfo) => {
+  const now = Date.now() / 1000;
+  const job = { id: "f".repeat(32), revision: 1, camera_id: cameraId, source_id: sourceId, kind: "recognize",
+    artifact_id: "0".repeat(32), artifact_revision: 1, status: "partial", phase: "complete", physical_state: "stopped",
+    current_point_id: null, created_at: now, updated_at: now, last_observation_at: now, error: null,
+    counts: { pending: 0, running: 0, ready: 0, failed: 0, unlocated: 1, interrupted: 0 },
+    items: [{ point_id: unlocatedId, status: "unlocated", phase: "complete", error: null }],
+    can_stop: false, can_resume: true };
+  points.catalog.jobs = [job];
+  const section = await openSection(page);
+  const progress = section.getByTestId("panorama-point-job");
+  const notice = progress.getByText("This preparation belongs to another panorama or an earlier version. Open the corresponding image to review its points and resume preparation.", { exact: true });
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect(notice).toBeVisible();
+    await expect(progress.getByRole("button", { name: "Resume pending points", exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await progress.scrollIntoViewIfNeeded();
+    await testInfo.attach(`preparation-context-${width}`, { body: await progress.screenshot(), contentType: "image/png" });
+  }
+  Object.assign(job, { artifact_id: points.catalog.artifact_id, artifact_revision: points.catalog.artifact_revision, revision: 2 });
+  points.catalog.revision += 1;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(notice).toHaveCount(0);
+  await expect(progress.getByRole("button", { name: "Resume pending points", exact: true })).toBeEnabled();
+  Object.assign(job, { artifact_id: "0".repeat(32), status: "recovery_required", recovery: { state: "returning" }, revision: 3 });
+  points.catalog.revision += 1;
+  await page.reload();
+  await expect(notice).toBeVisible();
+  await expect(progress.getByRole("button", { name: "Return camera to the starting view", exact: true })).toBeEnabled();
+  expect(points.writes()).toEqual([]);
+});
+
 for (const status of ["failed", "interrupted"]) test(`recognition ${status} before a point job remains visible without discarding the panorama`, async ({ page, points, request }, testInfo) => {
   const source = await sourceState(request);
   source.job.recognize_presets = true;
@@ -262,6 +296,7 @@ test("combined recognition shows one progress panel and publishes located pins b
   points.catalog.points.push({ ...points.catalog.points.find(point => point.id === unlocatedId),
     id: outsideId, name: "Outside view", display_name: "Outside view" });
   const job = { id: "f".repeat(32), revision: 1, camera_id: cameraId, source_id: sourceId, kind: "recognize",
+    artifact_id: points.catalog.artifact_id, artifact_revision: points.catalog.artifact_revision,
     status: "running", phase: "visiting", physical_state: "moving", current_point_id: unlocatedId,
     created_at: now, updated_at: now, last_observation_at: now, error: null,
     counts: { pending: 1, running: 1, ready: 1, failed: 0, unlocated: 0, interrupted: 0 },

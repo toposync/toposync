@@ -371,6 +371,8 @@ def test_job_public_projection_hides_device_tokens_destinations_and_recovery_jou
 
         for projection in projections:
             assert_public(projection)
+            assert projection["artifact_id"] == before["jobs"][job["id"]]["binding"]["artifact_id"]
+            assert projection["artifact_revision"] == before["jobs"][job["id"]]["binding"]["artifact_revision"]
             serialized = json.dumps(projection)
             assert "private-owner" not in serialized and "private-position-space" not in serialized
             assert "/private/original-proof.png" not in serialized

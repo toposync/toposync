@@ -866,6 +866,8 @@ export type CameraNavigationPointInput = Pick<CameraNavigationPoint, "id" | "nam
 export type CameraNavigationPointJob = {
   id: string;
   revision: number;
+  artifact_id: string;
+  artifact_revision: number;
   camera_id: string;
   source_id: string;
   kind: "recognize" | "prepare";

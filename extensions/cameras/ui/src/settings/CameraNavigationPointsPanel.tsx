@@ -11,6 +11,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
   onStop?: () => void; onResume?: () => void;
 }): React.ReactElement {
   const running = isNavigationPointJobRunning(job);
+  const samePanorama = Boolean(catalog && job.artifact_id === catalog.artifact_id && job.artifact_revision === catalog.artifact_revision);
   const physicalState = text(`points_job_physical_${job.physical_state}`);
   const stopVerification = job.status === "recovery_required" && !job.recovery;
   const resumeAction = job.status === "recovery_required" ? stopVerification ? "points_job_verify_stop" : "points_job_recover_only" : "points_job_resume";
@@ -30,6 +31,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
     <div className="sourcePanoramaJobHeading"><strong role="status" aria-live="polite">{text(stopVerification ? "points_job_stop_verification_required" : `points_job_status_${job.status}`)}</strong>
       {onStop && (job.can_stop || running) ? <button type="button" className="dangerButton" disabled={busy === "stop"} onClick={onStop}>{text("points_job_stop")}</button> : null}
     </div>
+    {catalog && !samePanorama ? <p className="sourcePanoramaNotice" role="status">{text("points_job_other_panorama")}</p> : null}
     <p role="status">{text("points_job_progress", { ready: job.counts.ready, total: job.items.length })}{current ? ` · ${text("points_job_current", { name: panoramaPointLabel(current, catalog!.points.indexOf(current), text) })}` : ""}</p>
     {running || job.status === "recovery_required" && !stopVerification ? <p role="status">{text(knownPhase ? `points_job_phase_${phase}` : "points_job_phase_unknown")}</p> : null}
     <p className="cardMeta">{text("points_job_elapsed", { time: elapsed })}</p>
@@ -43,7 +45,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
       const point = catalog?.points.find((candidate) => candidate.id === item.point_id);
       return <li key={item.point_id}>{point ? panoramaPointLabel(point, catalog!.points.indexOf(point), text) : text("point_unnamed", { count: index + 1 })}: {text(item.status === "running" ? "point_preparing" : `point_${item.status}`)}{item.error ? ` · ${diagnostic(item.error)}` : ""}</li>;
     })}</ul></details> : null}
-    {onResume && job.can_resume && !running ? <>{job.status === "recovery_required" ? <p className="cardMeta">{text(`${resumeAction}_hint`)}</p> : null}<button type="button" className="chipButton" disabled={Boolean(busy)} onClick={onResume}>{text(resumeAction)}</button></> : null}
+    {onResume && job.can_resume && !running && (samePanorama || job.status === "recovery_required") ? <>{job.status === "recovery_required" ? <p className="cardMeta">{text(`${resumeAction}_hint`)}</p> : null}<button type="button" className="chipButton" disabled={Boolean(busy)} onClick={onResume}>{text(resumeAction)}</button></> : null}
   </div>;
 }
 

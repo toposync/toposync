@@ -160,13 +160,6 @@ class Create(_Input):
         return self
 
 
-class PrepareNativeReference(_Input):
-    preparation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    source_id: str = Field(min_length=1, max_length=200)
-    artifact_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-    revision: int = Field(ge=1)
-
-
 class Revision(_Input):
     revision: int = Field(ge=1)
 
@@ -364,7 +357,6 @@ class PanoramaService:
         self.busy: dict[str, str] = {}
         self.tasks: dict[str, asyncio.Task[Any]] = {}
         self.cancelled: set[str] = set()
-        self._native_preparations: dict[str, tuple[str, PrepareNativeReference, asyncio.Task]] = {}
         self.leases: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self._localizers: OrderedDict[tuple[str, str], Any] = OrderedDict()
@@ -3014,91 +3006,6 @@ class PanoramaService:
     def invalidate_native_reference(self, record: dict, reason: str) -> None:
         self.app.state.camera_panorama_points.store.invalidate_reference(record, reason)
 
-    async def list_native_references(self, request: Request, camera_id: str, source_id: str,
-                                     artifact_id: str, revision: int) -> dict:
-        sources = self.app.state.camera_source_panorama
-        sources._authorize(request, camera_id)
-        if not _IDENTIFIER.fullmatch(artifact_id) or revision < 1:
-            raise _error("native_reference_unavailable", "Referência panorâmica inválida.")
-        _, camera, source = await sources._context(camera_id, source_id, request)
-        artifact = self._read(self.root.parent / "source-panorama" / "artifacts" / artifact_id / "artifact.json") or {}
-        if (artifact.get("id") != artifact_id or artifact.get("camera_id") != camera_id
-                or artifact.get("source_id") != source_id or artifact.get("revision") != revision):
-            raise _error("native_reference_unavailable", "Referência panorâmica inválida.")
-        # Old journals remain visible only for diagnosis and owned-resource cleanup.
-        directory = self.root.parent / "source-panorama" / "artifacts" / artifact_id / "native-references"
-        records = []
-        for path in sorted(directory.glob("*/reference.json")):
-            record = self._read(path) or {}
-            identifier = path.parent.name
-            if (not _IDENTIFIER.fullmatch(identifier) or record.get("id") != identifier
-                    or record.get("camera_id") != camera_id or record.get("source_id") != source_id
-                    or record.get("artifact_id") != artifact_id or record.get("status") == "retired"):
-                continue
-            active = self._native_preparations.get(identifier)
-            running = (active is not None and active[0] == camera_id and active[1].source_id == source_id
-                       and active[1].artifact_id == artifact_id and active[1].revision == revision
-                       and not active[2].done())
-            status = ("stopping" if f"native-{identifier}" in self.cancelled else "preparing") if running else (
-                "unverified")
-            # Device tokens, native coordinates and ownership records remain
-            # private. A stale 'preparing' journal is never a running operation.
-            records.append({"id": identifier, "status": status, "created_at": record.get("created_at"),
-                            "physical_state": record.get("physical_state", "unknown"),
-                            "cleanup_confirmed": record.get("cleanup_confirmed") is True})
-        known = {record["id"] for record in records}
-        for identifier, (owner_camera, body, task) in self._native_preparations.items():
-            if (identifier not in known and owner_camera == camera_id and body.source_id == source_id
-                    and body.artifact_id == artifact_id and body.revision == revision and not task.done()):
-                records.append({"id": identifier,
-                                "status": "stopping" if f"native-{identifier}" in self.cancelled else "queued",
-                                "physical_state": "unknown", "cleanup_confirmed": False})
-        return {"references": records, "retired": True}
-
-    async def stop_native_reference(self, request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
-        self.app.state.camera_source_panorama._authorize(request, camera_id, control=True, write=True)
-        active = self._native_preparations.get(body.preparation_id)
-        if active is None:
-            return {"id": body.preparation_id, "status": "not_running"}
-        if active[:2] != (camera_id, body):
-            raise _error("native_reference_unavailable", "Preparação indisponível.")
-        self.cancelled.add(f"native-{body.preparation_id}")
-        return {"id": body.preparation_id, "status": "stopping"}
-
-    async def prepare_native_reference(self, request: Request | None, camera_id: str, body: PrepareNativeReference, *, generated_job: dict | None = None) -> dict:
-        self.app.state.camera_source_panorama._authorize(request, camera_id, control=True, write=True)
-        raise _error("native_reference_retired", "Prepare os pontos pelo catálogo da panorâmica.", 410)
-
-    async def remove_native_reference(self, request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
-        """Retire only this preparation's device resource; keep its audit record."""
-        sources = self.app.state.camera_source_panorama
-        sources._authorize(request, camera_id, control=True, write=True)
-        async with self.reference_coordinator.hold(camera_id, body.source_id):
-            await sources._context(camera_id, body.source_id, request)
-            directory = (self.root.parent / "source-panorama" / "artifacts" / body.artifact_id
-                         / "native-references" / body.preparation_id)
-            path = directory / "reference.json"
-            record = self._read(path)
-            if (not record or record.get("camera_id") != camera_id or record.get("source_id") != body.source_id
-                    or record.get("artifact_id") != body.artifact_id or record.get("artifact_revision") != body.revision
-                    or record.get("id") != body.preparation_id):
-                raise _error("native_reference_unavailable", "Ponto de referência indisponível.")
-            if record.get("cleanup_confirmed") is True:
-                self._atomic(path, {**record, "status": "retired", "revision": record["revision"] + 1})
-                return {"id": body.preparation_id, "status": "retired"}
-            camera = self.camera_factory(services=self.services, camera_id=camera_id, source_id=body.source_id,
-                                         settings={}, job_id=f"native-{body.preparation_id}", output_dir=directory)
-            try:
-                await camera.discover()
-                # Cleanup verifies resource ownership and binding without moving the head.
-                if record.get("destination"):
-                    await camera.remove_return(record["destination"])
-                self._atomic(path, {**record, "status": "retired", "cleanup_confirmed": True,
-                                    "revision": record["revision"] + 1})
-            finally:
-                await camera.close()
-            return {"id": body.preparation_id, "status": "retired"}
-
     async def reference_localizer(self, camera_id: str, source_id: str, binding: dict) -> Any:
         """Share immutable descriptors between calibration and live viewing."""
         if binding.get("geometry", {}).get("projection") == "image_plane":
@@ -3289,14 +3196,6 @@ class PanoramaService:
         points = getattr(self.app.state, "camera_panorama_points", None)
         if points is not None:
             await points.shutdown()
-        native_tasks = []
-        for identifier, (_, _, task) in list(self._native_preparations.items()):
-            self.cancelled.add(f"native-{identifier}")
-            native_tasks.append(task)
-        if native_tasks:
-            # Cooperative cancellation follows the same physical Stop/finally
-            # path as the button; never abandon cleanup during shutdown.
-            await asyncio.gather(*native_tasks, return_exceptions=True)
         for job_id in set(self.leases) | set(self._navigation_scanners):
             self.cancelled.add(job_id)
             await self._finish(self.jobs[job_id])
@@ -3350,24 +3249,6 @@ def register_panorama_routes(
     @app.post(_PREFIX + "/{job_id}/qualify-attention")
     async def qualify_attention(request: Request, camera_id: str, job_id: str, body: QualifyAttention) -> dict:
         return await service.qualify_attention(request, camera_id, job_id, body)
-
-    @app.post(_PREFIX + "/native-reference")
-    async def prepare_native_reference(request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
-        service._authorize(request, camera_id, control=True)
-        return await service.prepare_native_reference(request, camera_id, body)
-
-    @app.get(_PREFIX + "/native-reference")
-    async def list_native_references(request: Request, camera_id: str, source_id: str,
-                                     artifact_id: str, revision: int) -> dict:
-        return await service.list_native_references(request, camera_id, source_id, artifact_id, revision)
-
-    @app.post(_PREFIX + "/native-reference/stop")
-    async def stop_native_reference(request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
-        return await service.stop_native_reference(request, camera_id, body)
-
-    @app.delete(_PREFIX + "/native-reference")
-    async def remove_native_reference(request: Request, camera_id: str, body: PrepareNativeReference) -> dict:
-        return await service.remove_native_reference(request, camera_id, body)
 
     @app.post(_PREFIX + "/restore")
     async def restore(request: Request, camera_id: str, body: Restore) -> dict[str, Any]:

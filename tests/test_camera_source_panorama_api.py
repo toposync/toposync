@@ -4002,11 +4002,7 @@ def test_coverage_progress_exposes_bounded_recovery_state(environment):
 
 
 def test_capture_publishes_independent_approach_without_extra_device_preparation(environment):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
     client, scanner, service, _ = environment
-    prepare = AsyncMock(side_effect=AssertionError("Reconstruction must not start more movement"))
-    service.app.state.camera_panorama = SimpleNamespace(prepare_native_reference=prepare)
     job = wait_done(client, create(client, "automatic-response"))
     artifact = client.get(BASE).json()["active"]
     assert artifact["approach"]["status"] == "unavailable"
@@ -4014,7 +4010,6 @@ def test_capture_publishes_independent_approach_without_extra_device_preparation
     assert "samples" not in artifact["approach"]
     assert artifact["quality_approved"] is True
     assert "quick_approach" not in job
-    prepare.assert_not_awaited()
     moves = scanner.moves
     client.get(BASE)
     client.get(f"{JOBS}/{job['id']}")

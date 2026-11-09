@@ -1368,6 +1368,68 @@ def test_no_effect_window_is_qualified_before_unneeded_endpoint_analysis(
     assert not list(tmp_path.glob("capture-*.jpg"))
 
 
+@pytest.mark.parametrize("case", ["subpixel", "larger", "larger_native_static", "changed_endpoint"])
+def test_late_subpixel_transition_can_only_qualify_as_stationary(tmp_path, monkeypatch, case):
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    original_frame = camera.frame
+    if case == "larger_native_static":
+        original_position = camera.position
+
+        async def unchanged_native_position():
+            return {**await original_position(), "native_pan": 10}
+
+        camera.position = unchanged_native_position
+
+    async def late_small_effect(**options):
+        camera.remaining_motion_frames = 0
+        displacement = .03 if case.startswith("larger") else .0057 / 3
+        camera.pan = displacement if camera.now >= 110.9 else 0
+        frame = await original_frame(**options)
+        frame.update(image=cv2.resize(frame["image"], (960, 720)), width=960, height=720)
+        return frame
+
+    camera.frame = late_small_effect
+
+    async def scenario():
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+        scanner.last_pose = await camera.position()
+        if case == "changed_endpoint":
+            commit = scanner._commit_endpoint_frame
+
+            async def changed_endpoint(*args, **options):
+                result = await commit(*args, **options)
+                assert result is False
+                args[1].value["endpoint_commit"]["reason"] = "endpoint_changed"
+                return result
+
+            scanner._commit_endpoint_frame = changed_endpoint
+        return await scanner._move(
+            lambda: camera.move_velocity(pan=.1, timeout_s=.09),
+            duration=.09, allow_stationary=True,
+            requested_velocity={"pan": .1, "tilt": 0},
+        )
+
+    if case == "subpixel":
+        result = asyncio.run(scenario())
+        assert result["stationary"] is True
+        assert result["stable"] is False
+    else:
+        with pytest.raises(PanoramaCaptureError, match="stability_timeout"):
+            asyncio.run(scenario())
+    attempt = json.loads((tmp_path / "scan-diagnostics.json").read_text())["attempts"][-1]
+    assert attempt["last_result"]["stable"] is True
+    assert attempt["endpoint_commit"]["reason"] == (
+        "endpoint_changed" if case == "changed_endpoint" else "commit_window_unavailable")
+    assert attempt["endpoint_commit"]["verified"] is False
+    assert attempt["outcome"] == ("stationary_boundary_observed" if case == "subpixel" else "stability_timeout")
+    assert attempt["first_motion_transition_seconds"] > 10
+    if case == "subpixel":
+        assert attempt["no_motion_observation_policy"] == "full_attempt_budget"
+    elif case == "larger_native_static":
+        assert attempt["native_stationary_evidence"]["verified"] is True
+
+
 def test_unconfirmed_command_records_the_cleanup_stop_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

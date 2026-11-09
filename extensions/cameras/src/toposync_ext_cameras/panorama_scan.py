@@ -4327,7 +4327,14 @@ class _Scan:
                 and terminal_scene.get("transport_window_verified") is True
                 and causal_terminal_frame
                 and frames
-                and "first_motion_transition_seconds" not in diagnostic.value
+                and (
+                    "first_motion_transition_seconds" not in diagnostic.value
+                    # A subpixel transition still requires independent no-effect evidence below.
+                    or (
+                        last_result.get("stable") is True
+                        and diagnostic.value.get("endpoint_commit", {}).get("reason") == "commit_window_unavailable"
+                    )
+                )
             ):
                 frame = frames[-1]
                 matching = await asyncio.to_thread(
@@ -4368,7 +4375,8 @@ class _Scan:
                     and (
                         matching.get("displacement", math.inf)
                         <= UNCONFIRMED_NO_EFFECT_PIXELS
-                        or native_no_effect is not None
+                        or (native_no_effect is not None
+                            and "first_motion_transition_seconds" not in diagnostic.value)
                     )
                 ):
                     if not stopped:

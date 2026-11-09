@@ -1961,3 +1961,19 @@ A regressão reproduziu a perda de direção sem ganho e passou após a correç�
 Os testes focados de atenção, navegação, direção e catálogo somaram 1.349 casos
 aprovados. Ganho de tempo e redução de inversões ainda exigem comparação física;
 essa validação não amplia cobertura nem certifica precisão mecânica.
+
+Na Frente, seis trajetos comparáveis chegaram dentro de 12 pixels nas versões
+anterior e candidata, com imagens preservadas. As medianas foram 8,15 e 8,42 s;
+os destinos utilizaram movimentos nativos, sem sondagens. Isso não demonstra
+ganho de velocidade da retenção direcional. O retorno final da candidata
+excedeu o prazo existente de 30 s após dez comandos; a parada foi confirmada.
+A recuperação ordinária confirmou o repouso em 4,55 s, sem novos movimentos,
+com erro de 10,98 pixels. O perfil contínuo foi retomado sem falha.
+
+O diagnóstico desse retorno registrou direção horizontal qualificada e direção
+vertical indisponível porque as três observações estavam fora da região angular
+permitida. A comparação de retorno é inconclusiva: o runtime anterior tinha
+resposta reutilizável de operações anteriores; a candidata iniciou após reinício.
+Os ensaios físicos adicionais de preempção foram suspensos conforme o critério
+de parada do lote. Permanecem pendentes o aceite integral de retorno/preempção
+e a demonstração de economia em ocorrências naturais com sondagem.

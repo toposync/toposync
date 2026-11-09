@@ -437,8 +437,17 @@ class PanoramaPointJobs:
                     raise
             if scanner.physical_state != "stopped":
                 raise PanoramaCaptureError("stop_unconfirmed")
-            departure = await navigator.locate()
-            measurement = await navigator._target_measurement(ray, departure)
+            for attempt in range(2):
+                scanner._check()
+                departure = await navigator.locate()
+                try:
+                    measurement = await navigator._target_measurement(ray, departure)
+                    break
+                except _ExpiredQualifiedFrame as error:
+                    if attempt == 1:
+                        raise
+                    # Reobserve the completed departure; never repeat its pulse on expiry.
+                    scanner.last_frame = await navigator._renew_localization_frame(error)
             displacement = (measurement or {}).get("center_error_pixels")
             if type(displacement) not in (int, float) or not math.isfinite(displacement) or displacement < 0:
                 raise PanoramaCaptureError("native_reference_departure_unconfirmed")

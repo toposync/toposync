@@ -869,6 +869,34 @@ async def test_departure_tries_opposite_only_after_qualified_stationary_observat
 
 
 @async_test
+@pytest.mark.parametrize("failure", ["once", "repeated", "renewal_control_lost", "ambiguous"])
+async def test_departure_renews_expired_measurement_without_repeating_the_pulse(failure):
+    from toposync_ext_cameras.panorama_navigation import _ExpiredQualifiedFrame
+    scanner = SimpleNamespace(_check=lambda: None, physical_state="stopped", last_frame={},
+                              _reference_window=AsyncMock(return_value={}))
+    measurement = {"center_error_pixels": 30}
+    first = PanoramaCaptureError("panorama_visual_localization_ambiguous") if failure == "ambiguous" else _ExpiredQualifiedFrame()
+    second = _ExpiredQualifiedFrame() if failure == "repeated" else measurement
+    renewed_frame = {"capture_evidence": {"sequence": 2}}
+    navigator = SimpleNamespace(_pulse=AsyncMock(), locate=AsyncMock(return_value={}),
+                                _target_measurement=AsyncMock(side_effect=[first, second]),
+                                _renew_localization_frame=AsyncMock(return_value=renewed_frame))
+    if failure == "renewal_control_lost":
+        navigator._renew_localization_frame.side_effect = PanoramaCaptureError("control_lost")
+    if failure == "once":
+        assert await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1]) == measurement
+        assert scanner.last_frame is renewed_frame
+    else:
+        reason = {"repeated": "panorama_frame_not_recent", "renewal_control_lost": "control_lost",
+                  "ambiguous": "panorama_visual_localization_ambiguous"}[failure]
+        with pytest.raises(PanoramaCaptureError, match=reason):
+            await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1])
+    assert navigator._pulse.await_count == 1
+    assert navigator._renew_localization_frame.await_count == (0 if failure == "ambiguous" else 1)
+    assert navigator._target_measurement.await_count == (2 if failure in {"once", "repeated"} else 1)
+
+
+@async_test
 @pytest.mark.parametrize("failure", ["stop_unconfirmed", "panorama_visual_localization_failed", "visual_navigation_budget_exhausted"])
 async def test_departure_never_retries_uncertain_observation_or_exhausted_budget(failure):
     scanner = SimpleNamespace(_check=lambda: None, physical_state="stopped", last_frame={},

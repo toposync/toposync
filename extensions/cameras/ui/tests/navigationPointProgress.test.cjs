@@ -18,6 +18,17 @@ for (const file of ["navigationPoints.ts", "PanoramaPointList.tsx", "CameraNavig
 const { CameraNavigationPointProgress, CameraNavigationPointsPanel } = modules["./CameraNavigationPointsPanel"];
 const translations = modules["./sourcePanoramaTranslations"].sourcePanoramaTranslations;
 
+test("a resumed preparation remains visible after it ends instead of showing an older success", () => {
+  const { latestNavigationPointJob } = modules["./navigationPoints"];
+  const previousSuccess = { id: "previous-success", created_at: 20, updated_at: 30, status: "completed" };
+  const resumed = { id: "resumed", created_at: 10, resumed_at: 40, updated_at: 50, status: "running" };
+  assert.equal(latestNavigationPointJob([previousSuccess, resumed]).id, "resumed");
+  for (const status of ["partial", "interrupted", "recovery_required", "completed"]) {
+    assert.equal(latestNavigationPointJob([previousSuccess, { ...resumed, status }]).id, "resumed", status);
+  }
+  assert.equal(latestNavigationPointJob([{ ...previousSuccess, status: "running" }, { ...resumed, status: "partial" }]).id, "previous-success");
+});
+
 function render(status, reason, locale = "pt-BR", jobOverrides = {}) {
   const messages = translations[locale];
   const text = (key, values = {}) => (messages[`ext.cameras.source_panorama.${key}`] ?? key)

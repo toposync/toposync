@@ -6,7 +6,7 @@ export function isNavigationPointJobRunning(job: CameraNavigationPointJob | null
 
 export function latestNavigationPointJob(jobs: CameraNavigationPointJob[]): CameraNavigationPointJob | null {
   return [...jobs].sort((left, right) => Number(isNavigationPointJobRunning(right)) - Number(isNavigationPointJobRunning(left))
-    || right.created_at - left.created_at || right.updated_at - left.updated_at)[0] ?? null;
+    || right.updated_at - left.updated_at || right.created_at - left.created_at)[0] ?? null;
 }
 
 export function acceptNavigationPointJob(jobs: CameraNavigationPointJob[], incoming: CameraNavigationPointJob): CameraNavigationPointJob[] {

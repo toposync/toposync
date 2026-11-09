@@ -1,4 +1,4 @@
-# Pontos de navegação — preparação em execução, 06/11/2026
+# Pontos de navegação — MVP de preparação validado, 06/11/2026
 
 ## Consumidores de pontos e interesse fixo — validação de software
 
@@ -80,7 +80,12 @@ inclusive a referência óptica de cada observação. Reconhecer uma candidata n
 remove os pontos qualificados da panorâmica ativa; uma mudança no recurso físico
 invalida todos os vínculos afetados. Centro fora da área fotografada pode ficar
 sem localização, preservando o preset. Esses dois ajustes passaram nos testes
-de software e ainda aguardam validação física na revisão atual.
+de software. A coexistência foi comprovada fisicamente na Garagem: um preset
+foi qualificado na nova panorâmica, com erro final de 8,15 pixels após um
+refinamento, preservando as oito referências da panorâmica ativa e os oito
+presets físicos. O retorno original teve erro de 0,18 pixel. A nova panorâmica
+não foi ativada automaticamente. O ramo específico de centro fora da cobertura
+ainda não foi exercitado fisicamente.
 
 Um preset da Garagem permaneceu sem localização em um ensaio real; o fluxo
 restaurou o enquadramento inicial com erro de 1,70 pixel, confirmou a parada e
@@ -91,7 +96,9 @@ são informados separadamente pelo acompanhamento da operação.
 Quando o resultado pertence a outra panorâmica ou revisão, a interface avisa
 e não oferece retomar seus pontos a partir da imagem exibida. Parar a operação
 ou recuperar o enquadramento continua disponível. Esse contrato passou em
-testes de software; sua conferência na instância física aguarda atualização.
+testes de software e foi conferido na interface da Garagem após a atualização:
+a imagem ativa mantém seus oito marcadores e o novo ponto aparece na candidata;
+a retomada dos pontos fica disponível somente no contexto correspondente.
 
 Um salto nativo sem transição visual reconhecida pode exigir nova observação
 após Stop confirmado. O navegador não reenvia o comando: renova a imagem e mantém

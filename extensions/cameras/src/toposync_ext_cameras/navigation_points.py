@@ -893,11 +893,26 @@ class NavigationPointStore:
                 point.update(origin="local_position", ownership="none")
             draft = state["drafts"].get(job["source_id"])
             previous = point["bindings"].get(job["source_id"])
-            if (job["kind"] == "recognize" and draft and draft["binding"] == job["binding"]
-                    and previous and all(previous.get(key) == value for key, value in job["binding"].items())):
+            if job["kind"] == "recognize" and draft and draft["binding"] == job["binding"]:
+                observations = [previous] if previous else []
+                # Another panorama can replace the binding while the draft retains its earlier observation.
+                for prior_job in state["jobs"].values():
+                    if (prior_job["kind"] != "recognize" or prior_job["source_id"] != job["source_id"]
+                            or prior_job["binding"] != draft["binding"]):
+                        continue
+                    for prior_item in prior_job["items"]:
+                        observed = prior_item.get("result")
+                        prior_resource = prior_item["input"].get("resource") or {}
+                        if (prior_item["point_id"] == point_id and observed
+                                and observed["observed_at"] <= draft["updated_at"]
+                                and resource and all(prior_resource.get(key) == resource.get(key)
+                                                     for key in ("node_key", "token", "name"))):
+                            observations.append(observed)
                 for entry in draft["points"]:
                     if (entry["id"] == point_id and entry["persistence"] == "preset"
-                            and all(abs(entry[key] - previous[key]) <= 1e-9 for key in ("u", "v"))):
+                            and any(all(observed.get(key) == value for key, value in job["binding"].items())
+                                    and all(abs(entry[key] - observed[key]) <= 1e-9 for key in ("u", "v"))
+                                    for observed in observations)):
                         # Reobserving the same immutable preset updates its location, not the user's edit revision.
                         entry.update(u=target.u, v=target.v, ray=list(target.ray))
             point.update(resource=resource, destination=destination, status="ready", revision=point["revision"] + 1)

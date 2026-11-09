@@ -217,7 +217,8 @@ def test_point_routes_register_before_source_service_during_plugin_startup(tmp_p
 
 
 @pytest.mark.parametrize("draft_state", ["observed", "edited", "other_geometry"])
-def test_recognizing_preset_updates_only_its_observed_draft_position(tmp_path, draft_state):
+@pytest.mark.parametrize("other_panorama", [None, "observed", "resource_changed", "newer"])
+def test_recognizing_preset_updates_only_its_observed_draft_position(tmp_path, draft_state, other_panorama):
     from test_camera_navigation_points import evidence
 
     app, service, source, camera, *_ = environment(tmp_path)
@@ -229,9 +230,9 @@ def test_recognizing_preset_updates_only_its_observed_draft_position(tmp_path, d
         binding = service.point_binding(source, artifact)
         destination = {"kind": "preset", "preset_token": "1", "preset_name": "Portão"}
 
-        def recognize(key, u, v):
+        def recognize(key, u, v, context=None):
             job = store.create_job("camera", "main", expected_revision=store.snapshot("camera")["revision"],
-                idempotency_key=key, kind="recognize", binding=binding, point_ids=[point_id])
+                idempotency_key=key, kind="recognize", binding=context or binding, point_ids=[point_id])
             job = store.update_job("camera", job["id"], expected_revision=job["revision"],
                 status="running", phase="locating", physical_state="stopped")
             job = store.update_item("camera", job["id"], point_id, expected_revision=job["revision"],
@@ -251,11 +252,19 @@ def test_recognizing_preset_updates_only_its_observed_draft_position(tmp_path, d
             state["drafts"]["main"]["points"][0].update(u=.4, ray=list(panorama_pixel_to_ray(.4, .5)))
         elif draft_state == "other_geometry":
             state["drafts"]["main"]["binding"]["geometry"]["model_digest"] = "other"
-        store._write(state)
         before = deepcopy(state["drafts"]["main"])
+        first_item = next(iter(state["jobs"].values()))["items"][0]
+        if other_panorama == "resource_changed":
+            first_item["input"]["resource"]["token"] = "another-preset"
+        elif other_panorama == "newer":
+            first_item["result"]["observed_at"] = before["updated_at"] + 1
+        store._write(state)
+        if other_panorama:
+            recognize("candidate", .35, .6, {**binding, "artifact_id": "c" * 32})
+            assert store.snapshot("camera")["drafts"]["main"] == before
         recognize("reobserve", .251, .502)
         after = store.snapshot("camera")["drafts"]["main"]
-        if draft_state == "observed":
+        if draft_state == "observed" and other_panorama in {None, "observed"}:
             assert after["points"][0] == {**before["points"][0], "u": .251, "v": .502,
                 "ray": list(panorama_pixel_to_ray(.251, .502))}
             assert after["revision"] == before["revision"]

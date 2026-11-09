@@ -874,6 +874,7 @@ export type CameraNavigationPointJob = {
   physical_state: "unknown" | "moving" | "settling" | "stopped" | "stop_unconfirmed";
   current_point_id: string | null;
   created_at: number;
+  resumed_at?: number | null;
   updated_at: number;
   last_observation_at: number | null;
   error: string | null;

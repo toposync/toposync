@@ -5111,7 +5111,11 @@ def test_return_reuses_only_the_measured_gain_at_the_new_velocity(monkeypatch):
     assert navigation._qualified_response_counts(trace, return_epoch="final")["pan"] == 2
 
 
-def test_aim_identifies_fine_speed_before_using_its_independent_gain():
+@pytest.mark.parametrize("stationary_probes,failure", [
+    (0, None), (1, None), (2, None), (3, "exhausted"),
+    (0, "weak"), (0, "unknown_stop"), (0, "transport"), (0, "cancelled"), (0, "no_probe"),
+])
+def test_aim_identifies_fine_speed_before_using_its_independent_gain(stationary_probes, failure):
     lens = {"width": 960, "height": 540, "fx": 560, "fy": 560, "cx": 479.5, "cy": 269.5}
     reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
     scanner = SimpleNamespace(checkpoint={}, physical_state="stopped", last_frame={"capture_evidence": {}}, capabilities={
@@ -5127,6 +5131,9 @@ def test_aim_identifies_fine_speed_before_using_its_independent_gain():
             self.error = np.array([.02, 0.])
             self.response = {"pan": np.array([-.6, 0.])}
             self.actions = []
+            self.durations = []
+            if failure == "no_probe":
+                self.trace.append({"stationary_verified": True, "failure_code": "visual_response_unavailable"})
         async def locate(self):
             return {**reference, "reference_id": "reference"}
         def _error(self, *_):
@@ -5134,23 +5141,41 @@ def test_aim_identifies_fine_speed_before_using_its_independent_gain():
         async def _target_measurement(self, *_):
             pixels = np.tan(self.error) * 560
             return {"error_pixels": pixels.tolist(), "center_error_pixels": float(np.linalg.norm(pixels)), "analysis_width": 960}
-        async def qualify_velocity(self, axis, direction, speed):
+        async def qualify_velocity(self, axis, direction, speed, duration_seconds):
             self.actions.append("measure")
+            self.durations.append(duration_seconds)
             assert (axis, direction, speed) == ("pan", 1, .025)
-            self.error[0] -= .08 * .08
             self.commands += 1
+            if failure == "no_probe":
+                raise PanoramaCaptureError("visual_response_unavailable")
+            self.trace.append({"kind": "velocity_qualification", "stationary_verified": failure != "weak",
+                               "failure_code": "visual_response_unavailable"})
+            if failure == "cancelled":
+                raise asyncio.CancelledError()
+            if failure == "unknown_stop":
+                scanner.physical_state = "stop_unconfirmed"
+            if len(self.durations) <= stationary_probes or failure:
+                raise PanoramaCaptureError("camera_request_failed" if failure == "transport" else "visual_response_unavailable")
+            self.error[0] -= .08 * .08
             return {"response": [-.08, 0.]}
         async def _pulse(self, axis, amount, *, speed=.1):
-            assert self.actions == ["measure"]
+            assert self.actions == ["measure"] * (stationary_probes + 1)
             self.actions.append("correct")
             assert speed == .025
             self.commands += 1
             self.trace.append({"axis": axis, "amount": amount, "speed": speed})
             self.error[0] -= .08 * amount
     navigator = Navigator()
+    if failure:
+        with pytest.raises(asyncio.CancelledError if failure == "cancelled" else PanoramaCaptureError):
+            asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
+        assert navigator.durations == ([.12, .24, .48] if failure == "exhausted" else [.12])
+        assert "correct" not in navigator.actions
+        return
     result = asyncio.run(navigator.aim([1, 0, 0], maximum_error_pixels=3))
     assert result["verified"] and result["measurement"]["center_error_pixels"] <= 3
-    assert navigator.actions == ["measure", "correct"]
+    assert navigator.actions == ["measure"] * (stationary_probes + 1) + ["correct"]
+    assert navigator.durations == [.12, .24, .48][:stationary_probes + 1]
     np.testing.assert_array_equal(navigator.response["pan"], [-.6, 0.])
     assert navigator.trace[-1]["response_ratio"] == pytest.approx(1.)
 

@@ -20,7 +20,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, [running]);
-  const seconds = Math.max(0, Math.floor((running ? now / 1000 : job.updated_at) - job.created_at));
+  const seconds = Math.max(0, Math.floor((running ? now / 1000 : job.updated_at) - (job.resumed_at ?? job.created_at)));
   const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   const current = catalog?.points.find((point) => point.id === job.current_point_id);
   const phase = job.status === "recovery_required" && !running ? "recovery_required" : job.phase;

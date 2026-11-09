@@ -18,13 +18,13 @@ for (const file of ["navigationPoints.ts", "PanoramaPointList.tsx", "CameraNavig
 const { CameraNavigationPointProgress, CameraNavigationPointsPanel } = modules["./CameraNavigationPointsPanel"];
 const translations = modules["./sourcePanoramaTranslations"].sourcePanoramaTranslations;
 
-function render(status, reason, locale = "pt-BR") {
+function render(status, reason, locale = "pt-BR", jobOverrides = {}) {
   const messages = translations[locale];
   const text = (key, values = {}) => (messages[`ext.cameras.source_panorama.${key}`] ?? key)
     .replace(/{{(\w+)}}/g, (_, name) => values[name] ?? name);
   return renderToStaticMarkup(React.createElement(CameraNavigationPointProgress, {
     job: { status, phase: "failed", physical_state: "stopped", current_point_id: "current", created_at: 10, updated_at: 20,
-      counts: { ready: 1 }, items: [], error: "point_original_return_unconfirmed", recovery: { error: reason }, can_resume: true },
+      counts: { ready: 1 }, items: [], error: "point_original_return_unconfirmed", recovery: { error: reason }, can_resume: true, ...jobOverrides },
     catalog: { points: [{ id: "current", name: "Portão" }] }, text, diagnostic: (code) => text(`diagnostic_${code}`), locale,
   }));
 }
@@ -65,7 +65,18 @@ test("current point and verified count are announced without the elapsed clock",
     const html = render("running", null, locale);
     assert.match(html, /<p role="status">[^<]*Portão<\/p>/);
     const announcements = [...html.matchAll(/<[^>]+role="status"[^>]*>(.*?)<\//g)].map(match => match[1]);
-    assert.ok(!announcements.some(text => text.includes(locale === "en" ? "Elapsed:" : "Tempo decorrido:")));
+    assert.ok(!announcements.some(text => text.includes(locale === "en" ? "Time in this run:" : "Tempo nesta execução:")));
+  }
+});
+
+test("elapsed time excludes the interrupted interval and freezes when the resumed run ends", (context) => {
+  context.mock.method(Date, "now", () => 105_000);
+  for (const locale of ["pt-BR", "en"]) {
+    const label = translations[locale]["ext.cameras.source_panorama.points_job_elapsed"];
+    assert.ok(render("running", null, locale, { resumed_at: 100 }).includes(label.replace("{{time}}", "0:05")));
+    assert.ok(render("interrupted", null, locale, { resumed_at: 100, updated_at: 103 }).includes(label.replace("{{time}}", "0:03")));
+    assert.ok(render("completed", null, locale).includes(label.replace("{{time}}", "0:10")));
+    assert.ok(render("running", null, locale, { resumed_at: 106 }).includes(label.replace("{{time}}", "0:00")));
   }
 });
 

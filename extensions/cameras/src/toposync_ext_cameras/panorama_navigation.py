@@ -2636,6 +2636,7 @@ class VisualNavigator:
         prediction_refreshes = 0
         velocity_evidence = None
         fine_responses = {}
+        fine_probe_durations = {}
 
         def target_is_current() -> bool:
             if target_provider is None or np.allclose(read_target(), ray, atol=1e-7, rtol=0):
@@ -2658,6 +2659,7 @@ class VisualNavigator:
                 if not np.allclose(updated, ray, atol=1e-7, rtol=0):
                     ray = updated
                     fine_responses.clear()
+                    fine_probe_durations.clear()
                     reference = self.localizer.target_reference(ray)
                     if reference is None:
                         raise PanoramaCaptureError("visual_target_unreachable")
@@ -2853,7 +2855,24 @@ class VisualNavigator:
                         speed = _unmeasured_fine_speed(self.scanner.capabilities, axis, direction_key[1], DEFAULT_CONTINUOUS_PULSE_SPEED)
                         if speed is None:
                             raise PanoramaCaptureError("visual_control_resolution_unverified")
-                        evidence = await self.qualify_velocity(axis, direction_key[1], speed)
+                        if not target_is_current():
+                            continue
+                        duration = fine_probe_durations.get(direction_key, DEFAULT_NAVIGATION_PROBE_SECONDS)
+                        trace_count = len(self.trace)
+                        try:
+                            evidence = await self.qualify_velocity(axis, direction_key[1], speed, duration)
+                        except PanoramaCaptureError as error:
+                            if (error.code != "visual_response_unavailable"
+                                    or self.scanner.physical_state != "stopped"
+                                    or len(self.trace) <= trace_count
+                                    or self.trace[-1].get("stationary_verified") is not True
+                                    or self.trace[-1].get("failure_code") != error.code
+                                    or duration >= .48):
+                                raise
+                            # A verified no-effect pulse permits bounded startup identification, not a gain estimate.
+                            fine_probe_durations[direction_key] = min(.48, duration * 2)
+                            last_error = None
+                            continue
                         fine_responses[direction_key] = (speed, np.asarray(evidence["response"]))
                         last_error = None
                         continue

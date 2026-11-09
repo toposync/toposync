@@ -52,6 +52,7 @@ class PanoramaPointJobs:
         live = bool(task and not task.done())
         recovery = job.get("recovery")
         return {**{key: deepcopy(job.get(key)) for key in fields},
+                "resumed_at": (job.get("resumption") or {}).get("started_at"),
                 "current_point_id": (recovery.get("reference", {}).get("point_id", job.get("current_point_id"))
                     if recovery and job["status"] == "recovery_required" else job.get("current_point_id")),
                 "items": [{key: item.get(key) for key in ("point_id", "status", "phase", "error")} for item in job["items"]],

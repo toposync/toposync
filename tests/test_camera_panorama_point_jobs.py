@@ -236,6 +236,18 @@ async def run(worker, job):
     return await worker.wait("camera", job["id"])
 
 
+def test_public_job_reports_latest_resumption_without_rewriting_creation(tmp_path, monkeypatch):
+    worker, _, job, _, _ = setup(tmp_path, monkeypatch)
+    created_at = job["created_at"]
+    assert worker.public(job)["resumed_at"] is None
+    for status in ("running", "completed", "failed"):
+        job["resumption"] = {"id": "attempt", "status": status, "started_at": created_at + 100}
+        public = worker.public(job)
+        assert public["resumed_at"] == created_at + 100
+        assert public["created_at"] == job["created_at"] == created_at
+        assert "resumption" not in public
+
+
 @async_test
 @pytest.mark.parametrize("physical", ["moving", "stopped"])
 async def test_progress_persists_recovery_and_physical_state_once(tmp_path, monkeypatch, physical):

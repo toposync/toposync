@@ -352,6 +352,8 @@ async def test_serial_retarget_keeps_control_capture_and_reference_until_cleanup
             assert coordinator._lock('camera', 'source').locked()
             assert self.scanner.camera.lease
             events.append('aim')
+            self.scanner.checkpoint['navigation_native_selections'] = [{'reason': 'no_advantageous_reference', 'sequence': session.sequence}]
+            self.scanner.checkpoint['navigation_response_invalidations'] = [{'reason': 'view_rotation_exceeded', 'sequence': session.sequence}]
             self.scanner.checkpoint['navigation_observation_timings'] = [
                 {'stage': 'localization', 'commands': self.commands, 'sequence': session.sequence}
             ]
@@ -436,6 +438,9 @@ async def test_serial_retarget_keeps_control_capture_and_reference_until_cleanup
         assert records[1]['observation_timings'] == [
             {'stage': 'localization', 'commands': 1, 'sequence': 2}
         ]
+        assert records[1]['native_selections'] == [{'reason': 'no_advantageous_reference', 'sequence': 2}]
+        assert records[1]['response_invalidations'] == [{'reason': 'view_rotation_exceeded', 'sequence': 2}]
+        assert records[0]['native_selections'][0]['sequence'] == 1
         assert records[0]['result'] is None and records[0]['superseded']
         assert records[0]['elapsed_seconds']['retarget_control_retained']
         assert records[1]['elapsed_seconds']['retarget_stop_continued'] == (change not in {'receipt', 'overlap_stale'})

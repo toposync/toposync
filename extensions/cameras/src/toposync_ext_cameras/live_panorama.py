@@ -861,6 +861,8 @@ class LivePanoramaService:
                         error=getattr(failure, "code", None),
                         trace=navigator.trace,
                         observation_timings=scanner.checkpoint.get("navigation_observation_timings", []),
+                        native_selections=scanner.checkpoint.get("navigation_native_selections", []),
+                        response_invalidations=scanner.checkpoint.get("navigation_response_invalidations", []),
                         elapsed_seconds=timings,
                     ),
                 )

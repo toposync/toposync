@@ -1,4 +1,4 @@
-# Pontos de navegação — preparação em execução, 05/11/2026
+# Pontos de navegação — preparação em execução, 06/11/2026
 
 ## Consumidores de pontos e interesse fixo — validação de software
 
@@ -28,9 +28,11 @@ A → B → C, perda de controle, Stop incerto, resultado tardio e retorno sem i
 A interface usa o idioma selecionado, inclusive nos atalhos e nas recusas da API.
 Cenários de navegador verificam ingress, teclado, toque e sobreposição com os
 estilos reais do produto em telas ampla e pequena.
-Esses testes não certificam latência, enquadramento ou permanência físicos. O aceite
-integrado pelo vivo e pelo pipeline real nas câmeras Frente e Garagem permanece
-pendente; preparo qualificado de presets não substitui esse aceite.
+Esses testes não certificam latência, enquadramento ou permanência físicos.
+O usuário aprovou a precisão e a velocidade da panorâmica ao vivo da Frente em
+uso manual. Essa aprovação não substitui a comparação controlada nem comprova
+o ciclo automático de eventos, que continua pendente. O aceite integrado da
+Garagem também permanece distinto da preparação qualificada de seus pontos.
 
 A descoberta ONVIF distingue capacidades anunciadas, desconhecidas e contraditórias
 de uma validação física. O inventário agrupa presets pelo nó PTZ, preserva espaços
@@ -60,6 +62,26 @@ e permaneceu sem preset. A captura usa o MediaMTX. A comparação de seis destin
 com três repetições continua pendente; esses resultados não certificam cobertura
 nem ganho de velocidade.
 
+Na Garagem, dois pontos absolutos locais foram preparados e verificados sem
+ocupar presets físicos. Um chegou com erro de 0,62 pixel e dispensou correção;
+o outro reduziu o erro de 26,90 para 10,45 pixels com um refinamento visual.
+Os retornos originais foram confirmados. Isso comprova absoluto preparado com
+e sem refinamento, mas não conversão arbitrária de qualquer pixel em coordenada
+ONVIF. Os números usam a análise de 960 pixels e a tolerância de 12 pixels.
+
+A interrupção e a retomada do preparo também foram demonstradas na Garagem:
+a recuperação restaurou a origem, a retomada concluiu somente o ponto pendente
+e preservou o resultado já verificado. Os oito presets do inventário permaneceram
+inalterados. A jornada integral após uma nova panorâmica, a comparação completa
+e a leitura por tecnologia assistiva continuam pendentes.
+
+O catálogo agora conserva vínculos separados para cada panorâmica da mesma fonte,
+inclusive a referência óptica de cada observação. Reconhecer uma candidata não
+remove os pontos qualificados da panorâmica ativa; uma mudança no recurso físico
+invalida todos os vínculos afetados. Centro fora da área fotografada pode ficar
+sem localização, preservando o preset. Esses dois ajustes passaram nos testes
+de software e ainda aguardam validação física na revisão atual.
+
 Um salto nativo sem transição visual reconhecida pode exigir nova observação
 após Stop confirmado. O navegador não reenvia o comando: renova a imagem e mantém
 as verificações de localização, óptica e chegada. O diagnóstico distingue esse
@@ -88,8 +110,8 @@ Preparação e consumidores compartilham o catálogo de referências verificadas
 vinculadas à fonte e à geometria atuais. A posição observada após a chamada
 nativa permanece distinta da posição final refinada. O contrato permite chamar
 um preset sem refinamento mecânico, observando onde ele chegou; essa observação
-não equivale à confirmação do destino solicitado. A interface do vivo e os
-eventos de posição fixa ainda exigem validação integrada própria.
+não equivale à confirmação do destino solicitado. O aceite manual da Frente
+não certifica eventos de posição fixa nem os demais cenários de integração.
 
 Referências sem telemetria óptica podem exigir compatibilidade visual com o
 modelo panorâmico vinculado. Essa política não declara zoom fixo: a imagem

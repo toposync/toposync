@@ -116,7 +116,8 @@ async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_rec
     monkeypatch.setattr(navigation, "select_direct_native_reference", direct)
     monkeypatch.setattr(navigation, "select_native_reference", intermediate)
     camera = SimpleNamespace(bind_reference_destination=AsyncMock())
-    navigator = SimpleNamespace(localizer=SimpleNamespace(model_digest="model"), locate=AsyncMock(return_value={}),
+    navigator = SimpleNamespace(scanner=SimpleNamespace(checkpoint={}),
+                                localizer=SimpleNamespace(model_digest="model"), locate=AsyncMock(return_value={}),
                                 approach_reference=AsyncMock(return_value={"state": "observed"}))
     if mode == "binding_failed":
         camera.bind_reference_destination.side_effect = PanoramaCaptureError("return_binding_changed")
@@ -138,7 +139,12 @@ async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_rec
         purpose = mode if mode in {"approach", "recall"} else "destination"
         navigator.approach_reference.assert_awaited_once_with(reference["destination"],
             reference["ray"] if purpose != "destination" else [0, 0, 1], purpose=purpose)
+    decision = navigator.scanner.checkpoint["navigation_native_selections"][-1]
+    assert decision["candidates"] == 1
+    if mode == "current":
+        assert decision["reason"] == "no_advantageous_reference"
     if mode == "recall":
+        assert decision["reason"] == "explicit_preset_recall"
         navigator.locate.assert_not_awaited()
         direct.assert_not_called()
     if mode in {"arrival_failed", "preset_changed"}:

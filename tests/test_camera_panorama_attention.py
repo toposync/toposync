@@ -63,6 +63,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "metadata_expired", "metadata_control_failure", "metadata_stop_failure", "metadata_combined",
     "prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "cancel_initial_localization",
     "continuous_preparation", "continuous_preparation_cancelled", "cancel_cleanup", "failed_cleanup", "external_cancel_cleanup",
+    "response_direction_only", "response_direction_stop_failure", "response_direction_control_failure",
     "response_cancelled", "response_expired", "response_empty", "response_stop_failure", "response_control_failure",
     "local_preparation", "local_preparation_long", "local_preparation_native", "local_preparation_one_direction", "local_preparation_rejected", "local_preparation_cancelled", "local_preparation_return_failed", "local_preparation_degraded",
     "local_preparation_extension", "local_preparation_extension_degraded", "local_preparation_extension_cancelled",
@@ -171,12 +172,20 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     service._attention_stopped_control = AsyncMock(return_value=True)
     if reuse.startswith("response_"):
         navigator.aim.side_effect = (module.asyncio.CancelledError() if reuse == "response_cancelled"
-            else PanoramaCaptureError("control_lease_lost" if reuse == "response_control_failure"
+            else PanoramaCaptureError("control_lease_lost" if reuse in {"response_control_failure", "response_direction_control_failure"}
                                       else "following_observation_expired"))
         if reuse == "response_empty":
             navigator.response = {}
-        if reuse == "response_stop_failure":
+        if reuse in {"response_stop_failure", "response_direction_stop_failure"}:
             service._attention_stopped_control.return_value = False
+        if reuse.startswith("response_direction_"):
+            camera.discover.return_value = {"source_identity": {"camera_id": "camera", "source_id": "wide"}}
+            from test_camera_panorama_direction_observations import command
+            observations = panorama_navigation.navigation_probe_observations([command(0), command(1)], now=120.)
+            for observation in observations:
+                observation["observed_monotonic"] = time.monotonic() - 10
+            navigator.response = {}
+            navigator.observed_probe_directions.return_value = observations
     if reuse in {"prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "local_preparation_native", "fixed_reference", "fixed_reference_expired"}:
         reference = {"destination": {"kind": "preset", "token": "prepared"}}
         service.native_references = Mock(return_value=[reference])
@@ -193,6 +202,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             navigator.scanner, navigator.localizer = scanner, SimpleNamespace(lens=arrival_lens, model_digest="a" * 64)
             navigator.maximum_commands, navigator.trace, navigator.stable_frame_observer = 64, [], None
             navigator._reserve_command = real_navigator._reserve_command.__get__(navigator)
+            navigator.observe_native_reference = real_navigator.observe_native_reference.__get__(navigator)
             scanner._check, scanner._persist = lambda: None, AsyncMock()
             camera.return_to, camera.verify_return_optical_state = AsyncMock(), AsyncMock()
             reference["destination"]["preserve_zoom"] = True
@@ -431,11 +441,24 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
     if reuse.startswith("response_"):
         with pytest.raises(module.asyncio.CancelledError if reuse == "response_cancelled" else HTTPException):
             await operation
-        retained = reuse in {"response_cancelled", "response_expired"}
+        retained = reuse in {"response_cancelled", "response_expired", "response_direction_only"}
         assert ("camera" in service._attention_responses) is retained
         scanner._confirm_stop.assert_awaited()
         camera.close.assert_awaited_once()
         assert not service._navigation_scanners and not service.busy
+        if reuse == "response_direction_only":
+            cache = service._attention_responses["camera"]
+            assert cache["direction_observations"] == observations
+            assert cache["response"] == {}
+            navigator.commands = 0
+            navigator.aim.side_effect = None
+            await service._visual_operation_with_pinned_reference(None, job, {"ray": [0, 0, 1]},
+                borrowed_control={"lease_id": "next-attention", "fence": 8})
+            assert navigator.prior_probe_observations == observations
+            assert navigator.response == {}
+            assert "response_reused_at" not in job["_attention_navigation_trace"]["preparation"]
+            assert service._attention_responses["camera"]["direction_observations"] == observations
+            return
         if retained:
             cached_at = service._attention_responses["camera"]["observed_monotonic"]
             assert job["stop_confirmed"] is True
@@ -1369,7 +1392,8 @@ async def test_qualification_preserves_starting_view_until_verified_recovery(mon
     scanner._save_original_destination = AsyncMock(side_effect=save_original)
     scanner._restore = AsyncMock(side_effect=restore)
     scanner._confirm_stop = AsyncMock(side_effect=stop)
-    navigator = SimpleNamespace(commands=0, response={}, return_probe_direction=AsyncMock(return_value=-1))
+    navigator = SimpleNamespace(commands=0, response={}, return_probe_direction=AsyncMock(return_value=-1),
+        observed_probe_directions=Mock(return_value=[]))
     destinations = []
 
     async def aim(ray, **kwargs):

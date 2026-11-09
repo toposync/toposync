@@ -84,8 +84,11 @@ def test_paired_directions_reuse_existing_selector_without_importing_gain(exact)
     observations = navigation_probe_observations(records, now=120.0)
     assert len(observations) == 2
     target = _rotation_basis(np.eye(3)) @ np.array([0.0, 0.05, 1.0])
-    assert reference_probe_direction("tilt", target, np.eye(3), observations) == -1
-    assert reference_probe_direction("tilt", target, np.eye(3), observations[:1]) is None
+    diagnostic = {}
+    assert reference_probe_direction("tilt", target, np.eye(3), observations, diagnostics=diagnostic) == -1
+    assert diagnostic["reason"] == "qualified_direction" and diagnostic["votes"] == 2
+    assert reference_probe_direction("tilt", target, np.eye(3), observations[:1], diagnostics=diagnostic) is None
+    assert diagnostic["reason"] == "insufficient_observations" and diagnostic["votes"] == 1
     assert all("response" not in item for item in observations)
     records[0]["response_after"]["rotation_matrix"][0][0] = 123.0
     assert observations[0]["after_rotation"][0][0] != 123.0
@@ -255,7 +258,9 @@ def test_contradictory_observations_keep_default_probe_direction():
     observations = navigation_probe_observations(records, now=120.0)
     assert len(observations) == 2
     target = _rotation_basis(np.eye(3)) @ np.array([0.0, 0.05, 1.0])
-    assert reference_probe_direction("tilt", target, np.eye(3), observations) is None
+    diagnostic = {}
+    assert reference_probe_direction("tilt", target, np.eye(3), observations, diagnostics=diagnostic) is None
+    assert diagnostic["reason"] == "contradictory_observations"
 
 
 @pytest.mark.parametrize(

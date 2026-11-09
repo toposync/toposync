@@ -1947,3 +1947,17 @@ permanência ou prioridade. O mapeamento aplicado da Frente continua rejeitado
 por `panorama_reference_invalid`, sem qualificação de atenção. Os timestamps
 físicos das capturas não foram verificados; o buffer de requisições do navegador
 foi truncado, preservando-se os resultados do serviço, replays e imagens.
+
+## Sondagens direcionais — validação de software, 07/11/2026
+
+A atenção conserva observações direcionais qualificadas mesmo quando o ganho
+do motor deixou de estar disponível. O reaproveitamento não importa um ganho
+a partir dessas observações nem renova sua idade; preserva os vínculos, limites
+e confirmações de parada existentes. Falhas de controle ou parada impedem
+a retenção. Os registros explicam sondagem, direção, reaproveitamento e seleção
+de aproximação nativa. Os campos são aditivos e não alteram a política de presets.
+
+A regressão reproduziu a perda de direção sem ganho e passou após a correção.
+Os testes focados de atenção, navegação, direção e catálogo somaram 1.349 casos
+aprovados. Ganho de tempo e redução de inversões ainda exigem comparação física;
+essa validação não amplia cobertura nem certifica precisão mecânica.

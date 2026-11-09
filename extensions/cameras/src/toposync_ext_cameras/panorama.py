@@ -1735,6 +1735,12 @@ class PanoramaService:
             cached = getattr(self, "_attention_responses", {}).get(job["camera_id"], {})
             cached_current = (cached.get("binding") == navigation_binding and cached.get("job_binding") == metadata_binding
                 and 0 <= time.monotonic() - cached.get("observed_monotonic", 0) <= 300)
+            scanner.checkpoint["navigation_response_reuse"] = {
+                "reason": ("missing" if not cached else "binding_changed"
+                    if cached.get("binding") != navigation_binding or cached.get("job_binding") != metadata_binding
+                    else "expired" if not cached_current else "eligible"),
+                "gain_reused": False,
+            }
             identity = scanner.capabilities.get("source_identity") or {}
             prior_directions = (cached.get("direction_observations", []) if cached_current
                 and identity.get("camera_id") == job["camera_id"] and identity.get("source_id") == job["source_id"] else [])
@@ -1834,10 +1840,11 @@ class PanoramaService:
 
                 if borrowed_control is not None or qualification_home is not None:
                     response_binding = navigation_binding
-                    if borrowed_control is not None and cached_current:
+                    if borrowed_control is not None and cached_current and cached.get("response", {}).get("response"):
                         for name in response_fields:
                             setattr(navigator, name, copy.deepcopy(cached["response"].get(name, {})))
                         response_observed = cached["observed_monotonic"]
+                        scanner.checkpoint["navigation_response_reuse"]["gain_reused"] = True
                         prepared("response_reused")
                 if qualification_home is not None:
                     stages = []
@@ -2051,19 +2058,32 @@ class PanoramaService:
                     # Losing the target does not invalidate a measured motor response after confirmed Stop.
                     if (not job.get("stop_confirmed") or (response_preparation is not None and failure_code is not None)
                             or failure_code not in {None, "capture_cancelled", "following_observation_expired", "attention_interest_expired"}):
+                        scanner.checkpoint["navigation_response_retention"] = {
+                            "reason": "stop_unconfirmed" if not job.get("stop_confirmed") else failure_code,
+                            "retained": False,
+                        }
                         getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
                         job.pop("_attention_probe_starts", None)
                     elif (navigator is not None and (borrowed_control is not None or qualification_home is not None)
-                            and getattr(navigator, "commands", 0) > 0 and getattr(navigator, "response", None)):
+                            and getattr(navigator, "commands", 0) > 0):
+                        directions = navigator.observed_probe_directions()
+                        has_response = bool(navigator.response)
+                        scanner.checkpoint["navigation_response_retention"] = {
+                            "reason": "qualified_response" if has_response else "direction_only" if directions else "no_qualified_evidence",
+                            "retained": has_response or bool(directions),
+                            "direction_count": len(directions),
+                        }
                         # shortcut: reuse expires after five minutes; longer reuse needs a durable actuator calibration.
                         self._attention_responses[job["camera_id"]] = {
                             "binding": response_binding, "job_binding": copy.deepcopy(metadata_binding),
                             "observed_monotonic": response_observed or time.monotonic(),
-                            "response": {name: copy.deepcopy(getattr(navigator, name)) for name in response_fields},
-                            "direction_observations": navigator.observed_probe_directions(),
+                            "response": {name: copy.deepcopy(getattr(navigator, name)) for name in response_fields} if has_response else {},
+                            "direction_observations": directions,
                             "bidirectional_axes": [axis for axis in navigator.response
                                 if navigator._bidirectional_response_qualified(axis)],
                         }
+                        if not has_response and not directions:
+                            self._attention_responses.pop(job["camera_id"], None)
                         starts = getattr(navigator, "observed_probe_starts", lambda: [])()
                         if starts:
                             previous = job.get("_attention_probe_starts") or {}
@@ -2089,7 +2109,8 @@ class PanoramaService:
                         "can_return": bool((return_checkpoint.get("return") or return_checkpoint.get("visual_original_ray") or return_checkpoint.get("pending_returns")) and return_checkpoint.get("initial_path"))}
                     if borrowed_control is not None:
                         job["_attention_navigation_trace"] = {key: scanner.checkpoint.get(key, [])
-                            for key in ("navigation_commands", "navigation_observation_timings", "navigation_target_observations", "navigation_motion_observations", "navigation_prediction_attempts")}
+                            for key in ("navigation_commands", "navigation_observation_timings", "navigation_target_observations", "navigation_motion_observations", "navigation_prediction_attempts", "navigation_response_reuse",
+                                        "navigation_response_retention", "navigation_native_selections", "navigation_response_invalidations")}
                         job["_attention_navigation_trace"].update(preparation=preparation,
                             diagnostics=copy.deepcopy(scanner.checkpoint.get("diagnostics", {})),
                             final_arrival_observation=copy.deepcopy(scanner.checkpoint.get("final_arrival_observation")),
@@ -2963,23 +2984,33 @@ class PanoramaService:
             return self.native_references(camera_id, source_id, binding, source=source)
 
         references = await current_references()
+        selection = {"reason": "no_prepared_references", "candidates": len(references)}
+        checkpoint = getattr(getattr(navigator, "scanner", None), "checkpoint", None)
+        if isinstance(checkpoint, dict):
+            checkpoint["navigation_native_selections"] = [
+                *checkpoint.get("navigation_native_selections", []), selection][-16:]
         if point_id is not None:
             reference = next((item for item in references if item["id"] == point_id
                               and item["revision"] == point_revision and item["destination"]["kind"] == "preset"), None)
             if reference is None:
+                selection["reason"] = "requested_point_unavailable"
                 raise _error("navigation_point_changed", "O ponto mudou ou precisa ser revalidado. Atualize a panorâmica.")
             reference_ray, purpose = reference["ray"], "recall"
+            selection["reason"] = "explicit_preset_recall"
         else:
             if not references:
                 return None
             departure = await navigator.locate()
             reference = select_direct_native_reference(navigator.localizer, ray, references, departure)
             reference_ray, purpose = ray, "destination"
+            selection["reason"] = "qualified_native_destination"
             if reference is None:
-                reference = select_native_reference(navigator.localizer, departure, ray, references)
+                selection["reason"] = "no_advantageous_reference"
+                reference = select_native_reference(navigator.localizer, departure, ray, references, diagnostics=selection)
                 if reference is None:
                     return None
                 reference_ray, purpose = reference["ray"], "approach"
+        selection.update(point_id=reference.get("id"), purpose=purpose)
         try:
             await camera.bind_reference_destination(reference["destination"], visual_model_sha256=navigator.localizer.model_digest)
             # Binding can await device metadata; a changed point cannot authorize the later recall.

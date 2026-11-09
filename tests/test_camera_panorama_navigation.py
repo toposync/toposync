@@ -78,8 +78,15 @@ def test_native_selection_shortens_geometry_without_motor_units(case):
         lens={"width": 100, "height": 80, "fx": 100, "fy": 100, "cx": 49.5, "cy": 39.5, "distortion": []},
         target_reference=lambda ray: None if case == "unsupported" else {"id": "reference"},
     )
-    selected = select_native_reference(localizer, {"rotation_matrix": rotation(0)}, target, [record])
+    diagnostic = {}
+    selected = select_native_reference(localizer, {"rotation_matrix": rotation(0)}, target, [record], diagnostics=diagnostic)
     assert (selected is record) == (case == "useful")
+    assert diagnostic["reason"] == ("useful_native_approach" if case == "useful" else
+        "target_reference_unavailable" if case == "unsupported" else "no_advantageous_reference")
+    if case in {"nearby", "behind", "minor_gain"}:
+        assert diagnostic["insufficient_gain"] == 1
+    if case in {"nan", "wrong_rotation"}:
+        assert diagnostic["invalid_geometry"] == 1
 
 
 @pytest.mark.parametrize("width", [640, 3840])
@@ -4182,7 +4189,7 @@ def test_coarse_command_replans_current_target_without_dispatching_changed_comma
     latest /= np.linalg.norm(latest)
     target = [first]
     monkeypatch.setattr(navigation, 'reference_probe_direction',
-        lambda axis, ray, rotation, observations: None if change == 'unqualified_direction'
+        lambda axis, ray, rotation, observations, **kwargs: None if change == 'unqualified_direction'
         else (1 if ray[1 if axis == 'pan' else 2] > 0 else -1))
 
     class Dispatched(Exception):

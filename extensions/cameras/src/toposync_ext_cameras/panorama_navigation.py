@@ -269,34 +269,47 @@ def navigation_probe_observations(commands: list, *, now: float) -> list:
     return [item for item in observations if item["command_id"] not in duplicates]
 
 
-def reference_probe_direction(axis: str, target: np.ndarray, rotation: np.ndarray, observations: list) -> int | None:
+def reference_probe_direction(axis: str, target: np.ndarray, rotation: np.ndarray, observations: list,
+                              *, diagnostics: dict | None = None) -> int | None:
     """Two nearby observed commands may choose a probe sign, not its duration."""
+    diagnostic = diagnostics if diagnostics is not None else {}
+    diagnostic.update(reason="insufficient_observations", axis=axis, candidates=0, distant=0, ambiguous=0, votes=0)
     rotation = _rotation_basis(rotation)
     local = rotation.T @ target
     if local.shape != (3,) or not np.isfinite(local).all() or local[2] <= .1:
+        diagnostic["reason"] = "target_not_locally_visible"
         return None
     error = np.arctan2(local[:2], local[2])
     votes = {}
     for item in observations:
         if item.get("axis") != axis:
             continue
+        diagnostic["candidates"] += 1
         first, last = np.asarray(item["before_rotation"]), np.asarray(item["after_rotation"])
         if any(np.arccos(np.clip((np.trace(reference.T @ rotation) - 1) / 2, -1, 1)) > np.radians(MAXIMUM_RESPONSE_VIEW_CHANGE_DEGREES)
                for reference in (first, last)):
+            diagnostic["distant"] += 1
             continue
         change = first.T @ last
         vector = np.array([change[2, 1] - change[1, 2], change[0, 2] - change[2, 0], change[1, 0] - change[0, 1]])
         norm = np.linalg.norm(vector)
         if not np.isfinite(norm) or norm < 1e-6:
+            diagnostic["ambiguous"] += 1
             continue
         derivative = -np.cross(vector / norm * item["direction"], local)
         angular = (local[2] * derivative[:2] - local[:2] * derivative[2]) / (local[:2] ** 2 + local[2] ** 2)
         dot = float(error @ angular)
         # An almost perpendicular response cannot reliably select a direction.
         if abs(dot) <= .2 * np.linalg.norm(error) * np.linalg.norm(angular) or abs(dot) < 1e-6:
+            diagnostic["ambiguous"] += 1
             continue
         votes[item["command_id"]] = -1 if dot > 0 else 1
-    return next(iter(votes.values())) if len(votes) >= 2 and len(set(votes.values())) == 1 else None
+    direction = next(iter(votes.values())) if len(votes) >= 2 and len(set(votes.values())) == 1 else None
+    diagnostic.update(votes=len(votes), reason="qualified_direction" if direction is not None
+        else "contradictory_observations" if len(set(votes.values())) > 1
+        else "view_changed" if diagnostic["distant"] and not votes
+        else "ambiguous_response" if diagnostic["ambiguous"] and not votes else "insufficient_observations")
+    return direction
 
 
 def _supported_navigation_pulse_limit(amount: float, matching: dict[str, Any]) -> float | None:
@@ -1036,13 +1049,18 @@ def select_direct_native_reference(localizer: Any, ray: Any, references: list[di
     return selected
 
 
-def select_native_reference(localizer: Any, located: dict, ray: Any, references: list[dict]) -> dict | None:
+def select_native_reference(localizer: Any, located: dict, ray: Any, references: list[dict],
+                            *, diagnostics: dict | None = None) -> dict | None:
     """Choose useful native travel in panorama rays, never motor coordinates."""
     target = np.asarray(ray, dtype=float)
     current = _rotation_basis(located["rotation_matrix"])[:, 2]
     distance = float(np.arccos(np.clip(current @ target, -1, 1)))
+    diagnostic = diagnostics if diagnostics is not None else {}
+    diagnostic.update(reason="no_advantageous_reference", current_distance_radians=distance,
+                      candidates=len(references), insufficient_gain=0, unavailable_path=0, invalid_geometry=0)
     target_reference = localizer.target_reference(target)
     if target_reference is None:
+        diagnostic["reason"] = "target_reference_unavailable"
         return None
     selected, best = None, distance
     for record in references:
@@ -1052,21 +1070,28 @@ def select_native_reference(localizer: Any, located: dict, ray: Any, references:
             if (centre.shape != (3,) or not np.isfinite(centre).all()
                     or abs(np.linalg.norm(centre) - 1) > 1e-6
                     or np.linalg.norm(rotation[:, 2] - centre) > 1e-6):
+                diagnostic["invalid_geometry"] += 1
                 continue
             remaining = float(np.arccos(np.clip(centre @ target, -1, 1)))
             # The native point must remove most of the travel, with a useful
             # angular gain. Nearby clicks retain proportional visual control.
             if remaining >= min(best, distance * .5) or distance - remaining < np.radians(2):
+                diagnostic["insufficient_gain"] += 1
                 continue
             anchor = localizer.target_reference(centre)
             if anchor is None:
+                diagnostic["unavailable_path"] += 1
                 continue
             if (ray_to_image_pixel(target, localizer.lens, rotation_matrix=record["rotation_matrix"]) is None
                     and reference_path(localizer, anchor["id"], target_reference["id"]) is None):
+                diagnostic["unavailable_path"] += 1
                 continue
         except (KeyError, ValueError, TypeError):
+            diagnostic["invalid_geometry"] += 1
             continue
         selected, best = record, remaining
+    if selected is not None:
+        diagnostic.update(reason="useful_native_approach", remaining_distance_radians=best)
     return selected
 
 
@@ -2269,9 +2294,11 @@ class VisualNavigator:
             and (((item.get("capture_instance"), item.get("generation")) == current[:2]
                   and type(item.get("after_sequence")) is int and item["after_sequence"] <= current[2])
                  or ((item.get("capture_instance"), item.get("generation")) != current[:2] and relocalized))]
+        self.last_probe_direction_decision = {"retained_observations": len(observed)}
         return reference_probe_direction(
             axis, np.asarray(target), np.asarray(located["rotation_matrix"]),
             getattr(self.localizer, "probe_observations", []) + observed,
+            diagnostics=self.last_probe_direction_decision,
         )
 
     async def return_probe_direction(self, axis: str, frame: dict, matching: dict) -> int | None:
@@ -2937,6 +2964,8 @@ class VisualNavigator:
                 "speed": pulse_speed,
                 "fine_response_qualified": fine_response_qualified,
                 "reference_probe_direction": probe_direction if missing else None,
+                "probe_reason": ("missing_axis_response" if missing else "unmeasured_direction" if direction_probe else None),
+                "probe_direction_decision": deepcopy(getattr(self, "last_probe_direction_decision", {})) if missing else None,
                 "automatic_approach": bool(missing and predicted is not None and not near),
                 "response_direction": direction_key[1],
                 "stationary_duration_seconds": self.stationary_durations.get(direction_key),

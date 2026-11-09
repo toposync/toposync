@@ -15,6 +15,7 @@ from typing import Any
 
 from .navigation_points import NavigationPointError, created_resource_destination
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
+from .panorama_native_coordinates import qualified_native_observation
 from .panorama_navigation import (
     VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, _ExpiredQualifiedFrame,
     select_direct_native_reference, select_native_reference, validate_reference_visual_optics,
@@ -359,6 +360,10 @@ class PanoramaPointJobs:
             arrival = await navigator.approach_reference(destination, ray)
         if arrival.get("verified") is not True or scanner.physical_state != "stopped":
             raise PanoramaCaptureError("visual_aim_unverified")
+        native_before = await self._native_position(camera, scanner)
+        previous_frame = scanner.last_frame
+        if native_before is not None:
+            scanner.last_frame = await scanner.refresh_stopped_frame()
         for attempt in range(2):
             located = await navigator.locate()
             try:
@@ -372,6 +377,14 @@ class PanoramaPointJobs:
         final_error = (final_measurement or {}).get("center_error_pixels")
         if type(final_error) not in (int, float) or not math.isfinite(final_error) or not 0 <= final_error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             raise PanoramaCaptureError("visual_aim_unverified")
+        native_observation = None
+        if native_before is not None:
+            native_after = await self._native_position(camera, scanner)
+            if native_after is not None:
+                native_observation = qualified_native_observation(
+                    before=native_before, after=native_after, previous_frame=previous_frame,
+                    frame=scanner.last_frame, located=located, physical_state=scanner.physical_state,
+                    now=time.monotonic())
         await self._binding(job)
         scanner._check()
         evidence = {**arrival, "physical_state": "stopped", "departure_observed": True,
@@ -379,8 +392,30 @@ class PanoramaPointJobs:
                     "observed_rotation_matrix": deepcopy(located["rotation_matrix"]),
                     "observed_lens": deepcopy(navigator.localizer.lens),
                     "final_observation_measurement": final_measurement}
+        if native_observation is not None:
+            evidence["native_pose_image_observation"] = native_observation
         self.store.confirm_binding(camera_id, job_id, point_id, expected_revision=self.get(camera_id, job_id)["revision"],
                                    position=position, destination=destination, evidence=evidence)
+
+    @staticmethod
+    async def _native_position(camera: Any, scanner: _Scan) -> dict | None:
+        advertised = (getattr(camera, "_capabilities", None) or {}).get("position") or {}
+        if (not advertised.get("pan_tilt_space")
+                or any(type(advertised.get(axis)) not in (int, float)
+                       or not math.isfinite(advertised[axis]) for axis in ("pan", "tilt"))):
+            return None
+        scanner._check()
+        try:
+            position = await camera.position()
+        except PanoramaCaptureError as error:
+            if error.code != "position_unavailable":
+                raise
+            # Missing optional telemetry must not hide a lost lease or cancellation.
+            await camera._guard()
+            scanner._check()
+            return None
+        scanner._check()
+        return position
 
     @staticmethod
     async def _depart(scanner: _Scan, navigator: VisualNavigator, ray: list[float]) -> dict:

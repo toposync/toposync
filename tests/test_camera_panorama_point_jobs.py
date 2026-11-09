@@ -600,6 +600,71 @@ async def test_ambiguous_initial_match_never_moves_or_creates(tmp_path, monkeypa
     assert not world["returns"] and not world["creates"] and not world["departures"]
 
 
+@pytest.mark.parametrize("failure", [None, "unavailable", "lease_lost", "cancelled", "changed_position", "generation"])
+@async_test
+async def test_preparation_records_only_bracketed_native_pose_and_keeps_lease_checks(tmp_path, monkeypatch, failure):
+    import time
+
+    worker, store, job, points, world = setup(tmp_path, monkeypatch, kind="recognize")
+    monkeypatch.setattr(Camera, "_capabilities", {"position": {"pan": .1, "tilt": .2, "pan_tilt_space": "native"}}, raising=False)
+    calls = []
+
+    async def position(camera):
+        started = time.monotonic()
+        calls.append(started)
+        if len(calls) == 2 and failure in {"unavailable", "lease_lost", "cancelled"}:
+            raise PanoramaCaptureError("position_unavailable")
+        observed = time.monotonic()
+        return {"pan": .3 if len(calls) == 2 and failure == "changed_position" else .1,
+                "tilt": .2, "zoom": None, "pan_tilt_space": "native", "zoom_space": "",
+                "move_status": "IDLE", "error": "", "observed_monotonic": observed,
+                "position_provenance": {"pan_tilt": {"source": "ONVIF.GetStatus", "space": "native",
+                    "started_monotonic": started, "observed_monotonic": observed}}}
+
+    async def guard(camera):
+        if failure == "lease_lost":
+            raise PanoramaCaptureError("ptz_lease_lost")
+        if failure == "cancelled":
+            raise _Stopped
+        camera.dispatch_guard()
+
+    original_init = Scan.__init__
+
+    def initialize(scanner, *args, **kwargs):
+        original_init(scanner, *args, **kwargs)
+        scanner.last_frame.update(capture_instance="decoder", generation=1, sequence=1,
+                                  received_monotonic=time.monotonic(), capture_evidence={"frame": 1})
+
+    async def refresh(scanner):
+        return {**scanner.last_frame, "sequence": 2, "generation": 2 if failure == "generation" else 1,
+                "received_monotonic": time.monotonic(), "capture_evidence": {"frame": 2}}
+
+    original_locate = Navigator.locate
+
+    async def locate(navigator):
+        return {**await original_locate(navigator),
+                "capture_evidence": deepcopy(navigator.scanner.last_frame["capture_evidence"])}
+
+    monkeypatch.setattr(Camera, "position", position, raising=False)
+    monkeypatch.setattr(Camera, "_guard", guard, raising=False)
+    monkeypatch.setattr(Scan, "__init__", initialize)
+    monkeypatch.setattr(Scan, "refresh_stopped_frame", refresh, raising=False)
+    monkeypatch.setattr(Navigator, "locate", locate)
+    result = await run(worker, job)
+    assert len(calls) == 2
+    point = store.snapshot("camera")["points"][points[0]["id"]]
+    if failure in {"lease_lost", "cancelled"}:
+        assert result["status"] != "completed"
+        assert not point["bindings"]
+    else:
+        assert result["status"] == "completed", result
+        evidence = point["bindings"]["main"]["evidence"]
+        assert ("native_pose_image_observation" in evidence) == (failure is None)
+        if failure is None:
+            assert evidence["native_pose_image_observation"]["qualified"] is True
+    assert len(world["returns"]) == 3
+
+
 @async_test
 async def test_old_stop_and_dispatch_guard_cannot_reach_a_successor_session(tmp_path, monkeypatch):
     worker, store, job, points, world = setup(tmp_path, monkeypatch)

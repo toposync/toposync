@@ -295,8 +295,8 @@ def test_confirmation_requires_return_and_keeps_native_and_refined_errors(tmp_pa
     ready = state["points"][point["id"]]
     assert ready["origin"] == "toposync_created" and ready["ownership"] == "toposync"
     assert ready["destination"] == destination
-    assert ready["bindings"]["main"]["evidence"]["native_measurement"]["center_error_pixels"] == 24
-    assert ready["bindings"]["main"]["evidence"]["measurement"]["center_error_pixels"] == 2
+    assert ready["bindings"]["main"][binding()["artifact_id"]]["evidence"]["native_measurement"]["center_error_pixels"] == 24
+    assert ready["bindings"]["main"][binding()["artifact_id"]]["evidence"]["measurement"]["center_error_pixels"] == 2
     assert sum((item.get("resource") or {}).get("token") == "2" for item in state["points"].values()) == 1
     complete = store.update_job("camera", job["id"], expected_revision=confirmed["revision"],
                                status="completed", phase="complete", physical_state="stopped")
@@ -348,10 +348,10 @@ def test_recognizing_external_preset_does_not_grant_ownership(tmp_path):
     point = store.snapshot("camera")["points"][identifier]
     assert point["origin"] == "camera_existing" and point["ownership"] == "external"
     same = store.invalidate_bindings("camera", "main", binding())
-    assert same["points"][identifier]["bindings"]["main"]["status"] == "ready"
+    assert same["points"][identifier]["bindings"]["main"][binding()["artifact_id"]]["status"] == "ready"
     changed = store.invalidate_bindings("camera", "main", binding(geometry={"model_digest": "different"}))
     assert changed["points"][identifier]["resource"] == point["resource"]
-    assert changed["points"][identifier]["bindings"]["main"]["status"] == "needs_revalidation"
+    assert changed["points"][identifier]["bindings"]["main"][binding()["artifact_id"]]["status"] == "needs_revalidation"
 
 
 def test_missing_then_reused_token_does_not_keep_owned_identity(tmp_path):
@@ -364,7 +364,7 @@ def test_missing_then_reused_token_does_not_keep_owned_identity(tmp_path):
     state = store.merge_inventory("camera", [node(inventory)])
     point = state["points"][points[0]["id"]]
     assert point["ownership"] == "external" and point["destination"] is None
-    assert point["bindings"]["main"]["status"] == "needs_revalidation"
+    assert point["bindings"]["main"][binding()["artifact_id"]]["status"] == "needs_revalidation"
 
 
 def test_cannot_complete_pending_items_or_continue_after_stop_requested(tmp_path):
@@ -451,6 +451,41 @@ def test_confirmation_cannot_change_the_frozen_target(tmp_path):
             destination={"kind": "absolute", "pan": .1, "tilt": -.2, "space": "space"})
 
 
+@pytest.mark.parametrize("visual_optics", [False, True])
+def test_candidate_preserves_active_observation_and_qualifies_its_own_optics(tmp_path, visual_optics):
+    store = NavigationPointStore(tmp_path)
+    state = store.merge_inventory("camera", [node()])
+    identifier = next(iter(state["points"]))
+    contexts = [binding(), binding(artifact_id="b" * 32, geometry={"model_digest": "candidate"})]
+    destinations = []
+    for index, context in enumerate(contexts):
+        destination = {"kind": "preset", "preset_token": "1", "preset_name": "Existing", "preserve_zoom": True}
+        if visual_optics:
+            destination["optical_validation"] = {"mode": "visual_model", "model_sha256": ("a" if index == 0 else "b") * 64}
+        destinations.append(destination)
+        job = store.create_job("camera", "main", expected_revision=store.snapshot("camera")["revision"],
+            idempotency_key=f"recognize-{index}", kind="recognize", binding=context, point_ids=[identifier])
+        job = store.update_job("camera", job["id"], expected_revision=job["revision"],
+            status="running", phase="visiting", physical_state="stopped")
+        job = store.update_item("camera", job["id"], identifier, expected_revision=job["revision"],
+            status="running", phase="visiting")
+        job = store.confirm_binding("camera", job["id"], identifier, expected_revision=job["revision"],
+            position=position(draft(identifier)), destination=destination,
+            evidence=evidence(native_rotation_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
+        store.update_job("camera", job["id"], expected_revision=job["revision"],
+            status="completed", phase="complete", physical_state="stopped")
+
+    for context, destination in zip(contexts, destinations):
+        references = store.prepared_references("camera", "main", context)
+        assert len(references) == 1 and references[0]["destination"] == destination
+    candidate_reference = store.prepared_references("camera", "main", contexts[1])[0]
+    assert store.invalidate_reference(candidate_reference, "visual_correction_diverged")
+    assert len(store.prepared_references("camera", "main", contexts[0])) == 1
+    assert store.prepared_references("camera", "main", contexts[1]) == []
+    store.merge_inventory("camera", [node(presets=[{"token": "1", "name": "Changed externally"}])])
+    assert all(store.prepared_references("camera", "main", context) == [] for context in contexts)
+
+
 def test_replacing_destination_invalidates_other_source_bindings(tmp_path):
     store, points, job = setup_job(tmp_path, persistence="absolute")
     point = points[0]
@@ -471,8 +506,8 @@ def test_replacing_destination_invalidates_other_source_bindings(tmp_path):
     store.confirm_binding("camera", next_job["id"], point["id"], expected_revision=next_job["revision"],
         position=position(other), evidence=evidence(), destination={"kind": "absolute", "pan": .5, "tilt": 0, "space": "space"})
     saved = store.snapshot("camera")["points"][point["id"]]
-    assert saved["bindings"]["main"]["status"] == "needs_revalidation"
-    assert saved["bindings"]["zoom"]["status"] == "ready"
+    assert saved["bindings"]["main"][binding()["artifact_id"]]["status"] == "needs_revalidation"
+    assert saved["bindings"]["zoom"][binding()["artifact_id"]]["status"] == "ready"
 
 
 def test_restart_with_unknown_motion_blocks_a_new_job_even_without_creation(tmp_path):
@@ -565,7 +600,7 @@ def test_prepared_references_are_read_only_and_bound_to_observed_pose(tmp_path, 
                                             native_rotation_matrix=rotation))
     state = store.snapshot("camera")
     saved = state["points"][point["id"]]
-    linked = saved["bindings"]["main"]
+    linked = saved["bindings"]["main"][binding()["artifact_id"]]
     requested = binding()
     source = "main"
     if fault == "source":
@@ -585,7 +620,7 @@ def test_prepared_references_are_read_only_and_bound_to_observed_pose(tmp_path, 
     elif fault == "rotation":
         linked["evidence"]["native_rotation_matrix"] = [[0, 0, 0]] * 3
     elif fault == "visual":
-        saved["destination"]["kind"] = "visual"
+        linked["destination"]["kind"] = "visual"
     elif fault == "unobserved":
         linked["evidence"]["state"] = "pending"
     elif fault == "moving":
@@ -595,7 +630,7 @@ def test_prepared_references_are_read_only_and_bound_to_observed_pose(tmp_path, 
     elif fault == "measurement":
         linked["evidence"]["measurement"] = []
     elif fault == "optics":
-        saved["destination"]["preserve_zoom"] = False
+        linked["destination"]["preserve_zoom"] = False
     store._write(state)
     before = store.snapshot("camera")
     references = store.prepared_references("camera", source, requested)
@@ -627,9 +662,9 @@ def test_reference_invalidation_is_source_local_and_rejects_stale_failure(tmp_pa
     if changed == "revision":
         saved["revision"] += 1
     elif changed == "binding":
-        saved["bindings"]["main"]["geometry"] = {"model_digest": "new"}
+        saved["bindings"]["main"][binding()["artifact_id"]]["geometry"] = {"model_digest": "new"}
     elif changed == "destination":
-        saved["destination"]["preset_token"] = "new"
+        saved["bindings"]["main"][binding()["artifact_id"]]["destination"]["preset_token"] = "new"
     store._write(state)
     before = store.snapshot("camera")
     assert store.invalidate_reference(reference, "visual_native_reference_unconfirmed") is (changed is None)
@@ -638,7 +673,7 @@ def test_reference_invalidation_is_source_local_and_rejects_stale_failure(tmp_pa
         assert after == before
     else:
         updated = after["points"][point["id"]]
-        assert updated["bindings"]["main"]["status"] == "needs_revalidation"
+        assert updated["bindings"]["main"][binding()["artifact_id"]]["status"] == "needs_revalidation"
         assert updated["bindings"]["other"] == before["points"][point["id"]]["bindings"]["other"]
         assert updated["status"] == "ready"
         assert updated["ownership"] == saved["ownership"]
@@ -653,9 +688,9 @@ def test_estimates_preserve_observed_bindings_and_active_preparation(tmp_path, e
     point = next(iter(state["points"].values()))
     context = binding()
     if existing in {"ready", "other_geometry"}:
-        point["bindings"]["main"] = {**context, "u": .25, "v": .5, "ray": [0, 0, 1],
+        point["bindings"].setdefault("main", {})[binding()["artifact_id"]] = {**context, "u": .25, "v": .5, "ray": [0, 0, 1],
                                      "status": "ready", "evidence": evidence()}
-        if existing == "other_geometry": point["bindings"]["main"]["artifact_id"] = "f" * 32
+        if existing == "other_geometry": point["bindings"]["main"][binding()["artifact_id"]]["artifact_id"] = "f" * 32
         store._write(state)
     if existing == "running":
         store.create_job("camera", "main", expected_revision=state["revision"], binding=context,
@@ -669,7 +704,7 @@ def test_estimates_preserve_observed_bindings_and_active_preparation(tmp_path, e
         assert after == before
     else:
         result = after["points"][point["id"]]
-        assert result["bindings"]["main"]["status"] == "estimated"
+        assert result["bindings"]["main"][binding()["artifact_id"]]["status"] == "estimated"
         assert result["resource"] == point["resource"] and result["ownership"] == "external"
         assert result["destination"] is None
         assert not store.prepared_references("camera", "main", context)

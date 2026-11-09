@@ -53,10 +53,11 @@ def test_navigation_consumes_current_source_catalog_only(tmp_path, fault):
         "id": body.preparation_id, "revision": 1, "status": "ready", "profile_tokens": ["profile"],
         "resource": {"present": True},
         "destination": {"kind": "preset", "preset_token": "private", "preserve_zoom": True},
-        "bindings": {"main": {**bound, "status": "ready", "evidence": {
+        "bindings": {"main": {bound["artifact_id"]: {**bound, "status": "ready",
+            "destination": {"kind": "preset", "preset_token": "private", "preserve_zoom": True}, "evidence": {
             "state": "observed", "physical_state": "stopped", "departure_observed": True,
             "return_observed": True, "measurement": {"center_error_pixels": 2},
-            "native_rotation_matrix": np.eye(3).tolist()}}}}
+            "native_rotation_matrix": np.eye(3).tolist()}}}}}
     if fault == "legacy_only":
         service._atomic(path, {"status": "ready", **deepcopy(state["points"][body.preparation_id])})
         state["points"].clear()

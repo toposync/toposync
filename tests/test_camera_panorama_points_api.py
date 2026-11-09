@@ -209,7 +209,7 @@ def test_native_estimates_are_display_only_and_never_become_prepared_references(
             linked = {**context, "u": .5, "v": .5, "ray": [0, 0, 1], "status": "ready", "evidence": measured}
             if failure == "geometry": linked["artifact_revision"] = 2
             point.update(id=point_id, status="ready", resource=None, ownership="none", origin="local_position",
-                         bindings={"main": linked}, destination={"kind": "absolute", "pan": observation["pan"],
+                         bindings={"main": {context["artifact_id"]: linked}}, destination={"kind": "absolute", "pan": observation["pan"],
                          "tilt": observation["tilt"], "space": "native", "preserve_zoom": True})
             state["points"][point_id] = point
         service.store._write(state)
@@ -227,7 +227,7 @@ def test_native_estimates_are_display_only_and_never_become_prepared_references(
         if failure is None:
             assert item["status"] == "needs_revalidation"
             invalidated = service.store.snapshot("camera")
-            invalidated["points"][identifier]["bindings"]["main"]["status"] = "needs_revalidation"
+            invalidated["points"][identifier]["bindings"]["main"][context["artifact_id"]]["status"] = "needs_revalidation"
             visible = next(value for value in service.public(invalidated, source, artifact)["points"] if value["id"] == identifier)
             assert visible["estimated"] and not visible["eligible"]
             renamed = client.put(BASE, json=draft(expected_revision=catalog["revision"], points=[
@@ -316,15 +316,18 @@ def test_recognizing_preset_updates_only_its_observed_draft_position(tmp_path, d
         elif draft_state == "other_geometry":
             state["drafts"]["main"]["binding"]["geometry"]["model_digest"] = "other"
         before = deepcopy(state["drafts"]["main"])
-        first_item = next(iter(state["jobs"].values()))["items"][0]
+        previous_observation = state["points"][point_id]["bindings"]["main"][binding["artifact_id"]]
         if other_panorama == "resource_changed":
-            first_item["input"]["resource"]["token"] = "another-preset"
+            previous_observation.update(status="needs_revalidation", reason="preset_changed")
         elif other_panorama == "newer":
-            first_item["result"]["observed_at"] = before["updated_at"] + 1
+            previous_observation["observed_at"] = before["updated_at"] + 1
         store._write(state)
         if other_panorama:
             recognize("candidate", .35, .6, {**binding, "artifact_id": "c" * 32})
             assert store.snapshot("camera")["drafts"]["main"] == before
+            if draft_state == "observed" and other_panorama == "observed":
+                row = next(point for point in client.get(BASE, params=QUERY).json()["points"] if point["id"] == point_id)
+                assert (row["status"], row["u"], row["v"]) == ("ready", .25, .5)
         recognize("reobserve", .251, .502)
         after = store.snapshot("camera")["drafts"]["main"]
         if draft_state == "observed" and other_panorama in {None, "observed"}:

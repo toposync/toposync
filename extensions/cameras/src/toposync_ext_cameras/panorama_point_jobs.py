@@ -294,6 +294,10 @@ class PanoramaPointJobs:
         if point.get("resource"):
             owned = created_resource_destination(self.store.snapshot(job["camera_id"]), item["point_id"])
             if owned is not None:
+                if (job["kind"] == "recognize" and "optical_validation" in owned
+                        and owned["optical_validation"].get("model_sha256") != digest):
+                    owned.pop("optical_validation")
+                    owned.update(await camera._reference_optical_fields(digest))
                 await camera.bind_reference_destination(owned, visual_model_sha256=digest)
                 return owned
             return await camera.external_preset_reference(point["resource"]["token"], point["resource"]["name"],

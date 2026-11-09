@@ -140,11 +140,11 @@ class PanoramaPointsService:
         profile = context["source_identity"]["profile_token"]
         rows = []
         for point in state["points"].values():
-            located = point.get("bindings", {}).get(source["id"])
+            located = point.get("bindings", {}).get(source["id"], {}).get(context["artifact_id"])
             linked = bool(located and all(located.get(key) == value for key, value in context.items()))
             selected = draft_points.get(point["id"]) or (located if linked else None)
             resource = point.get("resource")
-            if not resource and not located and point["id"] not in draft_points:
+            if not resource and not point.get("bindings", {}).get(source["id"]) and point["id"] not in draft_points:
                 continue
             u, v = (selected.get("u"), selected.get("v")) if selected else (None, None)
             status = located.get("status", point["status"]) if linked else point["status"]
@@ -217,7 +217,7 @@ class PanoramaPointsService:
         context = self.point_binding(source, binding)
         groups = {}
         for point in state["points"].values():
-            linked = point.get("bindings", {}).get(source["id"])
+            linked = point.get("bindings", {}).get(source["id"], {}).get(context["artifact_id"])
             if (not linked or linked.get("status") != "ready"
                     or any(linked.get(key) != value for key, value in context.items())
                     or not _resource_matches_binding(point, context)
@@ -245,7 +245,7 @@ class PanoramaPointsService:
                 with Image.open(paths["coverage"]) as image:
                     mask = image.convert("L")
                     for point in state["points"].values():
-                        linked = point.get("bindings", {}).get(source["id"])
+                        linked = point.get("bindings", {}).get(source["id"], {}).get(context["artifact_id"])
                         if linked and (linked.get("evidence") or {}).get("kind") != "native_projection":
                             continue
                         resource = point.get("resource") or {}
@@ -264,7 +264,7 @@ class PanoramaPointsService:
                 pass
         previous = {point["id"]: {key: value for key, value in linked.items() if key != "estimated_at"}
                     for point in state["points"].values()
-                    if (linked := point.get("bindings", {}).get(source["id"]))
+                    if (linked := point.get("bindings", {}).get(source["id"], {}).get(context["artifact_id"]))
                     and (linked.get("evidence") or {}).get("kind") == "native_projection"}
         proposed = {identifier: {**context, **value, "status": "estimated"} for identifier, value in estimates.items()}
         if previous == proposed:
@@ -295,7 +295,7 @@ class PanoramaPointsService:
                         continue
                     if binding["geometry"]["projection"] != "equirectangular":
                         raise _error("movement_not_applicable", "Esta imagem não tem geometria panorâmica para posicionamento.", 422)
-                    located = (previous or {}).get("bindings", {}).get(source_id)
+                    located = (previous or {}).get("bindings", {}).get(source_id, {}).get(context["artifact_id"])
                     located = located if located and all(located.get(key) == value for key, value in context.items()) else None
                     unchanged = _same_position(old_points.get(point.id) or located, point.u, point.v)
                     if previous and previous.get("resource"):

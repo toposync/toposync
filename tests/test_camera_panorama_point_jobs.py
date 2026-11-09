@@ -307,7 +307,7 @@ async def test_preparation_observes_departure_return_and_original_before_ready(t
     assert world["return_tolerance"] == 12
     point = store.snapshot("camera")["points"][points[0]["id"]]
     assert point["status"] == "ready" and point["destination"]["kind"] == persistence
-    assert point["bindings"]["main"]["evidence"]["observed_rotation_matrix"] == np.eye(3).tolist()
+    assert point["bindings"]["main"][binding()["artifact_id"]]["evidence"]["observed_rotation_matrix"] == np.eye(3).tolist()
     assert all(camera.closed for camera in world["cameras"])
     assert world["creates"] == (1 if persistence == "preset" else 0)
 
@@ -319,7 +319,7 @@ async def test_existing_resource_is_recognized_without_creation_ownership_or_del
     assert result["status"] == "completed", result
     point = store.snapshot("camera")["points"][points[0]["id"]]
     assert point["ownership"] == "external" and point["resource"]["token"] == "external"
-    assert point["bindings"]["main"]["u"] == pytest.approx(.5)
+    assert point["bindings"]["main"][binding()["artifact_id"]]["u"] == pytest.approx(.5)
     assert world["creates"] == 0 and world["removed"] == []
 
 
@@ -467,9 +467,9 @@ async def test_failed_recognition_return_revalidates_only_its_frozen_reference(t
     result = await run(worker, retry)
     assert result["items"][0]["status"] == "failed"
     current = store.snapshot("camera")["points"][identifier]
-    linked = current["bindings"]["main"]
+    linked = current["bindings"]["main"][binding()["artifact_id"]]
     assert linked["status"] == ("needs_revalidation" if failure == "return" else "ready")
-    assert linked["evidence"] == previous["bindings"]["main"]["evidence"]
+    assert linked["evidence"] == previous["bindings"]["main"][binding()["artifact_id"]]["evidence"]
     assert current["bindings"]["other"] == previous["bindings"]["other"]
     assert current["resource"] == previous["resource"] and current["ownership"] == "external"
     assert world["creates"] == 0 and world["removed"] == []
@@ -592,7 +592,7 @@ async def test_stop_at_preparation_boundaries_prevents_late_mutations(
         assert result["items"][0]["status"] == "interrupted"
     if phase == "returning_original":
         assert result["items"][0]["status"] == "ready"
-        assert store.snapshot("camera")["points"][points[0]["id"]]["bindings"]["main"]["status"] == "ready"
+        assert store.snapshot("camera")["points"][points[0]["id"]]["bindings"]["main"][binding()["artifact_id"]]["status"] == "ready"
 
 
 @async_test
@@ -691,7 +691,7 @@ async def test_preparation_records_only_bracketed_native_pose_and_keeps_lease_ch
         assert not point["bindings"]
     else:
         assert result["status"] == "completed", result
-        evidence = point["bindings"]["main"]["evidence"]
+        evidence = point["bindings"]["main"][binding()["artifact_id"]]["evidence"]
         assert ("native_pose_image_observation" in evidence) == (failure is None)
         if failure is None:
             assert evidence["native_pose_image_observation"]["qualified"] is True
@@ -945,6 +945,42 @@ async def test_unknown_preset_rejects_visual_optics_before_departure(tmp_path, m
     assert result["items"][0]["error"] == "return_optical_visual_unconfirmed"
     assert world["departures"] == world["creates"] == 0
     assert world["original_returns"] == 1
+
+
+@async_test
+@pytest.mark.parametrize("optics_failure", [False, True])
+async def test_owned_preset_requalifies_visual_optics_for_candidate_without_recreating(tmp_path, monkeypatch, optics_failure):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    assert (await run(worker, job))["status"] == "completed"
+    state = store.snapshot("camera")
+    pending = state["jobs"][job["id"]]["items"][0]["creation"]["pending"]
+    pending["optical_validation"] = {"mode": "visual_model", "model_sha256": "a" * 64}
+    store._write(state)
+    context = binding(artifact_id="b" * 32)
+    candidate = store.create_job("camera", "main", expected_revision=store.snapshot("camera")["revision"],
+        idempotency_key="recognize-candidate", kind="recognize", binding=context, point_ids=[points[0]["id"]])
+    before = store.snapshot("camera")["points"][points[0]["id"]]
+    worker.panorama.reference_localizer.return_value.model_digest = "b" * 64
+    new_optics = {"optical_validation": {"mode": "visual_model", "model_sha256": "b" * 64}}
+    async with worker._session(candidate, points[0]["id"]) as (camera, scanner, navigator):
+        camera._reference_optical_fields = AsyncMock(return_value=new_optics,
+            side_effect=PanoramaCaptureError("return_optical_state_unavailable") if optics_failure else None)
+        camera.bind_reference_destination = AsyncMock()
+        if optics_failure:
+            with pytest.raises(PanoramaCaptureError, match="return_optical_state_unavailable"):
+                await worker._destination(candidate, candidate["items"][0], camera, scanner, navigator)
+            camera.bind_reference_destination.assert_not_called()
+        else:
+            destination = await worker._destination(candidate, candidate["items"][0], camera, scanner, navigator)
+            assert destination["optical_validation"] == new_optics["optical_validation"]
+            assert destination["owner_id"] == pending["owner_id"]
+            assert destination["preset_token"] == before["resource"]["token"]
+            camera.bind_reference_destination.assert_awaited_once_with(destination, visual_model_sha256="b" * 64)
+        camera._reference_optical_fields.assert_awaited_once_with("b" * 64)
+    after = store.snapshot("camera")
+    assert after["points"][points[0]["id"]] == before
+    assert after["jobs"][job["id"]]["items"][0]["creation"]["pending"] == pending
+    assert world["creates"] == 1 and world["removed"] == []
 
 
 @async_test

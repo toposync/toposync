@@ -121,8 +121,9 @@ def _node_key(node: dict) -> str:
 
 
 def _invalidate(point: dict, reason: str) -> None:
-    for binding in point["bindings"].values():
-        binding.update(status="needs_revalidation", reason=reason)
+    for observations in point["bindings"].values():
+        for binding in observations.values():
+            binding.update(status="needs_revalidation", reason=reason)
     if point["bindings"]:
         point["status"] = "needs_revalidation"
     point["revision"] += 1
@@ -246,11 +247,11 @@ class NavigationPointStore:
     def _read(self, camera_id: str) -> dict:
         path = self._path(camera_id)
         if not path.exists():
-            return {"schema_version": 1, "camera_id": camera_id, "revision": 0,
+            return {"schema_version": 2, "camera_id": camera_id, "revision": 0,
                     "points": {}, "inventories": {}, "drafts": {}, "jobs": {}, "applications": {}, "cancelled_requests": {}}
         try:
             value = json.loads(path.read_text())
-            if (not isinstance(value, dict) or value.get("schema_version") != 1
+            if (not isinstance(value, dict) or value.get("schema_version") != 2
                     or value.get("camera_id") != camera_id or type(value.get("revision")) is not int
                     or any(not isinstance(value.get(key), dict) for key in ("points", "inventories", "drafts", "jobs"))):
                 raise ValueError
@@ -345,8 +346,8 @@ class NavigationPointStore:
 
         references = []
         for point in self.snapshot(camera_id)["points"].values():
-            linked = point.get("bindings", {}).get(source_id)
-            destination = point.get("destination")
+            linked = point.get("bindings", {}).get(source_id, {}).get(binding["artifact_id"])
+            destination = (linked or {}).get("destination")
             if (not linked or linked.get("status") != "ready" or not destination
                     or destination["kind"] not in {"absolute", "preset"}
                     or any(linked.get(key) != value for key, value in binding.items())
@@ -385,7 +386,8 @@ class NavigationPointStore:
                 return deepcopy(state)
             changed = False
             for point in state["points"].values():
-                previous = point["bindings"].get(source_id)
+                observations = point["bindings"].get(source_id, {})
+                previous = observations.get(context["artifact_id"])
                 is_estimate = bool(previous and (previous.get("evidence") or {}).get("kind") == "native_projection")
                 if previous and not is_estimate:
                     continue
@@ -407,10 +409,12 @@ class NavigationPointStore:
                 if comparable == projected:
                     continue
                 if projected is None:
-                    point["bindings"].pop(source_id, None)
+                    observations.pop(context["artifact_id"], None)
+                    if not observations:
+                        point["bindings"].pop(source_id, None)
                 else:
                     projected["estimated_at"] = time.time()
-                    point["bindings"][source_id] = projected
+                    point["bindings"].setdefault(source_id, {})[context["artifact_id"]] = projected
                 point.update(status="needs_revalidation", revision=point["revision"] + 1)
                 changed = True
             if changed:
@@ -422,14 +426,15 @@ class NavigationPointStore:
         with self._lock:
             state = self._read(reference["camera_id"])
             point = state["points"].get(reference["id"])
-            linked = (point or {}).get("bindings", {}).get(reference["source_id"])
+            linked = (point or {}).get("bindings", {}).get(reference["source_id"], {}).get(reference["binding"]["artifact_id"])
             if (not point or point["revision"] != reference["revision"] or not linked
                     or any(linked.get(key) != value for key, value in reference["binding"].items())
-                    or point.get("destination") != reference["destination"]):
+                    or linked.get("destination") != reference["destination"]):
                 return False
             linked.update(status="needs_revalidation", reason=reason)
             point["revision"] += 1
-            if not any(item.get("status") == "ready" for item in point["bindings"].values()):
+            if not any(item.get("status") == "ready" for observations in point["bindings"].values()
+                       for item in observations.values()):
                 point["status"] = "needs_revalidation"
             self._write(state)
             return True
@@ -707,8 +712,12 @@ class NavigationPointStore:
                     raise NavigationPointError("point_draft_unavailable")
                 if kind == "recognize" and (not point.get("resource") or point["resource"].get("present") is not True):
                     raise NavigationPointError("point_preset_unavailable")
+                frozen = deepcopy(inputs.get(point_id) if kind == "prepare" else point)
+                if kind == "recognize":
+                    observation = point["bindings"].get(source_id, {}).get(context["artifact_id"], {})
+                    frozen["destination"] = deepcopy(observation.get("destination"))
                 items.append({"point_id": point_id, "point_revision": point["revision"], "status": "pending",
-                              "phase": "pending", "input": deepcopy(inputs.get(point_id) if kind == "prepare" else point),
+                              "phase": "pending", "input": frozen,
                               "creation": None, "result": None, "error": None})
             now = time.time()
             job = {"id": uuid.uuid4().hex, "revision": 0, "camera_id": camera_id, "source_id": source_id,
@@ -950,41 +959,36 @@ class NavigationPointStore:
                             or duplicate["ownership"] != "external"):
                         raise NavigationPointError("point_resource_conflict")
                     del state["points"][duplicate["id"]]
-            if point.get("destination") != destination:
+            previous_destination = deepcopy(point.get("destination"))
+            physical_destination = deepcopy(destination)
+            # Each panorama qualifies its own visual optics without changing the physical preset.
+            for value in (previous_destination, physical_destination):
+                if value and isinstance(value.get("optical_validation"), dict):
+                    value["optical_validation"].pop("model_sha256", None)
+            if previous_destination != physical_destination:
                 _invalidate(point, "destination_changed")
             if item["creation"] is not None:
                 point.update(origin="toposync_created", ownership="toposync")
             elif destination["kind"] != "preset":
                 point.update(origin="local_position", ownership="none")
             draft = state["drafts"].get(job["source_id"])
-            previous = point["bindings"].get(job["source_id"])
+            observations_by_artifact = point["bindings"].setdefault(job["source_id"], {})
+            previous = observations_by_artifact.get(job["binding"]["artifact_id"])
             if job["kind"] == "recognize" and draft and draft["binding"] == job["binding"]:
-                observations = [previous] if previous else []
-                # Another panorama can replace the binding while the draft retains its earlier observation.
-                for prior_job in state["jobs"].values():
-                    if (prior_job["kind"] != "recognize" or prior_job["source_id"] != job["source_id"]
-                            or prior_job["binding"] != draft["binding"]):
-                        continue
-                    for prior_item in prior_job["items"]:
-                        observed = prior_item.get("result")
-                        prior_resource = prior_item["input"].get("resource") or {}
-                        if (prior_item["point_id"] == point_id and observed
-                                and observed["observed_at"] <= draft["updated_at"]
-                                and resource and all(prior_resource.get(key) == resource.get(key)
-                                                     for key in ("node_key", "token", "name"))):
-                            observations.append(observed)
                 for entry in draft["points"]:
                     if (entry["id"] == point_id and entry["persistence"] == "preset"
-                            and any(all(observed.get(key) == value for key, value in job["binding"].items())
-                                    and all(abs(entry[key] - observed[key]) <= 1e-9 for key in ("u", "v"))
-                                    for observed in observations)):
+                            and previous and previous["status"] == "ready"
+                            and previous["observed_at"] <= draft["updated_at"]
+                            and all(previous.get(key) == value for key, value in job["binding"].items())
+                            and all(abs(entry[key] - previous[key]) <= 1e-9 for key in ("u", "v"))):
                         # Reobserving the same immutable preset updates its location, not the user's edit revision.
                         entry.update(u=target.u, v=target.v, ray=list(target.ray))
             point.update(resource=resource, destination=destination, status="ready", revision=point["revision"] + 1)
-            point["bindings"][job["source_id"]] = {**deepcopy(job["binding"]),
+            observations_by_artifact[job["binding"]["artifact_id"]] = {**deepcopy(job["binding"]),
                 "u": target.u, "v": target.v, "ray": list(target.ray), "status": "ready",
-                "evidence": deepcopy(evidence), "observed_at": time.time()}
-            item.update(status="ready", phase="complete", result=deepcopy(point["bindings"][job["source_id"]]), error=None)
+                "destination": deepcopy(destination), "evidence": deepcopy(evidence), "observed_at": time.time()}
+            item.update(status="ready", phase="complete",
+                        result=deepcopy(observations_by_artifact[job["binding"]["artifact_id"]]), error=None)
             job.update(physical_state="stopped", last_observation_at=time.time())
             self._touch_job(job)
             self._write(state)
@@ -1238,7 +1242,7 @@ class NavigationPointStore:
             state = self._read(camera_id)
             changed = False
             for point in state["points"].values():
-                current = point["bindings"].get(source_id)
+                current = point["bindings"].get(source_id, {}).get(context["artifact_id"])
                 if current and any(current.get(key) != value for key, value in context.items()):
                     current.update(status="needs_revalidation", reason="geometry_or_source_changed")
                     point.update(status="needs_revalidation", revision=point["revision"] + 1)

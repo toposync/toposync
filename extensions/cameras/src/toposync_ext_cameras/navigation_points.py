@@ -236,6 +236,7 @@ class NavigationPointStore:
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._job_status_cache: dict[str, tuple[tuple[int, ...], dict[str, str]]] = {}
         with _LOCKS_GUARD:
             self._lock = _LOCKS.setdefault(self.root, threading.RLock())
 
@@ -315,6 +316,27 @@ class NavigationPointStore:
     def snapshot(self, camera_id: str) -> dict:
         with self._lock:
             return self._read(camera_id)
+
+    def job_status(self, camera_id: str, job_id: str) -> str:
+        """Check the file on every guard without parsing unchanged observation history."""
+        with self._lock:
+            try:
+                stat = self._path(camera_id).stat()
+            except FileNotFoundError:
+                self._job_status_cache.pop(camera_id, None)
+                raise NavigationPointError("point_job_unavailable") from None
+            except OSError as error:
+                raise NavigationPointError("point_store_unreadable") from error
+            fingerprint = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            cached = self._job_status_cache.get(camera_id)
+            if cached is None or cached[0] != fingerprint:
+                state = self._read(camera_id)
+                cached = (fingerprint, {key: job["status"] for key, job in state["jobs"].items()})
+                self._job_status_cache[camera_id] = cached
+            try:
+                return cached[1][job_id]
+            except KeyError:
+                raise NavigationPointError("point_job_unavailable") from None
 
     def prepared_references(self, camera_id: str, source_id: str, binding: dict) -> list[dict]:
         """Project prepared views; callers still own motion admission and dispatch."""

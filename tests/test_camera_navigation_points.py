@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+import os
 import threading
 import time
 import uuid
@@ -141,6 +142,57 @@ def test_local_drafts_do_not_act_or_destroy_confirmed_resources(tmp_path):
     assert state["jobs"] == {}
     with pytest.raises(NavigationPointError, match="point_revision_conflict"):
         store.save_draft("camera", "main", expected_revision=1, binding=binding(), points=[])
+
+
+def test_job_status_reuses_only_the_unchanged_file(tmp_path, monkeypatch):
+    store, _, job = setup_job(tmp_path)
+    reads = []
+    original = store._read
+
+    def read(camera_id):
+        reads.append(camera_id)
+        return original(camera_id)
+
+    monkeypatch.setattr(store, "_read", read)
+    assert store.job_status("camera", job["id"]) == "running"
+    assert store.job_status("camera", job["id"]) == "running"
+    assert reads == ["camera"]
+    other = NavigationPointStore(tmp_path)
+    other.update_job("camera", job["id"], expected_revision=job["revision"],
+                     status="stopping", phase="stopping", physical_state="stopped")
+    assert store.job_status("camera", job["id"]) == "stopping"
+    assert reads == ["camera", "camera"]
+
+
+def test_job_status_detects_replacement_even_with_same_size_and_modification_time(tmp_path):
+    store, _, job = setup_job(tmp_path)
+    assert store.job_status("camera", job["id"]) == "running"
+    path = store._path("camera")
+    stat = path.stat()
+    changed = path.read_text().replace('"status": "running"', '"status":"stopping"', 1)
+    replacement = path.with_suffix(".replacement")
+    replacement.write_text(changed)
+    assert replacement.stat().st_size == stat.st_size
+    os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    replacement.replace(path)
+    assert store.job_status("camera", job["id"]) == "stopping"
+
+
+@pytest.mark.parametrize("change", ["missing_job", "missing_file", "corrupt_file"])
+def test_job_status_never_reuses_a_cached_status_after_store_failure(tmp_path, change):
+    store, _, job = setup_job(tmp_path)
+    assert store.job_status("camera", job["id"]) == "running"
+    if change == "missing_job":
+        state = store.snapshot("camera")
+        del state["jobs"][job["id"]]
+        store._write(state)
+    elif change == "missing_file":
+        store._path("camera").unlink()
+    else:
+        store._path("camera").write_text("{")
+    code = "point_store_unreadable" if change == "corrupt_file" else "point_job_unavailable"
+    with pytest.raises(NavigationPointError, match=code):
+        store.job_status("camera", job["id"])
 
 
 @pytest.mark.parametrize("changes", [{"u": 1}, {"v": 1.1}, {"ray": [0, 0, 2]}, {"u": float("nan")}])

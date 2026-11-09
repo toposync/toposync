@@ -96,7 +96,7 @@ class PanoramaPointJobs:
     def _guard(self, camera_id: str, job_id: str, camera: Any) -> None:
         if self.is_cancelled(job_id) or self.sessions.get(job_id, (None,))[0] is not camera:
             raise _Stopped
-        if self.get(camera_id, job_id)["status"] == "stopping":
+        if self.store.job_status(camera_id, job_id) == "stopping":
             raise _Stopped
 
     async def _binding(self, job: dict) -> tuple[dict, dict, dict]:

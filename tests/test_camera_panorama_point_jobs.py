@@ -584,6 +584,22 @@ async def test_old_stop_and_dispatch_guard_cannot_reach_a_successor_session(tmp_
         camera.dispatch_guard()
 
 
+def test_dispatch_guard_reads_current_status_without_loading_the_catalog(tmp_path, monkeypatch):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    camera = object()
+    worker.sessions[job["id"]] = (camera, None)
+
+    def forbidden_snapshot(*args):
+        raise AssertionError("The per-frame guard must not load the full catalog")
+
+    monkeypatch.setattr(store, "snapshot", forbidden_snapshot)
+    worker._guard("camera", job["id"], camera)
+    store.update_job("camera", job["id"], expected_revision=job["revision"],
+                     status="stopping", phase="stopping", physical_state="stopped")
+    with pytest.raises(_Stopped):
+        worker._guard("camera", job["id"], camera)
+
+
 @async_test
 async def test_resume_revision_conflict_performs_no_physical_read_or_write(tmp_path, monkeypatch):
     worker, store, job, points, world = setup(tmp_path, monkeypatch)

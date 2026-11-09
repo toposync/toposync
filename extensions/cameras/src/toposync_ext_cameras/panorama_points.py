@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
+import math
 import time
 from typing import Any, Literal
 
@@ -10,7 +12,9 @@ from fastapi import FastAPI, Request
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .navigation_points import NavigationPointError, NavigationPointStore, unqualified_creation_target
+from .navigation_points import NavigationPointError, NavigationPointStore, unqualified_creation_target, _resource_matches_binding
+from .panorama_native_coordinates import fit_native_projection, project_native_position
+from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
 from .panorama import _error
 from .processing.panorama_mapping import panorama_pixel_to_ray
 from .source_panorama import PanoramaCrop
@@ -144,7 +148,8 @@ class PanoramaPointsService:
                 continue
             u, v = (selected.get("u"), selected.get("v")) if selected else (None, None)
             status = located.get("status", point["status"]) if linked else point["status"]
-            estimated = status == "estimated"
+            estimated = bool(status == "estimated" or linked
+                             and (located.get("evidence") or {}).get("kind") == "native_projection")
             if estimated:
                 status = "needs_revalidation"
             intent_changed = bool(point["id"] in draft_points and
@@ -167,7 +172,7 @@ class PanoramaPointsService:
                          "persistence": persistence, "u": u, "v": v, "status": status,
                          "estimated": estimated,
                          "origin": point.get("origin"), "ownership": point.get("ownership"),
-                         "eligible": reason is None, "reason": reason,
+                         "eligible": reason is None and not estimated, "reason": reason,
                          "resource_present": resource.get("present") if resource else None,
                          "source_supported": source_supported})
         inventories = deepcopy(list(state["inventories"].values()))
@@ -199,13 +204,73 @@ class PanoramaPointsService:
 
     async def catalog(self, request: Request, camera_id: str, source_id: str,
                       artifact_id: str, revision: int, *, refresh: bool = False) -> dict:
-        source, binding, _ = await self.context(request, camera_id, source_id, artifact_id, revision)
+        source, binding, paths = await self.context(request, camera_id, source_id, artifact_id, revision)
         try:
             await self.app.state.camera_point_configuration.reconcile_source(request, camera_id, source_id)
             state, error = await self._refresh(camera_id) if refresh else (self.store.snapshot(camera_id), None)
+            state = self._estimate_positions(camera_id, state, source, binding, paths)
             return self.public(state, source, binding, error=error)
         except NavigationPointError as error:
             raise _error(error.code, "Não foi possível consultar os pontos de navegação.") from None
+
+    def _estimate_positions(self, camera_id: str, state: dict, source: dict, binding: dict, paths: dict) -> dict:
+        context = self.point_binding(source, binding)
+        groups = {}
+        for point in state["points"].values():
+            linked = point.get("bindings", {}).get(source["id"])
+            if (not linked or linked.get("status") != "ready"
+                    or any(linked.get(key) != value for key, value in context.items())
+                    or not _resource_matches_binding(point, context)
+                    or point.get("resource") and point["resource"].get("present") is not True):
+                continue
+            evidence = linked.get("evidence") or {}
+            observation = evidence.get("native_pose_image_observation")
+            measurement = evidence.get("final_observation_measurement") or evidence.get("measurement") or {}
+            error = measurement.get("center_error_pixels")
+            if (not observation or observation.get("qualified") is not True
+                    or evidence.get("state") != "observed" or evidence.get("purpose") == "approach"
+                    or evidence.get("verified") is False or evidence.get("arrival_verified") is False
+                    or type(error) not in (int, float) or not math.isfinite(error)
+                    or not 0 <= error <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+                    or evidence.get("physical_state") != "stopped"
+                    or evidence.get("return_observed") is not True or evidence.get("departure_observed") is not True):
+                continue
+            sample = {**observation, "lens": evidence.get("observed_lens")}
+            group = json.dumps([sample.get(key) for key in ("pan_tilt_space", "zoom", "zoom_space", "lens")], sort_keys=True)
+            groups.setdefault(group, []).append(sample)
+        models = [model for group in groups.values() if (model := fit_native_projection(group)) is not None]
+        estimates = {}
+        if models and binding["geometry"].get("projection") == "equirectangular":
+            try:
+                with Image.open(paths["coverage"]) as image:
+                    mask = image.convert("L")
+                    for point in state["points"].values():
+                        linked = point.get("bindings", {}).get(source["id"])
+                        if linked and (linked.get("evidence") or {}).get("kind") != "native_projection":
+                            continue
+                        resource = point.get("resource") or {}
+                        if (not resource.get("present") or not _resource_matches_binding(point, context)
+                                or context["source_identity"].get("profile_token") not in point.get("profile_tokens", [])):
+                            continue
+                        candidates = [projection for model in models
+                                      if (projection := project_native_position(model, resource.get("position") or {})) is not None]
+                        if len(candidates) != 1:
+                            continue
+                        projected = candidates[0]
+                        column, row = min(mask.width - 1, int(projected["u"] * mask.width)), min(mask.height - 1, int(projected["v"] * mask.height))
+                        if mask.getpixel((column, row)):
+                            estimates[point["id"]] = projected
+            except OSError:
+                pass
+        previous = {point["id"]: {key: value for key, value in linked.items() if key != "estimated_at"}
+                    for point in state["points"].values()
+                    if (linked := point.get("bindings", {}).get(source["id"]))
+                    and (linked.get("evidence") or {}).get("kind") == "native_projection"}
+        proposed = {identifier: {**context, **value, "status": "estimated"} for identifier, value in estimates.items()}
+        if previous == proposed:
+            return state
+        return self.store.estimate_bindings(camera_id, source["id"], expected_revision=state["revision"],
+                                            binding=context, estimates=estimates)
 
     async def save_draft(self, request: Request, camera_id: str, source_id: str, body: SavePointDraft) -> dict:
         source, binding, paths = await self.context(request, camera_id, source_id, body.artifact_id, body.revision, write=True)
@@ -237,6 +302,9 @@ class PanoramaPointsService:
                         fixed = located or unqualified_creation_target(state, point.id, source_id, context)
                         if not fixed or not _same_position(fixed, point.u, point.v) or point.persistence != "preset":
                             raise NavigationPointError("point_preset_position_immutable")
+                        if (fixed.get("evidence") or {}).get("kind") == "native_projection":
+                            names[point.id] = name
+                            continue
                     if not unchanged and not _in_crop(point.u, point.v, crop):
                         raise _error("point_outside_useful_area", "Escolha um ponto dentro da área útil.", 422)
                     column, row = min(mask.width - 1, int(point.u * mask.width)), min(mask.height - 1, int(point.v * mask.height))

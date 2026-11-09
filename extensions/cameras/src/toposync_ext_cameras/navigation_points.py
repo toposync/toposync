@@ -374,6 +374,49 @@ class NavigationPointStore:
                                "destination": destination, "rotation_matrix": rotation, "ray": ray})
         return references
 
+    def estimate_bindings(self, camera_id: str, source_id: str, *, expected_revision: int,
+                          binding: dict, estimates: dict[str, dict]) -> dict:
+        """Store display hints without creating destinations or replacing verified observations."""
+        context = PointBinding.model_validate(binding).model_dump(mode="json")
+        with self._lock:
+            state = self._read(camera_id)
+            self._revision(state, expected_revision)
+            if any(_blocks_motion(job) for job in state["jobs"].values()) or _configuration_pending(state, source_id):
+                return deepcopy(state)
+            changed = False
+            for point in state["points"].values():
+                previous = point["bindings"].get(source_id)
+                is_estimate = bool(previous and (previous.get("evidence") or {}).get("kind") == "native_projection")
+                if previous and not is_estimate:
+                    continue
+                resource = point.get("resource") or {}
+                estimate = estimates.get(point["id"])
+                if (not resource.get("present") or not _resource_matches_binding(point, context)
+                        or context["source_identity"].get("profile_token") not in point.get("profile_tokens", [])):
+                    estimate = None
+                projected = None
+                if estimate is not None:
+                    position = PointDraft.model_validate({"id": point["id"], "persistence": "preset",
+                        **{key: estimate[key] for key in ("u", "v", "ray")}})
+                    evidence = estimate.get("evidence") or {}
+                    if evidence.get("kind") != "native_projection":
+                        raise NavigationPointError("point_estimate_invalid")
+                    projected = {**deepcopy(context), "u": position.u, "v": position.v, "ray": list(position.ray),
+                                 "status": "estimated", "evidence": deepcopy(evidence)}
+                comparable = {key: value for key, value in previous.items() if key != "estimated_at"} if previous else None
+                if comparable == projected:
+                    continue
+                if projected is None:
+                    point["bindings"].pop(source_id, None)
+                else:
+                    projected["estimated_at"] = time.time()
+                    point["bindings"][source_id] = projected
+                point.update(status="needs_revalidation", revision=point["revision"] + 1)
+                changed = True
+            if changed:
+                self._write(state)
+            return deepcopy(state)
+
     def invalidate_reference(self, reference: dict, reason: str) -> bool:
         """A delayed failure cannot invalidate a newer observation or another source."""
         with self._lock:

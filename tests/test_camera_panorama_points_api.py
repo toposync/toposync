@@ -184,6 +184,69 @@ def test_existing_unlocated_preset_can_be_renamed_locally_but_not_repositioned(t
         assert app.state.camera_onvif_capabilities.inspect.await_count == 1
 
 
+@pytest.mark.parametrize("failure", [None, "coverage", "geometry", "optics", "unqualified", "resource_missing"])
+def test_native_estimates_are_display_only_and_never_become_prepared_references(tmp_path, failure):
+    from test_camera_panorama_native_coordinates import projection_observations
+    from test_camera_navigation_points import evidence
+
+    app, service, source, camera, directory, _ = environment(tmp_path)
+    with TestClient(app) as client:
+        initial = client.get(BASE, params={**QUERY, "refresh": True}).json()
+        identifier = initial["points"][0]["id"]
+        artifact, _ = service.panorama._source_artifact(camera, source, ARTIFACT, 1, require_active=False)
+        context = service.point_binding(source, artifact)
+        state = service.store.snapshot("camera")
+        target = state["points"][identifier]
+        target["resource"]["position"].update(pan=0., tilt=0., pan_tilt_space="native", zoom_space="")
+        if failure == "resource_missing": target["resource"]["present"] = False
+        original_resource = deepcopy(target["resource"])
+        for index, observation in enumerate(projection_observations()):
+            point_id = f"{index + 100:032x}"
+            point = deepcopy(target)
+            measured = evidence(native_pose_image_observation=observation, observed_lens=observation["lens"])
+            if failure == "unqualified": measured["native_pose_image_observation"]["qualified"] = False
+            if failure == "optics": measured["observed_lens"] = {**observation["lens"], "fx": index + 100}
+            linked = {**context, "u": .5, "v": .5, "ray": [0, 0, 1], "status": "ready", "evidence": measured}
+            if failure == "geometry": linked["artifact_revision"] = 2
+            point.update(id=point_id, status="ready", resource=None, ownership="none", origin="local_position",
+                         bindings={"main": linked}, destination={"kind": "absolute", "pan": observation["pan"],
+                         "tilt": observation["tilt"], "space": "native", "preserve_zoom": True})
+            state["points"][point_id] = point
+        service.store._write(state)
+        if failure == "coverage": Image.new("L", (16, 8), 0).save(directory / "coverage.png")
+        response = client.get(BASE, params=QUERY)
+        assert response.status_code == 200, response.json()
+        catalog = response.json()
+        item = next(value for value in catalog["points"] if value["id"] == identifier)
+        assert not item["eligible"]
+        assert item["estimated"] == (failure is None)
+        assert (item["u"] is not None) == (failure is None)
+        assert service.store.snapshot("camera")["points"][identifier]["resource"] == original_resource
+        assert identifier not in {reference["id"] for reference in service.store.prepared_references("camera", "main", context)}
+        assert client.get(BASE, params=QUERY).json()["revision"] == catalog["revision"]
+        if failure is None:
+            assert item["status"] == "needs_revalidation"
+            invalidated = service.store.snapshot("camera")
+            invalidated["points"][identifier]["bindings"]["main"]["status"] = "needs_revalidation"
+            visible = next(value for value in service.public(invalidated, source, artifact)["points"] if value["id"] == identifier)
+            assert visible["estimated"] and not visible["eligible"]
+            renamed = client.put(BASE, json=draft(expected_revision=catalog["revision"], points=[
+                {"id": identifier, "name": "Estimado", "persistence": "preset", "u": item["u"], "v": item["v"]}]))
+            assert renamed.status_code == 200, renamed.json()
+            assert renamed.json()["draft"]["points"] == []
+            saved = next(value for value in renamed.json()["points"] if value["id"] == identifier)
+            assert saved["estimated"] and saved["status"] == "needs_revalidation" and not saved["eligible"]
+            # Losing calibration removes only the derived hint, never the external preset or its name.
+            state = service.store.snapshot("camera")
+            for value in state["points"].values():
+                if value["id"] != identifier: value["bindings"] = {}
+            service.store._write(state)
+            response = client.get(BASE, params=QUERY).json()
+            saved = next(value for value in response["points"] if value["id"] == identifier)
+            assert saved["u"] is None and not saved["estimated"] and saved["name"] == "Estimado"
+        assert app.state.camera_onvif_capabilities.inspect.await_count == 1
+
+
 def test_crop_change_preserves_existing_draft_location_but_marks_it_ineligible(tmp_path):
     app, service, *_ = environment(tmp_path)
     with TestClient(app) as client:

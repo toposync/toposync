@@ -286,3 +286,21 @@ test("opening update choices and mapping explanation does not dispatch camera mo
     assert.equal(await page.evaluate(() => calls.recognize), 1);
   } finally { await close(); }
 });
+
+test("estimated preview marker stays distinct and selecting it never requests movement", async () => {
+  const { page, close } = await editor({ preview: true, points: [
+    { id: "estimated", name: "Estimated gate", u: .4, v: .3, persistence: "preset",
+      status: "needs_revalidation", estimated: true, eligible: false, resource_present: true },
+  ] });
+  try {
+    const marker = page.locator(".sourcePanoramaPointMarker.is-estimated");
+    assert.equal(await marker.count(), 1);
+    assert.match(await marker.getAttribute("aria-label"), /Estimated gate.*point_estimated/);
+    assert.equal(await marker.locator("span").evaluate((node) => getComputedStyle(node).borderTopStyle), "dashed");
+    await marker.click();
+    assert.match(await page.getByRole("status").innerText(), /Estimated gate.*point_estimated/);
+    await marker.focus();
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await page.evaluate(() => calls), { save: [], apply: [], prepare: [], stop: 0, close: 0 });
+  } finally { await close(); }
+});

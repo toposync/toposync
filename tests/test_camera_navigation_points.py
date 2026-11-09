@@ -644,3 +644,34 @@ def test_reference_invalidation_is_source_local_and_rejects_stale_failure(tmp_pa
         assert updated["ownership"] == saved["ownership"]
         assert updated["resource"] == saved["resource"]
         assert not store.invalidate_reference(reference, "late_failure")
+
+
+@pytest.mark.parametrize("existing", ["ready", "other_geometry", "running", "none"])
+def test_estimates_preserve_observed_bindings_and_active_preparation(tmp_path, existing):
+    store = NavigationPointStore(tmp_path)
+    state = store.merge_inventory("camera", [node()])
+    point = next(iter(state["points"].values()))
+    context = binding()
+    if existing in {"ready", "other_geometry"}:
+        point["bindings"]["main"] = {**context, "u": .25, "v": .5, "ray": [0, 0, 1],
+                                     "status": "ready", "evidence": evidence()}
+        if existing == "other_geometry": point["bindings"]["main"]["artifact_id"] = "f" * 32
+        store._write(state)
+    if existing == "running":
+        store.create_job("camera", "main", expected_revision=state["revision"], binding=context,
+                         idempotency_key="running", kind="recognize", point_ids=[point["id"]])
+    before = store.snapshot("camera")
+    projected = {"u": .5, "v": .5, "ray": [0, 0, 1],
+                 "evidence": {"kind": "native_projection", "sample_count": 9, "maximum_validation_error_pixels": 1}}
+    after = store.estimate_bindings("camera", "main", expected_revision=before["revision"],
+                                    binding=context, estimates={point["id"]: projected})
+    if existing != "none":
+        assert after == before
+    else:
+        result = after["points"][point["id"]]
+        assert result["bindings"]["main"]["status"] == "estimated"
+        assert result["resource"] == point["resource"] and result["ownership"] == "external"
+        assert result["destination"] is None
+        assert not store.prepared_references("camera", "main", context)
+        assert store.estimate_bindings("camera", "main", expected_revision=after["revision"],
+            binding=context, estimates={point["id"]: projected}) == after

@@ -1,8 +1,73 @@
 from copy import deepcopy
 
 import pytest
+import numpy as np
 
 from toposync_ext_cameras.panorama_native_coordinates import qualified_native_observation
+from toposync_ext_cameras.panorama_native_coordinates import fit_native_projection, project_native_position
+from toposync_ext_cameras.processing.panorama_mapping import _rotation_basis
+
+
+def projection_observations(offset=0):
+    observations = []
+    for pan in (-.1, 0, .1):
+        for tilt in (-.1, 0, .1):
+            yaw = offset + pan
+            rotation = np.array([[np.cos(yaw), 0, np.sin(yaw)], [0, 1, 0], [-np.sin(yaw), 0, np.cos(yaw)]]) @ np.array(
+                [[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)], [0, np.sin(tilt), np.cos(tilt)]])
+            observations.append({"qualified": True, "pan": pan, "tilt": tilt, "zoom": None, "zoom_space": "",
+                                 "pan_tilt_space": "native", "rotation_matrix": rotation.tolist(),
+                                 "lens": {"width": 960, "height": 540, "fx": 960, "fy": 960}})
+    return observations
+
+
+@pytest.mark.parametrize("offset", [0, np.pi - .01, -np.pi + .01])
+@pytest.mark.parametrize("target", [(0., 0.), (.045, .035), (-.025, .075)])
+def test_native_projection_stays_local_and_handles_panorama_seam(offset, target):
+    observations = projection_observations(offset)
+    model = fit_native_projection(observations)
+    assert model is not None and model["sample_count"] == 9
+    assert model["maximum_validation_error_pixels"] < 2
+    position = {"pan": target[0], "tilt": target[1], "zoom": None, "zoom_space": "", "pan_tilt_space": "native"}
+    projected = project_native_position(model, position)
+    yaw, tilt = offset + target[0], target[1]
+    rotation = np.array([[np.cos(yaw), 0, np.sin(yaw)], [0, 1, 0], [-np.sin(yaw), 0, np.cos(yaw)]]) @ np.array(
+        [[1, 0, 0], [0, np.cos(tilt), -np.sin(tilt)], [0, np.sin(tilt), np.cos(tilt)]])
+    expected = _rotation_basis(rotation)[:, 2]
+    error = 960 * np.tan(np.arccos(np.clip(np.asarray(projected["ray"]) @ expected, -1, 1)))
+    assert error < 2
+    assert 0 <= projected["u"] < 1 and 0 <= projected["v"] <= 1
+    assert project_native_position(model, {**position, "pan": .2}) is None
+    assert project_native_position(model, {**position, "pan_tilt_space": "another"}) is None
+    assert project_native_position(model, {**position, "zoom": .2}) is None
+
+
+@pytest.mark.parametrize("failure", ["few", "duplicates", "conflicting_duplicate", "unqualified", "space", "lens",
+                                    "nonfinite", "degenerate", "nonlinear", "axis_gap", "wide", "stationary_image", "jitter"])
+def test_native_projection_does_not_invent_calibration(failure):
+    observations = projection_observations()
+    if failure == "few": observations = observations[:5]
+    if failure == "duplicates": observations = observations[:3] * 3
+    if failure == "conflicting_duplicate":
+        observations.append({**deepcopy(observations[0]), "rotation_matrix": observations[-1]["rotation_matrix"]})
+    if failure == "unqualified": observations[0]["qualified"] = False
+    if failure == "space": observations[0]["pan_tilt_space"] = "other"
+    if failure == "lens": observations[0]["lens"]["fx"] = 450
+    if failure == "nonfinite": observations[0]["pan"] = float("nan")
+    if failure == "degenerate":
+        for index, item in enumerate(observations): item.update(pan=index, tilt=index)
+    if failure == "nonlinear": observations[4]["rotation_matrix"] = observations[0]["rotation_matrix"]
+    if failure == "axis_gap":
+        for item in observations:
+            if item["pan"] == .1: item["pan"] = 2
+    if failure == "wide": observations[0]["rotation_matrix"] = projection_observations(np.pi)[0]["rotation_matrix"]
+    if failure == "stationary_image":
+        for item in observations: item["rotation_matrix"] = np.eye(3).tolist()
+    if failure == "jitter":
+        for item in observations:
+            angle = item["pan"] / 100
+            item["rotation_matrix"] = [[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]]
+    assert fit_native_projection(observations) is None
 
 
 def observation():

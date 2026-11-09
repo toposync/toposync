@@ -121,6 +121,17 @@ adds a physical preparation step after reconstruction; you can defer it.
 Located presets appear as markers on the image. Presets without a confirmed
 location remain in the list, with their result or reason.
 
+A dashed **Estimated position — not verified** marker can appear when previously
+verified points provide enough evidence to relate native camera positions to the
+panorama. It is a location hint; it does not make that preset ready for automatic
+movement. Without sufficient evidence, Toposync keeps the preset in the list
+without placing a marker.
+
+A preset can point outside the photographed region, such as the floor below a
+partial panorama. It can remain unlocated even when the preset itself works.
+Selecting the useful area does not extend photographic coverage. You can keep
+using verified points in the covered region without discarding that panorama.
+
 1. Open **Edit useful area and points**, select the useful area and mark
    the destinations you want. Selecting an existing marker only shows its details.
    Names are optional, and local names do not rename presets on the camera.
@@ -133,6 +144,12 @@ location remain in the list, with their result or reason.
 4. Review the results. A failed point does not discard verified points or the
    saved panorama. **Return camera to the starting view** performs recovery
    without resuming pending points; resuming preparation is a separate action.
+
+**Time in this run** counts from the latest resumption when you resume an
+interrupted preparation; it excludes the time spent waiting between runs.
+The physical state shown for a finished preparation describes its last verified
+observation, not the camera's current state. If progress updates fail, the camera
+may still be moving; use **Stop preparation** and wait for its confirmed result.
 
 The available destination types depend on the camera's capabilities:
 

@@ -124,6 +124,17 @@ você pode adiá-la. Presets localizados aparecem como marcadores na imagem.
 Os que ainda não têm localização confirmada permanecem na lista, com seu
 resultado ou motivo.
 
+Um marcador tracejado de **Posição estimada — não verificada** pode aparecer
+quando os pontos já verificados fornecem evidência suficiente para relacionar
+as posições nativas da câmera à panorâmica. Ele indica uma localização provável;
+não torna o preset pronto para movimentação automática. Sem evidência suficiente,
+o Toposync mantém o preset na lista sem colocar um marcador na imagem.
+
+Um preset pode apontar para fora da região fotografada, como o chão abaixo de
+uma panorâmica parcial. Ele pode permanecer sem localização mesmo funcionando
+na câmera. Selecionar a área útil não amplia a cobertura fotografada. Você pode
+continuar usando os pontos verificados na região coberta sem descartar a panorâmica.
+
 1. Abra **Editar área útil e pontos**, selecione a área útil e marque os
    destinos desejados. Selecionar um marcador existente apenas mostra seus
    detalhes. Nomes são opcionais; nomes locais não renomeiam presets na câmera.
@@ -136,6 +147,13 @@ resultado ou motivo.
 4. Revise os resultados. Um ponto que falhou não descarta os pontos verificados
    nem a panorâmica salva. **Retornar câmera ao enquadramento inicial** faz a
    recuperação sem retomar pontos pendentes; retomar a preparação é outra ação.
+
+**Tempo nesta execução** conta a partir da última retomada quando você retoma
+uma preparação interrompida; ele exclui o período de espera entre as execuções.
+O estado físico de uma preparação encerrada descreve sua última observação
+verificada, não o estado atual da câmera. Se a atualização de progresso falhar,
+a câmera pode continuar em movimento; use **Interromper preparação** e aguarde
+a confirmação do resultado.
 
 Os tipos de destino disponíveis dependem das capacidades da câmera:
 

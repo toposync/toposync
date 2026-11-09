@@ -2840,7 +2840,8 @@ class PtzAttentionController:
                 profile.id,
                 exc_info=True,
             )
-            return False
+            # An expired lease cannot authorize Stop; reconcile only a confirmed idle device without an owner.
+            return await self._clear_if_control_gone(runtime, require_unowned=True)
         if not isinstance(response, dict) or response.get("ok") is not True:
             return False
         if str(response.get("ptz_device_id") or "") != runtime.ptz_device_id:
@@ -2964,7 +2965,7 @@ class PtzAttentionController:
                 details={"cleanup_confirmed": False},
             )
 
-    async def _clear_if_control_gone(self, runtime: _DeviceRuntime) -> bool:
+    async def _clear_if_control_gone(self, runtime: _DeviceRuntime, *, require_unowned: bool = False) -> bool:
         if not self.has_service("cameras.control.snapshot"):
             return False
         try:
@@ -2975,6 +2976,8 @@ class PtzAttentionController:
         except Exception:
             return False
         if not isinstance(snapshot, dict):
+            return False
+        if require_unowned and snapshot.get("active_lease") is not None:
             return False
         if self._snapshot_confirms_other_owner(runtime, snapshot):
             self._clear_lease(runtime)

@@ -817,6 +817,37 @@ async def test_stop_failure_uses_guarded_emergency_without_orphaning_lease() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("geometry_safe", [True, False])
+async def test_expired_lease_cleanup_requires_confirmed_unowned_stopped_camera(geometry_safe: bool) -> None:
+    clock = Clock()
+    camera = LiveCamera()
+    store = AttentionStore(None)
+    store.create_profile(profile(mode="live_preset"))
+    controller = PtzAttentionController(store=store, services=live_services(camera), clock=clock)
+    await controller.submit_intent(intent("one", "low", "open", clock))
+    await controller.tick_once()
+    camera.lease = None
+    camera.snapshot_state = "idle"
+    camera.geometry_safe = geometry_safe
+
+    if geometry_safe:
+        await controller.pause("front_attention")
+        assert controller.status()[0].lease_id == ""
+        assert store.is_recovery_required("front") is True
+        assert await controller.return_home("front_attention") is True
+        await controller.tick_once()
+        assert store.is_recovery_required("front") is False
+    else:
+        with pytest.raises(RuntimeError, match="pause_cleanup_failed"):
+            await controller.pause("front_attention")
+        assert controller.status()[0].lease_id == "lease-1"
+        assert store.is_recovery_required("front") is True
+    assert camera.emergency_transport_calls == 0
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
 async def test_guarded_emergency_mismatch_never_stops_or_releases_manual_owner() -> None:
     clock = Clock()
     camera = LiveCamera()

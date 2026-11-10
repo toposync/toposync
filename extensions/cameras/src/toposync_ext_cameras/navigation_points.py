@@ -275,7 +275,15 @@ class NavigationPointStore:
                 handle.write(json.dumps(state, ensure_ascii=False, allow_nan=False))
                 handle.flush()
                 os.fsync(handle.fileno())
+                written = os.fstat(handle.fileno())
             temporary.replace(path)
+            stat = path.stat()
+            if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) == (
+                    written.st_dev, written.st_ino, written.st_size, written.st_mtime_ns):
+                # The durable write already validated this state; guards still check file identity.
+                self._job_status_cache[state["camera_id"]] = (
+                    (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns),
+                    {key: job["status"] for key, job in state["jobs"].items()})
         finally:
             temporary.unlink(missing_ok=True)
 

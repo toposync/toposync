@@ -156,12 +156,12 @@ def test_job_status_reuses_only_the_unchanged_file(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_read", read)
     assert store.job_status("camera", job["id"]) == "running"
     assert store.job_status("camera", job["id"]) == "running"
-    assert reads == ["camera"]
+    assert reads == []
     other = NavigationPointStore(tmp_path)
     other.update_job("camera", job["id"], expected_revision=job["revision"],
                      status="stopping", phase="stopping", physical_state="stopped")
     assert store.job_status("camera", job["id"]) == "stopping"
-    assert reads == ["camera", "camera"]
+    assert reads == ["camera"]
 
 
 def test_job_status_detects_replacement_even_with_same_size_and_modification_time(tmp_path):

@@ -186,10 +186,10 @@ class Navigator:
         from toposync_ext_cameras.panorama_navigation import VisualNavigator
         return await VisualNavigator.observe_native_reference(self, destination)
 
-    async def approach_reference(self, destination, ray):
+    async def approach_reference(self, destination, ray, *, purpose="destination"):
         await self.scanner.camera.verify_return_optical_state(destination)
         await self.scanner.camera.return_to(destination)
-        self.departed = False
+        self.departed = purpose == "approach"
         return {"state": "observed", "verified": True, "arrival_verified": True, "purpose": "destination",
                 "measurement": {"center_error_pixels": 1}, "native_measurement": {"center_error_pixels": 20},
                 "native_rotation_matrix": np.eye(3).tolist()}
@@ -310,6 +310,30 @@ async def test_preparation_observes_departure_return_and_original_before_ready(t
     assert point["bindings"]["main"][binding()["artifact_id"]]["evidence"]["observed_rotation_matrix"] == np.eye(3).tolist()
     assert all(camera.closed for camera in world["cameras"])
     assert world["creates"] == (1 if persistence == "preset" else 0)
+
+
+@async_test
+@pytest.mark.parametrize("native_departure", [False, True])
+async def test_retry_recalls_its_created_preset_before_refining_and_still_verifies_round_trip(tmp_path, monkeypatch, native_departure):
+    worker, store, job, points, world = setup(tmp_path, monkeypatch)
+    depart = worker._depart
+    monkeypatch.setattr(worker, "_depart", AsyncMock(side_effect=PanoramaCaptureError("panorama_visual_localization_failed")))
+    result = await run(worker, job)
+    assert result["status"] == "partial" and world["creates"] == 1
+    monkeypatch.setattr(worker, "_depart", depart)
+    approach = AsyncMock(side_effect=AssertionError("Retry must use its reconciled preset"))
+    monkeypatch.setattr(worker, "_approach", approach)
+    if native_departure:
+        destination = deepcopy(result["items"][0]["creation"]["pending"])
+        destination.update(kind="preset", preset_token="nearby")
+        monkeypatch.setattr(store, "prepared_references", lambda *args: [{"id": "nearby", "ray": [0, .1, .995], "destination": destination}])
+    before = len(world["returns"])
+    resumed = await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None))
+    result = await worker.wait("camera", resumed["id"])
+    assert result["status"] == "completed", result
+    assert world["creates"] == 1 and world["departures"] == (0 if native_departure else 1)
+    assert [destination["kind"] for destination in world["returns"][before:]] == ["preset"] * (3 if native_departure else 2) + ["absolute"]
+    approach.assert_not_awaited()
 
 
 @async_test
@@ -855,6 +879,23 @@ async def test_source_cancelled_before_worker_dispatch_does_not_acquire_or_move(
     result = await worker.wait("camera", job["id"])
     assert result["status"] == "recovery_required"
     assert world["acquires"] == world["creates"] == world["departures"] == 0
+
+
+@async_test
+@pytest.mark.parametrize("approach_amount", [.12, -.12])
+@pytest.mark.parametrize("native_jump", [False, True])
+async def test_departure_retraces_observed_pan_approach_before_trying_opposite(approach_amount, native_jump):
+    scanner = SimpleNamespace(_check=lambda: None, physical_state="stopped", last_frame={},
+                              _reference_window=AsyncMock(return_value={}))
+    navigator = SimpleNamespace(trace=[
+        {"axis": "pan", "amount": approach_amount, "state": "observed", "response_qualified": True},
+        *([{"kind": "native_reference", "state": "observed"}] if native_jump else []),
+        {"axis": "pan", "amount": -approach_amount, "state": "rejected_before_transport", "response_qualified": True},
+        {"axis": "tilt", "amount": .1, "state": "observed", "response_qualified": True},
+    ], _pulse=AsyncMock(), locate=AsyncMock(return_value={}),
+        _target_measurement=AsyncMock(return_value={"center_error_pixels": 30}))
+    await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1])
+    navigator._pulse.assert_awaited_once_with("pan", .24 if native_jump or approach_amount < 0 else -.24)
 
 
 @async_test

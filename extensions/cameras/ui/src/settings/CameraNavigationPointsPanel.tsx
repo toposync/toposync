@@ -41,7 +41,7 @@ export function CameraNavigationPointProgress({ job, catalog, text, diagnostic, 
     {connectionError ? <p className="sourcePanoramaNotice" role="status">{text("points_job_refresh_failed")}</p> : null}
     {job.error ? <p className="sourcePanoramaNotice" role="status">{diagnostic(job.error)}</p> : null}
     {job.status === "recovery_required" && job.recovery?.error && job.recovery.error !== job.error ? <p className="sourcePanoramaNotice" role="status">{diagnostic(job.recovery.error)}</p> : null}
-    {job.items.length ? <details><summary>{text("points_job_results")}</summary><ul>{job.items.map((item, index) => {
+    {job.items.length ? <details open={job.status === "partial" || job.status === "failed" || job.status === "recovery_required"}><summary>{text("points_job_results")}</summary><ul>{job.items.map((item, index) => {
       const point = catalog?.points.find((candidate) => candidate.id === item.point_id);
       return <li key={item.point_id}>{point ? panoramaPointLabel(point, catalog!.points.indexOf(point), text) : text("point_unnamed", { count: index + 1 })}: {text(item.status === "running" ? "point_preparing" : `point_${item.status}`)}{item.error ? ` · ${diagnostic(item.error)}` : ""}</li>;
     })}</ul></details> : null}
@@ -72,7 +72,7 @@ export function CameraNavigationPointsPanel({ catalog, loading, connectionError,
     {catalog ? <>
       {catalog.inventory.status !== "current" ? <p className="cardMeta">{text(catalog.inventory.status === "not_queried" || catalog.inventory.status === "unknown" ? "points_inventory_unknown" : "points_inventory_stale")}</p> : null}
       {!editing && inventoryCurrent && inventory?.used_count != null && inventory.maximum_count != null ? <p className="cardMeta">{text("points_inventory_capacity", { used: inventory.used_count, total: inventory.maximum_count })}</p> : null}
-      {!editing ? !catalog.points.length ? <p className="cardMeta">{text("points_catalog_empty")}</p> : <p className="cardMeta">{text("points_job_progress", { ready: catalog.points.filter((point) => point.status === "ready" && !point.estimated).length, total: catalog.points.length })}</p> : null}
+      {catalog.points.length ? <p className="cardMeta">{text("points_job_progress", { ready: catalog.points.filter((point) => point.status === "ready" && !point.estimated).length, total: catalog.points.length })}</p> : !editing ? <p className="cardMeta">{text("points_catalog_empty")}</p> : null}
     </> : null}
     {!editing ? <details className="sourcePanoramaDetails"><summary>{text("preparation_update")}</summary>
       <p className="cardMeta">{text("points_inventory_readonly")}</p>{refreshButton}

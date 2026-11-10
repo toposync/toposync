@@ -13,7 +13,7 @@ import time
 import uuid
 from typing import Any
 
-from .navigation_points import NavigationPointError, created_resource_destination
+from .navigation_points import NavigationPointError, created_resource_destination, unqualified_creation_target
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
 from .panorama_native_coordinates import qualified_native_observation
 from .panorama_navigation import (
@@ -335,6 +335,7 @@ class PanoramaPointJobs:
         self._item(camera_id, job_id, point_id, status="running", phase="locating")
         await navigator.locate()
         await self._save_original(job, point_id, camera, scanner)
+        retry_destination = False
         if job["kind"] == "recognize":
             destination = await self._destination(job, item, camera, scanner, navigator)
             self._item(camera_id, job_id, point_id, status="running", phase="visiting")
@@ -355,15 +356,41 @@ class PanoramaPointJobs:
             position = {key: item["input"][key] for key in ("u", "v", "ray")}
             ray = position["ray"]
             self._item(camera_id, job_id, point_id, status="running", phase="centralizing")
-            await self._approach(job, ray, camera, navigator)
+            state = self.store.snapshot(camera_id)
+            previous = unqualified_creation_target(state, point_id, job["source_id"], job["binding"])
+            destination = (created_resource_destination(state, point_id) if previous
+                           and all(previous.get(key) == position[key] for key in ("u", "v", "ray")) else None)
+            if destination is not None:
+                retry_destination = True
+                # A reconciled creation can shorten a retry; arrival and round trip still need proof.
+                await camera.bind_reference_destination(destination, visual_model_sha256=navigator.localizer.model_digest)
+                await navigator.locate()
+                await navigator.approach_reference(destination, ray)
+            else:
+                await self._approach(job, ray, camera, navigator)
             result = await navigator.aim(ray, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
             if (result.get("verified") is not True or result.get("kind") != "visual_aim_verified"
                     or scanner.physical_state != "stopped"):
                 raise PanoramaCaptureError("visual_aim_unverified")
             self._update(camera_id, job_id, physical_state="stopped", last_observation_at=time.time())
-            destination = await self._destination(job, item, camera, scanner, navigator)
+            if destination is None:
+                destination = await self._destination(job, item, camera, scanner, navigator)
         self._item(camera_id, job_id, point_id, status="running", phase="validating_return")
-        measurement = await self._depart(scanner, navigator, ray)
+        measurement = None
+        if retry_destination:
+            references = [reference for reference in self.store.prepared_references(camera_id, job["source_id"], job["binding"])
+                          if reference["id"] != point_id]
+            if references:
+                reference = min(references, key=lambda value: sum((a - b) ** 2 for a, b in zip(value["ray"], ray)))
+                await camera.bind_reference_destination(reference["destination"], visual_model_sha256=navigator.localizer.model_digest)
+                await navigator.locate()
+                await navigator.approach_reference(reference["destination"], reference["ray"], purpose="approach")
+                measurement = await navigator._target_measurement(ray, await navigator.locate())
+                displacement = (measurement or {}).get("center_error_pixels")
+                if type(displacement) not in (int, float) or not math.isfinite(displacement) or displacement < 0:
+                    raise PanoramaCaptureError("native_reference_departure_unconfirmed")
+        if measurement is None or measurement["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+            measurement = await self._depart(scanner, navigator, ray)
         if destination["kind"] == "visual":
             result = await navigator.aim(ray, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
             arrival = {"state": "observed", "measurement": result.get("measurement"), "verified": result.get("verified")}
@@ -430,7 +457,18 @@ class PanoramaPointJobs:
 
     @staticmethod
     async def _depart(scanner: _Scan, navigator: VisualNavigator, ray: list[float]) -> dict:
-        for amount in (.24, -.24):
+        # Back toward the observed approach, rather than farther past a panorama edge.
+        first = .24
+        for step in reversed(getattr(navigator, "trace", [])):
+            if step.get("kind") == "native_reference":
+                break
+            if (step.get("axis") == "pan" and step.get("state") == "observed"
+                    and step.get("response_qualified") is True
+                    and type(step.get("amount")) in (int, float)
+                    and math.isfinite(step["amount"]) and step["amount"] != 0):
+                first = -math.copysign(.24, step["amount"])
+                break
+        for amount in (first, -first):
             scanner._check()
             scanner.last_frame = await scanner._reference_window()
             try:

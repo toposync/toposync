@@ -77,6 +77,12 @@ function render(status, reason, locale = "pt-BR", jobOverrides = {}) {
   }));
 }
 
+test("partial preparation exposes failed results instead of hiding why points remain", () => {
+  const items = [{ point_id: "current", status: "failed", error: "panorama_frame_not_recent" }];
+  assert.match(render("partial", null, "pt-BR", { items, error: null }), /<details open="">/);
+  assert.doesNotMatch(render("completed", null, "pt-BR", { items: [{ point_id: "current", status: "ready" }], error: null }), /<details open="">/);
+});
+
 test("recovery names the physical point and explains the specific failure in both locales", () => {
   for (const locale of ["pt-BR", "en"]) {
     for (const reason of ["visual_error_increased", "visual_response_inconsistent"]) {

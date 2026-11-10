@@ -38,7 +38,7 @@ export function refreshPanoramaEditorPoints(history: PanoramaEditorHistory, save
   const merge = (snapshot: PanoramaEditorDraft): PanoramaEditorDraft => ({
     ...snapshot,
     points: [
-      ...snapshot.points.map((local) => {
+      ...snapshot.points.filter((local) => incoming.some((point) => point.id === local.id) || !saved.points.some((point) => point.id === local.id)).map((local) => {
         const current = incoming.find((point) => point.id === local.id);
         if (!current) return local;
         const previous = saved.points.find((point) => point.id === local.id);
@@ -59,7 +59,7 @@ export function refreshPanoramaEditorPoints(history: PanoramaEditorHistory, save
   });
   return {
     history: { past: history.past.map(merge), present: merge(history.present), future: history.future.map(merge) },
-    saved: { ...saved, points: [...incoming, ...saved.points.filter((point) => !incoming.some((current) => current.id === point.id))] },
+    saved: { ...saved, points: incoming },
   };
 }
 

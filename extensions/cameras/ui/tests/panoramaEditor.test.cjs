@@ -116,3 +116,14 @@ test("nearby selection crosses the seam without merging names or unknown positio
   assert.equal(nearbyPanoramaPoint(points, { u: .005, v: .5 }, 1000, 500, false), undefined);
   assert.equal(nearbyPanoramaPoint(points, { u: .5, v: .5 }, 1000, 500, true), undefined);
 });
+
+test("remote deletion removes saved points from undo history while preserving unsaved work", () => {
+  const removed = point("removed", { status: "ready" });
+  const unsaved = point("new");
+  const original = initial([removed]);
+  const history = changePanoramaDraft(original, { ...original.present, points: [removed, unsaved] });
+  const refreshed = refreshPanoramaEditorPoints(history, original.present, []);
+  assert.deepEqual(refreshed.history.present.points, [unsaved]);
+  assert.deepEqual(refreshed.saved.points, []);
+  assert.deepEqual(travelPanoramaHistory(refreshed.history, "undo").present.points, []);
+});

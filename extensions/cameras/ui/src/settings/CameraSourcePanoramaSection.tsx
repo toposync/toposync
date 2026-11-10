@@ -333,6 +333,8 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
       {editingArtifact ? <div ref={editorContainer}>
         <PanoramaCropEditor ui={ui} key={`${editingArtifact.id}:${editingArtifact.crop_revision}:${editorSession}`} artifact={editingArtifact} busy={Boolean(busy)} saveDisabled={editingStale || pointDraftConflict || Boolean(pointActions.pendingRequest) || (pointsAvailable && !pointCatalog)} editingLocked={editingStale || pointDraftConflict || Boolean(pointActions.pendingRequest)} contextLabel={`${cameraName} · ${sourceName}`} points={pointsAvailable ? editorPoints : undefined} coverage={coverage} persistenceOptions={pointOptions} presetCapacity={pointInventory && !pointInventory.stale ? pointInventory.available_count : null} preparing={preparingPoints} prepareDisabledReason={pointPreparationReason}
           onApply={pointsAvailable ? (crop, points) => applySelection(crop, points, false) : undefined}
+          onDeletePoints={pointsAvailable ? pointActions.deletePoints : undefined}
+          catalogRevision={pointCatalog?.revision}
           onPrepare={pointsAvailable ? (crop, points) => applySelection(crop, points, true) : undefined}
           onStopPreparation={() => void pointActions.stop()} feedback={<>
           {pointsAvailable ? pointsPanel : !staticImage ? <p className="sourcePanoramaNotice">{text("points_geometry_required")}</p> : null}

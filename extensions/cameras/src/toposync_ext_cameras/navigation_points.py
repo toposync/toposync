@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 _LOCKS: dict[Path, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _ACTIVE = {"queued", "running", "stopping"}
-_ITEM_TERMINAL = {"ready", "failed", "unlocated", "interrupted"}
+_ITEM_TERMINAL = {"ready", "failed", "unlocated", "interrupted", "removed"}
 _SECRET_KEYS = {"password", "username", "credentials", "authorization", "rtsp_url", "url"}
 
 
@@ -137,8 +137,9 @@ def _blocks_motion(job: dict) -> bool:
 
 
 def _configuration_pending(state: dict, source_id: str) -> bool:
-    return any(application["source_id"] == source_id and application["status"] in {"applying", "uncertain"}
-               for application in state.get("applications", {}).values())
+    return (any((point.get("deletion") or {}).get("status") == "pending" for point in state["points"].values())
+            or any(application["source_id"] == source_id and application["status"] in {"applying", "uncertain"}
+                   for application in state.get("applications", {}).values()))
 
 
 def _resource_matches_binding(point: dict, binding: dict) -> bool:
@@ -305,7 +306,7 @@ class NavigationPointStore:
         job["revision"] += 1
         job["updated_at"] = time.time()
         job["counts"] = {status: sum(item["status"] == status for item in job["items"])
-                         for status in ("pending", "running", "ready", "failed", "unlocated", "interrupted")}
+                         for status in ("pending", "running", "ready", "failed", "unlocated", "interrupted", "removed")}
 
     @staticmethod
     def _item(job: dict, point_id: str) -> dict:
@@ -317,6 +318,47 @@ class NavigationPointStore:
     def snapshot(self, camera_id: str) -> dict:
         with self._lock:
             return self._read(camera_id)
+
+    def begin_deletion(self, camera_id: str, point_ids: list[str], *, expected_revision: int) -> dict:
+        with self._lock:
+            state = self._read(camera_id)
+            self._revision(state, expected_revision)
+            if (any(_blocks_motion(job) for job in state["jobs"].values())
+                    or any(value["status"] in {"applying", "uncertain"}
+                           for value in state.get("applications", {}).values())):
+                raise NavigationPointError("point_preparation_busy")
+            selected = [self._point(state, identifier) for identifier in point_ids]
+            for point in selected:
+                previous = point.get("deletion")
+                previous = previous if previous and previous["status"] == "pending" else None
+                point["deletion"] = {"status": "pending", "error": None,
+                    "resource": deepcopy(previous["resource"] if previous else point.get("resource"))}
+                _invalidate(point, "point_deletion_pending")
+            self._write(state)
+            return deepcopy(state)
+
+    def finish_deletion(self, camera_id: str, point_id: str, *, error: str | None = None) -> dict:
+        with self._lock:
+            state = self._read(camera_id)
+            point = self._point(state, point_id)
+            if not point.get("deletion"):
+                raise NavigationPointError("point_deletion_pending")
+            if error:
+                point["deletion"].update(status="failed", error=error)
+            else:
+                del state["points"][point_id]
+                for draft in state["drafts"].values():
+                    remaining = [item for item in draft["points"] if item["id"] != point_id]
+                    if len(remaining) != len(draft["points"]):
+                        draft.update(points=remaining, revision=draft["revision"] + 1, updated_at=time.time())
+                # Completed jobs are history, but must never recreate an explicitly deleted point.
+                for job in state["jobs"].values():
+                    for item in job["items"]:
+                        if item["point_id"] == point_id:
+                            item.update(status="removed", phase="removed", error=None)
+                            self._touch_job(job)
+            self._write(state)
+            return deepcopy(state)
 
     def job_status(self, camera_id: str, job_id: str) -> str:
         """Check the file on every guard without parsing unchanged observation history."""
@@ -348,7 +390,7 @@ class NavigationPointStore:
         for point in self.snapshot(camera_id)["points"].values():
             linked = point.get("bindings", {}).get(source_id, {}).get(binding["artifact_id"])
             destination = (linked or {}).get("destination")
-            if (not linked or linked.get("status") != "ready" or not destination
+            if (point.get("deletion") or not linked or linked.get("status") != "ready" or not destination
                     or destination["kind"] not in {"absolute", "preset"}
                     or any(linked.get(key) != value for key, value in binding.items())
                     or not _resource_matches_binding(point, binding)
@@ -706,6 +748,8 @@ class NavigationPointStore:
             items = []
             for point_id in point_ids:
                 point = self._point(state, point_id)
+                if point.get("deletion"):
+                    raise NavigationPointError("point_deletion_pending")
                 if not _resource_matches_binding(point, context):
                     raise NavigationPointError("point_node_binding_changed")
                 if kind == "prepare" and point_id not in inputs:
@@ -1329,7 +1373,7 @@ class NavigationPointStore:
             if any(other["id"] != job_id and _blocks_motion(other)
                    for other in state["jobs"].values()):
                 raise NavigationPointError("point_preparation_busy")
-            available = {item["point_id"] for item in job["items"] if item["status"] != "ready"}
+            available = {item["point_id"] for item in job["items"] if item["status"] not in {"ready", "removed"}}
             selected = available if point_ids is None else set(point_ids)
             if (not selected <= available
                     or point_ids is not None and len(selected) != len(point_ids)):

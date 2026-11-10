@@ -59,7 +59,8 @@ class PanoramaPointJobs:
                     if recovery and job["status"] == "recovery_required" else job.get("current_point_id")),
                 "items": [{key: item.get(key) for key in ("point_id", "status", "phase", "error")} for item in job["items"]],
                 "can_stop": job["status"] in _ACTIVE or live,
-                "can_resume": not live and job["status"] in {"interrupted", "partial", "failed", "recovery_required"},
+                "can_resume": not live and job["status"] in {"interrupted", "partial", "failed", "recovery_required"}
+                    and (job["status"] == "recovery_required" or any(item["status"] not in {"ready", "removed"} for item in job["items"])),
                 "recovery": None if not recovery else {key: recovery.get(key) for key in
                     ("state", "physical_state", "observed_at", "error", "cleanup_confirmed")}}
 
@@ -533,7 +534,7 @@ class PanoramaPointJobs:
                                 or self.get(camera_id, job_id)["status"] == "recovery_required"):
                             raise
                 current = self.get(camera_id, job_id)
-                self._update(camera_id, job_id, status="completed" if all(item["status"] == "ready" for item in current["items"]) else "partial",
+                self._update(camera_id, job_id, status="completed" if all(item["status"] in {"ready", "removed"} for item in current["items"]) else "partial",
                              phase="complete", physical_state="stopped", current_point_id=None, last_observation_at=time.time())
         except BaseException as error:
             current = self.get(camera_id, job_id)
@@ -605,7 +606,7 @@ class PanoramaPointJobs:
                 raise NavigationPointError("point_job_revision_conflict")
             if job_id in self.tasks or job["status"] not in {"interrupted", "partial", "failed", "recovery_required"}:
                 raise NavigationPointError("point_job_not_resumable")
-            available = {item["point_id"] for item in job["items"] if item["status"] != "ready"}
+            available = {item["point_id"] for item in job["items"] if item["status"] not in {"ready", "removed"}}
             if body.point_ids is not None and (not set(body.point_ids) <= available
                     or len(set(body.point_ids)) != len(body.point_ids)):
                 raise NavigationPointError("point_job_request_invalid")
@@ -624,7 +625,7 @@ class PanoramaPointJobs:
                         recovery = self.store.reconcile_recovery_creation(camera_id, job_id, presets=await camera._preset_inventory())
                     inventory = None
                     for item in self.get(camera_id, job_id)["items"]:
-                        if item["status"] != "ready" and item.get("creation"):
+                        if item["status"] not in {"ready", "removed"} and item.get("creation"):
                             if inventory is None:
                                 inventory = await camera._preset_inventory()
                             self.store.reconcile_creation(camera_id, job_id, item["point_id"], presets=inventory)

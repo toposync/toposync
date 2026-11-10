@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CameraPanoramaRequestError, applyCameraNavigationPointDraft, createCameraNavigationPointJob, fetchCameraNavigationPointJob, fetchCameraNavigationPoints, operateCameraNavigationPointJob, saveCameraNavigationPointDraft, stopCameraNavigationPointRequest, type CameraNavigationPointApplicationRequest, type CameraNavigationPointJobRequest, type CameraNavigationPointJobResponse } from "../api/camerasApi";
 import { createUniqueId } from "../parsing";
+import { deleteCameraNavigationPoints } from "../api/camerasApi";
 import type { CameraNavigationPointInput, CameraNavigationPointJob, CameraNavigationPoints, CameraSourcePanoramaArtifact, CameraSourcePanoramaCrop } from "../types";
 import { acceptNavigationPointJob, isNavigationPointJobRunning, latestNavigationPointJob, pointsToPrepare, pointsToRecognize } from "./navigationPoints";
 
@@ -224,6 +225,20 @@ export function useCameraNavigationPoints(cameraId: string, sourceId: string, ar
     expected_crop_revision: artifactRef.current!.crop_revision, idempotency_key: createUniqueId(),
   } });
   const saveDraft = (crop: CameraSourcePanoramaCrop, points: CameraNavigationPointInput[], expectedRevision?: number) => perform("save", (epoch) => save(crop, points, epoch, expectedRevision));
+  const deletePoints = (pointIds: string[], expectedRevision?: number) => perform("delete", async (epoch) => {
+    requireNoPending();
+    requireMotionAvailable();
+    const current = requireCatalog();
+    if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new CameraPanoramaRequestError("point_revision_conflict", "", 409);
+    const result = await deleteCameraNavigationPoints(cameraId, sourceId, {
+      artifact_id: current.artifact_id, revision: current.artifact_revision, expected_revision: current.revision,
+      point_ids: pointIds, delete_camera_presets: true,
+    });
+    assertCurrent(epoch);
+    if (acceptCatalog(result.catalog)) savedCallback.current?.(result.catalog);
+    if (result.failures.length) setActionError(new CameraPanoramaRequestError("point_deletion_partial", "", 409));
+    return result.removed_ids;
+  });
   const apply = (crop: CameraSourcePanoramaCrop, points: CameraNavigationPointInput[], expectedRevision?: number) => perform("apply", async (epoch) => {
     const saved = await save(crop, points, epoch, expectedRevision);
     assertCurrent(epoch);
@@ -303,5 +318,5 @@ export function useCameraNavigationPoints(cameraId: string, sourceId: string, ar
   });
 
   return { catalog, loading, connectionError, actionError, busy, latestJob: latestNavigationPointJob(jobs), pendingRequest,
-    refresh, refreshInventory, saveDraft, apply, prepare, recognize, stop, resume, retryPending, clearActionError: () => setActionError(null) };
+    refresh, refreshInventory, saveDraft, deletePoints, apply, prepare, recognize, stop, resume, retryPending, clearActionError: () => setActionError(null) };
 }

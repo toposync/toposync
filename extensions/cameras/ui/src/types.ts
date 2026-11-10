@@ -881,7 +881,7 @@ export type CameraNavigationPointJob = {
   last_observation_at: number | null;
   error: string | null;
   counts: Record<"pending" | "running" | "ready" | "failed" | "unlocated" | "interrupted", number>;
-  items: Array<{ point_id: string; status: "pending" | "running" | "ready" | "failed" | "unlocated" | "interrupted"; phase: string; error: string | null }>;
+  items: Array<{ point_id: string; status: "pending" | "running" | "ready" | "failed" | "unlocated" | "interrupted" | "removed"; phase: string; error: string | null }>;
   idempotency_key?: string;
   can_stop?: boolean;
   can_resume?: boolean;

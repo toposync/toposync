@@ -46,6 +46,14 @@ async function fixture() {
     const api = {
       CameraPanoramaRequestError: RequestError,
       fetchCameraNavigationPoints: (...args) => transport("catalog", args, () => copy(server)),
+      deleteCameraNavigationPoints: (...args) => transport("delete", args, () => {
+        const body = args[2];
+        if (body.expected_revision !== server.revision) throw new RequestError("point_revision_conflict", "Conflict", 409);
+        server.revision += 1;
+        const removed_ids = body.point_ids.slice(0, 1);
+        server.points = server.points.filter((point) => !removed_ids.includes(point.id));
+        return { catalog: copy(server), removed_ids, failures: body.point_ids.slice(1).map((point_id) => ({ point_id, error: "point_deletion_unconfirmed" })) };
+      }),
       saveCameraNavigationPointDraft: (...args) => transport("save", args, () => {
         const body = args[2];
         if (body.expected_revision !== server.revision) throw new RequestError("point_revision_conflict", "Conflict", 409);
@@ -107,6 +115,30 @@ async function fixture() {
   await page.waitForFunction(() => hook.catalog?.revision === 1);
   return { page, close: async () => { await context.close(); assert.deepEqual(errors, [], "hook has no uncaught errors"); } };
 }
+
+test("deletion accepts the authoritative catalog and retains partial failure feedback", async () => {
+  const { page, close } = await fixture();
+  try {
+    await page.evaluate(async () => { await run("deletePoints", [["a".repeat(32), "b".repeat(32)]]); });
+    await page.waitForFunction(() => hook.catalog.points.length === 0 && hook.actionError?.code === "point_deletion_partial");
+    const request = await page.evaluate(() => calls.find((call) => call.name === "delete").arguments[2]);
+    assert.equal(request.delete_camera_presets, true);
+    assert.equal(request.expected_revision, 1);
+    assert.equal(request.artifact_id, "artifact");
+    assert.deepEqual(await page.evaluate(() => result), ["a".repeat(32)]);
+    assert.equal(await page.evaluate(() => savedDrafts.length), 1);
+  } finally { await close(); }
+});
+
+test("deletion refuses a confirmation made against an older catalog", async () => {
+  const { page, close } = await fixture();
+  try {
+    await page.evaluate(async () => { await run("deletePoints", [["a".repeat(32)], 0]); });
+    await page.waitForFunction(() => hook.actionError?.code === "point_revision_conflict");
+    assert.equal(await page.evaluate(() => calls.some((call) => call.name === "delete")), false);
+    assert.equal(await page.evaluate(() => hook.catalog.points.length), 1);
+  } finally { await close(); }
+});
 
 test("opening and explicit inventory refresh never act; prepare saves, applies and starts with successive revisions", async () => {
   const { page, close } = await fixture();

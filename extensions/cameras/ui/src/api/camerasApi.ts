@@ -559,6 +559,12 @@ export function saveCameraNavigationPointDraft(cameraId: string, sourceId: strin
   return requestSourcePanorama(navigationPointsPath(cameraId, sourceId), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 
+export function deleteCameraNavigationPoints(cameraId: string, sourceId: string, body: {
+  artifact_id: string; revision: number; expected_revision: number; point_ids: string[]; delete_camera_presets: true;
+}): Promise<{ catalog: import("../types").CameraNavigationPoints; removed_ids: string[]; failures: Array<{ point_id: string; error: string }> }> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/delete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
 export function applyCameraNavigationPointDraft(cameraId: string, sourceId: string, body: CameraNavigationPointApplicationRequest): Promise<CameraNavigationPointApplicationResponse> {
   return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/apply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }

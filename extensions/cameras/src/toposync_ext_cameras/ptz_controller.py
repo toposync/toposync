@@ -319,6 +319,7 @@ class PtzController:
         maximum_duration_s: float | None = None,
         purpose: str | None = None,  # accepted for service contract; owner_kind controls policy
         automation_tracking_disabled_confirmed: bool = False,
+        allow_preemption: bool = True,
     ) -> dict[str, Any]:
         self._ensure_accepting_commands()
         del purpose
@@ -398,6 +399,8 @@ class PtzController:
                 return renewed.as_dict()
 
             if current is not None:
+                if not allow_preemption:
+                    raise PtzControlError("PTZ control is busy")
                 current_priority = _OWNER_PRIORITY[current.owner_kind]
                 requested_priority = _OWNER_PRIORITY[kind]
                 if requested_priority < current_priority or (

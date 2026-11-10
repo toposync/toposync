@@ -403,6 +403,12 @@ def test_ptz_preset_http_retries_only_reconcile_ambiguous_mutations(
             assert identity_changed.value.status_code == 409
             assert remove_calls.get("cancelled-remove", 0) == 0
 
+            with pytest.raises(HTTPException) as formerly_unnamed:
+                await services.call("cameras.ptz.remove_preset", preset_token="cancelled-remove",
+                                    expected_preset_name="", **common)
+            assert formerly_unnamed.value.status_code == 409
+            assert remove_calls.get("cancelled-remove", 0) == 0
+
             try:
                 await services.call(
                     "cameras.ptz.set_preset",

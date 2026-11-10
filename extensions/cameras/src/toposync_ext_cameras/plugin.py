@@ -2915,7 +2915,7 @@ class CamerasExtension(BaseExtension):
                     _clear_removed_ptz_preset(key, token)
                     return {"ok": True}
                 expected_name = str(expected_preset_name or "").strip()
-                if expected_name and str(matching[0].name or "").strip() != expected_name:
+                if expected_preset_name is not None and str(matching[0].name or "").strip() != expected_name:
                     raise HTTPException(status_code=409, detail="Preset identity changed")
                 if operation_key in onvif_ptz_remove_preset_ambiguous:
                     onvif_ptz_remove_preset_ambiguous[operation_key] = time.time()

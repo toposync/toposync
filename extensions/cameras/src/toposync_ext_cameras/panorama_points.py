@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import asyncio
 import json
 import math
 import time
+import uuid
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request
@@ -71,6 +73,20 @@ class StopPointRequest(_Input):
     idempotency_key: str = Field(min_length=1, max_length=256)
 
 
+class DeletePoints(_Input):
+    artifact_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    revision: int = Field(ge=1, strict=True)
+    expected_revision: int = Field(ge=0, strict=True)
+    point_ids: list[str] = Field(min_length=1, max_length=512)
+    delete_camera_presets: Literal[True]
+
+    @model_validator(mode="after")
+    def unique_points(self) -> DeletePoints:
+        if len(set(self.point_ids)) != len(self.point_ids):
+            raise ValueError("A point can only be deleted once per request")
+        return self
+
+
 def _in_crop(u: float, v: float, crop: dict) -> bool:
     return ((u - crop["u_start"]) % 1 <= crop["u_width"] + 1e-9
             and crop["v_start"] - 1e-9 <= v <= crop["v_start"] + crop["v_height"] + 1e-9)
@@ -88,6 +104,7 @@ class PanoramaPointsService:
         self.store.recover_interrupted()
         from .panorama_point_jobs import PanoramaPointJobs
         self.worker = PanoramaPointJobs(self)
+        self.deletion_locks: dict[str, asyncio.Lock] = {}
 
     async def context(self, request: Request, camera_id: str, source_id: str,
                       artifact_id: str, revision: int, *, write: bool = False) -> tuple[dict, dict, dict]:
@@ -167,6 +184,9 @@ class PanoramaPointsService:
                       "point_unlocated" if selected is None else
                       "point_outside_useful_area" if not _in_crop(u, v, crop) else None)
             persistence = (selected or {}).get("persistence") or (point.get("destination") or {}).get("kind") or ("preset" if resource else "visual")
+            if point.get("deletion"):
+                status = "pending" if point["deletion"]["status"] == "pending" else "failed"
+                reason = point["deletion"].get("error") or "point_deletion_pending"
             rows.append({"id": point["id"], "name": point.get("name"),
                          "display_name": point.get("name") or (resource or {}).get("name") or f"Ponto {len(rows) + 1}",
                          "persistence": persistence, "u": u, "v": v, "status": status,
@@ -323,6 +343,63 @@ class PanoramaPointsService:
     def get_job(self, camera_id: str, job_id: str) -> dict:
         return self.worker.get(camera_id, job_id)
 
+    async def delete_points(self, request: Request, camera_id: str, source_id: str, body: DeletePoints) -> dict:
+        source, binding, _ = await self.context(request, camera_id, source_id, body.artifact_id, body.revision, write=True)
+        async with self.deletion_locks.setdefault(camera_id, asyncio.Lock()):
+            state = self.store.snapshot(camera_id)
+            self.store._revision(state, body.expected_revision)
+            visible = {point["id"] for point in self.public(state, source, binding)["points"]}
+            if not set(body.point_ids) <= visible:
+                raise NavigationPointError("point_unavailable")
+            points = [state["points"][identifier] for identifier in body.point_ids]
+            resources = [point["deletion"]["resource"] if (point.get("deletion") or {}).get("status") == "pending"
+                         else point.get("resource") for point in points]
+            # A retired token may already belong to another preset; remove only its local record.
+            resources = [resource if resource and resource.get("present") is not False else None for resource in resources]
+            context = self.point_binding(source, binding)
+            if any(resource and not _resource_matches_binding(point, context) for point, resource in zip(points, resources)):
+                raise NavigationPointError("point_source_unqualified")
+            lease = None
+            removed, failures = [], []
+            try:
+                if any(resources):
+                    try:
+                        lease = await self.panorama.services.call("cameras.control.acquire", camera_id=camera_id,
+                            camera_source_id=source_id, owner_kind="manual", owner_id="point-delete:" + uuid.uuid4().hex,
+                            allow_preemption=False, ttl_s=30.0)
+                    except Exception:
+                        raise NavigationPointError("point_deletion_control_busy") from None
+                self.store.begin_deletion(camera_id, body.point_ids, expected_revision=body.expected_revision)
+                for point, resource in zip(points, resources):
+                    error = None
+                    try:
+                        if resource:
+                            await self.panorama.services.call("cameras.control.renew",
+                                lease_id=lease["lease_id"], fence=lease["fence"], ttl_s=30.0)
+                            await self.panorama.services.call("cameras.ptz.remove_preset", camera_id=camera_id,
+                                camera_source_id=source_id, preset_token=resource["token"],
+                                expected_preset_name=resource["name"])
+                            presets = await self.panorama.services.call("cameras.ptz.list_presets",
+                                camera_id=camera_id, camera_source_id=source_id)
+                            if not isinstance(presets, list) or any(item["token"] == resource["token"] for item in presets):
+                                raise NavigationPointError("point_deletion_unconfirmed")
+                    except Exception:
+                        # Authenticated transport errors must never enter a point or response.
+                        error = "point_deletion_unconfirmed"
+                    self.store.finish_deletion(camera_id, point["id"], error=error)
+                    if error:
+                        failures.append({"point_id": point["id"], "error": error})
+                    else:
+                        removed.append(point["id"])
+            finally:
+                if lease:
+                    try:
+                        await self.panorama.services.call("cameras.control.release", lease_id=lease["lease_id"], fence=lease["fence"])
+                    except Exception:
+                        raise NavigationPointError("point_deletion_release_unconfirmed") from None
+            state, error = await self._refresh(camera_id) if any(resources) else (self.store.snapshot(camera_id), None)
+            return {"catalog": self.public(state, source, binding, error=error), "removed_ids": removed, "failures": failures}
+
     def job_public(self, job: dict) -> dict:
         return self.worker.public(job)
 
@@ -330,6 +407,7 @@ class PanoramaPointsService:
         from .navigation_points import _blocks_motion
         state = self.store.snapshot(camera_id)
         return (any(_blocks_motion(job) for job in state["jobs"].values())
+                or any((point.get("deletion") or {}).get("status") == "pending" for point in state["points"].values())
                 or any(application["status"] in {"applying", "uncertain"}
                        for application in state.get("applications", {}).values()))
 
@@ -437,6 +515,13 @@ def register_panorama_points_routes(app: FastAPI, panorama: Any) -> PanoramaPoin
             return await service.start_job(request, camera_id, source_id, body)
         except NavigationPointError as error:
             raise _error(error.code, "Não foi possível iniciar a preparação dos pontos.") from None
+
+    @app.post(route + "/delete")
+    async def delete_points(request: Request, camera_id: str, source_id: str, body: DeletePoints) -> dict:
+        try:
+            return await service.delete_points(request, camera_id, source_id, body)
+        except NavigationPointError as error:
+            raise _error(error.code, "Não foi possível concluir a exclusão dos pontos. Atualize a lista antes de tentar novamente.") from None
 
     @app.get(route + "/jobs/{job_id}")
     async def get_job(request: Request, camera_id: str, source_id: str, job_id: str) -> dict:

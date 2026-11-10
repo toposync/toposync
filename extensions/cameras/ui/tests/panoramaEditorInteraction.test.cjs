@@ -17,7 +17,7 @@ async function editor(options = {}) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setContent('<div id="root"></div>');
-  if (options.preview) {
+  if (options.preview || options.styled) {
     const source = typescript.transpileModule(fs.readFileSync(path.join(__dirname, "../src/settings/cameraSourcePanoramaStyles.ts"), "utf8"), {
       compilerOptions: { module: typescript.ModuleKind.CommonJS },
     }).outputText;
@@ -29,7 +29,7 @@ async function editor(options = {}) {
     await page.addScriptTag({ path: path.join(path.dirname(require.resolve(name)), `umd/${name}.development.js`) });
   }
   const modules = {};
-  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop", "CameraNavigationPointsPanel", "navigationPoints"]) {
+  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop", "CameraNavigationPointsPanel", "navigationPoints", "sourcePanoramaTranslations"]) {
     const extension = (name.startsWith("Panorama") || name === "CameraNavigationPointsPanel") ? "tsx" : "ts";
     modules[`./${name}`] = typescript.transpileModule(fs.readFileSync(path.join(__dirname, `../src/settings/${name}.${extension}`), "utf8"), {
       compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
@@ -47,6 +47,7 @@ async function editor(options = {}) {
     const Editor = options.panel ? load("./CameraNavigationPointsPanel").CameraNavigationPointsPanel : load("./PanoramaCropEditor")[options.preview ? "PanoramaImage" : "PanoramaCropEditor"];
     const ui = { NavigableViewport: ({ children, className }) => React.createElement("div", { className, style: { width: 800, height: 400 } }, children) };
     window.calls = { save: [], apply: [], prepare: [], stop: 0, close: 0 };
+    if (options.deletion) calls.delete = [];
     const root = ReactDOM.createRoot(document.getElementById("root"));
     const points = options.points ?? [{ id: "a".repeat(32), name: "Existing", u: .2, v: .2, persistence: "preset", status: "ready", origin: "camera_existing" }];
     let props = {
@@ -56,7 +57,11 @@ async function editor(options = {}) {
         image_url: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="gray"/></svg>')}`,
       },
       crop: options.crop, label: "Panorama preview", errorLabel: "Image unavailable",
-      busy: false, contextLabel: "Editor test", text: (key) => key, locale: "en", points,
+      busy: false, contextLabel: options.language ? "Frente · Wide" : "Editor test",
+      text: (key, parameters = {}) => {
+        const label = options.language ? load("./sourcePanoramaTranslations").sourcePanoramaTranslations[options.language][`ext.cameras.source_panorama.${key}`] ?? key : key;
+        return label.replace(/\{\{(\w+)\}\}/g, (match, name) => parameters[name] ?? match);
+      }, locale: options.language ?? "en", points,
       coverage: options.coverage === null ? null : { width: 8, height: 4, data: new Uint8Array(32).fill(255) },
       presetCapacity: options.presetCapacity ?? null,
       persistenceOptions: options.persistenceOptions ?? ["preset"],
@@ -76,6 +81,11 @@ async function editor(options = {}) {
       },
       onStopPreparation: () => { calls.stop += 1; },
       onClose: () => { calls.close += 1; root.unmount(); },
+      onDeletePoints: options.deletion ? async (identifiers) => {
+        calls.delete.push(identifiers);
+        if (options.deferDeletion) return new Promise((resolve) => { window.finishDeletion = resolve; });
+        return options.partialDeletion ? identifiers.slice(0, 1) : identifiers;
+      } : undefined,
     };
     if (options.panel) {
       calls.refresh = 0;
@@ -102,6 +112,79 @@ test("a full camera still allows applying the area with a pending preset without
     await page.waitForFunction(() => calls.apply.length === 1);
     assert.deepEqual(await page.evaluate(() => calls.apply[0].points), [draft]);
     assert.deepEqual(await page.evaluate(() => calls.prepare), []);
+  } finally { await close(); }
+});
+
+test("deleting existing points requires confirmation and cancel restores focus without a write", async () => {
+  const { page, close } = await editor({ deletion: true });
+  try {
+    const trigger = page.getByRole("button", { name: "points_delete_all", exact: true });
+    await trigger.click();
+    await page.getByRole("group", { name: "points_delete_confirmation", exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => calls.delete), []);
+    assert.equal(await page.getByRole("button", { name: "points_delete_cancel", exact: true }).evaluate((element) => element === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("group", { name: "points_delete_confirmation", exact: true }).count(), 0);
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "points_delete_all");
+    assert.equal(await trigger.evaluate((element) => element === document.activeElement), true);
+    assert.deepEqual(await page.evaluate(() => calls.delete), []);
+  } finally { await close(); }
+});
+
+test("bulk deletion blocks duplicate submission and removes only confirmed points", async () => {
+  const points = [
+    { id: "a".repeat(32), name: "First", u: .2, v: .2, persistence: "preset", status: "ready", resource_present: true },
+    { id: "b".repeat(32), name: "Second", u: .4, v: .4, persistence: "preset", status: "ready", resource_present: true },
+  ];
+  const { page, close } = await editor({ deletion: true, deferDeletion: true, points });
+  try {
+    await page.getByRole("button", { name: "points_delete_all", exact: true }).click();
+    await page.getByRole("button", { name: "points_delete_confirm", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "points_deleting", exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "points_delete_cancel", exact: true }).isDisabled(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("group", { name: "points_delete_confirmation", exact: true }).count(), 1);
+    assert.deepEqual(await page.evaluate(() => calls.delete), [points.map((point) => point.id)]);
+    await page.evaluate(() => finishDeletion(["a".repeat(32)]));
+    await page.getByText("points_delete_partial", { exact: true }).waitFor();
+    assert.equal(await page.locator(".sourcePanoramaPointMarker").count(), 1);
+    assert.equal(await page.locator(".sourcePanoramaPointRow").count(), 1);
+    assert.equal(await page.locator(".sourcePanoramaPointRow").innerText().then((text) => text.includes("Second")), true);
+  } finally { await close(); }
+});
+
+test("an unlocated preset can be deleted individually and replaced with a new draft", async () => {
+  const points = [{ id: "a".repeat(32), name: "Outside", u: null, v: null, persistence: "preset", status: "unlocated", resource_present: true }];
+  const { page, close } = await editor({ deletion: true, points });
+  try {
+    await page.locator(".sourcePanoramaPointRow").click();
+    await page.getByRole("button", { name: "point_delete", exact: true }).click();
+    await page.getByRole("button", { name: "points_delete_confirm", exact: true }).click();
+    await page.getByText("points_deleted", { exact: true }).waitFor();
+    assert.equal(await page.locator(".sourcePanoramaPointRow").count(), 0);
+    assert.deepEqual(await page.evaluate(() => calls.delete), [[points[0].id]]);
+    assert.equal(await page.getByRole("button", { name: "point_add", exact: true }).isEnabled(), true);
+    assert.equal(await page.getByText("points_empty", { exact: true }).count(), 1);
+  } finally { await close(); }
+});
+
+test("Portuguese deletion confirmation stays readable at narrow and wide widths", async () => {
+  const points = [{ id: "a".repeat(32), name: "Entrada da rua", u: .2, v: .2, persistence: "preset", status: "ready", resource_present: true }];
+  const { page, close } = await editor({ deletion: true, styled: true, language: "pt-BR", points });
+  try {
+    await page.getByRole("button", { name: "Excluir todos os pontos…", exact: true }).click();
+    for (const width of [1440, 375]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const confirmation = page.getByRole("group", { name: "Excluir pontos de navegação?", exact: true });
+      await confirmation.scrollIntoViewIfNeeded();
+      assert.match(await confirmation.innerText(), /inclusive os criados em outro aplicativo/);
+      assert.match(await confirmation.innerText(), /Frente · Wide/);
+      assert.match(await confirmation.innerText(), /Pontos selecionados: 1/);
+      assert.match(await confirmation.innerText(), /excluir da câmera: 1,/);
+      assert.equal(await confirmation.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+      if (process.env.TOPOSYNC_TEST_ARTIFACTS) await confirmation.screenshot({ path: path.join(process.env.TOPOSYNC_TEST_ARTIFACTS, `confirmacao-${width}.png`) });
+    }
+    assert.deepEqual(await page.evaluate(() => calls.delete), []);
   } finally { await close(); }
 });
 

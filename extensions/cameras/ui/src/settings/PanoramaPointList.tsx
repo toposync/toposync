@@ -11,7 +11,7 @@ export function panoramaPointState(point: PanoramaEditorPoint, text: PanoramaTra
   return text(point.resource_present === false ? "point_preset_missing" : point.estimated ? "point_estimated" : `point_${point.status}`);
 }
 
-export function PanoramaPointList({ points, selectedId, editable, placementEnabled = true, persistenceOptions, text, select, rename, remove, copy, changePersistence, eligible, add }: {
+export function PanoramaPointList({ points, selectedId, editable, placementEnabled = true, persistenceOptions, text, select, rename, remove, deletePoints, copy, changePersistence, eligible, add }: {
   points: PanoramaEditorPoint[];
   selectedId: string | null;
   editable: boolean;
@@ -21,6 +21,7 @@ export function PanoramaPointList({ points, selectedId, editable, placementEnabl
   select: (id: string) => void;
   rename: (id: string, name: string) => void;
   remove: (id: string) => void;
+  deletePoints?: (points: PanoramaEditorPoint[], trigger: HTMLButtonElement) => void;
   copy: (point: PanoramaEditorPoint) => void;
   changePersistence: (id: string, persistence: PanoramaEditorPoint["persistence"]) => void;
   eligible: (point: PanoramaEditorPoint) => boolean;
@@ -30,6 +31,7 @@ export function PanoramaPointList({ points, selectedId, editable, placementEnabl
   const availablePersistence = selected && !persistenceOptions.includes(selected.persistence) ? [selected.persistence, ...persistenceOptions] : persistenceOptions;
   return <aside className="sourcePanoramaPoints" aria-label={text("points_title")}>
     <div className="sourcePanoramaHeading"><h3>{text("points_title")}</h3><button type="button" className="chipButton" disabled={!editable || !placementEnabled} onClick={add}><i className="fa-solid fa-plus" aria-hidden="true" /> {text("point_add")}</button></div>
+    {deletePoints && points.length ? <button type="button" className="chipButton" disabled={!editable} onClick={(event) => deletePoints(points, event.currentTarget)}><i className="fa-solid fa-trash-can" aria-hidden="true" /> {text("points_delete_all")}</button> : null}
     {points.length ? <ul className="sourcePanoramaPointList">
       {points.map((point, index) => <li key={point.id}>
         <button type="button" className="sourcePanoramaPointRow" aria-pressed={point.id === selectedId} onClick={() => select(point.id)}>
@@ -56,6 +58,7 @@ export function PanoramaPointList({ points, selectedId, editable, placementEnabl
       <div className="sourcePanoramaActions">
         {selected.status === "draft" ? <button type="button" className="chipButton" disabled={!editable} onClick={() => remove(selected.id)}><i className="fa-solid fa-trash-can" aria-hidden="true" /> {text("point_remove_draft")}</button>
           : selected.u !== null && selected.v !== null ? <button type="button" className="chipButton" disabled={!editable || !placementEnabled} onClick={() => copy(selected)}><i className="fa-solid fa-copy" aria-hidden="true" /> {text("point_copy")}</button> : null}
+        {selected.status !== "draft" && deletePoints ? <button type="button" className="chipButton" disabled={!editable} onClick={(event) => deletePoints([selected], event.currentTarget)}><i className="fa-solid fa-trash-can" aria-hidden="true" /> {text("point_delete")}</button> : null}
       </div>
       <p className="cardMeta">{text(selected.status === "draft" ? "point_keyboard_help" : "point_existing_preserved")}</p>
     </div> : null}

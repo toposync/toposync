@@ -211,6 +211,7 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
   }
   function selectPoint(id: string) { cancelGesture(); setSelectedId(id); setMode("points"); setCursor(null); setTemplate(null); }
   function addPoint(target: { u: number; v: number }) {
+    if (!persistenceOptions.length) { setPointNotice("points_capability_refresh"); return; }
     if (editingDisabled || !allowed(target)) return;
     const rectangle = stage.current?.getBoundingClientRect();
     const nearby = nearbyPanoramaPoint(visiblePoints, target, rectangle?.width ?? artifact.width, rectangle?.height ?? artifact.height, periodic);
@@ -221,6 +222,7 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
     setSelectedId(id); setCursor(null); setTemplate(null);
   }
   function beginPlacement(from?: PanoramaEditorPoint) {
+    if (!persistenceOptions.length) { setPointNotice("points_capability_refresh"); return; }
     cancelGesture(); setMode("points"); setSelectedId(null); setTemplate(from ?? null);
     const current = historyRef.current.present.crop;
     setCursor({ u: from?.u ?? (periodic ? wrapPanoramaCoordinate(current.u_start + current.u_width / 2) : current.u_start + current.u_width / 2), v: from?.v ?? current.v_start + current.v_height / 2 });
@@ -378,7 +380,7 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
           <button type="button" className="dangerButton" disabled={operationDisabled} onClick={() => void confirmDeletion()}>{text(submitting === "delete" ? "points_deleting" : "points_delete_confirm")}</button>
         </div>
       </section> : null}
-      <PanoramaPointList points={visiblePoints} selectedId={selectedId} editable={!editingDisabled && !deleting} placementEnabled={Boolean(coverage)} persistenceOptions={persistenceOptions} text={text} select={selectPoint} rename={(id, name) => updatePoint(id, { name: name || null })} remove={(id) => { update({ ...historyRef.current.present, points: historyRef.current.present.points.filter((item) => item.id !== id) }); setSelectedId(null); }} deletePoints={onDeletePoints ? (selected, trigger) => { deleteTrigger.current = trigger; deletionRevision.current = catalogRevision; setDeleting(selected); } : undefined} copy={beginPlacement} changePersistence={(id, persistence) => updatePoint(id, { persistence })} eligible={(item) => pointInsidePanoramaCrop(item, crop, periodic)} add={() => beginPlacement()} />
+      <PanoramaPointList points={visiblePoints} selectedId={selectedId} editable={!editingDisabled && !deleting} placementEnabled={Boolean(coverage) && persistenceOptions.length > 0} persistenceOptions={persistenceOptions} text={text} select={selectPoint} rename={(id, name) => updatePoint(id, { name: name || null })} remove={(id) => { update({ ...historyRef.current.present, points: historyRef.current.present.points.filter((item) => item.id !== id) }); setSelectedId(null); }} deletePoints={onDeletePoints ? (selected, trigger) => { deleteTrigger.current = trigger; deletionRevision.current = catalogRevision; setDeleting(selected); } : undefined} copy={beginPlacement} changePersistence={(id, persistence) => updatePoint(id, { persistence })} eligible={(item) => pointInsidePanoramaCrop(item, crop, periodic)} add={() => beginPlacement()} />
     </div> : null}
     </div>
     </div>

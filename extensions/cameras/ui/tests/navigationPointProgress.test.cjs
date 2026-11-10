@@ -18,6 +18,43 @@ for (const file of ["navigationPoints.ts", "PanoramaPointList.tsx", "CameraNavig
 const { CameraNavigationPointProgress, CameraNavigationPointsPanel } = modules["./CameraNavigationPointsPanel"];
 const translations = modules["./sourcePanoramaTranslations"].sourcePanoramaTranslations;
 
+test("expired discovery preserves preset and absolute intentions instead of silently choosing visual points", () => {
+  const { navigationPointPersistenceOptions } = modules["./navigationPoints"];
+  for (const status of ["announced", "stale", "unknown"]) {
+    assert.deepEqual(navigationPointPersistenceOptions({ capabilities: { status, advertised: {
+      advertisement: { presets: "announced", absolute: "not_announced" },
+    } } }), ["preset"]);
+    assert.deepEqual(navigationPointPersistenceOptions({ capabilities: { status, advertised: {
+      advertisement: { presets: "announced", absolute: "announced" },
+    } } }), ["preset", "absolute"]);
+  }
+  assert.deepEqual(navigationPointPersistenceOptions(null), []);
+  assert.deepEqual(navigationPointPersistenceOptions({ capabilities: { status: "unknown", advertised: null } }), []);
+  assert.deepEqual(navigationPointPersistenceOptions({ capabilities: { status: "unknown", advertised: {
+    advertisement: { presets: "unknown", absolute: "unknown" },
+  } } }), []);
+  assert.deepEqual(navigationPointPersistenceOptions({ capabilities: { status: "announced", advertised: {
+    advertisement: { presets: "not_announced", absolute: "not_announced" },
+  } } }), ["visual"]);
+});
+
+test("expired inventory does not present old zero usage as current capacity", () => {
+  const text = (key, values = {}) => (translations.en[`ext.cameras.source_panorama.${key}`] ?? key)
+    .replace(/{{(\w+)}}/g, (_, name) => values[name] ?? name);
+  const html = renderToStaticMarkup(React.createElement(CameraNavigationPointsPanel, {
+    catalog: { capabilities: { profile_token: "main" }, inventory: { status: "stale", nodes: [
+      { profile_tokens: ["main"], stale: true, used_count: 0, maximum_count: 64 },
+    ] }, points: [] }, editing: true, text, diagnostic: text, locale: "en", job: null,
+  }));
+  assert.ok(!html.includes("0 of 64"));
+  assert.ok(html.includes(text("points_inventory_stale")));
+});
+
+test("preparing another batch selects the fourteen pending points and preserves ten ready points", () => {
+  const points = Array.from({ length: 24 }, (_, index) => ({ id: String(index), persistence: "preset", status: index < 10 ? "ready" : "draft" }));
+  assert.deepEqual(modules["./navigationPoints"].pointsToPrepare(points), points.slice(10).map((point) => point.id));
+});
+
 test("a resumed preparation remains visible after it ends instead of showing an older success", () => {
   const { latestNavigationPointJob } = modules["./navigationPoints"];
   const previousSuccess = { id: "previous-success", created_at: 20, updated_at: 30, status: "completed" };

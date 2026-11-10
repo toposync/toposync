@@ -308,6 +308,32 @@ test("a visual draft offers Apply configuration and never dispatches physical pr
   } finally { await close(); }
 });
 
+test("unknown capabilities block new points instead of silently saving a visual destination", async () => {
+  const { page, close } = await editor({ points: [], persistenceOptions: [] });
+  try {
+    assert.equal(await page.getByRole("button", { name: "point_add", exact: true }).isDisabled(), true);
+    await page.getByRole("button", { name: "points_title", exact: true }).click();
+    await page.locator(".sourcePanoramaCropStage").click({ position: { x: 300, y: 160 } });
+    assert.equal(await page.locator(".sourcePanoramaPointMarker").count(), 0);
+    await page.getByText("points_capability_refresh", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => calls.prepare.length), 0);
+  } finally { await close(); }
+});
+
+test("fourteen new presets remain preparable after ten points have already been verified", async () => {
+  const points = Array.from({ length: 24 }, (_, index) => ({ id: index.toString(16).padStart(32, "0"), name: `P${index + 1}`,
+    u: .2 + index * .02, v: .5, persistence: "preset", status: index < 10 ? "ready" : "draft", resource_present: index < 10 ? true : null }));
+  const { page, close } = await editor({ points, language: "pt-BR", presetCapacity: 54, persistenceOptions: ["preset"] });
+  try {
+    const prepare = page.getByRole("button", { name: "Preparar 14 pontos", exact: true });
+    assert.equal(await prepare.isEnabled(), true);
+    assert.equal(await page.locator(".sourcePanoramaPointMarker.is-ready").count(), 10);
+    await prepare.click();
+    await page.waitForFunction(() => calls.prepare.length === 1);
+    assert.deepEqual(await page.evaluate(() => calls.prepare[0].points.slice(0, 10)), points.slice(0, 10));
+  } finally { await close(); }
+});
+
 
 test("main panorama shows centered points across its seam and selection never moves the camera", async () => {
   const { page, close } = await editor({ preview: true, crop: { u_start: .9, u_width: .2, v_start: .2, v_height: .4 }, points: [

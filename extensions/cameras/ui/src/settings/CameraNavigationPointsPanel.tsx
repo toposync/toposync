@@ -58,19 +58,20 @@ export function CameraNavigationPointsPanel({ catalog, loading, connectionError,
   onRefresh: () => void; onRecognize: () => void; onStop: () => void; onResume: () => void; onRetryPending: () => void;
 }): React.ReactElement {
   const inventory = navigationPointInventory(catalog);
+  const inventoryCurrent = catalog?.inventory.status === "current" && !inventory?.stale;
   const recognize = pointsToRecognize(catalog?.points ?? []);
   const running = isNavigationPointJobRunning(job);
   const errorCode = actionError && typeof actionError === "object" && "code" in actionError ? String(actionError.code) : "panorama_request_failed";
   const refreshButton = <button className="chipButton" type="button" disabled={Boolean(busy) || running || disabled} onClick={onRefresh}>{text(busy === "inventory" ? "points_inventory_loading" : "points_inventory_refresh")}</button>;
   return <section className="sourcePanoramaPointCatalog" aria-label={text("points_catalog_title")} data-testid="panorama-point-catalog">
-    <div className="sourcePanoramaHeading">{editing ? <p className="cardMeta">{inventory?.used_count != null && inventory.maximum_count != null ? text("points_inventory_capacity", { used: inventory.used_count, total: inventory.maximum_count }) : text("points_catalog_title")}</p> : <div><h3>{text("points_catalog_title")}</h3><p>{text("points_catalog_help")}</p></div>}
+    <div className="sourcePanoramaHeading">{editing ? <p className="cardMeta">{inventoryCurrent && inventory?.used_count != null && inventory.maximum_count != null ? text("points_inventory_capacity", { used: inventory.used_count, total: inventory.maximum_count }) : text("points_catalog_title")}</p> : <div><h3>{text("points_catalog_title")}</h3><p>{text("points_catalog_help")}</p></div>}
       {editing ? refreshButton : null}
     </div>
     {loading && !catalog ? <p role="status">{text("points_catalog_loading")}</p> : null}
     {connectionError && !running ? <p className="sourcePanoramaNotice" role="status">{text("points_catalog_error")}</p> : null}
     {catalog ? <>
       {catalog.inventory.status !== "current" ? <p className="cardMeta">{text(catalog.inventory.status === "not_queried" || catalog.inventory.status === "unknown" ? "points_inventory_unknown" : "points_inventory_stale")}</p> : null}
-      {!editing && inventory?.used_count != null && inventory.maximum_count != null ? <p className="cardMeta">{text("points_inventory_capacity", { used: inventory.used_count, total: inventory.maximum_count })}</p> : null}
+      {!editing && inventoryCurrent && inventory?.used_count != null && inventory.maximum_count != null ? <p className="cardMeta">{text("points_inventory_capacity", { used: inventory.used_count, total: inventory.maximum_count })}</p> : null}
       {!editing ? !catalog.points.length ? <p className="cardMeta">{text("points_catalog_empty")}</p> : <p className="cardMeta">{text("points_job_progress", { ready: catalog.points.filter((point) => point.status === "ready" && !point.estimated).length, total: catalog.points.length })}</p> : null}
     </> : null}
     {!editing ? <details className="sourcePanoramaDetails"><summary>{text("preparation_update")}</summary>

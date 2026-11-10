@@ -20,11 +20,13 @@ export function navigationPointInputs(points: CameraNavigationPoint[]): CameraNa
 }
 
 export function navigationPointPersistenceOptions(catalog: CameraNavigationPoints | null): CameraNavigationPointPersistence[] {
-  const advertised = catalog?.capabilities.status === "announced" ? catalog.capabilities.advertised?.advertisement : null;
+  // Discovery expiry does not change the requested destination; preparation revalidates the camera.
+  const advertised = catalog?.capabilities.advertised?.advertisement;
+  if (!advertised) return [];
   const result: CameraNavigationPointPersistence[] = [];
   if (advertised?.presets === "announced") result.push("preset");
   if (advertised?.absolute === "announced") result.push("absolute");
-  return result.length ? result : ["visual"];
+  return result.length ? result : advertised.presets === "not_announced" && advertised.absolute === "not_announced" ? ["visual"] : [];
 }
 
 export function navigationPointInventory(catalog: CameraNavigationPoints | null) {

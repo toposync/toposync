@@ -243,6 +243,8 @@ def estimate_body_and_feet(
                     "uncertainty_radius_meters": max(0.06, distance / 2),
                     "assumptions": ["foot_on_calibrated_plane", "model_landmarks_correct"],
                 }
+            else:
+                foot["reason"] = "foot_support_length_inconsistent"
         feet[side] = foot
     # Jointly constrain hip and shoulder height hypotheses. No demographic
     # inference and no height learned from previous predictions.
@@ -326,11 +328,23 @@ def estimate_body_and_feet(
     return {"body": body, "feet": feet}
 
 
+def _visible_endpoint_conflicts(camera: MetricCamera, visible: dict, prior: dict) -> bool:
+    """A visible endpoint can rule out a stationary sole even at unknown depth."""
+    radius = prior["uncertainty_radius_meters"] + _STATIONARY_SUPPORT_TOLERANCE_METERS
+    for name in prior["support_landmark_names"]:
+        if name in visible:
+            origin, direction = camera.ray(visible[name])
+            offset = np.asarray(prior["position"]) - origin
+            closest_depth = max(0.0, float(offset @ direction))
+            if np.linalg.norm(offset - closest_depth * direction) > radius:
+                return True
+    return False
+
+
 def _torso_motion_reference(
-    camera: MetricCamera, pose: dict, config: PersonGroundConfig
+    camera: MetricCamera, points: dict, config: PersonGroundConfig
 ) -> _TorsoMotionReference | None:
     """Scale ray slopes so their changes bound motion at any fixed prior height."""
-    points = _landmarks(pose, config.minimum_model_score)
     reference = []
     for joint, fractions in zip(("hip", "shoulder"), zip(*_TORSO_HEIGHT_FRACTIONS)):
         names = (f"left_{joint}", f"right_{joint}")
@@ -544,11 +558,10 @@ class PersonGroundRuntime(TransformOperatorRuntime):
         )
         result["support_geometry_reason"] = axes_reason
         body_position = result["body"].get("position")
-        torso_reference = (
-            _torso_motion_reference(camera, poses[0], self.config)
-            if self.config.complete_hidden_feet and body_position is not None
-            else None
-        )
+        torso_reference = None
+        if self.config.complete_hidden_feet and body_position is not None:
+            visible = _landmarks(poses[0], self.config.minimum_model_score)
+            torso_reference = _torso_motion_reference(camera, visible, self.config)
         image_feet = {}
         for side, foot in result["feet"].items():
             evidence = previous.feet.get(side) if previous else None
@@ -589,6 +602,9 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                     for current, observed in zip(torso_reference, evidence.torso_reference)
                 )
             ):
+                if _visible_endpoint_conflicts(camera, visible, old):
+                    foot["reason"] = "visible_foot_landmark_conflicts_with_prior_support"
+                    continue
                 age = timestamp - old["image_evidence_timestamp"]
                 result["feet"][side] = {
                     **old,

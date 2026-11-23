@@ -222,6 +222,9 @@ function profileLabels(profiles: Identity[], t: Translate, namesakeKey = "namesa
   });
   return labels;
 }
+function normalizeSearchName(value: string) {
+  return value.toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
+}
 type ReviewedSelection = { revision: number; observationIds: string[]; suggestedIdentity?: string };
 function reviewedSelection(revision: number, observations: Observation[]): ReviewedSelection {
   return { revision, observationIds: observations.map(item => item.id).sort() };
@@ -235,7 +238,8 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const [query, setQuery] = useState("");
   const modeName = useId();
   const choiceName = useId();
-  const matching = available.filter((item) => item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const searchName = normalizeSearchName(query.trim());
+  const matching = available.filter((item) => normalizeSearchName(item.name).includes(searchName));
   const [name, setName] = useState("");
   const [referenceIds, setReferenceIds] = useState<string[]>([]);
   const eligible = observations.filter(item => item.eligible && item.has_image !== false);

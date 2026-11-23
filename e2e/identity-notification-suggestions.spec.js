@@ -6,6 +6,9 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
     payload: { data: { recognition: { occurrence_id: "suggestion-visit" } } } };
   const identities = [1, 2, 3].map(index => ({ id: String(index), name: "Nina", species: "cat", references: index,
     representative_id: null, occurrences: index }));
+  identities.push(...["João", "Joao"].map((name, index) => ({
+    id: String(4 + index), name, species: "cat", references: 0, representative_id: null, occurrences: 1,
+  })));
   let revision = 1;
   let candidateIds = ["2", "1"];
   let submissions = 0;
@@ -61,6 +64,17 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await expect(form.locator("summary", { hasText: "Fotos de referência" })).toBeFocused();
   await expect(chosen).toBeChecked();
   await expect(form.getByRole("radio", { name: /Nina · perfil 3 de 3/ })).not.toBeChecked();
+  const search = form.getByRole("searchbox");
+  await search.fill("  JOAO ");
+  const accented = form.getByRole("radio", { name: "João", exact: true });
+  const unaccented = form.getByRole("radio", { name: "Joao", exact: true });
+  await expect(accented).toHaveValue("4");
+  await expect(unaccented).toHaveValue("5");
+  await expect(form.getByRole("button", { name: "Salvar" })).toBeDisabled();
+  await accented.check();
+  await expect(accented).toBeChecked();
+  await expect(unaccented).not.toBeChecked();
+  await expect(form.getByRole("button", { name: "Salvar" })).toBeEnabled();
   await form.getByRole("button", { name: "Cancelar" }).press("Enter");
   await expect(suggestions.first()).toBeFocused();
   await suggestions.first().press("Enter");

@@ -463,6 +463,7 @@ representative quality, performance and installation qualification remain pendin
   - `rtmdet_ins_medium`
 - RTMDet manifests use the dedicated `mmdet_rtmdet` parser, letterbox preprocessing, and COCO-80 labels.
 - RF-DETR manifests use the dedicated `rfdetr_detr` parser and the official DETR-style `dets` + `labels` ONNX outputs.
+- The Nano, Small and Medium manifests select `bilinear_antialias` to match RF-DETR's floating-point resize before normalization. Manifests that omit `input.resize_interpolation` use the existing nearest-neighbor sampler.
 - RTMDet-Ins manifests use the dedicated `mmdet_rtmdet_ins` parser and produce real binary mask artifacts.
 - The processing server status now exposes:
   - heuristic hardware recommendations

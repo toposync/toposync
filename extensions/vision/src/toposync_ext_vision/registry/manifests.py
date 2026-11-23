@@ -27,6 +27,7 @@ class ModelInputSpec(BaseModel):
     color_order: str = "rgb"
     layout: str = "nchw"
     resize_mode: Literal["stretch", "letterbox"] = "stretch"
+    resize_interpolation: Literal["nearest", "bilinear_antialias"] = "nearest"
     pad_value: float = 0.0
     rescale_factor: float = 1.0
     tensor_name: str = ""

@@ -110,10 +110,19 @@ def resolve_onnxruntime_execution_providers(preferred: list[str] | None = None) 
     return selected or available
 
 
-def _resize_image_hwc(image: np.ndarray, *, width: int, height: int) -> np.ndarray:
+def _resize_image_hwc(image: np.ndarray, *, width: int, height: int, interpolation: str) -> np.ndarray:
     src_h, src_w = image.shape[:2]
     if src_h == height and src_w == width:
         return image
+    if interpolation == "bilinear_antialias":
+        from PIL import Image
+
+        # Resize floating-point planes to retain fractional pixels before normalization.
+        planes = []
+        for channel in range(image.shape[2]):
+            plane = Image.fromarray(image[:, :, channel].astype(np.float32, copy=False))
+            planes.append(np.asarray(plane.resize((width, height), Image.Resampling.BILINEAR)))
+        return np.stack(planes, axis=-1)
     y_index = np.clip(
         np.round(np.linspace(0, max(0, src_h - 1), num=height)).astype(np.int64),
         0,
@@ -189,7 +198,9 @@ def _resize_image_for_manifest(
         scale = min(target_width / max(1, source_width), target_height / max(1, source_height))
         resized_width = max(1, int(round(source_width * scale)))
         resized_height = max(1, int(round(source_height * scale)))
-        resized = _resize_image_hwc(image, width=resized_width, height=resized_height)
+        resized = _resize_image_hwc(
+            image, width=resized_width, height=resized_height, interpolation=manifest.input.resize_interpolation
+        )
         canvas = np.full((target_height, target_width, resized.shape[2]), pad_value, dtype=np.float32)
         offset_x = max(0, (target_width - resized_width) // 2)
         offset_y = max(0, (target_height - resized_height) // 2)
@@ -208,7 +219,9 @@ def _resize_image_for_manifest(
             "resize_mode": "letterbox",
         }
 
-    resized = _resize_image_hwc(image, width=target_width, height=target_height)
+    resized = _resize_image_hwc(
+        image, width=target_width, height=target_height, interpolation=manifest.input.resize_interpolation
+    )
     return resized, {
         "source_width": int(source_width),
         "source_height": int(source_height),

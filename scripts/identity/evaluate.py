@@ -38,6 +38,7 @@ class Photo(StrictModel):
     path: str = Field(min_length=1, max_length=1024)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     region: tuple[float, float, float, float] = (0, 0, 1, 1)
+    elapsed_seconds: float | None = Field(default=None, ge=0, strict=True, allow_inf_nan=False)
 
 
 class Visit(StrictModel):
@@ -48,6 +49,15 @@ class Visit(StrictModel):
     identity_label: str = Field(min_length=1, max_length=120)
     nominal: StrictBool
     photos: list[Photo] = Field(min_length=1, max_length=16)
+
+    @model_validator(mode="after")
+    def ordered_capture_times(self):
+        offsets = [photo.elapsed_seconds for photo in self.photos if photo.elapsed_seconds is not None]
+        if offsets and len(offsets) != len(self.photos):
+            raise ValueError("provide capture times for every photo in the visit")
+        if any(later <= earlier for earlier, later in zip(offsets, offsets[1:])):
+            raise ValueError("capture times must increase within a visit")
+        return self
 
 
 class Profile(StrictModel):
@@ -298,6 +308,7 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                 started = time.perf_counter()
                 policy = None if visit.split == "enrollment" else profile.policy
                 for index, photo in enumerate(visit.photos):
+                    observed_at = float(index) if photo.elapsed_seconds is None else photo.elapsed_seconds
                     blob = checked_photo(root, photo)
                     with Image.open(BytesIO(blob)) as image:
                         if image.width * image.height > 12_000_000:
@@ -309,8 +320,11 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                         occurrence_id=visit.id,
                         source_id="offline-evaluation",
                         camera_id="offline-evaluation",
-                        capture_id=photo.sha256,
-                        observed_at=float(index),
+                        capture_id=(
+                            photo.sha256 if photo.elapsed_seconds is None
+                            else f"{photo.sha256}:{photo.elapsed_seconds}"
+                        ),
+                        observed_at=observed_at,
                         region=photo.region,
                         color_order="rgb",
                     )
@@ -321,7 +335,7 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                     if result.evidence is None:
                         decision = gallery.no_evidence(
                             visit.id,
-                            observed_at=float(index),
+                            observed_at=observed_at,
                             status=result.status,
                             reason=result.reason,
                             continuity_seconds=policy.continuity_seconds if policy else 0,
@@ -372,6 +386,9 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                     rows.append(
                         {
                             "visit": visit.id,
+                            "capture_timing": (
+                                "one_second_per_photo" if visit.photos[0].elapsed_seconds is None else "recorded_offsets"
+                            ),
                             "known": known,
                             "nominal": visit.nominal,
                             "accepted": bool(accepted),

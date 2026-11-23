@@ -25,6 +25,8 @@ Each profile specifies `id`, `species`, catalog `model_id`, optional `face_detec
 
 Each visit specifies a unique `id`, `session`, `split` (`enrollment`, `development`, `holdout`), `profile`, pseudonymous `identity_label`, predeclared boolean `nominal`, and `photos`. Each photo specifies its relative `path`, exact `sha256` and optional normalized `region` (default whole image). An unknown individual has a label absent from enrollment for that profile. Failed enrollment remains a known individual in evaluation, rather than becoming a convenient unknown.
 
+For video replays, set `elapsed_seconds` on every photo in a visit using offsets from the source recording. Offsets must be finite, nonnegative and strictly increasing. Include the time between sampled frames, even when intermediate frames were dropped. The runner uses these offsets for both visual evidence and failed extractions. Identical images at different recorded times are distinct captures within the visit. Each evaluated query visit reports `capture_timing` as `recorded_offsets`. Older photo-only manifests retain their one-second spacing and report `one_second_per_photo`. Use recorded offsets when evaluating a continuity timeout on video.
+
 Every profile needs nominal known visits and unknown visits in both development and holdout. People, cats and dogs require separate profiles and evidence. Missing species are not implicitly validated. The runner rejects more than 10,000 total enrollment/evaluation photos per profile/run, matching the real gallery capacity. It does not increase product capacity to fit an experiment.
 
 ## Run in an isolated environment

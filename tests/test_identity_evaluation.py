@@ -9,7 +9,7 @@ import math
 import pytest
 from pydantic import ValidationError
 
-from scripts.identity.evaluate import Photo, Protocol, checked_photo, exact_upper, summarize
+from scripts.identity.evaluate import Photo, Protocol, Visit, checked_photo, exact_upper, summarize
 from test_identity_store import policy
 
 
@@ -75,6 +75,16 @@ def test_freeze_requires_sessions_unknowns_and_nonzero_nominal_target():
         mutate(invalid)
         with pytest.raises(ValidationError):
             Protocol.model_validate(invalid)
+
+
+@pytest.mark.parametrize("offsets", [(0.0, None), (None, 1.0), (1.0, 0.5), (0.0, 0.0),
+                                      (-1.0, 1.0), (0.0, float("inf")), (False, 1.0)])
+def test_visit_rejects_incomplete_or_invalid_capture_times(offsets):
+    visit = manifest()["visits"][0]
+    photo, = visit["photos"]
+    visit["photos"] = [{**photo, "elapsed_seconds": offset} for offset in offsets]
+    with pytest.raises(ValidationError):
+        Visit.model_validate(visit)
 
 
 def test_file_hash_and_resolved_root_cannot_be_bypassed(tmp_path):
@@ -230,25 +240,52 @@ def test_failed_enrollment_stays_known_in_real_store_accounting(tmp_path, monkey
     assert profile["metrics"]["known_identification_failure_rate"] == 1
     assert len(profile["visits"]) == 2
 
-@pytest.mark.parametrize(("window", "closed_status"), [(0, "unobservable"), (10, "recognized")])
-def test_low_resolution_after_match_updates_closed_gallery(tmp_path, monkeypatch, window, closed_status):
+@pytest.mark.parametrize(
+    ("window", "offsets", "closed_status"),
+    [
+        (0, None, "unobservable"),
+        (10, None, "recognized"),
+        (2, (37.0, 39.0), "recognized"),
+        (2, (37.0, 39.25), "unobservable"),
+        (2, (37.0, 39.0, 39.25), "unobservable"),
+    ],
+)
+def test_degraded_frames_after_match_update_closed_gallery(tmp_path, monkeypatch, window, offsets, closed_status):
     from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
     import scripts.identity.evaluate as evaluation
     from toposync_ext_vision.identity.extraction import ExtractionResult
     from test_identity_store import evidence
 
     content = manifest()
     content["profiles"][0]["policy"]["continuity_seconds"] = window
-    content["visits"][1]["photos"].append({"path": "low-resolution.png"})
-    protocol = write_evaluation_photos(content, tmp_path)
+    photos = content["visits"][1]["photos"]
+    photos.append({"path": "degraded.png"})
+    write_evaluation_photos(content, tmp_path)
+    repeated_frame = offsets is not None and len(offsets) == 3
+    if repeated_frame:
+        photos.append(photos[-1].copy())
+    if offsets is not None:
+        for photo, offset in zip(photos, offsets, strict=True):
+            photo["elapsed_seconds"] = offset
+    protocol = Protocol.model_validate(content)
+    with Image.open(tmp_path / "degraded.png") as image:
+        degraded = np.array(image)
 
     class Extractor:
         embedding_space = policy().embedding_space
 
         def extract(self, frame, **values):
-            if values["observed_at"] > 0 or values["occurrence_id"] == "2":
+            sample = evidence(values["occurrence_id"], capture=values["capture_id"], observed_at=values["observed_at"])
+            if np.array_equal(frame, degraded) and repeated_frame:
+                blurred = sample.model_copy(update={
+                    "status": "unobservable", "reason": "blur", "reference_eligible": False, "vector": None,
+                })
+                return ExtractionResult("unobservable", "blur", blurred)
+            if np.array_equal(frame, degraded) or values["occurrence_id"] == "2":
                 return ExtractionResult("unobservable", "insufficient_resolution")
-            sample = evidence(values["occurrence_id"], observed_at=values["observed_at"])
             return ExtractionResult("pending", "evidence_ready", sample)
 
     monkeypatch.setattr(evaluation, "IdentityExtractor", lambda *args, **kwargs: Extractor())
@@ -258,9 +295,10 @@ def test_low_resolution_after_match_updates_closed_gallery(tmp_path, monkeypatch
     known, unknown = profile["visits"]
     assert known["correct"] and known["last_extraction_status"] == "unobservable"
     assert known["final_status"] == known["closed_status"] == closed_status
-    assert known["closed_correct"] == (window > 0)
+    assert known["closed_correct"] == (closed_status == "recognized")
+    assert known["capture_timing"] == ("recorded_offsets" if offsets is not None else "one_second_per_photo")
     assert unknown["closed_status"] is None and not unknown["closed_correct"]
-    assert profile["metrics"]["nominal_closed_correct_coverage"] == float(window > 0)
+    assert profile["metrics"]["nominal_closed_correct_coverage"] == float(closed_status == "recognized")
 
 
 @pytest.mark.parametrize("split", ["development", "holdout"])

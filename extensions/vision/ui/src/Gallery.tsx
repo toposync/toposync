@@ -233,6 +233,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const [mode, setMode] = useState(available.length ? "existing" : "new");
   const [identity, setIdentity] = useState(initialIdentity);
   const [query, setQuery] = useState("");
+  const modeName = useId();
   const choiceName = useId();
   const matching = available.filter((item) => item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const [name, setName] = useState("");
@@ -256,7 +257,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   }}>
     <h3 tabIndex={-1} ref={title}>{t("who")}</h3><p className="identityMuted">{t(observations.some(item => item.has_image === false) ? "selectedRecords" : "selection", { count: observations.length })}</p>
     <fieldset disabled={busy}>
-      {available.length > 0 && <label><input type="radio" checked={mode === "existing"} onChange={() => { setMode("existing"); setReferenceIds([]); }} />{t("existing")}</label>}
+      {available.length > 0 && <label><input type="radio" name={modeName} checked={mode === "existing"} onChange={() => { setMode("existing"); setReferenceIds([]); }} />{t("existing")}</label>}
       {mode === "existing" && <>
         <label className="identityField">{t("search")}<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" /></label>
         <div className="identityChoices" role="group" aria-label={t("choose")}>
@@ -268,7 +269,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
           {!matching.length && <p className="identityMuted">{t("noMatches")}</p>}
         </div>
       </>}
-      <label><input type="radio" checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
+      <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
       {eligible.length > 0 && <details className="identityGroupDetails">
         <summary>{t("reference")}{referenceIds.length > 0 && ` (${referenceIds.length})`}</summary>

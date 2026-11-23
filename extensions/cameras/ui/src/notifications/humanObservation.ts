@@ -180,6 +180,17 @@ export function readHumanObservation(notification: Notification, now: number, co
     result.left = anchor(record(ground.feet).left, false, timestamp);
     result.right = anchor(record(ground.feet).right, false, timestamp);
     result.mapRevision = text(ground.map_revision) || null;
+  } else {
+    const reason = text(ground.reason) || text(camera.reason)
+      || (metricReady ? "ground_estimate_unavailable" : "metric_calibration_required");
+    const rejected = (raw: unknown) => {
+      const value = record(raw);
+      return unavailableAnchor(value.status === "unavailable" ? text(value.reason) || reason : reason);
+    };
+    const feet = record(ground.feet);
+    result.body = rejected(ground.body);
+    result.left = rejected(feet.left);
+    result.right = rejected(feet.right);
   }
   if ((gestures.status === "active" || gestures.status === "none" || gestures.status === "unknown")
     && gestures.coordinate_basis === "body_relative_2d") {
@@ -216,9 +227,6 @@ export function readHumanObservation(notification: Notification, now: number, co
   }
   if (!metricReady) {
     result.reason = text(camera.reason) || "metric_calibration_required";
-    result.body = unavailableAnchor(text(ground.reason) || result.reason);
-    result.left = unavailableAnchor(text(record(record(ground.feet).left).reason) || result.body.reason);
-    result.right = unavailableAnchor(text(record(record(ground.feet).right).reason) || result.body.reason);
     result.pointing.reason = text(pointing.reason) || result.reason;
     return result;
   }

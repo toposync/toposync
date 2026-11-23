@@ -861,3 +861,33 @@ test("foot details distinguish current, retained and unknown support in both lan
     }
   }
 });
+
+test("a current image preserves ground rejection reasons without displaying rejected positions", () => {
+  const input = pairedNotification();
+  const ground = input.payload.data.spatial.person_ground;
+  ground.status = "unavailable";
+  for (const anchor of [ground.body, ground.feet.left, ground.feet.right]) anchor.status = "unavailable";
+  ground.body.reason = "torso_image_evidence_insufficient";
+  ground.feet.left.reason = "foot_image_evidence_insufficient";
+  ground.feet.right.reason = "foot_projection_unavailable";
+  const current = read(input, 1000050);
+  assert.equal(current.state, "current");
+  assert.ok(current.pose2D.length);
+  assert.equal(current.body.reason, ground.body.reason);
+  assert.equal(current.left.reason, ground.feet.left.reason);
+  assert.equal(current.right.reason, ground.feet.right.reason);
+  assert.ok([current.body, current.left, current.right].every((anchor) => anchor.position === null));
+
+  ground.reason = "validated_ground_calibration_required";
+  ground.body = null;
+  ground.feet = { left: null, right: null };
+  for (const status of ["ready", "unavailable"]) {
+    input.payload.data.spatial.camera.status = status;
+    const result = read(input, 1000050);
+    assert.equal(result.state, "current");
+    assert.ok([result.body, result.left, result.right].every((anchor) => anchor.reason === ground.reason));
+  }
+
+  ground.feet.right = { status: "estimated", reason: "recent_image_support", position: [1, 0, 2] };
+  assert.equal(read(input, 1000050).right.reason, ground.reason);
+});

@@ -838,3 +838,26 @@ test("details expose the independent ground map revision without a pointing oper
     assert.doesNotMatch(html, /ext\.cameras\.human\./);
   }
 });
+
+test("foot details distinguish current, retained and unknown support in both languages", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    for (const contact of ["candidate", "stationary_support_hypothesis", "retained_support_hypothesis", "unknown", "future_value"]) {
+      const input = notification();
+      const { left, right } = input.payload.data.spatial.person_ground.feet;
+      left.contact = contact;
+      delete right.contact;
+      if (contact === "retained_support_hypothesis") {
+        Object.assign(left, { provenance: "temporal_prediction", image_evidence_timestamp: 41.8, age_seconds: 0.2 });
+      }
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      const expected = messages[`ext.cameras.human.contact_${contact === "future_value" ? "unknown" : contact}`];
+      assert.ok(expected && html.includes(expected), contact);
+      assert.doesNotMatch(html, /future_value|<code>(?:stationary_support_hypothesis|retained_support_hypothesis)<\/code>/);
+    }
+  }
+});

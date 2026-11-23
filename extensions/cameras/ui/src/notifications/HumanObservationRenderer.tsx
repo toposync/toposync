@@ -12,7 +12,7 @@ function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: st
       <strong>{label}</strong>
       <p>{t(`ext.cameras.human.${anchor.provenance}`, {}, anchor.provenance)}</p>
       {anchor.position ? <p>{t("ext.cameras.human.position")}: {anchor.position.map((value) => value.toFixed(3)).join(", ")}</p> : null}
-      {anchor.contact ? <p className="cardMeta"><code>{anchor.contact}</code></p> : null}
+      {anchor.contact ? <p className="cardMeta">{t(`ext.cameras.human.contact_${anchor.contact}`, {}, t("ext.cameras.human.contact_unknown"))}</p> : null}
       {anchor.reason ? <p className="cardMeta"><code>{anchor.reason}</code></p> : null}
     </div>
   </section>;

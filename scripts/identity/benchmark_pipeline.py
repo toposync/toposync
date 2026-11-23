@@ -114,6 +114,11 @@ async def trial(
         if enabled and not parallel:
             raise ValueError("populated recognition trials require the parallel decision collector")
         fixture = GalleryFixture.model_validate_json((gallery_fixture / "fixture.json").read_bytes())
+        if enabled:
+            qualified_species = {p.species for p in fixture.policies if p.calibrated_without_illumination_metadata}
+            missing = sorted(set(frames) - qualified_species)
+            if missing:
+                raise ValueError(f"gallery fixture needs a policy calibrated without illumination metadata for {', '.join(missing)}")
         gallery = IdentityStore.restore_backup(gallery_fixture / "backup", output / "gallery", scope="offline-load-fixture")
     else:
         gallery = IdentityStore(output / "gallery", scope="offline-load-fixture")

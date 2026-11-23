@@ -138,6 +138,15 @@ def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_pa
     assert lookup["recognized_packet_outcomes"] == {"correct_name": 18}
     assert lookup["visits_with_correct_name"] == lookup["visits_with_correct_name_at_close"] == 6
     assert lookup["visits_with_wrong_name"] == 0 and lookup["visit_open_to_first_correct_name_p95_ms"] > 0
+    legacy = {**manifest, "policies": [p.copy() for p in manifest["policies"]]}
+    next(p for p in legacy["policies"] if p["species"] == "cat").pop("calibrated_without_illumination_metadata")
+    (fixture / "fixture.json").write_text(json.dumps(legacy))
+    invalid_output = tmp_path / "unqualified"
+    with pytest.raises(ValueError, match="calibrated without illumination metadata for cat"):
+        asyncio.run(benchmark.trial(tmp_path, invalid_output, enabled=True, parallel=True,
+            visits=3, interval=.05, gallery_fixture=fixture))
+    assert not (invalid_output / "gallery").exists()
+
     expected["dog"] = expected["cat"]
     (fixture / "fixture.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="confirmed reference identity"):

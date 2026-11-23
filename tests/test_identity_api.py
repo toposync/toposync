@@ -858,3 +858,35 @@ def test_identify_selects_individual_references_atomically(client):
     identity = submit(reference_observation_ids=[good]).json()["identity_id"]
     assert store.observe(evidence("next", species="cat"), policy("cat")).identity_id == identity
     assert store.observe(evidence("different", species="cat", vector=other_vector), policy("cat")).status == "unknown"
+
+
+def test_dismissing_a_withdrawn_suggestion_does_not_suppress_later_evidence(client):
+    from test_identity_store import enroll, evidence, policy
+    from toposync_ext_vision.identity.store import IdentityStore
+
+    gallery = IdentityStore(client.app.state.config_store.paths.data_dir / "identities", scope="installation")
+    try:
+        identity, _, _ = enroll(gallery)
+        review_policy = policy(automatic=False)
+        first = gallery.observe(evidence("visit"), review_policy)
+        assert first.candidate_ids == (identity,)
+        revision = gallery.revision
+        gallery.no_evidence("visit", observed_at=2, status="unobservable", reason="original_frame_required")
+        body = {
+            "action": "reject",
+            "expected_revision": revision,
+            "request_key": "dismiss-visible-suggestion",
+            "values": {"observation_ids": [first.observation_id], "identity_id": identity,
+                       "require_current_suggestion": True},
+        }
+        route = "/api/vision/identities/curation"
+        assert client.post(route, json=body).status_code == 409
+        assert gallery.revision == revision
+        next_frame = gallery.observe(evidence("visit", capture="next", observed_at=3), review_policy)
+        assert next_frame.candidate_ids == (identity,)
+        body["values"]["observation_ids"] = [next_frame.observation_id]
+        body["request_key"] = "dismiss-current-suggestion"
+        assert client.post(route, json=body).status_code == 200
+        assert not gallery.decision("visit").candidate_ids
+    finally:
+        gallery.close()

@@ -136,13 +136,15 @@ function useMutation() {
       const status = (cause as { status?: number })?.status;
       if (status === 401 || status === 403) changed();
       const text = String(cause);
-      setError(text.includes("409") || text.includes("revision") || text.includes("changed") ? "conflict" : "error"); return false;
+      if (status === 409 && text.includes("suggestion changed;")) setError("suggestionWithdrawn");
+      else setError(status === 409 || text.includes("revision") || text.includes("changed") ? "conflict" : "error");
+      return false;
     } finally { locked.current = false; setBusy(false); }
   };
-  return { busy, error, run };
+  return { busy, error, run, reload: () => { setError(""); changed(); } };
 }
-function ErrorMessage({ t, message = "error", onRetry = changed }: { t: Translate; message?: string; onRetry?: () => void }) {
-  return <div className="identityError" role="alert"><p>{t(message)}</p><button type="button" className="chipButton" onClick={onRetry}>{t("retry")}</button></div>;
+function ErrorMessage({ t, message = "error", onRetry = changed, retryButton }: { t: Translate; message?: string; onRetry?: () => void; retryButton?: React.Ref<HTMLButtonElement> }) {
+  return <div className="identityError" role="alert"><p>{t(message)}</p><button type="button" className="chipButton" ref={retryButton} onClick={onRetry}>{t("retry")}</button></div>;
 }
 type RetentionPreview = { enabled: boolean; revision: number; eligible_observations: number; eligible_references: number; eligible_history: number; eligible_occurrences: number; maintenance_error: string | null };
 function Retention({ t }: { t: Translate }) {
@@ -358,7 +360,8 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
   }, [inspecting, visit.data]);
   const gallery = useLoad<GalleryData>(key && editing && !summary ? "" : null, "", 0, access);
   const button = useRef<HTMLButtonElement>(null);
-  const { busy, error, run } = useMutation();
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const { busy, error, run, reload } = useMutation();
   const edit = (candidate = "") => {
     if (!visit.data) return;
     chosenCandidate.current = candidate;
@@ -385,7 +388,10 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
   return <section className="identityGallery" style={checkingAccess ? { display: "none" } : undefined} aria-label={t("title")}><style>{styles}</style>
     <div className="identityToolbar">{photo && <button type="button" className="identityPhotoButton" aria-label={t("viewPhoto")} ref={photoButton} onClick={() => setInspecting(photo.id)}><Photo observation={photo} portrait t={t} /></button>}<div><h3>{current?.name || t(detail.decision.status === "suggested" ? `suggested_${detail.species}` : detail.decision.status)}</h3>{current && <p className="identityMuted">{t(detail.decision.reason === "confirmed" ? "identifiedBadge" : "automaticAssociation")}</p>}{detail.decision.reason === "calibration_required" && <p className="identityMuted">{t("calibration_required")}</p>}</div></div>
     {inspecting && <PhotoInspector observation={{ id: inspecting }} t={t} onClose={() => { setInspecting(null); requestAnimationFrame(() => photoButton.current?.focus()); }} />}
-    {error && <ErrorMessage t={t} message={error} />}
+    {error && <ErrorMessage t={t} message={error} retryButton={retryButton} onRetry={() => {
+      reload();
+      requestAnimationFrame(() => button.current?.focus());
+    }} />}
     {!writable && detail.observations.length > 0 && <p className="identityMuted">{t("readOnly")}</p>}
     {editing && writable ? gallery.error ? <ErrorMessage t={t} /> : !gallery.data ? <p role="status">{t("loading")}</p> : <Editor reviewed={editing} candidateLabels={labels} species={detail.species} observations={detail.observations} identities={gallery.data.identities} revision={detail.revision} t={t} onClose={close} initialIdentity={chosenCandidate.current || current?.id} /> : <>
       {candidates.length > 0 && <div className="identitySuggestions">
@@ -399,9 +405,9 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
                 aria-label={t("chooseCandidate", { name: label })} disabled={busy} onClick={() => edit(item.id)}>{content}</button>
               <button type="button" className="chipButton" aria-label={t("rejectCandidate", { name: label })} disabled={busy} onClick={event => {
                 const trigger = event.currentTarget;
-                void run("/curation", { action: "reject", expected_revision: detail.revision, values: { identity_id: item.id,
+                void run("/curation", { action: "reject", expected_revision: detail.revision, values: { identity_id: item.id, require_current_suggestion: true,
                   observation_ids: detail.observations.map(sample => sample.id) } }).then(saved => requestAnimationFrame(() => {
-                  if (document.activeElement === trigger || document.activeElement === document.body) (saved ? button.current : trigger)?.focus();
+                  if (document.activeElement === trigger || document.activeElement === document.body) (saved ? button.current : retryButton.current)?.focus();
                 }));
               }}>{t("dismiss")}</button>
             </> : <div className="identityCandidate">{content}</div>}

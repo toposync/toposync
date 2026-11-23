@@ -1659,7 +1659,7 @@ class IdentityStore:
                 for occurrence_id in {row["occurrence_id"] for row in observations}:
                     current = self.decision(occurrence_id)
                     if current is None or identity["id"] not in current.candidate_ids:
-                        raise IdentityConflict("suggestion changed; reload before confirming")
+                        raise IdentityConflict("suggestion changed; reload before reviewing")
             for row in observations:
                 if identity and identity["species"] != row["species"]:
                     raise ValueError("identity species does not match observation")

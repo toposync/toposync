@@ -68,6 +68,7 @@ class ReferenceValues(SelectionValues):
 
 class RejectValues(SelectionValues):
     identity_id: Identifier
+    require_current_suggestion: StrictBool = False
 
 
 class MergeValues(_Values):

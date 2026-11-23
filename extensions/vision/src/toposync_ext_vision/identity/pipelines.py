@@ -562,13 +562,14 @@ class RecognizeIdentityRuntime(TransformOperatorRuntime):
         activity_owned = self.config.late_enrichment or "occurrence_reference" in packet.payload
         if activity_owned and artifact is None:
             return None
-        current = store.decision(key)
+        subject = identity_binding(packet) or packet.payload["subject"]
+        species = str(subject.get("category") or "").lower()
+        camera_id = packet.payload.get("camera_id")
         policy = None
-        if current is not None and (artifact is None or packet.lifecycle == Lifecycle.CLOSE):
-            subject = identity_binding(packet) or packet.payload["subject"]
-            policy = self.config.policy_for(str(subject.get("category") or "").lower(), current.embedding_space)
         if packet.lifecycle == Lifecycle.CLOSE:
-            store.close_occurrence(key)
+            current = store.close_occurrence(key, species=species, camera_id=camera_id)
+            if current is not None:
+                policy = self.config.policy_for(species, current.embedding_space)
         elif artifact is not None:
             if (
                 not artifact.private
@@ -598,8 +599,14 @@ class RecognizeIdentityRuntime(TransformOperatorRuntime):
                 expected_gallery_revision=store.revision,
                 **({"activity_reference": packet.payload["occurrence_reference"]} if activity_owned else {}),
             )
-        elif current is not None:
+        else:
             incoming = packet.payload.get("recognition", {})
+            current = store.decision(key)
+            if current is None:
+                if incoming.get("occurrence_id") != key:
+                    return None
+            else:
+                policy = self.config.policy_for(species, current.embedding_space)
             current = store.no_evidence(
                 key,
                 observed_at=resolve_media_ts(packet),
@@ -607,6 +614,7 @@ class RecognizeIdentityRuntime(TransformOperatorRuntime):
                 reason=str(incoming.get("reason", "evidence_missing")),
                 continuity_seconds=policy.continuity_seconds if policy else 0,
                 sampling_interval_seconds=incoming.get("sampling_interval_seconds", 0),
+                species=species, camera_id=camera_id,
                 expected_policy_fingerprint=policy.fingerprint() if policy else "",
             )
         return current.for_policy(policy.fingerprint() if policy else "") if current is not None else None

@@ -294,6 +294,36 @@ def test_private_evidence_origin_resolution_and_notification_dedupe(tmp_path):
     asyncio.run(scenario())
 
 
+def test_first_extraction_failure_survives_sampling_and_close_without_a_photo(tmp_path):
+    async def scenario():
+        store = IdentityStore(tmp_path, scope="test")
+        services = ServiceRegistry()
+        services.register("vision.identity.store", lambda: store)
+        resolver = RecognizeIdentityRuntime({"enabled": True}, PipelineRuntimeDependencies(services=services))
+        try:
+            for status, reason in [("unavailable", "inference_timeout"), ("unobservable", "insufficient_resolution")]:
+                value = packet(correlation=reason)
+                key = occurrence_key(value)
+                for index, (phase, state, why) in enumerate([
+                    (Lifecycle.OPEN, status, reason), (Lifecycle.UPDATE, "pending", "sampling"),
+                    (Lifecycle.CLOSE, "pending", "occurrence_closed"),
+                ]):
+                    source = replace(value, lifecycle=phase, payload={**value.payload, "frame_ts": index + 1,
+                        "recognition": {"status": state, "reason": why, "occurrence_id": key}})
+                    result, = await resolver.process_packet(_deserialize_packet(_serialize_packet(source)), Context())
+                    assert result.lifecycle == phase
+                    assert result.payload["recognition"]["status"] == status
+                    assert result.payload["recognition"]["reason"] == reason
+                detail = store.occurrence_details(key)
+                assert detail["closed"] and not detail["observations"]
+                assert not detail["decision"]["identity_id"] and not detail["decision"]["candidate_ids"]
+        finally:
+            await resolver.shutdown()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 def test_malformed_private_evidence_fails_closed_but_preserves_close(tmp_path):
     async def scenario():
         store = IdentityStore(tmp_path, scope="test")

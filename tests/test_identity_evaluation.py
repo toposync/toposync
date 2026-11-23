@@ -278,7 +278,9 @@ def test_degraded_frames_after_match_update_closed_gallery(tmp_path, monkeypatch
         embedding_space = policy().embedding_space
 
         def extract(self, frame, **values):
-            sample = evidence(values["occurrence_id"], capture=values["capture_id"], observed_at=values["observed_at"])
+            sample = evidence(values["occurrence_id"], capture=values["capture_id"], observed_at=values["observed_at"]).model_copy(
+                update={"camera_id": values["camera_id"], "species": values["species"]}
+            )
             if np.array_equal(frame, degraded) and repeated_frame:
                 blurred = sample.model_copy(update={
                     "status": "unobservable", "reason": "blur", "reference_eligible": False, "vector": None,
@@ -297,7 +299,7 @@ def test_degraded_frames_after_match_update_closed_gallery(tmp_path, monkeypatch
     assert known["final_status"] == known["closed_status"] == closed_status
     assert known["closed_correct"] == (closed_status == "recognized")
     assert known["capture_timing"] == ("recorded_offsets" if offsets is not None else "one_second_per_photo")
-    assert unknown["closed_status"] is None and not unknown["closed_correct"]
+    assert unknown["closed_status"] == "unobservable" and not unknown["closed_correct"]
     assert profile["metrics"]["nominal_closed_correct_coverage"] == float(closed_status == "recognized")
 
 
@@ -353,7 +355,9 @@ def test_candidate_lists_measure_rank_and_distractors_once_per_visit(tmp_path, m
             if observed_at == 2:
                 return ExtractionResult("unobservable", "insufficient_resolution")
             vector = [0.8, 0.6] if occurrence_id == "0" else [1, 0]
-            sample = evidence(occurrence_id, capture=capture_id, observed_at=observed_at, vector=vector + [0] * 14)
+            sample = evidence(occurrence_id, capture=capture_id, observed_at=observed_at, vector=vector + [0] * 14).model_copy(
+                update={"camera_id": kwargs["camera_id"], "species": kwargs["species"]}
+            )
             return ExtractionResult("pending", "evidence_ready", sample)
 
     monkeypatch.setattr(evaluation, "IdentityExtractor", lambda *args, **kwargs: Extractor())

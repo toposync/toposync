@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -409,9 +410,20 @@ class IdentityStore:
                 )
             return sorted(result, key=lambda item: (item["name"].casefold(), item["id"]))
 
+    def _diagnostic_expired(self, decision: RecognitionDecision) -> bool:
+        return not decision.embedding_space and decision.observation_id is None and bool(
+            self._connection.execute(
+                "SELECT 1 FROM occurrence_retention,retention_policy "
+                "WHERE id=? AND enabled=1 AND received_at<?",
+                (decision.occurrence_id, time.time() - 90 * 86400),
+            ).fetchone()
+        )
+
     def decision(self, occurrence_id: str) -> RecognitionDecision | None:
         with self._lock:
             current = self._stored_decision(occurrence_id)
+            if current and self._diagnostic_expired(current):
+                return None
             if current and current.observation_id and not self._connection.execute(
                 "SELECT 1 FROM available_observation WHERE id=?", (current.observation_id,)).fetchone():
                 return None
@@ -1174,16 +1186,16 @@ class IdentityStore:
             previous = connection.execute(
                 "SELECT * FROM occurrence WHERE id=?", (evidence.occurrence_id,)
             ).fetchone()
-            if previous and (
-                previous["species"] != evidence.species
-                or previous["camera_id"] != evidence.camera_id
-            ):
-                raise IdentityConflict("occurrence provenance changed")
+            if previous:
+                self._check_occurrence_source(previous, evidence.species, evidence.camera_id)
             current = (
                 RecognitionDecision.model_validate(self._open(previous["decision"])).for_policy(policy.fingerprint() if policy else "")
                 if previous
                 else None
             )
+            if current and self._diagnostic_expired(current):
+                return RecognitionDecision(status="unobservable", occurrence_id=evidence.occurrence_id,
+                                           reason="evidence_expired", gallery_revision=gallery_revision)
             if connection.execute(
                 "SELECT 1 FROM closed_occurrence WHERE id=?", (evidence.occurrence_id,)
             ).fetchone():
@@ -1342,6 +1354,13 @@ class IdentityStore:
             self._retain_activity_reference(connection, activity_reference, evidence.occurrence_id, observation_id)
             return decision
 
+    @staticmethod
+    def _check_occurrence_source(row, species: str | None, camera_id: str | None) -> None:
+        if (species is not None or camera_id is not None) and (
+            row["species"] != species or row["camera_id"] != camera_id
+        ):
+            raise IdentityConflict("occurrence provenance changed")
+
     def no_evidence(
         self,
         occurrence_id: str,
@@ -1351,21 +1370,53 @@ class IdentityStore:
         reason: str,
         continuity_seconds: float = 10,
         sampling_interval_seconds: float = 0,
+        species: str | None = None,
+        camera_id: str | None = None,
         expected_policy_fingerprint: str | None = None,
     ) -> RecognitionDecision | None:
         with self._transaction() as connection:
-            current = self._stored_decision(occurrence_id)
+            if not math.isfinite(observed_at) or len(reason) > 128:
+                raise ValueError("invalid occurrence diagnostic")
+            row = connection.execute(
+                "SELECT species,camera_id,closed,latest_at FROM occurrence WHERE id=?", (occurrence_id,)
+            ).fetchone()
+            if row is None:
+                if species not in {"person", "cat", "dog"} or not camera_id or status not in {"unavailable", "unobservable"}:
+                    return None
+                if not isinstance(camera_id, str) or len(camera_id) > 512 or not 0 < len(occurrence_id) <= 512 or not reason:
+                    raise ValueError("invalid occurrence diagnostic")
+                if connection.execute("SELECT 1 FROM closed_occurrence WHERE id=?", (occurrence_id,)).fetchone():
+                    return None
+                count = connection.execute(
+                    "SELECT count(*) FROM occurrence c WHERE NOT EXISTS "
+                    "(SELECT 1 FROM observation o WHERE o.occurrence_id=c.id)"
+                ).fetchone()[0]
+                if count >= self.max_observations:
+                    raise IdentityCapacityError("occurrence diagnostic budget reached")
+                diagnostic = RecognitionDecision(
+                    status=status, occurrence_id=occurrence_id, reason=reason, gallery_revision=self.revision,
+                )
+                connection.execute(
+                    "INSERT INTO occurrence(id,species,camera_id,decision,latest_at) VALUES(?,?,?,?,?)",
+                    (occurrence_id, species, camera_id, self._seal(diagnostic.model_dump()), observed_at),
+                )
+                return diagnostic
+            self._check_occurrence_source(row, species, camera_id)
+            current = self.decision(occurrence_id)
             if current is None or current.provenance == "human":
                 return current
             if expected_policy_fingerprint is not None:
                 projected = current.for_policy(expected_policy_fingerprint)
                 if projected is not current:
                     return projected
-            row = connection.execute(
-                "SELECT closed,latest_at FROM occurrence WHERE id=?", (occurrence_id,)
-            ).fetchone()
             if row["closed"] or observed_at < row["latest_at"]:
                 return current
+            if not current.embedding_space and current.observation_id is None:
+                # With no comparison yet, a skipped frame cannot replace the last diagnostic.
+                if status == "pending" or (current.status == status and current.reason == reason):
+                    if observed_at > row["latest_at"]:
+                        connection.execute("UPDATE occurrence SET latest_at=? WHERE id=?", (observed_at, occurrence_id))
+                    return current
             policy_current = (
                 expected_policy_fingerprint is None
                 or current.policy_fingerprint == expected_policy_fingerprint
@@ -1477,12 +1528,18 @@ class IdentityStore:
                 if self.activity_authorized is None or not all(self.activity_authorized(self._open(reference[0])) for reference in references):
                     self.revoke_activity(row[0])
 
-    def close_occurrence(self, occurrence_id: str) -> None:
+    def close_occurrence(
+        self, occurrence_id: str, *, species: str | None = None, camera_id: str | None = None,
+    ) -> RecognitionDecision | None:
         with self._transaction() as connection:
+            row = connection.execute("SELECT species,camera_id FROM occurrence WHERE id=?", (occurrence_id,)).fetchone()
+            if row:
+                self._check_occurrence_source(row, species, camera_id)
             connection.execute(
                 "INSERT OR IGNORE INTO closed_occurrence VALUES(?,?)", (occurrence_id, time.time())
             )
-            connection.execute("UPDATE occurrence SET closed=1 WHERE id=?", (occurrence_id,))
+            connection.execute("UPDATE occurrence SET closed=1 WHERE id=? AND closed=0", (occurrence_id,))
+            return self.decision(occurrence_id) if row else None
 
     def _curation_state(self, connection) -> dict:
         # Histórico não duplica imagens ou vetores. Exclusão pode eliminá-los definitivamente.

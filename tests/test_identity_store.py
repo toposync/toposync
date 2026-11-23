@@ -492,6 +492,52 @@ def test_merge_preserves_automatic_provenance_and_can_be_undone(store):
     assert store.decision("visit").identity_id == first
 
 
+def test_photo_free_diagnostic_is_bounded_and_recoverable(tmp_path):
+    store = IdentityStore(tmp_path, scope="test", max_observations=1)
+    failure = dict(species="person", camera_id="camera", status="unavailable", reason="inference_timeout")
+    try:
+        initial = store.no_evidence("visit", observed_at=2, **failure)
+        assert initial.status == "unavailable" and initial.observation_id is None
+        assert store.no_evidence("visit", observed_at=2, **failure) == initial
+        assert store.no_evidence("visit", observed_at=3, status="pending", reason="sampling") == initial
+        assert store.observe(evidence("visit", observed_at=1), policy()) == initial
+        with pytest.raises(IdentityConflict, match="provenance"):
+            store.close_occurrence("visit", species="person", camera_id="other")
+        with pytest.raises(IdentityCapacityError):
+            store.no_evidence("second", observed_at=1, **failure)
+        assert not store.observations() and not store.occurrence_details("visit")["closed"]
+        actual = store.observe(evidence("visit", observed_at=4), policy())
+        assert actual.status == "unknown" and actual.observation_id
+        assert store.no_evidence("second", observed_at=5, **failure).status == "unavailable"
+        store.close_occurrence("second")
+        store.backup_to(tmp_path / "backup")
+        restored = IdentityStore.restore_backup(tmp_path / "backup", tmp_path / "restore", scope="test")
+        try:
+            detail = restored.occurrence_details("second")
+            assert detail["closed"] and detail["observations"] == [] and detail["decision"]["reason"] == "inference_timeout"
+            assert restored.observe(evidence("second", observed_at=6), policy()).observation_id is None
+            assert len(restored.observations()) == 1
+        finally:
+            restored.close()
+    finally:
+        store.close()
+
+
+def test_expired_empty_visit_cannot_be_reopened_by_delayed_packets(store):
+    values = dict(species="person", camera_id="camera", status="unobservable", reason="insufficient_resolution")
+    initial = store.no_evidence("visit", observed_at=1, **values)
+    assert initial.status == "unobservable"
+    store.configure_retention(enabled=True, expected_revision=store.revision)
+    store._connection.execute("UPDATE occurrence_retention SET received_at=0 WHERE id='visit'")
+    assert store.occurrence_details("visit") is None
+    assert store.no_evidence("visit", observed_at=2, **values) is None
+    assert store.observe(evidence("visit", observed_at=3), policy()).reason == "evidence_expired"
+    assert store.apply_retention()["occurrences"] == 1
+    assert store.no_evidence("visit", observed_at=4, **values) is None
+    assert store.observe(evidence("visit", observed_at=5), policy()).reason == "occurrence_closed"
+    assert not store.observations()
+
+
 def test_missing_evidence_expires_and_model_failure_is_not_recognition(store):
     enroll(store)
     store.observe(evidence("visit"), policy())

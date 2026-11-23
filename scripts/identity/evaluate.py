@@ -338,6 +338,8 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                             observed_at=observed_at,
                             status=result.status,
                             reason=result.reason,
+                            species=profile.species,
+                            camera_id="offline-evaluation",
                             continuity_seconds=policy.continuity_seconds if policy else 0,
                             expected_policy_fingerprint=policy.fingerprint() if policy else "",
                         )

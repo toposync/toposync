@@ -177,6 +177,11 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
         expected_revision=0,
     )["identity_id"]
     gallery.observe(sample("public-visit", "public"), policy)
+    for camera in ("public", "secret"):
+        diagnostic = gallery.no_evidence(f"first-failure-{camera}", observed_at=1, species="person",
+                                         camera_id=camera, status="unavailable", reason="inference_timeout")
+        assert diagnostic.observation_id is None
+        gallery.close_occurrence(diagnostic.occurrence_id)
     # More than a page of inaccessible recent frames must not hide the older public visit.
     for index in range(105):
         gallery.observe(sample(f"secret-{index}", "secret"), policy)
@@ -215,6 +220,10 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
     }
     response = client.get("/api/vision/identities/observations")
     assert response.status_code == 200
+    assert client.get("/api/vision/identities/occurrences/first-failure-secret").status_code == 403
+    public = client.get("/api/vision/identities/occurrences/first-failure-public").json()
+    assert public["closed"] and not public["editable"] and public["decision"]["reason"] == "inference_timeout"
+    assert public["identities"] == public["observations"] == []
     assert len(response.json()["observations"]) == 1
     assert response.json()["observations"][0]["editable"] is False
     assert identity not in response.text

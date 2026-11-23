@@ -41,6 +41,42 @@ def build(value, name=""):
     return notification_image.build_ephemeral_notification_image(value, name)
 
 
+def test_compact_branch_round_trip_keeps_selection_capture_and_sibling_pixels(monkeypatch):
+    value = packet()
+    raw = replace(value.artifacts["main"], name="detail", reference="/unused")
+    value = value.with_artifact(raw)
+    compact = notification_image.compact_notification_preview(value, "detail")
+    assert compact.packet_id == value.packet_id and compact.payload == value.payload
+    assert compact.artifacts["main"] is value.artifacts["main"]
+    assert compact.artifacts["detail"].reference is None
+    assert compact.artifacts["detail"].mime_type == "image/jpeg"
+    assert compact.artifacts["detail"].metadata["image_geometry"] is not raw.metadata["image_geometry"]
+    restored = _deserialize_packet(_serialize_packet(compact))
+    assert build(restored, "detail") == build(value, "detail")
+    assert isinstance(raw.data, np.ndarray)
+    assert np.array_equal(value.artifacts["main"].data, raw.data)
+    monkeypatch.setattr(notification_image.time, "time", lambda: 1000.8)
+    assert build(restored, "detail") == (None, "image_expired")
+
+
+@pytest.mark.parametrize("failure", ["close", "private", "no_pixels", "geometry"])
+def test_compact_branch_preserves_event_when_selected_image_is_unavailable(failure):
+    value = packet().with_artifact(Artifact(name="other", data=b"untouched"))
+    selected = value.artifacts["main"]
+    if failure == "close":
+        value = value.with_lifecycle(Lifecycle.CLOSE)
+    elif failure == "private":
+        value = value.with_artifact(replace(selected, private=True))
+    elif failure == "no_pixels":
+        value = value.with_artifact(replace(selected, data=None, reference="/must-not-read"))
+    else:
+        value = value.with_artifact(replace(selected, metadata={}))
+    compact = notification_image.compact_notification_preview(value, "main")
+    assert compact == replace(value, artifacts={"other": value.artifacts["other"]})
+    assert "main" in value.artifacts
+    assert notification_image.compact_notification_preview(compact, "main") is compact
+
+
 @pytest.mark.parametrize("mime", [None, "image/raw", "image/png"])
 def test_distributed_roundtrip_preserves_image_mime_and_preview_decision(mime):
     original = packet()

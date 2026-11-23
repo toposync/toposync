@@ -218,7 +218,15 @@ objetos da cena.
 Os detalhes separam corpo, cada pé, gesto e candidatos a alvo. A representação 2D
 continua limitada à âncora corporal; não equivale à representação 3D de pés e cone.
 Para a prévia experimental sincronizada, habilite a opção de imagem efêmera no
-painel de notificação, mantendo atualizações em tempo real. O padrão é desabilitado.
+painel de notificação e mantenha as atualizações em tempo real. Em um grafo
+distribuído, insira **Preparar prévia da notificação** depois da última etapa
+que consome pixels brutos e antes da travessia para a origem. Escolha a mesma
+imagem nessa etapa e na notificação (por padrão, `main`). A etapa substitui
+apenas essa imagem no ramo de saída por bytes compactos, mantendo dimensões,
+captura e identidade do evento. Se a imagem estiver privada, expirada ou
+inválida, o evento segue sem a imagem selecionada. Ramos paralelos continuam
+recebendo seus pixels originais.
+Por padrão, a imagem efêmera está desabilitada.
 Somente o detalhe selecionado recebe a imagem do mesmo pacote; lista, histórico e
 banco continuam sem pixels. Fechar o detalhe, desconectar ou expirar a captura
 descarta a imagem. Nenhuma miniatura antiga é usada como substituta.

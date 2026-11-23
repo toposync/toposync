@@ -1272,6 +1272,9 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.operator_name.core.debounce": "Avoid repetition",
     "core.ui.pipelines.operator_name.core.store_images": "Save images",
     "core.ui.pipelines.operator_name.core.notify": "Send notification",
+    "core.ui.pipelines.operator_name.core.notification_preview": "Prepare notification preview",
+    "core.ui.pipelines.operator_description.core.notification_preview":
+      "After image analysis, replace the selected image on this branch with a compact preview. Events continue if the image is unavailable.",
     "core.ui.pipelines.operator_name.home_assistant.notify": "Notify through Home Assistant",
     "core.ui.pipelines.operator_name.home_assistant.boolean_state": "Set Home Assistant boolean state",
     "core.ui.pipelines.operator_name.stream.publish_video": "Publish video",
@@ -4044,6 +4047,9 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.operator_name.core.debounce": "Evitar repetição",
     "core.ui.pipelines.operator_name.core.store_images": "Salvar imagens",
     "core.ui.pipelines.operator_name.core.notify": "Enviar notificação",
+    "core.ui.pipelines.operator_name.core.notification_preview": "Preparar prévia da notificação",
+    "core.ui.pipelines.operator_description.core.notification_preview":
+      "Após a análise de imagem, substitui a imagem selecionada neste ramo por uma prévia compacta. Os eventos seguem mesmo quando a imagem está indisponível.",
     "core.ui.pipelines.operator_name.home_assistant.notify": "Notificar no Home Assistant",
     "core.ui.pipelines.operator_name.home_assistant.boolean_state": "Estado booleano no Home Assistant",
     "core.ui.pipelines.operator_name.stream.publish_video": "Transmitir vídeo",

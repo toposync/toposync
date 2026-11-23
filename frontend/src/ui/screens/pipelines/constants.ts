@@ -300,6 +300,7 @@ export const PIPELINE_OPERATOR_UX = {
   "core.debounce": { group: "rate", level: "basic", order: 30 },
 
   "core.store_images": { group: "output", level: "basic", order: 10 },
+  "core.notification_preview": { group: "output", level: "basic", order: 15 },
   "core.notify": { group: "output", level: "basic", order: 20 },
   "home_assistant.notify": { group: "output", level: "basic", order: 30 },
   "home_assistant.boolean_state": { group: "output", level: "basic", order: 35 },
@@ -369,6 +370,7 @@ export const OPERATOR_FRIENDLY_NAMES: Record<string, string> = {
   "dist.project_to_origin": "Send to origin",
   "core.store_images": "Save images",
   "core.notify": "Send notification",
+  "core.notification_preview": "Prepare notification preview",
   "home_assistant.notify": "Notify through Home Assistant",
   "home_assistant.boolean_state": "Set Home Assistant boolean state",
   "stream.publish_video": "Publish video",

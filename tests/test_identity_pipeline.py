@@ -320,6 +320,56 @@ def test_malformed_private_evidence_fails_closed_but_preserves_close(tmp_path):
     asyncio.run(scenario())
 
 
+def test_skipped_frames_preserve_recent_no_match_through_resolution_and_close(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from test_identity_store import policy
+    import toposync_ext_vision.identity.pipelines as pipelines
+
+    async def scenario():
+        store = IdentityStore(tmp_path, scope="test")
+        services = ServiceRegistry()
+        services.register("vision.identity.store", lambda: store)
+        deps = PipelineRuntimeDependencies(services=services)
+        profile = policy("cat").model_copy(update={"embedding_space": "test:synthetic", "continuity_seconds": 0})
+        extract = IdentityEvidenceRuntime({"enabled": True, "sample_interval_seconds": 0.25}, deps)
+        resolve = RecognizeIdentityRuntime({"enabled": True, "policies": [profile.model_dump()]}, deps)
+        monkeypatch.setattr(pipelines, "time", SimpleNamespace(monotonic=lambda: 1000))
+        monkeypatch.setattr(extract, "_extractor", lambda _: SimpleNamespace(process_specification=lambda: ()))
+        calls = []
+
+        def infer(*args, **kwargs):
+            calls.append(kwargs["occurrence_id"])
+            return SimpleNamespace(evidence=sample, crop=None, status="ready", reason="evidence_ready")
+
+        monkeypatch.setattr(pipelines, "extract_in_process", infer)
+        try:
+            for offset, expected in [(0.125, "unknown"), (0.25, "unknown"), (0.251, "unobservable")]:
+                first = packet(correlation=f"visit-{offset}").with_artifact(
+                    Artifact(name="main", data=np.zeros((64, 64, 3), dtype=np.uint8))
+                )
+                envelope = with_evidence(first).artifacts[PRIVATE_EVIDENCE_ARTIFACT]
+                sample = IdentityEvidence.model_validate(json.loads(envelope.data)["evidence"])
+                for phase, timestamp, status in [(Lifecycle.OPEN, 1, "unknown"),
+                                                  (Lifecycle.UPDATE, 1 + offset, expected),
+                                                  (Lifecycle.CLOSE, 1 + offset, expected)]:
+                    frame = replace(first, lifecycle=phase, payload={**first.payload, "frame_ts": timestamp})
+                    sampled, = await extract.process_packet(frame, Context())
+                    received = _deserialize_packet(_serialize_packet(sampled))
+                    resolved, = await resolve.process_packet(received, Context())
+                    assert resolved.payload["recognition"]["status"] == status
+                    assert resolved.payload["recognition"]["evidence_at"] == 1
+                assert store.occurrence_details(sample.occurrence_id)["closed"]
+                assert store.decision(sample.occurrence_id).status == expected
+            assert len(calls) == 3
+        finally:
+            await resolve.shutdown()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 def test_consumer_expires_automatic_evidence_even_on_a_fresh_packet(tmp_path):
     from test_identity_store import enroll, evidence, policy
 

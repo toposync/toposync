@@ -881,6 +881,36 @@ def test_sampling_does_not_invent_low_quality_or_erase_valid_suggestions(store):
     assert failed.status == "unavailable" and failed.reason == "inference_timeout"
 
 
+@pytest.mark.parametrize(("source", "status_after_skip"), [
+    ("known", "unobservable"), ("candidate", "unobservable"),
+    ("stranger", "unknown"), ("failure", "unavailable"),
+])
+def test_sampling_interval_protects_anonymous_outcome_only(store, source, status_after_skip):
+    enroll(store)
+    vector = [0, 1] + [0] * 14 if source == "stranger" else None
+    decision = store.observe(evidence("visit", vector=vector), policy(automatic=source != "candidate"))
+    if source == "failure":
+        decision = store.no_evidence("visit", observed_at=1.05, status="unavailable", reason="inference_timeout")
+    for when in (1.125, 1.25):
+        skipped = store.no_evidence(
+            "visit", observed_at=when, status="pending", reason="sampling",
+            continuity_seconds=0, sampling_interval_seconds=0.25,
+        )
+        assert skipped.status == status_after_skip
+        assert not skipped.identity_id and not skipped.candidate_ids
+        if source in ("stranger", "failure"):
+            assert skipped == decision
+    if source == "stranger":
+        expired = store.no_evidence(
+            "visit", observed_at=1.251, status="pending", reason="sampling",
+            continuity_seconds=0, sampling_interval_seconds=0.25,
+        )
+        assert expired.status == "unobservable"
+    if source == "failure":
+        recovered = store.observe(evidence("visit", observed_at=2, capture="next"), policy())
+        assert recovered.status == "recognized"
+
+
 def test_policy_change_invalidates_previous_acceptance_without_extending_continuity(store):
     import math
 

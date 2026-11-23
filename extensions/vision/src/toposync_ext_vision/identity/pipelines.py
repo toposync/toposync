@@ -22,7 +22,7 @@ from toposync.runtime.pipelines.occurrence_sink import occurrence_enrichment_all
 from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
 
 from ..registry import build_default_model_registry
-from .contracts import IdentityEvidence, RecognitionDecision, RecognitionPolicy
+from .contracts import MAX_SAMPLING_INTERVAL_SECONDS, IdentityEvidence, RecognitionDecision, RecognitionPolicy
 from .extraction import IdentityExtractor, extract_in_process, validate_identity_frame
 from .spatial import bound_spatial_context, spatial_context
 from toposync.runtime.pipelines.image_geometry import inspection_geometry
@@ -87,7 +87,7 @@ class IdentityEvidenceConfig(BaseModel):
     face_detector_model_id: str = "opencv_yunet_2023mar"
     pet_model_id: str = "open_noodle_pet_small"
     input_artifact_name: str = "main"
-    sample_interval_seconds: float = Field(default=2.0, ge=0.25, le=60)
+    sample_interval_seconds: float = Field(default=2.0, ge=0.25, le=MAX_SAMPLING_INTERVAL_SECONDS)
     max_active_occurrences: int = Field(default=128, ge=1, le=2048)
     inference_timeout_seconds: float = Field(default=2.0, ge=0.05, le=30)
     keyframe_min_region_change: float = Field(default=0, ge=0, le=1)
@@ -174,7 +174,10 @@ def _without_identity_artifacts(packet: Packet) -> Packet:
     return replace(packet, artifacts={name: value for name, value in packet.artifacts.items() if name not in private})
 
 
-def _summary(packet: Packet, *, status: str, reason: str, occurrence_id: str | None) -> Packet:
+def _summary(
+    packet: Packet, *, status: str, reason: str, occurrence_id: str | None,
+    sampling_interval_seconds: float | None = None,
+) -> Packet:
     payload = dict(packet.payload)
     payload["recognition"] = {
         "schema_version": 1,
@@ -183,6 +186,8 @@ def _summary(packet: Packet, *, status: str, reason: str, occurrence_id: str | N
         "occurrence_id": occurrence_id,
         "provenance": "none",
     }
+    if sampling_interval_seconds is not None:
+        payload["recognition"]["sampling_interval_seconds"] = sampling_interval_seconds
     return replace(packet, payload=payload)
 
 
@@ -377,7 +382,10 @@ class IdentityEvidenceRuntime(TransformOperatorRuntime):
                 and previous[1] >= self.config.keyframe_max_per_occurrence):
             return [_summary(packet, status="pending", reason="sampling", occurrence_id=key)]
         if key in self._sampled and now - self._sampled[key] < self.config.sample_interval_seconds:
-            return [_summary(packet, status="pending", reason="sampling", occurrence_id=key)]
+            return [_summary(
+                packet, status="pending", reason="sampling", occurrence_id=key,
+                sampling_interval_seconds=self.config.sample_interval_seconds,
+            )]
         if key not in self._sampled and len(self._sampled) >= self.config.max_active_occurrences:
             stale = [item for item, sampled_at in self._sampled.items() if now - sampled_at > 120]
             for item in stale:
@@ -598,6 +606,7 @@ class RecognizeIdentityRuntime(TransformOperatorRuntime):
                 status=str(incoming.get("status", "unobservable")),
                 reason=str(incoming.get("reason", "evidence_missing")),
                 continuity_seconds=policy.continuity_seconds if policy else 0,
+                sampling_interval_seconds=incoming.get("sampling_interval_seconds", 0),
                 expected_policy_fingerprint=policy.fingerprint() if policy else "",
             )
         return current.for_policy(policy.fingerprint() if policy else "") if current is not None else None

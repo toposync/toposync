@@ -117,6 +117,9 @@ class IdentityEvidence(BaseModel):
         return hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
 
 
+MAX_SAMPLING_INTERVAL_SECONDS = 60
+
+
 class RecognitionDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1

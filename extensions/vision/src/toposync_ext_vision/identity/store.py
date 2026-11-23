@@ -15,7 +15,7 @@ import uuid
 
 from cryptography.fernet import Fernet
 
-from .contracts import IdentityEvidence, RecognitionDecision, RecognitionPolicy, cosine
+from .contracts import MAX_SAMPLING_INTERVAL_SECONDS, IdentityEvidence, RecognitionDecision, RecognitionPolicy, cosine
 
 
 class IdentityConflict(ValueError):
@@ -1350,6 +1350,7 @@ class IdentityStore:
         status: str,
         reason: str,
         continuity_seconds: float = 10,
+        sampling_interval_seconds: float = 0,
         expected_policy_fingerprint: str | None = None,
     ) -> RecognitionDecision | None:
         with self._transaction() as connection:
@@ -1369,6 +1370,13 @@ class IdentityStore:
                 expected_policy_fingerprint is None
                 or current.policy_fingerprint == expected_policy_fingerprint
             )
+            age = observed_at - current.evidence_at
+            recent_no_match = (
+                current.status == "unknown" and current.reason == "no_match"
+                and not current.candidate_ids
+                and type(sampling_interval_seconds) in (int, float)
+                and 0 <= age <= sampling_interval_seconds <= MAX_SAMPLING_INTERVAL_SECONDS
+            )
             if (
                 policy_current
                 and status == "pending"
@@ -1376,12 +1384,12 @@ class IdentityStore:
                 and current.identity_id is None
                 and current.gallery_revision == self.revision
                 and (
-                    current.reason == "calibration_required"
-                    or 0 <= observed_at - current.evidence_at <= continuity_seconds
+                    current.status == "unavailable"
+                    or recent_no_match
+                    or 0 <= age <= continuity_seconds
                 )
             ):
-                # Skipping inference supplies no new quality evidence. Keep a
-                # still-valid suggestion or calibration diagnostic unchanged.
+                # A skipped frame neither diagnoses recovery nor supplies a new comparison.
                 connection.execute(
                     "UPDATE occurrence SET latest_at=? WHERE id=?", (observed_at, occurrence_id)
                 )
@@ -1391,7 +1399,7 @@ class IdentityStore:
                 and policy_current
                 and _allows_continuity(status, reason)
                 and current.gallery_revision == self.revision
-                and 0 <= observed_at - current.evidence_at <= continuity_seconds
+                and 0 <= age <= continuity_seconds
             )
             updated = current.model_copy(
                 update={

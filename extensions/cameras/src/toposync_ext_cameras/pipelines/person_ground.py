@@ -581,9 +581,9 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                 and torso_reference is not None
                 and evidence.torso_reference is not None
                 and old.get("contact") == "stationary_support_hypothesis"
-                and 0
-                < timestamp - old["image_evidence_timestamp"]
-                <= self.config.maximum_history_seconds
+                and old["image_evidence_timestamp"]
+                < timestamp
+                < (expires_at := old["image_evidence_timestamp"] + self.config.maximum_history_seconds)
                 and all(
                     math.dist(current, observed) <= 0.25
                     for current, observed in zip(torso_reference, evidence.torso_reference)
@@ -596,7 +596,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                     "visibility": "occluded_or_missing",
                     "contact": "retained_support_hypothesis",
                     "age_seconds": age,
-                    "valid_for_seconds": max(0.0, self.config.maximum_history_seconds - age),
+                    "valid_for_seconds": expires_at - timestamp,
                     "uncertainty_radius_meters": old["uncertainty_radius_meters"] + 0.6 * age,
                     "assumptions": ["recent_stationary_support", "no_unseen_step"],
                     "reason": "recent_image_support",

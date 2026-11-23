@@ -326,7 +326,7 @@ def test_temporal_hidden_feet_keep_original_evidence_and_expire():
             == "stationary_support_hypothesis"
         )
         radii = []
-        for timestamp in (0.5, 0.8):
+        for timestamp in (0.5, 0.8, 1.09):
             output = (
                 await runtime.process_packet(packet(timestamp, hidden=("left", "right")), None)
             )[0]
@@ -340,7 +340,13 @@ def test_temporal_hidden_feet_keep_original_evidence_and_expire():
                     "uncertainty_radius_meters"
                 ]
             )
-        assert radii[1] > radii[0]
+        assert radii[0] < radii[1] < radii[2]
+        [deadline] = await runtime.process_packet(packet(1.1, hidden=("left",)), None)
+        ground = deadline.payload["spatial"]["person_ground"]
+        assert ground["feet"]["left"]["position"] is None
+        assert ground["feet"]["right"]["position"] is not None
+        assert ground["body"]["position"] is not None
+        assert ground["valid_for_seconds"] > 0
         expired = (await runtime.process_packet(packet(1.2, hidden=("left", "right")), None))[0]
         assert expired.payload["spatial"]["person_ground"]["feet"]["left"]["position"] is None
         await runtime.shutdown()

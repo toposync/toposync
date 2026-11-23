@@ -140,17 +140,30 @@ def _frame_to_hwc_array(frame: Any) -> np.ndarray:
     return array
 
 
-def _normalize_image(array: np.ndarray, manifest: ModelManifest) -> np.ndarray:
+def _normalized_input_tensor(image: np.ndarray, manifest: ModelManifest) -> np.ndarray:
+    channels = image.shape[2]
+    layout = str(manifest.input.layout or "nchw").strip().lower()
+    if layout == "nchw":
+        image = image.transpose(2, 0, 1)
+        channel_shape = (channels, 1, 1)
+    elif layout == "nhwc":
+        channel_shape = (1, 1, channels)
+    else:
+        raise ValueError(f"Unsupported ONNX input layout: {manifest.input.layout}")
+
+    # Own the final buffer so normalization can never modify camera pixels or a crop.
+    tensor = np.array(image, dtype=np.float32, order="C", copy=True)
     rescale_factor = float(getattr(manifest.input, "rescale_factor", 1.0) or 1.0)
     if rescale_factor != 1.0:
-        array = np.asarray(array, dtype=np.float32) * rescale_factor
-    channels = array.shape[2]
+        tensor *= rescale_factor
     mean_values = manifest.input.normalization.mean or [0.0] * channels
     std_values = manifest.input.normalization.std or [1.0] * channels
-    mean = np.asarray(mean_values, dtype=np.float32).reshape(1, 1, channels)
-    std = np.asarray(std_values, dtype=np.float32).reshape(1, 1, channels)
+    mean = np.asarray(mean_values, dtype=np.float32).reshape(channel_shape)
+    std = np.asarray(std_values, dtype=np.float32).reshape(channel_shape)
     std = np.where(np.abs(std) < 1e-6, 1.0, std)
-    return (array - mean) / std
+    tensor -= mean
+    tensor /= std
+    return tensor[None, ...]
 
 
 def _normalize_color_order(image: np.ndarray, manifest: ModelManifest) -> np.ndarray:
@@ -215,15 +228,7 @@ def prepare_onnx_input(frame: Any, manifest: ModelManifest) -> tuple[np.ndarray,
     image = _frame_to_hwc_array(frame)
     image = _normalize_color_order(image, manifest)
     image, preprocess_meta = _resize_image_for_manifest(image, manifest)
-    # Convert after resizing to avoid a full-resolution float32 temporary.
-    image = np.asarray(image, dtype=np.float32)
-    image = _normalize_image(image, manifest)
-    layout = str(manifest.input.layout or "nchw").strip().lower()
-    if layout == "nchw":
-        return np.transpose(image, (2, 0, 1))[None, ...].astype(np.float32), preprocess_meta
-    if layout == "nhwc":
-        return image[None, ...].astype(np.float32), preprocess_meta
-    raise ValueError(f"Unsupported ONNX input layout: {manifest.input.layout}")
+    return _normalized_input_tensor(image, manifest), preprocess_meta
 
 
 def build_benchmark_input(manifest: ModelManifest) -> np.ndarray:

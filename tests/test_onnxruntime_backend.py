@@ -334,6 +334,26 @@ def test_prepare_onnx_input_preserves_pixels_when_conversion_follows_resize(
     assert actual_meta == expected_meta
 
 
+@pytest.mark.parametrize("layout", ["nchw", "nhwc"])
+def test_prepare_onnx_input_owns_contiguous_normalized_pixels(tmp_path: Path, layout: str) -> None:
+    path = _write_manifest(tmp_path / "model.json", tmp_path / "model.onnx")
+    manifest = ModelManifest.model_validate_json(path.read_bytes())
+    manifest.input.layout = layout
+    manifest.input.normalization.mean = [1.0, 2.0, 3.0]
+    manifest.input.normalization.std = [0.0, 2.0, 4.0]
+    frame = np.arange(4 * 4 * 3, dtype=np.float32).reshape(4, 4, 3)
+    frame.setflags(write=False)
+
+    tensor, _ = ort_backend_mod.prepare_onnx_input(frame, manifest)
+
+    expected = (frame[:, :, ::-1] - [1.0, 2.0, 3.0]) / [1.0, 2.0, 4.0]
+    if layout == "nchw":
+        expected = expected.transpose(2, 0, 1)
+    np.testing.assert_array_equal(tensor, expected[None, ...])
+    assert tensor.flags.c_contiguous
+    assert not np.shares_memory(frame, tensor)
+
+
 def test_onnxruntime_classification_backend_runs_and_normalizes_logits(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
     model_path = _write_constant_classification_model(tmp_path / "constant_classifier.onnx")
     _write_classification_manifest(tmp_path / "constant_classifier.json", model_path)

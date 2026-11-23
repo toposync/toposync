@@ -195,12 +195,20 @@ class IdentityExtractor:
             return ExtractionResult(status, reason, observation, blob)
 
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        light = float(np.mean(gray))
-        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        if light < 15 or light > 240:
-            return abstain("unobservable", "exposure")
-        if sharpness < 16:
-            return abstain("unobservable", "blur")
+        if species == "person":
+            # A dark coat or bright background can surround a usable face.
+            darkest, brightest, _, _ = cv2.minMaxLoc(gray)
+            if brightest < 15 or darkest > 240:
+                return abstain("unobservable", "exposure")
+            if brightest - darkest <= 1:
+                return abstain("unobservable", "blur")
+        else:
+            light = float(np.mean(gray))
+            sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if light < 15 or light > 240:
+                return abstain("unobservable", "exposure")
+            if sharpness < 16:
+                return abstain("unobservable", "blur")
         if not self._lock.acquire(blocking=False):
             return abstain("unavailable", "inference_busy")
         try:

@@ -84,9 +84,11 @@ def test_missing_corrupt_and_busy_model_abstain_with_curatable_photo(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "face_light,reason", [(128, "blur"), (0, "exposure"), (255, "exposure"), (None, None)]
+    "face_light,background,reason",
+    [(128, None, "blur"), (0, None, "exposure"), (255, None, "exposure"),
+     (None, None, None), (None, 0, None), (None, 128, None), (None, 255, None)],
 )
-def test_reference_quality_comes_from_face_not_sharp_body(face_light, reason):
+def test_reference_quality_comes_from_the_aligned_face(face_light, background, reason):
     from types import SimpleNamespace
 
     manifests = Path(__file__).parents[1] / "extensions/vision/manifests"
@@ -114,8 +116,13 @@ def test_reference_quality_comes_from_face_not_sharp_body(face_light, reason):
         alignCrop=lambda crop, face: face_image,
         feature=feature,
     )
+    if background is None:
+        frame = np.random.default_rng(10).integers(20, 220, size=(128, 128, 3), dtype=np.uint8)
+    else:
+        frame = np.full((512, 512, 3), background, dtype=np.uint8)
+        frame[16:80, 16:80] = face_image[:64, :64]
     result = model.extract(
-        np.random.default_rng(10).integers(20, 220, size=(128, 128, 3), dtype=np.uint8),
+        frame,
         species="person",
         occurrence_id="visit",
         source_id="source",
@@ -139,6 +146,20 @@ def test_reference_quality_comes_from_face_not_sharp_body(face_light, reason):
         assert not result.evidence.reference_eligible
         assert result.evidence.quality_reasons == (reason,)
         assert not feature_calls
+
+
+def test_human_frame_with_only_two_adjacent_gray_levels_abstains_before_model_loading(monkeypatch):
+    manifests = Path(__file__).parents[1] / "extensions/vision/manifests"
+    model = IdentityExtractor(
+        load_manifest_file(manifests / "opencv_sface_2021dec.json"),
+        face_detector=load_manifest_file(manifests / "opencv_yunet_2023mar.json"),
+    )
+    monkeypatch.setattr(model, "_load", lambda: pytest.fail("near-uniform frame reached inference"))
+    frame = np.full((128, 128, 3), 127, dtype=np.uint8)
+    frame[::2, ::2] = 128
+    result = model.extract(frame, species="person", occurrence_id="visit", source_id="source",
+                           camera_id="camera", capture_id="capture", observed_at=1, region=(0, 0, 1, 1))
+    assert result.reason == "blur" and result.crop and not result.evidence.reference_eligible
 
 
 def test_full_database_rolls_back_observation_and_recovers_without_duplicate(tmp_path):

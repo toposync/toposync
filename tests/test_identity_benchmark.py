@@ -147,6 +147,13 @@ def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_pa
             visits=3, interval=.05, gallery_fixture=fixture))
     assert not (invalid_output / "gallery").exists()
 
+    mismatched = {**manifest, "policies": [p.copy() for p in manifest["policies"]]}
+    next(p for p in mismatched["policies"] if p["species"] == "dog")["embedding_space"] = "different-model"
+    (fixture / "fixture.json").write_text(json.dumps(mismatched))
+    with pytest.raises(ValueError, match="observed embedding space of dog"):
+        asyncio.run(benchmark.trial(tmp_path, tmp_path / "mismatched", enabled=True, parallel=True,
+            visits=3, interval=.05, gallery_fixture=fixture))
+
     expected["dog"] = expected["cat"]
     (fixture / "fixture.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="confirmed reference identity"):

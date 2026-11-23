@@ -143,6 +143,7 @@ async def trial(
     completed, warmed, recognition_completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     recognition_lifecycles = []
     recognition_reasons = Counter()
+    uncalibrated_warmup_species = set()
     first_correct_name_ms = {}
     name_lookup_outcomes = Counter()
     wrong_name_visits = set()
@@ -270,6 +271,8 @@ async def trial(
         async def process_packet(self, value, context):
             visit = value.payload["benchmark_visit"]
             key = (f"load-{visit}", value.lifecycle.value)
+            if fixture and visit < warm_visits and value.payload.get("recognition", {}).get("reason") == "calibration_required":
+                uncalibrated_warmup_species.add(value.payload["subject"]["category"])
             if visit >= warm_visits:
                 summary = value.payload["recognition"]
                 recognition_reasons[summary["reason"]] += 1
@@ -432,6 +435,9 @@ async def trial(
     try:
         await runtime.start()
         await asyncio.wait_for(warmed.wait(), timeout=30)
+        if uncalibrated_warmup_species:
+            missing = ", ".join(sorted(uncalibrated_warmup_species))
+            raise ValueError(f"gallery fixture has no matching policy for the observed embedding space of {missing}")
         await asyncio.wait_for(completed.wait(), timeout=max(30, visits * 3 * interval * 3))
         notifications_finished = time.perf_counter()
         if parallel:

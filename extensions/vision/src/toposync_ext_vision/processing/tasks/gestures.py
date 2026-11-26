@@ -11,7 +11,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,7 +21,9 @@ from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 from toposync.runtime.pipelines.inspection import copy_inspection_frame, inspection_execution
 from ..inspection import gesture_visuals
+from ..wrist_motion import Motion, WristPatch, native_image, wrist_patches
 
+_WAVE_EXCURSION = 0.2
 _SIDE_GESTURES = ("hand_raised", "wave", "pointing_candidate")
 _GESTURE_NAMES = {"both_hands_raised"} | {
     f"{name}:{side}" for name in _SIDE_GESTURES for side in ("left", "right")
@@ -70,6 +72,24 @@ def _length(vector):
     return math.hypot(*vector)
 
 
+class _WristSample(NamedTuple):
+    timestamp: float
+    lateral: float
+    wrist: tuple[float, float]
+    shoulder: tuple[float, float]
+    across: tuple[float, float]
+    scale: float
+    motion: Motion | None
+
+    def supports_stroke_from(self, anchor, direction):
+        old, new = anchor.motion, self.motion
+        if old is None or new is None or old.start is not new.start:
+            return True
+        endpoint = (anchor.wrist[0] + new.dx - old.dx, anchor.wrist[1] + new.dy - old.dy)
+        lateral = _dot(_subtract(endpoint, self.shoulder), self.across) / self.scale
+        return (lateral - anchor.lateral) * direction >= _WAVE_EXCURSION
+
+
 @dataclass
 class _Gesture:
     candidate_since: float | None = None
@@ -91,6 +111,7 @@ class _Actor:
     gestures: dict[str, _Gesture] = field(default_factory=dict)
     interrupted_gestures: set[str] = field(default_factory=set)
     previous_shoulder_span: float = 0.0
+    wrist_patches: dict[str, WristPatch] = field(default_factory=dict)
     wrists: dict[str, deque] = field(
         default_factory=lambda: {side: deque(maxlen=128) for side in ("left", "right")}
     )
@@ -313,6 +334,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 outputs.append(
                     self._event(actor, name, gesture, Lifecycle.CLOSE, reason, timestamp)
                 )
+        actor.wrist_patches.clear()
         actor.gestures.clear()
         actor.interrupted_gestures.clear()
         for history in actor.wrists.values():
@@ -500,7 +522,9 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             ):
                 # Keep a time window, not merely the last N frames. The bounded
                 # buffer must not shrink to milliseconds on a high-rate input.
-                history.append((timestamp, _dot(reach, across) / scale))
+                patch = actor.wrist_patches.get(side)
+                history.append(_WristSample(timestamp, _dot(reach, across) / scale, wrist, shoulder,
+                                           across, scale, patch.motion if patch else None))
             # A measured, bent forearm can dip briefly during a lateral swing.
             # Retain earlier reversals during release, without counting the dip.
             elif not wave_posture and (
@@ -512,17 +536,19 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             while history and timestamp - history[0][0] > self._config.wave_window_seconds:
                 history.popleft()
             if len(history) >= 3:
-                anchor = history[0][1]
+                anchor = history[0]
                 direction = 0
                 reversals = 0
                 last_motion = history[0][0]
-                for sample_ts, position in list(history)[1:]:
-                    delta = position - anchor
-                    if abs(delta) < 0.2:
+                for sample in list(history)[1:]:
+                    delta = sample.lateral - anchor.lateral
+                    if abs(delta) < _WAVE_EXCURSION:
                         continue
                     new_direction = 1 if delta > 0 else -1
+                    if not sample.supports_stroke_from(anchor, new_direction):
+                        continue
                     reversals += int(direction != 0 and new_direction != direction)
-                    direction, anchor, last_motion = new_direction, position, sample_ts
+                    direction, anchor, last_motion = new_direction, sample, sample.timestamp
                 if (
                     reversals >= self._config.wave_minimum_reversals
                     and timestamp - last_motion <= 0.5
@@ -718,6 +744,12 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         actor.fingerprint = fingerprint
         actor.packet = self._snapshot(packet)
         points, reason = self._points(packet, key)
+        source = native_image(packet) if points and pose_timestamp == timestamp else None
+        actor.wrist_patches = (
+            await context.run_blocking(wrist_patches, source, points, actor.wrist_patches,
+                                       mode="thread_pool")
+            if source is not None and context is not None else {}
+        )
         evaluation = self._candidates(points, actor, timestamp) if points else None
         if evaluation is None:
             reason = reason or "body_geometry_insufficient"

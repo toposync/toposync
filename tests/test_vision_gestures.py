@@ -734,3 +734,43 @@ def test_forward_hands_with_leaning_torso_are_not_overhead_raise():
     operator = runtime()
     result = open_gesture(operator, "squat", size=(721, 1281))[-1].payload["vision"]["gestures"]
     assert not any(item["name"] in {"hand_raised", "both_hands_raised"} for item in result["active"])
+
+
+def test_wrist_patches_are_released_on_missing_image_out_of_order_and_close():
+    import numpy as np
+
+    from toposync.runtime.pipelines.image_geometry import image_geometry
+
+    class Context:
+        async def run_blocking(self, function, /, *args, mode=None):
+            assert mode == "thread_pool"
+            return function(*args)
+
+    operator = runtime()
+    image = np.zeros((1001, 1001, 3), np.uint8)
+
+    def process_frame(ts, *, pixels=True, lifecycle=Lifecycle.UPDATE, pose_delay=0):
+        source = packet(ts, "wave", lifecycle=lifecycle)
+        source.payload["vision"]["pose_media_ts"] -= pose_delay
+        if pixels:
+            geometry = image_geometry(1001, 1001, source.payload["capture_evidence"])
+            source = replace(source, artifacts={"main": Artifact(
+                "main", image, metadata={"image_geometry": geometry})})
+        return asyncio.run(operator.process_packet(source, Context()))
+
+    process_frame(1)
+    actor = next(iter(operator._actors.values()))
+    assert set(actor.wrist_patches) == {"left", "right"}
+    assert not actor.packet.artifacts
+    process_frame(1.1, pixels=False)
+    assert not actor.wrist_patches
+    process_frame(1.2)
+    assert actor.wrist_patches
+    process_frame(1.15)
+    assert not actor.wrist_patches and not any(actor.wrists.values())
+    process_frame(1.3, pose_delay=.02)
+    assert not actor.wrist_patches
+    process_frame(1.4)
+    assert actor.wrist_patches
+    process_frame(1.5, pixels=False, lifecycle=Lifecycle.CLOSE)
+    assert not actor.wrist_patches and not operator._actors

@@ -485,18 +485,21 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             history = actor.wrists[side]
             # A wave can stay near shoulder/face height with a bent elbow;
             # it does not require the separate overhead hand-raise posture.
-            wave_posture = raised[side] or (
-                height > -0.15
-                and _dot(forearm, up) / scale > 0.15
-                and straight < 0.85
-            )
+            bent_forearm_up = _dot(forearm, up) / scale > 0.15 and straight < 0.85
+            wave_posture = raised[side] or (height > -0.15 and bent_forearm_up)
             if wave_posture and (
                 not history or timestamp - history[-1][0] >= self._config.wave_window_seconds / 126
             ):
                 # Keep a time window, not merely the last N frames. The bounded
                 # buffer must not shrink to milliseconds on a high-rate input.
                 history.append((timestamp, _dot(reach, across) / scale))
-            elif not wave_posture:
+            # A measured, bent forearm can dip briefly during a lateral swing.
+            # Retain earlier reversals during release, without counting the dip.
+            elif not wave_posture and (
+                not bent_forearm_up
+                or not history
+                or timestamp - history[-1][0] >= min(self._config.release_seconds, 0.5)
+            ):
                 history.clear()
             while history and timestamp - history[0][0] > self._config.wave_window_seconds:
                 history.popleft()

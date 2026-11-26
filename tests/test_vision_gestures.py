@@ -221,6 +221,29 @@ def test_shoulder_height_wave_is_independent_of_overhead_raise(mirror, posture):
     assert not any(item["name"] == "wave" for item in result["active"])
 
 
+def test_measured_wave_survives_brief_dips_but_cannot_start_or_continue_below_entry_height():
+    operator = runtime(minimum_duration_seconds=0.4, release_seconds=0.3)
+
+    def wave_sample(index, wrist_y):
+        source = packet(index / 20)
+        positions = {"left_elbow": (390, 565), "left_wrist": (320 if index % 4 < 2 else 500, wrist_y)}
+        for landmark in source.payload["vision"]["poses"][0]["landmarks"]:
+            if landmark["name"] in positions:
+                landmark["position"] = [value / 1000 for value in positions[landmark["name"]]]
+        return annotation(operator, source)
+
+    # Reversals with the wrist below the entry height cannot seed an episode.
+    for i in range(20):
+        assert not wave_sample(i, 450)["candidates"]
+    for i in range(20, 50):
+        result = wave_sample(i, 450 if i % 4 == 0 else 435)
+    assert [item["name"] for item in result["active"]] == ["wave"]
+    # The forearm stays bent and moving, but the wrist no longer returns.
+    for i in range(50, 68):
+        result = wave_sample(i, 450)
+    assert not result["active"] and not result["candidates"]
+
+
 @pytest.mark.parametrize("kind", ["rest", "scratch", "carry"])
 def test_representable_negative_postures_do_not_confirm_gestures(kind):
     operator = runtime()

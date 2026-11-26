@@ -330,3 +330,46 @@ def test_mediapipe_with_person_still_requires_a_valid_frame(tmp_path):
     )
     with pytest.raises(ValueError, match="Pose requires a BGR image"):
         backend.estimate_pose(None, detections=[detection])
+
+
+@pytest.mark.parametrize(
+    ("label", "other_box", "masked_side"),
+    [
+        ("person", (.62, .1, .72, .9), "right"),
+        ("person", (.28, .1, .38, .9), "left"),
+        ("person", (.62, .4, .72, .6), None),  # Only the larger crop contains both centres.
+        ("person", (.49, .1, .59, .9), None),  # Centres within the protected margins.
+        ("person", (.62, .91, .72, 1.), None),
+        ("car", (.62, .1, .72, .9), None),
+    ],
+)
+def test_mediapipe_masks_only_mutual_lateral_person_context(tmp_path, label, other_box, masked_side):
+    from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import prepare_person_crop
+
+    backend = build_pose_backend(_manifest(_model(tmp_path / "pose.onnx")))
+    frame = np.full((101, 201, 3), 255, dtype=np.uint8)
+    target = DetectionObject(
+        label="person", label_id=0, score=.9, bbox01=(.45, .1, .55, .9), model_id="fixture",
+    )
+    other = DetectionObject(label=label, label_id=1, score=.9, bbox01=other_box, model_id="fixture")
+    original, bounds = prepare_person_crop(frame, target.bbox01)
+    session = backend._session
+    inputs = []
+
+    class CaptureInput:
+        def run(self, names, feed):
+            inputs.append(next(iter(feed.values())).copy())
+            return session.run(names, feed)
+
+    backend._session = CaptureInput()
+    poses = backend.estimate_pose(frame, detections=[target, other])
+    assert poses[0].metadata["crop_pixels"] == list(bounds)
+    expected = original.copy()
+    # Native target spans x=90..110. Its protected margin adds 2.5 pixels on either side.
+    left, _, right, _ = bounds
+    if masked_side == "right":
+        expected[:, :, int(np.ceil((112.5 - left) * 256 / (right - left))):] = 0
+    if masked_side == "left":
+        expected[:, :, :int(np.floor((87.5 - left) * 256 / (right - left)))] = 0
+    np.testing.assert_array_equal(inputs[0], expected)
+    assert frame.min() == 255

@@ -7,6 +7,7 @@ temporal state. Its hip-relative 3D prediction is not a world-map coordinate.
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +53,9 @@ MEDIAPIPE_NAMES = (
 )
 
 
+_CROP_SCALE = 1.25
+
+
 def prepare_person_crop(frame, bbox01):
     """Square upright crop, equivalent to the reference with zero rotation.
 
@@ -74,7 +78,7 @@ def prepare_person_crop(frame, bbox01):
     if not np.isfinite([x1, y1, x2, y2]).all() or x2 <= x1 or y2 <= y1:
         raise ValueError("Pose person bounding box is empty or invalid")
     center = np.asarray([(x1 + x2) / 2, (y1 + y2) / 2])
-    radius = max(x2 - x1, y2 - y1) * 0.625
+    radius = max(x2 - x1, y2 - y1) * (_CROP_SCALE / 2)
     left, top = (center - radius).astype(int)
     right, bottom = (center + radius).astype(int)
     if right - left > 4 * max(width, height) or bottom - top > 4 * max(width, height):
@@ -95,6 +99,35 @@ def prepare_person_crop(frame, bbox01):
     tensor = cv2.resize(crop, (256, 256), interpolation=cv2.INTER_AREA)
     tensor = cv2.cvtColor(tensor, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     return tensor[None], (int(left), int(top), int(right), int(bottom))
+
+
+def _mask_neighbour_context(tensor, crop, bbox, people, height, width):
+    # A square crop can show two side-by-side people at the same scale. Only
+    # trim a side if each person's crop can include the other person's centre.
+    left, _, right, _ = crop
+    x1, y1, x2, y2 = bbox
+    center = (x1 + x2) / 2
+    margin = (x2 - x1) * ((_CROP_SCALE - 1) / 2)
+    scale = tensor.shape[2] / (right - left)
+    for other in people:
+        nx1, ny1, nx2, ny2 = other
+        if min(y2, ny2) <= max(y1, ny1):
+            continue
+        neighbour_center = (nx1 + nx2) / 2
+        if not left <= neighbour_center * (width - 1) < right:
+            continue
+        neighbour_margin = (nx2 - nx1) * ((_CROP_SCALE - 1) / 2)
+        if nx1 - neighbour_margin <= center <= nx2 + neighbour_margin:
+            continue
+        radius = max((nx2 - nx1) * (width - 1), (ny2 - ny1) * (height - 1)) * (_CROP_SCALE / 2)
+        if abs(neighbour_center - center) * (width - 1) >= radius:
+            continue
+        if neighbour_center < x1 - margin:
+            end = math.floor(((x1 - margin) * (width - 1) - left) * scale)
+            tensor[:, :, :max(0, end)] = 0
+        elif neighbour_center > x2 + margin:
+            start = math.ceil(((x2 + margin) * (width - 1) - left) * scale)
+            tensor[:, :, max(0, start):] = 0
 
 
 class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
@@ -158,11 +191,14 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
         from ..pose_landmarks import PoseLandmark
 
         poses = []
+        people = [d.bbox01 for d in detections or [] if d.label == "person"]
         for index, detection in enumerate(detections or []):
             if detection.label != "person":
                 continue
             tensor, crop = prepare_person_crop(frame, detection.bbox01)
             height, width = np.asarray(frame).shape[:2]
+            if len(people) > 1:
+                _mask_neighbour_context(tensor, crop, detection.bbox01, people, height, width)
             outputs = self._session.run(
                 ["Identity", "Identity_1", "Identity_4"], {self._input_name: tensor}
             )

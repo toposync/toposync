@@ -495,6 +495,15 @@ def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
         ]
         return page
 
+    @router.get("/occurrences/{occurrence_id}/summary")
+    def occurrence_summary(request: Request, response: Response, occurrence_id: str):
+        _authorize(request)
+        summary = store().occurrence_summary(occurrence_id, authorize_cameras=lambda cameras: _authorize(request, cameras=cameras))
+        if summary is None:
+            raise HTTPException(404, "Occurrence not available", headers={"Cache-Control": "private, no-store"})
+        response.headers["Cache-Control"] = "private, no-store"
+        return summary
+
     @router.get("/occurrences/{occurrence_id}")
     def occurrence(request: Request, occurrence_id: str):
         _authorize(request)

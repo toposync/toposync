@@ -231,6 +231,11 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
         client.get(f"/api/vision/identities/observations?identity_id={identity}").status_code == 403
     )
     assert client.get("/api/vision/identities/occurrences/public-visit").status_code == 403
+    assert client.get("/api/vision/identities/occurrences/public-visit/summary").status_code == 403
+    assert client.get("/api/vision/identities/occurrences/first-failure-secret/summary").status_code == 403
+    assert client.get("/api/vision/identities/occurrences/first-failure-public/summary").json() == {
+        "closed": True, "name": None,
+    }
     assert (
         client.get(
             f"/api/vision/identities/observations/{reference.observation_id}/context"
@@ -578,6 +583,11 @@ def test_occurrence_names_are_bounded_to_current_identity_and_refresh_after_rena
             (identity, "Visible name")
         ]
         assert unrelated not in response.text and "Unrelated private name" not in response.text
+        summary_url = "/api/vision/identities/occurrences/summary-visit/summary"
+        summary = client.get(summary_url)
+        assert summary.status_code == 200
+        assert summary.headers["cache-control"] == "private, no-store"
+        assert summary.json() == {"name": "Visible name", "closed": False}
         scope_response = client.get("/api/vision/identities/history-scope", params={"identity_id": identity})
         assert scope_response.status_code == 200
         assert scope_response.headers["cache-control"] == "private, no-store"
@@ -590,6 +600,9 @@ def test_occurrence_names_are_bounded_to_current_identity_and_refresh_after_rena
         curate(gallery, "rename", {"identity_id": identity, "name": "Updated name"})
         refreshed = client.get("/api/vision/identities/occurrences/summary-visit").json()
         assert refreshed["identities"][0]["name"] == "Updated name"
+        gallery.close_occurrence("summary-visit")
+        assert client.get(summary_url).json() == {"name": "Updated name", "closed": True}
+        assert client.get("/api/vision/identities/occurrences/absent/summary").status_code == 404
     finally:
         gallery.close()
 

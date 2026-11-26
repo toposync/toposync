@@ -135,3 +135,48 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await expect(inspector).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Escolher outro nome" })).toBeFocused();
 });
+
+test("a card mounted in the background checks permission before displaying a closed visit's name", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.testWindowActive = false;
+    Object.defineProperty(document, "hidden", { get: () => !window.testWindowActive });
+    Object.defineProperty(document, "hasFocus", { value: () => window.testWindowActive });
+  });
+  const notice = { id: "card", title: "Closed visit", type: "pipelines.event", priority: "high",
+    payload: { priority: "high", data: { recognition: { occurrence_id: "private-visit" } } } };
+  await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [notice], next_cursor: null } }));
+  let allowed = true;
+  let summaryReads = 0;
+  let detailReads = 0;
+  await page.route("**/api/vision/identities/occurrences/private-visit", route => {
+    detailReads++;
+    return route.fulfill({ status: 403, json: {} });
+  });
+  await page.route("**/api/vision/identities/occurrences/private-visit/summary", route => {
+    summaryReads++;
+    return route.fulfill(allowed ? { json: { name: "Luna", closed: true } } : { status: 403, json: {} });
+  });
+  const focus = active => page.evaluate(value => {
+    window.testWindowActive = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event(value ? "focus" : "blur"));
+  }, active);
+  await page.goto("/#/main");
+  const card = page.getByRole("button", { name: /Closed visit/ }).first();
+  await expect(card).toBeVisible();
+  allowed = false;
+  await focus(true);
+  await expect.poll(() => summaryReads).toBe(1);
+  await expect(card).not.toContainText("Luna");
+  await focus(false);
+  allowed = true;
+  await focus(true);
+  await expect(card).toContainText("Luna");
+  await focus(false);
+  await expect(card).not.toContainText("Luna");
+  allowed = false;
+  await focus(true);
+  await expect.poll(() => summaryReads).toBe(3);
+  await expect(card).not.toContainText("Luna");
+  expect(detailReads).toBe(0);
+});

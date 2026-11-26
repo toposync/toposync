@@ -14,21 +14,25 @@ function useRevision() {
   return revision;
 }
 // Keep the draft mounted while the returning window rechecks its private data.
+function notificationWindowActive() {
+  return !document.hidden && document.hasFocus();
+}
 function useNotificationAccess() {
-  const [version, setVersion] = useState<number | null>(0);
+  const [version, setVersion] = useState<number | null>(null);
   useEffect(() => {
     let generation = 0;
-    let active = true;
+    let active = false;
     const leave = () => { active = false; setVersion(null); };
     const resume = () => {
-      if (!active && !document.hidden) { active = true; setVersion(++generation); }
+      if (!active && notificationWindowActive()) { active = true; setVersion(++generation); }
     };
-    const visibility = () => { if (document.hidden) leave(); else resume(); };
+    const visibility = () => { if (notificationWindowActive()) resume(); else leave(); };
     window.addEventListener("blur", leave);
     window.addEventListener("pagehide", leave);
     window.addEventListener("focus", resume);
     window.addEventListener("pageshow", resume);
     document.addEventListener("visibilitychange", visibility);
+    visibility();
     return () => {
       window.removeEventListener("blur", leave);
       window.removeEventListener("pagehide", leave);
@@ -343,13 +347,21 @@ function MemberChoice({ member, selected, choose, t, index, refreshKey, deadline
     {visit.error && <span>{t("memberUnavailable")}</span>}
   </button>;
 }
+function NotificationIdentitySummary({ notification, occurrence }: { notification: Notification; occurrence: string }) {
+  const access = useNotificationAccess();
+  const visit = useLoad<{ name: string | null; closed: boolean }>(
+    `/occurrences/${encodeURIComponent(occurrence)}/summary`, notification.updatedAt ?? "", occurrenceDeadline(notification), access
+  );
+  return visit.data?.name && !visit.checkingAccess ? <span className="notificationCardDesc">{visit.data.name}</span> : null;
+}
 export function NotificationIdentity({ notification, i18n, ui, summary = false }: { notification: Notification; i18n: HostI18n; ui?: HostUi; summary?: boolean }) {
   const t = useText(i18n);
   const members = groupMembers(notification);
   const [selected, setSelected] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const individual = occurrenceId(notification);
-  if (individual) return <IndividualIdentity key={individual} notification={notification} i18n={i18n} ui={ui} summary={summary} />;
+  if (individual && summary) return <NotificationIdentitySummary key={individual} occurrence={individual} notification={notification} />;
+  if (individual) return <IndividualIdentity key={individual} notification={notification} i18n={i18n} ui={ui} />;
   if (!members.length || summary) return null;
   const selectedMember = members.find((member) => member.recognition_occurrence_id === selected);
   const start = Math.min(page, Math.floor((members.length - 1) / 12)) * 12;
@@ -360,7 +372,7 @@ export function NotificationIdentity({ notification, i18n, ui, summary = false }
     {selectedMember && <IndividualIdentity key={selectedMember.recognition_occurrence_id} notification={notification} i18n={i18n} ui={ui} selectedOccurrence={selectedMember.recognition_occurrence_id} />}
   </section>;
 }
-function IndividualIdentity({ notification, i18n, ui, summary = false, selectedOccurrence }: { notification: Notification; i18n: HostI18n; ui?: HostUi; summary?: boolean; selectedOccurrence?: string }) {
+function IndividualIdentity({ notification, i18n, ui, selectedOccurrence }: { notification: Notification; i18n: HostI18n; ui?: HostUi; selectedOccurrence?: string }) {
   const t = useText(i18n);
   const key = selectedOccurrence ?? occurrenceId(notification);
   const access = useNotificationAccess();
@@ -377,7 +389,7 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
       requestAnimationFrame(() => (photoButton.current ?? button.current)?.focus());
     }
   }, [inspecting, visit.data]);
-  const gallery = useLoad<GalleryData>(key && editing && !summary ? "" : null, "", 0, access);
+  const gallery = useLoad<GalleryData>(key && editing ? "" : null, "", 0, access);
   const button = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const { busy, error, run, reload } = useMutation();
@@ -393,7 +405,6 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
   const current = visit.data?.identities.find((item) => item.id === visit.data?.decision.identity_id);
   const [photosOpen, setPhotosOpen] = useState(false);
   const photos = usePhotos(photosOpen && current ? `/observations?identity_id=${encodeURIComponent(current.id)}` : null, access);
-  if (summary) return current && !visit.checkingAccess ? <span className="notificationCardDesc">{current.name}</span> : null;
   if (visit.loading && !visit.data) return <p role="status">{t("loading")}</p>;
   if (visit.waiting) return <section className="identityGallery"><p role="status">{t("pending")}</p><button type="button" className="chipButton" onClick={changed}>{t("retry")}</button></section>;
   if (visit.error) return <section className="identityGallery"><ErrorMessage t={t} /></section>;

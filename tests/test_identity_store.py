@@ -82,6 +82,27 @@ def enroll(store, *, name="Ana", event="enrollment", vector=None, species="perso
     return identity_id, sample, assigned
 
 
+def test_card_name_and_access_are_read_from_one_snapshot(store, tmp_path):
+    visit = store.observe(evidence("card-visit"), policy())
+    owner = curate(store, "identify", {
+        "name": "Before", "species": "person", "observation_ids": [visit.observation_id],
+    })["identity_id"]
+    other = IdentityStore(tmp_path, scope=store.scope)
+    checked = []
+
+    def authorize(cameras):
+        checked.append(cameras)
+        if len(checked) == 1:
+            curate(other, "rename", {"identity_id": owner, "name": "After"})
+
+    try:
+        assert store.occurrence_summary("card-visit", authorize_cameras=authorize)["name"] == "Before"
+        assert len(checked) == 2
+        assert store.occurrence_summary("card-visit", authorize_cameras=checked.append)["name"] == "After"
+    finally:
+        other.close()
+
+
 def test_independent_visit_uses_human_reference_but_never_teaches_itself(store):
     identity_id, _, _ = enroll(store)
     decision = store.observe(evidence("new-visit"), policy())

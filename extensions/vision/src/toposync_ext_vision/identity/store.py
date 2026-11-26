@@ -348,9 +348,9 @@ class IdentityStore:
         return json.loads(self._cipher.decrypt(value))
 
     @contextlib.contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self, *, immediate: bool = True) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
             try:
                 yield self._connection
                 self._connection.execute("COMMIT")
@@ -711,6 +711,21 @@ class IdentityStore:
                                     "decision_revision": decision.revision, "evidence_at": decision.evidence_at})
             return {"identity_id": identity_id, "species": identity["species"], "association": association,
                     "revision": self.revision, "occurrences": occurrences}
+
+    def occurrence_summary(self, occurrence_id: str, *, authorize_cameras: Callable[[set[str]], None]) -> dict | None:
+        """Read the name and its camera permissions from the same SQLite snapshot."""
+        with self._transaction(immediate=False) as connection:
+            decision = self.decision(occurrence_id)
+            if decision is None:
+                return None
+            row = connection.execute("SELECT camera_id,closed FROM occurrence WHERE id=?", (occurrence_id,)).fetchone()
+            authorize_cameras({row["camera_id"]})
+            name = None
+            if decision.identity_id:
+                authorize_cameras(self.camera_ids(identity_id=decision.identity_id))
+                identity = self._identity(connection, decision.identity_id)
+                name = self._open(identity["name"])
+            return {"name": name, "closed": bool(row["closed"])}
 
     def occurrence_details(self, occurrence_id: str) -> dict | None:
         with self._lock:

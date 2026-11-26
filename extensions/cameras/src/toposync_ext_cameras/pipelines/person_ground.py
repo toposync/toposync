@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
+from toposync.runtime.pipelines.image_geometry import inspection_geometry, source_pixels
 from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness, resolve_media_ts
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 
@@ -328,6 +329,48 @@ def estimate_body_and_feet(
     return {"body": body, "feet": feet}
 
 
+def _has_pixel_contrast(artifact, first, last) -> bool | None:
+    """Inspect the two positions and the pixels between them in this pose's image."""
+    from ..processing.visual_region import observed_pixels
+
+    frame = artifact.data
+    if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim not in (2, 3):
+        return None
+    if frame.ndim == 3 and frame.shape[2] not in (1, 3, 4):
+        return None
+    height, width = frame.shape[:2]
+    geometry = artifact.metadata["image_geometry"]
+    plane = inspection_geometry(geometry, width, height, geometry["capture_evidence"])
+    if plane is None:
+        return None
+    source_size = np.asarray(plane["source_size"]) - 1
+    try:
+        pixels = source_pixels(
+            np.array([first, last]) * source_size, np.linalg.inv(plane["to_source"])
+        )
+        # Require a full five-pixel neighbourhood, including at the image boundaries.
+        if (pixels < 1.5).any() or (pixels >= [width - 2.5, height - 2.5]).any():
+            return None
+        pixels = np.rint(pixels).astype(int)
+        x0, y0 = pixels.min(axis=0) - 2
+        x1, y1 = pixels.max(axis=0) + 3
+        # Bound the pixel and transform work per subject; larger regions stay undecided.
+        if (x1 - x0) * (y1 - y0) > 16384:
+            return None
+        patch = frame[y0:y1, x0:x1]
+        # An intermediate warp can introduce padding inside the final image.
+        if plane["valid_domains"]:
+            y, x = np.mgrid[y0:y1, x0:x1]
+            samples = np.column_stack((x.ravel(), y.ravel()))
+        else:
+            samples = [(x0, y0), (x0, y1 - 1), (x1 - 1, y0), (x1 - 1, y1 - 1)]
+        if not observed_pixels(samples, plane).all():
+            return None
+        return bool(np.any(patch != patch[0, 0]))
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+
+
 def _visible_endpoint_conflicts(camera: MetricCamera, visible: dict, prior: dict) -> bool:
     """A visible endpoint can rule out a stationary sole even at unknown depth."""
     radius = prior["uncertainty_radius_meters"] + _STATIONARY_SUPPORT_TOLERANCE_METERS
@@ -379,6 +422,7 @@ class _History:
     calibration: str
     view: str
     feet: dict[str, _FootEvidence]
+    textured_anchors: dict[str, tuple[float, float]]
     capture_instance: str
     capture_generation: int
     capture_sequence: int
@@ -559,13 +603,58 @@ class PersonGroundRuntime(TransformOperatorRuntime):
         result["support_geometry_reason"] = axes_reason
         body_position = result["body"].get("position")
         torso_reference = None
+        visible = {}
         if self.config.complete_hidden_feet and body_position is not None:
             visible = _landmarks(poses[0], self.config.minimum_model_score)
             torso_reference = _torso_motion_reference(camera, visible, self.config)
         image_feet = {}
+        textured_anchors = {}
+        explicit_visibility = (
+            {
+                p.get("name")
+                for p in poses[0].get("landmarks", [])
+                if isinstance(p, dict)
+                and p.get("visibility") == "visible"
+                and isinstance(p.get("name"), str)
+            }
+            if visible
+            else set()
+        )
         for side, foot in result["feet"].items():
             evidence = previous.feet.get(side) if previous else None
             old = evidence.observation if evidence else None
+            anchor = previous.textured_anchors.get(side) if previous else None
+            image_points = visible
+            # A region that lost detail may hide both landmarks despite high model scores.
+            # Keep its image location through expiry, never a fresh world position.
+            if (
+                anchor is not None
+                and torso_reference is not None
+                and axes_reason is None
+                and (
+                    foot.get("position") is not None
+                    or foot["reason"] == "foot_image_evidence_insufficient"
+                )
+                and _has_pixel_contrast(artifact, anchor, anchor) is False
+            ):
+                toe = "big_toe" if poses[0].get("skeleton_id") == "halpe26" else "foot_index"
+                names = {f"{side}_heel", f"{side}_{toe}"}
+                indistinguishable = {
+                    name
+                    for name in names.intersection(visible).difference(explicit_visibility)
+                    if _has_pixel_contrast(artifact, anchor, visible[name]) is False
+                }
+                if indistinguishable or not names.intersection(visible):
+                    textured_anchors[side] = anchor
+                    image_points = {
+                        key: uv for key, uv in visible.items() if key not in indistinguishable
+                    }
+                    foot = result["feet"][side] = {
+                        "status": "unavailable",
+                        "position": None,
+                        "contact": "unknown",
+                        "reason": "foot_landmark_indistinguishable_in_image",
+                    }
             if foot.get("position") is not None:
                 foot["image_evidence_timestamp"] = timestamp
                 foot["valid_for_seconds"] = self.config.maximum_history_seconds
@@ -587,24 +676,33 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                 stationary = timestamp - stable_since >= _MINIMUM_STATIONARY_SUPPORT_SECONDS
                 foot["stable_since"] = stable_since
                 foot["contact"] = "stationary_support_hypothesis" if stationary else "candidate"
+                if stationary and torso_reference is not None:
+                    uv = camera.project(foot["position"])
+                    if uv is not None and _has_pixel_contrast(artifact, uv, uv):
+                        textured_anchors[side] = uv
                 image_feet[side] = _FootEvidence(dict(foot), origin, torso_reference)
             elif (
                 old
-                and foot.get("reason") == "foot_image_evidence_insufficient"
+                and foot.get("reason")
+                in ("foot_image_evidence_insufficient", "foot_landmark_indistinguishable_in_image")
                 and torso_reference is not None
                 and evidence.torso_reference is not None
                 and old.get("contact") == "stationary_support_hypothesis"
                 and old["image_evidence_timestamp"]
                 < timestamp
-                < (expires_at := old["image_evidence_timestamp"] + self.config.maximum_history_seconds)
+                < (
+                    expires_at := old["image_evidence_timestamp"]
+                    + self.config.maximum_history_seconds
+                )
                 and all(
                     math.dist(current, observed) <= 0.25
                     for current, observed in zip(torso_reference, evidence.torso_reference)
                 )
             ):
-                if _visible_endpoint_conflicts(camera, visible, old):
+                if _visible_endpoint_conflicts(camera, image_points, old):
                     foot["reason"] = "visible_foot_landmark_conflicts_with_prior_support"
                     continue
+                reason = foot["reason"] if side in textured_anchors else "recent_image_support"
                 age = timestamp - old["image_evidence_timestamp"]
                 result["feet"][side] = {
                     **old,
@@ -615,7 +713,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                     "valid_for_seconds": expires_at - timestamp,
                     "uncertainty_radius_meters": old["uncertainty_radius_meters"] + 0.6 * age,
                     "assumptions": ["recent_stationary_support", "no_unseen_step"],
-                    "reason": "recent_image_support",
+                    "reason": reason,
                 }
                 # Preserve the original evidence, never the completed output.
                 image_feet[side] = replace(evidence, support_origin=None)
@@ -631,6 +729,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             camera.calibration_digest,
             view,
             image_feet,
+            textured_anchors,
             capture["capture_instance"],
             capture["generation"],
             capture["sequence"],

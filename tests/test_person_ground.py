@@ -397,6 +397,117 @@ def test_visible_endpoint_can_invalidate_but_never_refresh_hidden_support(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "scene, expected_retention",
+    [
+        ("covered", True),
+        ("edge_between", False),
+        ("explicitly_visible", False),
+        ("always_flat", False),
+    ],
+)
+def test_conflicting_endpoint_requires_distinguishable_pixels(scene, expected_retention):
+    async def scenario():
+        runtime = PersonGroundRuntime(
+            {"mapping": mapping_config(), "complete_hidden_feet": True},
+            PipelineRuntimeDependencies(),
+        )
+        try:
+            for timestamp in (0.0, 0.25):
+                observed = packet(timestamp)
+                if scene != "always_flat":
+                    observed.artifacts["frame"].data[::2, ::2] = 135
+                await runtime.process_packet(observed, None)
+            incoming = packet(0.3, hidden=("left", "right"))
+            camera = known_camera()
+            points = incoming.payload["vision"]["poses"][0]["landmarks"]
+            toe = next(point for point in points if point["name"] == "left_foot_index")
+            toe["visibility"] = "visible" if scene == "explicitly_visible" else "unknown"
+            toe["position"] = camera.project((0.32, 0, 0.13))
+            if scene == "edge_between":
+                start = np.array(camera.project((-0.13, 0, 0.015)))
+                end = np.array(toe["position"])
+                x, y = np.rint((start + end) / 2 * [1279, 719]).astype(int)
+                incoming.artifacts["frame"].data[y, x] = 135
+            [out] = await runtime.process_packet(incoming, None)
+            feet = out.payload["spatial"]["person_ground"]["feet"]
+            assert feet["right"]["contact"] == "retained_support_hypothesis"
+            left = feet["left"]
+            if expected_retention:
+                assert left["contact"] == "retained_support_hypothesis"
+                assert left["image_evidence_timestamp"] == 0.25
+                assert left["reason"] == "foot_landmark_indistinguishable_in_image"
+            else:
+                assert left["position"] is None
+            [end] = await runtime.process_packet(packet(1.06, hidden=("left", "right")), None)
+            assert end.payload["spatial"]["person_ground"]["feet"]["left"]["position"] is None
+        finally:
+            await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_two_model_endpoints_in_a_uniform_occluder_cannot_renew_or_restart_support():
+    async def scenario():
+        runtime = PersonGroundRuntime(
+            {"mapping": mapping_config(), "complete_hidden_feet": True},
+            PipelineRuntimeDependencies(),
+        )
+
+        async def observe(timestamp, *, textured=False):
+            incoming = packet(timestamp)
+            if textured:
+                incoming.artifacts["frame"].data[::2, ::2] = 135
+            [output] = await runtime.process_packet(incoming, None)
+            return output.payload["spatial"]["person_ground"]["feet"]["left"]
+
+        try:
+            await observe(0.0, textured=True)
+            prior = await observe(0.25, textured=True)
+            for timestamp in (0.35, 0.65, 0.95):
+                foot = await observe(timestamp)
+                assert foot["contact"] == "retained_support_hypothesis"
+                assert foot["position"] == prior["position"]
+                assert foot["image_evidence_timestamp"] == 0.25
+            for timestamp in (1.1, 1.4, 1.7):
+                foot = await observe(timestamp)
+                assert foot["position"] is None
+                assert foot["reason"] == "foot_landmark_indistinguishable_in_image"
+            assert (await observe(1.8, textured=True))["contact"] == "candidate"
+            assert (await observe(2.1, textured=True))["contact"] == "stationary_support_hypothesis"
+        finally:
+            await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_contrast_maps_source_coordinates_to_crop_and_excludes_padding():
+    from toposync.runtime.pipelines.image_geometry import transformed_geometry
+
+    evidence = {"capture_instance": "unit", "generation": 1, "sequence": 2}
+    source = Artifact(
+        "frame",
+        np.zeros((51, 101, 3), dtype=np.uint8),
+        metadata={"image_geometry": image_geometry(101, 51, evidence)},
+    )
+    crop = np.zeros((41, 61, 3), dtype=np.uint8)
+    crop[20, 30] = 255
+    transform = np.array([[1, 0, -20], [0, 1, -5], [0, 0, 1]])
+    artifact = Artifact("crop", crop, metadata=transformed_geometry(source, transform, 61, 41))
+    contrast = person_ground_module._has_pixel_contrast
+    assert contrast(artifact, (0.5, 0.5), (0.5, 0.5)) is True
+    assert contrast(artifact, (0.34, 0.5), (0.41, 0.5)) is False
+    assert contrast(artifact, (0.05, 0.5), (0.34, 0.5)) is None
+    # Returning to the source dimensions keeps the intermediate crop domain.
+    padded = Artifact(
+        "padded",
+        source.data,
+        metadata=transformed_geometry(artifact, np.linalg.inv(transform), 101, 51),
+    )
+    assert contrast(padded, (0.05, 0.5), (0.34, 0.5)) is None
+    assert contrast(padded, (0.34, 0.5), (0.41, 0.5)) is False
+
+
 @pytest.mark.parametrize("toe_depth", [-0.1, 0.5])
 def test_impossible_current_sole_length_cannot_retain_previous_support(toe_depth):
     async def scenario():

@@ -852,11 +852,15 @@ test("foot details distinguish current, retained and unknown support in both lan
       left.contact = contact;
       delete right.contact;
       if (contact === "retained_support_hypothesis") {
-        Object.assign(left, { provenance: "temporal_prediction", image_evidence_timestamp: 41.8, age_seconds: 0.2 });
+        Object.assign(left, { reason: "foot_landmark_indistinguishable_in_image", provenance: "temporal_prediction", image_evidence_timestamp: 41.8, age_seconds: 0.2 });
       }
       const html = renderToStaticMarkup(renderer.renderDetails(input));
       const expected = messages[`ext.cameras.human.contact_${contact === "future_value" ? "unknown" : contact}`];
       assert.ok(expected && html.includes(expected), contact);
+      if (contact === "retained_support_hypothesis") {
+        const reason = messages["ext.cameras.human.anchor_reason_foot_landmark_indistinguishable_in_image"];
+        assert.ok(reason && html.includes(reason));
+      }
       assert.doesNotMatch(html, /future_value|<code>(?:stationary_support_hypothesis|retained_support_hypothesis)<\/code>/);
     }
   }

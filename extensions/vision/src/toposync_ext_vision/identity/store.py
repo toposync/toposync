@@ -1259,9 +1259,10 @@ class IdentityStore:
                 >= self.max_observations
             ):
                 raise IdentityCapacityError("observation retention budget reached")
+            human_reviewed = current is not None and current.provenance == "human"
             visual_ranking, ranked = (
                 self._rank(connection, evidence)
-                if evidence.reference_eligible and policy is not None
+                if evidence.reference_eligible and policy is not None and not human_reviewed
                 else ([], [])
             )
             top_score = ranked[0][1] if ranked else None
@@ -1296,7 +1297,7 @@ class IdentityStore:
                         "automatic",
                         "matched_reference",
                     )
-            if current and current.provenance == "human":
+            if human_reviewed:
                 status, identity_id, provenance, reason = (
                     current.status,
                     current.identity_id,

@@ -1162,6 +1162,37 @@ def test_replaying_a_manually_named_visit_preserves_the_human_decision(store):
     assert replay.provenance == "human" and replay.identity_id == identity
 
 
+@pytest.mark.parametrize("unassigned", [False, True])
+def test_new_frame_after_human_review_does_not_depend_on_gallery_search(store, tmp_path, monkeypatch, unassigned):
+    identity, first, _ = enroll(store)
+    if unassigned:
+        curate(store, "unassign", {"observation_ids": [first.observation_id(store.scope)]})
+    original = store.decision(first.occurrence_id)
+
+    def gallery_at_capacity(connection, sample):
+        raise IdentityCapacityError("reference gallery exceeds the configured search budget")
+
+    monkeypatch.setattr(store, "_rank", gallery_at_capacity)
+    later = evidence(first.occurrence_id, capture="later", observed_at=2)
+    reviewed = store.observe(later, policy())
+    assert reviewed.identity_id == (None if unassigned else identity)
+    assert (reviewed.status, reviewed.reason, reviewed.provenance) == (original.status, original.reason, "human")
+    assert reviewed.candidate_ids == ()
+    assert reviewed.observation_id == later.observation_id(store.scope)
+    assert store.observe(later, policy()) == reviewed
+    with pytest.raises(IdentityCapacityError):
+        store.observe(evidence("independent-visit"), policy())
+
+    reopened = IdentityStore(tmp_path, scope=store.scope)
+    try:
+        assert reopened.decision(first.occurrence_id) == reviewed
+        photos = reopened.occurrence_details(first.occurrence_id)["observations"]
+        assert len(photos) == 2
+        assert sum(photo["reference"] for photo in photos) == (0 if unassigned else 1)
+    finally:
+        reopened.close()
+
+
 def test_human_decision_excludes_machine_candidates_in_new_and_legacy_records(store):
     import json
     from toposync_ext_vision.identity.contracts import RecognitionDecision

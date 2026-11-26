@@ -55,6 +55,15 @@ def validate_identity_frame(frame: object) -> str | None:
     return None
 
 
+def _matches_pet_tensor(node, name: str, dimensions: list[int]) -> bool:
+    shape = node.shape
+    return (
+        node.name == name and node.type == "tensor(float)"
+        and shape is not None and shape[1:] == dimensions
+        and (shape[0] is None or isinstance(shape[0], str) or shape[0] == 1)
+    )
+
+
 class IdentityExtractor:
     """Inferência CPU limitada; o scheduler controla concorrência e amostragem."""
 
@@ -108,20 +117,15 @@ class IdentityExtractor:
             options.intra_op_num_threads = 2
             options.inter_op_num_threads = 1
             options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            self._session = ort.InferenceSession(
+            session = ort.InferenceSession(
                 str(path), sess_options=options, providers=["CPUExecutionProvider"]
             )
-            inputs, outputs = self._session.get_inputs(), self._session.get_outputs()
-            if (
-                len(inputs) != 1
-                or inputs[0].name != "input"
-                or inputs[0].shape[1:] != [3, 224, 224]
-            ):
-                self._session = None
+            inputs = session.get_inputs()
+            if len(inputs) != 1 or not _matches_pet_tensor(inputs[0], "input", [3, 224, 224]):
                 raise IdentityModelUnavailable("model_input_contract_mismatch")
-            if not any(item.name == "embedding" and item.shape[-1] == 512 for item in outputs):
-                self._session = None
+            if not any(_matches_pet_tensor(output, "embedding", [512]) for output in session.get_outputs()):
                 raise IdentityModelUnavailable("model_output_contract_mismatch")
+            self._session = session
         else:
             import cv2
 
@@ -256,7 +260,10 @@ class IdentityExtractor:
                     normalized - np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
                 ) / np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
                 tensor = np.ascontiguousarray(normalized.transpose(2, 0, 1)[None])
-                vector = self._session.run(["embedding"], {"input": tensor})[0].reshape(-1)
+                embedding = self._session.run(["embedding"], {"input": tensor})[0]
+                if embedding.shape != (1, self.embedding_dimensions) or embedding.dtype != np.float32:
+                    return abstain("unavailable", "model_output_contract_mismatch")
+                vector = embedding[0]
                 retained = crop
             if vector.size != self.embedding_dimensions:
                 return abstain("unavailable", "model_output_contract_mismatch")

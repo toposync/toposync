@@ -38,7 +38,7 @@
     ]
   },
   "license": {
-    "code_license": "Apache-2.0 (ONNX Runtime; no Gallery code included)",
+    "code_license": "MIT (ONNX Runtime)",
     "weights_license": "Apache-2.0",
     "redistribution_allowed": true,
     "commercial_use_status": "upstream_license_notice_required",

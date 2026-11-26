@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import hashlib
 from io import BytesIO
 from pathlib import Path
 import sqlite3
@@ -62,6 +63,54 @@ def extract(model):
         observed_at=1,
         region=(0, 0, 1, 1),
     )
+
+
+@pytest.mark.parametrize(("input_dtype", "input_batch", "output_dtype", "output_shape", "reason"), [
+    ("FLOAT", 1, "FLOAT", [1, 512], None),
+    ("FLOAT", "batch", "FLOAT", [1, 512], None),
+    ("UINT8", 1, "FLOAT", [1, 512], "model_input_contract_mismatch"),
+    ("FLOAT", 2, "FLOAT", [1, 512], "model_input_contract_mismatch"),
+    ("FLOAT", 1, "UINT8", [1, 512], "model_output_contract_mismatch"),
+    ("FLOAT", 1, "FLOAT", [1, 1, 512], "model_output_contract_mismatch"),
+])
+def test_pet_extractor_checks_onnx_tensor_contract(tmp_path, input_dtype, input_batch, output_dtype, output_shape, reason):
+    from onnx import TensorProto, helper
+
+    output_type = getattr(TensorProto, output_dtype)
+    value = helper.make_tensor("value", output_type, output_shape, [1] * 512)
+    graph = helper.make_graph(
+        [helper.make_node("Constant", [], ["embedding"], value=value)], "pet-embedding",
+        [helper.make_tensor_value_info("input", getattr(TensorProto, input_dtype), [input_batch, 3, 224, 224])],
+        [helper.make_tensor_value_info("embedding", output_type, output_shape)],
+    )
+    fixture = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    fixture.ir_version = 8
+    artifact = fixture.SerializeToString()
+    (tmp_path / "model.onnx").write_bytes(artifact)
+    model = IdentityExtractor(extractor(tmp_path).manifest.model_copy(update={"sha256": hashlib.sha256(artifact).hexdigest()}))
+    for _ in range(2):
+        result = extract(model)
+        assert result.crop and result.evidence is not None
+        if reason is None:
+            assert result.evidence.reference_eligible and len(result.evidence.vector) == 512
+        else:
+            assert (result.status, result.reason) == ("unavailable", reason)
+            assert result.evidence.vector is None and not result.evidence.reference_eligible
+
+
+@pytest.mark.parametrize(("embedding", "reason"), [
+    (np.ones((1, 1, 512), dtype=np.float32), "model_output_contract_mismatch"),
+    (np.ones((1, 512), dtype=np.uint8), "model_output_contract_mismatch"),
+    (np.full((1, 512), np.nan, dtype=np.float32), "inference_failed"),
+])
+def test_pet_extractor_rejects_invalid_inference_result(tmp_path, embedding, reason):
+    from types import SimpleNamespace
+
+    model = extractor(tmp_path)
+    model._session = SimpleNamespace(run=lambda outputs, inputs: [embedding])
+    result = extract(model)
+    assert result.status == "unavailable" and result.reason == reason
+    assert result.crop and result.evidence.vector is None and not result.evidence.reference_eligible
 
 
 def test_missing_corrupt_and_busy_model_abstain_with_curatable_photo(tmp_path):

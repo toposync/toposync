@@ -882,6 +882,38 @@ def test_identify_selects_individual_references_atomically(client):
     assert store.observe(evidence("different", species="cat", vector=other_vector), policy("cat")).status == "unknown"
 
 
+def test_profile_only_adds_retained_photos_as_references(client):
+    from io import BytesIO
+    from PIL import Image
+    from test_identity_store import evidence, enroll
+
+    gallery = client.portal.call(client.app.state.services.call, "vision.identity.store")
+    identity, legacy, _ = enroll(gallery)
+    legacy_id = legacy.observation_id(gallery.scope)
+    jpeg = BytesIO()
+    Image.new("RGB", (32, 32)).save(jpeg, format="JPEG")
+    photo = gallery.observe(evidence("with-photo"), None, crop=jpeg.getvalue()).observation_id
+    missing = gallery.observe(evidence("vector-only"), None).observation_id
+    gallery.curate(action="assign", values={"identity_id": identity, "observation_ids": [photo, missing]},
+                   actor="owner", request_key="associate", expected_revision=gallery.revision)
+    base = "/api/vision/identities"
+    def set_references(ids, enabled, key):
+        return client.post(base + "/curation", json={
+            "action": "reference", "request_key": key, "expected_revision": gallery.revision,
+            "values": {"observation_ids": ids, "enabled": enabled},
+        })
+    revision = gallery.revision
+    assert set_references([photo, missing], True, "mixed").status_code == 409
+    assert gallery.revision == revision
+    page = client.get(base + "/observations", params={"identity_id": identity}).json()["observations"]
+    assert {item["id"]: item["has_image"] for item in page} == {legacy_id: False, photo: True, missing: False}
+    assert {item["id"] for item in page if item["reference"]} == {legacy_id}
+    assert set_references([photo], True, "add").status_code == 200
+    assert set_references([legacy_id], False, "remove-legacy").status_code == 200
+    assert set_references([legacy_id], True, "restore-without-photo").status_code == 409
+    assert {item["id"] for item in gallery.observations(identity_id=identity) if item["reference"]} == {photo}
+
+
 def test_dismissing_a_withdrawn_suggestion_does_not_suppress_later_evidence(client):
     from test_identity_store import enroll, evidence, policy
     from toposync_ext_vision.identity.store import IdentityStore

@@ -98,3 +98,58 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   await gallery.getByRole("checkbox", { name: "Para revisar", exact: true }).check();
   await expect(gallery.getByRole("checkbox", { name: "Selecionar foto 1", exact: true })).toBeVisible();
 });
+
+test("profile promotes displayed photos and allows removing a legacy reference without a photo", async ({ page, isMobile }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const profile = { id: "profile", name: "Nina", species: "cat", references: 1, occurrences: 3 };
+  const rows = ["retry", "missing", "legacy"].map((id, index) => ({
+    id, occurrence_id: id, species: "cat", identity_id: profile.id, eligible: true, confirmed: true,
+    reference: id === "legacy", editable: true, has_image: index === 0,
+  }));
+  await page.route("**/api/vision/identities", route => route.fulfill({
+    json: { identities: [profile], revision: 1, permissions: { curate: true } },
+  }));
+  await page.route("**/api/vision/identities/observations?*", route => route.fulfill({
+    json: { observations: new URL(route.request().url()).searchParams.has("identity_id") ? rows
+      : [rows[1], rows[0]].map(row => ({ ...row, occurrence_id: "group", identity_id: null })), revision: 1, next_cursor: null },
+  }));
+  let photoReady = false;
+  const loads = [];
+  await page.route("**/api/vision/identities/observations/*/image", route => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-2);
+    loads.push(id);
+    return photoReady && id === "retry"
+      ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>' })
+      : route.fulfill({ status: 404 });
+  });
+  await page.goto("/settings");
+  if (isMobile) await page.locator(".settingsMobileNavigation select").selectOption({ label: "Pessoas e pets" });
+  else await page.getByRole("button", { name: /^Pessoas e pets/ }).click();
+  const gallery = page.locator(".identityGallery");
+  await gallery.getByRole("button", { name: /Nina/ }).click();
+  const select = index => gallery.getByRole("checkbox", { name: (index === 1 ? "Selecionar foto " : "Selecionar registro ") + index, exact: true });
+  const add = gallery.getByRole("button", { name: "Usar seleção como referência" });
+  await select(1).check();
+  const retry = gallery.getByRole("button", { name: "Recarregar foto 1" });
+  await expect(retry).toBeVisible();
+  await expect(add).toBeDisabled();
+  photoReady = true;
+  await retry.press("Enter");
+  await expect(add).toBeEnabled();
+  await expect(gallery.getByRole("button", { name: "Ver foto 1", exact: true })).toBeFocused();
+  await select(2).check();
+  await expect(add).toBeDisabled();
+  await expect(gallery.getByText("2 registros selecionados", { exact: true })).toBeVisible();
+  await expect(gallery.getByRole("button", { name: "Ver foto 2" })).toBeDisabled();
+  await select(1).uncheck();
+  await select(2).uncheck();
+  await select(3).check();
+  await expect(add).toBeDisabled();
+  await expect(gallery.getByRole("button", { name: "Deixar de usar referências selecionadas" })).toBeEnabled();
+  expect(loads).toEqual(["retry", "retry"]);
+  await gallery.getByRole("button", { name: "Voltar à galeria" }).click();
+  await gallery.getByRole("checkbox", { name: "Para revisar", exact: true }).check();
+  const cover = gallery.getByRole("button", { name: "Ver foto 1", exact: true });
+  await expect(cover).toBeEnabled();
+  await expect(cover.locator("img")).toHaveAttribute("src", /retry\/image$/);
+});

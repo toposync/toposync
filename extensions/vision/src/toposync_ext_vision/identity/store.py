@@ -648,7 +648,7 @@ class IdentityStore:
                     raise ValueError("invalid page cursor") from exc
             rows = self._connection.execute(
                 "SELECT o.rowid AS position,o.id,o.occurrence_id,o.species,o.quality,o.eligible,"
-                "o.identity_id,o.confirmed,o.reference,o.cluster_id,c.camera_id "
+                "o.identity_id,o.confirmed,o.reference,o.cluster_id,c.camera_id,o.crop IS NOT NULL AS has_image "
                 "FROM available_observation o JOIN occurrence c ON c.id=o.occurrence_id "
                 "WHERE o.rowid<=? AND o.rowid<? AND (? IS NULL OR o.identity_id=?) "
                 "AND (? IS NULL OR o.species=?) AND (?=0 OR o.identity_id IS NULL) "
@@ -677,9 +677,9 @@ class IdentityStore:
                     ).decode("ascii")
                     break
                 position = row["position"]
-                result.append(
-                    {key: row[key] for key in row.keys() if key not in {"position", "camera_id"}}
-                )
+                item = {key: row[key] for key in row.keys() if key not in {"position", "camera_id"}}
+                item["has_image"] = bool(row["has_image"])
+                result.append(item)
             return {"observations": result, "revision": revision, "next_cursor": next_cursor}
 
     def history_scope(
@@ -1788,6 +1788,8 @@ class IdentityStore:
                         raise IdentityConflict(
                             "only eligible confirmed observations can become references"
                         )
+                    if values.get("enabled") and not row["reference"] and row["crop"] is None:
+                        raise IdentityConflict("a new photo reference requires a retained image")
                     connection.execute(
                         "UPDATE observation SET reference=? WHERE id=?",
                         (int(bool(values.get("enabled", False))), row["id"]),

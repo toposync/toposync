@@ -221,6 +221,39 @@ def test_shoulder_height_wave_is_independent_of_overhead_raise(mirror, posture):
     assert not any(item["name"] == "wave" for item in result["active"])
 
 
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_wave_drops_history_across_side_swaps_and_recovers_both_arms(mirrored):
+    operator = runtime()
+
+    def observe(index, wrist_offset=0, swap=False):
+        source = packet(index / 10, "both")
+        landmarks = source.payload["vision"]["poses"][0]["landmarks"]
+        points = {item["name"]: item["position"] for item in landmarks}
+        for side in ("left", "right"):
+            points[f"{side}_wrist"][0] += wrist_offset
+        if swap:
+            for joint in ("shoulder", "hip", "elbow", "wrist"):
+                left, right = points[f"left_{joint}"], points[f"right_{joint}"]
+                left[:], right[:] = right[:], left[:]
+        if mirrored:
+            for position in points.values():
+                position[0] = 1 - position[0]
+        return annotation(operator, source)
+
+    # The pixels are stationary. Only the estimator's left/right labels alternate.
+    for index in range(10):
+        result = observe(index, swap=index % 2 == 1)
+        assert all(item["name"] != "wave" for item in result["candidates"])
+
+    # After one consistent observation, old reversals cannot confirm a wave.
+    result = observe(10)
+    assert all(item["name"] != "wave" for item in result["active"])
+    for index in range(11, 21):
+        result = observe(index, wrist_offset=0.12 if index % 2 else -0.12)
+    waves = {item["side"] for item in result["active"] if item["name"] == "wave"}
+    assert waves == {"left", "right"}
+
+
 def test_measured_wave_survives_brief_dips_but_cannot_start_or_continue_below_entry_height():
     operator = runtime(minimum_duration_seconds=0.4, release_seconds=0.3)
 

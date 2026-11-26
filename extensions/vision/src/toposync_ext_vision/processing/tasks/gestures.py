@@ -90,6 +90,7 @@ class _Actor:
     packet: Packet
     gestures: dict[str, _Gesture] = field(default_factory=dict)
     interrupted_gestures: set[str] = field(default_factory=set)
+    previous_shoulder_span: float = 0.0
     wrists: dict[str, deque] = field(
         default_factory=lambda: {side: deque(maxlen=128) for side in ("left", "right")}
     )
@@ -437,6 +438,13 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             return None
         up = torso[0] / scale, torso[1] / scale
         across = -up[1], up[0]
+        # A side swap or a turn through profile breaks the correspondence
+        # between the current wrist and the earlier lateral strokes.
+        shoulder_span = _dot(_subtract(points["left_shoulder"], points["right_shoulder"]), across)
+        if shoulder_span * actor.previous_shoulder_span <= 0:
+            for history in actor.wrists.values():
+                history.clear()
+        actor.previous_shoulder_span = shoulder_span
         head = points.get(
             "nose", (shoulders[0] + up[0] * scale * 0.5, shoulders[1] + up[1] * scale * 0.5)
         )

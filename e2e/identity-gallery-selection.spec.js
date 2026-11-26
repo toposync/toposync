@@ -1,5 +1,12 @@
 const { test, expect } = require("@playwright/test");
 
+async function openGallery(page, isMobile) {
+  await page.goto("/settings");
+  if (isMobile) await page.locator(".settingsMobileNavigation select").selectOption({ label: "Pessoas e pets" });
+  else await page.getByRole("button", { name: /^Pessoas e pets/ }).click();
+  return page.locator(".identityGallery");
+}
+
 test("gallery retains authorized selection on refresh and clears removed or revoked photos", async ({ page, isMobile }) => {
   await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
   let identities = [{ id: "cat", name: "Nina", species: "cat", references: 0, occurrences: 1, representative_id: null }];
@@ -16,10 +23,7 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   await page.route("**/api/vision/identities/observations/*/image", route => partialAvailable || route.request().url().includes("/first/image")
     ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' })
     : route.fulfill({ status: 404 }));
-  await page.goto("/settings");
-  if (isMobile) await page.locator(".settingsMobileNavigation select").selectOption({ label: "Pessoas e pets" });
-  else await page.getByRole("button", { name: /^Pessoas e pets/ }).click();
-  const gallery = page.locator(".identityGallery");
+  const gallery = await openGallery(page, isMobile);
   await gallery.getByRole("checkbox", { name: "Para revisar", exact: true }).check();
   await gallery.getByRole("checkbox", { name: "Selecionar as 2 fotos exibidas do grupo 1", exact: true }).check();
   await expect(gallery.getByText("2 fotos selecionadas", { exact: true })).toBeVisible();
@@ -110,8 +114,7 @@ test("profile promotes displayed photos and allows removing a legacy reference w
     json: { identities: [profile], revision: 1, permissions: { curate: true } },
   }));
   await page.route("**/api/vision/identities/observations?*", route => route.fulfill({
-    json: { observations: new URL(route.request().url()).searchParams.has("identity_id") ? rows
-      : [rows[1], rows[0]].map(row => ({ ...row, occurrence_id: "group", identity_id: null })), revision: 1, next_cursor: null },
+    json: { observations: rows, revision: 1, next_cursor: null },
   }));
   let photoReady = false;
   const loads = [];
@@ -122,10 +125,7 @@ test("profile promotes displayed photos and allows removing a legacy reference w
       ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>' })
       : route.fulfill({ status: 404 });
   });
-  await page.goto("/settings");
-  if (isMobile) await page.locator(".settingsMobileNavigation select").selectOption({ label: "Pessoas e pets" });
-  else await page.getByRole("button", { name: /^Pessoas e pets/ }).click();
-  const gallery = page.locator(".identityGallery");
+  const gallery = await openGallery(page, isMobile);
   await gallery.getByRole("button", { name: /Nina/ }).click();
   const select = index => gallery.getByRole("checkbox", { name: (index === 1 ? "Selecionar foto " : "Selecionar registro ") + index, exact: true });
   const add = gallery.getByRole("button", { name: "Usar seleção como referência" });
@@ -147,9 +147,54 @@ test("profile promotes displayed photos and allows removing a legacy reference w
   await expect(add).toBeDisabled();
   await expect(gallery.getByRole("button", { name: "Deixar de usar referências selecionadas" })).toBeEnabled();
   expect(loads).toEqual(["retry", "retry"]);
-  await gallery.getByRole("button", { name: "Voltar à galeria" }).click();
+});
+
+test("reviewers can compare and select photos within a single group", async ({ page, isMobile }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const observations = ["missing", "first", "compare", "elsewhere"].map(id => ({
+    id, occurrence_id: id === "elsewhere" ? id : "group", identity_id: null, species: "cat",
+    has_image: id !== "missing", eligible: true, confirmed: false, reference: false, editable: true,
+  }));
+  await page.route("**/api/vision/identities", route => route.fulfill({
+    json: { identities: [], revision: 1, permissions: { curate: true } },
+  }));
+  await page.route("**/api/vision/identities/observations?*", route => route.fulfill({
+    json: { observations, revision: 1, next_cursor: null },
+  }));
+  let comparisonFailed = false;
+  await page.route("**/api/vision/identities/observations/*/image", route => {
+    if (comparisonFailed && route.request().url().endsWith("/compare/image")) return route.fulfill({ status: 404 });
+    return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>' });
+  });
+  const gallery = await openGallery(page, isMobile);
   await gallery.getByRole("checkbox", { name: "Para revisar", exact: true }).check();
   const cover = gallery.getByRole("button", { name: "Ver foto 1", exact: true });
   await expect(cover).toBeEnabled();
-  await expect(cover.locator("img")).toHaveAttribute("src", /retry\/image$/);
+  await expect(cover.locator("img")).toHaveAttribute("src", /first\/image$/);
+  await cover.press("Enter");
+  const inspector = gallery.locator(".identityInspector");
+  await expect(inspector.getByRole("heading")).toHaveText("Foto 1 de 2");
+  const next = inspector.getByRole("button", { name: "Próxima foto" });
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(next).toHaveAttribute("aria-disabled", "true");
+  await expect(inspector.locator("img")).toHaveAttribute("src", /compare\/image$/);
+  const choice = inspector.getByRole("checkbox", { name: "Selecionar para identificar" });
+  await expect(choice).toBeEnabled();
+  await choice.press("Space");
+  await expect(choice).toBeChecked();
+  await inspector.getByRole("button", { name: "Foto anterior" }).press("Enter");
+  await expect(choice).not.toBeChecked();
+  await inspector.getByRole("button", { name: "Voltar às fotos" }).press("Enter");
+  await expect(cover).toBeFocused();
+  await expect(gallery.getByText("1 foto selecionada", { exact: true })).toBeVisible();
+  await gallery.locator("summary", { hasText: "Revisar 3 fotos" }).press("Enter");
+  await expect(gallery.getByRole("checkbox", { name: "Selecionar foto 3 do grupo 1" })).toBeChecked();
+  comparisonFailed = true;
+  await gallery.getByRole("button", { name: "Ver foto 3 do grupo 1" }).press("Enter");
+  await expect(inspector.getByText("Foto indisponível")).toBeVisible();
+  await expect(choice).toBeChecked();
+  await choice.press("Space");
+  await expect(choice).not.toBeChecked();
+  await expect(choice).toBeDisabled();
 });

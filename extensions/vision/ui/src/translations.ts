@@ -433,6 +433,7 @@ const messages: Record<string, [string, string]> = {
   groupSelectionHelp: ["Select only the photos you want to identify or move. Other photos stay in review.", "Selecione apenas as fotos que deseja identificar ou mover. As demais continuam para revisão."],
   selectDisplayedGroup: ["Select the {{count}} displayed photos in group {{index}}", "Selecionar as {{count}} fotos exibidas do grupo {{index}}"],
   viewGroupPhoto: ["View photo {{index}} in group {{group}}", "Ver foto {{index}} do grupo {{group}}"],
+  selectForIdentification: ["Select for identification", "Selecionar para identificar"],
   selectGroupPhoto: ["Select photo {{index}} in group {{group}}", "Selecionar foto {{index}} do grupo {{group}}"],
   photoNumber: ["Photo {{index}}", "Foto {{index}}"],
   selectionOne: ["1 photo selected", "1 foto selecionada"], referencesOne: ["1 reference photo", "1 foto de referência"], visitsOne: ["1 visit", "1 visita"],

@@ -228,9 +228,19 @@ function ReferencePhoto({ observation, index, approved, selected, onSelect, onIn
       onClick={() => { if (loaded === false) { setLoaded(null); setAttempt(value => value + 1); } }}>{t("retryPhoto", { index })}</button>}
   </div>;
 }
-function PhotoInspector({ observation, navigation, t, onClose }: {
+function GroupReviewPhoto({ observation, checked, onSelect, t }: {
+  observation: Observation; checked: boolean; onSelect: (checked: boolean) => void; t: Translate;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  return <>
+    <Photo observation={observation} full t={t} onAvailability={setLoaded} />
+    <label><input type="checkbox" disabled={!observation.editable || (!loaded && !checked)} checked={checked}
+      onChange={event => onSelect(event.target.checked)} />{t("selectForIdentification")}</label>
+  </>;
+}
+function PhotoInspector({ observation, navigation, t, onClose, children }: {
   observation: Pick<Observation, "id">; t: Translate; onClose: () => void;
-  navigation?: { photos: Observation[]; select: (id: string) => void };
+  navigation?: { photos: Observation[]; select: (id: string) => void }; children?: React.ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
@@ -247,7 +257,7 @@ function PhotoInspector({ observation, navigation, t, onClose }: {
     <div className="identityToolbar"><h3 tabIndex={-1} ref={heading} aria-live="polite">{multiple && navigation
       ? t("visitPhotoPosition", { index: index + 1, total: navigation.photos.length }) : t("photo")}</h3>
       <button type="button" className="chipButton" onClick={onClose}>{t("backToPhotos")}</button></div>
-    <Photo key={observation.id} observation={observation} full t={t} />
+    {children ?? <Photo key={observation.id} observation={observation} full t={t} />}
     {multiple && navigation && <div className="identityActions" onFocus={() => { navigationFocused.current = true; }}
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) navigationFocused.current = false; }}>
       <button type="button" className="chipButton" aria-disabled={!previous} onClick={() => previous && navigation.select(previous.id)}>{t("previousPhoto")}</button>
@@ -524,7 +534,7 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
   const [showHistory, setShowHistory] = useState(false);
-  const [inspecting, setInspecting] = useState<string | null>(null);
+  const [inspecting, setInspecting] = useState<{ id: string; opening: number } | null>(null);
   const photoButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => { setInspecting(null); }, [profile, review, species]);
   const galleryChanges = useRevision();
@@ -551,6 +561,16 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
     reviewGroups.set(key, [...(reviewGroups.get(key) || []), item]);
   }
   const tiles = Array.from(reviewGroups.values());
+  const inspected = inspecting && observations.find(item => item.id === inspecting.id && item.has_image !== false);
+  const inspectedGroup = review && inspected ? reviewGroups.get(inspected.cluster_id || inspected.occurrence_id || inspected.id) : undefined;
+  const groupPhotos = inspectedGroup?.filter(item => item.has_image !== false);
+  const openPhoto = (button: HTMLButtonElement, id: string) => {
+    photoButton.current = button;
+    setInspecting(previous => ({ id, opening: (previous?.opening ?? 0) + 1 }));
+  };
+  const selectPhoto = (id: string, checked: boolean) => {
+    setSelected(previous => checked ? Array.from(new Set([...previous, id])) : previous.filter(item => item !== id));
+  };
   const chosen = observations.filter((item) => selected.includes(item.id));
   useEffect(() => {
     const visible = new Set((photos.data?.observations || []).map((item) => item.id));
@@ -594,7 +614,8 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
       {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` })}>{t("viewEvents")}</button>}
       {current && writable && <div className="identityActions">{["rename", "merge", "delete"].map((item) => <button className="chipButton" type="button" key={item} onClick={() => { setAction(item); setName(current.name); setEditing(false); }}>{t(item)}</button>)}</div>}
       {action && current && writable && <form className="identityForm" onSubmit={(event) => { event.preventDefault(); void saveAction(); }}><h3 ref={actionHeading} tabIndex={-1}>{t(action)}</h3><fieldset disabled={busy}>{action === "rename" ? <label className="identityField">{t("name")}<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label> : <><p>{t(action === "merge" ? "mergeHelp" : "deleteHelp")}</p><div className="identityToolbar">{[current, ...(action === "merge" ? gallery.data!.identities.filter((item) => item.id === target) : [])].map((item) => <div className="identityTile" key={item.id}>{item.representative_id && <Photo observation={{id:item.representative_id}} portrait t={t} />}<span className="identityName">{item.name}</span><span>{t("visits",{count:item.occurrences})} · {t("references",{count:item.references})}</span></div>)}</div>{action === "merge" && <label className="identityField">{t("existing")}<select required value={target} onChange={(event) => setTarget(event.target.value)}><option value="">{t("choose")}</option>{gallery.data?.identities.filter((item) => item.species === current.species && item.id !== profile).map((item) => <option key={item.id} value={item.id}>{item.name} · {t("references", { count: item.references })}</option>)}</select></label>}</>}<div className="identityActions"><button className="chipButton" type="button" onClick={resetAfterSave}>{t("cancel")}</button><button className="chipButton" type="submit" disabled={action === "merge" && !target}>{t(busy ? "saving" : action === "delete" ? "confirmDelete" : action === "merge" ? "confirmMerge" : "save")}</button></div></fieldset></form>}
-      {inspecting && <PhotoInspector key={inspecting} observation={{ id: inspecting }} t={t} onClose={() => {
+      {inspecting && inspected && <PhotoInspector key={inspecting.opening} observation={inspected} t={t}
+        navigation={groupPhotos && { photos: groupPhotos, select: id => setInspecting({ ...inspecting, id }) }} onClose={() => {
         setInspecting(null);
         requestAnimationFrame(() => {
           const button = photoButton.current;
@@ -603,17 +624,22 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
           else if (button?.isConnected) button.focus();
           else (profileHeading.current || gallerySearch.current)?.focus();
         });
-      }} />}
+      }}>
+        {writable && inspectedGroup && inspectedGroup.length > 1
+          ? <GroupReviewPhoto key={inspected.id} observation={inspected} checked={selected.includes(inspected.id)} t={t}
+              onSelect={checked => selectPhoto(inspected.id, checked)} />
+          : undefined}
+      </PhotoInspector>}
       {(profile || review) && <><p className="identityMuted">{t(chosen.some(item => item.has_image === false) ? "selectedRecords" : "selection", { count: chosen.length })}</p><div className="identityGrid">{tiles.map((group, index) => { const item=group.find(sample => sample.has_image !== false) ?? group[0]; const identifiers=group.map((sample)=>sample.id); return <div key={group[0].id} className={`identityTile ${identifiers.every((id)=>selected.includes(id)) ? "isSelected" : ""}`}>
         <GalleryPhotoButton key={`${profile ?? ""}:${item.id}`} observation={item} index={index + 1} t={t} onAvailability={profile ? trackPhoto : undefined}
-          onInspect={button => { photoButton.current = button; setInspecting(item.id); }} />
+          onInspect={button => openPhoto(button, item.id)} />
         <label><input type="checkbox" disabled={!writable || group.some((sample) => !sample.editable)} aria-label={review && group.length > 1 ? t("selectDisplayedGroup", { count: group.length, index: index + 1 }) : t(item.has_image === false ? "selectRecord" : "selectPhoto", { index: index + 1 })} ref={(element) => { if (element) element.indeterminate = identifiers.some((id) => selected.includes(id)) && !identifiers.every((id) => selected.includes(id)); }} checked={identifiers.every((id)=>selected.includes(id))} onChange={(event) => { const checked = event.target.checked; setSelected((previous) => checked ? Array.from(new Set([...previous,...identifiers])) : previous.filter((id) => !identifiers.includes(id))); }} /> {review ? t("visits",{count:new Set(group.map((sample)=>sample.occurrence_id)).size}) : item.reference ? t("referenceBadge") : item.confirmed ? t("identifiedBadge") : t("review")}</label>
         {review && group.length > 1 && <details className="identityGroupDetails">
           <summary>{t("reviewGroupPhotos", { count: group.length })}</summary>
           <p className="identityMuted">{t("groupSelectionHelp")}</p>
           <div className="identityGrid">{group.map((sample, photoIndex) => <div key={sample.id} className={`identityTile ${selected.includes(sample.id) ? "isSelected" : ""}`}>
-            <button type="button" className="identityPhotoButton" disabled={sample.has_image === false} aria-label={t("viewGroupPhoto", { index: photoIndex + 1, group: index + 1 })} onClick={(event) => { photoButton.current = event.currentTarget; setInspecting(sample.id); }}><Photo observation={sample} t={t} /></button>
-            <label><input type="checkbox" disabled={!writable || !sample.editable} aria-label={t("selectGroupPhoto", { index: photoIndex + 1, group: index + 1 })} checked={selected.includes(sample.id)} onChange={(event) => { const checked = event.target.checked; setSelected((previous) => checked ? Array.from(new Set([...previous, sample.id])) : previous.filter((id) => id !== sample.id)); }} />{t("photoNumber", { index: photoIndex + 1 })}</label>
+            <button type="button" className="identityPhotoButton" disabled={sample.has_image === false} aria-label={t("viewGroupPhoto", { index: photoIndex + 1, group: index + 1 })} onClick={event => openPhoto(event.currentTarget, sample.id)}><Photo observation={sample} t={t} /></button>
+            <label><input type="checkbox" disabled={!writable || !sample.editable} aria-label={t("selectGroupPhoto", { index: photoIndex + 1, group: index + 1 })} checked={selected.includes(sample.id)} onChange={event => selectPhoto(sample.id, event.target.checked)} />{t("photoNumber", { index: photoIndex + 1 })}</label>
           </div>)}</div>
         </details>}
       </div>; })}</div>{!observations.length && <p>{t("emptyPhotos")}</p>}

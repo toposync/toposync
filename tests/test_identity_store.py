@@ -425,6 +425,26 @@ def test_reject_one_candidate_preserves_other_choices_on_closed_visit(store, tmp
         reopened.close()
 
 
+@pytest.mark.parametrize("reject_leader", [False, True])
+def test_rejection_filters_choices_without_making_the_other_dog_a_visual_match(store, reject_leader):
+    first, _, _ = enroll(store, species="dog")
+    second, _, _ = enroll(store, species="dog", name="Bento", event="other-dog", vector=[.96, .28] + [0] * 14)
+    recognition = policy("dog")
+    initial = store.observe(evidence("visit", species="dog"), recognition)
+    assert initial.status == "suggested" and initial.candidate_ids == (first, second)
+    rejected, remaining = (first, second) if reject_leader else (second, first)
+    curate(store, "reject", {"identity_id": rejected, "observation_ids": [initial.observation_id]})
+
+    repeated = store.observe(evidence("visit", species="dog", capture="same-view", observed_at=2), recognition)
+    assert repeated.candidate_ids == (remaining,)
+    assert repeated.status == "suggested" and repeated.identity_id is None
+
+    direction = [.8, .6] if reject_leader else [.96, -.28]
+    clearer = store.observe(evidence("visit", species="dog", capture="clearer", observed_at=3,
+                                     vector=direction + [0] * 14), recognition)
+    assert clearer.status == "recognized" and clearer.identity_id == remaining
+
+
 def test_undo_rejection_keeps_expired_decision_and_original_photo_attributions(store):
     leader, _, _ = enroll(store)
     other, _, _ = enroll(store, name="Bruno", event="B", vector=[.8, .6] + [0] * 14)

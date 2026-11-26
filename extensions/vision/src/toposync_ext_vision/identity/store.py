@@ -1089,28 +1089,29 @@ class IdentityStore:
                 self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return {"enabled": True, **counts, "revision": revision}
 
-    def _rank(self, connection, evidence: IdentityEvidence) -> list[tuple[str, float]]:
+    def _rank(self, connection, evidence: IdentityEvidence) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
         rows = connection.execute(
-            "SELECT o.id,o.identity_id,o.occurrence_id,"
+            "SELECT o.id,o.identity_id,o.occurrence_id,d.identity_id IS NOT NULL AS dismissed,"
             "CASE WHEN r.observation_id IS NULL THEN o.evidence ELSE r.evidence END AS evidence,"
             "CASE WHEN r.observation_id IS NULL THEN o.quality ELSE r.quality END AS matching_quality "
             "FROM available_observation o JOIN identity i ON i.id=o.identity_id "
             "LEFT JOIN reference_representation r ON r.observation_id=o.id AND r.space=? AND r.active=1 AND o.space<>r.space "
+            "LEFT JOIN rejection d ON d.occurrence_id=? AND d.identity_id=o.identity_id "
             "WHERE o.reference=1 AND o.confirmed=1 AND o.species=? AND (o.space=? OR (r.eligible=1 AND r.evidence IS NOT NULL)) "
             "AND i.merged_into IS NULL AND o.occurrence_id<>? "
-            "AND o.identity_id NOT IN (SELECT identity_id FROM rejection WHERE occurrence_id=?) "
             "ORDER BY matching_quality DESC,o.id",
             (
                 evidence.embedding_space,
+                evidence.occurrence_id,
                 evidence.species,
                 evidence.embedding_space,
-                evidence.occurrence_id,
                 evidence.occurrence_id,
             ),
         ).fetchmany(4097)
         if len(rows) > 4096:
             raise IdentityCapacityError("reference gallery exceeds the configured search budget")
         scores: dict[str, float] = {}
+        dismissed = {row["identity_id"] for row in rows if row["dismissed"]}
         events: dict[str, set[str]] = {}
         for row in rows:
             identity_id = row["identity_id"]
@@ -1122,7 +1123,9 @@ class IdentityStore:
             score = cosine(evidence.vector, reference.vector)
             scores[identity_id] = max(scores.get(identity_id, -1.0), score)
         # Stable sort retains the reference quality and observation order for equal scores.
-        return sorted(scores.items(), key=lambda item: item[1], reverse=True)
+        visual_ranking = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+        choices = [item for item in visual_ranking if item[0] not in dismissed] if dismissed else visual_ranking
+        return visual_ranking, choices
 
     def _retain_activity_reference(self, connection, reference, occurrence_id, observation_id):
         if reference is None:
@@ -1227,10 +1230,10 @@ class IdentityStore:
                 >= self.max_observations
             ):
                 raise IdentityCapacityError("observation retention budget reached")
-            ranked = (
+            visual_ranking, ranked = (
                 self._rank(connection, evidence)
                 if evidence.reference_eligible and policy is not None
-                else []
+                else ([], [])
             )
             top_score = ranked[0][1] if ranked else None
             leaders = {identity for identity, score in ranked if score == top_score}
@@ -1248,16 +1251,19 @@ class IdentityStore:
                 status, reason = "unavailable", "calibration_required"
             elif candidates:
                 status, reason = "suggested", "confirmation_required"
-                margin = ranked[0][1] - (ranked[1][1] if len(ranked) > 1 else -1.0)
+                # Dismissing an option does not add visual evidence for another identity.
+                best_identity, best_score = visual_ranking[0]
+                margin = best_score - (visual_ranking[1][1] if len(visual_ranking) > 1 else -1.0)
                 if (
                     policy.automatic_enabled
-                    and len(leaders) == 1
-                    and ranked[0][1] >= policy.acceptance_similarity
+                    and candidates[0] == best_identity
+                    and (len(visual_ranking) == 1 or margin > 0)
+                    and best_score >= policy.acceptance_similarity
                     and margin >= policy.competitor_margin
                 ):
                     status, identity_id, provenance, reason = (
                         "recognized",
-                        ranked[0][0],
+                        best_identity,
                         "automatic",
                         "matched_reference",
                     )

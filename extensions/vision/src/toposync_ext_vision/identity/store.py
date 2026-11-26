@@ -826,6 +826,25 @@ class IdentityStore:
             if feature_count > 8 * 1024 * 1024:
                 raise IdentityCapacityError("clustering feature memory budget reached")
             vectors[row["id"]] = np.asarray(vector, dtype=np.float64)
+        threshold = policy.clustering_similarity
+
+        def group_score(row, members, best_score=-2.0):
+            vector = vectors[row["id"]]
+            score = 1.0
+            for member in members:
+                other = vectors[member["id"]]
+                if other.size != vector.size:
+                    return -2.0
+                if threshold == 1.0:
+                    if not np.array_equal(vector, other):
+                        return -2.0
+                    continue
+                score = min(score, max(-1.0, float(vector @ other)))
+                # Another member can only reduce the complete-link score.
+                if score < threshold or score <= best_score:
+                    break
+            return score
+
         groups: list[list[dict]] = []
         stored: dict[str, list[dict]] = {}
         pending = []
@@ -837,13 +856,11 @@ class IdentityStore:
                 pending.append(row)
         for cluster_id, members in sorted(stored.items()):
             members.sort(key=lambda row: row["id"])
-            valid = len(members) <= 32
-            if valid:
-                matrix = np.stack([vectors[row["id"]] for row in members])
-                # Revalidate old/undone proposals under the current profile.
-                valid = bool(
-                    np.min(np.clip(matrix @ matrix.T, -1, 1)) >= policy.clustering_similarity
-                )
+            # Check distinct pairs. A singleton is valid at every threshold.
+            valid = len(members) <= 32 and all(
+                group_score(member, members[:index]) >= threshold
+                for index, member in enumerate(members) if index
+            )
             if valid:
                 groups.append(members)
             else:
@@ -857,11 +874,8 @@ class IdentityStore:
             for group in groups:
                 if len(group) >= 32:
                     continue
-                matrix = np.stack([vectors[member["id"]] for member in group])
-                if matrix.shape[1] != vectors[row["id"]].size:
-                    continue
-                score = float(np.clip(np.min(matrix @ vectors[row["id"]]), -1, 1))
-                if score >= policy.clustering_similarity and score > best_score:
+                score = group_score(row, group, best_score)
+                if score >= threshold and score > best_score:
                     best_group, best_score = group, score
             if best_group is None:
                 groups.append([row])

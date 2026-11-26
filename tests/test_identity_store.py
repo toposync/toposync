@@ -756,6 +756,35 @@ def test_cluster_batches_reach_old_observations_and_extend_groups_after_restart(
         store.close()
 
 
+def test_strict_cluster_threshold_processes_later_visits_after_restart(store, tmp_path):
+    strict = policy("dog").model_copy(update={"clustering_similarity": 1.0})
+    observations = [
+        store.observe(evidence(visit, species="dog", vector=vector + [0] * 14), strict).observation_id
+        for visit, vector in [("first", [1, 1]), ("other", [1, -1]), ("repeat", [1, 1])]
+    ]
+    first = store.cluster_unknowns(strict, batch_size=1)
+    assert first["limited"] and len(first["clusters"]) == 1
+    reopened = IdentityStore(tmp_path, scope="installation:authorized-camera")
+    try:
+        second = reopened.cluster_unknowns(strict, batch_size=1)
+        assert second["limited"] and len(second["clusters"]) == 2
+        final = reopened.cluster_unknowns(strict, batch_size=1)
+        assert not final["limited"]
+        assert sorted(sorted(group["observation_ids"]) for group in final["clusters"]) == sorted(
+            [sorted([observations[0], observations[2]]), [observations[1]]]
+        )
+        assert reopened.cluster_unknowns(strict, batch_size=1) == final
+    finally:
+        reopened.close()
+
+
+def test_strict_clustering_distinguishes_vectors_even_if_the_dot_product_rounds_to_one(store):
+    for visit, vector in [("reference", [1, 0]), ("nearby", [1, 1e-10])]:
+        store.observe(evidence(visit, vector=vector + [0] * 14), policy())
+    strict = policy().model_copy(update={"clustering_similarity": 1.0})
+    assert len(store.cluster_unknowns(strict)["clusters"]) == 2
+
+
 def test_cluster_bridge_across_batches_never_merges_incompatible_endpoints(store):
     import math
 

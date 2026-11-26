@@ -774,3 +774,101 @@ def test_wrist_patches_are_released_on_missing_image_out_of_order_and_close():
     assert actor.wrist_patches
     process_frame(1.5, pixels=False, lifecycle=Lifecycle.CLOSE)
     assert not actor.wrist_patches and not operator._actors
+
+
+@pytest.mark.parametrize("change", ["generation", "instance"])
+@pytest.mark.parametrize("reset_clock", [True, False])
+def test_capture_restart_closes_episode_and_starts_new_dwell(change, reset_clock):
+    operator = runtime(output_mode="events")
+    opened = open_gesture(operator)[0]
+    start = 0 if reset_clock else 0.3
+    events = []
+    for index in range(4):
+        source = packet(start + index / 10, "raised")
+        evidence = source.payload["capture_evidence"]
+        if change == "generation":
+            evidence["generation"] += 1
+        else:
+            evidence["capture_instance"] = "new-decoder"
+        evidence["sequence"] = index + 1
+        events.extend(process(operator, source))
+    assert [event.lifecycle for event in events] == [Lifecycle.CLOSE, Lifecycle.OPEN]
+    assert events[0].stream_id == opened.stream_id
+    assert events[0].payload["gesture_event"]["reason"] == "capture_restarted"
+    assert events[0].payload["gesture_event"]["ended_at"] == 0.2
+    assert events[1].stream_id != opened.stream_id
+    assert events[1].payload["gesture_event"]["started_at"] == start
+
+
+@pytest.mark.parametrize("generation, sequence", [(2, 3), (2, 2), (1, 40)])
+def test_rewrapped_image_or_older_capture_cannot_complete_gesture(generation, sequence):
+    operator = runtime()
+
+    def observe(timestamp, gen, seq):
+        source = packet(timestamp, "raised")
+        source.payload["capture_evidence"].update(generation=gen, sequence=seq)
+        return annotation(operator, source)
+
+    observe(0, 2, 1)
+    observe(0.1, 2, 3)
+    repeated = observe(0.2, generation, sequence)
+    assert repeated["reason"] == "out_of_order_frame" and not repeated["active"]
+    assert observe(0.3, 2, 4)["active"][0]["started_at"] == 0
+
+
+@pytest.mark.parametrize("source_wide", [False, True])
+@pytest.mark.parametrize("mode", ["annotate", "events"])
+def test_old_capture_close_cannot_end_reused_actor(source_wide, mode):
+    operator = runtime(output_mode=mode)
+    first = open_gesture(operator)[-1]
+    delayed = packet(0.25, lifecycle=Lifecycle.CLOSE)
+    if source_wide:
+        delayed.payload.pop("subject")
+    for timestamp in (0.3, 0.4, 0.55):
+        current = packet(timestamp, "raised")
+        current.payload["capture_evidence"]["generation"] = 2
+        reopened = process(operator, current)
+    assert reopened
+    assert process(operator, delayed) == []
+    close = packet(0.6, lifecycle=Lifecycle.CLOSE)
+    close.payload.pop("capture_evidence")
+    final = process(operator, close)
+    assert final[-1].lifecycle == Lifecycle.CLOSE
+    if mode == "events":
+        assert reopened[-1].lifecycle == Lifecycle.OPEN
+        assert first.stream_id != reopened[-1].stream_id == final[-1].stream_id
+    else:
+        assert reopened[-1].payload["vision"]["gestures"]["status"] == "active"
+    assert not operator._actors
+
+
+def test_source_close_only_terminates_subjects_from_its_capture():
+    operator = runtime()
+    open_gesture(operator, actor="old")
+    for timestamp in (0, 0.1, 0.2):
+        p = packet(timestamp, "raised", actor="new")
+        p.payload["capture_evidence"]["generation"] = 2
+        annotation(operator, p)
+    delayed = packet(0.3, lifecycle=Lifecycle.CLOSE)
+    delayed.payload.pop("subject")
+    forwarded = process(operator, delayed)
+    assert [(p.lifecycle, p.payload["subject"]["id"]) for p in forwarded] == [(Lifecycle.CLOSE, "old")]
+    assert [actor.key[2] for actor in operator._actors.values()] == ["new"]
+
+
+@pytest.mark.parametrize("age", [0, 5])
+def test_delayed_previous_decoder_does_not_interrupt_new_gesture(age):
+    operator = runtime(output_mode="events")
+    delayed = packet(1.0, "raised")
+    delayed.payload["capture_evidence"]["published_at"] -= age
+    for timestamp in (0, 0.1, 0.2):
+        source = packet(timestamp, "raised")
+        source.payload["capture_evidence"]["capture_instance"] = "current-decoder"
+        outputs = process(operator, source)
+    [opened] = outputs
+    assert process(operator, delayed) == []
+    assert process(operator, packet(0.3, lifecycle=Lifecycle.CLOSE)) == []
+    terminal = packet(0.4, lifecycle=Lifecycle.CLOSE)
+    terminal.payload.pop("capture_evidence")
+    [closed] = process(operator, terminal)
+    assert closed.stream_id == opened.stream_id and closed.lifecycle == Lifecycle.CLOSE

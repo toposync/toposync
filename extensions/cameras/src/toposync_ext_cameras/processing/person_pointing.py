@@ -318,11 +318,29 @@ def _hit(entity, origin, direction):
     return distance if inside else None
 
 
+def _outside_cone(entity, origin, direction, half_angle, origin_radius):
+    # A plane tangent to the cone on the entity's side contains every possible
+    # ray in one half-space. Moving the wrist can shift it by at most its radius.
+    delta = entity["center"] - origin
+    lateral = delta - (delta @ direction) * direction
+    length = np.linalg.norm(lateral)
+    if length < 1e-9:
+        return False
+    normal = math.cos(half_angle) * lateral / length - math.sin(half_angle) * direction
+    if entity["kind"] == "box":
+        extent = np.abs(entity["basis"].T @ normal) @ entity["half"]
+        minimum = delta @ normal - extent
+    else:
+        minimum = np.min((entity["vertices"] - origin) @ normal)
+    return minimum > origin_radius + 1e-9
+
+
 def select_target(
     composition, origin, direction, cone_degrees, origin_radius, maximum_distance, camera=None
 ):
     entities, unknown_walls, diagnostics = composition_geometry(composition)
     candidates = []
+    half_angle = math.radians(cone_degrees)
     for entity in entities:
         delta = entity["center"] - origin
         distance = np.linalg.norm(delta)
@@ -330,7 +348,10 @@ def select_target(
         if distance - radius > maximum_distance or np.dot(delta, direction) + radius <= 0:
             continue
         angle = math.acos(float(np.clip(np.dot(delta, direction) / max(distance, 1e-9), -1, 1)))
-        if angle > math.radians(cone_degrees) + math.asin(min(1.0, radius / max(distance, 1e-9))):
+        # A sphere containing the origin has no bounded angular silhouette.
+        if distance > radius and angle > half_angle + math.asin(radius / distance) + 1e-9:
+            continue
+        if _outside_cone(entity, origin, direction, half_angle, origin_radius):
             continue
         hit = _hit(entity, origin, direction)
         if hit is not None and hit > maximum_distance:
@@ -362,7 +383,7 @@ def select_target(
             candidate["occlusion"] = "blocked_on_central_ray"
         elif not unknown_walls:
             candidate["occlusion"] = "clear_in_supported_map_geometry"
-    # Bounding spheres deliberately over-cover the cone. Never force nearest.
+    # Remaining candidates may still over-cover the cone. Never force nearest.
     # A central-ray blocker does not prove the entire uncertain cone is blocked.
     # Keep deeper candidates, instead of implicitly selecting the nearest one.
     eligible = candidates

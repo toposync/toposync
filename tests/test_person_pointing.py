@@ -704,3 +704,36 @@ def test_explicit_metric_calibration_is_independent_of_panorama_and_old_views():
     ).calibration_digest
     assert _parse_metric_calibrations_from_props({"metric_calibrations": [], "calibrated_views": original}) == []
     assert _parse_metric_calibrations_from_props({"panorama_mapping": {"job_id": "visual"}}) == []
+
+
+@pytest.mark.parametrize("kind", ["wall", "area"])
+def test_long_geometry_entirely_outside_pointing_cone_does_not_hide_target(kind):
+    if kind == "wall":
+        side = CompositionElement(
+            id="side", type="com.toposync.structural.wall",
+            props={"a": {"x": 1, "z": 3}, "b": {"x": 9, "z": 3},
+                   "width": 0.1, "physical_height_meters": 2},
+        )
+    else:
+        side = CompositionElement(
+            id="side", type="com.toposync.structural.area",
+            props={"vertices": [{"x": x, "z": z} for x, z in ((1, 3), (9, 3), (9, 4), (1, 4))]},
+        )
+    composition = Composition(id="map", name="Map", elements=[volume(), side])
+    result = select_target(composition, np.array([0., 1., 0.]), np.array([1., 0., 0.]), 12, .12, 20)
+    assert result["selected_entity_id"] == "target"
+    assert [row["entity_id"] for row in result["candidates"]] == ["target"]
+
+
+def test_uncertain_origin_can_reach_end_of_a_wall_centered_behind_the_wrist():
+    wall = CompositionElement(
+        id="wall", type="com.toposync.structural.wall",
+        props={"a": {"x": -9, "z": .35}, "b": {"x": 1, "z": .35},
+               "width": .1, "physical_height_meters": 2},
+    )
+    composition = Composition(id="map", name="Map", elements=[volume(), wall])
+    args = (composition, np.array([0., 1., 0.]), np.array([1., 0., 0.]), 12)
+    assert select_target(*args, .02, 20)["selected_entity_id"] == "target"
+    result = select_target(*args, .12, 20)
+    assert result["status"] == "ambiguous"
+    assert result["selected_entity_id"] is None

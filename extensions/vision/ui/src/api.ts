@@ -5,7 +5,7 @@ import type { VisualAiOptions } from "./visualStateAi";
 import type { VisualSuggestion, VisualSuggestions } from "./visualStateSuggestions";
 import { validateVisualQualification, type VisualQualification } from "./visualQualification";
 export type Species = "person" | "cat" | "dog";
-export type Identity = { id: string; name: string; species: Species; references: number; occurrences: number; representative_id: string | null };
+export type Identity = { id: string; name: string; species: Species; references: number; occurrences: number; representative_id: string | null; portrait_selected?: boolean };
 export type GalleryData = { identities: Identity[]; revision: number; permissions: { curate: boolean; history: boolean } };
 export type Observation = { editable: boolean; id: string; has_image?: boolean; occurrence_id?: string; species?: Species; identity_id: string | null; eligible: boolean; confirmed: boolean; reference: boolean; cluster_id: string | null };
 export type Decision = { status: string; identity_id: string | null; candidate_ids: string[]; reason: string };

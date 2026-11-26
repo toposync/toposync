@@ -198,3 +198,47 @@ test("reviewers can compare and select photos within a single group", async ({ p
   await expect(choice).not.toBeChecked();
   await expect(choice).toBeDisabled();
 });
+
+test("choosing a profile photo keeps the second page and keyboard focus", async ({ page, isMobile }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const profile = { id: "cat", name: "Nina", species: "cat", references: 0, occurrences: 2,
+    representative_id: "first", portrait_selected: false };
+  await page.route("**/api/vision/identities", route => route.fulfill({
+    json: { identities: [profile], permissions: { curate: true }, revision: 7 },
+  }));
+  let initialPages = 0;
+  await page.route("**/api/vision/identities/observations?*", route => {
+    const next = new URL(route.request().url()).searchParams.has("cursor");
+    if (!next) initialPages++;
+    const id = next ? "second" : "first";
+    return route.fulfill({ json: { observations: [{ id, occurrence_id: id, identity_id: "cat",
+      editable: true, confirmed: true, has_image: true }], revision: 7, next_cursor: next ? null : "next" } });
+  });
+  await page.route("**/api/vision/identities/observations/*/image", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>',
+  }));
+  await page.route("**/api/vision/identities/cat/portrait", route => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataJSON()).toEqual({
+      observation_id: "second", previous_observation_id: null, expected_revision: 7,
+    });
+    profile.representative_id = "second";
+    profile.portrait_selected = true;
+    return route.fulfill({ json: { observation_id: "second" } });
+  });
+  const gallery = await openGallery(page, isMobile);
+  await gallery.getByRole("button", { name: /Nina/ }).click();
+  await gallery.getByRole("button", { name: "Carregar mais fotos" }).press("Enter");
+  const second = gallery.getByRole("button", { name: "Ver foto 2" });
+  await second.press("Enter");
+  const inspector = gallery.locator(".identityInspector");
+  const choose = inspector.getByRole("button", { name: "Usar como foto do perfil" });
+  await expect(choose).toBeEnabled();
+  const before = initialPages;
+  await choose.press("Enter");
+  await expect(inspector.getByRole("button", { name: "Voltar à escolha automática da foto" })).toBeFocused();
+  await inspector.getByRole("button", { name: "Voltar às fotos" }).press("Enter");
+  await expect(second).toBeFocused();
+  await expect(second.locator("..").getByText("Foto do perfil", { exact: true })).toBeVisible();
+  expect(initialPages).toBe(before);
+});

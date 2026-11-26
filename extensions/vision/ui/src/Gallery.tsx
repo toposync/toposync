@@ -8,9 +8,19 @@ function useText(i18n: HostI18n): Translate {
   const { t } = i18n.useI18n();
   return (key, params) => t(`ext.vision.identity.${params?.count === 1 && ["selection", "selectedRecords", "references", "visits"].includes(key) ? `${key}One` : key}`, params);
 }
-function useRevision() {
+const portraitEvent = "toposync:identity-portrait-changed";
+const portraitChanged = () => window.dispatchEvent(new Event(portraitEvent));
+function useRevision(includePortrait = false) {
   const [revision, setRevision] = useState(0);
-  useEffect(() => { const update = () => setRevision((value) => value + 1); window.addEventListener("toposync:identity-gallery-changed", update); return () => window.removeEventListener("toposync:identity-gallery-changed", update); }, []);
+  useEffect(() => {
+    const update = () => setRevision(value => value + 1);
+    window.addEventListener("toposync:identity-gallery-changed", update);
+    if (includePortrait) window.addEventListener(portraitEvent, update);
+    return () => {
+      window.removeEventListener("toposync:identity-gallery-changed", update);
+      window.removeEventListener(portraitEvent, update);
+    };
+  }, [includePortrait]);
   return revision;
 }
 // Keep the draft mounted while the returning window rechecks its private data.
@@ -44,7 +54,7 @@ function useNotificationAccess() {
   return version;
 }
 function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0, accessVersion: number | null = 0) {
-  const revision = useRevision();
+  const revision = useRevision(true);
   const [validated, setValidated] = useState(0);
   const [state, setState] = useState<{ data?: T; path?: string; loading: boolean; waiting?: boolean; error: boolean }>({ loading: true, error: false });
   useEffect(() => {
@@ -128,14 +138,14 @@ function useMutation() {
   const [error, setError] = useState("");
   const locked = useRef(false);
   const retryKey = useRef<{ signature: string; key: string }>();
-  const run = async (path: string, body: Record<string, unknown>, method = "POST"): Promise<boolean> => {
+  const run = async (path: string, body: Record<string, unknown>, method = "POST", onSaved = changed): Promise<boolean> => {
     if (locked.current) return false;
     locked.current = true; setBusy(true); setError("");
     const signature = JSON.stringify([path, body, method]);
     if (retryKey.current?.signature !== signature) retryKey.current = { signature, key: crypto.randomUUID() };
     try {
       await write(path, path === "/curation" ? { ...body, request_key: retryKey.current.key } : body, method);
-      retryKey.current = undefined; changed(); return true;
+      retryKey.current = undefined; onSaved(); return true;
     } catch (cause) {
       const status = (cause as { status?: number })?.status;
       if (status === 401 || status === 403) changed();
@@ -236,6 +246,19 @@ function GroupReviewPhoto({ observation, checked, onSelect, t }: {
     <Photo observation={observation} full t={t} onAvailability={setLoaded} />
     <label><input type="checkbox" disabled={!observation.editable || (!loaded && !checked)} checked={checked}
       onChange={event => onSelect(event.target.checked)} />{t("selectForIdentification")}</label>
+  </>;
+}
+function ProfilePhoto({ observation, profile, writable, busy, t, onChoose }: {
+  observation: Observation; profile: Identity; writable: boolean; busy: boolean; t: Translate;
+  onChoose: (id: string | null) => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const selected = profile.portrait_selected && profile.representative_id === observation.id;
+  return <>
+    <Photo observation={observation} full t={t} onAvailability={setLoaded} />
+    {writable && observation.editable && observation.confirmed && observation.identity_id === profile.id &&
+      <button type="button" className="chipButton" aria-disabled={busy || (!selected && !loaded)}
+        onClick={() => { if (!busy && (selected || loaded)) onChoose(selected ? null : observation.id); }}>{t(selected ? "automaticProfilePhoto" : "useProfilePhoto")}</button>}
   </>;
 }
 function PhotoInspector({ observation, navigation, t, onClose, children }: {
@@ -607,7 +630,7 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
     {error && <ErrorMessage t={t} message={error} />}
     <div className="identityActions"><button type="button" className="chipButton" aria-disabled={refreshPending} onClick={() => { if (!refreshPending) changed(); }}>{t("retry")}</button></div>
     {gallery.error || photos.error ? <ErrorMessage t={t} onRetry={() => { pendingFocus.current = true; changed(); }} /> : (gallery.loading && !gallery.data) || (photos.loading && !photos.data) ? <p role="status">{t("loading")}</p> : <>
-      {current ? <div className="identityToolbar"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button><h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => setSearch(event.target.value)} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label><label><input type="checkbox" checked={review} onChange={(event) => { setReview(event.target.checked); reset(); }} />{t("review")}</label></div>}
+      {current ? <div className="identityToolbar"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => setSearch(event.target.value)} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label><label><input type="checkbox" checked={review} onChange={(event) => { setReview(event.target.checked); reset(); }} />{t("review")}</label></div>}
       {!profile && !review && <div className="identityGrid">{identities.map((item) => <button className="identityTile" type="button" key={item.id} onClick={() => { setProfile(item.id); setReview(false); resetAfterSave(); }}>{item.representative_id && <Photo observation={{id:item.representative_id}} t={t} />}<span className="identityName">{item.name}</span><span className="identityMuted">{t(item.species)} · {t("references", { count: item.references })}</span></button>)}</div>}
       {!profile && !review && !identities.length && <p className="identityMuted">{t(gallery.data?.identities.length ? "noSearchResults" : "empty")}</p>}
       {!writable && <p className="identityMuted">{t("readOnly")}</p>}
@@ -628,11 +651,18 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
         {writable && inspectedGroup && inspectedGroup.length > 1
           ? <GroupReviewPhoto key={inspected.id} observation={inspected} checked={selected.includes(inspected.id)} t={t}
               onSelect={checked => selectPhoto(inspected.id, checked)} />
-          : undefined}
+          : current ? <ProfilePhoto key={inspected.id} observation={inspected} profile={current} writable={writable} busy={busy} t={t}
+              onChoose={id => {
+                void run(`/${encodeURIComponent(current.id)}/portrait`, {
+                  observation_id: id, previous_observation_id: current.portrait_selected ? current.representative_id : null,
+                  expected_revision: gallery.data!.revision,
+                }, "PUT", portraitChanged);
+              }} /> : undefined}
       </PhotoInspector>}
       {(profile || review) && <><p className="identityMuted">{t(chosen.some(item => item.has_image === false) ? "selectedRecords" : "selection", { count: chosen.length })}</p><div className="identityGrid">{tiles.map((group, index) => { const item=group.find(sample => sample.has_image !== false) ?? group[0]; const identifiers=group.map((sample)=>sample.id); return <div key={group[0].id} className={`identityTile ${identifiers.every((id)=>selected.includes(id)) ? "isSelected" : ""}`}>
         <GalleryPhotoButton key={`${profile ?? ""}:${item.id}`} observation={item} index={index + 1} t={t} onAvailability={profile ? trackPhoto : undefined}
           onInspect={button => openPhoto(button, item.id)} />
+        {current?.representative_id === item.id && <span>{t("profilePhoto")}</span>}
         <label><input type="checkbox" disabled={!writable || group.some((sample) => !sample.editable)} aria-label={review && group.length > 1 ? t("selectDisplayedGroup", { count: group.length, index: index + 1 }) : t(item.has_image === false ? "selectRecord" : "selectPhoto", { index: index + 1 })} ref={(element) => { if (element) element.indeterminate = identifiers.some((id) => selected.includes(id)) && !identifiers.every((id) => selected.includes(id)); }} checked={identifiers.every((id)=>selected.includes(id))} onChange={(event) => { const checked = event.target.checked; setSelected((previous) => checked ? Array.from(new Set([...previous,...identifiers])) : previous.filter((id) => !identifiers.includes(id))); }} /> {review ? t("visits",{count:new Set(group.map((sample)=>sample.occurrence_id)).size}) : item.reference ? t("referenceBadge") : item.confirmed ? t("identifiedBadge") : t("review")}</label>
         {review && group.length > 1 && <details className="identityGroupDetails">
           <summary>{t("reviewGroupPhotos", { count: group.length })}</summary>

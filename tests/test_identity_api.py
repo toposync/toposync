@@ -406,6 +406,9 @@ def test_camera_scope_survives_unassignment_and_protects_implicit_curation(
     from toposync_ext_ai.history_answer import install_history_answer_routes
     install_history_answer_routes(client.app, client.app.state.services, object())
     for restricted in (identity, orphan_id, standalone_id, merged_id):
+        assert client.put(f"/api/vision/identities/{restricted}/portrait", json={
+            "observation_id": None, "previous_observation_id": None, "expected_revision": revision,
+        }).status_code == 403
         denied = client.get("/api/vision/identities/history-scope", params={"identity_id": restricted})
         assert denied.status_code == 403
         assert "occurrences" not in denied.json()
@@ -880,6 +883,64 @@ def test_identify_selects_individual_references_atomically(client):
     identity = submit(reference_observation_ids=[good]).json()["identity_id"]
     assert store.observe(evidence("next", species="cat"), policy("cat")).identity_id == identity
     assert store.observe(evidence("different", species="cat", vector=other_vector), policy("cat")).status == "unknown"
+
+
+def test_profile_portrait_requires_a_confirmed_photo_and_keeps_recognition_independent(client):
+    from io import BytesIO
+    from PIL import Image
+    from test_identity_store import curate, enroll, evidence, policy
+
+    gallery = client.portal.call(client.app.state.services.call, "vision.identity.store")
+    identity, legacy, _ = enroll(gallery)
+    jpg = BytesIO()
+    Image.new("RGB", (32, 32)).save(jpg, format="JPEG")
+    automatic = gallery.observe(evidence("unreviewed"), policy(), crop=jpg.getvalue())
+    assert automatic.identity_id == identity
+    base = "/api/vision/identities"
+    def profile():
+        return next(p for p in client.get(base).json()["identities"] if p["id"] == identity)
+
+    def choose(photo, previous=None):
+        return client.put(f"{base}/{identity}/portrait", json={
+            "observation_id": photo, "previous_observation_id": previous,
+            "expected_revision": gallery.revision,
+        })
+
+    assert profile()["representative_id"] is None
+    assert choose(automatic.observation_id).status_code == 409
+    assert choose(legacy.observation_id(gallery.scope)).status_code == 409
+    photos = []
+    for index in range(2):
+        item = gallery.observe(evidence(f"reviewed-{index}"), None, crop=jpg.getvalue())
+        curate(gallery, "assign", {"identity_id": identity, "observation_ids": [item.observation_id]})
+        photos.append(item.observation_id)
+    default, other = sorted(photos)
+    assert profile()["representative_id"] == default and not profile()["portrait_selected"]
+    revision = gallery.revision
+    assert choose(other).status_code == 200
+    assert choose(other).status_code == 200
+    assert choose(default).status_code == 409
+    assert profile()["representative_id"] == other and profile()["portrait_selected"]
+    assert gallery.revision == revision and profile()["references"] == 1
+    moved = curate(gallery, "unassign", {"observation_ids": [other]})
+    assert profile()["representative_id"] == default and not profile()["portrait_selected"]
+    stale_reset = client.put(f"{base}/{identity}/portrait", json={
+        "observation_id": None, "previous_observation_id": other, "expected_revision": revision,
+    })
+    assert stale_reset.status_code == 409
+    gallery.undo(moved["operation_id"], expected_revision=gallery.revision)
+    assert profile()["representative_id"] == other and profile()["portrait_selected"]
+    assert choose(None, other).status_code == 200
+    assert profile()["representative_id"] == default and not profile()["portrait_selected"]
+    assert choose(other).status_code == 200
+    gallery.configure_retention(enabled=True, expected_revision=gallery.revision)
+    gallery._connection.execute("UPDATE observation SET created_at=0 WHERE id=?", (other,))
+    assert profile()["representative_id"] == default and not profile()["portrait_selected"]
+    assert choose(other).status_code == 409
+    gallery.apply_retention()
+    assert gallery._connection.execute("SELECT 1 FROM profile_portrait").fetchone() is None
+    client.post("/api/auth/logout")
+    assert choose(default).status_code == 401
 
 
 def test_profile_only_adds_retained_photos_as_references(client):

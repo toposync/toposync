@@ -108,6 +108,12 @@ class RevisionRequest(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
+class PortraitRequest(RevisionRequest):
+    model_config = ConfigDict(extra="forbid")
+    observation_id: Identifier | None
+    previous_observation_id: Identifier | None
+
+
 class RetentionRequest(RevisionRequest):
     enabled: StrictBool
 
@@ -665,6 +671,19 @@ def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
             )
         except IdentityConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.put("/{identity_id}/portrait")
+    def set_portrait(request: Request, identity_id: Identifier, body: PortraitRequest):
+        _authorize(request, write=True)
+        try:
+            store().set_portrait(
+                identity_id, body.observation_id, previous_observation_id=body.previous_observation_id,
+                expected_revision=body.expected_revision,
+                authorize_cameras=lambda cameras: _authorize(request, write=True, cameras=cameras),
+            )
+        except IdentityConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"observation_id": body.observation_id}
 
     @router.delete("/{identity_id}")
     def delete(request: Request, identity_id: str, body: RevisionRequest):

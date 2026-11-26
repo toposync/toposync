@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS observation (
  identity_id TEXT REFERENCES identity(id), confirmed INTEGER NOT NULL DEFAULT 0,
  reference INTEGER NOT NULL DEFAULT 0, cluster_id TEXT, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS profile_portrait (
+ identity_id TEXT PRIMARY KEY REFERENCES identity(id) ON DELETE CASCADE,
+ observation_id TEXT NOT NULL REFERENCES observation(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS observation_gallery ON observation(species, space, reference, quality DESC);
 CREATE INDEX IF NOT EXISTS observation_occurrence ON observation(occurrence_id);
 CREATE INDEX IF NOT EXISTS observation_identity ON observation(identity_id);
@@ -394,12 +398,16 @@ class IdentityStore:
                     (row["id"],),
                 ).fetchone()
                 representative = self._connection.execute(
-                    "SELECT id FROM available_observation WHERE identity_id=? AND crop IS NOT NULL ORDER BY reference DESC,quality DESC,id LIMIT 1",
+                    "SELECT o.id, p.observation_id IS NOT NULL AS selected FROM available_observation o "
+                    "LEFT JOIN profile_portrait p ON p.identity_id=o.identity_id AND p.observation_id=o.id "
+                    "WHERE o.identity_id=? AND o.confirmed=1 AND o.crop IS NOT NULL "
+                    "ORDER BY selected DESC, o.reference DESC, o.quality DESC, o.id LIMIT 1",
                     (row["id"],),
                 ).fetchone()
                 result.append(
                     {
-                        "representative_id": representative[0] if representative else None,
+                        "representative_id": representative["id"] if representative else None,
+                        "portrait_selected": bool(representative and representative["selected"]),
                         "id": row["id"],
                         "species": row["species"],
                         "name": name,
@@ -409,6 +417,41 @@ class IdentityStore:
                     }
                 )
             return sorted(result, key=lambda item: (item["name"].casefold(), item["id"]))
+
+    def set_portrait(
+        self, identity_id: str, observation_id: str | None, *, previous_observation_id: str | None,
+        expected_revision: int, authorize_cameras: Callable[[set[str]], None],
+    ) -> None:
+        # This display preference is independent of the revision used by recognition.
+        with self._transaction() as connection:
+            cameras = self.camera_ids(identity_id=identity_id)
+            if observation_id is not None:
+                cameras.update(self.camera_ids(observation_id=observation_id))
+            authorize_cameras(cameras)
+            self._identity(connection, identity_id)
+            if observation_id is not None and not connection.execute(
+                "SELECT 1 FROM available_observation WHERE id=? AND identity_id=? AND confirmed=1 AND crop IS NOT NULL",
+                (observation_id, identity_id),
+            ).fetchone():
+                raise IdentityConflict("portrait requires an available confirmed photo of this profile")
+            current = connection.execute(
+                "SELECT o.id FROM profile_portrait p LEFT JOIN available_observation o ON o.id=p.observation_id "
+                "AND o.identity_id=p.identity_id AND o.confirmed=1 AND o.crop IS NOT NULL WHERE p.identity_id=?",
+                (identity_id,),
+            ).fetchone()
+            selected = current["id"] if current else None
+            if observation_id == selected and (observation_id is not None or current is None):
+                return
+            if self.revision != expected_revision or selected != previous_observation_id:
+                raise IdentityConflict("profile changed; reload before editing")
+            if observation_id is None:
+                connection.execute("DELETE FROM profile_portrait WHERE identity_id=?", (identity_id,))
+            else:
+                connection.execute(
+                    "INSERT INTO profile_portrait(identity_id,observation_id) VALUES(?,?) "
+                    "ON CONFLICT(identity_id) DO UPDATE SET observation_id=excluded.observation_id",
+                    (identity_id, observation_id),
+                )
 
     def _diagnostic_expired(self, decision: RecognitionDecision) -> bool:
         return not decision.embedding_space and decision.observation_id is None and bool(

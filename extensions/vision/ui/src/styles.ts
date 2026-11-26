@@ -23,7 +23,8 @@ export const styles = `
 .identityGallery .identityGroupDetails label {min-height:44px}
 .identityGallery .identityTile.isSelected {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .identityGallery .identityPhoto {width:100%;height:112px;object-fit:cover;border-radius:6px;background:var(--bg)}
-.identityGallery .identityPortrait {width:72px;height:72px;border-radius:12px;object-fit:cover}
+.identityGallery .identityPortrait {width:72px;height:72px;border-radius:12px;object-fit:contain;background:var(--bg)}
+.identityGallery button.identityTile > .identityPhoto {object-fit:contain}
 .identityGallery .identityPhotoButton {padding:0;border:0;background:transparent;color:inherit;cursor:zoom-in;border-radius:8px;min-width:0;text-align:left}
 .identityGallery .identityReferencePhoto {display:grid;align-content:start;gap:4px;min-width:0}
 .identityGallery .identityReferencePhoto .identityPhoto {object-fit:contain}

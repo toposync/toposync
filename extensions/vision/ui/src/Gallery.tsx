@@ -170,7 +170,7 @@ function Retention({ t }: { t: Translate }) {
 }
 function Photo({ observation, portrait = false, full = false, t, onAvailability }: { observation: Pick<Observation,"id">; portrait?: boolean; full?: boolean; t: Translate; onAvailability?: (loaded: boolean) => void }) {
   const [failedId, setFailedId] = useState<string | null>(null);
-  if (failedId === observation.id) return <span className="identityMuted">{t("missing")}</span>;
+  if (failedId === observation.id) return <span className="identityMuted">{t("photoUnavailable")}</span>;
   return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" onLoad={() => onAvailability?.(true)} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
 }
 function ReferencePhoto({ observation, index, approved, selected, onSelect, t }: {
@@ -202,12 +202,31 @@ function ReferencePhoto({ observation, index, approved, selected, onSelect, t }:
       onClick={() => { if (loaded === false) { setLoaded(null); setAttempt(value => value + 1); } }}>{t("retryPhoto", { index })}</button>}
   </div>;
 }
-function PhotoInspector({ observation, t, onClose }: { observation: Pick<Observation, "id">; t: Translate; onClose: () => void }) {
+function PhotoInspector({ observation, navigation, t, onClose }: {
+  observation: Pick<Observation, "id">; t: Translate; onClose: () => void;
+  navigation?: { photos: Observation[]; select: (id: string) => void };
+}) {
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); }, [observation.id]);
+  useEffect(() => { heading.current?.focus(); }, []);
+  const index = navigation?.photos.findIndex(item => item.id === observation.id) ?? -1;
+  const multiple = Boolean(navigation && index >= 0 && navigation.photos.length > 1);
+  const navigationFocused = useRef(false);
+  React.useLayoutEffect(() => {
+    if (!multiple && navigationFocused.current && document.activeElement === document.body) heading.current?.focus();
+    if (!multiple) navigationFocused.current = false;
+  }, [multiple]);
+  const previous = navigation?.photos[index - 1];
+  const next = navigation?.photos[index + 1];
   return <section className="identityInspector" aria-label={t("photo")}>
-    <div className="identityToolbar"><h3 tabIndex={-1} ref={heading}>{t("photo")}</h3><button type="button" className="chipButton" onClick={onClose}>{t("backToPhotos")}</button></div>
-    <Photo observation={observation} full t={t} />
+    <div className="identityToolbar"><h3 tabIndex={-1} ref={heading} aria-live="polite">{multiple && navigation
+      ? t("visitPhotoPosition", { index: index + 1, total: navigation.photos.length }) : t("photo")}</h3>
+      <button type="button" className="chipButton" onClick={onClose}>{t("backToPhotos")}</button></div>
+    <Photo key={observation.id} observation={observation} full t={t} />
+    {multiple && navigation && <div className="identityActions" onFocus={() => { navigationFocused.current = true; }}
+      onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) navigationFocused.current = false; }}>
+      <button type="button" className="chipButton" aria-disabled={!previous} onClick={() => previous && navigation.select(previous.id)}>{t("previousPhoto")}</button>
+      <button type="button" className="chipButton" aria-disabled={!next} onClick={() => next && navigation.select(next.id)}>{t("nextPhoto")}</button>
+    </div>}
   </section>;
 }
 function profileLabels(profiles: Identity[], t: Translate, namesakeKey = "namesake") {
@@ -380,7 +399,9 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
   if (visit.error) return <section className="identityGallery"><ErrorMessage t={t} /></section>;
   if (!visit.data) return null;
   const detail = visit.data;
-  const photo = visitPhoto(detail);
+  const visitPhotos = detail.observations.filter(item => item.has_image === true);
+  const photo = visitPhotos[0] ?? visitPhoto(detail);
+  const inspectedPhoto = detail.observations.find(item => item.id === inspecting && item.has_image !== false);
   const checkingAccess = visit.checkingAccess || gallery.checkingAccess || photos.checkingAccess;
   const writable = detail.editable;
   const candidates = detail.decision.candidate_ids.flatMap(id => detail.identities.filter(item => item.id === id));
@@ -388,9 +409,14 @@ function IndividualIdentity({ notification, i18n, ui, summary = false, selectedO
   let heading: string = detail.decision.status;
   if (heading === "suggested") heading = `suggested_${detail.species}`;
   if (heading === "unobservable" && detail.decision.reason === "sampling") heading = "lastFrameUnidentified";
+  if (heading === "unobservable" && detail.closed && visitPhotos.some(item => item.eligible)) heading = "unidentifiedAtClose";
   return <section className="identityGallery" style={checkingAccess ? { display: "none" } : undefined} aria-label={t("title")}><style>{styles}</style>
-    <div className="identityToolbar">{photo && <button type="button" className="identityPhotoButton" aria-label={t("viewPhoto")} ref={photoButton} onClick={() => setInspecting(photo.id)}><Photo observation={photo} portrait t={t} /></button>}<div><h3>{current?.name || t(heading)}</h3>{current && <p className="identityMuted">{t(detail.decision.reason === "confirmed" ? "identifiedBadge" : "automaticAssociation")}</p>}{detail.decision.reason === "calibration_required" && <p className="identityMuted">{t("calibration_required")}</p>}</div></div>
-    {inspecting && <PhotoInspector observation={{ id: inspecting }} t={t} onClose={() => { setInspecting(null); requestAnimationFrame(() => photoButton.current?.focus()); }} />}
+    <div className="identityToolbar">{photo && <button type="button" className="identityPhotoButton identityVisitPhotos" aria-label={visitPhotos.length > 1
+      ? t("viewVisitPhotos", { count: visitPhotos.length }) : t("viewPhoto")} ref={photoButton} onClick={() => setInspecting(photo.id)}>
+      <Photo observation={photo} portrait t={t} />
+      {visitPhotos.length > 1 && <span>{t("visitPhotoCount", { count: visitPhotos.length })}</span>}
+    </button>}<div><h3>{current?.name || t(heading)}</h3>{current && <p className="identityMuted">{t(detail.decision.reason === "confirmed" ? "identifiedBadge" : "automaticAssociation")}</p>}{detail.decision.reason === "calibration_required" && <p className="identityMuted">{t("calibration_required")}</p>}</div></div>
+    {inspectedPhoto && <PhotoInspector observation={inspectedPhoto} navigation={{ photos: visitPhotos, select: setInspecting }} t={t} onClose={() => { setInspecting(null); requestAnimationFrame(() => photoButton.current?.focus()); }} />}
     {error && <ErrorMessage t={t} message={error} retryButton={retryButton} onRetry={() => {
       reload();
       requestAnimationFrame(() => button.current?.focus());
@@ -504,7 +530,7 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
       {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` })}>{t("viewEvents")}</button>}
       {current && writable && <div className="identityActions">{["rename", "merge", "delete"].map((item) => <button className="chipButton" type="button" key={item} onClick={() => { setAction(item); setName(current.name); setEditing(false); }}>{t(item)}</button>)}</div>}
       {action && current && writable && <form className="identityForm" onSubmit={(event) => { event.preventDefault(); void saveAction(); }}><h3 ref={actionHeading} tabIndex={-1}>{t(action)}</h3><fieldset disabled={busy}>{action === "rename" ? <label className="identityField">{t("name")}<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label> : <><p>{t(action === "merge" ? "mergeHelp" : "deleteHelp")}</p><div className="identityToolbar">{[current, ...(action === "merge" ? gallery.data!.identities.filter((item) => item.id === target) : [])].map((item) => <div className="identityTile" key={item.id}>{item.representative_id && <Photo observation={{id:item.representative_id}} portrait t={t} />}<span className="identityName">{item.name}</span><span>{t("visits",{count:item.occurrences})} · {t("references",{count:item.references})}</span></div>)}</div>{action === "merge" && <label className="identityField">{t("existing")}<select required value={target} onChange={(event) => setTarget(event.target.value)}><option value="">{t("choose")}</option>{gallery.data?.identities.filter((item) => item.species === current.species && item.id !== profile).map((item) => <option key={item.id} value={item.id}>{item.name} · {t("references", { count: item.references })}</option>)}</select></label>}</>}<div className="identityActions"><button className="chipButton" type="button" onClick={resetAfterSave}>{t("cancel")}</button><button className="chipButton" type="submit" disabled={action === "merge" && !target}>{t(busy ? "saving" : action === "delete" ? "confirmDelete" : action === "merge" ? "confirmMerge" : "save")}</button></div></fieldset></form>}
-      {inspecting && <PhotoInspector observation={{ id: inspecting }} t={t} onClose={() => {
+      {inspecting && <PhotoInspector key={inspecting} observation={{ id: inspecting }} t={t} onClose={() => {
         setInspecting(null);
         requestAnimationFrame(() => {
           const button = photoButton.current;

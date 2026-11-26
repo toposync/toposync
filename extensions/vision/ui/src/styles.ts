@@ -29,6 +29,9 @@ export const styles = `
 .identityGallery .identityReferencePhoto .identityPhoto {object-fit:contain}
 .identityGallery .identityReferencePhoto label {display:grid;gap:4px;cursor:pointer;overflow-wrap:anywhere}
 .identityGallery .identityReferencePhoto label span {display:flex;align-items:center;gap:4px;min-height:44px}
+.identityGallery .identityVisitPhotos {display:grid;justify-items:center;gap:2px}
+.identityGallery .identityVisitPhotos span {font-size:13px}
+.identityInspector button[aria-disabled="true"] {opacity:.55;cursor:default}
 .identityGallery .identityFullPhoto {display:block;width:100%;max-height:65vh;object-fit:contain;border-radius:8px;background:var(--bg)}
 .identityGallery .identityInspector {display:grid;gap:12px;padding:12px;border:1px solid var(--borderStrong);border-radius:12px;min-width:0}
 .identityGallery .identityInspector .identityToolbar {justify-content:space-between}

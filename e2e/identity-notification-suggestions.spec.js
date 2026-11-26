@@ -13,6 +13,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   let candidateIds = ["2", "1"];
   let submissions = 0;
   let retained = true;
+  let secondPhoto = false;
   await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [notification], next_cursor: null } }));
   await page.route("**/api/notifications/suggestion-notice", route => route.fulfill({ json: notification }));
   await page.route("**/api/vision/identities", route => route.fulfill({ json: { identities, revision, permissions: { curate: true } } }));
@@ -20,11 +21,12 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
     id: "suggestion-visit", closed: true, species: "cat", revision, identities: identities.slice(0, 2), editable: true,
     decision: { identity_id: null, status: "suggested", candidate_ids: candidateIds },
     observations: [
+      ...(secondPhoto ? [{ id: "earlier", has_image: true, editable: true, eligible: true, reference: false, confirmed: false }] : []),
       { id: "vector-only", has_image: false, editable: true, eligible: true, reference: false, confirmed: false },
       { id: "photo", has_image: retained, editable: true, eligible: true, reference: false, confirmed: false },
     ],
   } }));
-  await page.route("**/api/vision/identities/observations/photo/image", route => route.fulfill({
+  await page.route("**/api/vision/identities/observations/*/image", route => route.fulfill({
     contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>',
   }));
   await page.route("**/api/vision/identities/curation", route => {
@@ -114,6 +116,19 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
   await cover.press("Enter");
   const inspector = dialog.locator(".identityInspector");
+  await expect(inspector.getByRole("heading")).toBeFocused();
+  secondPhoto = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
+  await expect(inspector.getByRole("heading")).toHaveText("Foto 2 de 2");
+  const previousPhoto = inspector.getByRole("button", { name: "Foto anterior" });
+  await previousPhoto.press("Enter");
+  await expect(previousPhoto).toBeFocused();
+  await expect(previousPhoto).toHaveAttribute("aria-disabled", "true");
+  await expect(inspector.locator("img")).toHaveAttribute("src", /observations\/earlier\/image/);
+  await inspector.getByRole("button", { name: "Próxima foto" }).press("Enter");
+  secondPhoto = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
+  await expect(previousPhoto).toHaveCount(0);
   await expect(inspector.getByRole("heading")).toBeFocused();
   retained = false;
   await page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });

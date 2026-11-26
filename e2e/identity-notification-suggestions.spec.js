@@ -103,6 +103,19 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await form.locator("summary", { hasText: "Fotos de referência" }).click();
   await form.getByRole("checkbox", { name: "Usar foto 1" }).check();
   await expect(save).toBeEnabled();
+  const referencePreview = form.locator(".identityInspector");
+  await form.getByRole("button", { name: "Ver foto 1" }).press("Enter");
+  await expect(referencePreview.getByRole("heading")).toBeFocused();
+  secondPhoto = true;
+  retained = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
+  await expect(referencePreview).toHaveCount(0);
+  await expect(form.locator("summary", { hasText: "Fotos de referência" })).toBeFocused();
+  retained = true;
+  secondPhoto = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
+  await expect(form.getByRole("button", { name: "Ver foto 1" })).toBeVisible();
+  await expect(referencePreview).toHaveCount(0);
   retained = false;
   await page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
   await expect(form.getByRole("alert")).toContainText("A galeria mudou");
@@ -136,7 +149,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await expect(dialog.getByRole("button", { name: "Escolher outro nome" })).toBeFocused();
 });
 
-test("a card mounted in the background checks permission before displaying a closed visit's name", async ({ page }) => {
+test("a card mounted in the background checks permission before displaying a closed visit's name", async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     window.testWindowActive = false;
     Object.defineProperty(document, "hidden", { get: () => !window.testWindowActive });
@@ -163,6 +176,7 @@ test("a card mounted in the background checks permission before displaying a clo
   }, active);
   await page.goto("/#/main");
   const card = page.getByRole("button", { name: /Closed visit/ }).first();
+  if (isMobile) await page.locator(".notificationsToggleButton:visible").click();
   await expect(card).toBeVisible();
   allowed = false;
   await focus(true);

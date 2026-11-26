@@ -177,8 +177,8 @@ function Photo({ observation, portrait = false, full = false, t, onAvailability 
   if (failedId === observation.id) return <span className="identityMuted">{t("photoUnavailable")}</span>;
   return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" onLoad={() => onAvailability?.(true)} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
 }
-function ReferencePhoto({ observation, index, approved, selected, onSelect, t }: {
-  observation: Observation; index: number; approved: boolean; selected: boolean; onSelect: (selected: boolean) => void; t: Translate;
+function ReferencePhoto({ observation, index, approved, selected, onSelect, onInspect, t }: {
+  observation: Observation; index: number; approved: boolean; selected: boolean; onSelect: (selected: boolean) => void; onInspect: (button: HTMLButtonElement) => void; t: Translate;
 }) {
   const [loaded, setLoaded] = useState<boolean | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -202,6 +202,7 @@ function ReferencePhoto({ observation, index, approved, selected, onSelect, t }:
       }} />
       <span><input ref={checkbox} type="checkbox" aria-label={label} disabled={approved || !loaded} checked={approved || selected} onChange={(event) => onSelect(event.target.checked)} />{label}</span>
     </label>
+    {loaded && <button type="button" className="chipButton" onClick={event => onInspect(event.currentTarget)}>{t("viewPhotoNumber", { index })}</button>}
     {(loaded === false || (attempt > 0 && loaded === null)) && <button ref={retry} type="button" className="chipButton" aria-disabled={loaded === null}
       onClick={() => { if (loaded === false) { setLoaded(null); setAttempt(value => value + 1); } }}>{t("retryPhoto", { index })}</button>}
   </div>;
@@ -267,7 +268,12 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const matching = available.filter((item) => normalizeSearchName(item.name).includes(searchName));
   const [name, setName] = useState("");
   const [referenceIds, setReferenceIds] = useState<string[]>([]);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const inspectButton = useRef<HTMLButtonElement | null>(null);
   const eligible = observations.filter(item => item.eligible && item.has_image !== false);
+  const inspected = eligible.find(item => item.id === inspectedId);
+  const referenceSummary = useRef<HTMLElement>(null);
+  const previewFocused = useRef(false);
   const { observationIds } = reviewedSelection(revision, observations);
   const [draft] = useState<ReviewedSelection>(() => reviewed ?? { revision, observationIds });
   const confirmingSuggestion = mode === "existing" && identity === draft.suggestedIdentity;
@@ -279,6 +285,14 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const { busy, error, run } = useMutation();
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
+  React.useLayoutEffect(() => {
+    if (!inspectedId || inspected) return;
+    setInspectedId(null);
+    if (previewFocused.current && document.activeElement === document.body) {
+      (referenceSummary.current ?? title.current)?.focus();
+    }
+    previewFocused.current = false;
+  }, [inspectedId, inspected]);
   return <form className="identityForm" onSubmit={(event) => {
     event.preventDefault();
     if (!canSave || busy) return;
@@ -301,10 +315,18 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
       <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
       {eligible.length > 0 && <details className="identityGroupDetails">
-        <summary>{t("reference")}{referenceIds.length > 0 && ` (${referenceIds.length})`}</summary>
+        <summary ref={referenceSummary}>{t("reference")}{referenceIds.length > 0 && ` (${referenceIds.length})`}</summary>
         <p className="identityMuted">{t("referenceHelp")}</p>
+        {inspected && <div onFocus={() => { previewFocused.current = true; }}
+          onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) previewFocused.current = false; }}>
+          <PhotoInspector key={inspected.id} observation={inspected} t={t} onClose={() => {
+            setInspectedId(null);
+            inspectButton.current?.focus();
+          }} />
+        </div>}
         <div className="identityGrid">{eligible.map((item, index) => <ReferencePhoto key={item.id} observation={item} index={index + 1}
           approved={mode === "existing" && item.reference && item.identity_id === identity} selected={referenceIds.includes(item.id)} t={t}
+          onInspect={button => { inspectButton.current = button; setInspectedId(item.id); }}
           onSelect={(selected) => setReferenceIds(ids => selected ? [...ids, item.id] : ids.filter(id => id !== item.id))} />)}</div>
       </details>}
       {stale ? <ErrorMessage t={t} message={suggestionWithdrawn ? "suggestionWithdrawn" : "conflict"} onRetry={() => { onClose(); changed(); }} /> : error && <ErrorMessage t={t} message={error} />}

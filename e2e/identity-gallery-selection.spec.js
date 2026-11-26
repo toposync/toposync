@@ -1,6 +1,6 @@
 const { test, expect } = require("@playwright/test");
 
-test("gallery retains authorized selection on refresh and clears removed or revoked photos", async ({ page }) => {
+test("gallery retains authorized selection on refresh and clears removed or revoked photos", async ({ page, isMobile }) => {
   await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
   let identities = [{ id: "cat", name: "Nina", species: "cat", references: 0, occurrences: 1, representative_id: null }];
   await page.route("**/api/vision/identities", route => route.fulfill({ json: {
@@ -17,7 +17,8 @@ test("gallery retains authorized selection on refresh and clears removed or revo
     ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' })
     : route.fulfill({ status: 404 }));
   await page.goto("/settings");
-  await page.getByRole("button", { name: /^Pessoas e pets/ }).click();
+  if (isMobile) await page.locator(".settingsMobileNavigation select").selectOption({ label: "Pessoas e pets" });
+  else await page.getByRole("button", { name: /^Pessoas e pets/ }).click();
   const gallery = page.locator(".identityGallery");
   await gallery.getByRole("checkbox", { name: "Para revisar", exact: true }).check();
   await gallery.getByRole("checkbox", { name: "Selecionar as 2 fotos exibidas do grupo 1", exact: true }).check();
@@ -43,6 +44,17 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   const first = editor.getByRole("checkbox", { name: "Usar foto 1" });
   await expect(first).toBeEnabled();
   await expect(first).not.toBeChecked();
+  const viewFirst = editor.getByRole("button", { name: "Ver foto 1", exact: true });
+  await viewFirst.press("Enter");
+  const preview = editor.getByRole("region", { name: "Foto retida", exact: true });
+  await expect(preview.getByRole("heading")).toBeFocused();
+  await expect(preview.locator("img")).toHaveAttribute("src", /first\/image$/);
+  await expect(first).not.toBeChecked();
+  await preview.getByRole("button", { name: "Voltar às fotos" }).press("Enter");
+  await expect(preview).toHaveCount(0);
+  await expect(viewFirst).toBeFocused();
+  await expect(editor.getByRole("radio", { name: "Nina" })).toBeChecked();
+  await expect(editor.getByRole("button", { name: "Ver foto 2", exact: true })).toHaveCount(0);
   await expect(editor.getByRole("checkbox", { name: "Usar foto 2" })).toBeDisabled();
   const retryPhoto = editor.getByRole("button", { name: "Recarregar foto 2" });
   await retryPhoto.press("Enter");

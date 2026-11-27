@@ -403,6 +403,21 @@ def test_cone_ambiguity_none_occlusion_and_ground_area():
     assert result["selected_entity_id"] == "floor"
 
 
+def test_single_possible_target_without_central_hit_is_distinct_from_empty_cone():
+    composition = Composition(id="map", name="Map", elements=[volume(z=0.3)])
+    origin, direction = np.array([0., 1., 0.]), np.array([1., 0., 0.])
+    possible = select_target(composition, origin, direction, 12, 0.1, 20)
+    empty = select_target(composition, origin, -direction, 12, 0.1, 20)
+    assert possible["selected_entity_id"] is empty["selected_entity_id"] is None
+    assert possible["status"] == empty["status"] == "none"
+    assert possible["reason"] == "candidate_without_central_hit"
+    assert [(c["entity_id"], c["central_ray_distance_meters"]) for c in possible["candidates"]] == [
+        ("target", None)
+    ]
+    assert empty["reason"] == "no_supported_target"
+    assert empty["candidates"] == []
+
+
 def test_wall_requires_physical_height_and_openings_are_not_ignored():
     wall = CompositionElement(
         id="wall",

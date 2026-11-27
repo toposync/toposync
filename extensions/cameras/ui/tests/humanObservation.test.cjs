@@ -839,6 +839,29 @@ test("details expose the independent ground map revision without a pointing oper
   }
 });
 
+test("details distinguish a possible entity without a central hit in current and older observations", () => {
+  const runtime = loadModules();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    for (const reason of ["candidate_without_central_hit", "no_supported_target"]) {
+      const input = notification(), pointing = input.payload.data.spatial.pointing;
+      Object.assign(pointing, { status: "none", reason, selected_entity_id: null });
+      pointing.candidates[0].central_ray_distance_meters = null;
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages["ext.cameras.human.pointing_reason_candidate_without_central_hit"]));
+      assert.ok(html.includes("wall-a") && !html.includes(messages["ext.cameras.human.selected"]));
+      pointing.candidates = [];
+      pointing.reason = "no_supported_target";
+      const empty = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(empty.includes(messages["ext.cameras.human.pointing_reason_no_supported_target"]));
+      assert.ok(!empty.includes("wall-a"));
+    }
+  }
+});
+
 test("foot details distinguish current, retained and unknown support in both languages", () => {
   const runtime = loadModules();
   const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");

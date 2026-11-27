@@ -414,6 +414,8 @@ def select_target(
     elif len(eligible) == 1 and eligible[0]["central_ray_distance_meters"] is not None:
         selected = eligible[0]["entity_id"]
         status, reason = "candidate", "intent_and_accuracy_not_confirmed"
+    elif eligible:
+        status, reason = "none", "candidate_without_central_hit"
     else:
         status, reason = "none", "no_supported_target"
     return {

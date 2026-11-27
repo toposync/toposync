@@ -31,7 +31,12 @@ export function HumanObservationDetails({ notification, i18n, session }: {
   const read = useMemo(() => session ?? createHumanObservationReader(), [notification.id, session]);
   const [, refresh] = useState(0);
   const model = read(notification, Date.now());
-  const ray = model.pointing.ray;
+  const pointing = model.pointing;
+  const ray = pointing.ray;
+  // Older observations used no_supported_target even when they retained one possible entity.
+  const pointingReason = pointing.status === "none" && pointing.reason === "no_supported_target"
+    && pointing.candidates.length === 1 && pointing.candidates[0].distance === null
+    ? "candidate_without_central_hit" : pointing.reason;
   useEffect(() => {
     if (model.state !== "current" || model.expiresAt === null) return;
     const deadline = model.expiresAt;
@@ -72,7 +77,9 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         <p className="cardMeta">{t("ext.cameras.human.foot_provenance_legend")}</p>
         <p className="cardMeta">{t("ext.cameras.human.uncertainty")}</p>
         <h4>{t("ext.cameras.human.pointing")}</h4>
-        <p><code>{model.pointing.status}</code> · <code>{model.pointing.reason}</code></p>
+        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || pointingReason === "map_geometry_incomplete"
+          ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
+          : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
         {model.pointing.selected ? <p>{t("ext.cameras.human.selected")}: {model.pointing.selected}</p> : null}
         {model.pointing.candidates.length ? <>
           <p>{t("ext.cameras.human.candidates")}</p>

@@ -187,7 +187,7 @@ def collect_vision_diagnostics(
                     model_registry=registry,
                     install_manager=install_manager,
                 )
-                for task in ("embedding", "face_detection")
+                for task in ("embedding", "face_detection", "palm_detection", "hand_landmarks")
             },
             "classification": build_task_model_catalog(
                 task="classification",

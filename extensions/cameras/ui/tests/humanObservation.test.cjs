@@ -839,7 +839,7 @@ test("details expose the independent ground map revision without a pointing oper
   }
 });
 
-test("pointing details identify both ray methods and explain missing fingertip evidence", () => {
+test("pointing details identify both ray methods and explain missing evidence or an arm beside the body", () => {
   const runtime = loadModules();
   const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
   const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
@@ -852,13 +852,15 @@ test("pointing details identify both ray methods and explain missing fingertip e
       const html = renderToStaticMarkup(renderer.renderDetails(input));
       assert.ok(html.includes(messages[`ext.cameras.human.ray_${method ?? "forearm"}`]));
     }
-    const input = notification();
-    Object.assign(input.payload.data.spatial.pointing, { status: "unavailable", ray_method: "head_index",
-      reason: "head_index_pixels_indistinguishable", candidates: [], selected_entity_id: null });
-    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
-    const html = renderToStaticMarkup(renderer.renderDetails(input));
-    assert.ok(html.includes(messages["ext.cameras.human.pointing_reason_head_index_pixels_indistinguishable"]));
-    assert.ok(!html.includes(messages["ext.cameras.human.ray_head_index"]));
+    for (const reason of ["head_index_pixels_indistinguishable", "head_index_outside_person_mask", "pointing_arm_alongside_body"]) {
+      const input = notification();
+      Object.assign(input.payload.data.spatial.pointing, { status: "unavailable", ray_method: "head_index",
+        reason, candidates: [], selected_entity_id: null });
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages[`ext.cameras.human.pointing_reason_${reason}`]));
+      assert.ok(!html.includes(messages["ext.cameras.human.ray_head_index"]));
+    }
   }
 });
 

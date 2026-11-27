@@ -77,7 +77,7 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         <p className="cardMeta">{t("ext.cameras.human.foot_provenance_legend")}</p>
         <p className="cardMeta">{t("ext.cameras.human.uncertainty")}</p>
         <h4>{t("ext.cameras.human.pointing")}</h4>
-        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || pointingReason === "map_geometry_incomplete" || pointingReason.startsWith("head_index_")
+        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || ["map_geometry_incomplete", "pointing_arm_alongside_body"].includes(pointingReason) || pointingReason.startsWith("head_index_")
           ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
           : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
         {model.pointing.selected ? <p>{t("ext.cameras.human.selected")}: {model.pointing.selected}</p> : null}

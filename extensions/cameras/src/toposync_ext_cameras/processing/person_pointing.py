@@ -216,6 +216,7 @@ def align_pose(camera: MetricCamera, pose: dict, ground: dict, threshold: float,
 
 def pointing_ray(world: dict, side: str, *, preferred_side: str | None = None):
     candidates = []
+    alongside_body = False
     for current in ("left", "right") if side == "auto" else (side,):
         names = [f"{current}_{joint}" for joint in ("shoulder", "elbow", "wrist")]
         if not all(name in world for name in names):
@@ -229,11 +230,27 @@ def pointing_ray(world: dict, side: str, *, preferred_side: str | None = None):
             or np.dot(upper, lower) / np.prod(lengths) < 0.8
         ):
             continue
+        # A straight arm beside the hip also passes the elbow extension test.
+        # Keep explicit choices and a current gesture cue eligible for low targets.
+        hip = world.get(f"{current}_hip")
+        if side == "auto" and current != preferred_side and hip is not None:
+            trunk = hip - shoulder
+            trunk_length = np.linalg.norm(trunk)
+            if (
+                trunk_length > 0
+                and np.linalg.norm(wrist - hip) <= lengths[1]
+                and upper @ trunk >= 0.8 * lengths[0] * trunk_length
+                and lower @ trunk >= 0.8 * lengths[1] * trunk_length
+            ):
+                alongside_body = True
+                continue
         candidates.append((current, wrist, lower / lengths[1]))
     if len(candidates) > 1 and preferred_side in ("left", "right"):
         candidates = [candidate for candidate in candidates if candidate[0] == preferred_side]
-    if len(candidates) != 1:
-        raise ValueError("pointing_arm_ambiguous" if candidates else "extended_arm_required")
+    if not candidates:
+        raise ValueError("pointing_arm_alongside_body" if alongside_body else "extended_arm_required")
+    if len(candidates) > 1:
+        raise ValueError("pointing_arm_ambiguous")
     return candidates[0]
 
 

@@ -290,6 +290,26 @@ def test_unusable_model_bounds_keep_the_map_incomplete(props):
     assert result["selected_entity_id"] is None
 
 
+def test_auto_arm_distinguishes_a_hanging_arm_from_pointing_down_and_out():
+    world = {
+        "left_shoulder": np.array([-0.2, 1.45, 0]),
+        "left_elbow": np.array([-0.2, 1.17, 0]),
+        "left_wrist": np.array([-0.2, 0.91, 0]),
+        "left_hip": np.array([-0.16, 0.94, 0]),
+    }
+    with pytest.raises(ValueError, match="pointing_arm_alongside_body"):
+        pointing_ray(world, "auto")
+    assert pointing_ray(world, "left")[0] == "left"
+    assert pointing_ray(world, "auto", preferred_side="left")[0] == "left"
+    with pytest.raises(ValueError, match="pointing_arm_alongside_body"):
+        pointing_ray(world, "auto", preferred_side="right")
+
+    world.update(right_shoulder=np.array([0.2, 1.45, 0]), right_elbow=np.array([0.38, 1.25, 0.1]),
+                 right_wrist=np.array([0.56, 1.05, 0.2]), right_hip=np.array([0.16, 0.94, 0]))
+    assert pointing_ray(world, "auto")[0] == "right"
+    assert pointing_ray(world, "auto", preferred_side="left")[0] == "left"
+
+
 def test_gesture_side_only_resolves_two_geometrically_valid_arms():
     world = {
         f"{side}_{joint}": np.array([sign * x, 1.4, 0.0])

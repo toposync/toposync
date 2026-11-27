@@ -36,6 +36,10 @@ export const styles = `
 .identityGallery .identityFullPhoto {display:block;width:100%;max-height:65vh;object-fit:contain;border-radius:8px;background:var(--bg)}
 .identityGallery .identityInspector {display:grid;gap:12px;padding:12px;border:1px solid var(--borderStrong);border-radius:12px;min-width:0}
 .identityGallery .identityInspector .identityToolbar {justify-content:space-between}
+.identityGallery .identityComparison {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+.identityGallery .identityComparison figure {margin:0;min-width:0;display:flex;flex-direction:column;gap:4px}
+.identityGallery .identityComparison figcaption {overflow-wrap:anywhere}
+.identityGallery .identityComparison .identityFullPhoto {margin-top:auto;height:clamp(110px,24vw,220px)}
 .identityGallery .identityForm {padding:16px;border:1px solid var(--borderStrong);border-radius:12px;display:grid;gap:16px;background:var(--panel)}
 .identityGallery .identityError {border-left:3px solid var(--color-error,#d85656);padding:10px}
 .identityGallery .identityActions {display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}

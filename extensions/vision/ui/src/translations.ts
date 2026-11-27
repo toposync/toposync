@@ -433,6 +433,8 @@ const messages: Record<string, [string, string]> = {
   groupSelectionHelp: ["Select only the photos you want to identify or move. Other photos stay in review.", "Selecione apenas as fotos que deseja identificar ou mover. As demais continuam para revisão."],
   selectDisplayedGroup: ["Select the {{count}} displayed photos in group {{index}}", "Selecionar as {{count}} fotos exibidas do grupo {{index}}"],
   viewGroupPhoto: ["View photo {{index}} in group {{group}}", "Ver foto {{index}} do grupo {{group}}"],
+  comparePhotos: ["Compare photos", "Comparar fotos"], selectedPhoto: ["Selected photo", "Foto selecionada"],
+  profilePhotoOf: ["{{name}} · profile photo", "{{name}} · foto do perfil"], photoToCompare: ["Photo to compare", "Foto para comparar"],
   profilePhoto: ["Profile photo", "Foto do perfil"],
   useProfilePhoto: ["Use as profile photo", "Usar como foto do perfil"],
   automaticProfilePhoto: ["Use automatic photo selection", "Voltar à escolha automática da foto"],

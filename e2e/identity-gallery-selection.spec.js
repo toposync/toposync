@@ -242,3 +242,52 @@ test("choosing a profile photo keeps the second page and keyboard focus", async 
   await expect(second.locator("..").getByText("Foto do perfil", { exact: true })).toBeVisible();
   expect(initialPages).toBe(before);
 });
+
+test("photo comparison follows the selected profile and only the retained draft photos", async ({ page, isMobile }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const profile = { id: "cat", name: "Nina", species: "cat", representative_id: "portrait", references: 0, occurrences: 2 };
+  let requests = 0;
+  await page.route("**/api/vision/identities", route => route.fulfill({
+    json: { identities: [profile], permissions: { curate: true }, revision: 3 },
+  }));
+  await page.route("**/api/vision/identities/observations?*", route => route.fulfill({ json: {
+    observations: ["earlier", "later"].map(id => ({ id, occurrence_id: id, species: "cat", identity_id: profile.id,
+      has_image: true, editable: true, eligible: true, confirmed: true, reference: false })),
+    revision: 3, next_cursor: null,
+  } }));
+  await page.route("**/api/vision/identities/observations/*/image", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"/>',
+  }));
+  await page.route("**/api/vision/identities/curation", route => {
+    requests++;
+    return route.fulfill({ status: 409, json: {} });
+  });
+  const gallery = await openGallery(page, isMobile);
+  await gallery.getByRole("button", { name: /Nina/ }).click();
+  for (const n of [1, 2]) await gallery.getByRole("checkbox", { name: "Selecionar foto " + n }).check();
+  await gallery.getByRole("button", { name: "Identificar ou mover seleção" }).click();
+  const form = gallery.locator("form");
+  await form.getByRole("radio", { name: "Nina", exact: true }).check();
+  const toggle = form.getByRole("button", { name: "Comparar fotos" });
+  const chooser = form.getByRole("combobox", { name: "Foto para comparar" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.press("Enter");
+  await chooser.selectOption("later");
+  const figures = form.locator("figure");
+  await expect(figures.nth(0).locator("img")).toHaveAttribute("src", /later\/image$/);
+  await expect(figures.nth(1).locator("img")).toHaveAttribute("src", /portrait\/image$/);
+  await chooser.focus();
+  profile.representative_id = "later";
+  await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-portrait-changed")));
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.press("Enter");
+  await expect(chooser).toHaveCount(0);
+  await expect(figures.nth(0).locator("img")).toHaveAttribute("src", /earlier\/image$/);
+  await expect(figures.nth(1).locator("img")).toHaveAttribute("src", /later\/image$/);
+  await form.getByRole("radio", { name: "Criar uma nova identidade" }).check();
+  await expect(toggle).toHaveCount(0);
+  await expect(figures).toHaveCount(0);
+  await expect(form.getByRole("textbox", { name: "Nome", exact: true })).toBeVisible();
+  expect(requests).toBe(0);
+});

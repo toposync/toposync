@@ -14,6 +14,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   let submissions = 0;
   let retained = true;
   let secondPhoto = false;
+  let earlierAvailable = true;
   await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [notification], next_cursor: null } }));
   await page.route("**/api/notifications/suggestion-notice", route => route.fulfill({ json: notification }));
   await page.route("**/api/vision/identities", route => route.fulfill({ json: { identities, revision, permissions: { curate: true } } }));
@@ -21,7 +22,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
     id: "suggestion-visit", closed: true, species: "cat", revision, identities: identities.slice(0, 2), editable: true,
     decision: { identity_id: null, status: "suggested", candidate_ids: candidateIds },
     observations: [
-      ...(secondPhoto ? [{ id: "earlier", has_image: true, editable: true, eligible: true, reference: false, confirmed: false }] : []),
+      ...(secondPhoto ? [{ id: "earlier", has_image: earlierAvailable, editable: true, eligible: true, reference: false, confirmed: false }] : []),
       { id: "vector-only", has_image: false, editable: true, eligible: true, reference: false, confirmed: false },
       { id: "photo", has_image: retained, editable: true, eligible: true, reference: false, confirmed: false },
     ],
@@ -147,6 +148,28 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
   await expect(inspector).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Escolher outro nome" })).toBeFocused();
+
+  retained = true;
+  secondPhoto = true;
+  identities[0].representative_id = "confirmed-portrait";
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
+  await refresh();
+  await expect(dialog.locator(".identityVisitPhotos img")).toHaveAttribute("src", /earlier\/image$/);
+  await suggestions.first().press("Enter");
+  const compare = form.getByRole("button", { name: "Comparar fotos" });
+  await compare.press("Enter");
+  const selector = form.getByRole("combobox", { name: "Foto para comparar" });
+  await selector.focus();
+  earlierAvailable = false;
+  await refresh();
+  await expect(selector).toHaveCount(0);
+  await expect(compare).toBeFocused();
+  await expect(form.locator("figure").first().locator("img")).toHaveAttribute("src", /photo\/image$/);
+  retained = false;
+  await refresh();
+  await expect(compare).toHaveCount(0);
+  await expect(form.getByRole("heading", { name: "Quem é?" })).toBeFocused();
+  expect(submissions).toBe(0);
 });
 
 test("a card mounted in the background checks permission before displaying a closed visit's name", async ({ page, isMobile }) => {

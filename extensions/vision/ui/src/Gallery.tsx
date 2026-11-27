@@ -288,6 +288,47 @@ function PhotoInspector({ observation, navigation, t, onClose, children }: {
     </div>}
   </section>;
 }
+function ComparePhotos({ profile, label, observations, t, fallback }: {
+  profile?: Identity; label?: string; observations: Observation[]; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
+}) {
+  const portrait = profile?.representative_id;
+  const photos = observations.filter(item => item.has_image === true && item.id !== portrait);
+  const comparable = Boolean(portrait && photos.length);
+  const multiple = photos.length > 1;
+  const [open, setOpen] = useState(false);
+  const [photoId, setPhotoId] = useState("");
+  const focused = useRef(false);
+  const container = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const groupId = useId();
+  React.useLayoutEffect(() => {
+    setOpen(false);
+    setPhotoId("");
+    if (focused.current && (document.activeElement === document.body || container.current?.contains(document.activeElement))) {
+      (button.current ?? fallback.current)?.focus();
+    }
+  }, [profile?.id, portrait, comparable, fallback]);
+  React.useLayoutEffect(() => {
+    if (!multiple && focused.current && document.activeElement === document.body) button.current?.focus();
+  }, [multiple]);
+  if (!comparable || !portrait) return null;
+  const photo = photos.find(item => item.id === photoId) ?? photos[0];
+  return <div ref={container} onFocus={() => { focused.current = true; }}
+    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = false; }}>
+    <button type="button" ref={button} className="chipButton" aria-expanded={open} aria-controls={groupId}
+      onClick={() => setOpen(value => !value)}>{t("comparePhotos")}</button>
+    <div id={groupId} hidden={!open}>{open && <>
+      <div className="identityComparison">
+        <figure><figcaption>{t("selectedPhoto")}</figcaption><Photo key={photo.id} observation={photo} full t={t} /></figure>
+        <figure><figcaption>{t("profilePhotoOf", { name: label })}</figcaption><Photo key={portrait} observation={{ id: portrait }} full t={t} /></figure>
+      </div>
+      {multiple && <label className="identityField">{t("photoToCompare")}
+        <select value={photo.id} onChange={event => setPhotoId(event.target.value)}>
+          {photos.map((item, index) => <option key={item.id} value={item.id}>{t("photoNumber", { index: index + 1 })}</option>)}
+        </select></label>}
+    </>}</div>
+  </div>;
+}
 function profileLabels(profiles: Identity[], t: Translate, namesakeKey = "namesake") {
   const groups = new Map<string, Identity[]>();
   for (const profile of profiles) {
@@ -366,6 +407,8 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
           {!matching.length && <p className="identityMuted">{t("noMatches")}</p>}
         </div>
       </>}
+      <ComparePhotos profile={mode === "existing" && !stale ? matching.find(item => item.id === identity) : undefined}
+        label={labels.get(identity)} observations={observations} t={t} fallback={title} />
       <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
       {eligible.length > 0 && <details className="identityGroupDetails">

@@ -879,15 +879,15 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
     runtime = VisionGestureRecognizeRuntime({})
     actor = SimpleNamespace(palm_angles={})
 
-    def observe(timestamp, angle):
+    def observe(timestamp, angle, unknown=()):
         hands = [] if angle is None else [{
             "skeleton_id": "mediapipe_hand_21", "landmark_reference": "stream_image",
             "association": {"side": "left", "status": "matched"},
             "open_palm_angle_degrees": angle,
         }]
-        return runtime._palm_waves({"hands": hands}, actor, timestamp, set())
+        return runtime._palm_waves({"hands": hands}, actor, timestamp, set(unknown))
 
     for t, angle in [(0, 0), (.1, 20), (.2, None), (.3, -10), (.4, -10)]:
-        assert not observe(t, angle)
+        assert not observe(t, angle, ["wave:left"] if angle is None else [])
     assert observe(.5, 20) == {"wave:left"}
     assert not observe(.71, -10)

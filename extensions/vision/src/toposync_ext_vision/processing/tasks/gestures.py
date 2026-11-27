@@ -619,7 +619,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         for side in ("left", "right"):
             name = f"wave:{side}"
             history = actor.palm_angles.setdefault(side, deque(maxlen=128))
-            if name in unknown or (history and timestamp - history[-1][0] > .2 + 1e-9):
+            if history and timestamp - history[-1][0] > .2 + 1e-9:
                 history.clear()
             angles = [_number(h.get("open_palm_angle_degrees")) for h in hands
                       if isinstance(h, dict) and h.get("landmark_reference") == "stream_image"

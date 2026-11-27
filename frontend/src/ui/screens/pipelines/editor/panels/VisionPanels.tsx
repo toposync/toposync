@@ -2338,6 +2338,14 @@ export function VisionConfigCard({
           <div id={`${stepUid}-pose-count-help`} className={maxPosesValid ? "pipelinesStepHint" : "errorText"}>
             {t(maxPosesValid ? "core.ui.pipelines.panels.pose.max_poses_hint" : "core.ui.pipelines.panels.pose.max_poses_error")}
           </div>
+          <label className="pipelinesLabel">
+            <span>{t("core.ui.pipelines.panels.pose.estimate_hands")}</span>
+            <input type="checkbox" checked={config.estimate_hands === true}
+              onChange={event => {
+                const checked = event.currentTarget.checked;
+                onUpdateConfig(previous => ({ ...previous, estimate_hands: checked }));
+              }} />
+          </label>
         </>
       ) : null}
 

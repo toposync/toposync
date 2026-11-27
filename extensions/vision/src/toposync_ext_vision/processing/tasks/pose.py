@@ -21,6 +21,7 @@ from ..artifact_helpers import (
 from ..contracts import DetectionObject, PoseBackend, PoseObject, normalize_bbox01
 from ..pose_landmarks import project_pose_landmarks, selected_image_to_stream_matrix
 from toposync.runtime.pipelines.inspection import copy_inspection_frame
+from ..hand_association import associate_hands
 from ..inspection import pose_visuals
 from ..runtime_backends import build_pose_backend
 
@@ -60,6 +61,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         self._dependencies = dependencies
         self._operator_id = str(operator_id or "").strip() or "vision.pose_estimate"
         self._backend: PoseBackend | None = None
+        self._hands_backend = None
         self._manifest: ModelManifest | None = None
 
     def _model_registry(self) -> ModelRegistry:
@@ -391,6 +393,45 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             metadata.setdefault("tracking_id", payload["tracking_id"])
         return replace(packet, payload=payload, metadata=metadata)
 
+    def _attach_hands(self, packet, frame, artifact_name, detections, poses):
+        from ..runtime_backends.mediapipe_hands import MediaPipeHandsBackend
+
+        vision = packet.payload["vision"]
+        size = vision.get("pose_source_size")
+        if not size:
+            return "geometry_unavailable"
+        if not poses or not detections:
+            return "empty"
+        if self._hands_backend is None:
+            registry = self._model_registry()
+            palm = registry.get_manifest("mediapipe_palm_detection")
+            hand = registry.get_manifest("mediapipe_hand_21")
+            if any(m is None or not m.resolve_artifact_path().is_file() for m in (palm, hand)):
+                return "models_unavailable"
+            self._hands_backend = MediaPipeHandsBackend(palm, hand)
+        hands = [
+            replace(hand, landmark_reference="stream_image", landmarks=tuple(
+                project_pose_landmarks(hand.landmarks, packet, selected_artifact_name=artifact_name)
+            ))
+            for hand in self._hands_backend.estimate_person_hands(frame, detections)
+        ]
+        matched = False
+        for assignment in associate_hands(poses, hands, image_size=size):
+            if assignment.status != "matched":
+                continue
+            item = hands[assignment.hand_index].to_dict()
+            item["open_palm_angle_degrees"] = hands[assignment.hand_index].open_palm_angle(size)
+            item["association"] = {"status": "matched", "side": assignment.side,
+                                   "distance_forearm_lengths": assignment.distance_forearm_lengths}
+            vision["poses"][assignment.pose_index].setdefault("hands", []).append(item)
+            matched = True
+        return "matched" if matched else "empty"
+
+    async def shutdown(self):
+        self._hands_backend = None
+        self._backend = None
+        await super().shutdown()
+
     async def process_packet(self, packet: Packet, context) -> list[Packet]:  # noqa: ANN001
         if packet.lifecycle == Lifecycle.CLOSE:
             return [packet]
@@ -403,6 +444,8 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             # Clear this frame's pose evidence instead of replaying stale joints.
             vision = dict(packet.payload.get("vision") or {})
             vision.update({"poses": [], "pose_status": "image_unavailable"})
+            if self._parsed.estimate_hands:
+                vision["hand_status"] = "image_unavailable"
             return [replace(packet, payload={**packet.payload, "vision": vision})]
 
         manifest = self._ensure_manifest()
@@ -433,4 +476,12 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
                                 visuals=pose_visuals(packet, artifact_name, poses))
             except Exception:
                 pass  # Diagnostic projection must not change the functional pose output.
-        return [self._annotate_packet(packet, manifest=manifest, backend=backend, poses=poses)]
+        result = self._annotate_packet(packet, manifest=manifest, backend=backend, poses=poses)
+        if self._parsed.estimate_hands:
+            result.payload["vision"]["hand_status"] = await context.run_blocking(
+                self._attach_hands, result, frame, artifact_name, detection_hints, poses,
+                concurrency_key=concurrency_key,
+            )
+        else:
+            result.payload["vision"].pop("hand_status", None)
+        return [result]

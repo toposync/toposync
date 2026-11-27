@@ -2187,6 +2187,7 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.pose.input_automatic": "Current pipeline image (automatic)",
     "core.ui.pipelines.panels.pose.input_hint": "Choose an image from upstream steps. Pose coordinates retain their relationship to the original camera image after cropping or resizing.",
     "core.ui.pipelines.panels.pose.max_poses": "Maximum people per frame",
+    "core.ui.pipelines.panels.pose.estimate_hands": "Estimate hands for wave recognition",
     "core.ui.pipelines.panels.pose.max_poses_hint": "1–512 people. This limits pose inference for each frame; it does not create or track people.",
     "core.ui.pipelines.panels.pose.max_poses_error": "Enter a whole number from 1 to 512 people.",
     "core.ui.pipelines.panels.yolo.model_id_hint":
@@ -4973,6 +4974,7 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.pose.input_automatic": "Imagem atual do pipeline (automático)",
     "core.ui.pipelines.panels.pose.input_hint": "Escolha uma imagem das etapas anteriores. As coordenadas da pose mantêm a relação com a imagem original da câmera após recorte ou redimensionamento.",
     "core.ui.pipelines.panels.pose.max_poses": "Máximo de pessoas por quadro",
+    "core.ui.pipelines.panels.pose.estimate_hands": "Estimar mãos para reconhecer acenos",
     "core.ui.pipelines.panels.pose.max_poses_hint": "1–512 pessoas. Limita a inferência de pose em cada quadro; não cria nem rastreia pessoas.",
     "core.ui.pipelines.panels.pose.max_poses_error": "Informe um número inteiro de 1 a 512 pessoas.",
     "core.ui.pipelines.panels.yolo.model_id_hint":

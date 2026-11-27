@@ -427,6 +427,7 @@ class VisionPoseEstimateConfig(BaseModel):
 
     model_id: str = ""
     input_artifact_name: str = ""
+    estimate_hands: bool = False
     max_poses_per_frame: int = Field(default=16, ge=1, le=512)
 
     @field_validator("model_id", "input_artifact_name")

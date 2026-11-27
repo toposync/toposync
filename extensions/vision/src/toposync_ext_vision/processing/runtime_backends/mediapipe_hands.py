@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import hashlib
+import math
 
 import numpy as np
 
@@ -129,6 +130,28 @@ class HandObservation:
     landmarks: tuple[PoseLandmark, ...]
     landmark_reference: str = 'selected_image'
 
+    def open_palm_angle(self, size):
+        """Orientation clockwise from image up, only for a resolved open palm."""
+        points = {p.name: tuple(v * (n - 1) for v, n in zip(p.position, size, strict=True))
+                  for p in self.landmarks if p.position is not None and not p.invalid_reason}
+        if "wrist" not in points or "middle_mcp" not in points:
+            return None
+        x, y = (b - a for a, b in zip(points["wrist"], points["middle_mcp"], strict=True))
+        if math.hypot(x, y) < 8:
+            return None
+        extended = 0
+        for finger in ("index", "middle", "ring", "pinky"):
+            joints = [points.get(f"{finger}_{part}") for part in ("mcp", "pip", "dip", "tip")]
+            if None in joints:
+                continue
+            segments = np.diff(joints, axis=0)
+            lengths = np.linalg.norm(segments, axis=1)
+            if (lengths.min() > 0 and lengths.sum() >= 8
+                    and np.all(segments[1:] @ segments[0] >= .8 * lengths[0] * lengths[1:])
+                    and math.dist(joints[0], joints[-1]) >= .9 * lengths.sum()):
+                extended += 1
+        return math.degrees(math.atan2(x, -y)) if extended >= 3 else None
+
     def to_dict(self):
         return {
             'schema_version': 1,
@@ -145,7 +168,7 @@ class HandObservation:
         }
 
 
-class _HandModelSession(_OnnxRuntimeSessionBackend):
+class HandModelSession(_OnnxRuntimeSessionBackend):
     def __init__(self, manifest, *, palm: bool):
         side = 192 if palm else 224
         spec = manifest.input
@@ -174,7 +197,10 @@ class _HandModelSession(_OnnxRuntimeSessionBackend):
         if actual_hash != expected_hash:
             raise ValueError('Hand model checksum mismatch. Prepare the selected artifact again.')
         adapter = 'mediapipe_palm_detection' if palm else 'mediapipe_hand_21'
-        super().__init__(manifest, task='detection' if palm else 'pose', supported_postprocess={adapter})
+        task = 'palm_detection' if palm else 'hand_landmarks'
+        legacy_task = 'detection' if palm else 'pose'
+        super().__init__(manifest, task=legacy_task if manifest.task == legacy_task else task,
+                         supported_postprocess={adapter})
         inputs = self._session.get_inputs()
         if (len(inputs) != 1 or inputs[0].name != 'input_1'
                 or inputs[0].shape != [1, side, side, 3] or inputs[0].type != 'tensor(float)'):
@@ -200,8 +226,8 @@ landmarks have no confidence in this export; hand confidence remains separate.
         if type(maximum_palms) is not int or not 1 <= maximum_palms <= 2016:
             raise ValueError('Hand proposal capacity must be an integer in [1,2016]')
         self._maximum_palms = maximum_palms
-        self._palm = _HandModelSession(palm_manifest, palm=True)
-        self._hand = _HandModelSession(hand_manifest, palm=False)
+        self._palm = HandModelSession(palm_manifest, palm=True)
+        self._hand = HandModelSession(hand_manifest, palm=False)
         self._palm_threshold = palm_manifest.postprocess.confidence_threshold_default
         self._hand_threshold = hand_manifest.postprocess.confidence_threshold_default
         self._overlap_threshold = palm_manifest.postprocess.iou_threshold_default
@@ -212,6 +238,35 @@ landmarks have no confidence in this export; hand confidence remains separate.
     @property
     def providers(self):
         return {'palm': self._palm.providers, 'hand': self._hand.providers}
+
+    def estimate_person_hands(self, frame, detections) -> list[HandObservation]:
+        """Infer in upper-body regions; return landmarks in the selected frame."""
+        height, width = frame.shape[:2]
+        observations = []
+        for detection in detections:
+            x1, y1, x2, y2 = detection.bbox01
+            left = math.floor(x1 * (width - 1))
+            top = math.floor(y1 * (height - 1))
+            right = math.ceil(x2 * (width - 1)) + 1
+            bottom = (top + math.ceil(y2 * (height - 1))) // 2 + 1
+            edge = math.ceil(1.25 * max(right - left, bottom - top))
+            cx, cy = (left + right) / 2, (top + bottom) / 2
+            left, right = max(0, math.floor(cx - edge / 2)), min(width, math.ceil(cx + edge / 2))
+            top, bottom = max(0, math.floor(cy - edge / 2)), min(height, math.ceil(cy + edge / 2))
+            if min(right - left, bottom - top) < 2:
+                continue
+            for hand in self.estimate_hands(frame[top:bottom, left:right]):
+                points = []
+                for point in hand.landmarks:
+                    if point.position is not None:
+                        x, y = point.position
+                        point = replace(point, position=(
+                            (left + x * (right - left - 1)) / (width - 1),
+                            (top + y * (bottom - top - 1)) / (height - 1),
+                        ))
+                    points.append(point)
+                observations.append(replace(hand, landmarks=tuple(points)))
+        return observations
 
     def estimate_hands(self, frame) -> list[HandObservation]:
         tensor, inverse = prepare_palm_input(frame)

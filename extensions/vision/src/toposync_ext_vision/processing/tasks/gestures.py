@@ -136,6 +136,7 @@ class _Actor:
     interrupted_gestures: set[str] = field(default_factory=set)
     previous_shoulder_span: float = 0.0
     wrist_patches: dict[str, WristPatch] = field(default_factory=dict)
+    palm_angles: dict[str, deque] = field(default_factory=dict)
     wrists: dict[str, deque] = field(
         default_factory=lambda: {side: deque(maxlen=128) for side in ("left", "right")}
     )
@@ -358,6 +359,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 outputs.append(
                     self._event(actor, name, gesture, Lifecycle.CLOSE, reason, timestamp)
                 )
+        actor.palm_angles.clear()
         actor.wrist_patches.clear()
         actor.gestures.clear()
         actor.interrupted_gestures.clear()
@@ -388,7 +390,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 outputs.extend(self._retire(actor, "stale_timeout"))
         return outputs
 
-    def _points(self, packet, key):
+    def _actor_pose(self, packet, key):
         vision = _mapping(packet.payload.get("vision"))
         poses = vision.get("poses")
         if not isinstance(poses, list):
@@ -403,7 +405,13 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         ]
         if len(matches) != 1:
             return None, "pose_identity_unavailable"
-        pose = matches[0]
+        return matches[0], ""
+
+    def _points(self, packet, key):
+        pose, reason = self._actor_pose(packet, key)
+        if pose is None:
+            return None, reason
+        vision = packet.payload["vision"]
         if (
             pose.get("landmark_reference") != "stream_image"
             or pose.get("landmark_units") != "image_fraction"
@@ -488,6 +496,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         # between the current wrist and the earlier lateral strokes.
         shoulder_span = _dot(_subtract(points["left_shoulder"], points["right_shoulder"]), across)
         if shoulder_span * actor.previous_shoulder_span <= 0:
+            actor.palm_angles.clear()
             for history in actor.wrists.values():
                 history.clear()
         actor.previous_shoulder_span = shoulder_span
@@ -599,7 +608,49 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 unknown.add("both_hands_raised")
         return candidates, unknown, side_evidence
 
-    def _advance(self, actor, candidates, timestamp, unknown=()):
+    def _palm_waves(self, pose, actor, timestamp, unknown):
+        confirmed = set()
+        hands = pose.get("hands", [])
+        if not hands and not actor.palm_angles:
+            return confirmed
+        if not isinstance(hands, list) or len(hands) > 2:
+            actor.palm_angles.clear()
+            return confirmed
+        for side in ("left", "right"):
+            name = f"wave:{side}"
+            history = actor.palm_angles.setdefault(side, deque(maxlen=128))
+            if name in unknown or (history and timestamp - history[-1][0] > .2 + 1e-9):
+                history.clear()
+            angles = [_number(h.get("open_palm_angle_degrees")) for h in hands
+                      if isinstance(h, dict) and h.get("landmark_reference") == "stream_image"
+                      and h.get("skeleton_id") == "mediapipe_hand_21"
+                      and _mapping(h.get("association")).get("status") == "matched"
+                      and h["association"].get("side") == side]
+            if name in unknown or len(angles) != 1 or angles[0] is None or abs(angles[0]) > 180:
+                continue
+            history.append((timestamp, angles[0]))
+            while timestamp - history[0][0] > self._config.wave_window_seconds:
+                history.popleft()
+            anchor = history[0][1]
+            direction = reversals = 0
+            first_motion = last_motion = None
+            for ts, angle in list(history)[1:]:
+                delta = (angle - anchor + 180) % 360 - 180
+                if abs(delta) < 12:
+                    continue
+                sign = 1 if delta > 0 else -1
+                reversals += int(direction not in (0, sign))
+                direction, anchor = sign, angle
+                if first_motion is None:
+                    first_motion = ts
+                last_motion = ts
+            if (reversals >= self._config.wave_minimum_reversals
+                    and last_motion - first_motion >= self._config.minimum_duration_seconds - 1e-9
+                    and timestamp - last_motion <= .5):
+                confirmed.add(name)
+        return confirmed
+
+    def _advance(self, actor, candidates, timestamp, unknown=(), duration_confirmed=()):
         outputs = []
         actor.interrupted_gestures.update(unknown)
         actor.interrupted_gestures.difference_update(candidates)
@@ -638,7 +689,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 if gesture.candidate_since is None:
                     gesture.candidate_since = timestamp
                 if (
-                    timestamp - gesture.candidate_since
+                    name in duration_confirmed or timestamp - gesture.candidate_since
                     >= self._config.minimum_duration_seconds - 1e-9
                 ):
                     gesture.started_at = gesture.candidate_since
@@ -806,16 +857,21 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             if source is not None and context is not None else {}
         )
         evaluation = self._candidates(points, actor, timestamp) if points else None
+        palm_waves = set()
         if evaluation is None:
+            actor.palm_angles.clear()
             reason = reason or "body_geometry_insufficient"
             for history in actor.wrists.values():
                 history.clear()
             candidates, unknown, side_evidence = set(), _GESTURE_NAMES, None
         else:
             candidates, unknown, side_evidence = evaluation
+            pose, _ = self._actor_pose(packet, key)
+            palm_waves = self._palm_waves(pose, actor, timestamp, unknown)
+            candidates.update(palm_waves)
             if unknown:
                 reason = "partial_landmarks"
-        outputs.extend(self._advance(actor, candidates, timestamp, unknown))
+        outputs.extend(self._advance(actor, candidates, timestamp, unknown, palm_waves))
         status = (
             "active" if any(value.event_id and name in candidates for name, value in actor.gestures.items())
             else "unknown" if unknown else "none"

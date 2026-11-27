@@ -276,3 +276,10 @@ No editor de topologia, Tab percorre nós e conexões; Enter seleciona o item e 
 ## Limites de evidência
 
 Testes sintéticos validam contratos e matemática, não acurácia em pessoas reais. Paridade com a implementação de referência valida o processamento do artefato, não a anatomia. Uma imagem estática repetida pode testar a execução, mas não mede gestos temporais, trocas de identidade, passos ocultos nem falsos eventos por hora. Um ensaio curto de latência não aprova estabilidade prolongada. Qualifique separadamente corpo, cada pé, contato, direção e entidade, com cobertura e abstenção explícitas.
+
+
+### Evidência de mão para acenos
+
+No painel de pose, **Estimar mãos para reconhecer acenos** ativa a configuração `estimate_hands`. Prepare os modelos `mediapipe_palm_detection` e `mediapipe_hand_21` no servidor que executa o operador. A opção vem desligada. Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`.
+
+As mãos associadas aparecem em `vision.poses[].hands`, com lado corporal e 21 marcos em coordenadas normalizadas da imagem original. A associação exige um único punho compatível na cena. O operador de gestos pode confirmar um aceno por inversões sucessivas da orientação de uma palma aberta. Ele aplica o tempo mínimo configurado e usa o mesmo evento por pessoa e lado que o reconhecimento pelo braço.

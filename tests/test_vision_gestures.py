@@ -872,3 +872,22 @@ def test_delayed_previous_decoder_does_not_interrupt_new_gesture(age):
     terminal.payload.pop("capture_evidence")
     [closed] = process(operator, terminal)
     assert closed.stream_id == opened.stream_id and closed.lifecycle == Lifecycle.CLOSE
+
+def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap():
+    from types import SimpleNamespace
+
+    runtime = VisionGestureRecognizeRuntime({})
+    actor = SimpleNamespace(palm_angles={})
+
+    def observe(timestamp, angle):
+        hands = [] if angle is None else [{
+            "skeleton_id": "mediapipe_hand_21", "landmark_reference": "stream_image",
+            "association": {"side": "left", "status": "matched"},
+            "open_palm_angle_degrees": angle,
+        }]
+        return runtime._palm_waves({"hands": hands}, actor, timestamp, set())
+
+    for t, angle in [(0, 0), (.1, 20), (.2, None), (.3, -10), (.4, -10)]:
+        assert not observe(t, angle)
+    assert observe(.5, 20) == {"wave:left"}
+    assert not observe(.71, -10)

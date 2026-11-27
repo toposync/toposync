@@ -915,3 +915,56 @@ test("foot details explain competing silhouettes for unavailable and retained su
     }
   }
 });
+
+test("each foot shows its own radius and only retained support dates its image evidence", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: translations } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(translations)) {
+    const t = (key, params = {}, fallback) => (messages[key] ?? fallback ?? key)
+      .replace(/{{(\w+)}}/g, (_, name) => params[name]);
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification();
+    const feet = input.payload.data.spatial.person_ground.feet;
+    Object.assign(feet.left, { uncertainty_radius_meters: 0.156, provenance: "temporal_prediction",
+      contact: "retained_support_hypothesis", age_seconds: 0.245, image_evidence_timestamp: 41.755 });
+    Object.assign(feet.right, { uncertainty_radius_meters: 0.093, age_seconds: 0.5 });
+    const sections = () => renderToStaticMarkup(renderer.renderDetails(input)).split('<section class="card">').slice(1, 4);
+    const [body, left, right] = sections();
+    const radius = "ext.cameras.human.foot_radius", age = "ext.cameras.human.foot_evidence_age";
+    const local = number => number.toLocaleString(locale);
+    assert.ok(left.includes(t(radius, { radius: local(0.16) })));
+    assert.ok(right.includes(t(radius, { radius: local(0.093) })));
+    assert.ok(left.includes(t(age, { age: local(0.25) })));
+    assert.ok(!right.includes(t(age, { age: local(0.5) })));
+    assert.ok(!body.includes(t(radius, { radius: local(0.16) })));
+    for (const reason of ["non_upright_leg_geometry", "non_upright_torso_geometry", "upright_geometry_inconsistent",
+      "heel_toe_contact_inconsistent", "foot_above_other_support"]) {
+      Object.assign(feet.left, { status: "unavailable", position: null, reason });
+      const message = messages["ext.cameras.human.anchor_reason_" + reason];
+      const unavailable = sections()[1];
+      assert.ok(message && unavailable.includes(message));
+      assert.ok(!unavailable.includes(t(radius, { radius: local(0.16) })));
+      assert.ok(!unavailable.includes(t(age, { age: local(0.25) })));
+    }
+  }
+});
+
+test("missing source pixels explain the preview order only on the current observation", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const render = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification();
+    const detail = () => renderToStaticMarkup(render.renderDetails(input));
+    const hint = messages["ext.cameras.human.support_pixels_missing"];
+    runtime.clock.now = 1000000;
+    assert.ok(hint && !detail().includes(hint));
+    input.payload.data.spatial.person_ground.support_geometry_reason = "pose_3d_source_pixels_required";
+    assert.ok(detail().includes(hint));
+    runtime.clock.now = 1000751;
+    assert.ok(!detail().includes(hint));
+  }
+});

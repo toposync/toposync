@@ -6,12 +6,18 @@ import { createHumanObservation2D, createHumanObservation3D } from "./humanObser
 import { HumanObservationPreview } from "./HumanObservationPreview";
 
 function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: string; i18n: HostI18n }) {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   return <section className="card">
     <div className="cardBody">
       <strong>{label}</strong>
       <p>{t(`ext.cameras.human.${anchor.provenance}`, {}, anchor.provenance)}</p>
       {anchor.position ? <p>{t("ext.cameras.human.position")}: {anchor.position.map((value) => value.toFixed(3)).join(", ")}</p> : null}
+      {anchor.radius !== undefined ? <p className="cardMeta">{t("ext.cameras.human.foot_radius", {
+        radius: anchor.radius.toLocaleString(locale, { maximumSignificantDigits: 2 }),
+      })}</p> : null}
+      {anchor.imageEvidenceAgeSeconds !== undefined ? <p className="cardMeta">{t("ext.cameras.human.foot_evidence_age", {
+        age: anchor.imageEvidenceAgeSeconds.toLocaleString(locale, { maximumSignificantDigits: 2 }),
+      })}</p> : null}
       {anchor.contact ? <p className="cardMeta">{t(`ext.cameras.human.contact_${anchor.contact}`, {}, t("ext.cameras.human.contact_unknown"))}</p> : null}
       {anchor.reason ? <p className="cardMeta">{t(`ext.cameras.human.anchor_reason_${anchor.reason}`, {}, anchor.reason)}</p> : null}
     </div>
@@ -59,6 +65,7 @@ export function HumanObservationDetails({ notification, i18n, session }: {
       </li>)}</ul> : null}
       <details>
         <summary>{t("ext.cameras.human.spatial_details")}</summary>
+        {model.supportPixelsMissing ? <p>{t("ext.cameras.human.support_pixels_missing")}</p> : null}
         <AnchorDetails anchor={model.body} label={t("ext.cameras.human.body")} i18n={i18n} />
         <AnchorDetails anchor={model.left} label={t("ext.cameras.human.left")} i18n={i18n} />
         <AnchorDetails anchor={model.right} label={t("ext.cameras.human.right")} i18n={i18n} />

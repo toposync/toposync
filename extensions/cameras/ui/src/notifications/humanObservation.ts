@@ -18,6 +18,7 @@ export type HumanAnchor = {
   reason: string;
   contact?: string;
   radius?: number;
+  imageEvidenceAgeSeconds?: number;
   envelope?: { minimum: Position; maximum: Position };
 };
 type GestureSideEvidence = { status: "available" | "unknown"; reason: string };
@@ -38,6 +39,7 @@ export type HumanObservation = {
   captureKey: string | null;
   scopeKey: string | null;
   metricScopeKey: string | null;
+  supportPixelsMissing: boolean;
   mapRevision: string | null;
   body: HumanAnchor;
   left: HumanAnchor;
@@ -63,7 +65,7 @@ const unavailableAnchor = (reason = "unavailable"): HumanAnchor => ({ position: 
 
 function empty(state: HumanObservation["state"], reason: string): HumanObservation {
   return { state, reason, actor: null, camera: null, composition: null, timestamp: null, expiresAt: null,
-    captureKey: null, scopeKey: null, metricScopeKey: null, mapRevision: null, body: unavailableAnchor(reason), left: unavailableAnchor(reason), right: unavailableAnchor(reason),
+    captureKey: null, scopeKey: null, metricScopeKey: null, supportPixelsMissing: false, mapRevision: null, body: unavailableAnchor(reason), left: unavailableAnchor(reason), right: unavailableAnchor(reason),
     gestures: [], gestureEvidence: { status: "unknown", reason, side_evidence: null },
     pose2D: [], pointing: { status: "unavailable", reason, selected: null, mapRevision: null, candidates: [], ray: null } };
 }
@@ -106,9 +108,12 @@ function anchor(raw: unknown, body: boolean, timestamp: number): HumanAnchor {
       || !Number.isFinite(Math.fround(value.uncertainty_radius_meters))
       || !finite(value.valid_for_seconds) || value.valid_for_seconds <= 0) return unavailableAnchor("invalid_foot_evidence");
     result.radius = value.uncertainty_radius_meters;
-    if (provenance === "temporal_prediction" && (!finite(value.age_seconds) || value.age_seconds < 0
-      || !finite(value.image_evidence_timestamp) || Math.abs(timestamp - value.image_evidence_timestamp - value.age_seconds) > 0.001)) {
-      return unavailableAnchor("invalid_temporal_foot_evidence");
+    if (provenance === "temporal_prediction") {
+      if (!finite(value.age_seconds) || value.age_seconds < 0 || !finite(value.image_evidence_timestamp)
+        || Math.abs(timestamp - value.image_evidence_timestamp - value.age_seconds) > 0.001) {
+        return unavailableAnchor("invalid_temporal_foot_evidence");
+      }
+      result.imageEvidenceAgeSeconds = value.age_seconds;
     }
   }
   return result;
@@ -175,6 +180,7 @@ export function readHumanObservation(notification: Notification, now: number, co
   result.pose2D = landmarks.filter((item) => item.provenance === "image_estimate" && text(item.name)
     && Array.isArray(item.position) && item.position.length === 2 && item.position.every(finite))
     .map((item) => ({ name: text(item.name), position: [...item.position as [number, number]] }));
+  result.supportPixelsMissing = metricReady && ground.support_geometry_reason === "pose_3d_source_pixels_required";
   if (metricReady && ground.status === "estimated") {
     result.body = anchor(ground.body, true, timestamp);
     result.left = anchor(record(ground.feet).left, false, timestamp);

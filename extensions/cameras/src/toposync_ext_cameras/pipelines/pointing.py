@@ -14,7 +14,7 @@ from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts, resolve_source_id
 from toposync.runtime.pipelines.runtime import Lifecycle
 from ..processing.metric_camera import MetricCamera, validate_pose_image_axes as _check_image_axes
-from ..processing.person_pointing import align_pose, pointing_ray, select_target
+from ..processing.person_pointing import aligned_pointing_ray, select_target
 from ..processing.composition_revision import composition_revision
 
 
@@ -22,6 +22,7 @@ class PointingTargetConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     enabled: bool = True
     arm: Literal["auto", "left", "right"] = "auto"
+    ray_method: Literal["forearm", "head_index"] = "forearm"
     minimum_model_score: float = Field(default=0.65, ge=0, le=1)
     maximum_reprojection_error: float = Field(default=0.02, gt=0, le=0.03)
     cone_half_angle_degrees: float = Field(default=12, ge=5, le=30)
@@ -139,6 +140,7 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             "timestamp": timestamp,
             "units": "meters",
             "world_axes": "x_y_up_z",
+            "ray_method": self.config.ray_method,
             "selected_entity_id": None,
             "candidates": [],
             "actions_authorized": False,
@@ -248,7 +250,7 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             ]
             if len(poses) != 1:
                 raise ValueError("one_current_subject_pose_required")
-            _check_image_axes(packet, poses[0])
+            pose_artifact = _check_image_axes(packet, poses[0])
             if not isinstance(self.store, ConfigStore):
                 raise ValueError("composition_store_required")
             config = await self.store.get_config()
@@ -259,18 +261,15 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 raise ValueError("calibrated_composition_required")
             _check_current_calibration(composition, record, camera, packet)
             revision = composition_revision(composition)
-            world, alignment = align_pose(
-                camera,
-                poses[0],
-                ground,
-                self.config.minimum_model_score,
-                self.config.maximum_reprojection_error,
-            )
             preferred_arm = _current_gesture_arm(
                 vision.get("gestures"), actor=actor, camera=camera_id, stream=source_stream,
                 timestamp=timestamp,
             ) if self.config.arm == "auto" else None
-            side, origin, direction = pointing_ray(world, self.config.arm, preferred_side=preferred_arm)
+            side, origin, direction, alignment = aligned_pointing_ray(
+                camera, poses[0], ground, self.config.minimum_model_score,
+                self.config.maximum_reprojection_error, self.config.arm, self.config.ray_method,
+                preferred_side=preferred_arm, pose_artifact=pose_artifact,
+            )
             selection = select_target(
                 composition,
                 origin,

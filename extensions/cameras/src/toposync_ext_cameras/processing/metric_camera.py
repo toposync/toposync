@@ -52,6 +52,7 @@ def validate_pose_image_axes(packet, pose):
     evidence = packet.payload.get("capture_evidence")
     if evidence is not None and geometry.get("capture_evidence") != evidence:
         raise ValueError("pose_3d_capture_evidence_mismatch")
+    return artifact
 
 
 def image_ray_camera(lens: GroundLens, image: tuple[float, float]) -> np.ndarray:

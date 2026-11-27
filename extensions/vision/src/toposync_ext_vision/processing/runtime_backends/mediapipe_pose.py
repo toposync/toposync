@@ -134,20 +134,37 @@ def _mask_neighbour_context(tensor, crop, bbox, people, height, width):
     return valid_left, valid_right
 
 
-_FOOT_PATCH_RADIUS = 3
+_MASK_PATCH_RADIUS = 3
 
 
-def _foot_mask_patch(mask, columns, crop, x, y):
+def _landmark_mask_patch(mask, columns, crop, x, y):
     """Sample registered logits around a landmark in the selected image's native pixels."""
     import cv2
 
     left, top, right, bottom = crop
-    offsets = np.arange(-_FOOT_PATCH_RADIUS, _FOOT_PATCH_RADIUS + 1, dtype=np.float32)
+    offsets = np.arange(-_MASK_PATCH_RADIUS, _MASK_PATCH_RADIUS + 1, dtype=np.float32)
     u = (round(x) + offsets - left + 0.5) * (256 / (right - left)) - 0.5
     v = (round(y) + offsets - top + 0.5) * (256 / (bottom - top)) - 0.5
     if u[0] < columns[0] or u[-1] > columns[1] - 1 or v[0] < 0 or v[-1] > 255:
         return None
     return cv2.remap(mask, *np.meshgrid(u, v), cv2.INTER_LINEAR)
+
+
+def _mark_head_and_hand_background(pose, mask, columns, width, height):
+    excluded = []
+    for index in (7, 8, 19, 20):
+        point = pose.landmarks[index]
+        if point.position is None:
+            continue
+        x, y = np.asarray(point.position) * [width - 1, height - 1]
+        margin = _MASK_PATCH_RADIUS
+        if not (margin <= x <= width - 1 - margin and margin <= y <= height - 1 - margin):
+            continue
+        patch = _landmark_mask_patch(mask, columns, pose.metadata["crop_pixels"], x, y)
+        if patch is not None and np.isfinite(patch).all() and np.all(patch < 0):
+            excluded.append(point.name)
+    if excluded:
+        pose.metadata["landmarks_outside_person_mask"] = excluded
 
 
 def _mark_foot_mask_conflicts(poses, masks, width, height):
@@ -158,7 +175,7 @@ def _mark_foot_mask_conflicts(poses, masks, width, height):
                 continue
             u, v = point.position
             x, y = u * (width - 1), v * (height - 1)
-            radius = _FOOT_PATCH_RADIUS
+            radius = _MASK_PATCH_RADIUS
             if not (radius <= x <= width - 1 - radius and radius <= y <= height - 1 - radius):
                 continue
             others = [
@@ -169,7 +186,7 @@ def _mark_foot_mask_conflicts(poses, masks, width, height):
             ]
             if not others:
                 continue
-            own = _foot_mask_patch(mask, columns, pose.metadata["crop_pixels"], x, y)
+            own = _landmark_mask_patch(mask, columns, pose.metadata["crop_pixels"], x, y)
             if own is None or not np.all(np.isfinite(own)):
                 continue
             mixed = np.any(own > 0)
@@ -187,7 +204,7 @@ def _mark_foot_mask_conflicts(poses, masks, width, height):
                     x1, y1, x2, y2 = other.bbox01
                     if not (x1 <= left and right <= x2 and y1 <= top and bottom <= y2):
                         continue
-                patch = _foot_mask_patch(other_mask, other_columns, other.metadata["crop_pixels"], x, y)
+                patch = _landmark_mask_patch(other_mask, other_columns, other.metadata["crop_pixels"], x, y)
                 if patch is not None and np.all(np.isfinite(patch) & (patch > 0)):
                     conflicts.append(point.name)
                     break
@@ -260,13 +277,14 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
         people = [d.bbox01 for d in detections or [] if d.label == "person"]
         masks = []
         output_names = ["Identity", "Identity_1", "Identity_4"]
-        if len(people) > 1 and self._has_person_mask:
+        if self._has_person_mask:
             output_names.append("Identity_2")
         for index, detection in enumerate(detections or []):
             if detection.label != "person":
                 continue
             tensor, crop = prepare_person_crop(frame, detection.bbox01)
             height, width = np.asarray(frame).shape[:2]
+            columns = (0, tensor.shape[2])
             if len(people) > 1:
                 columns = _mask_neighbour_context(tensor, crop, detection.bbox01, people, height, width)
             outputs = self._session.run(
@@ -340,6 +358,9 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
                     },
                 },
             ))
+        if masks:
+            for pose, (mask, columns) in zip(poses, masks, strict=True):
+                _mark_head_and_hand_background(pose, mask, columns, width, height)
         if len(masks) > 1:
             _mark_foot_mask_conflicts(poses, masks, width, height)
         return poses

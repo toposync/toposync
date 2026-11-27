@@ -375,6 +375,24 @@ def test_mediapipe_masks_only_mutual_lateral_person_context(tmp_path, label, oth
     assert frame.min() == 255
 
 
+@pytest.mark.parametrize("case", ["background", "mixed", "zero", "nonfinite", "trimmed"])
+def test_only_complete_background_excludes_a_pointing_landmark(case):
+    from types import SimpleNamespace
+    from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import _mark_head_and_hand_background
+
+    marks = [SimpleNamespace(position=None) for _ in range(33)]
+    marks[20] = SimpleNamespace(name="right_index", position=(128 / 255, 128 / 255))
+    marks[7] = SimpleNamespace(name="left_ear", position=(64 / 255, 64 / 255))
+    pose = SimpleNamespace(landmarks=marks, metadata={"crop_pixels": [0, 0, 256, 256]})
+    mask = np.ones((256, 256), dtype=np.float32)
+    mask[125:132, 125:132] = -1.
+    if case in ("mixed", "zero", "nonfinite"):
+        mask[128, 128] = {"mixed": 1., "zero": 0., "nonfinite": np.nan}[case]
+    columns = (0, 129) if case == "trimmed" else (0, 256)
+    _mark_head_and_hand_background(pose, mask, columns, 256, 256)
+    assert pose.metadata.get("landmarks_outside_person_mask", []) == (["right_index"] if case == "background" else [])
+
+
 @pytest.mark.parametrize("case", ["exclusive", "shared", "outside_detection", "trimmed", "nonfinite"])
 def test_foot_conflict_requires_two_distinct_masks_at_the_same_native_pixels(tmp_path, case):
     from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import _mark_foot_mask_conflicts

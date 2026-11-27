@@ -21,7 +21,7 @@ from toposync.runtime.pipelines.image_geometry import image_geometry
 from toposync_ext_cameras.pipelines.pointing import (
     PointingTargetRuntime, _check_image_axes, _current_gesture_arm,
 )
-from toposync_ext_cameras.processing.person_pointing import align_pose, pointing_ray, select_target
+from toposync_ext_cameras.processing.person_pointing import aligned_pointing_ray, align_pose, pointing_ray, select_target
 from test_metric_camera import known_camera
 from test_person_ground import mapping_config
 from toposync_ext_cameras.pipelines.postprocess import _parse_mapping_control_point_sets_from_props
@@ -93,6 +93,150 @@ def scene(scale=1.7):
         },
     }
     return camera, pose, ground
+
+
+def sightline_scene():
+    camera, pose, ground = scene()
+    for i, name, point in [
+        (7, "left_ear", (-0.08, 1.65, 0)), (8, "right_ear", (0.08, 1.65, 0)),
+        (20, "right_index", (0.96, 1.40, 0)),
+    ]:
+        pose["metadata"]["relative_landmarks_3d"]["positions"][i] = (
+            np.asarray(camera.world_to_camera) @ (np.asarray(point) - [0, 0.92, 0]) / 1.7
+        ).tolist()
+        pose["landmarks"].append({
+            "index": i, "name": name, "position": camera.project(point), "model_score": 0.95,
+            "visibility": "unknown", "provenance": "image_estimate",
+        })
+    return camera, pose, ground
+
+
+def sightline_pixels():
+    pixels = np.indices((240, 320))[1].astype(np.uint8)
+    return Artifact("frame", pixels, metadata={"image_geometry": image_geometry(320, 240, {"capture_instance": "sightline", "generation": 1, "sequence": 1})})
+
+
+def test_head_index_uses_extended_arm_and_keeps_auxiliary_points_out_of_fit():
+    camera, pose, ground = sightline_scene()
+    args = camera, pose, ground, 0.65, 0.02, "auto"
+    side, tip, axis, alignment = aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())
+    forearm_side, wrist, forearm, baseline = aligned_pointing_ray(*args, "forearm")
+    assert side == forearm_side == "right"
+    np.testing.assert_allclose(tip, [0.96, 1.40, 0], atol=1e-8)
+    expected = tip - [0, 1.65, 0]
+    np.testing.assert_allclose(axis, expected / np.linalg.norm(expected), atol=1e-8)
+    assert not np.allclose(tip, wrist) and not np.allclose(axis, forearm)
+    assert alignment["scale"] == baseline["scale"]
+    assert alignment["root_camera_meters"] == baseline["root_camera_meters"]
+    assert alignment["origin_uncertainty_meters"] >= baseline["origin_uncertainty_meters"]
+    target = Composition(id="map", name="Map", elements=[volume()])
+    assert select_target(target, tip, axis, 12, alignment["origin_uncertainty_meters"], 20)["selected_entity_id"] == "target"
+
+
+def test_left_fingertip_uncertainty_agrees_with_independent_support_perturbations():
+    camera, pose, ground = sightline_scene()
+    # The left arm reaches away from the camera. The fingertip is more sensitive
+    # to the support measurements than either wrist for this geometry.
+    points = pose["metadata"]["relative_landmarks_3d"]["positions"]
+    tip = next(p for p in pose["landmarks"] if p["index"] == 20)
+    tip.update(index=19, name="left_index")
+    for index, reach in ((13, 1), (15, 2), (19, 2.6)):
+        point = (-0.22, 1.394 - 0.10 * reach, -0.28 * reach)
+        points[index] = (
+            np.asarray(camera.world_to_camera) @ (np.asarray(point) - [0, 0.92, 0]) / 1.7
+        ).tolist()
+        next(p for p in pose["landmarks"] if p["index"] == index)["position"] = camera.project(point)
+
+    def ray(support, method):
+        return aligned_pointing_ray(camera, pose, support, 0.65, 0.02, "auto", method, "left", pose_artifact=sightline_pixels())
+
+    with pytest.raises(ValueError, match="pointing_arm_ambiguous"):
+        aligned_pointing_ray(camera, pose, ground, 0.65, 0.02, "auto", "head_index")
+    side, origin, _, alignment = ray(ground, "head_index")
+    assert side == "left"
+    bound = 0.
+    for foot in ground["feet"]:
+        columns = []
+        for axis in range(3):
+            perturbed = deepcopy(ground)
+            perturbed["feet"][foot]["position"][axis] += 1e-5
+            columns.append((ray(perturbed, "head_index")[1] - origin) / 1e-5)
+        bound += np.linalg.norm(np.column_stack(columns), ord=2) * ground["feet"][foot]["uncertainty_radius_meters"]
+    assert alignment["origin_uncertainty_meters"] == pytest.approx(bound, abs=1e-8)
+    assert bound > ray(ground, "forearm")[3]["origin_uncertainty_meters"]
+
+
+def test_head_index_requires_observable_pixels_at_each_auxiliary_landmark():
+    camera, pose, ground = sightline_scene()
+    args = camera, pose, ground, 0.65, 0.02, "right", "head_index"
+    with pytest.raises(ValueError, match="head_index_pixels_required"):
+        aligned_pointing_ray(*args)
+    for landmark in (p for p in pose["landmarks"] if p["index"] in (7, 8, 20)):
+        frame = sightline_pixels()
+        x, y = np.rint(np.asarray(landmark["position"]) * [319, 239]).astype(int)
+        frame.data[y - 2:y + 3, x - 2:x + 3] = 42
+        with pytest.raises(ValueError, match="head_index_pixels_indistinguishable"):
+            aligned_pointing_ray(*args, pose_artifact=frame)
+
+
+def test_head_index_mask_conflict_only_applies_to_the_selected_evidence():
+    camera, pose, ground = sightline_scene()
+    args = camera, pose, ground, 0.65, 0.02, "right"
+    pose["metadata"]["landmarks_outside_person_mask"] = ["left_index"]
+    assert aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())[0] == "right"
+    pose["metadata"]["landmarks_outside_person_mask"] = ["right_index"]
+    with pytest.raises(ValueError, match="head_index_outside_person_mask"):
+        aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())
+    assert aligned_pointing_ray(*args, "forearm")[0] == "right"
+
+
+@pytest.mark.parametrize("issue,reason", [
+    ("ear_missing", "head_index_landmarks_required"),
+    ("tip_occluded", "head_index_landmarks_required"),
+    ("tip_weak", "head_index_landmarks_required"),
+    ("left_tip", "head_index_landmarks_required"),
+    ("reprojection", "head_index_reprojection_inconsistent"),
+    ("duplicate", "duplicate_pose_landmark"),
+    ("identity", "pose_landmark_identity_mismatch"),
+    ("at_wrist", "head_index_geometry_inconsistent"),
+    ("wide_ears", "head_index_geometry_inconsistent"),
+    ("detached_head", "head_index_geometry_inconsistent"),
+])
+def test_head_index_abstains_on_bad_auxiliary_evidence_without_affecting_forearm(issue, reason):
+    camera, pose, ground = sightline_scene()
+    landmarks = pose["landmarks"]
+    tip = next(p for p in landmarks if p["index"] == 20)
+    if issue == "ear_missing":
+        landmarks.remove(next(p for p in landmarks if p["index"] == 7))
+    elif issue == "tip_occluded":
+        tip["visibility"] = "occluded"
+    elif issue == "tip_weak":
+        tip["model_score"] = 0.64
+    elif issue == "left_tip":
+        tip.update(index=19, name="left_index")
+    elif issue == "reprojection":
+        tip["position"] = [0.05, 0.05]
+    elif issue == "duplicate":
+        landmarks.append(deepcopy(tip))
+    elif issue == "identity":
+        tip["name"] = "right_wrist"
+    elif issue in ("wide_ears", "detached_head"):
+        points = pose["metadata"]["relative_landmarks_3d"]["positions"]
+        for ear in (p for p in landmarks if p["index"] in (7, 8)):
+            sign = -1 if ear["index"] == 7 else 1
+            xyz = (sign * 0.4, 1.65, 0) if issue == "wide_ears" else (sign * 0.08, 2.05, 0)
+            points[ear["index"]] = (
+                np.asarray(camera.world_to_camera) @ (np.asarray(xyz) - [0, 0.92, 0]) / 1.7
+            ).tolist()
+            ear["position"] = camera.project(xyz)
+    else:
+        points = pose["metadata"]["relative_landmarks_3d"]["positions"]
+        points[20] = points[16]
+        tip["position"] = next(p["position"] for p in landmarks if p["index"] == 16)
+    args = camera, pose, ground, 0.65, 0.02, "right"
+    with pytest.raises(ValueError, match=reason):
+        aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())
+    assert aligned_pointing_ray(*args, "forearm")[0] == "right"
 
 
 def volume(identifier="target", x=2.0, z=0.0):

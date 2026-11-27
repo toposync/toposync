@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from .metric_camera import MetricCamera, image_ray_camera
-from .pose_evidence import foot_mask_conflicts
+from .pose_evidence import foot_mask_conflicts, has_pixel_contrast
 
 
 def vector(value, size=3):
@@ -20,49 +20,8 @@ def vector(value, size=3):
     return result
 
 
-def align_pose(
-    camera: MetricCamera, pose: dict, ground: dict, threshold: float, error_limit: float
-):
-    """Solve camera translation and positive uniform scale, not a rigid-pose PnP.
-
-    For each undistorted ray r: (I-rr') (translation + scale*q) = 0.
-    Support midpoints fix scale only conditional on the stationary-floor hypothesis.
-    Monocular reprojection cannot prove physical contact or rule out global elevation.
-    Rotation comes from the calibrated camera, never from an arbitrary fit.
-    """
-    metadata = pose.get("metadata")
-    relative = metadata.get("relative_landmarks_3d") if isinstance(metadata, dict) else None
-    if not isinstance(relative, dict):
-        raise ValueError("supported_image_3d_pose_required")
-    if (
-        pose.get("skeleton_id") != "mediapipe_pose_33"
-        or relative.get("reference") != "hip_center_camera_axes"
-        or relative.get("axes") != "x_right_y_down_z_away"
-        or relative.get("units") != "model_meters"
-        or relative.get("provenance") != "image_estimate"
-        or pose.get("landmark_reference") != "stream_image"
-        or pose.get("landmark_units") != "image_fraction"
-    ):
-        raise ValueError("supported_image_3d_pose_required")
-    positions = relative.get("positions")
-    if not isinstance(positions, list) or len(positions) != 33:
-        raise ValueError("supported_image_3d_pose_required")
+def _landmark_pairs(pose, positions, names_by_index, threshold, conflicts=()):
     points, images = {}, {}
-    names_by_index = {
-        11: "left_shoulder",
-        12: "right_shoulder",
-        13: "left_elbow",
-        14: "right_elbow",
-        15: "left_wrist",
-        16: "right_wrist",
-        23: "left_hip",
-        24: "right_hip",
-        29: "left_heel",
-        30: "right_heel",
-        31: "left_foot_index",
-        32: "right_foot_index",
-    }
-    conflicts = foot_mask_conflicts(pose)
     for landmark in pose.get("landmarks", []):
         if not isinstance(landmark, dict):
             continue
@@ -96,6 +55,53 @@ def align_pose(
         if name in points:
             raise ValueError("duplicate_pose_landmark")
         points[name], images[name] = point, image
+    return points, images
+
+
+def _fit_pose(
+    camera: MetricCamera, pose: dict, ground: dict, threshold: float, error_limit: float
+):
+    """Solve camera translation and positive uniform scale, not a rigid-pose PnP.
+
+    For each undistorted ray r: (I-rr') (translation + scale*q) = 0.
+    Support midpoints fix scale only conditional on the stationary-floor hypothesis.
+    Monocular reprojection cannot prove physical contact or rule out global elevation.
+    Rotation comes from the calibrated camera, never from an arbitrary fit.
+    """
+    metadata = pose.get("metadata")
+    relative = metadata.get("relative_landmarks_3d") if isinstance(metadata, dict) else None
+    if not isinstance(relative, dict):
+        raise ValueError("supported_image_3d_pose_required")
+    if (
+        pose.get("skeleton_id") != "mediapipe_pose_33"
+        or relative.get("reference") != "hip_center_camera_axes"
+        or relative.get("axes") != "x_right_y_down_z_away"
+        or relative.get("units") != "model_meters"
+        or relative.get("provenance") != "image_estimate"
+        or pose.get("landmark_reference") != "stream_image"
+        or pose.get("landmark_units") != "image_fraction"
+    ):
+        raise ValueError("supported_image_3d_pose_required")
+    positions = relative.get("positions")
+    if not isinstance(positions, list) or len(positions) != 33:
+        raise ValueError("supported_image_3d_pose_required")
+    names_by_index = {
+        11: "left_shoulder",
+        12: "right_shoulder",
+        13: "left_elbow",
+        14: "right_elbow",
+        15: "left_wrist",
+        16: "right_wrist",
+        23: "left_hip",
+        24: "right_hip",
+        29: "left_heel",
+        30: "right_heel",
+        31: "left_foot_index",
+        32: "right_foot_index",
+    }
+    points, images = _landmark_pairs(
+        pose, positions, names_by_index, threshold, foot_mask_conflicts(pose)
+    )
     torso = ("left_hip", "right_hip", "left_shoulder", "right_shoulder")
     if not all(name in points for name in torso):
         raise ValueError("torso_image_evidence_required")
@@ -168,20 +174,22 @@ def align_pose(
     # Propagate bounded metric-anchor perturbations through the actual fit.
     # This does not calibrate model error; the angular cone remains heuristic.
     inverse = np.linalg.pinv(matrix)
-    origin_radius = max(v[2] for v in supports)
-    for name in ("left_wrist", "right_wrist"):
-        if name not in points:
-            continue
-        sensitivity = rotation.T @ np.column_stack((np.eye(3), points[name])) @ inverse
-        bound = sum(
+
+    def support_error_at(point):
+        sensitivity = rotation.T @ np.column_stack((np.eye(3), point)) @ inverse
+        return sum(
             np.linalg.norm(sensitivity[:, 3 * (len(points) + i) : 3 * (len(points) + i + 1)], ord=2)
             * support[2]
             for i, support in enumerate(supports)
         )
-        origin_radius = max(origin_radius, float(bound))
+
+    origin_radius = max(v[2] for v in supports)
+    for name in ("left_wrist", "right_wrist"):
+        if name in points:
+            origin_radius = max(origin_radius, float(support_error_at(points[name])))
     if origin_radius > 0.75:
         raise ValueError("metric_pose_origin_ambiguous")
-    return world, {
+    alignment = {
         "method": "image_rays_and_current_metric_support",
         "scale": scale,
         "root_camera_meters": translation.tolist(),
@@ -197,6 +205,13 @@ def align_pose(
         "metric_accuracy_qualified": False,
         "global_elevation_ambiguity_resolved": False,
     }
+
+    return world, alignment, support_error_at
+
+
+def align_pose(camera: MetricCamera, pose: dict, ground: dict, threshold: float, error_limit: float):
+    world, alignment, _ = _fit_pose(camera, pose, ground, threshold, error_limit)
+    return world, alignment
 
 
 def pointing_ray(world: dict, side: str, *, preferred_side: str | None = None):
@@ -220,6 +235,67 @@ def pointing_ray(world: dict, side: str, *, preferred_side: str | None = None):
     if len(candidates) != 1:
         raise ValueError("pointing_arm_ambiguous" if candidates else "extended_arm_required")
     return candidates[0]
+
+
+def aligned_pointing_ray(
+    camera, pose, ground, threshold, error_limit, arm, method, preferred_side=None, *, pose_artifact=None
+):
+    world, alignment, support_error_at = _fit_pose(camera, pose, ground, threshold, error_limit)
+    side, wrist, forearm_direction = pointing_ray(world, arm, preferred_side=preferred_side)
+    if method == "forearm":
+        return side, wrist, forearm_direction, alignment
+    if method != "head_index":
+        raise ValueError("unsupported_pointing_method")
+
+    index = f"{side}_index"
+    required = {7: "left_ear", 8: "right_ear", (19 if side == "left" else 20): index}
+    positions = pose["metadata"]["relative_landmarks_3d"]["positions"]
+    points, images = _landmark_pairs(pose, positions, required, threshold)
+    if len(points) != len(required):
+        raise ValueError("head_index_landmarks_required")
+
+    # These three landmarks must explain their own pixels under the existing fit.
+    # They never contribute equations to the body or floor alignment.
+    rotation = np.asarray(camera.world_to_camera)
+    translation = np.asarray(alignment["root_camera_meters"])
+    for name, point in points.items():
+        mapped = camera.camera_center + rotation.T @ (translation + alignment["scale"] * point)
+        projected = camera.project(tuple(mapped))
+        error = math.dist(projected, images[name]) if projected is not None else math.inf
+        if not error <= error_limit:
+            raise ValueError("head_index_reprojection_inconsistent")
+        alignment["maximum_reprojection_error"] = max(alignment["maximum_reprojection_error"], error)
+        world[name] = mapped
+    head = (world["left_ear"] + world["right_ear"]) / 2
+    direction = world[index] - head
+    length = np.linalg.norm(direction)
+    forearm_length = np.linalg.norm(wrist - world[f"{side}_elbow"])
+    shoulders = (world["left_shoulder"] + world["right_shoulder"]) / 2
+    hips = (world["left_hip"] + world["right_hip"]) / 2
+    shoulder_width = np.linalg.norm(world["left_shoulder"] - world["right_shoulder"])
+    if (
+        not 1e-6 < np.linalg.norm(world["left_ear"] - world["right_ear"]) <= shoulder_width
+        or np.linalg.norm(head - shoulders) > np.linalg.norm(shoulders - hips)
+        or not 1e-6 < np.linalg.norm(world[index] - wrist) <= forearm_length
+        or length < forearm_length
+    ):
+        raise ValueError("head_index_geometry_inconsistent")
+    if pose_artifact is None:
+        raise ValueError("head_index_pixels_required")
+    for image in images.values():
+        contrast = has_pixel_contrast(pose_artifact, image, image)
+        if contrast is None:
+            raise ValueError("head_index_pixels_required")
+        if not contrast:
+            raise ValueError("head_index_pixels_indistinguishable")
+    excluded = pose["metadata"].get("landmarks_outside_person_mask")
+    if isinstance(excluded, list) and any(name in excluded for name in points):
+        raise ValueError("head_index_outside_person_mask")
+    radius = max(alignment["origin_uncertainty_meters"], float(support_error_at(points[index])))
+    if radius > 0.75:
+        raise ValueError("metric_pose_origin_ambiguous")
+    alignment["origin_uncertainty_meters"] = radius
+    return side, world[index], direction / length, alignment
 
 
 def _rotation_y(angle):

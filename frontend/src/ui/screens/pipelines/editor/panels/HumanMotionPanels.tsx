@@ -105,6 +105,13 @@ export function PointingConfigCard({ config, onUpdateConfig, showAdvanced }: Pro
         <option value="right">{t(`${prefix}arm_right`)}</option>
       </select>
     </label>
+    <label className="pipelinesLabel"><span>{t(`${prefix}ray_method`)}</span>
+      <select className="pipelinesSelect" value={String(config.ray_method ?? "forearm")} onChange={event => set("ray_method", event.target.value)}>
+        <option value="forearm">{t(`${prefix}ray_forearm`)}</option>
+        <option value="head_index">{t(`${prefix}ray_head_index`)}</option>
+      </select>
+    </label>
+    {config.ray_method === "head_index" && <p className="pipelinesStepHint">{t(`${prefix}head_index_hint`)}</p>}
     <NumberField label={t(`${prefix}pointing_distance`)} value={Number(config.maximum_distance_meters ?? 20)} minimum={.1} maximum={100} step={1} onChange={value => set("maximum_distance_meters", value)} />
     <p className="pipelinesStepHint">{t(`${prefix}pointing_limits`)}</p>
     {showAdvanced && <>

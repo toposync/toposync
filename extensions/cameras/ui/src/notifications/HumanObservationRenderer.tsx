@@ -77,7 +77,7 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         <p className="cardMeta">{t("ext.cameras.human.foot_provenance_legend")}</p>
         <p className="cardMeta">{t("ext.cameras.human.uncertainty")}</p>
         <h4>{t("ext.cameras.human.pointing")}</h4>
-        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || pointingReason === "map_geometry_incomplete"
+        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || pointingReason === "map_geometry_incomplete" || pointingReason.startsWith("head_index_")
           ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
           : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
         {model.pointing.selected ? <p>{t("ext.cameras.human.selected")}: {model.pointing.selected}</p> : null}
@@ -89,6 +89,7 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         </> : null}
         {ray ? <>
           <dl>
+            {ray.method && <><dt>{t("ext.cameras.human.ray_method")}</dt><dd>{t(`ext.cameras.human.ray_${ray.method}`)}</dd></>}
             <dt>{t("ext.cameras.human.ray_origin")}</dt><dd>{ray.origin.map((value) => value.toFixed(3)).join(", ")}</dd>
             <dt>{t("ext.cameras.human.ray_direction")}</dt><dd>{ray.direction.map((value) => value.toFixed(3)).join(", ")}</dd>
           </dl>

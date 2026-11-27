@@ -53,7 +53,7 @@ export type HumanObservation = {
     selected: string | null;
     mapRevision: string | null;
     candidates: { id: string; distance: number | null; occlusion: string }[];
-    ray: { origin: Position; direction: Position; length: number | null; halfAngle: number; radius: number } | null;
+    ray: { method: "forearm" | "head_index" | null; origin: Position; direction: Position; length: number | null; halfAngle: number; radius: number } | null;
   };
 };
 
@@ -271,7 +271,8 @@ export function readHumanObservation(notification: Notification, now: number, co
     && finite(uncertainty.half_angle_degrees) && uncertainty.half_angle_degrees >= 5 && uncertainty.half_angle_degrees <= 30
     && finite(uncertainty.origin_radius_meters) && uncertainty.origin_radius_meters >= 0 && uncertainty.origin_radius_meters <= 0.75
     && lengths.every((value) => value <= 100)) {
-    result.pointing.ray = { origin, direction, length: lengths.length ? Math.max(...lengths) : null,
+    const method = pointing.ray_method === undefined ? "forearm" : pointing.ray_method;
+    result.pointing.ray = { method: method === "forearm" || method === "head_index" ? method : null, origin, direction, length: lengths.length ? Math.max(...lengths) : null,
       halfAngle: uncertainty.half_angle_degrees, radius: uncertainty.origin_radius_meters };
   }
   return result;

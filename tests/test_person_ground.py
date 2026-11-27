@@ -985,3 +985,29 @@ def test_competing_person_mask_prevents_new_foot_support(history):
             await runtime.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_conflicting_heel_does_not_lower_the_other_foot_support_reference():
+    camera = known_camera()
+    pose = person_pose()
+    relative = pose["metadata"]["relative_landmarks_3d"]["positions"]
+    lower = np.asarray(camera.world_to_camera) @ [0.0, -0.35, 0.0]
+    relative[29] = (np.asarray(relative[29]) + lower).tolist()
+
+    def estimate():
+        return estimate_body_and_feet(camera, pose, PersonGroundConfig(), relative_axes_validated=True)["feet"]
+
+    assert estimate()["right"]["reason"] == "foot_above_other_support"
+    pose["metadata"]["foot_mask_conflicts"] = ["left_heel"]
+    feet = estimate()
+    assert feet["left"]["reason"] == "foot_landmark_mask_conflict"
+    assert feet["right"]["support_consistency"] == "relative_3d_compatible"
+
+    # The unflagged toe can still contradict a proposed support on the other side.
+    toe = np.asarray(relative[31])
+    relative[31] = (toe + lower).tolist()
+    assert estimate()["right"]["reason"] == "foot_above_other_support"
+
+    # An elevated unflagged endpoint also rules out retaining its own stationary sole.
+    relative[31] = (toe - lower).tolist()
+    assert estimate()["left"]["reason"] == "foot_above_other_support"

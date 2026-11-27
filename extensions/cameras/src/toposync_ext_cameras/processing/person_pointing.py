@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .metric_camera import MetricCamera, image_ray_camera
+from .pose_evidence import foot_mask_conflicts
 
 
 def vector(value, size=3):
@@ -61,6 +62,7 @@ def align_pose(
         31: "left_foot_index",
         32: "right_foot_index",
     }
+    conflicts = foot_mask_conflicts(pose)
     for landmark in pose.get("landmarks", []):
         if not isinstance(landmark, dict):
             continue
@@ -81,6 +83,8 @@ def align_pose(
             continue
         if landmark.get("name") != names_by_index[index]:
             raise ValueError("pose_landmark_identity_mismatch")
+        if names_by_index[index] in conflicts:
+            continue
         try:
             image = vector(landmark.get("position"), 2)
             point = vector(positions[index])

@@ -737,3 +737,24 @@ def test_uncertain_origin_can_reach_end_of_a_wall_centered_behind_the_wrist():
     result = select_target(*args, .12, 20)
     assert result["status"] == "ambiguous"
     assert result["selected_entity_id"] is None
+
+
+def test_competing_foot_mask_excludes_only_that_landmark_from_metric_alignment():
+    camera, pose, ground = scene()
+    toe = next(p for p in pose["landmarks"] if p["name"] == "left_foot_index")
+    toe["position"] = [0.8, 0.25]
+    pose["metadata"]["foot_mask_conflicts"] = ["left_foot_index"]
+    expected = {**pose, "landmarks": [p for p in pose["landmarks"] if p is not toe]}
+    reference, alignment = align_pose(camera, expected, ground, 0.65, 0.02)
+
+    world, actual = align_pose(camera, pose, ground, 0.65, 0.02)
+    assert actual == alignment
+    assert actual["support_count"] == 1
+    assert world.keys() == reference.keys()
+    for name, position in reference.items():
+        np.testing.assert_allclose(world[name], position)
+    assert toe["position"] == [0.8, 0.25]
+
+    del ground["feet"]["right"]
+    with pytest.raises(ValueError, match="current_stationary_metric_support_required"):
+        align_pose(camera, pose, ground, 0.65, 0.02)

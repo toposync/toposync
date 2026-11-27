@@ -22,6 +22,7 @@ from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness, 
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 
 from ..processing.metric_camera import MetricCamera, validate_pose_image_axes
+from ..processing.pose_evidence import foot_mask_conflicts
 from .postprocess import CameraMappingConfig, CameraMappingRuntime
 
 
@@ -91,17 +92,6 @@ def _landmarks(pose: dict, threshold: float) -> dict[str, tuple[float, float]]:
     return result
 
 
-def _foot_mask_conflicts(pose):
-    metadata = pose.get("metadata")
-    names = metadata.get("foot_mask_conflicts") if isinstance(metadata, dict) else None
-    if pose.get("skeleton_id") != "mediapipe_pose_33" or not isinstance(names, list):
-        return set()
-    return {
-        name for name in ("left_heel", "right_heel", "left_foot_index", "right_foot_index")
-        if name in names
-    }
-
-
 def _pose_matches_subject(pose: dict, packet: Packet, actor: str, source: str) -> bool:
     # Explicit identity is authoritative. A conflicting value must not be
     # rescued by a legacy metadata/tracklet fallback from another camera.
@@ -122,7 +112,7 @@ def _pose_matches_subject(pose: dict, packet: Packet, actor: str, source: str) -
     return bool(tracklet and pose.get("tracking_id") == tracklet)
 
 
-def _relative_support_geometry(camera: MetricCamera, pose: dict, visible: dict):
+def _relative_support_geometry(camera: MetricCamera, pose: dict, visible: dict, conflicts: set[str]):
     """Reject incompatible posture/support, without claiming physical contact.
 
     Scale-free checks use camera-aligned image-model geometry. They cannot
@@ -189,16 +179,18 @@ def _relative_support_geometry(camera: MetricCamera, pose: dict, visible: dict):
     for side in ("left", "right"):
         names = (f"{side}_heel", f"{side}_foot_index")
         if all(name in world for name in names):
-            heights[side] = [float(world[name][1]) for name in names]
-    lowest = min((min(h) for h in heights.values()), default=0.0)
+            # A disputed landmark cannot be the height reference for either foot.
+            heights[side] = [float(world[name][1]) for name in names if name not in conflicts]
+    lowest = min((height for pair in heights.values() for height in pair), default=0.0)
     support = {}
     for side, values in heights.items():
-        if min(values) - lowest > 0.20 * torso_length:
+        if values and min(values) - lowest > 0.20 * torso_length:
             support[side] = "foot_above_other_support"
-        elif abs(values[0] - values[1]) > 0.12 * torso_length:
-            support[side] = "heel_toe_contact_inconsistent"
-        else:
-            support[side] = "relative_3d_compatible"
+        elif len(values) == 2:
+            if abs(values[0] - values[1]) > 0.12 * torso_length:
+                support[side] = "heel_toe_contact_inconsistent"
+            else:
+                support[side] = "relative_3d_compatible"
     return support, None
 
 
@@ -210,10 +202,11 @@ def estimate_body_and_feet(
     relative_axes_validated: bool = False,
 ) -> dict:
     points = _landmarks(pose, config.minimum_model_score)
+    conflicts = foot_mask_conflicts(pose)
     support, posture_reason = (
-        _relative_support_geometry(camera, pose, points) if relative_axes_validated else ({}, None)
+        _relative_support_geometry(camera, pose, points, conflicts)
+        if relative_axes_validated else ({}, None)
     )
-    conflicts = _foot_mask_conflicts(pose)
     feet = {}
     for side in ("left", "right"):
         foot = {
@@ -622,7 +615,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
         visible = {}
         if self.config.complete_hidden_feet and body_position is not None:
             visible = _landmarks(poses[0], self.config.minimum_model_score)
-            for name in _foot_mask_conflicts(poses[0]):
+            for name in foot_mask_conflicts(poses[0]):
                 visible.pop(name, None)
             torso_reference = _torso_motion_reference(camera, visible, self.config)
         image_feet = {}

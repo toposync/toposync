@@ -539,15 +539,26 @@ class IdentityStore:
         if not identifiers:
             return decision
         placeholders = ",".join("?" for _ in identifiers)
-        existing = {row[0] for row in self._connection.execute(
-            f"SELECT id FROM identity WHERE id IN ({placeholders})", tuple(identifiers),
-        )}
-        if existing == identifiers:
+        # An unassigned visit can suggest a profile without owning an observation
+        # attached to it. Follow only the IDs in this decision, including legacy merges.
+        active = dict(self._connection.execute(
+            f"WITH RECURSIVE chain(original,id,merged_into) AS ("
+            f"SELECT id,id,merged_into FROM identity WHERE id IN ({placeholders}) "
+            "UNION SELECT c.original,i.id,i.merged_into FROM chain c "
+            "JOIN identity i ON i.id=c.merged_into) "
+            "SELECT original,id FROM chain WHERE merged_into IS NULL AND (original IS ? OR NOT EXISTS ("
+            "SELECT 1 FROM rejection r WHERE r.occurrence_id=? AND r.identity_id=chain.id))",
+            (*identifiers, decision.identity_id if decision.provenance == "human" else None, decision.occurrence_id),
+        ))
+        if len(active) == len(identifiers) and all(key == value for key, value in active.items()):
             return decision
-        remaining = tuple(item for item in decision.candidate_ids if item in existing)
-        # Consecutive undos must also invalidate consumers of the intermediate decision.
-        updates = {"candidate_ids": remaining, "revision": decision.revision + len(identifiers - existing)}
-        if (decision.identity_id is not None and decision.identity_id not in existing) or decision.status == "suggested":
+        remaining = tuple(dict.fromkeys(active[item] for item in decision.candidate_ids if item in active))
+        updates = {
+            "candidate_ids": remaining,
+            "identity_id": active.get(decision.identity_id),
+            "revision": decision.revision + len(identifiers - active.keys()),
+        }
+        if (decision.identity_id is not None and decision.identity_id not in active) or decision.status == "suggested":
             updates.update(identity_id=None, provenance="none", status="suggested" if remaining else "unknown",
                            reason="confirmation_required" if remaining else "no_match")
         return decision.model_copy(update=updates)
@@ -1961,6 +1972,10 @@ class IdentityStore:
                     current = self.decision(occurrence_id)
                     if current is None or identity["id"] not in current.candidate_ids:
                         raise IdentityConflict("suggestion changed; reload before reviewing")
+            affected = {row["occurrence_id"] for row in observations}
+            before_rejection = {
+                key: self._stored_decision(key) for key in affected
+            } if action == "reject" else {}
             for row in observations:
                 if identity and identity["species"] != row["species"]:
                     raise ValueError("identity species does not match observation")
@@ -2004,10 +2019,8 @@ class IdentityStore:
                         "UPDATE observation SET identity_id=NULL,confirmed=1,reference=0 WHERE occurrence_id=? AND identity_id=?",
                         (row["occurrence_id"], identity["id"]),
                     )
-            affected = {row["occurrence_id"] for row in observations}
             if action == "reject":
-                for occurrence_id in affected:
-                    current = self._stored_decision(occurrence_id)
+                for occurrence_id, current in before_rejection.items():
                     rejected = identity["id"]
                     if not current or (current.identity_id != rejected and rejected not in current.candidate_ids):
                         continue
@@ -2062,6 +2075,11 @@ class IdentityStore:
                 "INSERT OR IGNORE INTO rejection SELECT occurrence_id,? FROM rejection WHERE identity_id=?",
                 (target["id"], source["id"]),
             )
+            connection.execute(
+                "UPDATE observation SET identity_id=NULL WHERE identity_id=? AND confirmed=0 "
+                "AND occurrence_id IN (SELECT occurrence_id FROM rejection WHERE identity_id=?)",
+                (target["id"], target["id"]),
+            )
             for occurrence_id in affected:
                 current = self._stored_decision(occurrence_id)
                 if current is None:
@@ -2081,7 +2099,10 @@ class IdentityStore:
                             )
                         ),
                         "revision": current.revision + 1,
-                        "gallery_revision": revision,
+                        # Merging profiles does not re-evaluate a stale prediction.
+                        "gallery_revision": current.gallery_revision
+                        if current.provenance != "human" and current.gallery_revision != revision - 1
+                        else revision,
                     }
                 )
                 connection.execute(
@@ -2196,7 +2217,9 @@ class IdentityStore:
                         if later_photos or latest.reason == "partially_reviewed":
                             restored = restored.for_new_frame()
                         restored_revision = expected_revision + 1
-                        if undo_rejection and restored.gallery_revision != row["revision"] - 1:
+                        if (undo_rejection or (row["action"] == "merge" and restored.provenance != "human")) and (
+                            restored.gallery_revision != row["revision"] - 1
+                        ):
                             restored_revision = restored.gallery_revision
                         restored = restored.model_copy(
                             update={

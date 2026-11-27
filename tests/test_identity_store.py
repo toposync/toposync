@@ -618,6 +618,88 @@ def test_negative_candidate_feedback_allows_a_different_identity(store):
     assert next_frame.identity_id == second and next_frame.provenance == "automatic"
 
 
+@pytest.mark.parametrize("expired", [False, True])
+def test_merge_and_undo_preserve_eligibility_of_automatic_decisions(store, expired):
+    source, _, _ = enroll(store, name="Bo", species="dog")
+    target, _, _ = enroll(store, name="Sunny", species="dog", event="other",
+                          vector=[0, 1] + [0] * 14)
+    recognition = policy("dog")
+    store.register_policy(recognition)
+    initial = store.observe(evidence("visit", species="dog"), recognition)
+    assert initial.identity_id == source
+    if expired:
+        curate(store, "create", {"name": "Another dog", "species": "dog"})
+
+    def assert_consumer(expected_identity):
+        current = store.decision("visit")
+        assert current.identity_id == expected_identity and current.provenance == "automatic"
+        consumed = store.validated_decision(
+            "visit", decision_revision=current.revision, observed_at=1, max_age_seconds=2
+        )
+        if expired:
+            assert consumed is None
+            assert current.gallery_revision == initial.gallery_revision
+        else:
+            assert consumed == current
+
+    assert_consumer(source)
+    operation = curate(store, "merge", {"source_id": source, "target_id": target})
+    assert_consumer(target)
+    store.undo(operation["operation_id"], expected_revision=store.revision)
+    assert_consumer(source)
+
+
+def test_suggestions_follow_profile_merges_and_undo_after_restart(store, tmp_path):
+    source, _, _ = enroll(store, name="Bo", species="dog")
+    middle, _, _ = enroll(store, name="Sunny", species="dog", event="other",
+                          vector=[0.8, 0.6] + [0] * 14)
+    target, _, _ = enroll(store, name="Major", species="dog", event="third",
+                          vector=[0, 1] + [0] * 14)
+    sample = evidence("unassigned", species="dog")
+    recognition = policy("dog", automatic=False)
+    initial = store.observe(sample, recognition)
+    store.close_occurrence(sample.occurrence_id)
+    assert initial.candidate_ids == (source, middle)
+    first = curate(store, "merge", {"source_id": source, "target_id": middle})
+    second = curate(store, "merge", {"source_id": middle, "target_id": target})
+    reopened = IdentityStore(tmp_path, scope=store.scope)
+    try:
+        for expected, operation in [((target,), second), ((middle,), first), ((source, middle), None)]:
+            current = reopened.decision(sample.occurrence_id)
+            assert current.candidate_ids == expected
+            assert current.status == "suggested" and current.identity_id is None
+            assert current.gallery_revision == initial.gallery_revision
+            assert reopened.observe(sample, recognition) == current
+            if operation:
+                reopened.undo(operation["operation_id"], expected_revision=reopened.revision)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("reject_source", [False, True])
+@pytest.mark.parametrize("automatic", [False, True])
+def test_merge_honors_rejected_alias_without_promoting_another_candidate(store, reject_source, automatic):
+    first, _, _ = enroll(store)
+    second, _, _ = enroll(store, name="Bruno", event="B", vector=[0.8, 0.6] + [0] * 14)
+    initial = store.observe(evidence("visit"), policy(automatic=automatic))
+    assert initial.candidate_ids == (first, second)
+    curate(store, "reject", {"identity_id": second, "observation_ids": [initial.observation_id]})
+    before = store.decision("visit")
+    source, target = (second, first) if reject_source else (first, second)
+    merge = curate(store, "merge", {"source_id": source, "target_id": target})
+    current = store.decision("visit")
+    assert current.status == "unknown" and not current.candidate_ids and current.identity_id is None
+    assert store.occurrence_details("visit")["observations"][0]["identity_id"] is None
+    with pytest.raises(IdentityConflict, match="suggestion changed"):
+        curate(store, "identify", {"identity_id": target, "observation_ids": [initial.observation_id],
+                                   "require_current_suggestion": True})
+    store.undo(merge["operation_id"], expected_revision=store.revision)
+    restored = store.decision("visit")
+    assert (restored.status, restored.candidate_ids, restored.identity_id) == (
+        before.status, before.candidate_ids, before.identity_id
+    )
+
+
 def test_merge_preserves_automatic_provenance_and_can_be_undone(store):
     first, _, _ = enroll(store)
     second, _, _ = enroll(store, name="Bruno", event="other-reference", vector=[0, 1] + [0] * 14)

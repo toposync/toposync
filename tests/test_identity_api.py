@@ -975,6 +975,46 @@ def test_profile_only_adds_retained_photos_as_references(client):
     assert {item["id"] for item in gallery.observations(identity_id=identity) if item["reference"]} == {photo}
 
 
+def test_closed_notification_can_confirm_a_merged_suggestion_and_undo_in_order(client):
+    from test_identity_store import enroll, evidence, policy
+    from toposync_ext_vision.identity.store import IdentityStore
+
+    base = "/api/vision/identities"
+    gallery = IdentityStore(client.app.state.config_store.paths.data_dir / "identities", scope="installation")
+    try:
+        source, _, _ = enroll(gallery)
+        target, _, _ = enroll(gallery, name="Ana Maria", event="other", vector=[0, 1] + [0] * 14)
+        visit = gallery.observe(evidence("visit"), policy(automatic=False))
+        gallery.close_occurrence("visit")
+
+        def edit(action, values):
+            response = client.post(base + "/curation", json={
+                "action": action, "values": values, "expected_revision": gallery.revision,
+                "request_key": f"{action}-{gallery.revision}",
+            })
+            assert response.status_code == 200, response.text
+            return response.json()["operation_id"]
+
+        def undo(operation):
+            return client.post(f"{base}/history/{operation}/undo", json={"expected_revision": gallery.revision})
+
+        merge = edit("merge", {"source_id": source, "target_id": target})
+        detail = client.get(base + "/occurrences/visit").json()
+        assert detail["closed"] and detail["decision"]["candidate_ids"] == [target]
+        assert [item["id"] for item in detail["identities"]] == [target]
+        confirm = edit("identify", {"identity_id": target, "observation_ids": [visit.observation_id],
+                                  "require_current_suggestion": True})
+        assert undo(merge).status_code == 409
+        assert client.get(base + "/occurrences/visit/summary").json()["name"] == "Ana Maria"
+        assert undo(confirm).status_code == 200
+        assert undo(merge).status_code == 200
+        detail = client.get(base + "/occurrences/visit").json()
+        assert detail["closed"] and detail["decision"]["candidate_ids"] == [source]
+        assert detail["decision"]["identity_id"] is None
+    finally:
+        gallery.close()
+
+
 def test_dismissing_a_withdrawn_suggestion_does_not_suppress_later_evidence(client):
     from test_identity_store import enroll, evidence, policy
     from toposync_ext_vision.identity.store import IdentityStore

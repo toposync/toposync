@@ -324,17 +324,17 @@ def estimate_body_and_feet(
                 "torso_landmarks_correct",
             ],
         }
-    elif any(foot["position"] is not None for foot in feet.values()):
-        # A failed upright model invalidates all of its conditional foot anchors.
-        feet = {
-            side: {
-                "status": "unavailable",
-                "position": None,
-                "contact": "unknown",
-                "reason": reason,
-            }
-            for side in feet
-        }
+    else:
+        # Only candidate anchors depend on the upright fit. Keep the specific
+        # reason for a foot that already failed its own checks.
+        for side, foot in feet.items():
+            if foot["position"] is not None:
+                feet[side] = {
+                    "status": "unavailable",
+                    "position": None,
+                    "contact": "unknown",
+                    "reason": reason,
+                }
     return {"body": body, "feet": feet}
 
 

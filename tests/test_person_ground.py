@@ -1011,3 +1011,18 @@ def test_conflicting_heel_does_not_lower_the_other_foot_support_reference():
     # An elevated unflagged endpoint also rules out retaining its own stationary sole.
     relative[31] = (toe - lower).tolist()
     assert estimate()["left"]["reason"] == "foot_above_other_support"
+
+
+def test_rejected_torso_keeps_independent_foot_failure():
+    pose = person_pose()
+    for point in pose["landmarks"]:
+        if point["name"] == "left_shoulder":
+            point["visibility"] = "occluded"
+    pose["metadata"]["foot_mask_conflicts"] = ["right_heel"]
+
+    result = estimate_body_and_feet(known_camera(), pose, PersonGroundConfig())
+
+    assert result["body"]["reason"] == "torso_image_evidence_insufficient"
+    assert result["feet"]["left"]["reason"] == result["body"]["reason"]
+    assert result["feet"]["right"]["reason"] == "foot_landmark_mask_conflict"
+    assert all(foot["position"] is None and foot["contact"] == "unknown" for foot in result["feet"].values())

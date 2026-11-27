@@ -14,6 +14,7 @@ export const styles = `
 .identityGallery .identityField {display:grid;gap:6px}
 .identityGallery input[type=checkbox],.identityGallery input[type=radio] {width:20px;height:20px;flex-shrink:0;accent-color:var(--accent)}
 .identityGallery :focus-visible {outline:2px solid var(--color-action-background);outline-offset:3px}
+.identityGallery .identityMemberDetail {grid-column:1/-1;min-width:0}
 .identityGallery .identityGrid {display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
 .identityGallery .identityTile {border:1px solid var(--border);border-radius:10px;padding:10px;display:grid;gap:8px;text-align:left;background:var(--panel);color:var(--text);min-width:0}
 .identityGallery .identityTile:has(> .identityGroupDetails[open]) {grid-column:1 / -1}

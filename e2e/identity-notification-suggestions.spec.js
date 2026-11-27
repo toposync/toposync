@@ -217,3 +217,59 @@ test("a card mounted in the background checks permission before displaying a clo
   await expect(card).not.toContainText("Luna");
   expect(detailReads).toBe(0);
 });
+
+test("group review only edits a visible member whose visit matches the notification", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const members = Array.from({ length: 13 }, (_, i) => ({ recognition_occurrence_id: `member-${i + 1}`, category: "cat" }));
+  const notification = { id: "group-review", type: "pipelines.event", title: "Gatos no jardim",
+    payload: { data: { subject: { type: "group_event", members } } } };
+  const unrelated = { id: "person", name: "Pessoa de outra visita", species: "person", references: 1 };
+  let revoked = false;
+  let lastMemberReads = 0;
+  await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [notification], next_cursor: null } }));
+  await page.route("**/api/notifications/group-review", route => route.fulfill({ json: notification }));
+  await page.route("**/api/vision/identities", route => route.fulfill({ json: { identities: [], revision: 1, permissions: { curate: true } } }));
+  await page.route("**/api/vision/identities/occurrences/member-*", route => {
+    const id = new URL(route.request().url()).pathname.split("/").pop();
+    if (id === "member-13") lastMemberReads++;
+    if (id === "member-3" || (revoked && id === "member-13")) return route.fulfill({ status: 403 });
+    const mismatch = id === "member-2";
+    return route.fulfill({ json: { id, species: mismatch ? "person" : "cat", closed: true, revision: 1, editable: true,
+      identities: mismatch ? [unrelated] : [], decision: { identity_id: mismatch ? unrelated.id : null, candidate_ids: [], status: mismatch ? "recognized" : "unobservable", reason: "identity_conflict" },
+      observations: [{ id: `photo-${id}`, editable: true, has_image: false, eligible: false, confirmed: false, reference: false }] } });
+  });
+  await page.goto("/#/main?notification=group-review");
+  const notice = page.getByRole("button", { name: /Gatos no jardim/ }).first();
+  const toggle = page.locator(".notificationsToggleButton:visible");
+  await expect(notice.or(toggle).first()).toBeVisible();
+  if (!await notice.isVisible()) await toggle.click();
+  await notice.click();
+  const dialog = page.getByRole("dialog");
+  if (!await dialog.isVisible()) await page.getByRole("button", { name: /detalhes da notifica/i }).click();
+  const group = dialog.getByRole("region", { name: "Pessoas e pets nesta visita" });
+  const tile = n => group.locator(".identityGrid").first().locator(":scope > .identityTile").nth(n);
+  await expect(tile(1)).toContainText("Visita indisponível ou restrita");
+  await expect(group.getByText(unrelated.name)).toHaveCount(0);
+  await expect(tile(1)).toBeDisabled();
+  await expect(tile(2)).toBeDisabled();
+  await tile(0).press("Enter");
+  await group.getByRole("button", { name: "Identificar", exact: true }).press("Enter");
+  await group.getByRole("textbox", { name: "Nome", exact: true }).fill("Primeiro gato");
+  await group.getByRole("button", { name: "Próximos indivíduos" }).press("Enter");
+  await expect(group.locator(".identityForm")).toHaveCount(0);
+  await expect(group.getByRole("heading", { name: "Pessoas e pets nesta visita" })).toBeFocused();
+  await expect(tile(0)).toBeEnabled();
+  await expect(tile(0)).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Tab");
+  await expect(tile(0)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await group.getByRole("button", { name: "Identificar", exact: true }).press("Enter");
+  await expect(group.getByRole("textbox", { name: "Nome", exact: true })).toHaveValue("");
+  expect(lastMemberReads).toBe(1);
+  revoked = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(group.locator(".identityForm")).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(tile(0)).toContainText("Visita indisponível ou restrita");
+  await expect(group.locator(".identityForm")).toHaveCount(0);
+});

@@ -453,18 +453,27 @@ export function supportsRecognition(notification: Notification): boolean {
 function visitPhoto(visit: Occurrence | null | undefined) {
   return visit?.observations.find(item => item.has_image !== false);
 }
-function MemberChoice({ member, selected, choose, t, index, refreshKey, deadline }: { deadline: number; refreshKey: string; member: GroupMember; selected: boolean; choose: () => void; t: Translate; index: number }) {
+function matchesGroupMember(visit: Occurrence, member: GroupMember) {
+  return visit.id === member.recognition_occurrence_id && visit.species === member.category;
+}
+function MemberChoice({ member, selected, choose, t, index, notification, ui }: { notification: Notification; ui?: HostUi; member: GroupMember; selected: boolean; choose: () => void; t: Translate; index: number }) {
   const access = useNotificationAccess();
-  const visit = useLoad<Occurrence>(`/occurrences/${encodeURIComponent(member.recognition_occurrence_id)}`, refreshKey, deadline, access);
-  const name = visit.data?.identities.find((item) => item.id === visit.data?.decision.identity_id)?.name;
-  const photo = visitPhoto(visit.data);
-  return <button type="button" className={`identityTile ${selected ? "isSelected" : ""}`} aria-pressed={selected} onClick={choose}>
+  const visit = useLoad<Occurrence>(`/occurrences/${encodeURIComponent(member.recognition_occurrence_id)}`, notification.updatedAt ?? "", occurrenceDeadline(notification), access);
+  const detail = visit.data && matchesGroupMember(visit.data, member) ? visit.data : undefined;
+  const unavailable = visit.error || Boolean(visit.data && !detail);
+  const name = detail?.identities.find(item => item.id === detail.decision.identity_id)?.name;
+  const photo = visitPhoto(detail);
+  return <><button type="button" className={`identityTile ${selected ? "isSelected" : ""}`} aria-pressed={selected} disabled={!detail || visit.checkingAccess} onClick={choose}>
     {!visit.checkingAccess && photo && <Photo observation={photo} t={t} />}
     <span className="identityName">{(!visit.checkingAccess && name) || `${t(member.category)} ${index + 1}`}</span>
     {visit.loading && !visit.data && <span>{t("loading")}</span>}
     {visit.waiting && <span>{t("pending")}</span>}
-    {visit.error && <span>{t("memberUnavailable")}</span>}
-  </button>;
+    {unavailable && <span>{t("memberUnavailable")}</span>}
+  </button>
+    {selected && detail && <div className="identityMemberDetail">
+      <VisitDetails notification={notification} ui={ui} t={t} visit={visit} access={access} />
+    </div>}
+  </>;
 }
 function NotificationIdentitySummary({ notification, occurrence }: { notification: Notification; occurrence: string }) {
   const access = useNotificationAccess();
@@ -478,24 +487,31 @@ export function NotificationIdentity({ notification, i18n, ui, summary = false }
   const members = groupMembers(notification);
   const [selected, setSelected] = useState<string | null>(null);
   const [page, setPage] = useState(0);
+  const groupHeading = useRef<HTMLHeadingElement>(null);
   const individual = occurrenceId(notification);
   if (individual && summary) return <NotificationIdentitySummary key={individual} occurrence={individual} notification={notification} />;
   if (individual) return <IndividualIdentity key={individual} notification={notification} i18n={i18n} ui={ui} />;
   if (!members.length || summary) return null;
-  const selectedMember = members.find((member) => member.recognition_occurrence_id === selected);
-  const start = Math.min(page, Math.floor((members.length - 1) / 12)) * 12;
+  const currentPage = Math.min(page, Math.floor((members.length - 1) / 12));
+  const start = currentPage * 12;
+  const visible = members.slice(start, start + 12);
+  const changePage = (next: number) => { setSelected(null); setPage(next); groupHeading.current?.focus(); };
   return <section className="identityGallery" aria-label={t("groupMembers")}><style>{styles}</style>
-    <h3>{t("groupMembers")}</h3><p className="identityMuted">{t("groupHelp")}</p>
-    <div className="identityGrid">{members.slice(start, start + 12).map((member, index) => <MemberChoice key={member.recognition_occurrence_id} member={member} refreshKey={notification.updatedAt ?? ""} deadline={occurrenceDeadline(notification)} selected={member.recognition_occurrence_id === selected} choose={() => setSelected(member.recognition_occurrence_id)} t={t} index={start + index} />)}</div>
-    {members.length > 12 && <div className="identityActions"><button type="button" className="chipButton" disabled={start === 0} onClick={() => setPage(Math.max(0, page - 1))}>{t("previousMembers")}</button><button type="button" className="chipButton" disabled={start + 12 >= members.length} onClick={() => setPage(page + 1)}>{t("nextMembers")}</button></div>}
-    {selectedMember && <IndividualIdentity key={selectedMember.recognition_occurrence_id} notification={notification} i18n={i18n} ui={ui} selectedOccurrence={selectedMember.recognition_occurrence_id} />}
+    <h3 ref={groupHeading} tabIndex={-1}>{t("groupMembers")}</h3><p className="identityMuted">{t("groupHelp")}</p>
+    <div className="identityGrid">{visible.map((member, index) => <MemberChoice key={member.recognition_occurrence_id} member={member} notification={notification} ui={ui} selected={member.recognition_occurrence_id === selected} choose={() => setSelected(member.recognition_occurrence_id)} t={t} index={start + index} />)}</div>
+    {members.length > 12 && <div className="identityActions"><button type="button" className="chipButton" disabled={start === 0} onClick={() => changePage(currentPage - 1)}>{t("previousMembers")}</button><button type="button" className="chipButton" disabled={start + 12 >= members.length} onClick={() => changePage(currentPage + 1)}>{t("nextMembers")}</button></div>}
   </section>;
 }
-function IndividualIdentity({ notification, i18n, ui, selectedOccurrence }: { notification: Notification; i18n: HostI18n; ui?: HostUi; selectedOccurrence?: string }) {
+function IndividualIdentity({ notification, i18n, ui }: { notification: Notification; i18n: HostI18n; ui?: HostUi }) {
   const t = useText(i18n);
-  const key = selectedOccurrence ?? occurrenceId(notification);
+  const key = occurrenceId(notification);
   const access = useNotificationAccess();
   const visit = useLoad<Occurrence>(key ? `/occurrences/${encodeURIComponent(key)}` : null, notification.updatedAt ?? "", occurrenceDeadline(notification), access);
+  return <VisitDetails notification={notification} t={t} ui={ui} visit={visit} access={access} />;
+}
+function VisitDetails({ notification, t, ui, visit, access }: {
+  notification: Notification; t: Translate; ui?: HostUi; visit: ReturnType<typeof useLoad<Occurrence>>; access: number | null;
+}) {
   const [editing, setEditing] = useState<ReviewedSelection | null>(null);
   const chosenCandidate = useRef("");
   const choiceButton = useRef<HTMLButtonElement>(null);
@@ -508,7 +524,7 @@ function IndividualIdentity({ notification, i18n, ui, selectedOccurrence }: { no
       requestAnimationFrame(() => (photoButton.current ?? button.current)?.focus());
     }
   }, [inspecting, visit.data]);
-  const gallery = useLoad<GalleryData>(key && editing ? "" : null, "", 0, access);
+  const gallery = useLoad<GalleryData>(editing ? "" : null, "", 0, access);
   const button = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const { busy, error, run, reload } = useMutation();

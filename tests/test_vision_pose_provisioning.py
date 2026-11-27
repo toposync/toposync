@@ -402,3 +402,40 @@ def test_foot_conflict_requires_two_distinct_masks_at_the_same_native_pixels(tmp
     assert conflicts == (["left_heel", "right_heel", "left_foot_index", "right_foot_index"]
                          if case == "exclusive" else [])
     assert foot.to_dict() == original
+
+
+@pytest.mark.parametrize(("case", "conflicted"), [
+    ("outside", True), ("touching_own_box", False), ("partly_in_other_box", False),
+    ("own_center_positive", False), ("own_majority_positive", False),
+    ("own_majority_unknown", False), ("own_nonfinite", False), ("other_mixed", False),
+])
+def test_mixed_foot_mask_requires_independent_detector_and_mask_evidence(case, conflicted):
+    from types import SimpleNamespace
+
+    from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import _mark_foot_mask_conflicts
+
+    # Integer crop and 256-square source make the 7x7 native patch exactly [125, 131] on each axis.
+    foot = SimpleNamespace(name="right_foot_index", position=(128 / 255, 128 / 255))
+    own_bottom = 125 if case == "touching_own_box" else 120
+    other_bottom = 130 if case == "partly_in_other_box" else 160
+    metadata = {"crop_pixels": [0, 0, 256, 256]}
+    target = SimpleNamespace(bbox01=(0, 0, 1, own_bottom / 255), landmarks=[None] * 29 + [foot],
+                             metadata=metadata.copy())
+    other = SimpleNamespace(bbox01=(0, 0, 1, other_bottom / 255), landmarks=[], metadata=metadata.copy())
+    own_mask = np.full((256, 256), -1, np.float32)
+    own_mask[125:132, 125:127] = 1
+    other_mask = np.ones_like(own_mask)
+    if case == "own_center_positive":
+        own_mask[128, 128] = 1
+    elif case in ("own_majority_positive", "own_majority_unknown"):
+        own_mask[125:132, 127:131] = 1 if case == "own_majority_positive" else 0
+        own_mask[128, 128] = -1
+    elif case == "own_nonfinite":
+        own_mask[131, 131] = np.nan
+    elif case == "other_mixed":
+        other_mask[131, 131] = -1
+
+    _mark_foot_mask_conflicts([target, other], [(own_mask, (0, 256)), (other_mask, (0, 256))], 256, 256)
+
+    assert target.metadata.get("foot_mask_conflicts", []) == ([foot.name] if conflicted else [])
+    assert foot.position == (128 / 255, 128 / 255)

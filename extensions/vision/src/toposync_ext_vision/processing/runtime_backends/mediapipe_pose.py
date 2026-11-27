@@ -134,12 +134,15 @@ def _mask_neighbour_context(tensor, crop, bbox, people, height, width):
     return valid_left, valid_right
 
 
+_FOOT_PATCH_RADIUS = 3
+
+
 def _foot_mask_patch(mask, columns, crop, x, y):
     """Sample registered logits around a landmark in the selected image's native pixels."""
     import cv2
 
     left, top, right, bottom = crop
-    offsets = np.arange(-3, 4, dtype=np.float32)
+    offsets = np.arange(-_FOOT_PATCH_RADIUS, _FOOT_PATCH_RADIUS + 1, dtype=np.float32)
     u = (round(x) + offsets - left + 0.5) * (256 / (right - left)) - 0.5
     v = (round(y) + offsets - top + 0.5) * (256 / (bottom - top)) - 0.5
     if u[0] < columns[0] or u[-1] > columns[1] - 1 or v[0] < 0 or v[-1] > 255:
@@ -155,10 +158,11 @@ def _mark_foot_mask_conflicts(poses, masks, width, height):
                 continue
             u, v = point.position
             x, y = u * (width - 1), v * (height - 1)
-            if not (3 <= x <= width - 4 and 3 <= y <= height - 4):
+            radius = _FOOT_PATCH_RADIUS
+            if not (radius <= x <= width - 1 - radius and radius <= y <= height - 1 - radius):
                 continue
             others = [
-                (other_mask, other.metadata["crop_pixels"])
+                (other, other_mask)
                 for other, other_mask in zip(poses, masks, strict=True)
                 if other is not pose and other.bbox01[0] <= u <= other.bbox01[2]
                 and other.bbox01[1] <= v <= other.bbox01[3]
@@ -166,10 +170,24 @@ def _mark_foot_mask_conflicts(poses, masks, width, height):
             if not others:
                 continue
             own = _foot_mask_patch(mask, columns, pose.metadata["crop_pixels"], x, y)
-            if own is None or not np.all(np.isfinite(own) & (own <= 0)):
+            if own is None or not np.all(np.isfinite(own)):
                 continue
-            for (other_mask, other_columns), crop in others:
-                patch = _foot_mask_patch(other_mask, other_columns, crop, x, y)
+            mixed = np.any(own > 0)
+            if mixed:
+                # A mixed edge alone does not identify the owner. Require the whole patch
+                # outside this detection and fully inside the competing detection as well.
+                left, right = (round(x) - radius) / (width - 1), (round(x) + radius) / (width - 1)
+                top, bottom = (round(y) - radius) / (height - 1), (round(y) + radius) / (height - 1)
+                x1, y1, x2, y2 = pose.bbox01
+                outside = right < x1 or left > x2 or bottom < y1 or top > y2
+                if not outside or own[radius, radius] >= 0 or np.count_nonzero(own < 0) <= own.size // 2:
+                    continue
+            for other, (other_mask, other_columns) in others:
+                if mixed:
+                    x1, y1, x2, y2 = other.bbox01
+                    if not (x1 <= left and right <= x2 and y1 <= top and bottom <= y2):
+                        continue
+                patch = _foot_mask_patch(other_mask, other_columns, other.metadata["crop_pixels"], x, y)
                 if patch is not None and np.all(np.isfinite(patch) & (patch > 0)):
                     conflicts.append(point.name)
                     break

@@ -175,8 +175,12 @@ def test_nominal_history_uses_current_participant_and_location_before_pagination
     assert client.get(path, params=filters).json()['notifications'] == []
 
 
-def test_conflicting_owned_capture_cannot_restore_an_earlier_name(client):
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_conflicting_owned_capture_cannot_restore_an_earlier_name(client, interrupted):
     history, gallery, document, identities = trio(client)
+    if interrupted:
+        gap = gallery.no_evidence('private-visit-0', observed_at=10, status='unavailable', reason='model_unavailable')
+        assert gap.identity_id is None
     sample = evidence('private-visit-0', capture='conflicting', observed_at=10,
         vector=[0., 1.] + [0.] * 14)
     reference = {'occurrence_id': document['id'], 'privacy_revision': 1, 'evidence_id': 'open-0',

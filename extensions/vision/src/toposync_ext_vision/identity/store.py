@@ -19,6 +19,9 @@ from cryptography.fernet import Fernet
 from .contracts import MAX_SAMPLING_INTERVAL_SECONDS, IdentityEvidence, RecognitionDecision, RecognitionPolicy, cosine
 
 
+_MAX_CONFLICT_HISTORY = 32
+
+
 class IdentityConflict(ValueError):
     pass
 
@@ -59,6 +62,8 @@ CREATE TABLE IF NOT EXISTS profile_portrait (
 CREATE INDEX IF NOT EXISTS observation_gallery ON observation(species, space, reference, quality DESC);
 CREATE INDEX IF NOT EXISTS observation_occurrence ON observation(occurrence_id);
 CREATE INDEX IF NOT EXISTS observation_identity ON observation(identity_id);
+CREATE INDEX IF NOT EXISTS observation_automatic_history ON observation(occurrence_id)
+ WHERE identity_id IS NOT NULL AND confirmed=0 AND eligible=1;
 CREATE TABLE IF NOT EXISTS observation_decision (
  id TEXT PRIMARY KEY REFERENCES observation(id) ON DELETE CASCADE, decision BLOB NOT NULL
 );
@@ -462,15 +467,41 @@ class IdentityStore:
             ).fetchone()
         )
 
+    def _continuity_supported(self, current: RecognitionDecision) -> bool:
+        if current.provenance != "continuity":
+            return True
+        # A retained low-quality crop cannot replace the unavailable capture that supplied its name.
+        row = self._connection.execute(
+            "SELECT d.decision FROM available_observation o JOIN observation_decision d ON d.id=o.id "
+            "WHERE o.occurrence_id=? AND o.identity_id=? AND o.confirmed=0 AND o.eligible=1 "
+            "AND o.rowid<=(SELECT rowid FROM observation WHERE id=?) ORDER BY o.rowid DESC LIMIT 1",
+            (current.occurrence_id, current.identity_id, current.observation_id),
+        ).fetchone()
+        if not row:
+            return False
+        saved = RecognitionDecision.model_validate(self._open(row["decision"]))
+        return (
+            saved.provenance == "automatic" and saved.identity_id == current.identity_id
+            and saved.evidence_at == current.evidence_at and saved.policy_fingerprint == current.policy_fingerprint
+            and saved.gallery_revision == current.gallery_revision
+        )
+
     def decision(self, occurrence_id: str) -> RecognitionDecision | None:
         with self._lock:
             current = self._stored_decision(occurrence_id)
             if current and self._diagnostic_expired(current):
                 return None
-            if current and current.observation_id and not self._connection.execute(
-                "SELECT 1 FROM available_observation WHERE id=?", (current.observation_id,)).fetchone():
-                return None
-            return current
+            return self._available_decision(current) if current else None
+
+    def _available_decision(self, current: RecognitionDecision) -> RecognitionDecision | None:
+        if current.observation_id and not self._connection.execute(
+            "SELECT 1 FROM available_observation WHERE id=?", (current.observation_id,)
+        ).fetchone():
+            return None
+        if not self._continuity_supported(current):
+            return current.model_copy(update={"status": "unobservable", "provenance": "none",
+                "identity_id": None, "candidate_ids": (), "reason": "evidence_unavailable"})
+        return current
 
     def _stored_decision(self, occurrence_id: str) -> RecognitionDecision | None:
         with self._lock:
@@ -500,7 +531,7 @@ class IdentityStore:
 
     def _validated_decision(self, current, *, observed_at, max_age_seconds, policies=None):
         with self._lock:
-            if current.gallery_revision != self.revision:
+            if current.gallery_revision != self.revision or not self._continuity_supported(current):
                 return None
             if current.identity_id and current.provenance != "human":
                 if self._connection.execute('SELECT enabled FROM retention_policy').fetchone()[0] and self._connection.execute(
@@ -1199,6 +1230,42 @@ class IdentityStore:
         choices = [item for item in visual_ranking if item[0] not in dismissed] if dismissed else visual_ranking
         return visual_ranking, choices
 
+    def _earlier_match_conflict(self, connection, current: RecognitionDecision, leaders: set[str]) -> str | None:
+        # Only a retained match in this uninterrupted comparison context can veto a new name.
+        row = connection.execute(
+            "SELECT o.rowid,o.identity_id,d.decision FROM available_observation o "
+            "LEFT JOIN observation_decision d ON d.id=o.id "
+            "WHERE o.occurrence_id=? AND o.identity_id IS NOT NULL AND o.confirmed=0 AND o.eligible=1 "
+            "ORDER BY o.rowid DESC LIMIT 1",
+            (current.occurrence_id,),
+        ).fetchone()
+        if row is None or row["identity_id"] in leaders:
+            return None
+        if row["decision"] is None:
+            return "confirmation_required"
+        saved = RecognitionDecision.model_validate(self._open(row["decision"]))
+        if (
+            saved.identity_id != row["identity_id"] or saved.provenance != "automatic"
+            or saved.gallery_revision != current.gallery_revision
+            or saved.policy_fingerprint != current.policy_fingerprint
+        ):
+            return None
+        # A temporary policy change starts a new history even when the original policy returns.
+        # A long ambiguous history can still offer the current candidates for human review.
+        intervening = connection.execute(
+            "SELECT CASE WHEN observation_available(o.id,o.reference,o.created_at) THEN d.decision END AS decision "
+            "FROM observation o LEFT JOIN observation_decision d ON d.id=o.id "
+            "WHERE o.occurrence_id=? AND o.rowid>? ORDER BY o.rowid DESC LIMIT ?",
+            (current.occurrence_id, row["rowid"], _MAX_CONFLICT_HISTORY + 1),
+        )
+        for index, item in enumerate(intervening):
+            if index == _MAX_CONFLICT_HISTORY or item["decision"] is None:
+                return "confirmation_required"
+            decision = RecognitionDecision.model_validate(self._open(item["decision"]))
+            if decision.gallery_revision != current.gallery_revision or decision.policy_fingerprint != current.policy_fingerprint:
+                return None
+        return "identity_conflict"
+
     def _retain_activity_reference(self, connection, reference, occurrence_id, observation_id):
         if reference is None:
             # The same capture can also belong to an authorized flow without an activity.
@@ -1268,6 +1335,10 @@ class IdentityStore:
                 if previous
                 else None
             )
+            if current and current.identity_id and current.provenance != "human":
+                visible = self._available_decision(current)
+                current = visible or current.model_copy(update={"status": "unobservable", "provenance": "none",
+                    "identity_id": None, "candidate_ids": (), "observation_id": None, "reason": "evidence_unavailable"})
             if current and self._diagnostic_expired(current):
                 return RecognitionDecision(status="unobservable", occurrence_id=evidence.occurrence_id,
                                            reason="evidence_expired", gallery_revision=gallery_revision)
@@ -1347,27 +1418,24 @@ class IdentityStore:
                     "human",
                     current.reason,
                 )
-            elif (
-                policy is not None
-                and current
-                and current.identity_id
-                and current.gallery_revision == gallery_revision
-                and current.policy_fingerprint == policy.fingerprint()
-            ):
-                contradicted = (
-                    candidates
-                    and current.identity_id not in leaders
-                    and ranked[0][1] >= policy.acceptance_similarity
+            elif policy is not None and current:
+                strong_leader = bool(candidates and ranked[0][1] >= policy.acceptance_similarity)
+                same_context = (
+                    current.gallery_revision == gallery_revision and current.policy_fingerprint == policy.fingerprint()
                 )
-                if contradicted:
-                    status, identity_id, provenance, reason = (
-                        "unobservable",
-                        None,
-                        "none",
-                        "identity_conflict",
-                    )
+                conflict = None
+                if same_context and strong_leader and current.reason != "identity_conflict":
+                    if current.identity_id:
+                        if current.identity_id not in leaders:
+                            conflict = "identity_conflict"
+                    else:
+                        conflict = self._earlier_match_conflict(connection, current, leaders)
+                if conflict == "identity_conflict":
+                    status, identity_id, provenance, reason = "unobservable", None, "none", conflict
+                elif conflict == "confirmation_required":
+                    status, identity_id, provenance, reason = "suggested", None, "none", conflict
                 elif (
-                    identity_id is None
+                    same_context and current.identity_id and identity_id is None
                     and _allows_continuity(status, reason)
                     and evidence.observed_at - current.evidence_at <= policy.continuity_seconds
                 ):

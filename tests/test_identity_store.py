@@ -1292,3 +1292,141 @@ def test_new_tie_with_previous_winner_does_not_lock_visit_in_conflict(store):
             hidden_winners.append(identity)
         assert store.observe(evidence(visit, vector=vector, capture="clear", observed_at=3), zero_margin).identity_id == identity
     assert len(hidden_winners) == 1
+
+
+@pytest.mark.parametrize("gap", ["no_match", "unavailable", "tie"])
+def test_conflicting_names_on_either_side_of_a_gap_require_review(store, gap):
+    first, _, _ = enroll(store, name="First", event="first")
+    other = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Second", event="second", vector=other)
+    test_policy = policy()
+    assert store.observe(evidence(), test_policy).identity_id == first
+    if gap == "unavailable":
+        middle = store.no_evidence("visit-one", observed_at=2, status="unavailable", reason="model_unavailable")
+    else:
+        vector = [0.0, 0.0, 1.0] + [0.0] * 13 if gap == "no_match" else [0.5**0.5] * 2 + [0.0] * 14
+        middle = store.observe(evidence(capture="middle", vector=vector, observed_at=2), test_policy)
+    assert middle.identity_id is None
+    last = evidence(capture="last", vector=other, observed_at=3)
+    result = store.observe(last, test_policy)
+    assert (result.identity_id, result.reason) == (None, "identity_conflict")
+    assert store.observe(last, test_policy) == result
+    corrected = curate(store, "identify", {"observation_ids": [result.observation_id], "identity_id": second})
+    assert corrected["identity_id"] == second
+    decided = store.observe(evidence(capture="after-review", observed_at=4), test_policy)
+    assert (decided.identity_id, decided.provenance) == (second, "human")
+
+
+
+@pytest.mark.parametrize("change", ["same_identity", "new_policy", "new_gallery", "expired", "revoked"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_prior_automatic_capture_respects_identity_scope_after_gap(store, change, monkeypatch, interrupted):
+    first, _, _ = enroll(store, name="First", event="first")
+    other = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Second", event="second", vector=other)
+    chosen = policy()
+    source = {"occurrence_id": "notice", "evidence_id": "first-capture"}
+    monkeypatch.setattr(store, "activity_authorized", lambda reference: True)
+    start = store.observe(evidence(), chosen, activity_reference=source)
+    assert start.identity_id == first
+    if interrupted:
+        store.no_evidence("visit-one", observed_at=2, status="unavailable", reason="model_unavailable")
+    if change == "new_policy":
+        chosen = chosen.model_copy(update={"calibration_revision": "new"})
+    elif change == "new_gallery":
+        curate(store, "rename", {"identity_id": first, "name": "Renamed"})
+    elif change == "expired":
+        store._connection.execute("UPDATE retention_policy SET enabled=1")
+        store._connection.execute("UPDATE observation SET created_at=0 WHERE id=?", (start.observation_id,))
+    elif change == "revoked":
+        monkeypatch.setattr(store, "activity_authorized", lambda reference: False)
+    vector = [1.0] + [0.0] * 15 if change == "same_identity" else other
+    result = store.observe(evidence(capture="fresh", vector=vector, observed_at=3), chosen)
+    assert (result.identity_id, result.provenance) == (first if change == "same_identity" else second, "automatic")
+
+
+
+def test_temporarily_changing_policy_starts_new_comparison_history(store):
+    enroll(store)
+    other = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Second", event="second", vector=other)
+    original = policy()
+    changed = original.model_copy(update={"calibration_revision": "different"})
+    assert store.observe(evidence(), original).identity_id
+    for number, active in enumerate((changed, original), 2):
+        sample = evidence(capture=f"gap-{number}", observed_at=number, vector=[0.0, 0.0, 1.0] + [0.0] * 13)
+        assert store.observe(sample, active).status == "unknown"
+    assert store.observe(evidence(capture="last", observed_at=4, vector=other), original).identity_id == second
+
+
+def test_long_gap_before_a_different_name_preserves_review_and_references(store):
+    enroll(store)
+    other = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Second", event="second", vector=other)
+    chosen = policy()
+    assert store.observe(evidence(), chosen).identity_id
+    for number in range(2, 35):
+        sample = evidence(capture=f"gap-{number}", observed_at=number, vector=[0.0, 0.0, 1.0] + [0.0] * 13)
+        assert store.observe(sample, chosen).status == "unknown"
+    result = store.observe(evidence(capture="last", observed_at=35, vector=other), chosen)
+    assert (result.status, result.identity_id, result.candidate_ids) == ("suggested", None, (second,))
+    assert sum(i["references"] for i in store.list_identities()) == 2
+
+
+def test_conflict_after_service_restart_survives_close_and_late_capture(tmp_path):
+    chosen = policy()
+    other = [0.0, 1.0] + [0.0] * 14
+    visit = "open-across-restart"
+    gallery = IdentityStore(tmp_path, scope="restart")
+    try:
+        first, _, _ = enroll(gallery)
+        enroll(gallery, name="Second", event="another-enrollment", vector=other)
+        assert gallery.observe(evidence(visit), chosen).identity_id == first
+        gallery.no_evidence(visit, observed_at=2, status="unavailable", reason="model_unavailable")
+    finally:
+        gallery.close()
+    gallery = IdentityStore(tmp_path, scope="restart")
+    try:
+        conflicting = gallery.observe(evidence(visit, vector=other, capture="conflict", observed_at=3), chosen)
+        assert conflicting.reason == "identity_conflict"
+        gallery.close_occurrence(visit)
+    finally:
+        gallery.close()
+    gallery = IdentityStore(tmp_path, scope="restart")
+    try:
+        closed = gallery.occurrence_details(visit)
+        assert closed["closed"] and closed["decision"]["reason"] == "identity_conflict"
+        assert gallery.observe(evidence(visit, capture="late", observed_at=4), chosen) == gallery.decision(visit)
+        assert len(gallery.occurrence_details(visit)["observations"]) == 2
+    finally:
+        gallery.close()
+
+def test_continuity_photo_cannot_stand_in_for_a_revoked_match(store, monkeypatch):
+    first, _, _ = enroll(store)
+    other = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Second", event="second", vector=other)
+    chosen = policy().model_copy(update={"continuity_seconds": 10.0})
+    source = {"occurrence_id": "notice", "evidence_id": "authorized-capture"}
+    monkeypatch.setattr(store, "activity_authorized", lambda reference: True)
+    assert store.observe(evidence(), chosen, activity_reference=source).identity_id == first
+    weak = evidence(capture="blur", quality=False, observed_at=2)
+    carried = store.observe(weak, chosen)
+    assert carried.provenance == "continuity" and carried.identity_id == first
+    monkeypatch.setattr(store, "activity_authorized", lambda reference: False)
+    assert store.decision("visit-one").identity_id is None
+    assert store.observe(weak, chosen).identity_id is None
+    fresh = store.observe(evidence(capture="fresh", vector=other, observed_at=3), chosen)
+    assert fresh.provenance == "automatic" and fresh.identity_id == second
+
+
+def test_missing_legacy_capture_decision_keeps_new_candidate_for_review(store):
+    first, _, _ = enroll(store)
+    other = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Second", event="second", vector=other)
+    chosen = policy()
+    start = store.observe(evidence(), chosen)
+    assert start.identity_id == first
+    store._connection.execute("DELETE FROM observation_decision WHERE id=?", (start.observation_id,))
+    store.no_evidence("visit-one", observed_at=2, status="unavailable", reason="model_unavailable")
+    result = store.observe(evidence(capture="last", vector=other, observed_at=3), chosen)
+    assert (result.status, result.identity_id, result.candidate_ids) == ("suggested", None, (second,))

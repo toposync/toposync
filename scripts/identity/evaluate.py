@@ -190,7 +190,7 @@ def candidate_outcome(lists, expected: str | None) -> dict:
 
 def candidate_totals(rows: list[dict]) -> dict:
     totals = {}
-    for phase in ("during_visit", "at_close"):
+    for phase in ("first_nonempty", "during_visit", "at_close"):
         known = [row["candidate_lists"][phase] for row in rows if row["known"]]
         unknown = [row["candidate_lists"][phase] for row in rows if not row["known"]]
         totals[phase] = {
@@ -199,6 +199,10 @@ def candidate_totals(rows: list[dict]) -> dict:
             "known_with_other_candidate": sum(item["other_candidate"] for item in known),
             "unknown_with_candidates": sum(item["max_candidates"] > 0 for item in unknown),
         }
+        if phase == "first_nonempty":
+            totals[phase]["known_wrong_first"] = sum(
+                item["max_candidates"] > 0 and item["best_correct_rank"] != 1 for item in known
+            )
     return totals
 
 
@@ -398,6 +402,9 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                         item["identity_id"] for item in decisions if item["status"] == "recognized"
                     ]
                     expected = identities.get(visit.identity_label)
+                    candidate_lists = [item.get("candidate_ids", ()) for item in decisions]
+                    # The first list offered by the model can differ from its best later ranking.
+                    first_nonempty = next((items for items in candidate_lists if items), ())
                     rows.append(
                         {
                             "visit": visit.id,
@@ -417,7 +424,8 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                             "final_status": decisions[-1]["status"],
                             "closed_status": closed.status if closed else None,
                             "candidate_lists": {
-                                "during_visit": candidate_outcome([item.get("candidate_ids", ()) for item in decisions], expected),
+                                "first_nonempty": candidate_outcome([first_nonempty], expected),
+                                "during_visit": candidate_outcome(candidate_lists, expected),
                                 "at_close": candidate_outcome([closed.candidate_ids] if closed else [], expected),
                             },
                             "closed_correct": bool(

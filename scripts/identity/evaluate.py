@@ -202,15 +202,31 @@ def candidate_totals(rows: list[dict]) -> dict:
     return totals
 
 
+def false_identification_metrics(unknown_visits: list[dict]) -> dict:
+    visits = len(unknown_visits)
+    errors = sum(row["accepted"] for row in unknown_visits)
+    return {
+        "visits": visits,
+        "false_identifications": errors,
+        "rate": errors / visits if visits else None,
+        "upper_95": exact_upper(errors, visits),
+    }
+
+
 def summarize(rows: list[dict], coverage_target: float) -> dict:
     unknown = [row for row in rows if not row["known"]]
     known = [row for row in rows if row["known"]]
     nominal = [row for row in known if row["nominal"]]
-    false_unknown = sum(row["accepted"] for row in unknown)
     nominal_unknown = [row for row in unknown if row["nominal"]]
-    nominal_errors = sum(row["accepted"] for row in nominal_unknown)
+    operational_errors = false_identification_metrics(unknown)
+    nominal_errors = false_identification_metrics(nominal_unknown)
+    usable_errors = false_identification_metrics([row for row in unknown if row["usable_evidence"]])
+    nominal_usable_errors = false_identification_metrics(
+        [row for row in nominal_unknown if row["usable_evidence"]]
+    )
     unavailable = sum(row["inference_unavailable"] for row in rows)
-    upper = exact_upper(false_unknown, len(unknown))
+    upper = operational_errors["upper_95"]
+    nominal_upper = nominal_errors["upper_95"]
     correct = sum(row["correct"] for row in rows)
     accepted = sum(row["accepted"] for row in rows)
     coverage = sum(row["correct"] for row in nominal) / len(nominal) if nominal else None
@@ -218,8 +234,8 @@ def summarize(rows: list[dict], coverage_target: float) -> dict:
         "visits": len(rows),
         "known_visits": len(known),
         "unknown_visits": len(unknown),
-        "false_identifications_of_unknown": false_unknown,
-        "false_identification_rate": false_unknown / len(unknown) if unknown else None,
+        "false_identifications_of_unknown": operational_errors["false_identifications"],
+        "false_identification_rate": operational_errors["rate"],
         "false_identification_upper_95": upper,
         "known_identification_failure_rate": sum(not row["correct"] for row in known) / len(known)
         if known
@@ -235,22 +251,19 @@ def summarize(rows: list[dict], coverage_target: float) -> dict:
         "accepted_identity_switches": sum(row["switches"] for row in rows),
         "final_states": dict(Counter(row["final_status"] for row in rows)),
         "nominal_unknown_visits": len(nominal_unknown),
-        "nominal_unknown_false_identification_rate": nominal_errors / len(nominal_unknown)
-        if nominal_unknown
-        else None,
-        "nominal_unknown_false_identification_upper_95": exact_upper(
-            nominal_errors, len(nominal_unknown)
-        ),
-        "unknown_visits_with_usable_evidence": sum(row["usable_evidence"] for row in unknown),
-        "nominal_unknown_visits_with_usable_evidence": sum(
-            row["usable_evidence"] for row in nominal_unknown
-        ),
+        "nominal_unknown_false_identification_rate": nominal_errors["rate"],
+        "nominal_unknown_false_identification_upper_95": nominal_upper,
+        "unknown_visits_with_usable_evidence": usable_errors["visits"],
+        "nominal_unknown_visits_with_usable_evidence": nominal_usable_errors["visits"],
+        "unknown_with_usable_evidence": usable_errors,
+        "nominal_unknown_with_usable_evidence": nominal_usable_errors,
         "visits_with_inference_unavailable": unavailable,
         "unknown_visits_with_inference_unavailable": sum(
             row["inference_unavailable"] for row in unknown
         ),
         "arithmetic_checks_only": {
             "total_unknown_upper_within_target": upper is not None and upper <= 0.001,
+            "nominal_unknown_upper_within_target": nominal_upper is not None and nominal_upper <= 0.001,
             "nominal_known_coverage_reached": coverage is not None and coverage >= coverage_target,
         },
         "query_evaluation_status": "technical_failures_present"

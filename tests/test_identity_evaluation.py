@@ -191,6 +191,26 @@ def test_massive_unknown_unavailability_is_visible_and_never_approves_a_gate():
     assert "quality_criteria_met" not in result
 
 
+def test_unknown_error_bounds_use_their_own_denominators():
+    unavailable = {**row(known=False, nominal=False), "usable_evidence": False}
+    result = summarize(
+        [unavailable] * 9998 + [row(known=False, accepted=True), row(known=True, accepted=True, correct=True)],
+        0.8,
+    )
+    assert result["arithmetic_checks_only"]["total_unknown_upper_within_target"]
+    assert not result["arithmetic_checks_only"]["nominal_unknown_upper_within_target"]
+    assert result["unknown_with_usable_evidence"] == {
+        "visits": 1, "false_identifications": 1, "rate": 1.0, "upper_95": 1.0,
+    }
+    assert result["nominal_unknown_with_usable_evidence"] == result["unknown_with_usable_evidence"]
+    other = summarize([unavailable, row(known=False, nominal=False), row(known=True)], 0.8)
+    assert other["unknown_with_usable_evidence"]["upper_95"] == pytest.approx(0.95)
+    assert other["nominal_unknown_with_usable_evidence"] == {
+        "visits": 0, "false_identifications": 0, "rate": None, "upper_95": None,
+    }
+    assert not other["arithmetic_checks_only"]["nominal_unknown_upper_within_target"]
+
+
 def write_evaluation_photos(content, root):
     from io import BytesIO
     from PIL import Image

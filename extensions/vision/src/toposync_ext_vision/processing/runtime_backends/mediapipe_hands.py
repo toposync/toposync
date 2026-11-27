@@ -27,6 +27,10 @@ HAND_NAMES = (
 )
 
 
+class _EmptyHandCrop(ValueError):
+    """A finite palm proposal has no pixels in its sampling region."""
+
+
 def _square_crop(image: np.ndarray, bounds: np.ndarray, *, before_rotation: bool):
     import cv2
 
@@ -45,7 +49,7 @@ def _square_crop(image: np.ndarray, bounds: np.ndarray, *, before_rotation: bool
     bounds = np.clip(expanded, [0, 0], [image.shape[1], image.shape[0]]).astype(int)
     width, height = bounds[1] - bounds[0]
     if min(width, height) < 1:
-        raise ValueError("Hand crop has no image support")
+        raise _EmptyHandCrop("Hand crop has no image support")
     side = int(np.hypot(width, height)) if before_rotation else int(max(width, height))
     left, top = (side - width) // 2, (side - height) // 2
     region = image[bounds[0, 1]:bounds[1, 1], bounds[0, 0]:bounds[1, 0]]
@@ -220,7 +224,10 @@ landmarks have no confidence in this export; hand confidence remains separate.
         observations = []
         height, width = np.asarray(frame).shape[:2]
         for palm in palms:
-            tensor, inverse = prepare_hand_crop(frame, palm)
+            try:
+                tensor, inverse = prepare_hand_crop(frame, palm)
+            except _EmptyHandCrop:
+                continue
             values = self._hand._session.run(
                 ['Identity', 'Identity_1', 'Identity_2'], {'input_1': tensor})
             _validate_tensors(values, ((1, 63), (1, 1), (1, 1)))

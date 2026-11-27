@@ -39,13 +39,20 @@ def manifest(path, *, palm):
                      'output_name': 'Identity'}, classes={'labels': ['hand']})
 
 
-def artifacts(tmp_path, *, palm_score=8, confidence=.9, handedness=.7, raw=None):
+def artifacts(tmp_path, *, palm_score=8, confidence=.9, handedness=.7, raw=None,
+              unsupported_palm_score=None):
     regression = np.zeros((1, 2016, 18), np.float32)
     scores = np.full((1, 2016, 1), -100, np.float32)
     regression[0, 0, :4] = [96, 96, 40, 40]
     regression[0, 0, 4:] = np.array([(100, 120), (80, 100), (100, 80),
                                     (110, 90), (120, 100), (80, 110), (85, 115)]).ravel() - 4
     scores[0, 0, 0] = palm_score
+    if unsupported_palm_score is not None:
+        # The box is on the image but its regressed finger bases lie outside the rotated crop.
+        regression[0, 1] = regression[0, 0]
+        regression[0, 1, 0] -= 60
+        regression[0, 1, 4::2] += 400
+        scores[0, 1, 0] = unsupported_palm_score
     palm = manifest(model(tmp_path / 'palm.onnx', 192, [regression, scores]), palm=True)
     raw = np.tile([112, 112, 0], 21).reshape(1, 63).astype(np.float32) if raw is None else raw
     hand = manifest(model(tmp_path / 'hand.onnx', 224, [raw, [[confidence]], [[handedness]],
@@ -80,6 +87,14 @@ def test_real_sessions_produce_named_unassigned_hand_without_fictitious_joint_sc
     assert result['landmarks'][0]['position'] == pytest.approx([100 / 191, 84 / 191])
     assert 'relative_landmarks_3d' not in result
     json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize('unsupported_palm_score', [6, 10])
+def test_palm_without_crop_pixels_preserves_the_other_hand(tmp_path, unsupported_palm_score):
+    frame = np.zeros((192, 192, 3), np.uint8)
+    [expected] = backend(artifacts(tmp_path)).estimate_hands(frame)
+    runtime = backend(artifacts(tmp_path, unsupported_palm_score=unsupported_palm_score))
+    assert runtime.estimate_hands(frame) == [expected]
 
 
 @pytest.mark.parametrize('which', ['palm', 'hand'])

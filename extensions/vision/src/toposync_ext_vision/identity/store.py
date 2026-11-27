@@ -22,6 +22,25 @@ from .contracts import MAX_SAMPLING_INTERVAL_SECONDS, IdentityEvidence, Recognit
 _MAX_CONFLICT_HISTORY = 32
 
 
+def _capture_keys(evidence: dict) -> tuple[tuple, tuple | None]:
+    source = (evidence["camera_id"], evidence["source_id"])
+    legacy = (*source, evidence["capture_id"])
+    context = evidence.get("spatial_context") or {}
+    coordinates = (
+        context.get("capture_instance"), context.get("capture_generation"), context.get("capture_sequence"),
+    )
+    return legacy, (*source, *coordinates) if all(value is not None for value in coordinates) else None
+
+
+def _same_capture(left, right) -> bool:
+    # Older galleries may only have the timestamp or parent packet that identified the source frame.
+    left_legacy, left_frame = left
+    right_legacy, right_frame = right
+    if left_frame is not None and right_frame is not None:
+        return left_frame == right_frame
+    return left_legacy == right_legacy
+
+
 class IdentityConflict(ValueError):
     pass
 
@@ -908,9 +927,12 @@ class IdentityStore:
         import numpy as np
 
         vectors = {}
+        captures = {}
         feature_count = 0
         for row in rows:
-            vector = self._open(row["evidence"])["vector"]
+            evidence = self._open(row["evidence"])
+            captures[row["id"]] = _capture_keys(evidence)
+            vector = evidence["vector"]
             feature_count += len(vector)
             if feature_count > 8 * 1024 * 1024:
                 raise IdentityCapacityError("clustering feature memory budget reached")
@@ -927,11 +949,15 @@ class IdentityStore:
                 if threshold == 1.0:
                     if not np.array_equal(vector, other):
                         return -2.0
-                    continue
-                score = min(score, max(-1.0, float(vector @ other)))
-                # Another member can only reduce the complete-link score.
-                if score < threshold or score <= best_score:
-                    break
+                else:
+                    score = min(score, max(-1.0, float(vector @ other)))
+                    # Another member can only reduce the complete-link score.
+                    if score < threshold or score <= best_score:
+                        break
+                if row["occurrence_id"] != member["occurrence_id"] and _same_capture(
+                    captures[row["id"]], captures[member["id"]]
+                ):
+                    return -2.0
             return score
 
         groups: list[list[dict]] = []
@@ -1216,13 +1242,18 @@ class IdentityStore:
         scores: dict[str, float] = {}
         dismissed = {row["identity_id"] for row in rows if row["dismissed"]}
         events: dict[str, set[str]] = {}
+        capture = _capture_keys(evidence.model_dump(exclude={"vector"}))
         for row in rows:
             identity_id = row["identity_id"]
             represented = events.setdefault(identity_id, set())
             if row["occurrence_id"] in represented or len(represented) >= 8:
                 continue
+            stored = self._open(row["evidence"])
+            # Two tracks from one image cannot provide independent reference evidence for each other.
+            if _same_capture(_capture_keys(stored), capture):
+                continue
             represented.add(row["occurrence_id"])
-            reference = IdentityEvidence.model_validate(self._open(row["evidence"]))
+            reference = IdentityEvidence.model_validate(stored)
             score = cosine(evidence.vector, reference.vector)
             scores[identity_id] = max(scores.get(identity_id, -1.0), score)
         # Stable sort retains the reference quality and observation order for equal scores.

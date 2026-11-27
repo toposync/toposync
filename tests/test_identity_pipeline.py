@@ -867,3 +867,55 @@ def test_photo_review_does_not_name_a_later_pipeline_update_without_evidence(tmp
             gallery.close()
 
     asyncio.run(scenario())
+
+def test_tracker_siblings_share_a_capture_and_reconnect_starts_an_independent_one(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from test_identity_store import curate, evidence, policy
+    from test_vision_track_events import _packet, _runtime, _track
+
+    def extract(spec, frame, *, color_order, **values):
+        example = evidence(values["occurrence_id"], species="cat")
+        return SimpleNamespace(evidence=example.model_copy(update=values), crop=None, status="ready", reason="")
+
+    monkeypatch.setattr("toposync_ext_vision.identity.pipelines.extract_in_process", extract)
+
+    async def sample(tracks, capture=None):
+        frame = _packet(1, [_track(name, label="cat") for name in tracks])
+        if capture is None:
+            frame.payload["frame_ts"] = None
+        else:
+            frame.payload["capture_evidence"] = capture
+        frame = frame.with_artifact(Artifact(name="main", data=np.zeros((128, 128, 3), dtype=np.uint8)))
+        siblings = await _runtime().process_packet(frame, None)
+        extractor = IdentityEvidenceRuntime({"enabled": True}, PipelineRuntimeDependencies())
+        samples = []
+        for child in siblings:
+            assert child.parent_packet_id == frame.packet_id
+            result, = await extractor.process_packet(child, Context())
+            raw = json.loads(result.artifacts[PRIVATE_EVIDENCE_ARTIFACT].data)
+            sample_evidence = IdentityEvidence.model_validate(raw["evidence"])
+            if capture is None:
+                assert sample_evidence.capture_id == frame.packet_id
+            samples.append(sample_evidence)
+        return samples
+
+    async def run():
+        store = IdentityStore(tmp_path, scope="test")
+        try:
+            for kind, capture in (("legacy", None), ("captured", {"capture_instance": "session", "generation": 0, "sequence": 3})):
+                first, second = await sample([kind + "-left", kind + "-right"], capture)
+                assert first.capture_id == second.capture_id and first.occurrence_id != second.occurrence_id
+                visit = store.observe(first, None)
+                owner = curate(store, "identify", {"species": "cat", "name": kind, "use_as_reference": True,
+                                                   "observation_ids": [visit.observation_id]})["identity_id"]
+                assert owner not in dict(store._rank(store._connection, second)[0])
+                if capture:
+                    other, = await sample(["after-reconnect"], {**capture, "generation": 1})
+                    assert other.capture_id == first.capture_id
+                    assert owner in dict(store._rank(store._connection, other)[0])
+        finally:
+            store.close()
+
+    asyncio.run(run())

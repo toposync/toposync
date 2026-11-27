@@ -102,6 +102,9 @@ def test_rebuilt_references_require_activation_preserve_feedback_and_allow_rollb
             active=True,
             expected_revision=store.revision,
         )
+        sibling = evidence("second-track", species="cat", capture="frame-known", vector=[0, 1] + [0] * 14)
+        migrated = sibling.model_copy(update={"embedding_space": replacement.embedding_space})
+        assert not store.observe(migrated, policy("cat").model_copy(update={"embedding_space": replacement.embedding_space})).candidate_ids
         assert probe(store, "new-space", replacement.embedding_space).identity_id == identity
         old_space = evidence().embedding_space
         assert probe(store, "old-space", old_space, replacement=False).identity_id == identity

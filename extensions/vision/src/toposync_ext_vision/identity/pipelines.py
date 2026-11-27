@@ -430,6 +430,8 @@ class IdentityEvidenceRuntime(TransformOperatorRuntime):
             self._activity_owners[key] = packet.payload["occurrence_reference"]["occurrence_id"]
         try:
             extractor = self._extractor(species)
+            frame_timestamp = packet.payload.get("frame_ts")
+            capture_id = str(frame_timestamp) if frame_timestamp is not None else packet.parent_packet_id or packet.packet_id
             async with asyncio.timeout(self.config.inference_timeout_seconds):
                 task = asyncio.create_task(context.run_blocking(
                     extract_in_process,
@@ -440,9 +442,7 @@ class IdentityEvidenceRuntime(TransformOperatorRuntime):
                     source_id=resolve_source_id(packet)
                     or str(packet.payload.get("source_stream_id") or packet.stream_id),
                     camera_id=str(packet.payload.get("camera_id") or ""),
-                    capture_id=str(
-                        packet.payload.get("frame_ts", packet.parent_packet_id or packet.packet_id)
-                    ),
+                    capture_id=capture_id,
                     observed_at=resolve_media_ts(packet),
                     region=tuple(region),
                     color_order=str(artifact.metadata.get("color_order") or "bgr"),
@@ -496,6 +496,14 @@ class IdentityEvidenceRuntime(TransformOperatorRuntime):
                     return [_summary(packet, status="pending", reason="sampling", occurrence_id=key)]
             spatial = (bound_spatial_context(packet) if binding is not None and individual is packet
                        else spatial_context(individual))
+            # The source frame can be known even when the subject has no world-space mapping.
+            capture = frame_reference(packet)
+            if capture and max(capture["generation"], capture["sequence"]) <= 2**63 - 1:
+                spatial = spatial.model_copy(update={
+                    "capture_instance": capture["capture_instance"],
+                    "capture_generation": capture["generation"],
+                    "capture_sequence": capture["sequence"],
+                })
             data = json.dumps(
                 {
                     "evidence": result.evidence.model_copy(

@@ -15,7 +15,7 @@ def evidence(
     *,
     vector=None,
     species="person",
-    capture="frame-one",
+    capture=None,
     quality=True,
     observed_at=1.0,
 ):
@@ -24,7 +24,7 @@ def evidence(
         occurrence_id=event,
         source_id="camera:source",
         camera_id="camera",
-        capture_id=capture,
+        capture_id=capture if capture is not None else f"frame-{event}",
         observed_at=observed_at,
         embedding_space="test:weights:preprocessing:v1",
         vector=tuple(vector or [1.0] + [0.0] * 15),
@@ -80,6 +80,42 @@ def enroll(store, *, name="Ana", event="enrollment", vector=None, species="perso
         },
     )
     return identity_id, sample, assigned
+
+
+def test_same_capture_cannot_suggest_or_name_another_subject(store):
+    first = evidence("left-dog", species="dog", capture="same", observed_at=4)
+    other = first.model_copy(update={"occurrence_id": "right-dog", "region": (0.55, 0.1, 0.91, 0.8)})
+    # Sibling packets from a legacy raw frame can have different local receipt times.
+    other = other.model_copy(update={"observed_at": 4.01})
+    source = store.observe(first, None)
+    owner = curate(store, "identify", {
+        "name": "Bo", "species": "dog", "observation_ids": [source.observation_id],
+        "use_as_reference": True,
+    })["identity_id"]
+    result = store.observe(other, policy("dog"))
+    assert result.status == "unknown" and not result.candidate_ids
+    for change in ({"camera_id": "other-camera"}, {"source_id": "other-source"},
+                   {"capture_id": "later"}):
+        query = other.model_copy(update={**change, "occurrence_id": str(change)})
+        assert store.observe(query, policy("dog")).identity_id == owner
+    # A second retained photo from the same reference visit still supplies independent evidence.
+    alternate = first.model_copy(update={"capture_id": "following", "observed_at": 6.0, "quality": 0.8})
+    photo = store.observe(alternate, None)
+    curate(store, "assign", {"identity_id": owner, "observation_ids": [photo.observation_id], "use_as_reference": True})
+    assert store._rank(store._connection, other)[0] == [(owner, 1.0)]
+
+
+def test_two_tracks_on_the_same_capture_cannot_form_a_review_group(store):
+    first = evidence("left-cat", species="cat", capture="same")
+    second = first.model_copy(update={"occurrence_id": "right-cat", "region": (0.7, 0.1, 0.95, 0.7)})
+    later = first.model_copy(update={"occurrence_id": "later-cat", "capture_id": "later", "observed_at": 2})
+    ids = [store.observe(sample, policy("cat")).observation_id for sample in (first, second, later)]
+    # Previously persisted proposals must be checked too.
+    with store._transaction() as connection:
+        connection.execute("UPDATE observation SET cluster_id='old-group'")
+    groups = store.cluster_unknowns(policy("cat"))["clusters"]
+    assert sorted(len(group["observation_ids"]) for group in groups) == [1, 2]
+    assert not any(set(ids[:2]).issubset(group["observation_ids"]) for group in groups)
 
 
 def test_card_name_and_access_are_read_from_one_snapshot(store, tmp_path):

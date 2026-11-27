@@ -96,6 +96,16 @@ def _spatial_context(packet: Packet) -> IdentitySpatialContext:
     recorded = subject.get("source_anchor")
     recorded = recorded.get("capture_evidence") if isinstance(recorded, dict) else None
     localized = mapping.get("visual_localization")
+    if mapping.get("pose_evidence") == "visual_frame_rotation":
+        source_id = resolve_source_id(packet) or text(packet.payload.get("camera_source_id"))
+        if (
+            not isinstance(localized, dict) or not source_id or localized.get("source_id") != source_id
+            or not isinstance(capture, dict) or not capture or localized.get("capture_evidence") != capture
+            or type(localized.get("revision")) is not int or type(mapping.get("panorama_revision")) is not int
+            or localized["revision"] < 1 or localized["revision"] != mapping["panorama_revision"]
+            or not text(localized.get("source_artifact_id")) or not text(localized.get("geometry_digest"))
+        ):
+            return unavailable("mapping_frame_mismatch")
     localized = localized.get("capture_evidence") if isinstance(localized, dict) else None
     for source in (recorded, localized):
         if source is not None and (not isinstance(capture, dict) or source != capture):

@@ -445,3 +445,32 @@ def test_identity_bound_before_an_occurrence_reaches_the_admitted_activity(kind)
         assert admitted.payload["identity_binding"]["activity_evidence_id"] == admitted.payload["activity_observation"]["evidence_id"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("changed", ["source_id", "revision", "capture_evidence", "source_artifact_id", "geometry_digest"])
+def test_visual_panorama_provenance_survives_transport_only_for_bound_source(tmp_path, changed):
+    store = IdentityStore(tmp_path, scope="visual-provenance")
+    try:
+        for index, source in enumerate(("wide", "tele")):
+            packet = mapped(x=index + 1)
+            packet.payload["source"] = {"source_id": source}
+            mapping = packet.payload["mapping"]
+            localization = {
+                "capture_evidence": packet.payload["capture_evidence"],
+                "source_id": source, "revision": mapping["panorama_revision"],
+                "source_artifact_id": "panorama-" + source, "geometry_digest": "geometry-" + source,
+            }
+            mapping.update(pose_evidence="visual_frame_rotation", visual_localization=localization)
+            for stale in (False, True):
+                if stale:
+                    localization[changed] = {"source_id": "tele" if source == "wide" else "wide",
+                                             "revision": 2}.get(changed)
+                replay = _deserialize_packet(_serialize_packet(packet))
+                snapshot = spatial_context(replay)
+                sample = evidence(f"{source}-{stale}").model_copy(update={"source_id": source, "spatial_context": snapshot})
+                decision = store.observe(sample, None)
+                saved = store.observation_context(decision.observation_id)
+                assert saved["position"] == (None if stale else (index + 1, 2))
+                assert saved["status"] == ("unavailable" if stale else "estimate")
+    finally:
+        store.close()

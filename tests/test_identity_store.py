@@ -272,6 +272,66 @@ def test_manual_correction_survives_future_frames_without_automatic_reference_pr
     assert sum(item["reference"] for item in store.observations()) == 1
 
 
+@pytest.mark.parametrize(("automatic", "with_peer"), [(False, False), (False, True), (True, False), (True, True)])
+def test_undo_new_profile_retracts_later_predictions_and_keeps_captures(store, tmp_path, automatic, with_peer):
+    peer = None
+    if with_peer:
+        peer, _, _ = enroll(store, name="Bo", vector=[0.8, 0.6] + [0.0] * 14, species="dog")
+    correction = store.observe(evidence("corrected", species="dog"), policy("dog"))
+    operation = curate(store, "identify", {
+        "species": "dog", "name": "Sunny", "observation_ids": [correction.observation_id],
+        "use_as_reference": True, "photos_only": True,
+    })
+    from io import BytesIO
+    from PIL import Image
+
+    photo = BytesIO()
+    Image.new("RGB", (32, 32), (72, 80, 99)).save(photo, format="JPEG")
+    sample = evidence("later-visit", species="dog")
+    recognition = policy("dog", automatic=automatic)
+    later = store.observe(sample, recognition, crop=photo.getvalue())
+    retained = store.image(later.observation_id)
+    assert retained
+    store.close_occurrence("later-visit")
+    removed = operation["identity_id"]
+    assert later.candidate_ids[0] == removed
+    assert (later.identity_id == removed) == automatic
+    store.undo(operation["operation_id"], expected_revision=store.revision)
+    reopened = IdentityStore(tmp_path, scope=store.scope)
+    try:
+        current = reopened.decision("later-visit")
+        assert current.status == ("suggested" if with_peer else "unknown")
+        assert current.identity_id is None and current.candidate_ids == ((peer,) if with_peer else ())
+        assert current.revision > later.revision and current.observation_id == later.observation_id
+        assert reopened.occurrence_summary("later-visit", authorize_cameras=lambda _: None) == {"name": None, "closed": True}
+        assert reopened.image(later.observation_id) == retained
+        assert reopened.observe(sample, recognition) == current
+        photos = reopened.occurrence_details("later-visit")["observations"]
+        assert [p["id"] for p in photos] == [later.observation_id]
+        assert photos[0]["identity_id"] is None and not photos[0]["confirmed"] and not photos[0]["reference"]
+        assert {p["id"] for p in reopened.list_identities()} == ({peer} if with_peer else set())
+    finally:
+        reopened.close()
+
+
+def test_consecutive_profile_undos_change_the_revision_of_each_remaining_list(store):
+    operations = []
+    for name in ("Bo", "Sunny"):
+        photo = store.observe(evidence(name, species="dog"), None)
+        operations.append(curate(store, "identify", {
+            "species": "dog", "name": name, "observation_ids": [photo.observation_id], "use_as_reference": True,
+        }))
+    first, second = (item["identity_id"] for item in operations)
+    decision = store.observe(evidence("separate-visit", species="dog"), policy("dog", automatic=False))
+    assert set(decision.candidate_ids) == {first, second}
+    for op, remaining in zip(reversed(operations), [(first,), ()], strict=True):
+        store.undo(op["operation_id"], expected_revision=store.revision)
+        after = store.decision("separate-visit")
+        assert after.candidate_ids == remaining and after.identity_id is None
+        assert after.revision > decision.revision and after.gallery_revision == decision.gallery_revision
+        decision = after
+
+
 def test_merge_and_undo_restore_associations_after_restart(tmp_path):
     directory = tmp_path / "gallery"
     store = IdentityStore(directory, scope="scope")

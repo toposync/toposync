@@ -527,7 +527,30 @@ class IdentityStore:
             row = self._connection.execute(
                 "SELECT decision FROM occurrence WHERE id=?", (occurrence_id,)
             ).fetchone()
-            return RecognitionDecision.model_validate(self._open(row[0])) if row else None
+            return self._read_occurrence_decision(row[0]) if row else None
+
+    def _read_occurrence_decision(self, sealed: bytes) -> RecognitionDecision:
+        decision = RecognitionDecision.model_validate(self._open(sealed))
+        # A historical prediction can outlive a profile created by a reversible identification.
+        # Resolve its few IDs without scanning every stored visit when that action is undone.
+        identifiers = set(decision.candidate_ids)
+        if decision.identity_id is not None:
+            identifiers.add(decision.identity_id)
+        if not identifiers:
+            return decision
+        placeholders = ",".join("?" for _ in identifiers)
+        existing = {row[0] for row in self._connection.execute(
+            f"SELECT id FROM identity WHERE id IN ({placeholders})", tuple(identifiers),
+        )}
+        if existing == identifiers:
+            return decision
+        remaining = tuple(item for item in decision.candidate_ids if item in existing)
+        # Consecutive undos must also invalidate consumers of the intermediate decision.
+        updates = {"candidate_ids": remaining, "revision": decision.revision + len(identifiers - existing)}
+        if (decision.identity_id is not None and decision.identity_id not in existing) or decision.status == "suggested":
+            updates.update(identity_id=None, provenance="none", status="suggested" if remaining else "unknown",
+                           reason="confirmation_required" if remaining else "no_match")
+        return decision.model_copy(update=updates)
 
     def validated_decision(
         self,
@@ -1362,7 +1385,7 @@ class IdentityStore:
             if previous:
                 self._check_occurrence_source(previous, evidence.species, evidence.camera_id)
             current = (
-                RecognitionDecision.model_validate(self._open(previous["decision"])).for_policy(policy.fingerprint() if policy else "")
+                self._read_occurrence_decision(previous["decision"]).for_policy(policy.fingerprint() if policy else "")
                 if previous
                 else None
             )
@@ -2126,11 +2149,12 @@ class IdentityStore:
                     if table == "identity":
                         if old is None:
                             if connection.execute(
-                                "SELECT 1 FROM observation WHERE identity_id=?", (new["id"],)
+                                "SELECT 1 FROM observation WHERE identity_id=? AND (confirmed=1 OR reference=1) LIMIT 1",
+                                (new["id"],),
                             ).fetchone():
-                                raise IdentityConflict(
-                                    "new observations now depend on this identity"
-                                )
+                                raise IdentityConflict("reviewed observations now depend on this identity")
+                            # A later prediction is not a human edit. Retain its photo for fresh review.
+                            connection.execute("UPDATE observation SET identity_id=NULL WHERE identity_id=?", (new["id"],))
                             connection.execute("DELETE FROM identity WHERE id=?", (new["id"],))
                         else:
                             connection.execute(

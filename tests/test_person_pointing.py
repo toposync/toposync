@@ -104,6 +104,48 @@ def volume(identifier="target", x=2.0, z=0.0):
     )
 
 
+@pytest.mark.parametrize("depth", [0.4, 0.0])
+def test_static_model_uses_viewport_rotation_and_grounded_pivot(depth):
+    model = CompositionElement(
+        id="panel", type="com.toposync.models.gltf",
+        position={"x": 1.4, "y": 0.8, "z": -0.5},
+        rotation={"x": 0.35, "y": -0.62, "z": 0.47},
+        props={"size": {"x": 0.2, "y": 1.6, "z": depth}, "scale": 1.25},
+    )
+    scene = Composition(id="map", name="Map", elements=[model])
+    # Three.js localToWorld applied to the local bounds centre and front normal.
+    point = np.array([1.0314056090120558, 1.7277460297796707, -0.44147240684698197])
+    normal = np.array([-0.5810351605373051, -0.2790771383248095, 0.7645352137631224])
+    result = select_target(scene, point + normal * 2, -normal, 5, 0, 20)
+    assert result["selected_entity_id"] == "panel"
+    assert result["candidates"][0]["central_ray_distance_meters"] == pytest.approx(2 - depth * 1.25 / 2)
+    other = select_target(scene, point + normal * 2 + [0, 3, 0], -normal, 5, 0, 20)
+    assert other["status"] == "none"
+
+
+def test_coplanar_ray_does_not_select_edge_of_planar_model():
+    model = volume()
+    model.props["size"]["z"] = 0
+    scene = Composition(id="map", name="Map", elements=[model])
+    result = select_target(scene, np.array([0, 1, 0]), np.array([1, 0, 0]), 5, 0, 20)
+    assert result["status"] == "none"
+    assert result["candidates"][0]["central_ray_distance_meters"] is None
+
+
+@pytest.mark.parametrize("props", [
+    {"size": {"x": 0, "y": 1, "z": 0}},
+    {"size": {"x": -1, "y": 1, "z": 0}},
+    {"scale": 0}, {"scale": True}, {"scale": 1001}, {"animation_enabled": True},
+])
+def test_unusable_model_bounds_keep_the_map_incomplete(props):
+    model = volume()
+    model.props.update(props)
+    scene = Composition(id="map", name="Map", elements=[model])
+    result = select_target(scene, np.array([0, 1, 0]), np.array([1, 0, 0]), 5, 0, 20)
+    assert result["reason"] == "map_geometry_incomplete"
+    assert result["selected_entity_id"] is None
+
+
 def test_gesture_side_only_resolves_two_geometrically_valid_arms():
     world = {
         f"{side}_{joint}": np.array([sign * x, 1.4, 0.0])

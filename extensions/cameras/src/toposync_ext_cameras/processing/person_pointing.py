@@ -227,6 +227,16 @@ def _rotation_y(angle):
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
 
 
+def _model_basis(rotation):
+    # The viewport assigns Three.js Euler angles in its default intrinsic XYZ order.
+    x, y, z = rotation
+    cx, sx = math.cos(x), math.sin(x)
+    cz, sz = math.cos(z), math.sin(z)
+    pitch = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    roll = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return pitch @ _rotation_y(y) @ roll
+
+
 def composition_geometry(composition):
     """Read existing composition primitives. Missing dimensions never get defaults."""
     entities, unknown_walls, diagnostics = [], [], []
@@ -251,18 +261,27 @@ def composition_geometry(composition):
                     unknown_walls.append((start, end))
                     raise ValueError("wall_physical_height_or_opening_geometry_required")
                 size = vector([length, height, props["width"]])
+                if size[2] <= 0:
+                    raise ValueError("invalid_wall_width")
                 center = (start + end) / 2 + [0, height / 2, 0]
                 basis = _rotation_y(math.atan2(-(end - start)[2], (end - start)[0]))
                 entity = {"kind": "box", "center": center, "basis": basis, "half": size / 2}
             elif element.type == "com.toposync.models.gltf":
-                if rotation[0] != 0 or rotation[2] != 0 or props.get("animation_enabled"):
-                    raise ValueError("unsupported_volume_transform_or_animation")
-                size = vector([props["size"][axis] for axis in "xyz"]) * float(props["scale"])
-                center = position + [0, size[1] / 2, 0]
+                if props.get("animation_enabled"):
+                    raise ValueError("unsupported_volume_animation")
+                size = vector([props["size"][axis] for axis in "xyz"])
+                scale = props["scale"]
+                # The model editor and viewport use uniform scales from 0.001 to 1000.
+                if type(scale) not in (int, float) or not 0.001 <= scale <= 1000:
+                    raise ValueError("invalid_model_scale")
+                if np.any(size < 0) or np.count_nonzero(size) < 2:
+                    raise ValueError("invalid_model_dimensions")
+                size = size * scale
+                basis = _model_basis(rotation)
                 entity = {
                     "kind": "box",
-                    "center": center,
-                    "basis": _rotation_y(rotation[1]),
+                    "center": position + basis[:, 1] * (size[1] / 2),
+                    "basis": basis,
                     "half": size / 2,
                 }
             elif element.type == "com.toposync.structural.area":
@@ -280,11 +299,7 @@ def composition_geometry(composition):
                 if entity["kind"] == "box"
                 else max(np.linalg.norm(p - center) for p in vertices)
             )
-            if (
-                not math.isfinite(radius)
-                or radius <= 0
-                or (entity["kind"] == "box" and np.any(size <= 0))
-            ):
+            if not math.isfinite(radius) or radius <= 0:
                 raise ValueError("invalid_entity_dimensions")
             entities.append({**entity, "id": element.id, "radius": radius, "type": element.type})
         except (ValueError, TypeError, KeyError, OverflowError):
@@ -301,7 +316,7 @@ def _hit(entity, origin, direction):
         near, far = 0.0, math.inf
         for value, component, half in zip(local, ray, entity["half"]):
             if abs(component) < 1e-9:
-                if abs(value) > half:
+                if half == 0 or abs(value) > half:
                     return None
                 continue
             bounds = sorted(((-half - value) / component, (half - value) / component))

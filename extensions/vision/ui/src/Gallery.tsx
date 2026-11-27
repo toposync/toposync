@@ -53,9 +53,13 @@ function useNotificationAccess() {
   }, []);
   return version;
 }
+const occurrencePollingIntervalMs = 2000;
+const occurrencePollingWindowMs = 60_000;
+
 function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0, accessVersion: number | null = 0) {
   const revision = useRevision(true);
   const [validated, setValidated] = useState(0);
+  const earlyRetryPath = useRef<string | null>(null);
   const [state, setState] = useState<{ data?: T; path?: string; loading: boolean; waiting?: boolean; error: boolean }>({ loading: true, error: false });
   useEffect(() => {
     if (accessVersion === null) return;
@@ -70,7 +74,7 @@ function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0
           setValidated(accessVersion);
           setState({ data, path, loading: false, error: false });
           if ((data as { closed?: boolean }).closed === false && Date.now() < occurrenceDeadline && document.visibilityState === "visible") {
-            timer = setTimeout(() => { void load(); }, Math.min(2000, occurrenceDeadline - Date.now()));
+            timer = setTimeout(() => { void load(); }, Math.min(occurrencePollingIntervalMs, occurrenceDeadline - Date.now()));
           }
         }
       } catch (cause) {
@@ -80,7 +84,13 @@ function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0
         // Access errors stop immediately and clear previously visible identity data.
         if (status === 404 && Date.now() < occurrenceDeadline && document.visibilityState === "visible") {
           setState({ path, loading: false, waiting: true, error: false });
-          timer = setTimeout(() => { void load(); }, Math.min(2000, occurrenceDeadline - Date.now()));
+          const remaining = occurrenceDeadline - Date.now();
+          // Publication and recognition run in parallel. Give a just-published visit one early retry.
+          const justPublished = remaining >= occurrencePollingWindowMs - occurrencePollingIntervalMs;
+          const early = justPublished && earlyRetryPath.current !== path;
+          if (early) earlyRetryPath.current = path;
+          const interval = early ? 250 : occurrencePollingIntervalMs;
+          timer = setTimeout(() => { void load(); }, Math.min(interval, remaining));
         } else setState({ path, loading: false, error: true });
       }
     };
@@ -91,7 +101,7 @@ function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0
 }
 function occurrenceDeadline(notification: Notification): number {
   const timestamp = Date.parse(notification.updatedAt ?? notification.createdAt ?? "");
-  return Number.isFinite(timestamp) ? timestamp + 60_000 : 0;
+  return Number.isFinite(timestamp) ? timestamp + occurrencePollingWindowMs : 0;
 }
 type PhotoPage = { observations: Observation[]; revision: number; next_cursor: string | null };
 function usePhotos(path: string | null, accessVersion: number | null = 0) {

@@ -298,3 +298,58 @@ test("group review only edits a visible member whose visit matches the notificat
   await expect(tile(0)).toContainText("Visita indisponível ou restrita");
   await expect(group.locator(".identityForm")).toHaveCount(0);
 });
+
+test("a new notification retries a missing recognition once, including across focus changes", async ({ page, isMobile }) => {
+  const now = new Date("2026-11-01T12:00:00Z");
+  await page.addInitScript(() => {
+    window.testWindowActive = false;
+    Object.defineProperty(document, "hidden", { get: () => !window.testWindowActive });
+    Object.defineProperty(document, "hasFocus", { value: () => window.testWindowActive });
+  });
+  const focus = active => page.evaluate(value => {
+    window.testWindowActive = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event(value ? "focus" : "blur"));
+  }, active);
+  let reads = 0;
+  await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [{
+    id: "late", type: "pipelines.event", title: "Visit arriving before its name", priority: "high",
+    createdAt: now.toISOString(),
+    payload: { priority: "high", data: { recognition: { occurrence_id: "queued-visit" } } },
+  }], next_cursor: null } }));
+  const summaryPath = "/api/vision/identities/occurrences/queued-visit/summary";
+  await page.route("**" + summaryPath, route => {
+    reads++;
+    return reads < 4 ? route.fulfill({ status: 404 }) : route.fulfill({ json: { name: "Larry", closed: true } });
+  });
+  const response = () => page.waitForResponse(reply => reply.url().endsWith(summaryPath));
+  await page.goto("/#/main");
+  const card = page.getByRole("button", { name: /Visit arriving before its name/ }).first();
+  if (isMobile) await page.locator(".notificationsToggleButton:visible").click();
+  await expect(card).toBeVisible();
+  await page.clock.install({ time: new Date(now.getTime() - 1000) });
+  await page.clock.pauseAt(now);
+  const initial = response();
+  await focus(true);
+  await (await initial).finished();
+  await page.clock.fastForward(200);
+  expect(reads).toBe(1);
+  const early = response();
+  await page.clock.fastForward(150);
+  await (await early).finished();
+  expect(reads).toBe(2);
+
+  // A returning window must recheck permission immediately, without restarting the early polling budget.
+  await focus(false);
+  const refocused = response();
+  await focus(true);
+  await (await refocused).finished();
+  await page.clock.fastForward(1750);
+  expect(reads).toBe(3);
+  const regular = response();
+  await page.clock.fastForward(300);
+  await (await regular).finished();
+  await expect(card).toContainText("Larry");
+  await page.clock.fastForward(5000);
+  expect(reads).toBe(4);
+});

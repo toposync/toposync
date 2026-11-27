@@ -1430,3 +1430,97 @@ def test_missing_legacy_capture_decision_keeps_new_candidate_for_review(store):
     store.no_evidence("visit-one", observed_at=2, status="unavailable", reason="model_unavailable")
     result = store.observe(evidence(capture="last", vector=other, observed_at=3), chosen)
     assert (result.status, result.identity_id, result.candidate_ids) == ("suggested", None, (second,))
+
+
+@pytest.mark.parametrize("one_identity", [True, False])
+def test_review_selected_photos_keeps_other_capture_in_review_and_undo_restores_it(store, tmp_path, one_identity):
+    first, _, _ = enroll(store, name="Socks", event="reference-one")
+    other_vector = [0.0, 1.0] + [0.0] * 14
+    second, _, _ = enroll(store, name="Larry", event="reference-two", vector=other_vector)
+    initial = store.observe(evidence(), policy())
+    last = store.observe(evidence(capture="other", vector=other_vector, observed_at=2), policy())
+    assert last.reason == "identity_conflict"
+    store.close_occurrence("visit-one")
+    before = store.occurrence_details("visit-one")["observations"]
+    saved = curate(store, "identify", {"observation_ids": [last.observation_id], "identity_id": second, "photos_only": True})
+    partial = store.occurrence_details("visit-one")
+    assert (partial["decision"]["identity_id"], partial["decision"]["reason"]) == (None, "partially_reviewed")
+    rows = {o["id"]: o for o in partial["observations"]}
+    assert rows[last.observation_id]["confirmed"] and rows[last.observation_id]["identity_id"] == second
+    assert not rows[initial.observation_id]["confirmed"] and rows[initial.observation_id]["identity_id"] is None
+    assert sum(p["references"] for p in store.list_identities()) == 2
+    with_reopen = IdentityStore(tmp_path, scope=store.scope)
+    try:
+        assert with_reopen.occurrence_details("visit-one") == partial
+    finally:
+        with_reopen.close()
+    completed = curate(store, "identify", {"observation_ids": [initial.observation_id],
+                       "identity_id": second if one_identity else first, "photos_only": True})
+    decision = store.decision("visit-one")
+    assert (decision.identity_id, decision.reason) == ((second, "confirmed") if one_identity else (None, "multiple_identities"))
+    store.undo(completed["operation_id"], expected_revision=store.revision)
+    assert store.occurrence_details("visit-one")["observations"] == partial["observations"]
+    store.undo(saved["operation_id"], expected_revision=store.revision)
+    assert store.occurrence_details("visit-one")["observations"] == before
+    assert store.decision("visit-one").reason == "identity_conflict"
+
+
+def test_new_capture_never_inherits_a_name_reviewed_only_for_existing_photos(store):
+    initial = store.observe(evidence(), policy())
+    result = curate(store, "identify", {"observation_ids": [initial.observation_id],
+                                        "name": "Socks", "species": "person", "photos_only": True})
+    assert store.decision("visit-one").reason == "confirmed_photos"
+    assert store.observe(evidence(), policy()).identity_id == result["identity_id"]
+    later = store.observe(evidence(capture="later", observed_at=2), policy())
+    assert (later.identity_id, later.reason) == (None, "partially_reviewed")
+    store.undo(result["operation_id"], expected_revision=store.revision)
+    assert all(item["identity_id"] is None for item in store.occurrence_details("visit-one")["observations"])
+
+
+def test_undo_after_revocation_reuses_row_number_without_losing_new_captures(store, monkeypatch):
+    initial = store.observe(evidence(), policy())
+    monkeypatch.setattr(store, "activity_authorized", lambda reference: True)
+    removable = store.observe(evidence("other-visit"), policy(), activity_reference={
+        "occurrence_id": "temporary-activity", "evidence_id": "public-test",
+    })
+    def row_number(identifier):
+        return store._connection.execute("SELECT rowid FROM observation WHERE id=?", (identifier,)).fetchone()[0]
+    reused = row_number(removable.observation_id)
+    operation = curate(store, "identify", {"name": "Initial", "species": "person", "observation_ids": [initial.observation_id]})
+    store.revoke_activity("temporary-activity")
+    later = store.observe(evidence(capture="later", observed_at=2), policy())
+    assert row_number(later.observation_id) == reused and later.identity_id == operation["identity_id"]
+    store.undo(operation["operation_id"], expected_revision=store.revision)
+    assert all(photo["identity_id"] is None for photo in store.occurrence_details("visit-one")["observations"])
+
+
+def test_merging_and_removing_profiles_preserves_the_other_photos_of_a_mixed_visit(store):
+    one = store.observe(evidence(), policy())
+    two = store.observe(evidence(capture="other", observed_at=2), policy())
+    store.close_occurrence("visit-one")
+    first, second = [
+        curate(store, "identify", {"observation_ids": [sample.observation_id], "name": name,
+                                   "species": "person", "photos_only": True})["identity_id"]
+        for sample, name in ((one, "First"), (two, "Second"))
+    ]
+    merged = curate(store, "merge", {"source_id": first, "target_id": second})
+    assert store.decision("visit-one").identity_id == second
+    store.undo(merged["operation_id"], expected_revision=store.revision)
+    assert store.decision("visit-one").reason == "multiple_identities"
+    store.delete_identity(second, expected_revision=store.revision)
+    detail = store.occurrence_details("visit-one")
+    assert detail["decision"]["identity_id"] is None
+    assert [(o["id"], o["identity_id"]) for o in detail["observations"]] == [(one.observation_id, first)]
+
+@pytest.mark.parametrize("status,reason", [("unavailable", "model_unavailable"), ("unobservable", "original_frame_required")])
+def test_missing_frame_after_photo_review_withholds_name_and_preserves_diagnostic(store, status, reason):
+    first = store.observe(evidence(), policy())
+    result = curate(store, "identify", {"observation_ids": [first.observation_id], "name": "Socks",
+                                        "species": "person", "photos_only": True})
+    assert store.no_evidence("visit-one", observed_at=1, status=status, reason=reason).identity_id == result["identity_id"]
+    diagnostic = store.no_evidence("visit-one", observed_at=2, status=status, reason=reason)
+    assert (diagnostic.status, diagnostic.reason, diagnostic.identity_id) == (status, reason, None)
+    assert store.no_evidence("visit-one", observed_at=2, status=status, reason=reason) == diagnostic
+    stored = store.occurrence_details("visit-one")
+    assert stored["decision"]["identity_id"] is None and stored["observations"][0]["identity_id"] == result["identity_id"]
+    assert store.observe(evidence(capture="new", observed_at=3), policy()).identity_id is None

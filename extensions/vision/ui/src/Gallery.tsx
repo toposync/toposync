@@ -288,8 +288,8 @@ function PhotoInspector({ observation, navigation, t, onClose, children }: {
     </div>}
   </section>;
 }
-function ComparePhotos({ profile, label, observations, t, fallback }: {
-  profile?: Identity; label?: string; observations: Observation[]; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
+function ComparePhotos({ profile, label, observations, photoNumber, t, fallback }: {
+  profile?: Identity; label?: string; observations: Observation[]; photoNumber: (item: Observation) => number; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
 }) {
   const portrait = profile?.representative_id;
   const photos = observations.filter(item => item.has_image === true && item.id !== portrait);
@@ -324,7 +324,7 @@ function ComparePhotos({ profile, label, observations, t, fallback }: {
       </div>
       {multiple && <label className="identityField">{t("photoToCompare")}
         <select value={photo.id} onChange={event => setPhotoId(event.target.value)}>
-          {photos.map((item, index) => <option key={item.id} value={item.id}>{t("photoNumber", { index: index + 1 })}</option>)}
+          {photos.map(item => <option key={item.id} value={item.id}>{t("photoNumber", { index: photoNumber(item) })}</option>)}
         </select></label>}
     </>}</div>
   </div>;
@@ -350,7 +350,7 @@ type ReviewedSelection = { revision: number; observationIds: string[]; suggested
 function reviewedSelection(revision: number, observations: Observation[]): ReviewedSelection {
   return { revision, observationIds: observations.map(item => item.id).sort() };
 }
-function Editor({ species, observations, identities, revision, t, onClose, initialIdentity = "", reviewed, candidateLabels }: { candidateLabels?: Map<string, string>; reviewed?: ReviewedSelection; species: Species; observations: Observation[]; identities: Identity[]; revision: number; t: Translate; onClose: (saved?: boolean) => void; initialIdentity?: string }) {
+function Editor({ species, observations, identities, revision, t, onClose, initialIdentity = "", reviewed, candidateLabels, selectPhotos = false, startEmpty = false }: { selectPhotos?: boolean; startEmpty?: boolean; candidateLabels?: Map<string, string>; reviewed?: ReviewedSelection; species: Species; observations: Observation[]; identities: Identity[]; revision: number; t: Translate; onClose: (saved?: boolean) => void; initialIdentity?: string }) {
   const available = identities.filter((item) => item.species === species);
   const labels = profileLabels(available, t);
   for (const [id, label] of candidateLabels ?? []) labels.set(id, label);
@@ -365,9 +365,16 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const [referenceIds, setReferenceIds] = useState<string[]>([]);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const inspectButton = useRef<HTMLButtonElement | null>(null);
-  const eligible = observations.filter(item => item.eligible && item.has_image !== false);
+  const [selectedIds, setSelectedIds] = useState(() => startEmpty ? [] : observations.map(item => item.id));
+  const numbers = new Map<string, number>();
+  let photos = 0, records = 0;
+  for (const item of observations) numbers.set(item.id, item.has_image === false ? ++records : ++photos);
+  const photoNumber = (item: Observation) => numbers.get(item.id)!;
+  const selected = selectPhotos ? observations.filter(item => selectedIds.includes(item.id)) : observations;
+  const eligible = selected.filter(item => item.eligible && item.has_image !== false);
   const inspected = eligible.find(item => item.id === inspectedId);
   const referenceSummary = useRef<HTMLElement>(null);
+  const [referencesOpen, setReferencesOpen] = useState(false);
   const previewFocused = useRef(false);
   const { observationIds } = reviewedSelection(revision, observations);
   const [draft] = useState<ReviewedSelection>(() => reviewed ?? { revision, observationIds });
@@ -376,7 +383,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const stale = suggestionWithdrawn || referenceIds.some(id => !eligible.some(item => item.id === id))
     || revision !== draft.revision || observationIds.length !== draft.observationIds.length
     || observationIds.some((id, index) => id !== draft.observationIds[index]);
-  const canSave = !stale && (mode === "new" ? Boolean(name.trim()) : matching.some((item) => item.id === identity));
+  const canSave = !stale && selected.length > 0 && (mode === "new" ? Boolean(name.trim()) : matching.some((item) => item.id === identity));
   const { busy, error, run } = useMutation();
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
@@ -391,10 +398,39 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   return <form className="identityForm" onSubmit={(event) => {
     event.preventDefault();
     if (!canSave || busy) return;
-    void run("/curation", { action: "identify", expected_revision: draft.revision, values: { species, observation_ids: draft.observationIds, ...(confirmingSuggestion ? { require_current_suggestion: true } : {}), ...(mode === "new" ? { name: name.trim() } : { identity_id: identity }), reference_observation_ids: referenceIds } }).then((saved) => { if (saved) onClose(true); });
+    void run("/curation", {
+      action: "identify", expected_revision: draft.revision,
+      values: {
+        species, photos_only: true,
+        observation_ids: selectPhotos ? selected.map(item => item.id).sort() : draft.observationIds,
+        ...(confirmingSuggestion ? { require_current_suggestion: true } : {}),
+        ...(mode === "new" ? { name: name.trim() } : { identity_id: identity }),
+        reference_observation_ids: referenceIds,
+      },
+    }).then(saved => { if (saved) onClose(true); });
   }}>
-    <h3 tabIndex={-1} ref={title}>{t("who")}</h3><p className="identityMuted">{t(observations.some(item => item.has_image === false) ? "selectedRecords" : "selection", { count: observations.length })}</p>
+    <h3 tabIndex={-1} ref={title}>{t("who")}</h3><p className="identityMuted">{t(selected.some(item => item.has_image === false) ? "selectedRecords" : "selection", { count: selected.length })}</p>
     <fieldset disabled={busy}>
+      {selectPhotos && <details className="identityGroupDetails" open={startEmpty || undefined}>
+        <summary>{t("chooseVisitPhotos")}</summary>
+        <div className="identityGrid">{observations.map(item => {
+          const index = photoNumber(item);
+          const checked = selectedIds.includes(item.id);
+          const label = t(item.has_image === false ? "selectRecord" : "selectPhoto", { index });
+          const confirmed = item.confirmed ? available.find(profile => profile.id === item.identity_id) : undefined;
+          return <label key={item.id} className={`identityTile ${checked ? "isSelected" : ""}`}>
+            <Photo observation={item} portrait t={t} />
+            <span><input type="checkbox" aria-label={label} checked={checked} onChange={event => {
+              if (event.target.checked) setSelectedIds(ids => [...ids, item.id]);
+              else {
+                setSelectedIds(ids => ids.filter(id => id !== item.id));
+                setReferenceIds(ids => ids.filter(id => id !== item.id));
+              }
+            }} />{t(item.has_image === false ? "recordNumber" : "photoNumber", { index })}</span>
+            {confirmed && <span>{labels.get(confirmed.id)}</span>}
+          </label>;
+        })}</div>
+      </details>}
       {available.length > 0 && <label><input type="radio" name={modeName} checked={mode === "existing"} onChange={() => { setMode("existing"); setReferenceIds([]); }} />{t("existing")}</label>}
       {mode === "existing" && <>
         <label className="identityField">{t("search")}<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" /></label>
@@ -408,10 +444,10 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
         </div>
       </>}
       <ComparePhotos profile={mode === "existing" && !stale ? matching.find(item => item.id === identity) : undefined}
-        label={labels.get(identity)} observations={observations} t={t} fallback={title} />
+        label={labels.get(identity)} observations={selected} photoNumber={photoNumber} t={t} fallback={title} />
       <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
-      {eligible.length > 0 && <details className="identityGroupDetails">
+      {eligible.length > 0 && <details className="identityGroupDetails" open={referencesOpen} onToggle={event => setReferencesOpen(event.currentTarget.open)}>
         <summary ref={referenceSummary}>{t("reference")}{referenceIds.length > 0 && ` (${referenceIds.length})`}</summary>
         <p className="identityMuted">{t("referenceHelp")}</p>
         {inspected && <div onFocus={() => { previewFocused.current = true; }}
@@ -421,7 +457,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
             inspectButton.current?.focus();
           }} />
         </div>}
-        <div className="identityGrid">{eligible.map((item, index) => <ReferencePhoto key={item.id} observation={item} index={index + 1}
+        <div className="identityGrid">{eligible.map(item => <ReferencePhoto key={item.id} observation={item} index={photoNumber(item)}
           approved={mode === "existing" && item.reference && item.identity_id === identity} selected={referenceIds.includes(item.id)} t={t}
           onInspect={button => { inspectButton.current = button; setInspectedId(item.id); }}
           onSelect={(selected) => setReferenceIds(ids => selected ? [...ids, item.id] : ids.filter(id => id !== item.id))} />)}</div>
@@ -556,19 +592,27 @@ function VisitDetails({ notification, t, ui, visit, access }: {
   if (heading === "suggested") heading = `suggested_${detail.species}`;
   if (heading === "unobservable" && detail.decision.reason === "sampling") heading = "lastFrameUnidentified";
   if (heading === "unobservable" && detail.closed && visitPhotos.some(item => item.eligible)) heading = "unidentifiedAtClose";
+  if (detail.decision.reason === "multiple_identities") heading = "multiple_identities";
+  if (detail.decision.reason === "partially_reviewed") {
+    heading = detail.observations.some(item => !item.confirmed) ? "partially_reviewed" : "reviewedPhotosOnly";
+  }
   return <section className="identityGallery" style={checkingAccess ? { display: "none" } : undefined} aria-label={t("title")}><style>{styles}</style>
     <div className="identityToolbar">{photo && <button type="button" className="identityPhotoButton identityVisitPhotos" aria-label={visitPhotos.length > 1
       ? t("viewVisitPhotos", { count: visitPhotos.length }) : t("viewPhoto")} ref={photoButton} onClick={() => setInspecting(photo.id)}>
       <Photo observation={photo} portrait t={t} />
       {visitPhotos.length > 1 && <span>{t("visitPhotoCount", { count: visitPhotos.length })}</span>}
-    </button>}<div><h3>{current?.name || t(heading)}</h3>{current && <p className="identityMuted">{t(detail.decision.reason === "confirmed" ? "identifiedBadge" : "automaticAssociation")}</p>}{detail.decision.reason === "calibration_required" && <p className="identityMuted">{t("calibration_required")}</p>}</div></div>
+    </button>}<div><h3>{current?.name || t(heading)}</h3>{current && <p className="identityMuted">{t(["confirmed", "confirmed_photos"].includes(detail.decision.reason) ? "identifiedBadge" : "automaticAssociation")}</p>}{detail.decision.reason === "calibration_required" && <p className="identityMuted">{t("calibration_required")}</p>}</div></div>
     {inspectedPhoto && <PhotoInspector observation={inspectedPhoto} navigation={{ photos: visitPhotos, select: setInspecting }} t={t} onClose={() => { setInspecting(null); requestAnimationFrame(() => photoButton.current?.focus()); }} />}
     {error && <ErrorMessage t={t} message={error} retryButton={retryButton} onRetry={() => {
       reload();
       requestAnimationFrame(() => button.current?.focus());
     }} />}
     {!writable && detail.observations.length > 0 && <p className="identityMuted">{t("readOnly")}</p>}
-    {editing && writable ? gallery.error ? <ErrorMessage t={t} /> : !gallery.data ? <p role="status">{t("loading")}</p> : <Editor reviewed={editing} candidateLabels={labels} species={detail.species} observations={detail.observations} identities={gallery.data.identities} revision={detail.revision} t={t} onClose={close} initialIdentity={chosenCandidate.current || current?.id} /> : <>
+    {editing && writable ? gallery.error ? <ErrorMessage t={t} /> : !gallery.data ? <p role="status">{t("loading")}</p> : <Editor
+      reviewed={editing} selectPhotos={editing.observationIds.length > 1}
+      startEmpty={editing.observationIds.length > 1 && ["identity_conflict", "partially_reviewed", "multiple_identities"].includes(detail.decision.reason)}
+      candidateLabels={labels} species={detail.species} observations={detail.observations} identities={gallery.data.identities}
+      revision={detail.revision} t={t} onClose={close} initialIdentity={chosenCandidate.current || current?.id} /> : <>
       {candidates.length > 0 && <div className="identitySuggestions">
         <p className="identityMuted">{t("suggestions")}</p>
         {candidates.map(item => {

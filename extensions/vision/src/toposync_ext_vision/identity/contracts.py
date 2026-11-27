@@ -149,6 +149,12 @@ class RecognitionDecision(BaseModel):
             raise ValueError("only recognized decisions carry an accepted identity")
         return self
 
+    def for_new_frame(self) -> RecognitionDecision:
+        """A human decision scoped to retained photos cannot name a subsequent frame."""
+        if self.provenance == "human" and self.reason == "confirmed_photos":
+            return self.model_copy(update={"status": "unknown", "identity_id": None, "reason": "partially_reviewed"})
+        return self
+
     def for_policy(self, fingerprint: str) -> RecognitionDecision:
         """Project a shared visit into the requesting branch without changing history."""
         if self.provenance == "human" or not (self.identity_id or self.candidate_ids):

@@ -835,3 +835,35 @@ def test_shutdown_drains_admitted_observation_and_rejects_late_work(tmp_path):
             gallery.close()
 
     asyncio.run(scenario())
+
+def test_photo_review_does_not_name_a_later_pipeline_update_without_evidence(tmp_path):
+    from test_identity_store import curate
+
+    async def scenario():
+        gallery = IdentityStore(tmp_path, scope="test")
+        services = ServiceRegistry()
+        services.register("vision.identity.store", lambda: gallery)
+        runtime = RecognizeIdentityRuntime({"enabled": True}, PipelineRuntimeDependencies(services=services))
+        try:
+            event = packet()
+            incoming = with_evidence(event)
+            await runtime.process_packet(incoming, Context())
+            visit = occurrence_key(event)
+            reviewed = gallery.occurrence_details(visit)["observations"][0]
+            saved = curate(gallery, "identify", {"species": "cat", "name": "Socks",
+                           "observation_ids": [reviewed["id"]], "photos_only": True})
+            replay, = await runtime.process_packet(incoming, Context())
+            assert (await read_identity_decision(replay, services)).identity_id == saved["identity_id"]
+            update = replace(event, lifecycle=Lifecycle.UPDATE, payload={**event.payload, "frame_ts": 2.0,
+                "recognition": {"status": "unobservable", "reason": "original_frame_required"}})
+            delivered, = await runtime.process_packet(update, Context())
+            public = delivered.payload["recognition"]
+            assert (public["status"], public["reason"]) == ("unobservable", "original_frame_required")
+            assert await read_identity_decision(delivered, services) is None
+            assert await read_identity_decision(replay, services) is None
+            assert delivered.payload["subject"] == event.payload["subject"]
+            assert gallery.occurrence_details(visit)["observations"][0]["identity_id"] == saved["identity_id"]
+        finally:
+            gallery.close()
+
+    asyncio.run(scenario())

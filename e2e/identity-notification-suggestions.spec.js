@@ -111,7 +111,9 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   retained = false;
   await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
   await expect(referencePreview).toHaveCount(0);
-  await expect(form.locator("summary", { hasText: "Fotos de referência" })).toBeFocused();
+  // The newly arrived photo is outside the draft, so no selected reference remains.
+  await expect(form.locator("summary", { hasText: "Fotos de referência" })).toHaveCount(0);
+  await expect(form.getByRole("heading", { name: "Quem é?" })).toBeFocused();
   retained = true;
   secondPhoto = false;
   await page.evaluate(() => window.dispatchEvent(new Event("toposync:identity-gallery-changed")));
@@ -170,6 +172,29 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await expect(compare).toHaveCount(0);
   await expect(form.getByRole("heading", { name: "Quem é?" })).toBeFocused();
   expect(submissions).toBe(0);
+  await form.getByRole("button", { name: "Cancelar" }).press("Enter");
+  retained = earlierAvailable = true;
+  await refresh();
+  await expect(dialog.locator(".identityVisitPhotos img")).toHaveAttribute("src", /earlier\/image$/);
+  await suggestions.first().press("Enter");
+  await form.locator("summary", { hasText: "Escolher as fotos para identificar" }).press("Enter");
+  await form.getByRole("checkbox", { name: "Selecionar registro 1" }).uncheck();
+  await form.getByRole("checkbox", { name: "Selecionar foto 1" }).uncheck();
+  const photoTwo = form.getByRole("checkbox", { name: "Selecionar foto 2" });
+  await form.locator("summary", { hasText: "Fotos de referência" }).press("Enter");
+  const referenceTwo = form.getByRole("checkbox", { name: "Usar foto 2" });
+  await referenceTwo.check();
+  await photoTwo.press("Space");
+  await expect(photoTwo).toBeFocused();
+  await expect(save).toBeDisabled();
+  await photoTwo.press("Space");
+  await expect(referenceTwo).toBeVisible();
+  await expect(referenceTwo).not.toBeChecked();
+  const submitted = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/curation"));
+  await save.press("Enter");
+  expect((await submitted).postDataJSON().values).toMatchObject({
+    identity_id: "1", observation_ids: ["photo"], reference_observation_ids: [], photos_only: true,
+  });
 });
 
 test("a card mounted in the background checks permission before displaying a closed visit's name", async ({ page, isMobile }) => {

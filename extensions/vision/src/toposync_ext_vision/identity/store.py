@@ -1412,6 +1412,7 @@ class IdentityStore:
                         "matched_reference",
                     )
             if human_reviewed:
+                current = current.for_new_frame()
                 status, identity_id, provenance, reason = (
                     current.status,
                     current.identity_id,
@@ -1550,7 +1551,22 @@ class IdentityStore:
                 return diagnostic
             self._check_occurrence_source(row, species, camera_id)
             current = self.decision(occurrence_id)
-            if current is None or current.provenance == "human":
+            if current is None:
+                return None
+            if current.provenance == "human":
+                if row["closed"] or observed_at < row["latest_at"]:
+                    return current
+                projected = current.for_new_frame() if observed_at > row["latest_at"] else current
+                if projected is not current:
+                    current = projected.model_copy(update={"revision": current.revision + 1, "gallery_revision": self.revision})
+                    connection.execute(
+                        "UPDATE occurrence SET decision=?,latest_at=? WHERE id=?",
+                        (self._seal(current.model_dump()), observed_at, occurrence_id),
+                    )
+                elif current.reason == "partially_reviewed" and observed_at > row["latest_at"]:
+                    connection.execute("UPDATE occurrence SET latest_at=? WHERE id=?", (observed_at, occurrence_id))
+                if current.reason == "partially_reviewed" and status in {"unavailable", "unobservable"}:
+                    return current.model_copy(update={"status": status, "reason": reason})
                 return current
             if expected_policy_fingerprint is not None:
                 projected = current.for_policy(expected_policy_fingerprint)
@@ -1708,10 +1724,10 @@ class IdentityStore:
             "rejection": [dict(row) for row in connection.execute("SELECT * FROM rejection")],
         }
 
-    def _refresh_decisions(self, connection, occurrence_ids: set[str], revision: int) -> None:
+    def _refresh_decisions(self, connection, occurrence_ids: set[str], revision: int, *, photos_only: bool) -> None:
         for occurrence_id in occurrence_ids:
             row = connection.execute(
-                "SELECT decision FROM occurrence WHERE id=?", (occurrence_id,)
+                "SELECT decision,closed FROM occurrence WHERE id=?", (occurrence_id,)
             ).fetchone()
             if not row:
                 continue
@@ -1724,13 +1740,32 @@ class IdentityStore:
                 )
             }
             identity_id = next(iter(identities)) if len(identities) == 1 else None
+            reason = "confirmed" if identity_id else "human_unassigned"
+            if photos_only or current.reason in {"confirmed_photos", "partially_reviewed", "multiple_identities"}:
+                # A name for selected photos can describe the visit only after unanimous review.
+                unresolved = connection.execute(
+                    "SELECT 1 FROM observation WHERE occurrence_id=? AND (confirmed=0 OR identity_id IS NULL "
+                    "OR id NOT IN (SELECT id FROM available_observation WHERE occurrence_id=?)) LIMIT 1",
+                    (occurrence_id, occurrence_id),
+                ).fetchone()
+                if unresolved:
+                    identity_id, reason = None, "partially_reviewed" if identities else "human_unassigned"
+                    connection.execute(
+                        "UPDATE observation SET identity_id=NULL WHERE occurrence_id=? AND confirmed=0 "
+                        "AND identity_id IS NOT NULL AND id IN (SELECT id FROM available_observation WHERE occurrence_id=?)",
+                        (occurrence_id, occurrence_id),
+                    )
+                elif len(identities) > 1:
+                    reason = "multiple_identities"
+                elif identity_id and not row["closed"]:
+                    reason = "confirmed_photos"
             updated = current.model_copy(
                 update={
                     "identity_id": identity_id,
                     "status": "recognized" if identity_id else "unknown",
                     "candidate_ids": (),
                     "provenance": "human",
-                    "reason": "confirmed" if identity_id else "human_unassigned",
+                    "reason": reason,
                     "revision": current.revision + 1,
                     "gallery_revision": revision,
                 }
@@ -1940,7 +1975,7 @@ class IdentityStore:
                         (self._seal(updated.model_dump()), occurrence_id),
                     )
             elif action != "reference":
-                self._refresh_decisions(connection, affected, revision)
+                self._refresh_decisions(connection, affected, revision, photos_only=action == "unassign" or values.get("photos_only", False))
             return {"observation_ids": observation_ids}
         if action == "merge":
             source = self._identity(connection, values["source_id"])
@@ -1976,6 +2011,9 @@ class IdentityStore:
             for occurrence_id in affected:
                 current = self._stored_decision(occurrence_id)
                 if current is None:
+                    continue
+                if current.reason == "multiple_identities":
+                    self._refresh_decisions(connection, {occurrence_id}, revision, photos_only=True)
                     continue
                 updated = current.model_copy(
                     update={
@@ -2045,6 +2083,10 @@ class IdentityStore:
                             latest = (
                                 self._open(base64.b64decode(actual["decision"])) if actual else {}
                             )
+                            # A later frame ends unanimity for a photo-scoped review.
+                            if (expected["reason"] == "confirmed_photos" and latest.get("reason") == "partially_reviewed"
+                                    and latest.get("provenance") == "human" and latest.get("identity_id") is None):
+                                continue
                             if all(latest.get(key) == expected.get(key) for key in controlled):
                                 continue
                         raise IdentityConflict("affected state changed since this operation")
@@ -2085,6 +2127,19 @@ class IdentityStore:
                             self._open(base64.b64decode(old["decision"]))
                         )
                         latest = self._stored_decision(old["id"])
+                        # Captures added since this edit have its gallery revision or a later one.
+                        # SQLite rowids can be reused after retention removes a different capture.
+                        later_photos = []
+                        if not undo_rejection and latest.observation_id != restored.observation_id:
+                            captures = connection.execute(
+                                "SELECT o.id,d.decision FROM observation o JOIN observation_decision d ON d.id=o.id "
+                                "WHERE o.occurrence_id=? AND o.confirmed=0", (old["id"],),
+                            )
+                            for capture in captures:
+                                if self._open(capture["decision"]).get("gallery_revision", 0) >= row["revision"]:
+                                    later_photos.append(capture["id"])
+                        if later_photos or latest.reason == "partially_reviewed":
+                            restored = restored.for_new_frame()
                         restored_revision = expected_revision + 1
                         if undo_rejection and restored.gallery_revision != row["revision"] - 1:
                             restored_revision = restored.gallery_revision
@@ -2103,9 +2158,9 @@ class IdentityStore:
                         if undo_rejection:
                             continue
                         # New frames are retained but their unconfirmed attribution follows the restored decision.
-                        connection.execute(
-                            "UPDATE observation SET identity_id=? WHERE occurrence_id=? AND confirmed=0",
-                            (restored.identity_id, old["id"]),
+                        connection.executemany(
+                            "UPDATE observation SET identity_id=? WHERE id=?",
+                            [(restored.identity_id, photo_id) for photo_id in later_photos],
                         )
                     elif table == "rejection":
                         if old is None:
@@ -2179,6 +2234,19 @@ class IdentityStore:
                     connection.execute("DELETE FROM feedback WHERE id=?", (operation["id"],))
             for row in connection.execute("SELECT id,decision FROM occurrence").fetchall():
                 current = RecognitionDecision.model_validate(self._open(row["decision"]))
+                if row["id"] in affected and current.reason in {"multiple_identities", "partially_reviewed"}:
+                    # Keep surviving photos accessible when the latest capture belonged to the deleted profile.
+                    remaining = connection.execute(
+                        "SELECT id FROM available_observation WHERE occurrence_id=? ORDER BY rowid DESC LIMIT 1",
+                        (row["id"],),
+                    ).fetchone()
+                    updated = current.model_copy(update={
+                        "observation_id": remaining["id"] if remaining else None,
+                        "reason": "partially_reviewed" if remaining else "identity_deleted",
+                        "revision": current.revision + 1, "gallery_revision": expected_revision + 1,
+                    })
+                    connection.execute("UPDATE occurrence SET decision=? WHERE id=?", (self._seal(updated.model_dump()), row["id"]))
+                    continue
                 if current.identity_id in ids or ids.intersection(current.candidate_ids):
                     updated = current.model_copy(
                         update={

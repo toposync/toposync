@@ -156,6 +156,10 @@ function parseInstallJob(raw: unknown): VisionModelInstallJob | null {
   };
 }
 
+function canRepairPoseArtifact(item: VisionModelCatalogItem): boolean {
+  return item.availability === "incompatible" && item.artifactExists && item.compatibleProviderIds.length > 0;
+}
+
 function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
   if (!isRecord(raw)) return null;
   const modelId = String(raw.model_id || "").trim();
@@ -1809,7 +1813,7 @@ export function VisionConfigCard({
     setLocalBuildError(null);
     setLocalBuildSuccess(null);
     try {
-      await installProcessingServerVisionModel(resolvedProcessingServerId, item.modelId);
+      await installProcessingServerVisionModel(resolvedProcessingServerId, item.modelId, { force: canRepairPoseArtifact(item) });
       if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== modelId) return;
       setLocalBuildSuccess(t("core.ui.pipelines.panels.pose.install_started", { model: item.displayName, serverId: resolvedProcessingServerId }));
       await reloadCatalog();
@@ -2033,13 +2037,13 @@ export function VisionConfigCard({
               {localBuildError ? <div className="errorText">{localBuildError}</div> : null}
               {!manualInstallItem.artifactExists || selectedModelIncompatible ? (
                 <div className="pipelinesProvisionActions">
-                  {isPose && manualInstallItem.installSupported && !selectedModelIncompatible && !manualInstallItem.acquisition.explicitConsentRequired ? (
+                  {isPose && manualInstallItem.installSupported && (!selectedModelIncompatible || canRepairPoseArtifact(manualInstallItem)) && !manualInstallItem.acquisition.explicitConsentRequired ? (
                     <button className="pillButton pillButtonPrimary" type="button"
                       disabled={!!localBuildLoadingModelId || manualInstallBusy || catalogLoading || !serverStatus?.ok}
                       onClick={() => void installPoseModel(manualInstallItem)}>
                       {localBuildLoadingModelId === manualInstallItem.modelId || manualInstallBusy
                         ? t("core.ui.pipelines.panels.yolo.installing_model")
-                        : t("core.ui.pipelines.panels.yolo.install_model", { model: manualInstallItem.displayName })}
+                        : t(canRepairPoseArtifact(manualInstallItem) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: manualInstallItem.displayName })}
                     </button>
                   ) : manualInstallNeedsExport && manualLocalBuildActionable && !selectedModelIncompatible ? (
                     <button
@@ -2359,11 +2363,11 @@ export function VisionConfigCard({
             return <div className="pipelinesProvisionActions" key={item.modelId}>
               {item.availability === "available" ? (
                 <span>{item.displayName} · {t("core.ui.processing_servers.custom_catalog.availability.available")}</span>
-              ) : item.installSupported && !item.acquisition.explicitConsentRequired && item.availability !== "incompatible" ? (
+              ) : item.installSupported && !item.acquisition.explicitConsentRequired && (item.availability !== "incompatible" || canRepairPoseArtifact(item)) ? (
                 <button type="button" className="pillButton" disabled={!!localBuildLoadingModelId || installing || catalogLoading || manualInstallBusy}
                   onClick={() => void installPoseModel(item)}>
                   {installing ? item.displayName + " · " + t("core.ui.pipelines.panels.yolo.installing_model")
-                    : t("core.ui.pipelines.panels.yolo.install_model", { model: item.displayName })}
+                    : t(canRepairPoseArtifact(item) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: item.displayName })}
                 </button>
               ) : <span>{item.displayName} · {t("core.ui.pipelines.panels.pose.unavailable", { reason: item.availabilityReason })}</span>}
               {item.installJob?.error && <span role="alert">{item.installJob.error}</span>}

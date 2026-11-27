@@ -59,6 +59,11 @@ def test_two_sources_deliver_distinct_visits_to_shared_subscriber(tmp_path, monk
     ))
     assert report["measured_visits"] == report["warmup_visits_excluded"] == 6
     assert report["measured_packets"] == 18
+    assert report["pet_model_id"] is None
+    for source, first in enumerate(report["first_notifications"]):
+        assert (first["source_index"], first["visit"], first["phase"]) == (source, source, "open")
+        assert first["runtime_start_to_notification_ms"] >= first["source_to_notification_ms"] > 0
+    assert len(report["first_notifications"]) == 2
     for source in range(2):
         rows = [row for row in report["per_packet_timings"] if row["source_index"] == source]
         assert len(rows) == 9
@@ -68,6 +73,8 @@ def test_two_sources_deliver_distinct_visits_to_shared_subscriber(tmp_path, monk
             assert rates[rate] == (len(rows) - 1) / (max(times) - min(times))
         assert {row["species"] for row in rows} == {"person", "cat", "dog"}
         assert [row["phase"] for row in rows] == ["open", "update", "close"] * 3
+
+    assert report["node_processing_p95_ms_including_warmup"]["source"] is not None
 
     # Coalescing all visits into one record must fail even when every callback arrives.
     import json
@@ -87,6 +94,17 @@ def test_two_sources_deliver_distinct_visits_to_shared_subscriber(tmp_path, monk
     assert failure["notification_callbacks"] == 36 and failure["notification_incomplete_visits"] == {}
     assert failure["notifications_created"] == failure["distinct_notifications"] == 1
     assert failure["recognition_incomplete_visits"] is None
+
+    async def fail_start(runtime):
+        raise RuntimeError("startup interrupted")
+
+    monkeypatch.setattr(benchmark.PipelineRuntime, "start", fail_start)
+    early = tmp_path / "early"
+    with pytest.raises(RuntimeError, match="startup interrupted"):
+        asyncio.run(benchmark.trial(tmp_path, early, enabled=False, sources=2, visits=3, interval=.02))
+    failure = json.loads((early / "failure.json").read_text())
+    assert failure["error_type"] == "RuntimeError"
+    assert failure["first_notifications"] == [] and failure["notification_callbacks"] == 0
 
 
 def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_path, monkeypatch):
@@ -119,7 +137,10 @@ def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_pa
     manifest = {"expected_identities": expected, "policies": [policy(s).model_dump() for s in expected]}
     (fixture / "fixture.json").write_text(json.dumps(manifest))
 
+    used_models = set()
+
     async def extract(self, packet, context):
+        used_models.add(self.config.pet_model_id)
         if packet.lifecycle == benchmark.Lifecycle.CLOSE:
             return [packet]
         sample = evidence(pipelines.occurrence_key(packet), species=packet.payload["subject"]["category"],
@@ -131,7 +152,8 @@ def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_pa
     monkeypatch.setattr(benchmark, "SOURCES", photos)
     monkeypatch.setattr(pipelines.IdentityEvidenceRuntime, "process_packet", extract)
     result = asyncio.run(benchmark.trial(tmp_path, tmp_path / "result", enabled=True, parallel=True,
-        sources=2, visits=3, interval=.05, gallery_fixture=fixture))
+        sources=2, visits=3, interval=.05, gallery_fixture=fixture, pet_model_id="open_noodle_pet_base_experiment"))
+    assert used_models == {result["pet_model_id"]} == {"open_noodle_pet_base_experiment"}
     assert result["reference_identities_at_start"] == result["references_at_start"] == 3
     assert result["usable_inference_observations_by_species"] == {"person": 8, "cat": 8, "dog": 8}
     lookup = result["private_name_lookup"]

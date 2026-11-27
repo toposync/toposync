@@ -44,7 +44,7 @@ from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
 from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts
 from toposync_ext_vision.identity.contracts import RecognitionPolicy, Species
-from toposync_ext_vision.identity.pipelines import read_identity_decision, register_identity_operators
+from toposync_ext_vision.identity.pipelines import IdentityEvidenceConfig, read_identity_decision, register_identity_operators
 from toposync_ext_vision.identity.store import IdentityStore
 from scripts.identity.real_pipeline_smoke import SOURCES
 
@@ -96,9 +96,11 @@ async def trial(
     published: bool = False,
     sources: int = 1,
     gallery_fixture: Path | None = None,
+    pet_model_id: str | None = None,
 ) -> dict:
     if sources not in (1, 2):
         raise ValueError("benchmark supports one or two sources")
+    pet_model_id = pet_model_id or IdentityEvidenceConfig().pet_model_id
     frames = {}
     for species, filename, digest in SOURCES:
         path = photos / filename
@@ -153,6 +155,7 @@ async def trial(
     expected_evidence = Counter()
     species_by_visit = {}
 
+    first_deliveries = {}
     warm_visits = 3 * sources
     warm_packets = 3 * warm_visits
     measured_visits = visits * sources
@@ -242,6 +245,13 @@ async def trial(
         identities.add(identifier)
         created_count += int(created)
         lifecycles.append(key)
+        source_index = visit % sources
+        if source_index not in first_deliveries:
+            first_deliveries[source_index] = {
+                "source_index": source_index, "visit": visit, "phase": key[1],
+                "runtime_start_to_notification_ms": (returned_at - started) * 1000,
+                "source_to_notification_ms": (returned_at - sent[key]) * 1000,
+            }
         if visit >= warm_visits:
             if enabled and not parallel:
                 summary = payload["data"].get("recognition", {})
@@ -346,6 +356,7 @@ async def trial(
                     "operator": "vision.identity_evidence",
                     "config": {
                         "enabled": True,
+                        "pet_model_id": pet_model_id,
                         "sample_interval_seconds": 0.25,
                         "input_artifact_name": "frame",
                     },
@@ -508,7 +519,9 @@ async def trial(
         (output / "failure.json").write_text(
             json.dumps(
                 {
-                    "instrument_version": 6,
+                    "instrument_version": 7,
+                    "pet_model_id": pet_model_id if enabled else None,
+                    "first_notifications": [first_deliveries[i] for i in sorted(first_deliveries)],
                     "error_type": type(error).__name__,
                     "expected_packets": total_packets,
                     "measured_evidence_expected": {f"{camera}/{species}": count for (camera, species), count in expected_evidence.items()},
@@ -550,7 +563,9 @@ async def trial(
             rates[label] = (len(times) - 1) / (max(times) - min(times))
         actual_rates.append(rates)
     return {
-        "instrument_version": 6,
+        "instrument_version": 7,
+        "pet_model_id": pet_model_id if enabled else None,
+        "first_notifications": [first_deliveries[index] for index in range(sources)],
         "notification_execution": "NotificationsRuntime.upsert with subscribed JSON consumer" if published else "asyncio.to_thread, matching NotificationsRuntime.upsert",
         "notification_limit": "Includes public projection, broadcaster and JSON consumption; excludes HTTP/browser delivery" if published else "Store persistence only; excludes public projection and broadcaster",
         "identity_enabled": enabled,
@@ -573,6 +588,9 @@ async def trial(
         "source_to_resolver_p95_ms": float(np.percentile(recognition_latencies, 95)) if parallel else None,
         "sources": sources,
         "detector_providers": detector_providers,
+        "node_processing_p95_ms_including_warmup": {
+            node: metrics["p95_process_latency_ms"] for node, metrics in snapshot["nodes"].items()
+        },
         "measured_visits": measured_visits,
         "measured_visits_per_source": visits,
         "reference_identities_at_start": sum(profile["references"] > 0 for profile in initial_profiles.values()),
@@ -663,6 +681,7 @@ def main():
     parser.add_argument("--model-data-dir", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--gallery-fixture", type=Path, help="Trusted offline fixture with backup/ and fixture.json")
+    parser.add_argument("--pet-model-id", help="Pet embedding model from the local vision catalog")
     parser.add_argument("--enabled", action="store_true")
     parser.add_argument("--published", action="store_true", help="Measure real notification publication and subscribed JSON consumption")
     parser.add_argument("--vision-input", action="store_true", help="Detect and track public frames instead of preassigning subjects")
@@ -699,6 +718,7 @@ def main():
             visits=args.visits,
             sources=args.sources,
             gallery_fixture=args.gallery_fixture,
+            pet_model_id=args.pet_model_id,
             interval=args.interval,
         )
     )

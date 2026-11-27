@@ -511,15 +511,16 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             )
             upper, forearm = _subtract(elbow, shoulder), _subtract(wrist, elbow)
             reach = _subtract(wrist, shoulder)
-            extent = _length(upper) * _length(forearm)
-            if extent < 1:
+            upper_length, forearm_length = _length(upper), _length(forearm)
+            # A long segment cannot resolve the direction of a subpixel neighbour.
+            if min(upper_length, forearm_length) < 1:
                 raised[side] = None
                 unknown.update(f"{name}:{side}" for name in _SIDE_GESTURES)
                 side_evidence[side] = {"status": "unknown", "reason": "body_geometry_insufficient"}
                 actor.wrists[side].clear()
                 continue
             side_evidence[side] = {"status": "available", "reason": "evaluated"}
-            straight = _dot(upper, forearm) / extent
+            straight = _dot(upper, forearm) / (upper_length * forearm_length)
             height = _dot(reach, up) / scale
             retained = f"hand_raised:{side}" not in actor.interrupted_gestures and any(
                 self._can_retain_episode(actor, key, timestamp)

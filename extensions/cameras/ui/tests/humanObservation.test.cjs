@@ -895,3 +895,23 @@ test("a current image preserves ground rejection reasons without displaying reje
   ground.feet.right = { status: "estimated", reason: "recent_image_support", position: [1, 0, 2] };
   assert.equal(read(input, 1000050).right.reason, ground.reason);
 });
+
+test("foot details explain competing silhouettes for unavailable and retained support", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    const expected = messages["ext.cameras.human.anchor_reason_foot_landmark_mask_conflict"];
+    for (const contact of ["unknown", "retained_support_hypothesis"]) {
+      const input = notification();
+      const left = input.payload.data.spatial.person_ground.feet.left;
+      Object.assign(left, { contact, reason: "foot_landmark_mask_conflict" });
+      if (contact === "unknown") Object.assign(left, { status: "unavailable", position: null });
+      else Object.assign(left, { provenance: "temporal_prediction", age_seconds: 0.2, image_evidence_timestamp: 41.8 });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(expected && html.includes(expected));
+    }
+  }
+});

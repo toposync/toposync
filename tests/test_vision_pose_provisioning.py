@@ -373,3 +373,32 @@ def test_mediapipe_masks_only_mutual_lateral_person_context(tmp_path, label, oth
         expected[:, :, :int(np.floor((87.5 - left) * 256 / (right - left)))] = 0
     np.testing.assert_array_equal(inputs[0], expected)
     assert frame.min() == 255
+
+
+@pytest.mark.parametrize("case", ["exclusive", "shared", "outside_detection", "trimmed", "nonfinite"])
+def test_foot_conflict_requires_two_distinct_masks_at_the_same_native_pixels(tmp_path, case):
+    from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import _mark_foot_mask_conflicts
+
+    backend = build_pose_backend(_manifest(_model(tmp_path / "pose.onnx")))
+    other_box = (.62, .1, .75, .9) if case == "outside_detection" else (.45, .15, .8, .9)
+    people = [DetectionObject(label="person", label_id=0, score=.9, bbox01=b, model_id="test")
+              for b in [(.20, .10, .82, .90), other_box]]
+    poses = backend.estimate_pose(np.zeros((201, 301, 3), np.uint8), detections=people)
+    assert len(poses) == 2 and all("foot_mask_conflicts" not in p.metadata for p in poses)
+    foot = poses[0].landmarks[31]
+    original = foot.to_dict()
+    x, y = np.multiply(foot.position, [300, 200])
+    left, top, right, bottom = poses[1].metadata["crop_pixels"]
+    col, row = np.rint([(x + .5 - left) * 256 / (right - left) - .5,
+                        (y + .5 - top) * 256 / (bottom - top) - .5]).astype(int)
+    other = np.full((256, 256), -1, np.float32)
+    other[max(row-8, 0):row+9, max(col-8, 0):col+9] = 1
+    if case == "nonfinite":
+        other[row, col] = np.nan
+    own = np.full((256, 256), 1 if case == "shared" else -1, np.float32)
+    columns = (col, 256) if case == "trimmed" else (0, 256)
+    _mark_foot_mask_conflicts(poses, [(own, (0, 256)), (other, columns)], 301, 201)
+    conflicts = poses[0].metadata.get("foot_mask_conflicts", [])
+    assert conflicts == (["left_heel", "right_heel", "left_foot_index", "right_foot_index"]
+                         if case == "exclusive" else [])
+    assert foot.to_dict() == original

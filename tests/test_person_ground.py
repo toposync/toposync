@@ -951,3 +951,37 @@ def test_superseded_capture_generation_cannot_resurrect_foot_history(monkeypatch
             await runtime.shutdown()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_competing_person_mask_prevents_new_foot_support(history):
+    async def scenario():
+        runtime = PersonGroundRuntime(
+            {"mapping": mapping_config(), "complete_hidden_feet": history},
+            PipelineRuntimeDependencies(),
+        )
+        try:
+            for timestamp in (0.0, 0.25):
+                await runtime.process_packet(packet(timestamp), None)
+            for timestamp in (0.35, 0.65, 1.1):
+                incoming = packet(timestamp)
+                pose = incoming.payload["vision"]["poses"][0]
+                pose["metadata"]["foot_mask_conflicts"] = ["left_foot_index"]
+                raw = json.dumps(pose, sort_keys=True)
+                [result] = await runtime.process_packet(incoming, None)
+                assert json.dumps(result.payload["vision"]["poses"][0], sort_keys=True) == raw
+                feet = result.payload["spatial"]["person_ground"]["feet"]
+                left = feet["left"]
+                assert left["reason"] == "foot_landmark_mask_conflict"
+                if history and timestamp < 1:
+                    assert left["contact"] == "retained_support_hypothesis"
+                    assert left["image_evidence_timestamp"] == 0.25
+                else:
+                    assert left["position"] is None
+                assert feet["right"]["image_evidence_timestamp"] == timestamp
+            [reacquired] = await runtime.process_packet(packet(1.2), None)
+            assert reacquired.payload["spatial"]["person_ground"]["feet"]["left"]["contact"] == "candidate"
+        finally:
+            await runtime.shutdown()
+
+    asyncio.run(scenario())

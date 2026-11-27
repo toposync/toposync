@@ -91,6 +91,17 @@ def _landmarks(pose: dict, threshold: float) -> dict[str, tuple[float, float]]:
     return result
 
 
+def _foot_mask_conflicts(pose):
+    metadata = pose.get("metadata")
+    names = metadata.get("foot_mask_conflicts") if isinstance(metadata, dict) else None
+    if pose.get("skeleton_id") != "mediapipe_pose_33" or not isinstance(names, list):
+        return set()
+    return {
+        name for name in ("left_heel", "right_heel", "left_foot_index", "right_foot_index")
+        if name in names
+    }
+
+
 def _pose_matches_subject(pose: dict, packet: Packet, actor: str, source: str) -> bool:
     # Explicit identity is authoritative. A conflicting value must not be
     # rescued by a legacy metadata/tracklet fallback from another camera.
@@ -202,6 +213,7 @@ def estimate_body_and_feet(
     support, posture_reason = (
         _relative_support_geometry(camera, pose, points) if relative_axes_validated else ({}, None)
     )
+    conflicts = _foot_mask_conflicts(pose)
     feet = {}
     for side in ("left", "right"):
         foot = {
@@ -218,6 +230,10 @@ def estimate_body_and_feet(
         # Keep the model's names and expose the resulting anchor explicitly.
         halpe = pose.get("skeleton_id") == "halpe26"
         support_names = [f"{side}_heel", f"{side}_{'big_toe' if halpe else 'foot_index'}"]
+        if any(name in conflicts and name in points for name in support_names):
+            foot["reason"] = "foot_landmark_mask_conflict"
+            feet[side] = foot
+            continue
         samples = [
             camera.point_at_height(points[name], 0.0)
             for name in support_names
@@ -606,6 +622,8 @@ class PersonGroundRuntime(TransformOperatorRuntime):
         visible = {}
         if self.config.complete_hidden_feet and body_position is not None:
             visible = _landmarks(poses[0], self.config.minimum_model_score)
+            for name in _foot_mask_conflicts(poses[0]):
+                visible.pop(name, None)
             torso_reference = _torso_motion_reference(camera, visible, self.config)
         image_feet = {}
         textured_anchors = {}
@@ -684,7 +702,8 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             elif (
                 old
                 and foot.get("reason")
-                in ("foot_image_evidence_insufficient", "foot_landmark_indistinguishable_in_image")
+                in ("foot_image_evidence_insufficient", "foot_landmark_indistinguishable_in_image",
+                    "foot_landmark_mask_conflict")
                 and torso_reference is not None
                 and evidence.torso_reference is not None
                 and old.get("contact") == "stationary_support_hypothesis"
@@ -702,7 +721,10 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                 if _visible_endpoint_conflicts(camera, image_points, old):
                     foot["reason"] = "visible_foot_landmark_conflicts_with_prior_support"
                     continue
-                reason = foot["reason"] if side in textured_anchors else "recent_image_support"
+                reason = (
+                    foot["reason"] if side in textured_anchors or foot["reason"] == "foot_landmark_mask_conflict"
+                    else "recent_image_support"
+                )
                 age = timestamp - old["image_evidence_timestamp"]
                 result["feet"][side] = {
                     **old,

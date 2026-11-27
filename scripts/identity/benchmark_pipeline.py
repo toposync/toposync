@@ -147,6 +147,7 @@ async def trial(
     recognition_reasons = Counter()
     uncalibrated_warmup_species = set()
     first_correct_name_ms = {}
+    packet_name_results = {}
     name_lookup_outcomes = Counter()
     wrong_name_visits = set()
     named_visits_at_close = set()
@@ -292,6 +293,7 @@ async def trial(
                 if fixture and summary["status"] == "recognized":
                     decision = await read_identity_decision(value, services)
                     outcome = "decision_unavailable"
+                    elapsed_ms = None
                     if decision and decision.identity_id:
                         outcome = "name_unavailable"
                         inspected = await asyncio.to_thread(
@@ -305,13 +307,16 @@ async def trial(
                             expected_id = fixture.expected_identities[species]
                             if decision.identity_id == expected_id and inspected["name"] == initial_profiles[expected_id]["name"]:
                                 outcome = "correct_name"
-                                first_correct_name_ms.setdefault(visit, (time.perf_counter() - sent[(key[0], "open")]) * 1000)
+                                named_at = time.perf_counter()
+                                elapsed_ms = (named_at - sent[key]) * 1000
+                                first_correct_name_ms.setdefault(visit, (named_at - sent[(key[0], "open")]) * 1000)
                                 if value.lifecycle == Lifecycle.CLOSE:
                                     named_visits_at_close.add(visit)
                             else:
                                 outcome = "wrong_name"
                                 wrong_name_visits.add(visit)
                     name_lookup_outcomes[outcome] += 1
+                    packet_name_results[(visit, value.lifecycle.value)] = outcome, elapsed_ms
             recognition_lifecycles.append(key)
             check_warmup()
             if len(recognition_lifecycles) == total_packets:
@@ -519,7 +524,7 @@ async def trial(
         (output / "failure.json").write_text(
             json.dumps(
                 {
-                    "instrument_version": 7,
+                    "instrument_version": 8,
                     "pet_model_id": pet_model_id if enabled else None,
                     "first_notifications": [first_deliveries[i] for i in sorted(first_deliveries)],
                     "error_type": type(error).__name__,
@@ -554,6 +559,20 @@ async def trial(
             publication.broadcaster.unsubscribe(subscriber)
     usage_after = resource.getrusage(resource.RUSAGE_SELF)
     values = [row["milliseconds"] for row in latencies]
+    correct_name_times = []
+    name_waits = []
+    if fixture and parallel:
+        # The two branches can finish in either order. Join only after both have drained.
+        for row in latencies:
+            outcome, elapsed_ms = packet_name_results.get((row["visit"], row["phase"]), ("not_recognized", None))
+            row["private_name_outcome"] = outcome
+            row["source_to_correct_name_ms"] = elapsed_ms
+            wait_ms = None
+            if elapsed_ms is not None:
+                wait_ms = max(0.0, elapsed_ms - row["milliseconds"])
+                correct_name_times.append(elapsed_ms)
+                name_waits.append(wait_ms)
+            row["correct_name_wait_after_notification_ms"] = wait_ms
     actual_rates = []
     for index in range(sources):
         source_rows = [row for row in latencies if row["source_index"] == index]
@@ -563,7 +582,7 @@ async def trial(
             rates[label] = (len(times) - 1) / (max(times) - min(times))
         actual_rates.append(rates)
     return {
-        "instrument_version": 7,
+        "instrument_version": 8,
         "pet_model_id": pet_model_id if enabled else None,
         "first_notifications": [first_deliveries[index] for index in range(sources)],
         "notification_execution": "NotificationsRuntime.upsert with subscribed JSON consumer" if published else "asyncio.to_thread, matching NotificationsRuntime.upsert",
@@ -597,6 +616,9 @@ async def trial(
         "references_at_start": sum(profile["references"] for profile in initial_profiles.values()),
         "private_name_lookup": {
             "recognized_packet_outcomes": dict(name_lookup_outcomes),
+            "packets_with_correct_name": len(correct_name_times),
+            "source_to_correct_name_p95_ms": float(np.percentile(correct_name_times, 95)) if correct_name_times else None,
+            "correct_name_wait_after_notification_p95_ms": float(np.percentile(name_waits, 95)) if name_waits else None,
             "visits_with_correct_name": len(first_correct_name_ms),
             "visits_with_wrong_name": len(wrong_name_visits),
             "visits_with_correct_name_at_close": len(named_visits_at_close),

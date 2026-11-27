@@ -158,8 +158,33 @@ def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_pa
     assert result["usable_inference_observations_by_species"] == {"person": 8, "cat": 8, "dog": 8}
     lookup = result["private_name_lookup"]
     assert lookup["recognized_packet_outcomes"] == {"correct_name": 18}
+    packets = result["per_packet_timings"]
+    assert lookup["packets_with_correct_name"] == len(packets) == 18
+    assert lookup["source_to_correct_name_p95_ms"] >= result["source_to_resolver_p95_ms"]
+    for packet in packets:
+        assert packet["private_name_outcome"] == "correct_name"
+        assert packet["source_to_correct_name_ms"] > 0
+        assert packet["correct_name_wait_after_notification_ms"] == max(
+            0, packet["source_to_correct_name_ms"] - packet["milliseconds"]
+        )
     assert lookup["visits_with_correct_name"] == lookup["visits_with_correct_name_at_close"] == 6
     assert lookup["visits_with_wrong_name"] == 0 and lookup["visit_open_to_first_correct_name_p95_ms"] > 0
+    with monkeypatch.context() as missing:
+        missing.setattr(IdentityStore, "inspection_identity", lambda *args, **kwargs: None)
+        withheld = asyncio.run(benchmark.trial(
+            tmp_path, tmp_path / "withheld", enabled=True, parallel=True,
+            visits=3, interval=.05, gallery_fixture=fixture,
+        ))
+    unavailable = withheld["private_name_lookup"]
+    assert unavailable["recognized_packet_outcomes"] == {"name_unavailable": 9}
+    assert unavailable["packets_with_correct_name"] == 0
+    assert unavailable["source_to_correct_name_p95_ms"] is None
+    assert unavailable["correct_name_wait_after_notification_p95_ms"] is None
+    for packet in withheld["per_packet_timings"]:
+        assert packet["private_name_outcome"] == "name_unavailable"
+        assert packet["source_to_correct_name_ms"] is None
+        assert packet["correct_name_wait_after_notification_ms"] is None
+
     legacy = {**manifest, "policies": [p.copy() for p in manifest["policies"]]}
     next(p for p in legacy["policies"] if p["species"] == "cat").pop("calibrated_without_illumination_metadata")
     (fixture / "fixture.json").write_text(json.dumps(legacy))

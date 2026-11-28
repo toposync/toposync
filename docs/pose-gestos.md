@@ -280,6 +280,12 @@ Testes sintéticos validam contratos e matemática, não acurácia em pessoas re
 
 ### Evidência de mão para acenos
 
-No painel de pose, **Estimar mãos para reconhecer acenos** ativa a configuração `estimate_hands`. Prepare os modelos `mediapipe_palm_detection` e `mediapipe_hand_21` no servidor que executa o operador. A opção vem desligada. Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`.
+A opção **Estimar mãos para reconhecer acenos** (`estimate_hands`) vem desligada. Para ativá-la, abra o nó **Estimar pose** no editor do pipeline e marque a opção. O painel consulta o servidor de processamento selecionado para esse nó.
+
+1. Clique em **Instalar** para cada modelo que falta, **MediaPipe Palm Detection** e **MediaPipe Hand 21**. Aguarde o estado **pronto** nos dois.
+2. Se o painel oferecer **Reinstalar** para um arquivo inválido, acione esse botão e aguarde **pronto**. O reparo substitui o arquivo no servidor selecionado.
+3. Clique em **Salvar** para persistir a opção no pipeline. Ao trocar o servidor de processamento, confira o estado dos dois modelos no novo destino.
+
+Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`. O estado `empty` indica que aquele quadro terminou sem uma mão associada.
 
 As mãos associadas aparecem em `vision.poses[].hands`, com lado corporal e 21 marcos em coordenadas normalizadas da imagem original. A associação exige um único punho compatível na cena. O operador de gestos pode confirmar um aceno por inversões sucessivas da orientação de uma palma aberta. Ele aplica o tempo mínimo configurado e usa o mesmo evento por pessoa e lado que o reconhecimento pelo braço.

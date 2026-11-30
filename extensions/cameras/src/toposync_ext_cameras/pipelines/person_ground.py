@@ -250,6 +250,7 @@ def estimate_body_and_feet(
                     "support_consistency": support.get(side, "not_checked"),
                     "physical_contact_verified": False,
                     "uncertainty_radius_meters": max(0.06, distance / 2),
+                    "uncertainty_radius_calibrated": False,
                     "assumptions": ["foot_on_calibrated_plane", "model_landmarks_correct"],
                 }
             else:
@@ -684,7 +685,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                     "age_seconds": age,
                     "valid_for_seconds": expires_at - timestamp,
                     "uncertainty_radius_meters": old["uncertainty_radius_meters"] + 0.6 * age,
-                    "assumptions": ["recent_stationary_support", "no_unseen_step"],
+                    "assumptions": [*old["assumptions"], "recent_stationary_support", "no_unseen_step"],
                     "reason": reason,
                 }
                 # Preserve the original evidence, never the completed output.

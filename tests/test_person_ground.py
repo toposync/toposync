@@ -181,6 +181,7 @@ def test_separate_body_and_feet_estimates_preserve_model_uncertainty():
         assert foot["position"] == pytest.approx([x, 0, 0.015])
         assert foot["contact"] == "candidate"
         assert foot["visibility"] != "visible"
+        assert foot["uncertainty_radius_calibrated"] is False
     assert result["feet"]["left"]["position"] != result["feet"]["right"]["position"]
     json.dumps(result, allow_nan=False)
 
@@ -334,6 +335,11 @@ def test_temporal_hidden_feet_keep_original_evidence_and_expire():
             for foot in output.payload["spatial"]["person_ground"]["feet"].values():
                 assert foot["provenance"] == "temporal_prediction"
                 assert foot["image_evidence_timestamp"] == 0.3
+                assert foot["uncertainty_radius_calibrated"] is False
+                assert foot["assumptions"] == [
+                    "foot_on_calibrated_plane", "model_landmarks_correct",
+                    "recent_stationary_support", "no_unseen_step",
+                ]
                 assert foot["contact"] == "retained_support_hypothesis"
             radii.append(
                 output.payload["spatial"]["person_ground"]["feet"]["left"][

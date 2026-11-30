@@ -443,7 +443,15 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
       </details>}
       {available.length > 0 && <label><input type="radio" name={modeName} checked={mode === "existing"} onChange={() => { setMode("existing"); setReferenceIds([]); }} />{t("existing")}</label>}
       {mode === "existing" && <>
-        <label className="identityField">{t("search")}<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" /></label>
+        <label className="identityField">{t("search")}<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off"
+          onKeyDown={event => {
+            if (event.key !== "Escape") return;
+            event.stopPropagation();
+            if (event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (query) setQuery("");
+            else onClose();
+          }} /></label>
         <div className="identityChoices" role="group" aria-label={t("choose")}>
           {matching.map((item) => <label className={`identityChoice ${identity === item.id ? "isSelected" : ""}`} key={item.id}>
             <input type="radio" name={choiceName} value={item.id} aria-label={labels.get(item.id)} checked={identity === item.id} onChange={() => { setIdentity(item.id); setReferenceIds([]); }} />

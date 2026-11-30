@@ -68,6 +68,14 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await expect(chosen).toBeChecked();
   await expect(form.getByRole("radio", { name: /Nina · perfil 3 de 3/ })).not.toBeChecked();
   const search = form.getByRole("searchbox");
+  await search.fill("outro");
+  await search.press("Escape");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(chosen).toBeChecked();
+  await search.press("Escape");
+  await expect(suggestions.first()).toBeFocused();
+  await suggestions.first().press("Enter");
   await search.fill("  JOAO ");
   const accented = form.getByRole("radio", { name: "João", exact: true });
   const unaccented = form.getByRole("radio", { name: "Joao", exact: true });

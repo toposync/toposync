@@ -893,6 +893,28 @@ def test_rewrapped_packet_never_renews_source_freshness(change, reason):
     assert output["selected_entity_id"] is None and not output["actions_authorized"]
 
 
+@pytest.mark.parametrize("kind", ["box", "wall", "area"])
+@pytest.mark.parametrize("nearest_x,expected", [(20.5, "target"), (20.05, None)])
+def test_range_of_extended_competitor_includes_wrist_uncertainty(kind, nearest_x, expected):
+    if kind == "box":
+        competitor = volume("other", x=nearest_x + 0.15)
+        competitor.props["size"]["z"] = 14
+    elif kind == "wall":
+        competitor = CompositionElement(id="other", type="com.toposync.structural.wall", props={
+            "a": {"x": nearest_x + 0.1, "z": -7}, "b": {"x": nearest_x + 0.1, "z": 7},
+            "width": 0.2, "physical_height_meters": 2,
+        })
+    else:
+        competitor = CompositionElement(id="other", type="com.toposync.structural.area", props={
+            "vertices": [{"x": x, "z": z} for x, z in
+                         [(nearest_x, -7), (nearest_x, 7), (nearest_x + 1, 7), (nearest_x + 1, -7)]],
+        })
+    scene = Composition(id="map", name="Map", elements=[volume(), competitor])
+    result = select_target(scene, np.array([0., 1., 0.]), np.array([1., 0., 0.]), 12, .12, 20)
+    assert result["selected_entity_id"] == expected
+    assert result["status"] == ("candidate" if expected else "ambiguous")
+
+
 def test_central_target_beyond_distance_limit_is_never_selected():
     result = select_target(
         Composition(id="map", name="Map", elements=[volume(x=21.1)]),

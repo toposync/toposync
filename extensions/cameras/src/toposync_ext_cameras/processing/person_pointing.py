@@ -420,14 +420,32 @@ def _hit(entity, origin, direction):
     distance = -origin[1] / direction[1]
     if distance <= 0:
         return None
-    point, vertices = origin + distance * direction, entity["vertices"]
+    return distance if _inside_ground_area(origin + distance * direction, entity["vertices"]) else None
+
+
+def _inside_ground_area(point, vertices):
     inside = False
     for a, b in zip(vertices, np.roll(vertices, -1, axis=0)):
         if (a[2] > point[2]) != (b[2] > point[2]) and point[0] < (b[0] - a[0]) * (
             point[2] - a[2]
         ) / (b[2] - a[2]) + a[0]:
             inside = not inside
-    return distance if inside else None
+    return inside
+
+
+def _distance_to_entity(entity, point):
+    if entity["kind"] == "box":
+        local = entity["basis"].T @ (point - entity["center"])
+        return np.linalg.norm(np.maximum(np.abs(local) - entity["half"], 0))
+    vertices = entity["vertices"]
+    if _inside_ground_area(point, vertices):
+        return abs(point[1])
+    edges = np.roll(vertices, -1, axis=0) - vertices
+    length_squared = np.sum(edges * edges, axis=1)
+    projection = np.sum((point - vertices) * edges, axis=1)
+    fractions = np.divide(projection, length_squared, out=np.zeros_like(projection), where=length_squared > 0)
+    closest = vertices + edges * np.clip(fractions, 0, 1)[:, None]
+    return np.min(np.linalg.norm(point - closest, axis=1))
 
 
 def _outside_cone(entity, origin, direction, half_angle, origin_radius):
@@ -464,6 +482,10 @@ def select_target(
         if distance > radius and angle > half_angle + math.asin(radius / distance) + 1e-9:
             continue
         if _outside_cone(entity, origin, direction, half_angle, origin_radius):
+            continue
+        # Refine the sphere bound only when the range limit cuts through it.
+        reach = maximum_distance + origin_radius
+        if distance + entity["radius"] > reach and _distance_to_entity(entity, origin) > reach + 1e-9:
             continue
         hit = _hit(entity, origin, direction)
         if hit is not None and hit > maximum_distance:

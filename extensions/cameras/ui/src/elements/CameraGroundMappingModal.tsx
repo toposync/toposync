@@ -55,6 +55,13 @@ function asRayGroundView(value: unknown): CameraRayGroundCalibratedView | null {
   return value as CameraRayGroundCalibratedView;
 }
 
+type ViewValidation = { input: string; result: CameraProjectionSolveResult | null };
+
+function validationFor(view: CameraRayGroundCalibratedView, validations: Record<string, ViewValidation | undefined>) {
+  const entry = validations[view.id];
+  return entry?.input === JSON.stringify(view) ? entry.result : undefined;
+}
+
 function cloneView(view: CameraRayGroundCalibratedView): CameraRayGroundCalibratedView {
   return structuredClone(view);
 }
@@ -283,7 +290,8 @@ export function CameraGroundMappingModal({
   const [draftSaveState, setDraftSaveState] = useState<"saved" | "saving">("saved");
   const [pendingImage, setPendingImage] = useState<PendingImagePoint | null>(null);
   const [dragTarget, setDragTarget] = useState<DragTarget | null>(null);
-  const [solutions, setSolutions] = useState<Record<string, CameraProjectionSolveResult | undefined>>({});
+  const [solutions, setSolutions] = useState<Record<string, ViewValidation | undefined>>({});
+  const [solveAttempt, setSolveAttempt] = useState(0);
   const [lensEditingId, setLensEditingId] = useState<string | null>(null);
   const [ptzState, setPtzState] = useState<PanTiltZoomState | null>(null);
   const [ptzFeedbackState, setPtzFeedbackState] = useState<PtzFeedbackState>("idle");
@@ -316,7 +324,7 @@ export function CameraGroundMappingModal({
     () => views.find((view) => view.id === selectedId) ?? views[0] ?? null,
     [selectedId, views],
   );
-  const selectedSolution = selectedView ? solutions[selectedView.id] : undefined;
+  const selectedSolution = selectedView ? validationFor(selectedView, solutions) : undefined;
   useEffect(() => { setLensEditingId(null); }, [open, selectedView?.id]);
   const selectedViewRotation = viewRotationDegrees(selectedView);
   const renderedImage = imageContentBox(snapshotImageRef.current);
@@ -752,17 +760,20 @@ export function CameraGroundMappingModal({
     const controller = new AbortController();
     solveAbortRef.current = controller;
     const timer = window.setTimeout(() => {
+      const publish = (result: CameraProjectionSolveResult | null) => {
+        if (!controller.signal.aborted) setSolutions((current) => ({
+          ...current, [selectedView.id]: { input: JSON.stringify(selectedView), result },
+        }));
+      };
       void solveCameraProjection(selectedView, controller.signal)
-        .then((result) => {
-          if (!controller.signal.aborted) setSolutions((current) => ({ ...current, [selectedView.id]: result }));
-        })
-        .catch(() => undefined);
+        .then(publish)
+        .catch(() => publish(null));
     }, 180);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [fitCount, selectedView, lensEditingId, imageEditingReady]);
+  }, [fitCount, selectedView, lensEditingId, imageEditingReady, solveAttempt]);
 
   const addWorldPoint = useCallback((world: { x: number; z: number }) => {
     if (pointEditingBlockedRef.current) return;
@@ -905,7 +916,7 @@ export function CameraGroundMappingModal({
       plantViewportRef.current = viewport;
       const active = viewsRef.current.find((view) => view.id === selectedIdRef.current);
       if (!active) return;
-      const solution = solutions[active.id];
+      const solution = validationFor(active, solutions);
       const polygon = solution?.valid_world_polygon ?? [];
       if (polygon.length >= 3) {
         ctx.save();
@@ -1068,7 +1079,12 @@ export function CameraGroundMappingModal({
     .filter((index): index is number => index !== null);
   const failedCheckLabel = failedCheckIndexes.map((index) => index + 1).join(" e ");
   const failedCheckVerb = failedCheckIndexes.length === 1 ? "ficou" : "ficaram";
-  const workflowInstruction = pendingImage
+  const validationFeedback = selectedSolution === null
+    ? t("ext.cameras.ground_lens.solve_failed")
+    : selectedSolution && !selectedSolution.accepted
+      ? t("ext.cameras.ground_lens.solve_review")
+      : undefined;
+  const workflowInstruction = selectedSolution === null ? validationFeedback : pendingImage
     ? "2. Agora clique no mesmo marco na planta."
     : isMarkingImage
       ? "1. Clique em um marco fixo que esteja no chão da imagem."
@@ -1080,7 +1096,7 @@ export function CameraGroundMappingModal({
             ? `Marque o ${nextPointDescription}. Ele não ajusta o mapa: só mede se os seis pontos anteriores funcionam.`
             : failedCheckIndexes.length
               ? `A${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel} ${failedCheckVerb} fora do limite de ${MAX_CHECK_ERROR_METERS.toFixed(2)} m. Arraste ou refaça ${failedCheckIndexes.length === 1 ? "apenas esse ponto" : "apenas esses pontos"}.`
-              : "Os 8 pontos foram marcados. A validação está sendo calculada.";
+              : validationFeedback ?? "Os 8 pontos foram marcados. A validação está sendo calculada.";
   const movePtz = (pan: number, tilt: number, zoom: number, actionLabel: string) => {
     const sourceId = selectedSource?.id ?? selectedView?.stream_scope.compatible_source_ids[0] ?? "";
     if (!cameraId || !sourceId) return;
@@ -1133,7 +1149,7 @@ export function CameraGroundMappingModal({
   const activateCurrentMapping = () => {
     if (!canActivate) return;
     const saved = views.map((view) => {
-      const result = solutions[view.id];
+      const result = validationFor(view, solutions);
       return {
         ...view,
         projection_quality: result?.accepted
@@ -1219,6 +1235,10 @@ export function CameraGroundMappingModal({
             </div>
             <div className="rowWrap" style={{ gap: 8 }}>
               <span className="cardMeta">{fitCount}/{REQUIRED_FIT_POINTS} ajuste · {checkCount}/{REQUIRED_CHECK_POINTS} conferência</span>
+              {selectedSolution === null && imageEditingReady && selectedView && <button className="chipButton" type="button" onClick={() => {
+                setSolutions((current) => ({ ...current, [selectedView.id]: undefined }));
+                setSolveAttempt((attempt) => attempt + 1);
+              }}>{t("ext.cameras.ground_lens.retry_solve")}</button>}
               {canAddPoint ? <button className="primaryButton" type="button" onClick={startMarking} disabled={snapshotState === "loading" || Boolean(pendingImage) || pointEditingBlocked}>{isMarkingImage ? "Clique na imagem" : `Marcar ${nextPointDescription}`}</button> : null}
             </div>
           </div>
@@ -1389,7 +1409,7 @@ export function CameraGroundMappingModal({
               <div className="cardMeta" role="status">{t("ext.cameras.ground_lens.metric_status")}: {t(imageEditingReady && selectedSolution?.metric_geometry?.status === "ready" ? "ext.cameras.ground_lens.ready" : "ext.cameras.ground_lens.unavailable")}</div>
               {selectedSolution?.metric_geometry?.reason ? <div className="cardMeta">{t("ext.cameras.ground_lens.metric_reason")}: <code>{selectedSolution.metric_geometry.reason}</code></div> : null}
               <div className="cardMeta">Cobertura: {selectedSolution ? `${Math.round(selectedSolution.quality.image_hull_area_ratio_uv * 100)}%` : "ainda não calculada"}</div>
-              <div className="cardMeta">{canActivate ? "Pronta para ativar." : fitCount < REQUIRED_FIT_POINTS ? "Faltam pontos de ajuste." : checkCount < REQUIRED_CHECK_POINTS ? "Faltam pontos de conferência." : failedCheckIndexes.length ? `Refaça ou ajuste a${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel}.` : "Aguarde o resultado da validação."}</div>
+              <div className="cardMeta">{canActivate ? "Pronta para ativar." : fitCount < REQUIRED_FIT_POINTS ? "Faltam pontos de ajuste." : checkCount < REQUIRED_CHECK_POINTS ? "Faltam pontos de conferência." : failedCheckIndexes.length ? `Refaça ou ajuste a${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel}.` : validationFeedback ?? "Aguarde o resultado da validação."}</div>
               {selectedSourceHasPtz && !poseIsBound ? <div className="cardMeta">Antes de ativar: vincule uma posição PTZ estável.</div> : null}
               {checkCount > 0 ? <div className="cardMeta">Os pontos de conferência são quadrados: eles não mudam o mapa, apenas medem o erro.</div> : null}
               {checkErrors.map((error, index) => <div className="cardMeta" key={`check-${index}`}>Conferência {index + 1}: {Number.isFinite(error) ? `${error.toFixed(2)} m${error <= MAX_CHECK_ERROR_METERS ? " · dentro do limite" : ` · refaça (limite ${MAX_CHECK_ERROR_METERS.toFixed(2)} m)`}` : "inválida · refaça"}</div>)}

@@ -173,3 +173,44 @@ test("lens application rejects a mismatched loaded image even with a valid dirty
     assert.equal(context.writes, status === "mismatch" ? 0 : 1);
   }
 });
+
+test("solve failure, retry and restored geometry use only the matching validation", async () => {
+  let solveEffect;
+  function locate(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect"
+      && node.arguments[0].getText(ast).includes("void solveCameraProjection(")) {
+      solveEffect = node.arguments[0].getText(ast);
+    }
+    ts.forEachChild(node, locate);
+  }
+  locate(ast);
+  const view = { id: "fixed", projection_model: { correspondences: [{ id: "floor" }] } };
+  let validations = {};
+  let timer;
+  let fail = true;
+  const context = {
+    selectedView: view, fitCount: 6, imageEditingReady: true, lensEditingId: null,
+    solveAbortRef: { current: null }, AbortController,
+    window: { setTimeout(fn) { timer = fn; }, clearTimeout() {} },
+    solveCameraProjection: async () => {
+      if (fail) throw new Error();
+      return { accepted: true };
+    },
+    setSolutions: (update) => { validations = update(validations); },
+  };
+  vm.createContext(context);
+  vm.runInContext(compile(functions.validationFor), context);
+  const effect = vm.runInContext(compile('(' + solveEffect + ')'), context);
+  const stop = effect();
+  timer();
+  await new Promise(setImmediate);
+  assert.equal(context.validationFor(view, validations), null);
+  stop();
+  fail = false;
+  const stopRetry = effect();
+  timer();
+  await new Promise(setImmediate);
+  assert.equal(context.validationFor(view, validations).accepted, true);
+  assert.equal(context.validationFor({ ...view, projection_model: { correspondences: [] } }, validations), undefined);
+  stopRetry();
+});

@@ -178,6 +178,15 @@ def register_automatic_capabilities(services):
                     "en": "Selecting a model does not install it. Activation checks its availability; details do not change the activity duration or destination.",
                     "pt-BR": "Selecionar um modelo não o instala. A ativação verifica sua disponibilidade; o detalhe não altera a duração nem o destino da atividade.",
                 }
+                if name == "gestures":
+                    entry["resource_fields"].append({
+                        "name": "estimate_hands", "type": "boolean", "default": False,
+                        "title": {"en": "Estimate hands for wave recognition", "pt-BR": "Estimar mãos para reconhecer acenos"},
+                    })
+                    entry["resource_hint"] = {
+                        "en": "Prepare the selected pose model on the processing server. For hand estimation, also prepare the MediaPipe palm detector and 21-point hand model.",
+                        "pt-BR": "Prepare o modelo de pose selecionado no servidor de processamento. Para estimar as mãos, prepare também o detector de palmas e o modelo de 21 pontos da mão do MediaPipe.",
+                    }
                 if name == "segmentation":
                     entry["resource_hint"] = {
                         "en": "Publishes the selected subject's contour locally, without mask images. Selecting a model does not install it.",

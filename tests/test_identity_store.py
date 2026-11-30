@@ -373,6 +373,34 @@ def test_delete_clears_references_decisions_history_and_invalidates_inflight_res
     assert store.observe(evidence("fresh"), policy()).status == "unknown"
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+def test_deleting_secondary_candidate_preserves_visit_after_restart(tmp_path, automatic):
+    store = IdentityStore(tmp_path, scope="test")
+    try:
+        leader, _, _ = enroll(store)
+        secondary, _, _ = enroll(store, name="Bruna", event="second", vector=[0.8, 0.6] + [0] * 14)
+        sample = evidence("separate-visit")
+        recognition = policy(automatic=automatic)
+        before = store.observe(sample, recognition)
+        assert before.candidate_ids == (leader, secondary)
+        store.close_occurrence(sample.occurrence_id)
+        store.delete_identity(secondary, expected_revision=store.revision)
+    finally:
+        store.close()
+    reopened = IdentityStore(tmp_path, scope="test")
+    try:
+        after = reopened.decision(sample.occurrence_id)
+        assert after.candidate_ids == (leader,)
+        assert after.identity_id == (leader if automatic else None)
+        assert after.status == before.status
+        assert after.observation_id == before.observation_id
+        assert after.revision > before.revision
+        assert reopened.observe(sample, recognition) == after
+        assert reopened.observe(evidence("new-visit"), policy()).identity_id == leader
+    finally:
+        reopened.close()
+
+
 def test_encrypted_evidence_and_missing_key_fail_closed(tmp_path):
     store = IdentityStore(tmp_path, scope="private")
     from io import BytesIO

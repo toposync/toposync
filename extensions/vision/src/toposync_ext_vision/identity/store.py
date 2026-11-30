@@ -2325,7 +2325,13 @@ class IdentityStore:
                     })
                     connection.execute("UPDATE occurrence SET decision=? WHERE id=?", (self._seal(updated.model_dump()), row["id"]))
                     continue
-                if current.identity_id in ids or ids.intersection(current.candidate_ids):
+                if current.identity_id not in ids and ids.intersection(current.candidate_ids):
+                    updated = self._read_occurrence_decision(row["decision"])
+                    connection.execute(
+                        "UPDATE occurrence SET decision=? WHERE id=?",
+                        (self._seal(updated.model_dump()), row["id"]),
+                    )
+                elif current.identity_id in ids:
                     updated = current.model_copy(
                         update={
                             "identity_id": None,

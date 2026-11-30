@@ -349,6 +349,7 @@ def test_cli_can_keep_the_other_split_offline_without_skipping_input_checks(tmp_
     evaluation.main()
     report = json.loads((output / "result.json").read_text())
     assert report["verified_photo_splits"] == ["enrollment", split]
+    assert [row["split"] for row in report["declared_visit_inventory"]] == ["enrollment", split]
     first = next(visit for visit in protocol.visits if visit.split == "enrollment")
     (tmp_path / first.photos[0].path).write_bytes(b"changed")
     with pytest.raises(ValueError, match="checksum"):
@@ -400,3 +401,17 @@ def test_candidate_lists_measure_rank_and_distractors_once_per_visit(tmp_path, m
     assert metrics["candidate_lists"]["at_close"]["known_correct_listed"] == 0
     assert metrics["candidate_lists"]["at_close"]["unknown_with_candidates"] == 1
     assert metrics["false_identifications_of_unknown"] == 0 and not known["accepted"]
+
+
+def test_inventory_counts_individuals_across_repeat_visits_and_nominal_subset():
+    from scripts.identity.evaluate import visit_inventory
+
+    content = manifest()
+    repeat = deepcopy(content["visits"][2])
+    repeat.update(id="return", session="another-day", nominal=False)
+    repeat["photos"][0]["sha256"] = "f" * 64
+    content["visits"].append(repeat)
+    development, = visit_inventory(Protocol.model_validate(content), ["development"])
+    assert development["all"]["unknown"] == {"visits": 2, "individuals": 1, "max_visits_per_individual": 2}
+    assert development["nominal"]["unknown"] == {"visits": 1, "individuals": 1, "max_visits_per_individual": 1}
+    assert development["all"]["known"]["visits"] == 1

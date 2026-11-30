@@ -144,6 +144,38 @@ class Protocol(StrictModel):
         return self
 
 
+def visit_inventory(protocol: Protocol, splits: list[str]) -> list[dict]:
+    """Count declared individuals separately from visits, without opening additional splits."""
+    inventory = []
+    for profile in protocol.profiles:
+        visits = [visit for visit in protocol.visits if visit.profile == profile.id]
+        enrolled = {visit.identity_label for visit in visits if visit.split == "enrollment"}
+        for split in splits:
+            groups = {"known": Counter(), "unknown": Counter()}
+            nominal = {"known": Counter(), "unknown": Counter()}
+            for visit in visits:
+                if visit.split != split:
+                    continue
+                group = "known" if visit.identity_label in enrolled else "unknown"
+                groups[group][visit.identity_label] += 1
+                if visit.nominal:
+                    nominal[group][visit.identity_label] += 1
+
+            def counts(labels: Counter) -> dict:
+                return {
+                    "visits": labels.total(),
+                    "individuals": len(labels),
+                    "max_visits_per_individual": max(labels.values(), default=0),
+                }
+
+            inventory.append({
+                "profile": profile.id, "species": profile.species, "split": split,
+                "all": {group: counts(labels) for group, labels in groups.items()},
+                "nominal": {group: counts(labels) for group, labels in nominal.items()},
+            })
+    return inventory
+
+
 def exact_upper(failures: int, trials: int, *, alpha: float = 0.05) -> float | None:
     """One-sided exact binomial upper bound by inversion, conditional on IID trials.
 
@@ -318,6 +350,7 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                 if visit.profile == profile.id and visit.split in {"enrollment", split}
             ]
             selected.sort(key=lambda visit: visit.split != "enrollment")
+            enrolled_labels = {item.identity_label for item in selected if item.split == "enrollment"}
             for visit in selected:
                 decisions, useful = [], []
                 has_usable_evidence = False
@@ -394,9 +427,6 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                 if visit.split != "enrollment":
                     closed = gallery.decision(visit.id)
                     # Known means planned enrollment, even if every enrollment photo failed.
-                    enrolled_labels = {
-                        item.identity_label for item in selected if item.split == "enrollment"
-                    }
                     known = visit.identity_label in enrolled_labels
                     accepted = [
                         item["identity_id"] for item in decisions if item["status"] == "recognized"
@@ -436,14 +466,13 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                             "processing_ms": (time.perf_counter() - started) * 1000,
                         }
                     )
-            declared = {visit.identity_label for visit in selected if visit.split == "enrollment"}
             results.append(
                 {
                     "profile": profile.id,
                     "species": profile.species,
                     "embedding_space": extractor.embedding_space,
                     "model_sha256": manifest.sha256,
-                    "failed_enrollment_identities": len(declared - identities.keys()),
+                    "failed_enrollment_identities": len(enrolled_labels - identities.keys()),
                     "enrollment_visits": len(enrollment_rows),
                     "enrollment_visits_with_usable_evidence": sum(
                         item["usable_evidence"] for item in enrollment_rows
@@ -495,6 +524,7 @@ def main():
         "protocol_sha256": args.expected_protocol_sha256,
         "validated_only": args.validate_only,
         "verified_photo_splits": verified_splits,
+        "declared_visit_inventory": visit_inventory(protocol, verified_splits),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "started_at": time.time(),

@@ -343,6 +343,12 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         poses: list[PoseObject],
     ) -> Packet:
         pose_payloads = [self._serialize_contract_pose(item) for item in poses]
+        subject = packet.payload.get("subject")
+        actor = subject.get("id") if isinstance(subject, dict) else None
+        if isinstance(actor, str) and actor and "bbox01" in subject:
+            for item in pose_payloads:
+                if item.get("metadata", {}).get("actor_subject_id") == actor:
+                    item["actor_subject_id"] = actor
         top_pose = pose_payloads[0] if pose_payloads else None
 
         payload = dict(packet.payload)

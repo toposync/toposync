@@ -22,7 +22,7 @@ from typing import Literal
 
 import numpy as np
 from PIL import Image, ImageOps
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from toposync_ext_vision.identity.contracts import RecognitionPolicy, Species
 from toposync_ext_vision.identity.extraction import IdentityExtractor
@@ -49,6 +49,13 @@ class Visit(StrictModel):
     identity_label: str = Field(min_length=1, max_length=120)
     nominal: StrictBool
     photos: list[Photo] = Field(min_length=1, max_length=16)
+
+    @field_validator("session", "identity_label")
+    @classmethod
+    def reject_padded_label(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("session and identity labels must have no surrounding whitespace")
+        return value
 
     @model_validator(mode="after")
     def ordered_capture_times(self):

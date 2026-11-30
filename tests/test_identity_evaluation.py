@@ -62,6 +62,9 @@ def test_freeze_requires_sessions_unknowns_and_nonzero_nominal_target():
     assert len(Protocol.model_validate(valid).visits) == 5
     mutations = [
         lambda item: item["visits"][3].update(session="session-0"),
+        lambda item: item["visits"][4].update(session="session-0 "),
+        lambda item: item["visits"][4].update(identity_label=" known"),
+        lambda item: item["visits"][4].update(identity_label=" "),
         lambda item: item["visits"][3]["photos"][0].update(
             sha256=item["visits"][0]["photos"][0]["sha256"]
         ),

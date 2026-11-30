@@ -4382,13 +4382,16 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                 source_failure = "metric_source_transform_requires_calibration"
             width, height = resolve_media_dimensions(packet)
             vision_size = (packet.payload.get("vision") or {}).get("pose_source_size")
-            if isinstance(vision_size, (list, tuple)) and len(vision_size) == 2:
-                width, height = vision_size
+            source_size = vision_size if vision_size is not None else (width, height)
             for artifact in packet.artifacts.values():
                 artifact_geometry = artifact.metadata.get("image_geometry")
-                if isinstance(artifact_geometry, dict) and artifact_geometry.get("source_size"):
-                    width, height = artifact_geometry["source_size"]
+                if isinstance(artifact_geometry, dict) and "source_size" in artifact_geometry:
+                    source_size = artifact_geometry["source_size"]
                     break
+            if isinstance(source_size, (list, tuple)) and len(source_size) == 2:
+                width, height = source_size
+            else:
+                width, height = None, None
             expected_width, expected_height = geometry.get("width"), geometry.get("height")
             if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 1 for v in (width, height, expected_width, expected_height)):
                 source_failure = "metric_source_dimensions_required"

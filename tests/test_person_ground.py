@@ -186,6 +186,28 @@ def test_separate_body_and_feet_estimates_preserve_model_uncertainty():
     json.dumps(result, allow_nan=False)
 
 
+@pytest.mark.parametrize("size", [[], [1280], [1280, 720, 3], None])
+def test_invalid_source_dimensions_clear_ground_history_until_next_valid_frame(size):
+    async def scenario():
+        runtime = PersonGroundRuntime({"mapping": mapping_config()}, PipelineRuntimeDependencies())
+        await runtime.process_packet(packet(0.0), None)
+        assert runtime.history
+        incoming = packet(0.25)
+        incoming.artifacts["frame"].metadata["image_geometry"]["source_size"] = size
+        spatial = (await runtime.process_packet(incoming, None))[0].payload["spatial"]
+        assert spatial["camera"]["reason"] == "metric_source_dimensions_required"
+        assert "geometry" not in spatial["camera"]
+        ground = spatial["person_ground"]
+        assert ground["status"] == "unavailable"
+        assert ground["feet"] == {"left": None, "right": None}
+        assert not runtime.history
+        recovered = (await runtime.process_packet(packet(0.5), None))[0].payload["spatial"]
+        assert recovered["person_ground"]["status"] == "estimated"
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("rotated", [False, True])
 def test_foreign_capture_evidence_cannot_become_current_ground_history(rotated):
     async def scenario():

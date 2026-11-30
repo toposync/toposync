@@ -2318,9 +2318,17 @@ class IdentityStore:
                         "SELECT id FROM available_observation WHERE occurrence_id=? ORDER BY rowid DESC LIMIT 1",
                         (row["id"],),
                     ).fetchone()
+                    reason = "identity_deleted"
+                    if remaining:
+                        distinct, pending = connection.execute(
+                            "SELECT COUNT(DISTINCT identity_id), "
+                            "COUNT(*) FILTER (WHERE confirmed=0 OR identity_id IS NULL) "
+                            "FROM available_observation WHERE occurrence_id=?", (row["id"],),
+                        ).fetchone()
+                        reason = "multiple_identities" if distinct > 1 and not pending else "partially_reviewed"
                     updated = current.model_copy(update={
                         "observation_id": remaining["id"] if remaining else None,
-                        "reason": "partially_reviewed" if remaining else "identity_deleted",
+                        "reason": reason,
                         "revision": current.revision + 1, "gallery_revision": expected_revision + 1,
                     })
                     connection.execute("UPDATE occurrence SET decision=? WHERE id=?", (self._seal(updated.model_dump()), row["id"]))

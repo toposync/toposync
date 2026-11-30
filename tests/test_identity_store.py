@@ -1700,6 +1700,44 @@ def test_undo_after_revocation_reuses_row_number_without_losing_new_captures(sto
     assert all(photo["identity_id"] is None for photo in store.occurrence_details("visit-one")["observations"])
 
 
+def test_deleting_one_of_three_named_subjects_keeps_mixed_visit_after_restart(tmp_path):
+    directory = tmp_path / "gallery"
+    store = IdentityStore(directory, scope="scope")
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        crop = BytesIO()
+        Image.new("RGB", (32, 32), (20, 80, 35)).save(crop, format="JPEG")
+        photos = [store.observe(evidence(capture=str(i), observed_at=i), policy(), crop=crop.getvalue())
+                  for i in (1, 2, 3)]
+        store.close_occurrence("visit-one")
+        profiles = [
+            curate(store, "identify", {"observation_ids": [photo.observation_id], "name": name,
+                                       "species": "person", "photos_only": True})["identity_id"]
+            for photo, name in zip(photos, ("First", "Second", "Third"), strict=True)
+        ]
+        assert store.decision("visit-one").reason == "multiple_identities"
+        store.delete_identity(profiles[-1], expected_revision=store.revision)
+    finally:
+        store.close()
+    reopened = IdentityStore(directory, scope="scope")
+    try:
+        detail = reopened.occurrence_details("visit-one")
+        assert detail["decision"]["reason"] == "multiple_identities"
+        assert detail["decision"]["identity_id"] is None
+        assert detail["decision"]["observation_id"] in {photo.observation_id for photo in photos[:2]}
+        assert reopened.image(detail["decision"]["observation_id"])
+        with pytest.raises(KeyError):
+            reopened.image(photos[-1].observation_id)
+        assert {photo["identity_id"] for photo in detail["observations"]} == set(profiles[:2])
+        reopened.delete_identity(profiles[0], expected_revision=reopened.revision)
+        assert reopened.decision("visit-one").reason == "partially_reviewed"
+        assert reopened.decision("visit-one").identity_id is None
+    finally:
+        reopened.close()
+
+
 def test_merging_and_removing_profiles_preserves_the_other_photos_of_a_mixed_visit(store):
     one = store.observe(evidence(), policy())
     two = store.observe(evidence(capture="other", observed_at=2), policy())

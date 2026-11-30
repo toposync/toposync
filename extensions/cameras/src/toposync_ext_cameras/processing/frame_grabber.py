@@ -305,6 +305,8 @@ class OpenCvFrameGrabber:
         )
 
         self.cap: Any | None = None
+        self._opened = False
+        self._applied_fps = self._target_fps
         self._fail_count: int = 0
         self._last_open_ts: float = time.time()
         self._reopen_cooldown_s: float = 2.0
@@ -327,17 +329,14 @@ class OpenCvFrameGrabber:
 
         open_timeout_prop = getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", None)
         read_timeout_prop = getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None)
+        options = []
+        if open_timeout_prop is not None:
+            options.extend([open_timeout_prop, self._open_timeout_ms])
+        if read_timeout_prop is not None:
+            options.extend([read_timeout_prop, self._read_timeout_ms])
         try:
-            if open_timeout_prop is not None:
-                cap.set(open_timeout_prop, float(self._open_timeout_ms))
-            if read_timeout_prop is not None:
-                cap.set(read_timeout_prop, float(self._read_timeout_ms))
-        except Exception:
-            pass
-
-        try:
-            cap.open(url, cv2.CAP_FFMPEG)
-        except Exception:
+            cap.open(url, cv2.CAP_FFMPEG, options)
+        except (TypeError, cv2.error):
             cap.open(url)
 
         # Post-open tuning (safe to ignore if unsupported).
@@ -366,17 +365,13 @@ class OpenCvFrameGrabber:
 
         self._target_fps = min(60.0, max(1.0, new_fps))
         self._min_interval = 1.0 / self._target_fps
-        try:
-            if cv2 is not None:
-                if self.cap is not None:
-                    self.cap.set(cv2.CAP_PROP_FPS, self._target_fps)
-        except Exception:
-            pass
 
     def start(self) -> "OpenCvFrameGrabber":
+        if self.thread.is_alive() or self.stopped.is_set():
+            return self
         if self.cap is None:
             self.cap = self._open_capture(self.rtsp_url)
-            if not self.is_opened():
+            if not self.cap.isOpened():
                 fallback = _rtsp_stream2_fallback(self.rtsp_url)
                 if fallback:
                     cap2 = self._open_capture(fallback)
@@ -409,19 +404,17 @@ class OpenCvFrameGrabber:
             except Exception:
                 pass
 
-        if not self.thread.is_alive():
-            self.thread.start()
+        self._opened = bool(self.cap.isOpened())
+        self.thread.start()
         return self
 
     def is_opened(self) -> bool:
-        try:
-            if self.cap is None:
-                return False
-            return bool(self.cap.isOpened())
-        except Exception:
-            return False
+        return self._opened and not self.stopped.is_set()
 
     def _reopen_capture(self) -> None:
+        if self.stopped.is_set():
+            return
+        self._opened = False
         try:
             if self.cap is not None:
                 try:
@@ -432,6 +425,7 @@ class OpenCvFrameGrabber:
                 self.cap = None
                 return
             self.cap = self._open_capture(self.rtsp_url)
+            self._opened = bool(self.cap.isOpened())
             self._frame_buffer.clear()
             self._last_retrieve_ts = 0.0
             self._fail_count = 0
@@ -442,14 +436,33 @@ class OpenCvFrameGrabber:
             self._restarts += 1
 
     def _reader_loop(self) -> None:
+        try:
+            self._read_frames()
+        finally:
+            self._opened = False
+            cap, self.cap = self.cap, None
+            try:
+                if cap is not None:
+                    cap.release()
+            finally:
+                self._frame_buffer.clear()
+
+    def _read_frames(self) -> None:
         while not self.stopped.is_set():
             now = time.time()
-            opened = self.is_opened()
-            if not opened:
+            self._opened = self.cap is not None and self.cap.isOpened()
+            if not self._opened:
                 if (now - self._last_open_ts) >= self._reopen_cooldown_s:
                     self._reopen_capture()
                 time.sleep(0.1)
                 continue
+
+            if self._applied_fps != self._target_fps:
+                self._applied_fps = self._target_fps
+                try:
+                    self.cap.set(cv2.CAP_PROP_FPS, self._applied_fps)
+                except Exception:
+                    pass
 
             if self._last_retrieve_ts and (now - self._last_retrieve_ts) < self._min_interval:
                 try:
@@ -464,6 +477,9 @@ class OpenCvFrameGrabber:
                 ok_grab = bool(self.cap.grab() if self.cap is not None else False)
             except Exception:
                 ok_grab = False
+
+            if self.stopped.is_set():
+                break
 
             source_received_at = time.time()
             source_received_monotonic = time.monotonic()
@@ -513,6 +529,8 @@ class OpenCvFrameGrabber:
                 source_received_at = read_started_at
                 source_received_monotonic = read_started_monotonic
 
+            if self.stopped.is_set():
+                break
             self._last_retrieve_ts = now
             self._fail_count = 0
             self._frames_captured += 1
@@ -558,12 +576,7 @@ class OpenCvFrameGrabber:
         self.stopped.set()
         if self.thread.is_alive():
             self.thread.join(timeout=1.0)
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-        self.cap = None
+        # A timed-out join leaves the native capture in the reader's ownership.
         self._frame_buffer.clear()
 
 

@@ -261,7 +261,14 @@ def test_detail_catalog_and_parameters_preserve_duration_scope_and_consequence(m
     after = plan_observation(intent=refined, configuration=configuration())["graph"]
     changed = [node["id"] for node, other in zip(before["nodes"], after["nodes"], strict=True) if node != other]
     detail_id = "detail" if task == "segmentation" else "camera_0_detail"
-    assert changed == [detail_id]
+    if capability == "vision.gestures":
+        assert changed == ["camera_0_source", detail_id, "camera_0_track"]
+        for graph, rate in ((before, 4), (after, 12)):
+            config = {node["operator"]: node["config"] for node in graph["nodes"]}
+            assert config["camera.source"]["fps"] == rate
+            assert config["vision.track"]["default_interval_seconds"] == 1 / rate
+    else:
+        assert changed == [detail_id]
     detail = next(node for node in after["nodes"] if node["id"] == detail_id)
     assert detail["config"]["model_id"] == "fixture_" + task
     assert detail["config"][limit] == 3

@@ -184,8 +184,8 @@ def register_automatic_capabilities(services):
                         "title": {"en": "Estimate hands for wave recognition", "pt-BR": "Estimar mãos para reconhecer acenos"},
                     })
                     entry["resource_hint"] = {
-                        "en": "Prepare the selected pose model on the processing server. For hand estimation, also prepare the MediaPipe palm detector and 21-point hand model.",
-                        "pt-BR": "Prepare o modelo de pose selecionado no servidor de processamento. Para estimar as mãos, prepare também o detector de palmas e o modelo de 21 pontos da mão do MediaPipe.",
+                        "en": "Prepare the selected pose model on the processing server. Hand estimation requests 12 frames per second. Also prepare the MediaPipe palm detector and 21-point hand model.",
+                        "pt-BR": "Prepare o modelo de pose selecionado no servidor de processamento. A estimativa das mãos solicita 12 quadros por segundo. Para usá-la, prepare também o detector de palmas e o modelo de 21 pontos da mão do MediaPipe.",
                     }
                 if name == "segmentation":
                     entry["resource_hint"] = {

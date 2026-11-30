@@ -53,6 +53,21 @@ def _packet(ts: float, tracks: list[dict[str, object]]) -> Packet:
     )
 
 
+@pytest.mark.parametrize("origin", [0.0, 1_800_000_000.0])
+def test_fractional_interval_preserves_regular_updates(origin):
+    async def scenario():
+        interval = 1 / 12
+        runtime = _runtime({"default_interval_seconds": interval})
+        track = [_track("one")]
+        for tick in range(37):
+            timestamp = origin + tick / 12
+            events = await runtime.process_packet(_packet(timestamp, track), None)
+            assert len(events) == 1, tick
+            early = await runtime.process_packet(_packet(timestamp + interval / 2, track), None)
+            assert not early
+    asyncio.run(scenario())
+
+
 def test_frame_cohort_survives_fanout_suppression_and_terminal_capture():
     async def scenario():
         runtime = _runtime({"default_interval_seconds": 10, "close_after_seconds": 20})

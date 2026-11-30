@@ -303,22 +303,6 @@ class TrackEventAssembler:
             return max(0.0, float(packet_ts) - float(state.last_seen_packet_ts))
         return max(0.0, now_monotonic - float(state.last_seen_monotonic))
 
-    def _emit_age_seconds(
-        self,
-        state: _EventState,
-        *,
-        now_monotonic: float,
-        packet_ts: float | None,
-    ) -> float:
-        if (
-            packet_ts is not None
-            and state.last_emit_packet_ts is not None
-            and math.isfinite(float(packet_ts))
-            and math.isfinite(float(state.last_emit_packet_ts))
-        ):
-            return max(0.0, float(packet_ts) - float(state.last_emit_packet_ts))
-        return max(0.0, now_monotonic - float(state.last_emit_monotonic))
-
     def _match_score(
         self,
         state: _EventState,
@@ -685,14 +669,17 @@ class TrackEventAssembler:
         interval_seconds = self._category_interval_seconds(state.label)
         if interval_seconds <= 0.0:
             return True
-        return (
-            self._emit_age_seconds(
-                state,
-                now_monotonic=now_monotonic,
-                packet_ts=packet_ts,
-            )
-            >= interval_seconds
-        )
+        now, last = now_monotonic, state.last_emit_monotonic
+        if (
+            packet_ts is not None
+            and state.last_emit_packet_ts is not None
+            and math.isfinite(packet_ts)
+            and math.isfinite(state.last_emit_packet_ts)
+        ):
+            now, last = packet_ts, state.last_emit_packet_ts
+        # Equally spaced media timestamps can round to opposite sides of a tick.
+        elapsed = now - last
+        return elapsed > 0 and elapsed + max(math.ulp(now), math.ulp(last)) >= interval_seconds
 
     def _mark_emitted(
         self,

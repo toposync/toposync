@@ -1788,7 +1788,7 @@ export function MainScreen({
               <div className="notificationDetailsTitle">{activeNotification.title}</div>
               {activeNotificationSubtitle ? <div className="notificationDetailsSubtitle">{activeNotificationSubtitle}</div> : null}
               {activeNotification.description ? <div className="notificationDetailsDescription">{notificationDescription(activeNotification)}</div> : null}
-              {renderNotificationSpatialStatus(activeNotification)}
+              {renderNotificationSpatialStatus(activeNotification, "header")}
             </div>
 
             {activeNotificationRenderer?.renderDetails ? (
@@ -1890,6 +1890,7 @@ export function MainScreen({
             {activeNotification.payload ? (
               <details className="notificationPayloadDetails">
                 <summary>{t("core.ui.notifications.details.technical", {}, "Technical details")}</summary>
+                {renderNotificationSpatialStatus(activeNotification, "technical")}
                 <div className="notificationDetailsGrid">
                   {activeNotificationDetails.filter(field => field.technical).map(field => (
                     <div className="notificationDetailField" key={field.label}>

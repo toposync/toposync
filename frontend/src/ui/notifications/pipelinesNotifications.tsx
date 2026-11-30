@@ -394,7 +394,7 @@ function resolveSpatialEvidence(notification: Notification, compositionId: strin
   return head ? { head, trails } : null;
 }
 
-export function renderNotificationSpatialStatus(notification: Notification): React.ReactNode {
+export function renderNotificationSpatialStatus(notification: Notification, placement?: "header" | "technical"): React.ReactNode {
   if (!["pipelines.tracking", "pipelines.event"].includes(notification.type)) return null;
   const payload = asRecord(notification.payload);
   const data = asRecord(payload.data);
@@ -402,6 +402,11 @@ export function renderNotificationSpatialStatus(notification: Notification): Rea
   const mapping = asRecord(data.mapping);
   if (notification.type !== "pipelines.tracking" && !data.camera_id && !Object.keys(mapping).length && !Object.keys(spatial).length) return null;
   const history = asRecord(payload.spatial_history);
+  // A camera alone explains missing location without indicating a mapping failure.
+  const cameraOnly = notification.type === "pipelines.event" && !Object.keys(mapping).length
+    && !Object.keys(spatial).length && !Object.keys(history).length
+    && !payload.world && !payload.trail && !data.world && !data.trail;
+  if (placement && placement !== (cameraOnly ? "technical" : "header")) return null;
   const truncated = history.truncated === true || (Array.isArray(history.trails) && history.trails.some(trail => asRecord(trail).truncated === true));
   const points = resolveUnscopedTrailPoints(notification);
   const degraded = spatial.status === "degraded" || ["unmapped", "partial"].includes(asString(mapping.status, ""));

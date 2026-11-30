@@ -79,3 +79,16 @@ test("recovered mapping keeps its explanation and legacy trails stay bounded", (
   const pin = renderer.create2DOverlay!({compositionId:"yard"}, notification, actions)!.pin()!;
   assert.equal(pin.trails?.[0]?.length, 512);
 });
+
+test("camera-only location explanations are secondary; explicit mapping failures and tracking remain prominent", () => {
+  const event = { ...record(), payload: { data: { camera_id: "yard" } } };
+  assert.equal(renderNotificationSpatialStatus(event, "header"), null);
+  assert.ok(renderNotificationSpatialStatus(event, "technical"));
+  for (const notification of [
+    { ...event, type: "pipelines.tracking" },
+    { ...event, payload: { data: { camera_id: "yard", mapping: { status: "unmapped" } } } },
+  ]) {
+    assert.ok(renderNotificationSpatialStatus(notification, "header"));
+    assert.equal(renderNotificationSpatialStatus(notification, "technical"), null);
+  }
+});

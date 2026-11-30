@@ -278,7 +278,6 @@ export function CameraGroundMappingModal({
 }): React.ReactElement | null {
   const { t } = i18n.useI18n();
   const [views, setViews] = useState<CameraRayGroundCalibratedView[]>([]);
-  const [legacyViews, setLegacyViews] = useState<unknown[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
   const [snapshotState, setSnapshotState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -659,8 +658,8 @@ export function CameraGroundMappingModal({
     const rawDraftViews = Array.isArray(initialDraftViews) ? initialDraftViews : [];
     const v2 = rawViews.map(asRayGroundView).filter((view): view is CameraRayGroundCalibratedView => Boolean(view));
     const drafts = rawDraftViews.map(asRayGroundView).filter((view): view is CameraRayGroundCalibratedView => Boolean(view));
-    const initial = drafts.length ? drafts.map(cloneView) : v2.length ? v2.map(cloneView) : [nextView(cameraSources, 0)];
-    setLegacyViews(rawViews.filter((view) => !asRayGroundView(view)));
+    const available = [...drafts, ...v2.filter((view) => !drafts.some((draft) => draft.id === view.id))];
+    const initial = available.length ? available.map(cloneView) : [nextView(cameraSources, 0)];
     setViews(initial);
     lastPersistedDraftSignatureRef.current = JSON.stringify(initial);
     setSelectedId(initial[0]?.id ?? null);
@@ -1146,34 +1145,41 @@ export function CameraGroundMappingModal({
     setIsMarkingImage(true);
     setMessage(`1. Clique no ${nextPointDescription} na imagem.`);
   };
+  const closeMapping = () => {
+    const current = viewsRef.current;
+    if (current.length && JSON.stringify(current) !== lastPersistedDraftSignatureRef.current) {
+      onSaveDraftRef.current(current.map(cloneView));
+    }
+    onClose();
+  };
   const activateCurrentMapping = () => {
-    if (!canActivate) return;
-    const saved = views.map((view) => {
-      const result = validationFor(view, solutions);
-      return {
-        ...view,
-        projection_quality: result?.accepted
-          ? {
-              status: "ready" as const,
-              estimated: false,
-              calibration_digest: result.calibration_digest,
-              fit_points: result.quality.number_of_fit_points,
-              fit_inliers: result.quality.number_of_inliers,
-              check_points: view.projection_model.correspondences.filter((point) => point.role === "check").length,
-              check_errors_meters: result.quality.check_errors_meters,
-              image_coverage_ratio: result.quality.image_hull_area_ratio_uv,
-              solver: "camera_ray_ground_v2",
-            }
-          : { status: "incomplete" as const, estimated: false },
-      };
-    });
-    onActivate([...legacyViews, ...saved]);
+    if (!canActivate || !selectedView || !selectedSolution?.accepted) return;
+    const published = {
+      ...selectedView,
+      projection_quality: {
+        status: "ready" as const,
+        estimated: false,
+        calibration_digest: selectedSolution.calibration_digest,
+        fit_points: selectedSolution.quality.number_of_fit_points,
+        fit_inliers: selectedSolution.quality.number_of_inliers,
+        check_points: checkCount,
+        check_errors_meters: selectedSolution.quality.check_errors_meters,
+        image_coverage_ratio: selectedSolution.quality.image_hull_area_ratio_uv,
+        solver: "camera_ray_ground_v2",
+      },
+    };
+    const current = Array.isArray(initialViews) ? initialViews : [];
+    const index = current.findIndex((view) => asRayGroundView(view)?.id === selectedView.id);
+    const next = current.slice();
+    if (index < 0) next.push(published);
+    else next[index] = published;
+    onActivate(next);
     setMessage("Mapeamento ativado. O rascunho continua disponível para ajustes futuros.");
   };
   return (
     <SubModal
       open
-      onClose={onClose}
+      onClose={closeMapping}
       title="Mapear câmera"
       panelStyle={{ width: "min(1440px, calc(100vw - 28px))", height: "calc(100dvh - 28px)", maxHeight: "calc(100dvh - 28px)" }}
       bodyStyle={{ padding: 0, minHeight: 0 }}
@@ -1246,7 +1252,6 @@ export function CameraGroundMappingModal({
 
         {points.length ? <div className="cardMeta" style={{ paddingInline: 2 }}><strong>Ajustar:</strong> arraste qualquer marcador numerado na imagem ou na planta. O rascunho salva sozinho e Desfazer reverte o movimento.</div> : null}
 
-        {legacyViews.length ? <div className="cardMeta">A calibração anterior continua ativa até você ativar um novo mapeamento validado.</div> : null}
         {!imageEditingReady ? <div className="cardMeta" role="status">{imageDiagnostic}</div> : null}
 
         {selectedSourceHasPtz && isPtzControlsOpen ? <section className="card" style={{ margin: 0 }}>
@@ -1432,7 +1437,7 @@ export function CameraGroundMappingModal({
 
         <div className="rowWrap" style={{ justifyContent: "space-between" }}>
           <span className="cardMeta">A imagem não é deformada. O mapa só é ativado depois de validado.</span>
-          <button className="chipButton" type="button" onClick={onClose}>{t("core.actions.close")}</button>
+          <button className="chipButton" type="button" onClick={closeMapping}>{t("core.actions.close")}</button>
         </div>
       </div>
     </SubModal>

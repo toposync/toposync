@@ -214,3 +214,26 @@ test("solve failure, retry and restored geometry use only the matching validatio
   assert.equal(context.validationFor({ ...view, projection_model: { correspondences: [] } }, validations), undefined);
   stopRetry();
 });
+
+test("activating one validated draft preserves other published views and excludes unrelated drafts", () => {
+  const view = (id, label) => ({ id, label, projection_model: { type: "camera_ray_ground_v2" } });
+  const other = view("other", "published");
+  const pending = view("other", "pending edit");
+  const selected = view("current", "updated");
+  for (const exists of [true, false]) {
+    let saved;
+    const c = {
+      canActivate: true, selectedSolution: { accepted: true, quality: {}, calibration_digest: "current-digest" },
+      initialViews: exists ? [other, view("current", "old")] : [other],
+      views: [pending, selected, view("draft", "draft only")], selectedView: selected,
+      checkCount: 2, onActivate: (value) => { saved = value; }, setMessage() {},
+    };
+    vm.createContext(c);
+    vm.runInContext(compile(functions.asRayGroundView), c);
+    vm.runInContext(compile('(' + declarations.activateCurrentMapping + ')()'), c);
+    assert.equal(saved.length, 2);
+    assert.equal(saved[0], other);
+    assert.equal(saved[1].label, "updated");
+    assert.equal(saved[1].projection_quality.calibration_digest, "current-digest");
+  }
+});

@@ -42,7 +42,7 @@ RTMPose-M Halpe26 não fornece profundidade nem landmarks 3D relativos. Portanto
 
 ## Calibração e grandezas distintas
 
-Vincule a câmera a um elemento da composição. Nas propriedades do elemento, abra **Calibrar chão e geometria métrica**. O mapeamento do chão e a geometria métrica têm estados separados. Uma transformação plana pronta não implica extrínsecos de câmera nem altura de ombro conhecida.
+Vincule a câmera a um elemento da composição. Nas propriedades do elemento, abra **Calibrar chão e geometria métrica**. O rascunho fica disponível ao reabrir o editor. Ativar uma vista atualiza sua entrada em `metric_calibrations` e preserva as outras vistas publicadas. O mapeamento do chão e a geometria métrica têm estados separados. Uma transformação plana pronta não implica extrínsecos de câmera nem altura de ombro conhecida.
 
 Informe parâmetros medidos da lente da fonte e resolução correspondentes. Os valores `fx/cx` são divididos por largura menos um; `fy/cy`, por altura menos um. Coeficientes de distorção são adimensionais e devem ser preenchidos, inclusive zeros medidos. Identidade permite o mapeamento plano legado, mas não fornece intrínsecos métricos. Dimensões sugeridas pela configuração da fonte não comprovam a resolução de uma calibração medida.
 

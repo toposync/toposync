@@ -147,6 +147,10 @@ def _bound_sample(binding: dict | None) -> list | None:
     return [binding.get(key) for key in ("capture_instance", "generation", "sequence", "bbox01", "activity_evidence_id")]
 
 
+def _evidence_source_id(packet: Packet) -> str:
+    return resolve_source_id(packet) or str(packet.payload.get("source_stream_id") or packet.stream_id)
+
+
 def occurrence_key(packet: Packet, *, require_binding: bool = False) -> str | None:
     if require_binding or "identity_binding" in packet.payload:
         binding = identity_binding(packet)
@@ -439,8 +443,7 @@ class IdentityEvidenceRuntime(TransformOperatorRuntime):
                     artifact.data,
                     species=species,
                     occurrence_id=key,
-                    source_id=resolve_source_id(packet)
-                    or str(packet.payload.get("source_stream_id") or packet.stream_id),
+                    source_id=_evidence_source_id(packet),
                     camera_id=str(packet.payload.get("camera_id") or ""),
                     capture_id=capture_id,
                     observed_at=resolve_media_ts(packet),
@@ -590,9 +593,15 @@ class RecognizeIdentityRuntime(TransformOperatorRuntime):
             binding = identity_binding(packet)
             if (evidence.occurrence_id != key or evidence.camera_id != packet.payload.get("camera_id")
                     or decoded.get("bound_sample") != _bound_sample(binding)
-                    or (binding is not None and (evidence.source_id != binding["source_id"]
-                        or evidence.observed_at != binding["observed_at"] or evidence.species != binding["category"]))):
+                    or evidence.source_id != _evidence_source_id(packet)
+                    or evidence.observed_at != resolve_media_ts(packet) or evidence.species != species):
                 raise EvidenceProvenanceMismatch("evidence_provenance_mismatch")
+            capture = frame_reference(packet)
+            spatial = evidence.spatial_context
+            if capture and spatial:
+                recorded = (spatial.capture_instance, spatial.capture_generation, spatial.capture_sequence)
+                if None not in recorded and recorded != (capture["capture_instance"], capture["generation"], capture["sequence"]):
+                    raise EvidenceProvenanceMismatch("evidence_provenance_mismatch")
             policy = self.config.policy_for(evidence.species, evidence.embedding_space)
             if policy is not None:
                 if self._registered_store is not None and self._registered_store is not store:

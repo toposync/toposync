@@ -365,21 +365,28 @@ def test_context_requires_current_capture_and_freezes_the_bound_region(defect):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("late", [False, True])
-def test_resolver_rejects_evidence_from_another_frame_with_the_same_timestamp(monkeypatch, tmp_path, late):
+@pytest.mark.parametrize(("bound", "late", "mapped_subject"), [
+    (False, False, False), (False, False, True), (True, False, True), (True, True, True),
+])
+def test_resolver_rejects_evidence_from_another_frame_with_the_same_timestamp(monkeypatch, tmp_path, bound, late, mapped_subject):
     from toposync_ext_vision.identity.pipelines import IdentityContextRuntime, RecognizeIdentityRuntime
 
     async def scenario():
         dependencies = PipelineRuntimeDependencies()
         context = IdentityContextRuntime({"enabled": True, "late_enrichment": True}, dependencies)
         original = mapped()
+        if not mapped_subject:
+            del original.payload["subject"]["world_anchor"]
+            del original.payload["mapping"]
         original.payload["source"] = {"source_id": "wide", "device_id": "camera"}
         original = original.with_artifact(Artifact(name="main", data=np.zeros((128, 128, 3), dtype=np.uint8)))
-        first, = await context.process_packet(original, None)
+        first = original
         next_frame = {**original.payload["capture_evidence"], "sequence": 5}
-        second, = await context.process_packet(replace(original, payload={
-            **original.payload, "capture_evidence": next_frame, "occurrence_reference": {"occurrence_id": "owner"},
-        }), None)
+        second = replace(original, payload={**original.payload, "capture_evidence": next_frame})
+        if bound:
+            first, = await context.process_packet(original, None)
+            second.payload["occurrence_reference"] = {"occurrence_id": "owner"}
+            second, = await context.process_packet(second, None)
         key = occurrence_key(first)
         assert key == occurrence_key(second)
         sample = evidence(key, species="cat").model_copy(update={"source_id": "wide"})

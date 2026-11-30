@@ -543,7 +543,9 @@ def test_sampling_policy_selection_uses_species_and_space_independent_of_order(t
                     "subject": {**original.payload["subject"], "category": "dog"},
                 },
             )
-            sample = evidence(occurrence_key(original), species="dog")
+            sample = evidence(occurrence_key(original), species="dog").model_copy(
+                update={"source_id": original.stream_id}
+            )
             incoming = original.with_artifact(
                 Artifact(
                     name=PRIVATE_EVIDENCE_ARTIFACT,
@@ -723,7 +725,9 @@ def test_uncalibrated_branch_cannot_reuse_automatic_name_on_replay_or_close(tmp_
         try:
             identity, _, _ = enroll(store, species="cat")
             event = packet()
-            sample = evidence(occurrence_key(event), species="cat", observed_at=1)
+            sample = evidence(occurrence_key(event), species="cat", observed_at=1).model_copy(
+                update={"source_id": event.stream_id}
+            )
             incoming = event.with_artifact(Artifact(name=PRIVATE_EVIDENCE_ARTIFACT, private=True,
                 data=json.dumps({"evidence": sample.model_dump(), "crop": None}).encode()))
             dependencies = PipelineRuntimeDependencies(services=services)
@@ -764,7 +768,9 @@ def test_unverified_illumination_needs_explicit_calibration_even_on_replay(tmp_p
             identity, _, _ = enroll(gallery, species="cat")
             event = packet()
             event = replace(event, payload={**event.payload, "illumination": "visible"})
-            sample = evidence(occurrence_key(event), species="cat")
+            sample = evidence(occurrence_key(event), species="cat").model_copy(
+                update={"source_id": event.stream_id}
+            )
             incoming = event.with_artifact(Artifact(name=PRIVATE_EVIDENCE_ARTIFACT, private=True,
                 data=json.dumps({"evidence": sample.model_dump(), "crop": None}).encode()))
             output, = await limited.process_packet(incoming, Context())
@@ -777,7 +783,9 @@ def test_unverified_illumination_needs_explicit_calibration_even_on_replay(tmp_p
             assert (await read_identity_decision(closed, services)).provenance == "human"
             approved = RecognizeIdentityRuntime({"enabled": True, "policies": [qualified]}, dependencies)
             next_event = packet(correlation="other")
-            next_sample = evidence(occurrence_key(next_event), species="cat")
+            next_sample = evidence(occurrence_key(next_event), species="cat").model_copy(
+                update={"source_id": next_event.stream_id}
+            )
             named, = await approved.process_packet(next_event.with_artifact(Artifact(
                 name=PRIVATE_EVIDENCE_ARTIFACT, private=True,
                 data=json.dumps({"evidence": next_sample.model_dump(), "crop": None}).encode())), Context())
@@ -919,3 +927,31 @@ def test_tracker_siblings_share_a_capture_and_reconnect_starts_an_independent_on
             store.close()
 
     asyncio.run(run())
+
+
+def test_direct_resolver_rejects_mismatched_evidence_before_persisting(tmp_path):
+    from dataclasses import replace
+
+    async def scenario():
+        services = ServiceRegistry()
+        store = IdentityStore(tmp_path, scope="direct-evidence")
+        services.register("vision.identity.store", lambda: store)
+        resolver = RecognizeIdentityRuntime({"enabled": True}, PipelineRuntimeDependencies(services=services))
+        try:
+            for changed in ({"species": "dog"}, {"observed_at": 0.5}, {"source_id": "other-stream"}):
+                original = with_evidence(packet())
+                private = original.artifacts[PRIVATE_EVIDENCE_ARTIFACT]
+                content = json.loads(private.data)
+                content["evidence"].update(changed)
+                mixed = original.with_artifact(replace(private, data=json.dumps(content).encode()))
+                result, = await resolver.process_packet(mixed, Context())
+                assert result.payload["recognition"]["reason"] == "evidence_provenance_mismatch"
+                assert not store.observations()
+                assert PRIVATE_EVIDENCE_ARTIFACT not in result.artifacts
+            valid, = await resolver.process_packet(with_evidence(packet()), Context())
+            assert valid.payload["recognition"]["reason"] != "evidence_provenance_mismatch"
+            assert len(store.observations()) == 1
+        finally:
+            store.close()
+
+    asyncio.run(scenario())

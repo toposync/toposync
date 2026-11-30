@@ -145,7 +145,8 @@ def test_seeded_gallery_measures_authorized_names_and_keeps_backup_intact(tmp_pa
             return [packet]
         sample = evidence(pipelines.occurrence_key(packet), species=packet.payload["subject"]["category"],
                           capture=packet.packet_id, observed_at=benchmark.resolve_media_ts(packet))
-        sample = sample.model_copy(update={"camera_id": packet.payload["camera_id"]})
+        sample = sample.model_copy(update={"camera_id": packet.payload["camera_id"],
+                                           "source_id": packet.payload["source_stream_id"]})
         return [packet.with_artifact(benchmark.Artifact(name=pipelines.PRIVATE_EVIDENCE_ARTIFACT,
             data=json.dumps({"evidence": sample.model_dump()}).encode(), private=True))]
 

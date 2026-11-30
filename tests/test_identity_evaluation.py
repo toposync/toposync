@@ -139,6 +139,22 @@ def row(*, known, accepted=False, correct=False, nominal=True, switches=0):
     }
 
 
+def test_known_visit_outcomes_preserve_transient_errors_and_abstentions():
+    corrected = {**row(known=True, accepted=True, switches=1), "closed_correct": True}
+    expired = {**row(known=True, accepted=True, correct=True), "closed_correct": False}
+    result = summarize([
+        corrected, expired, row(known=True, nominal=False),
+        row(known=True, accepted=True, correct=True), row(known=False, accepted=True),
+    ], 0.8)
+    assert result["known_visit_outcomes"] == {
+        "visits": 4, "never_named": 1, "wrong_name_at_any_time": 1,
+        "only_correct_name": 2, "only_correct_name_and_correct_at_close": 1,
+    }
+    assert result["nominal_known_visit_outcomes"] == {
+        **result["known_visit_outcomes"], "visits": 3, "never_named": 0,
+    }
+
+
 def test_rejecting_everything_cannot_pass_even_with_many_unknown_visits():
     result = summarize([row(known=False) for _ in range(3000)] + [row(known=True)], 0.8)
     assert result["false_identification_upper_95"] < 0.001

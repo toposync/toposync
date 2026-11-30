@@ -256,6 +256,18 @@ def false_identification_metrics(unknown_visits: list[dict]) -> dict:
     }
 
 
+def known_visit_outcomes(rows: list[dict]) -> dict:
+    return {
+        "visits": len(rows),
+        "never_named": sum(not row["accepted"] for row in rows),
+        "wrong_name_at_any_time": sum(row["accepted"] and not row["correct"] for row in rows),
+        "only_correct_name": sum(row["correct"] for row in rows),
+        "only_correct_name_and_correct_at_close": sum(
+            row["correct"] and row["closed_correct"] for row in rows
+        ),
+    }
+
+
 def summarize(rows: list[dict], coverage_target: float) -> dict:
     unknown = [row for row in rows if not row["known"]]
     known = [row for row in rows if row["known"]]
@@ -276,6 +288,8 @@ def summarize(rows: list[dict], coverage_target: float) -> dict:
     return {
         "visits": len(rows),
         "known_visits": len(known),
+        "known_visit_outcomes": known_visit_outcomes(known),
+        "nominal_known_visit_outcomes": known_visit_outcomes(nominal),
         "unknown_visits": len(unknown),
         "false_identifications_of_unknown": operational_errors["false_identifications"],
         "false_identification_rate": operational_errors["rate"],

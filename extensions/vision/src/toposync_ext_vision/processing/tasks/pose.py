@@ -62,6 +62,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         self._operator_id = str(operator_id or "").strip() or "vision.pose_estimate"
         self._backend: PoseBackend | None = None
         self._hands_backend = None
+        self._invalid_hand_artifacts = None
         self._manifest: ModelManifest | None = None
 
     def _model_registry(self) -> ModelRegistry:
@@ -406,9 +407,24 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             registry = self._model_registry()
             palm = registry.get_manifest("mediapipe_palm_detection")
             hand = registry.get_manifest("mediapipe_hand_21")
-            if any(m is None or not m.resolve_artifact_path().is_file() for m in (palm, hand)):
+            if palm is None or hand is None:
                 return "models_unavailable"
-            self._hands_backend = MediaPipeHandsBackend(palm, hand)
+            try:
+                signature = []
+                for manifest in (palm, hand):
+                    path = manifest.resolve_artifact_path()
+                    stat = path.stat()
+                    signature.append((path, manifest.sha256, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns))
+                if signature == self._invalid_hand_artifacts:
+                    return "models_invalid"
+                self._hands_backend = MediaPipeHandsBackend(palm, hand)
+            except OSError:
+                return "models_unavailable"
+            except ValueError:
+                # Retry validation after a file is repaired, including atomic replacement.
+                self._invalid_hand_artifacts = signature
+                return "models_invalid"
+            self._invalid_hand_artifacts = None
         hands = [
             replace(hand, landmark_reference="stream_image", landmarks=tuple(
                 project_pose_landmarks(hand.landmarks, packet, selected_artifact_name=artifact_name)
@@ -429,6 +445,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
 
     async def shutdown(self):
         self._hands_backend = None
+        self._invalid_hand_artifacts = None
         self._backend = None
         await super().shutdown()
 

@@ -191,3 +191,40 @@ def test_capacity_is_checked_before_any_hand_inference(tmp_path):
     runtime._hand._session = NoHandInference()
     with pytest.raises(ValueError, match='capacity'):
         runtime.estimate_hands(np.zeros((192, 192, 3), np.uint8))
+
+
+def test_pose_retries_invalid_hand_model_after_file_replacement(tmp_path):
+    from unittest.mock import patch
+
+    from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
+    from toposync.runtime.pipelines.runtime import Lifecycle, Packet
+    from toposync_ext_vision.processing.contracts import DetectionObject, PoseObject
+    from toposync_ext_vision.processing.runtime_backends import mediapipe_hands
+    from toposync_ext_vision.processing.tasks.pose import VisionPoseEstimateRuntime
+    from toposync_ext_vision.registry import ModelRegistry
+
+    palm, hand = artifacts(tmp_path, palm_score=-100)
+    palm.model_id = 'mediapipe_palm_detection'
+    hand.model_id = 'mediapipe_hand_21'
+    estimator = VisionPoseEstimateRuntime(
+        {'estimate_hands': True},
+        PipelineRuntimeDependencies(vision_model_registry=ModelRegistry([palm, hand])),
+    )
+    hand_path = hand.resolve_artifact_path()
+    intact = tmp_path / 'intact.onnx'
+    hand_path.rename(intact)
+    hand_path.write_bytes(b'invalid')
+    packet = Packet.create(stream_id='camera', lifecycle=Lifecycle.OPEN,
+                           payload={'vision': {'pose_source_size': [192, 192]}})
+    bbox = (0., 0., 1., 1.)
+    detection = DetectionObject('person', 1, .9, bbox, 'detector')
+    pose = PoseObject('person', .9, bbox, [], 'body')
+    frame = np.zeros((192, 192, 3), np.uint8)
+    with patch.object(mediapipe_hands, 'MediaPipeHandsBackend',
+                      wraps=mediapipe_hands.MediaPipeHandsBackend) as load:
+        for _ in range(2):
+            assert estimator._attach_hands(packet, frame, 'main', [detection], [pose]) == 'models_invalid'
+        assert load.call_count == 1
+        intact.replace(hand_path)
+        assert estimator._attach_hands(packet, frame, 'main', [detection], [pose]) == 'empty'
+        assert load.call_count == 2

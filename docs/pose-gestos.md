@@ -286,6 +286,6 @@ A opção **Estimar mãos para reconhecer acenos** (`estimate_hands`) vem deslig
 2. Se o painel oferecer **Reinstalar** para um arquivo inválido, acione esse botão e aguarde **pronto**. O reparo substitui o arquivo no servidor selecionado.
 3. Clique em **Salvar** para persistir a opção no pipeline. Ao trocar o servidor de processamento, confira o estado dos dois modelos no novo destino.
 
-Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`. O estado `empty` indica que aquele quadro terminou sem uma mão associada.
+Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`. Se um arquivo falhar na validação, a pose corporal continua disponível com `vision.hand_status=models_invalid`. Reinstale o modelo pelo editor. O pipeline volta a estimar mãos ao receber um quadro com pessoa após o reparo. O estado `empty` indica que aquele quadro terminou sem uma mão associada.
 
 As mãos associadas aparecem em `vision.poses[].hands`, com lado corporal e 21 marcos em coordenadas normalizadas da imagem original. A associação exige um único punho compatível na cena. O operador de gestos pode confirmar um aceno por inversões sucessivas da orientação de uma palma aberta. Ele aplica o tempo mínimo configurado e usa o mesmo evento por pessoa e lado que o reconhecimento pelo braço.

@@ -320,9 +320,7 @@ def test_motion_gate_uses_hold_without_emitting_close(monkeypatch: pytest.Monkey
             lifecycle=Lifecycle.UPDATE,
             payload={},
             artifacts={
-                "main": Artifact(
-                    name="main", data=object(), mime_type="application/octet-stream"
-                ),
+                "main": Artifact(name="main", data=object(), mime_type="application/octet-stream"),
                 "aux": Artifact(
                     name="aux",
                     data=object(),
@@ -399,9 +397,7 @@ def test_motion_bgsub_adaptive_uses_hold_and_filters_when_inactive(
             lifecycle=Lifecycle.UPDATE,
             payload={},
             artifacts={
-                "main": Artifact(
-                    name="main", data=object(), mime_type="application/octet-stream"
-                ),
+                "main": Artifact(name="main", data=object(), mime_type="application/octet-stream"),
                 "aux": Artifact(
                     name="aux",
                     data=object(),
@@ -467,9 +463,7 @@ def test_motion_bgsub_adaptive_can_emit_idle_packets(monkeypatch: pytest.MonkeyP
             lifecycle=Lifecycle.UPDATE,
             payload={},
             artifacts={
-                "main": Artifact(
-                    name="main", data=object(), mime_type="application/octet-stream"
-                ),
+                "main": Artifact(name="main", data=object(), mime_type="application/octet-stream"),
             },
         )
 
@@ -523,9 +517,7 @@ def test_motion_bgsub_adaptive_requires_activation_frames(monkeypatch: pytest.Mo
             lifecycle=Lifecycle.UPDATE,
             payload={},
             artifacts={
-                "main": Artifact(
-                    name="main", data=object(), mime_type="application/octet-stream"
-                ),
+                "main": Artifact(name="main", data=object(), mime_type="application/octet-stream"),
             },
         )
 

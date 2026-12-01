@@ -2747,7 +2747,7 @@ wheels = [
 
 [[package]]
 name = "toposync-core"
-version = "0.9.0.dev0"
+version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -2814,7 +2814,7 @@ extensions = [
 
 [[package]]
 name = "toposync-ext-ai"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/ai" }
 dependencies = [
     { name = "httpx" },
@@ -2828,12 +2828,12 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "litellm", specifier = ">=1.74,<2" },
     { name = "pillow", specifier = ">=10,<13" },
-    { name = "toposync-core", specifier = ">=0.3.6" },
+    { name = "toposync-core", specifier = ">=0.11.0" },
 ]
 
 [[package]]
 name = "toposync-ext-cameras"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/cameras" }
 dependencies = [
     { name = "numpy" },
@@ -2855,24 +2855,24 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = ">=4.10" },
     { name = "pillow", specifier = ">=10,<13" },
     { name = "scipy", specifier = ">=1.13,<2" },
-    { name = "toposync-core", specifier = ">=0.3.0" },
+    { name = "toposync-core", specifier = ">=0.11.0" },
 ]
 provides-extras = ["transcription"]
 
 [[package]]
 name = "toposync-ext-cinematic"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/cinematic" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.3.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
 
 [[package]]
 name = "toposync-ext-home-assistant"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/home_assistant" }
 dependencies = [
     { name = "httpx" },
@@ -2883,35 +2883,35 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
-    { name = "toposync-core", specifier = ">=0.3.3" },
+    { name = "toposync-core", specifier = ">=0.11.0" },
     { name = "websockets", specifier = ">=12.0" },
 ]
 
 [[package]]
 name = "toposync-ext-images"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/images" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.3.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
 
 [[package]]
 name = "toposync-ext-models"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/models" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.3.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
 
 [[package]]
 name = "toposync-ext-ptz-attention"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/ptz_attention" }
 dependencies = [
     { name = "toposync-core" },
@@ -2920,24 +2920,24 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "toposync-core", specifier = ">=0.3.0" },
-    { name = "toposync-ext-cameras", specifier = ">=0.8.0" },
+    { name = "toposync-core", specifier = ">=0.11.0" },
+    { name = "toposync-ext-cameras", specifier = ">=0.11.0" },
 ]
 
 [[package]]
 name = "toposync-ext-spatial-video"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/spatial_video" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.7.5" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
 
 [[package]]
 name = "toposync-ext-streaming"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/streaming" }
 dependencies = [
     { name = "numpy" },
@@ -2950,24 +2950,24 @@ dependencies = [
 requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = ">=4.10" },
-    { name = "toposync-core", specifier = ">=0.3.3" },
+    { name = "toposync-core", specifier = ">=0.11.0" },
     { name = "websockets", specifier = ">=12.0" },
 ]
 
 [[package]]
 name = "toposync-ext-structural"
-version = "0.8.0"
+version = "0.11.0"
 source = { editable = "extensions/structural" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.3.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
 
 [[package]]
 name = "toposync-ext-vision"
-version = "0.9.0.dev0"
+version = "0.11.0"
 source = { editable = "extensions/vision" }
 dependencies = [
     { name = "cryptography" },
@@ -2997,8 +2997,8 @@ requires-dist = [
     { name = "pillow", specifier = ">=10,<13" },
     { name = "safetensors", specifier = ">=0.4,<1" },
     { name = "tokenizers", specifier = ">=0.22,<1" },
-    { name = "toposync-core", specifier = ">=0.9.0.dev0" },
-    { name = "toposync-ext-cameras", specifier = ">=0.1.0" },
+    { name = "toposync-core", specifier = ">=0.11.0" },
+    { name = "toposync-ext-cameras", specifier = ">=0.11.0" },
 ]
 
 [[package]]

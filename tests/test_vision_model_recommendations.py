@@ -228,7 +228,11 @@ def test_identity_models_use_existing_catalog_acquisition_and_runtime_inventory(
     from toposync_ext_vision.registry.installer import VisionModelInstallManager
 
     registry = build_default_model_registry()
-    identifiers = {"opencv_yunet_2023mar", "opencv_sface_2021dec", "open_noodle_pet_small"}
+    identifiers = {
+        "opencv_yunet_2023mar",
+        "opencv_sface_2021dec",
+        "open_noodle_pet_small",
+    }
     for identifier in identifiers:
         registry.get_manifest(identifier).artifact_path = str(tmp_path / (identifier + ".onnx"))
     backends = collect_vision_runtime_backends()

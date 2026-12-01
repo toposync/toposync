@@ -711,6 +711,8 @@ class PipelinesOrchestrator:
             pipelines, settings_payload=settings_payload, registry=self._registry
         )
 
+        first_config_attempt = asyncio.get_running_loop().create_future()
+
         async def pump() -> None:
             last_event_id = 0
             event_epoch = ""
@@ -744,7 +746,15 @@ class PipelinesOrchestrator:
                             else dict(payload)
                         )
                         private = "private_artifacts_v1" in config_payload.get("required_capabilities", [])
-                        await transport.push_config(config_payload)
+                        try:
+                            await transport.push_config(config_payload)
+                        except Exception as exc:
+                            if not first_config_attempt.done():
+                                self._last_error = str(exc)
+                            raise
+                        finally:
+                            if not first_config_attempt.done():
+                                first_config_attempt.set_result(None)
                         if not private:
                             await self._resume_remote_origins(config_payload)
                         async for event in transport.stream_events(
@@ -836,13 +846,9 @@ class PipelinesOrchestrator:
             config_payload=payload,
         )
 
-        try:
-            await transport.push_config(payload)
-        except Exception as exc:  # noqa: BLE001
-            self._last_error = str(exc)
-            logger.warning(
-                "processing config push failed server=%s; will retry: %s", server.id, exc
-            )
+        # The pump owns the initial configuration and its retries. A second
+        # request here can observe the previous stream instance during startup.
+        await asyncio.wait((first_config_attempt, pump_task), return_when=asyncio.FIRST_COMPLETED)
 
     def _apply_processing_observability_event(
         self,

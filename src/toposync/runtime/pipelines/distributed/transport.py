@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from urllib.parse import urlsplit
@@ -48,6 +49,7 @@ class HttpProcessingTransport:
         self._username = str(username or "").strip()
         self._password = str(password or "").strip()
         self._client = None
+        self._config_lock = asyncio.Lock()
         self._private_stream = False
         self._stream_instance_id: str | None = None
         self._applied_stream_instance_id: str | None = None
@@ -107,6 +109,12 @@ class HttpProcessingTransport:
         return self._json_response(res, error_prefix)
 
     async def push_config(self, payload: dict[str, Any]) -> None:
+        # A status read, configuration write and instance update form one
+        # operation across configuration refreshes and event-stream reconnects.
+        async with self._config_lock:
+            await self._push_config(payload)
+
+    async def _push_config(self, payload: dict[str, Any]) -> None:
         required = set(payload.get("required_capabilities") or [])
         private = "private_artifacts_v1" in required
         if private:
@@ -145,15 +153,16 @@ class HttpProcessingTransport:
         self._private_stream = private
 
     async def release_config(self) -> None:
-        if self._applied_stream_instance_id is None:
-            return
-        await self._post_json(
-            "/api/processing/config/release",
-            {"stream_instance_id": self._applied_stream_instance_id},
-            error_prefix="Processing config release failed",
-            timeout_s=min(5.0, self._timeout_s),
-        )
-        self._applied_stream_instance_id = None
+        async with self._config_lock:
+            if self._applied_stream_instance_id is None:
+                return
+            await self._post_json(
+                "/api/processing/config/release",
+                {"stream_instance_id": self._applied_stream_instance_id},
+                error_prefix="Processing config release failed",
+                timeout_s=min(5.0, self._timeout_s),
+            )
+            self._applied_stream_instance_id = None
 
     async def stream_events(self, *, last_event_id: int = 0,
                             event_epoch: str = "") -> AsyncIterator[dict[str, Any]]:

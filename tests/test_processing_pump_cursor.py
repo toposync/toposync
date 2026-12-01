@@ -23,6 +23,8 @@ async def exercise(tmp_path, monkeypatch, streams, *, fail_first_ack=False):
     drained = asyncio.Event()
     delivered, cursors, acknowledged = [], [], []
 
+    configurations = []
+
     class Inbox:
         async def put(self, item, **_arguments):
             delivered.append(item)
@@ -34,8 +36,8 @@ async def exercise(tmp_path, monkeypatch, streams, *, fail_first_ack=False):
         def __init__(self, **_arguments):
             pass
 
-        async def push_config(self, _payload):
-            pass
+        async def push_config(self, payload):
+            configurations.append(payload)
 
         async def stream_events(self, **cursor):
             index = len(cursors)
@@ -72,6 +74,7 @@ async def exercise(tmp_path, monkeypatch, streams, *, fail_first_ack=False):
     try:
         await owner._start_remote_server(server, [], settings_payload={"core": {}, "extensions": {}})
         await asyncio.wait_for(drained.wait(), 2)
+        assert len(configurations) == len(cursors)
         return list(delivered), list(cursors), list(acknowledged)
     finally:
         await owner.stop()

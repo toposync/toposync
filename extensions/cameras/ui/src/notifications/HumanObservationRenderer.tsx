@@ -6,14 +6,20 @@ import { createHumanObservation2D, createHumanObservation3D } from "./humanObser
 import { HumanObservationPreview } from "./HumanObservationPreview";
 
 function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: string; i18n: HostI18n }) {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   return <section className="card">
     <div className="cardBody">
       <strong>{label}</strong>
       <p>{t(`ext.cameras.human.${anchor.provenance}`, {}, anchor.provenance)}</p>
       {anchor.position ? <p>{t("ext.cameras.human.position")}: {anchor.position.map((value) => value.toFixed(3)).join(", ")}</p> : null}
-      {anchor.contact ? <p className="cardMeta"><code>{anchor.contact}</code></p> : null}
-      {anchor.reason ? <p className="cardMeta"><code>{anchor.reason}</code></p> : null}
+      {anchor.radius !== undefined ? <p className="cardMeta">{t("ext.cameras.human.foot_radius", {
+        radius: anchor.radius.toLocaleString(locale, { maximumSignificantDigits: 2 }),
+      })}</p> : null}
+      {anchor.imageEvidenceAgeSeconds !== undefined ? <p className="cardMeta">{t("ext.cameras.human.foot_evidence_age", {
+        age: anchor.imageEvidenceAgeSeconds.toLocaleString(locale, { maximumSignificantDigits: 2 }),
+      })}</p> : null}
+      {anchor.contact ? <p className="cardMeta">{t(`ext.cameras.human.contact_${anchor.contact}`, {}, t("ext.cameras.human.contact_unknown"))}</p> : null}
+      {anchor.reason ? <p className="cardMeta">{t(`ext.cameras.human.anchor_reason_${anchor.reason}`, {}, anchor.reason)}</p> : null}
     </div>
   </section>;
 }
@@ -25,7 +31,12 @@ export function HumanObservationDetails({ notification, i18n, session }: {
   const read = useMemo(() => session ?? createHumanObservationReader(), [notification.id, session]);
   const [, refresh] = useState(0);
   const model = read(notification, Date.now());
-  const ray = model.pointing.ray;
+  const pointing = model.pointing;
+  const ray = pointing.ray;
+  // Older observations used no_supported_target even when they retained one possible entity.
+  const pointingReason = pointing.status === "none" && pointing.reason === "no_supported_target"
+    && pointing.candidates.length === 1 && pointing.candidates[0].distance === null
+    ? "candidate_without_central_hit" : pointing.reason;
   useEffect(() => {
     if (model.state !== "current" || model.expiresAt === null) return;
     const deadline = model.expiresAt;
@@ -59,13 +70,18 @@ export function HumanObservationDetails({ notification, i18n, session }: {
       </li>)}</ul> : null}
       <details>
         <summary>{t("ext.cameras.human.spatial_details")}</summary>
+        {model.supportPixelsMissing ? <p>{t("ext.cameras.human.support_pixels_missing")}</p> : null}
         <AnchorDetails anchor={model.body} label={t("ext.cameras.human.body")} i18n={i18n} />
         <AnchorDetails anchor={model.left} label={t("ext.cameras.human.left")} i18n={i18n} />
         <AnchorDetails anchor={model.right} label={t("ext.cameras.human.right")} i18n={i18n} />
         <p className="cardMeta">{t("ext.cameras.human.foot_provenance_legend")}</p>
         <p className="cardMeta">{t("ext.cameras.human.uncertainty")}</p>
         <h4>{t("ext.cameras.human.pointing")}</h4>
-        <p><code>{model.pointing.status}</code> · <code>{model.pointing.reason}</code></p>
+        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || ["map_geometry_incomplete", "pointing_arm_alongside_body"].includes(pointingReason) || pointingReason.startsWith("head_index_")
+          ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
+          : pointingReason && pointingReason === model.body.reason
+            ? t(`ext.cameras.human.anchor_reason_${pointingReason}`, {}, pointingReason)
+            : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
         {model.pointing.selected ? <p>{t("ext.cameras.human.selected")}: {model.pointing.selected}</p> : null}
         {model.pointing.candidates.length ? <>
           <p>{t("ext.cameras.human.candidates")}</p>
@@ -75,6 +91,7 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         </> : null}
         {ray ? <>
           <dl>
+            {ray.method && <><dt>{t("ext.cameras.human.ray_method")}</dt><dd>{t(`ext.cameras.human.ray_${ray.method}`)}</dd></>}
             <dt>{t("ext.cameras.human.ray_origin")}</dt><dd>{ray.origin.map((value) => value.toFixed(3)).join(", ")}</dd>
             <dt>{t("ext.cameras.human.ray_direction")}</dt><dd>{ray.direction.map((value) => value.toFixed(3)).join(", ")}</dd>
           </dl>

@@ -334,6 +334,50 @@ def test_prepare_onnx_input_preserves_pixels_when_conversion_follows_resize(
     assert actual_meta == expected_meta
 
 
+@pytest.mark.parametrize("layout", ["nchw", "nhwc"])
+def test_prepare_onnx_input_owns_contiguous_normalized_pixels(tmp_path: Path, layout: str) -> None:
+    path = _write_manifest(tmp_path / "model.json", tmp_path / "model.onnx")
+    manifest = ModelManifest.model_validate_json(path.read_bytes())
+    manifest.input.layout = layout
+    manifest.input.normalization.mean = [1.0, 2.0, 3.0]
+    manifest.input.normalization.std = [0.0, 2.0, 4.0]
+    frame = np.arange(4 * 4 * 3, dtype=np.float32).reshape(4, 4, 3)
+    frame.setflags(write=False)
+
+    tensor, _ = ort_backend_mod.prepare_onnx_input(frame, manifest)
+
+    expected = (frame[:, :, ::-1] - [1.0, 2.0, 3.0]) / [1.0, 2.0, 4.0]
+    if layout == "nchw":
+        expected = expected.transpose(2, 0, 1)
+    np.testing.assert_array_equal(tensor, expected[None, ...])
+    assert tensor.flags.c_contiguous
+    assert not np.shares_memory(frame, tensor)
+
+
+@pytest.mark.parametrize("resize_mode", ["stretch", "letterbox"])
+def test_antialiased_resize_matches_fractional_reference_pixels(tmp_path: Path, resize_mode: str) -> None:
+    path = _write_manifest(tmp_path / "model.json", tmp_path / "model.onnx")
+    manifest = ModelManifest.model_validate_json(path.read_bytes())
+    manifest.input.width = 3
+    manifest.input.height = 3 if resize_mode == "letterbox" else 1
+    manifest.input.resize_mode = resize_mode
+    manifest.input.pad_value = 114.25
+    plane = np.array([[0, 0, 0, 255, 0, 0], [255, 0, 0, 0, 0, 255]], dtype=np.uint8)
+    frame = np.repeat(plane[:, :, None], 3, axis=2)
+    row = 1 if resize_mode == "letterbox" else 0
+
+    nearest, geometry = ort_backend_mod.prepare_onnx_input(frame, manifest)
+    np.testing.assert_array_equal(nearest[0, 0, row], [0, 0, 0])
+
+    manifest.input.resize_interpolation = "bilinear_antialias"
+    filtered, filtered_geometry = ort_backend_mod.prepare_onnx_input(frame, manifest)
+    # torchvision.transforms.functional.resize on the float plane, as used by RF-DETR.
+    np.testing.assert_allclose(filtered[0, 0, row], [54.642857, 47.8125, 72.857143], atol=1e-5)
+    assert filtered_geometry == geometry
+    if resize_mode == "letterbox":
+        np.testing.assert_array_equal(filtered[0, :, [0, 2], :], 114.25)
+
+
 def test_onnxruntime_classification_backend_runs_and_normalizes_logits(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
     model_path = _write_constant_classification_model(tmp_path / "constant_classifier.onnx")
     _write_classification_manifest(tmp_path / "constant_classifier.json", model_path)

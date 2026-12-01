@@ -173,3 +173,67 @@ test("lens application rejects a mismatched loaded image even with a valid dirty
     assert.equal(context.writes, status === "mismatch" ? 0 : 1);
   }
 });
+
+test("solve failure, retry and restored geometry use only the matching validation", async () => {
+  let solveEffect;
+  function locate(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect"
+      && node.arguments[0].getText(ast).includes("void solveCameraProjection(")) {
+      solveEffect = node.arguments[0].getText(ast);
+    }
+    ts.forEachChild(node, locate);
+  }
+  locate(ast);
+  const view = { id: "fixed", projection_model: { correspondences: [{ id: "floor" }] } };
+  let validations = {};
+  let timer;
+  let fail = true;
+  const context = {
+    selectedView: view, fitCount: 6, imageEditingReady: true, lensEditingId: null,
+    solveAbortRef: { current: null }, AbortController,
+    window: { setTimeout(fn) { timer = fn; }, clearTimeout() {} },
+    solveCameraProjection: async () => {
+      if (fail) throw new Error();
+      return { accepted: true };
+    },
+    setSolutions: (update) => { validations = update(validations); },
+  };
+  vm.createContext(context);
+  vm.runInContext(compile(functions.validationFor), context);
+  const effect = vm.runInContext(compile('(' + solveEffect + ')'), context);
+  const stop = effect();
+  timer();
+  await new Promise(setImmediate);
+  assert.equal(context.validationFor(view, validations), null);
+  stop();
+  fail = false;
+  const stopRetry = effect();
+  timer();
+  await new Promise(setImmediate);
+  assert.equal(context.validationFor(view, validations).accepted, true);
+  assert.equal(context.validationFor({ ...view, projection_model: { correspondences: [] } }, validations), undefined);
+  stopRetry();
+});
+
+test("activating one validated draft preserves other published views and excludes unrelated drafts", () => {
+  const view = (id, label) => ({ id, label, projection_model: { type: "camera_ray_ground_v2" } });
+  const other = view("other", "published");
+  const pending = view("other", "pending edit");
+  const selected = view("current", "updated");
+  for (const exists of [true, false]) {
+    let saved;
+    const c = {
+      canActivate: true, selectedSolution: { accepted: true, quality: {}, calibration_digest: "current-digest" },
+      initialViews: exists ? [other, view("current", "old")] : [other],
+      views: [pending, selected, view("draft", "draft only")], selectedView: selected,
+      checkCount: 2, onActivate: (value) => { saved = value; }, setMessage() {},
+    };
+    vm.createContext(c);
+    vm.runInContext(compile(functions.asRayGroundView), c);
+    vm.runInContext(compile('(' + declarations.activateCurrentMapping + ')()'), c);
+    assert.equal(saved.length, 2);
+    assert.equal(saved[0], other);
+    assert.equal(saved[1].label, "updated");
+    assert.equal(saved[1].projection_quality.calibration_digest, "current-digest");
+  }
+});

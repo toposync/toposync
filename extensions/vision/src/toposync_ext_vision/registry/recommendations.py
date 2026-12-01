@@ -203,7 +203,7 @@ def _runtime_backend_status_by_id(
             {
                 "id": "onnxruntime",
                 "available": bool(providers),
-                "tasks": ["classification", "detection", "segmentation", "pose"],
+                "tasks": ["classification", "detection", "segmentation", "pose", "palm_detection", "hand_landmarks"],
                 "artifact_formats": ["onnx"],
                 "execution_providers": providers,
             }
@@ -261,7 +261,7 @@ def _availability_for_manifest(
         return "incompatible", "hardware_incompatible", []
     if not artifact_exists:
         return "manifest_only", "artifact_missing", compatible_provider_ids
-    if manifest.task == "pose":
+    if manifest.task in ("pose", "palm_detection", "hand_landmarks"):
         error = _pose_artifact_error(manifest)
         if error:
             return "incompatible", error, compatible_provider_ids

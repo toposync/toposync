@@ -95,12 +95,14 @@ function BuiltinOperatorConfigPanel({
   activeCameraContextsError,
   cameraAreaOptions,
   operatorPanels = {},
+  readOnly,
   showAdvanced,
   onUpdateConfig,
   onInsertStepAfter,
   onOpenTelemetryField,
 }: Props): React.ReactElement | null {
   const operatorId = step.operatorId;
+  const { t } = i18n.useI18n();
 
   if (operatorId === "core.schedule_gate") {
     return <ScheduleGateConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
@@ -375,6 +377,19 @@ function BuiltinOperatorConfigPanel({
         showAdvanced={showAdvanced}
         onUpdateConfig={onUpdateConfig}
       />
+    );
+  }
+  if (operatorId === "core.notification_preview") {
+    return (
+      <label className="pipelinesLabel">
+        <span>{t("core.ui.pipelines.panels.store_images.input_artifact")}</span>
+        <input className="pipelinesInput" type="text" readOnly={readOnly} placeholder="main"
+          value={String(config.input_artifact_name ?? "main")}
+          onChange={(event) => {
+            const name = event.target.value;
+            onUpdateConfig((previous) => ({ ...previous, input_artifact_name: name }));
+          }} />
+      </label>
     );
   }
   if (operatorId === "core.notify") {

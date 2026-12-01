@@ -539,7 +539,7 @@ class VisionModelInstallManager:
                 expected = str(candidate.sha256 or "").strip().lower()
                 if expected and digest.lower() != expected:
                     raise RuntimeError(f"Checksum mismatch for {candidate_path.name}: expected {expected}, got {digest.lower()}")
-                if candidate.task == "pose":
+                if candidate.task in ("pose", "palm_detection", "hand_landmarks"):
                     from .model_store import _validate_manifest_runtime
                     await asyncio.to_thread(_validate_manifest_runtime,
                         candidate.model_copy(update={"artifact_path": str(candidate_path.resolve())}))

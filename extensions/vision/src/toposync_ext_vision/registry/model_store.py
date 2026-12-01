@@ -73,6 +73,11 @@ def validate_custom_manifest_payload(
 
 
 def _validate_manifest_runtime(manifest: ModelManifest) -> None:
+    if manifest.task in ("palm_detection", "hand_landmarks"):
+        from ..processing.runtime_backends.mediapipe_hands import HandModelSession
+
+        HandModelSession(manifest, palm=manifest.task == "palm_detection")
+        return
     if manifest.task == "pose":
         from ..processing.runtime_backends import build_pose_backend
 

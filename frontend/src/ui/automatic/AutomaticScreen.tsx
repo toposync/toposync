@@ -126,7 +126,9 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels }: 
       ...(observation?.resource_fields || []).map(field => ({ field, values: condition.resource_parameters || {} })),
     ].map(({ field, values }) => {
       const value = values[field.name] ?? field.default;
-      const label = (entry: unknown) => title(field.choices?.find(choice => choice.value === entry)?.title, String(entry ?? "—"));
+      const label = (entry: unknown) => typeof entry === "boolean"
+        ? t(entry ? "yes" : "no")
+        : title(field.choices?.find(choice => choice.value === entry)?.title, String(entry ?? "—"));
       return <React.Fragment key={field.name}><dt>{title(field.title, field.name)}</dt><dd>{Array.isArray(value) ? value.map(label).join(", ") : label(value)}</dd></React.Fragment>;
     })}</dl>{observation?.resource_operator && operatorPanels[observation.resource_operator]?.renderSummary?.(condition.resource_parameters || {})}{observation?.configuration_panels?.map(panel => <React.Fragment key={panel.field}>{operatorPanels[panel.operator]?.renderSummary?.(condition[panel.field] || {})}</React.Fragment>)}</>;
   };

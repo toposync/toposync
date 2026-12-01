@@ -21,7 +21,7 @@ from toposync.runtime.pipelines.image_geometry import image_geometry
 from toposync_ext_cameras.pipelines.pointing import (
     PointingTargetRuntime, _check_image_axes, _current_gesture_arm,
 )
-from toposync_ext_cameras.processing.person_pointing import align_pose, pointing_ray, select_target
+from toposync_ext_cameras.processing.person_pointing import aligned_pointing_ray, align_pose, pointing_ray, select_target
 from test_metric_camera import known_camera
 from test_person_ground import mapping_config
 from toposync_ext_cameras.pipelines.postprocess import _parse_mapping_control_point_sets_from_props
@@ -95,6 +95,150 @@ def scene(scale=1.7):
     return camera, pose, ground
 
 
+def sightline_scene():
+    camera, pose, ground = scene()
+    for i, name, point in [
+        (7, "left_ear", (-0.08, 1.65, 0)), (8, "right_ear", (0.08, 1.65, 0)),
+        (20, "right_index", (0.96, 1.40, 0)),
+    ]:
+        pose["metadata"]["relative_landmarks_3d"]["positions"][i] = (
+            np.asarray(camera.world_to_camera) @ (np.asarray(point) - [0, 0.92, 0]) / 1.7
+        ).tolist()
+        pose["landmarks"].append({
+            "index": i, "name": name, "position": camera.project(point), "model_score": 0.95,
+            "visibility": "unknown", "provenance": "image_estimate",
+        })
+    return camera, pose, ground
+
+
+def sightline_pixels():
+    pixels = np.indices((240, 320))[1].astype(np.uint8)
+    return Artifact("frame", pixels, metadata={"image_geometry": image_geometry(320, 240, {"capture_instance": "sightline", "generation": 1, "sequence": 1})})
+
+
+def test_head_index_uses_extended_arm_and_keeps_auxiliary_points_out_of_fit():
+    camera, pose, ground = sightline_scene()
+    args = camera, pose, ground, 0.65, 0.02, "auto"
+    side, tip, axis, alignment = aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())
+    forearm_side, wrist, forearm, baseline = aligned_pointing_ray(*args, "forearm")
+    assert side == forearm_side == "right"
+    np.testing.assert_allclose(tip, [0.96, 1.40, 0], atol=1e-8)
+    expected = tip - [0, 1.65, 0]
+    np.testing.assert_allclose(axis, expected / np.linalg.norm(expected), atol=1e-8)
+    assert not np.allclose(tip, wrist) and not np.allclose(axis, forearm)
+    assert alignment["scale"] == baseline["scale"]
+    assert alignment["root_camera_meters"] == baseline["root_camera_meters"]
+    assert alignment["origin_uncertainty_meters"] >= baseline["origin_uncertainty_meters"]
+    target = Composition(id="map", name="Map", elements=[volume()])
+    assert select_target(target, tip, axis, 12, alignment["origin_uncertainty_meters"], 20)["selected_entity_id"] == "target"
+
+
+def test_left_fingertip_uncertainty_agrees_with_independent_support_perturbations():
+    camera, pose, ground = sightline_scene()
+    # The left arm reaches away from the camera. The fingertip is more sensitive
+    # to the support measurements than either wrist for this geometry.
+    points = pose["metadata"]["relative_landmarks_3d"]["positions"]
+    tip = next(p for p in pose["landmarks"] if p["index"] == 20)
+    tip.update(index=19, name="left_index")
+    for index, reach in ((13, 1), (15, 2), (19, 2.6)):
+        point = (-0.22, 1.394 - 0.10 * reach, -0.28 * reach)
+        points[index] = (
+            np.asarray(camera.world_to_camera) @ (np.asarray(point) - [0, 0.92, 0]) / 1.7
+        ).tolist()
+        next(p for p in pose["landmarks"] if p["index"] == index)["position"] = camera.project(point)
+
+    def ray(support, method):
+        return aligned_pointing_ray(camera, pose, support, 0.65, 0.02, "auto", method, "left", pose_artifact=sightline_pixels())
+
+    with pytest.raises(ValueError, match="pointing_arm_ambiguous"):
+        aligned_pointing_ray(camera, pose, ground, 0.65, 0.02, "auto", "head_index")
+    side, origin, _, alignment = ray(ground, "head_index")
+    assert side == "left"
+    bound = 0.
+    for foot in ground["feet"]:
+        columns = []
+        for axis in range(3):
+            perturbed = deepcopy(ground)
+            perturbed["feet"][foot]["position"][axis] += 1e-5
+            columns.append((ray(perturbed, "head_index")[1] - origin) / 1e-5)
+        bound += np.linalg.norm(np.column_stack(columns), ord=2) * ground["feet"][foot]["uncertainty_radius_meters"]
+    assert alignment["origin_uncertainty_meters"] == pytest.approx(bound, abs=1e-8)
+    assert bound > ray(ground, "forearm")[3]["origin_uncertainty_meters"]
+
+
+def test_head_index_requires_observable_pixels_at_each_auxiliary_landmark():
+    camera, pose, ground = sightline_scene()
+    args = camera, pose, ground, 0.65, 0.02, "right", "head_index"
+    with pytest.raises(ValueError, match="head_index_pixels_required"):
+        aligned_pointing_ray(*args)
+    for landmark in (p for p in pose["landmarks"] if p["index"] in (7, 8, 20)):
+        frame = sightline_pixels()
+        x, y = np.rint(np.asarray(landmark["position"]) * [319, 239]).astype(int)
+        frame.data[y - 2:y + 3, x - 2:x + 3] = 42
+        with pytest.raises(ValueError, match="head_index_pixels_indistinguishable"):
+            aligned_pointing_ray(*args, pose_artifact=frame)
+
+
+def test_head_index_mask_conflict_only_applies_to_the_selected_evidence():
+    camera, pose, ground = sightline_scene()
+    args = camera, pose, ground, 0.65, 0.02, "right"
+    pose["metadata"]["landmarks_outside_person_mask"] = ["left_index"]
+    assert aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())[0] == "right"
+    pose["metadata"]["landmarks_outside_person_mask"] = ["right_index"]
+    with pytest.raises(ValueError, match="head_index_outside_person_mask"):
+        aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())
+    assert aligned_pointing_ray(*args, "forearm")[0] == "right"
+
+
+@pytest.mark.parametrize("issue,reason", [
+    ("ear_missing", "head_index_landmarks_required"),
+    ("tip_occluded", "head_index_landmarks_required"),
+    ("tip_weak", "head_index_landmarks_required"),
+    ("left_tip", "head_index_landmarks_required"),
+    ("reprojection", "head_index_reprojection_inconsistent"),
+    ("duplicate", "duplicate_pose_landmark"),
+    ("identity", "pose_landmark_identity_mismatch"),
+    ("at_wrist", "head_index_geometry_inconsistent"),
+    ("wide_ears", "head_index_geometry_inconsistent"),
+    ("detached_head", "head_index_geometry_inconsistent"),
+])
+def test_head_index_abstains_on_bad_auxiliary_evidence_without_affecting_forearm(issue, reason):
+    camera, pose, ground = sightline_scene()
+    landmarks = pose["landmarks"]
+    tip = next(p for p in landmarks if p["index"] == 20)
+    if issue == "ear_missing":
+        landmarks.remove(next(p for p in landmarks if p["index"] == 7))
+    elif issue == "tip_occluded":
+        tip["visibility"] = "occluded"
+    elif issue == "tip_weak":
+        tip["model_score"] = 0.64
+    elif issue == "left_tip":
+        tip.update(index=19, name="left_index")
+    elif issue == "reprojection":
+        tip["position"] = [0.05, 0.05]
+    elif issue == "duplicate":
+        landmarks.append(deepcopy(tip))
+    elif issue == "identity":
+        tip["name"] = "right_wrist"
+    elif issue in ("wide_ears", "detached_head"):
+        points = pose["metadata"]["relative_landmarks_3d"]["positions"]
+        for ear in (p for p in landmarks if p["index"] in (7, 8)):
+            sign = -1 if ear["index"] == 7 else 1
+            xyz = (sign * 0.4, 1.65, 0) if issue == "wide_ears" else (sign * 0.08, 2.05, 0)
+            points[ear["index"]] = (
+                np.asarray(camera.world_to_camera) @ (np.asarray(xyz) - [0, 0.92, 0]) / 1.7
+            ).tolist()
+            ear["position"] = camera.project(xyz)
+    else:
+        points = pose["metadata"]["relative_landmarks_3d"]["positions"]
+        points[20] = points[16]
+        tip["position"] = next(p["position"] for p in landmarks if p["index"] == 16)
+    args = camera, pose, ground, 0.65, 0.02, "right"
+    with pytest.raises(ValueError, match=reason):
+        aligned_pointing_ray(*args, "head_index", pose_artifact=sightline_pixels())
+    assert aligned_pointing_ray(*args, "forearm")[0] == "right"
+
+
 def volume(identifier="target", x=2.0, z=0.0):
     return CompositionElement(
         id=identifier,
@@ -102,6 +246,68 @@ def volume(identifier="target", x=2.0, z=0.0):
         position={"x": x, "y": 0, "z": z},
         props={"size": {"x": 0.3, "y": 1.8, "z": 0.3}, "scale": 1.0},
     )
+
+
+@pytest.mark.parametrize("depth", [0.4, 0.0])
+def test_static_model_uses_viewport_rotation_and_grounded_pivot(depth):
+    model = CompositionElement(
+        id="panel", type="com.toposync.models.gltf",
+        position={"x": 1.4, "y": 0.8, "z": -0.5},
+        rotation={"x": 0.35, "y": -0.62, "z": 0.47},
+        props={"size": {"x": 0.2, "y": 1.6, "z": depth}, "scale": 1.25},
+    )
+    scene = Composition(id="map", name="Map", elements=[model])
+    # Three.js localToWorld applied to the local bounds centre and front normal.
+    point = np.array([1.0314056090120558, 1.7277460297796707, -0.44147240684698197])
+    normal = np.array([-0.5810351605373051, -0.2790771383248095, 0.7645352137631224])
+    result = select_target(scene, point + normal * 2, -normal, 5, 0, 20)
+    assert result["selected_entity_id"] == "panel"
+    assert result["candidates"][0]["central_ray_distance_meters"] == pytest.approx(2 - depth * 1.25 / 2)
+    other = select_target(scene, point + normal * 2 + [0, 3, 0], -normal, 5, 0, 20)
+    assert other["status"] == "none"
+
+
+def test_coplanar_ray_does_not_select_edge_of_planar_model():
+    model = volume()
+    model.props["size"]["z"] = 0
+    scene = Composition(id="map", name="Map", elements=[model])
+    result = select_target(scene, np.array([0, 1, 0]), np.array([1, 0, 0]), 5, 0, 20)
+    assert result["status"] == "none"
+    assert result["candidates"][0]["central_ray_distance_meters"] is None
+
+
+@pytest.mark.parametrize("props", [
+    {"size": {"x": 0, "y": 1, "z": 0}},
+    {"size": {"x": -1, "y": 1, "z": 0}},
+    {"scale": 0}, {"scale": True}, {"scale": 1001}, {"animation_enabled": True},
+])
+def test_unusable_model_bounds_keep_the_map_incomplete(props):
+    model = volume()
+    model.props.update(props)
+    scene = Composition(id="map", name="Map", elements=[model])
+    result = select_target(scene, np.array([0, 1, 0]), np.array([1, 0, 0]), 5, 0, 20)
+    assert result["reason"] == "map_geometry_incomplete"
+    assert result["selected_entity_id"] is None
+
+
+def test_auto_arm_distinguishes_a_hanging_arm_from_pointing_down_and_out():
+    world = {
+        "left_shoulder": np.array([-0.2, 1.45, 0]),
+        "left_elbow": np.array([-0.2, 1.17, 0]),
+        "left_wrist": np.array([-0.2, 0.91, 0]),
+        "left_hip": np.array([-0.16, 0.94, 0]),
+    }
+    with pytest.raises(ValueError, match="pointing_arm_alongside_body"):
+        pointing_ray(world, "auto")
+    assert pointing_ray(world, "left")[0] == "left"
+    assert pointing_ray(world, "auto", preferred_side="left")[0] == "left"
+    with pytest.raises(ValueError, match="pointing_arm_alongside_body"):
+        pointing_ray(world, "auto", preferred_side="right")
+
+    world.update(right_shoulder=np.array([0.2, 1.45, 0]), right_elbow=np.array([0.38, 1.25, 0.1]),
+                 right_wrist=np.array([0.56, 1.05, 0.2]), right_hip=np.array([0.16, 0.94, 0]))
+    assert pointing_ray(world, "auto")[0] == "right"
+    assert pointing_ray(world, "auto", preferred_side="left")[0] == "left"
 
 
 def test_gesture_side_only_resolves_two_geometrically_valid_arms():
@@ -359,6 +565,21 @@ def test_cone_ambiguity_none_occlusion_and_ground_area():
         20,
     )
     assert result["selected_entity_id"] == "floor"
+
+
+def test_single_possible_target_without_central_hit_is_distinct_from_empty_cone():
+    composition = Composition(id="map", name="Map", elements=[volume(z=0.3)])
+    origin, direction = np.array([0., 1., 0.]), np.array([1., 0., 0.])
+    possible = select_target(composition, origin, direction, 12, 0.1, 20)
+    empty = select_target(composition, origin, -direction, 12, 0.1, 20)
+    assert possible["selected_entity_id"] is empty["selected_entity_id"] is None
+    assert possible["status"] == empty["status"] == "none"
+    assert possible["reason"] == "candidate_without_central_hit"
+    assert [(c["entity_id"], c["central_ray_distance_meters"]) for c in possible["candidates"]] == [
+        ("target", None)
+    ]
+    assert empty["reason"] == "no_supported_target"
+    assert empty["candidates"] == []
 
 
 def test_wall_requires_physical_height_and_openings_are_not_ignored():
@@ -672,6 +893,28 @@ def test_rewrapped_packet_never_renews_source_freshness(change, reason):
     assert output["selected_entity_id"] is None and not output["actions_authorized"]
 
 
+@pytest.mark.parametrize("kind", ["box", "wall", "area"])
+@pytest.mark.parametrize("nearest_x,expected", [(20.5, "target"), (20.05, None)])
+def test_range_of_extended_competitor_includes_wrist_uncertainty(kind, nearest_x, expected):
+    if kind == "box":
+        competitor = volume("other", x=nearest_x + 0.15)
+        competitor.props["size"]["z"] = 14
+    elif kind == "wall":
+        competitor = CompositionElement(id="other", type="com.toposync.structural.wall", props={
+            "a": {"x": nearest_x + 0.1, "z": -7}, "b": {"x": nearest_x + 0.1, "z": 7},
+            "width": 0.2, "physical_height_meters": 2,
+        })
+    else:
+        competitor = CompositionElement(id="other", type="com.toposync.structural.area", props={
+            "vertices": [{"x": x, "z": z} for x, z in
+                         [(nearest_x, -7), (nearest_x, 7), (nearest_x + 1, 7), (nearest_x + 1, -7)]],
+        })
+    scene = Composition(id="map", name="Map", elements=[volume(), competitor])
+    result = select_target(scene, np.array([0., 1., 0.]), np.array([1., 0., 0.]), 12, .12, 20)
+    assert result["selected_entity_id"] == expected
+    assert result["status"] == ("candidate" if expected else "ambiguous")
+
+
 def test_central_target_beyond_distance_limit_is_never_selected():
     result = select_target(
         Composition(id="map", name="Map", elements=[volume(x=21.1)]),
@@ -704,3 +947,57 @@ def test_explicit_metric_calibration_is_independent_of_panorama_and_old_views():
     ).calibration_digest
     assert _parse_metric_calibrations_from_props({"metric_calibrations": [], "calibrated_views": original}) == []
     assert _parse_metric_calibrations_from_props({"panorama_mapping": {"job_id": "visual"}}) == []
+
+
+@pytest.mark.parametrize("kind", ["wall", "area"])
+def test_long_geometry_entirely_outside_pointing_cone_does_not_hide_target(kind):
+    if kind == "wall":
+        side = CompositionElement(
+            id="side", type="com.toposync.structural.wall",
+            props={"a": {"x": 1, "z": 3}, "b": {"x": 9, "z": 3},
+                   "width": 0.1, "physical_height_meters": 2},
+        )
+    else:
+        side = CompositionElement(
+            id="side", type="com.toposync.structural.area",
+            props={"vertices": [{"x": x, "z": z} for x, z in ((1, 3), (9, 3), (9, 4), (1, 4))]},
+        )
+    composition = Composition(id="map", name="Map", elements=[volume(), side])
+    result = select_target(composition, np.array([0., 1., 0.]), np.array([1., 0., 0.]), 12, .12, 20)
+    assert result["selected_entity_id"] == "target"
+    assert [row["entity_id"] for row in result["candidates"]] == ["target"]
+
+
+def test_uncertain_origin_can_reach_end_of_a_wall_centered_behind_the_wrist():
+    wall = CompositionElement(
+        id="wall", type="com.toposync.structural.wall",
+        props={"a": {"x": -9, "z": .35}, "b": {"x": 1, "z": .35},
+               "width": .1, "physical_height_meters": 2},
+    )
+    composition = Composition(id="map", name="Map", elements=[volume(), wall])
+    args = (composition, np.array([0., 1., 0.]), np.array([1., 0., 0.]), 12)
+    assert select_target(*args, .02, 20)["selected_entity_id"] == "target"
+    result = select_target(*args, .12, 20)
+    assert result["status"] == "ambiguous"
+    assert result["selected_entity_id"] is None
+
+
+def test_competing_foot_mask_excludes_only_that_landmark_from_metric_alignment():
+    camera, pose, ground = scene()
+    toe = next(p for p in pose["landmarks"] if p["name"] == "left_foot_index")
+    toe["position"] = [0.8, 0.25]
+    pose["metadata"]["foot_mask_conflicts"] = ["left_foot_index"]
+    expected = {**pose, "landmarks": [p for p in pose["landmarks"] if p is not toe]}
+    reference, alignment = align_pose(camera, expected, ground, 0.65, 0.02)
+
+    world, actual = align_pose(camera, pose, ground, 0.65, 0.02)
+    assert actual == alignment
+    assert actual["support_count"] == 1
+    assert world.keys() == reference.keys()
+    for name, position in reference.items():
+        np.testing.assert_allclose(world[name], position)
+    assert toe["position"] == [0.8, 0.25]
+
+    del ground["feet"]["right"]
+    with pytest.raises(ValueError, match="current_stationary_metric_support_required"):
+        align_pose(camera, pose, ground, 0.65, 0.02)

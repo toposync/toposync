@@ -221,6 +221,62 @@ def test_shoulder_height_wave_is_independent_of_overhead_raise(mirror, posture):
     assert not any(item["name"] == "wave" for item in result["active"])
 
 
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_wave_drops_history_across_side_swaps_and_recovers_both_arms(mirrored):
+    operator = runtime()
+
+    def observe(index, wrist_offset=0, swap=False):
+        source = packet(index / 10, "both")
+        landmarks = source.payload["vision"]["poses"][0]["landmarks"]
+        points = {item["name"]: item["position"] for item in landmarks}
+        for side in ("left", "right"):
+            points[f"{side}_wrist"][0] += wrist_offset
+        if swap:
+            for joint in ("shoulder", "hip", "elbow", "wrist"):
+                left, right = points[f"left_{joint}"], points[f"right_{joint}"]
+                left[:], right[:] = right[:], left[:]
+        if mirrored:
+            for position in points.values():
+                position[0] = 1 - position[0]
+        return annotation(operator, source)
+
+    # The pixels are stationary. Only the estimator's left/right labels alternate.
+    for index in range(10):
+        result = observe(index, swap=index % 2 == 1)
+        assert all(item["name"] != "wave" for item in result["candidates"])
+
+    # After one consistent observation, old reversals cannot confirm a wave.
+    result = observe(10)
+    assert all(item["name"] != "wave" for item in result["active"])
+    for index in range(11, 21):
+        result = observe(index, wrist_offset=0.12 if index % 2 else -0.12)
+    waves = {item["side"] for item in result["active"] if item["name"] == "wave"}
+    assert waves == {"left", "right"}
+
+
+def test_measured_wave_survives_brief_dips_but_cannot_start_or_continue_below_entry_height():
+    operator = runtime(minimum_duration_seconds=0.4, release_seconds=0.3)
+
+    def wave_sample(index, wrist_y):
+        source = packet(index / 20)
+        positions = {"left_elbow": (390, 565), "left_wrist": (320 if index % 4 < 2 else 500, wrist_y)}
+        for landmark in source.payload["vision"]["poses"][0]["landmarks"]:
+            if landmark["name"] in positions:
+                landmark["position"] = [value / 1000 for value in positions[landmark["name"]]]
+        return annotation(operator, source)
+
+    # Reversals with the wrist below the entry height cannot seed an episode.
+    for i in range(20):
+        assert not wave_sample(i, 450)["candidates"]
+    for i in range(20, 50):
+        result = wave_sample(i, 450 if i % 4 == 0 else 435)
+    assert [item["name"] for item in result["active"]] == ["wave"]
+    # The forearm stays bent and moving, but the wrist no longer returns.
+    for i in range(50, 68):
+        result = wave_sample(i, 450)
+    assert not result["active"] and not result["candidates"]
+
+
 @pytest.mark.parametrize("kind", ["rest", "scratch", "carry"])
 def test_representable_negative_postures_do_not_confirm_gestures(kind):
     operator = runtime()
@@ -678,3 +734,160 @@ def test_forward_hands_with_leaning_torso_are_not_overhead_raise():
     operator = runtime()
     result = open_gesture(operator, "squat", size=(721, 1281))[-1].payload["vision"]["gestures"]
     assert not any(item["name"] in {"hand_raised", "both_hands_raised"} for item in result["active"])
+
+
+def test_wrist_patches_are_released_on_missing_image_out_of_order_and_close():
+    import numpy as np
+
+    from toposync.runtime.pipelines.image_geometry import image_geometry
+
+    class Context:
+        async def run_blocking(self, function, /, *args, mode=None):
+            assert mode == "thread_pool"
+            return function(*args)
+
+    operator = runtime()
+    image = np.zeros((1001, 1001, 3), np.uint8)
+
+    def process_frame(ts, *, pixels=True, lifecycle=Lifecycle.UPDATE, pose_delay=0):
+        source = packet(ts, "wave", lifecycle=lifecycle)
+        source.payload["vision"]["pose_media_ts"] -= pose_delay
+        if pixels:
+            geometry = image_geometry(1001, 1001, source.payload["capture_evidence"])
+            source = replace(source, artifacts={"main": Artifact(
+                "main", image, metadata={"image_geometry": geometry})})
+        return asyncio.run(operator.process_packet(source, Context()))
+
+    process_frame(1)
+    actor = next(iter(operator._actors.values()))
+    assert set(actor.wrist_patches) == {"left", "right"}
+    assert not actor.packet.artifacts
+    process_frame(1.1, pixels=False)
+    assert not actor.wrist_patches
+    process_frame(1.2)
+    assert actor.wrist_patches
+    process_frame(1.15)
+    assert not actor.wrist_patches and not any(actor.wrists.values())
+    process_frame(1.3, pose_delay=.02)
+    assert not actor.wrist_patches
+    process_frame(1.4)
+    assert actor.wrist_patches
+    process_frame(1.5, pixels=False, lifecycle=Lifecycle.CLOSE)
+    assert not actor.wrist_patches and not operator._actors
+
+
+@pytest.mark.parametrize("change", ["generation", "instance"])
+@pytest.mark.parametrize("reset_clock", [True, False])
+def test_capture_restart_closes_episode_and_starts_new_dwell(change, reset_clock):
+    operator = runtime(output_mode="events")
+    opened = open_gesture(operator)[0]
+    start = 0 if reset_clock else 0.3
+    events = []
+    for index in range(4):
+        source = packet(start + index / 10, "raised")
+        evidence = source.payload["capture_evidence"]
+        if change == "generation":
+            evidence["generation"] += 1
+        else:
+            evidence["capture_instance"] = "new-decoder"
+        evidence["sequence"] = index + 1
+        events.extend(process(operator, source))
+    assert [event.lifecycle for event in events] == [Lifecycle.CLOSE, Lifecycle.OPEN]
+    assert events[0].stream_id == opened.stream_id
+    assert events[0].payload["gesture_event"]["reason"] == "capture_restarted"
+    assert events[0].payload["gesture_event"]["ended_at"] == 0.2
+    assert events[1].stream_id != opened.stream_id
+    assert events[1].payload["gesture_event"]["started_at"] == start
+
+
+@pytest.mark.parametrize("generation, sequence", [(2, 3), (2, 2), (1, 40)])
+def test_rewrapped_image_or_older_capture_cannot_complete_gesture(generation, sequence):
+    operator = runtime()
+
+    def observe(timestamp, gen, seq):
+        source = packet(timestamp, "raised")
+        source.payload["capture_evidence"].update(generation=gen, sequence=seq)
+        return annotation(operator, source)
+
+    observe(0, 2, 1)
+    observe(0.1, 2, 3)
+    repeated = observe(0.2, generation, sequence)
+    assert repeated["reason"] == "out_of_order_frame" and not repeated["active"]
+    assert observe(0.3, 2, 4)["active"][0]["started_at"] == 0
+
+
+@pytest.mark.parametrize("source_wide", [False, True])
+@pytest.mark.parametrize("mode", ["annotate", "events"])
+def test_old_capture_close_cannot_end_reused_actor(source_wide, mode):
+    operator = runtime(output_mode=mode)
+    first = open_gesture(operator)[-1]
+    delayed = packet(0.25, lifecycle=Lifecycle.CLOSE)
+    if source_wide:
+        delayed.payload.pop("subject")
+    for timestamp in (0.3, 0.4, 0.55):
+        current = packet(timestamp, "raised")
+        current.payload["capture_evidence"]["generation"] = 2
+        reopened = process(operator, current)
+    assert reopened
+    assert process(operator, delayed) == []
+    close = packet(0.6, lifecycle=Lifecycle.CLOSE)
+    close.payload.pop("capture_evidence")
+    final = process(operator, close)
+    assert final[-1].lifecycle == Lifecycle.CLOSE
+    if mode == "events":
+        assert reopened[-1].lifecycle == Lifecycle.OPEN
+        assert first.stream_id != reopened[-1].stream_id == final[-1].stream_id
+    else:
+        assert reopened[-1].payload["vision"]["gestures"]["status"] == "active"
+    assert not operator._actors
+
+
+def test_source_close_only_terminates_subjects_from_its_capture():
+    operator = runtime()
+    open_gesture(operator, actor="old")
+    for timestamp in (0, 0.1, 0.2):
+        p = packet(timestamp, "raised", actor="new")
+        p.payload["capture_evidence"]["generation"] = 2
+        annotation(operator, p)
+    delayed = packet(0.3, lifecycle=Lifecycle.CLOSE)
+    delayed.payload.pop("subject")
+    forwarded = process(operator, delayed)
+    assert [(p.lifecycle, p.payload["subject"]["id"]) for p in forwarded] == [(Lifecycle.CLOSE, "old")]
+    assert [actor.key[2] for actor in operator._actors.values()] == ["new"]
+
+
+@pytest.mark.parametrize("age", [0, 5])
+def test_delayed_previous_decoder_does_not_interrupt_new_gesture(age):
+    operator = runtime(output_mode="events")
+    delayed = packet(1.0, "raised")
+    delayed.payload["capture_evidence"]["published_at"] -= age
+    for timestamp in (0, 0.1, 0.2):
+        source = packet(timestamp, "raised")
+        source.payload["capture_evidence"]["capture_instance"] = "current-decoder"
+        outputs = process(operator, source)
+    [opened] = outputs
+    assert process(operator, delayed) == []
+    assert process(operator, packet(0.3, lifecycle=Lifecycle.CLOSE)) == []
+    terminal = packet(0.4, lifecycle=Lifecycle.CLOSE)
+    terminal.payload.pop("capture_evidence")
+    [closed] = process(operator, terminal)
+    assert closed.stream_id == opened.stream_id and closed.lifecycle == Lifecycle.CLOSE
+
+def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap():
+    from types import SimpleNamespace
+
+    runtime = VisionGestureRecognizeRuntime({})
+    actor = SimpleNamespace(palm_angles={})
+
+    def observe(timestamp, angle, unknown=()):
+        hands = [] if angle is None else [{
+            "skeleton_id": "mediapipe_hand_21", "landmark_reference": "stream_image",
+            "association": {"side": "left", "status": "matched"},
+            "open_palm_angle_degrees": angle,
+        }]
+        return runtime._palm_waves({"hands": hands}, actor, timestamp, set(unknown))
+
+    for t, angle in [(0, 0), (.1, 20), (.2, None), (.3, -10), (.4, -10)]:
+        assert not observe(t, angle, ["wave:left"] if angle is None else [])
+    assert observe(.5, 20) == {"wave:left"}
+    assert not observe(.71, -10)

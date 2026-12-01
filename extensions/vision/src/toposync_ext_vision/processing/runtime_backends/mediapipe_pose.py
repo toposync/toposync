@@ -7,6 +7,7 @@ temporal state. Its hip-relative 3D prediction is not a world-map coordinate.
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +53,9 @@ MEDIAPIPE_NAMES = (
 )
 
 
+_CROP_SCALE = 1.25
+
+
 def prepare_person_crop(frame, bbox01):
     """Square upright crop, equivalent to the reference with zero rotation.
 
@@ -74,7 +78,7 @@ def prepare_person_crop(frame, bbox01):
     if not np.isfinite([x1, y1, x2, y2]).all() or x2 <= x1 or y2 <= y1:
         raise ValueError("Pose person bounding box is empty or invalid")
     center = np.asarray([(x1 + x2) / 2, (y1 + y2) / 2])
-    radius = max(x2 - x1, y2 - y1) * 0.625
+    radius = max(x2 - x1, y2 - y1) * (_CROP_SCALE / 2)
     left, top = (center - radius).astype(int)
     right, bottom = (center + radius).astype(int)
     if right - left > 4 * max(width, height) or bottom - top > 4 * max(width, height):
@@ -95,6 +99,117 @@ def prepare_person_crop(frame, bbox01):
     tensor = cv2.resize(crop, (256, 256), interpolation=cv2.INTER_AREA)
     tensor = cv2.cvtColor(tensor, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     return tensor[None], (int(left), int(top), int(right), int(bottom))
+
+
+def _mask_neighbour_context(tensor, crop, bbox, people, height, width):
+    # A square crop can show two side-by-side people at the same scale. Only
+    # trim a side if each person's crop can include the other person's centre.
+    left, _, right, _ = crop
+    x1, y1, x2, y2 = bbox
+    center = (x1 + x2) / 2
+    margin = (x2 - x1) * ((_CROP_SCALE - 1) / 2)
+    scale = tensor.shape[2] / (right - left)
+    valid_left, valid_right = 0, tensor.shape[2]
+    for other in people:
+        nx1, ny1, nx2, ny2 = other
+        if min(y2, ny2) <= max(y1, ny1):
+            continue
+        neighbour_center = (nx1 + nx2) / 2
+        if not left <= neighbour_center * (width - 1) < right:
+            continue
+        neighbour_margin = (nx2 - nx1) * ((_CROP_SCALE - 1) / 2)
+        if nx1 - neighbour_margin <= center <= nx2 + neighbour_margin:
+            continue
+        radius = max((nx2 - nx1) * (width - 1), (ny2 - ny1) * (height - 1)) * (_CROP_SCALE / 2)
+        if abs(neighbour_center - center) * (width - 1) >= radius:
+            continue
+        if neighbour_center < x1 - margin:
+            end = math.floor(((x1 - margin) * (width - 1) - left) * scale)
+            valid_left = max(valid_left, end)
+            tensor[:, :, :max(0, end)] = 0
+        elif neighbour_center > x2 + margin:
+            start = math.ceil(((x2 + margin) * (width - 1) - left) * scale)
+            valid_right = min(valid_right, max(0, start))
+            tensor[:, :, max(0, start):] = 0
+    return valid_left, valid_right
+
+
+_MASK_PATCH_RADIUS = 3
+
+
+def _landmark_mask_patch(mask, columns, crop, x, y):
+    """Sample registered logits around a landmark in the selected image's native pixels."""
+    import cv2
+
+    left, top, right, bottom = crop
+    offsets = np.arange(-_MASK_PATCH_RADIUS, _MASK_PATCH_RADIUS + 1, dtype=np.float32)
+    u = (round(x) + offsets - left + 0.5) * (256 / (right - left)) - 0.5
+    v = (round(y) + offsets - top + 0.5) * (256 / (bottom - top)) - 0.5
+    if u[0] < columns[0] or u[-1] > columns[1] - 1 or v[0] < 0 or v[-1] > 255:
+        return None
+    return cv2.remap(mask, *np.meshgrid(u, v), cv2.INTER_LINEAR)
+
+
+def _mark_head_and_hand_background(pose, mask, columns, width, height):
+    excluded = []
+    for index in (7, 8, 19, 20):
+        point = pose.landmarks[index]
+        if point.position is None:
+            continue
+        x, y = np.asarray(point.position) * [width - 1, height - 1]
+        margin = _MASK_PATCH_RADIUS
+        if not (margin <= x <= width - 1 - margin and margin <= y <= height - 1 - margin):
+            continue
+        patch = _landmark_mask_patch(mask, columns, pose.metadata["crop_pixels"], x, y)
+        if patch is not None and np.isfinite(patch).all() and np.all(patch < 0):
+            excluded.append(point.name)
+    if excluded:
+        pose.metadata["landmarks_outside_person_mask"] = excluded
+
+
+def _mark_foot_mask_conflicts(poses, masks, width, height):
+    for pose, (mask, columns) in zip(poses, masks, strict=True):
+        conflicts = []
+        for point in pose.landmarks[29:33]:
+            if point.position is None:
+                continue
+            u, v = point.position
+            x, y = u * (width - 1), v * (height - 1)
+            radius = _MASK_PATCH_RADIUS
+            if not (radius <= x <= width - 1 - radius and radius <= y <= height - 1 - radius):
+                continue
+            others = [
+                (other, other_mask)
+                for other, other_mask in zip(poses, masks, strict=True)
+                if other is not pose and other.bbox01[0] <= u <= other.bbox01[2]
+                and other.bbox01[1] <= v <= other.bbox01[3]
+            ]
+            if not others:
+                continue
+            own = _landmark_mask_patch(mask, columns, pose.metadata["crop_pixels"], x, y)
+            if own is None or not np.all(np.isfinite(own)):
+                continue
+            mixed = np.any(own > 0)
+            if mixed:
+                # A mixed edge alone does not identify the owner. Require the whole patch
+                # outside this detection and fully inside the competing detection as well.
+                left, right = (round(x) - radius) / (width - 1), (round(x) + radius) / (width - 1)
+                top, bottom = (round(y) - radius) / (height - 1), (round(y) + radius) / (height - 1)
+                x1, y1, x2, y2 = pose.bbox01
+                outside = right < x1 or left > x2 or bottom < y1 or top > y2
+                if not outside or own[radius, radius] >= 0 or np.count_nonzero(own < 0) <= own.size // 2:
+                    continue
+            for other, (other_mask, other_columns) in others:
+                if mixed:
+                    x1, y1, x2, y2 = other.bbox01
+                    if not (x1 <= left and right <= x2 and y1 <= top and bottom <= y2):
+                        continue
+                patch = _landmark_mask_patch(other_mask, other_columns, other.metadata["crop_pixels"], x, y)
+                if patch is not None and np.all(np.isfinite(patch) & (patch > 0)):
+                    conflicts.append(point.name)
+                    break
+        if conflicts:
+            pose.metadata["foot_mask_conflicts"] = conflicts
 
 
 class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
@@ -150,6 +265,7 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
             raise ValueError(
                 "Incompatible pose outputs: expected the OpenCV Zoo MediaPipe 2023mar export"
             )
+        self._has_person_mask = outputs.get("Identity_2") == ([1, 256, 256, 1], "tensor(float)")
         self._threshold = manifest.postprocess.confidence_threshold_default
         if self._threshold is None:
             self._threshold = 0.5
@@ -158,13 +274,21 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
         from ..pose_landmarks import PoseLandmark
 
         poses = []
+        people = [d.bbox01 for d in detections or [] if d.label == "person"]
+        masks = []
+        output_names = ["Identity", "Identity_1", "Identity_4"]
+        if self._has_person_mask:
+            output_names.append("Identity_2")
         for index, detection in enumerate(detections or []):
             if detection.label != "person":
                 continue
             tensor, crop = prepare_person_crop(frame, detection.bbox01)
             height, width = np.asarray(frame).shape[:2]
+            columns = (0, tensor.shape[2])
+            if len(people) > 1:
+                columns = _mask_neighbour_context(tensor, crop, detection.bbox01, people, height, width)
             outputs = self._session.run(
-                ["Identity", "Identity_1", "Identity_4"], {self._input_name: tensor}
+                output_names, {self._input_name: tensor}
             )
             score = float(outputs[1][0, 0])
             if not np.isfinite(score) or score < self._threshold:
@@ -194,6 +318,8 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
                 PoseLandmark(i, name, tuple(xy[i]), float(min(visibility_presence[i])))
                 for i, name in enumerate(MEDIAPIPE_NAMES)
             ]
+            if "Identity_2" in output_names:
+                masks.append((outputs[3][0, :, :, 0], columns))
             poses.append(
                 PoseObject(
                     label="person",
@@ -232,4 +358,9 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
                     },
                 },
             ))
+        if masks:
+            for pose, (mask, columns) in zip(poses, masks, strict=True):
+                _mark_head_and_hand_background(pose, mask, columns, width, height)
+        if len(masks) > 1:
+            _mark_foot_mask_conflicts(poses, masks, width, height)
         return poses

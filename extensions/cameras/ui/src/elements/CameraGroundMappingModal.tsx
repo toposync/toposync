@@ -55,6 +55,13 @@ function asRayGroundView(value: unknown): CameraRayGroundCalibratedView | null {
   return value as CameraRayGroundCalibratedView;
 }
 
+type ViewValidation = { input: string; result: CameraProjectionSolveResult | null };
+
+function validationFor(view: CameraRayGroundCalibratedView, validations: Record<string, ViewValidation | undefined>) {
+  const entry = validations[view.id];
+  return entry?.input === JSON.stringify(view) ? entry.result : undefined;
+}
+
 function cloneView(view: CameraRayGroundCalibratedView): CameraRayGroundCalibratedView {
   return structuredClone(view);
 }
@@ -271,7 +278,6 @@ export function CameraGroundMappingModal({
 }): React.ReactElement | null {
   const { t } = i18n.useI18n();
   const [views, setViews] = useState<CameraRayGroundCalibratedView[]>([]);
-  const [legacyViews, setLegacyViews] = useState<unknown[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
   const [snapshotState, setSnapshotState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -283,7 +289,8 @@ export function CameraGroundMappingModal({
   const [draftSaveState, setDraftSaveState] = useState<"saved" | "saving">("saved");
   const [pendingImage, setPendingImage] = useState<PendingImagePoint | null>(null);
   const [dragTarget, setDragTarget] = useState<DragTarget | null>(null);
-  const [solutions, setSolutions] = useState<Record<string, CameraProjectionSolveResult | undefined>>({});
+  const [solutions, setSolutions] = useState<Record<string, ViewValidation | undefined>>({});
+  const [solveAttempt, setSolveAttempt] = useState(0);
   const [lensEditingId, setLensEditingId] = useState<string | null>(null);
   const [ptzState, setPtzState] = useState<PanTiltZoomState | null>(null);
   const [ptzFeedbackState, setPtzFeedbackState] = useState<PtzFeedbackState>("idle");
@@ -316,7 +323,7 @@ export function CameraGroundMappingModal({
     () => views.find((view) => view.id === selectedId) ?? views[0] ?? null,
     [selectedId, views],
   );
-  const selectedSolution = selectedView ? solutions[selectedView.id] : undefined;
+  const selectedSolution = selectedView ? validationFor(selectedView, solutions) : undefined;
   useEffect(() => { setLensEditingId(null); }, [open, selectedView?.id]);
   const selectedViewRotation = viewRotationDegrees(selectedView);
   const renderedImage = imageContentBox(snapshotImageRef.current);
@@ -651,8 +658,8 @@ export function CameraGroundMappingModal({
     const rawDraftViews = Array.isArray(initialDraftViews) ? initialDraftViews : [];
     const v2 = rawViews.map(asRayGroundView).filter((view): view is CameraRayGroundCalibratedView => Boolean(view));
     const drafts = rawDraftViews.map(asRayGroundView).filter((view): view is CameraRayGroundCalibratedView => Boolean(view));
-    const initial = drafts.length ? drafts.map(cloneView) : v2.length ? v2.map(cloneView) : [nextView(cameraSources, 0)];
-    setLegacyViews(rawViews.filter((view) => !asRayGroundView(view)));
+    const available = [...drafts, ...v2.filter((view) => !drafts.some((draft) => draft.id === view.id))];
+    const initial = available.length ? available.map(cloneView) : [nextView(cameraSources, 0)];
     setViews(initial);
     lastPersistedDraftSignatureRef.current = JSON.stringify(initial);
     setSelectedId(initial[0]?.id ?? null);
@@ -752,17 +759,20 @@ export function CameraGroundMappingModal({
     const controller = new AbortController();
     solveAbortRef.current = controller;
     const timer = window.setTimeout(() => {
+      const publish = (result: CameraProjectionSolveResult | null) => {
+        if (!controller.signal.aborted) setSolutions((current) => ({
+          ...current, [selectedView.id]: { input: JSON.stringify(selectedView), result },
+        }));
+      };
       void solveCameraProjection(selectedView, controller.signal)
-        .then((result) => {
-          if (!controller.signal.aborted) setSolutions((current) => ({ ...current, [selectedView.id]: result }));
-        })
-        .catch(() => undefined);
+        .then(publish)
+        .catch(() => publish(null));
     }, 180);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [fitCount, selectedView, lensEditingId, imageEditingReady]);
+  }, [fitCount, selectedView, lensEditingId, imageEditingReady, solveAttempt]);
 
   const addWorldPoint = useCallback((world: { x: number; z: number }) => {
     if (pointEditingBlockedRef.current) return;
@@ -905,7 +915,7 @@ export function CameraGroundMappingModal({
       plantViewportRef.current = viewport;
       const active = viewsRef.current.find((view) => view.id === selectedIdRef.current);
       if (!active) return;
-      const solution = solutions[active.id];
+      const solution = validationFor(active, solutions);
       const polygon = solution?.valid_world_polygon ?? [];
       if (polygon.length >= 3) {
         ctx.save();
@@ -1068,7 +1078,12 @@ export function CameraGroundMappingModal({
     .filter((index): index is number => index !== null);
   const failedCheckLabel = failedCheckIndexes.map((index) => index + 1).join(" e ");
   const failedCheckVerb = failedCheckIndexes.length === 1 ? "ficou" : "ficaram";
-  const workflowInstruction = pendingImage
+  const validationFeedback = selectedSolution === null
+    ? t("ext.cameras.ground_lens.solve_failed")
+    : selectedSolution && !selectedSolution.accepted
+      ? t("ext.cameras.ground_lens.solve_review")
+      : undefined;
+  const workflowInstruction = selectedSolution === null ? validationFeedback : pendingImage
     ? "2. Agora clique no mesmo marco na planta."
     : isMarkingImage
       ? "1. Clique em um marco fixo que esteja no chão da imagem."
@@ -1080,7 +1095,7 @@ export function CameraGroundMappingModal({
             ? `Marque o ${nextPointDescription}. Ele não ajusta o mapa: só mede se os seis pontos anteriores funcionam.`
             : failedCheckIndexes.length
               ? `A${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel} ${failedCheckVerb} fora do limite de ${MAX_CHECK_ERROR_METERS.toFixed(2)} m. Arraste ou refaça ${failedCheckIndexes.length === 1 ? "apenas esse ponto" : "apenas esses pontos"}.`
-              : "Os 8 pontos foram marcados. A validação está sendo calculada.";
+              : validationFeedback ?? "Os 8 pontos foram marcados. A validação está sendo calculada.";
   const movePtz = (pan: number, tilt: number, zoom: number, actionLabel: string) => {
     const sourceId = selectedSource?.id ?? selectedView?.stream_scope.compatible_source_ids[0] ?? "";
     if (!cameraId || !sourceId) return;
@@ -1130,34 +1145,41 @@ export function CameraGroundMappingModal({
     setIsMarkingImage(true);
     setMessage(`1. Clique no ${nextPointDescription} na imagem.`);
   };
+  const closeMapping = () => {
+    const current = viewsRef.current;
+    if (current.length && JSON.stringify(current) !== lastPersistedDraftSignatureRef.current) {
+      onSaveDraftRef.current(current.map(cloneView));
+    }
+    onClose();
+  };
   const activateCurrentMapping = () => {
-    if (!canActivate) return;
-    const saved = views.map((view) => {
-      const result = solutions[view.id];
-      return {
-        ...view,
-        projection_quality: result?.accepted
-          ? {
-              status: "ready" as const,
-              estimated: false,
-              calibration_digest: result.calibration_digest,
-              fit_points: result.quality.number_of_fit_points,
-              fit_inliers: result.quality.number_of_inliers,
-              check_points: view.projection_model.correspondences.filter((point) => point.role === "check").length,
-              check_errors_meters: result.quality.check_errors_meters,
-              image_coverage_ratio: result.quality.image_hull_area_ratio_uv,
-              solver: "camera_ray_ground_v2",
-            }
-          : { status: "incomplete" as const, estimated: false },
-      };
-    });
-    onActivate([...legacyViews, ...saved]);
+    if (!canActivate || !selectedView || !selectedSolution?.accepted) return;
+    const published = {
+      ...selectedView,
+      projection_quality: {
+        status: "ready" as const,
+        estimated: false,
+        calibration_digest: selectedSolution.calibration_digest,
+        fit_points: selectedSolution.quality.number_of_fit_points,
+        fit_inliers: selectedSolution.quality.number_of_inliers,
+        check_points: checkCount,
+        check_errors_meters: selectedSolution.quality.check_errors_meters,
+        image_coverage_ratio: selectedSolution.quality.image_hull_area_ratio_uv,
+        solver: "camera_ray_ground_v2",
+      },
+    };
+    const current = Array.isArray(initialViews) ? initialViews : [];
+    const index = current.findIndex((view) => asRayGroundView(view)?.id === selectedView.id);
+    const next = current.slice();
+    if (index < 0) next.push(published);
+    else next[index] = published;
+    onActivate(next);
     setMessage("Mapeamento ativado. O rascunho continua disponível para ajustes futuros.");
   };
   return (
     <SubModal
       open
-      onClose={onClose}
+      onClose={closeMapping}
       title="Mapear câmera"
       panelStyle={{ width: "min(1440px, calc(100vw - 28px))", height: "calc(100dvh - 28px)", maxHeight: "calc(100dvh - 28px)" }}
       bodyStyle={{ padding: 0, minHeight: 0 }}
@@ -1219,6 +1241,10 @@ export function CameraGroundMappingModal({
             </div>
             <div className="rowWrap" style={{ gap: 8 }}>
               <span className="cardMeta">{fitCount}/{REQUIRED_FIT_POINTS} ajuste · {checkCount}/{REQUIRED_CHECK_POINTS} conferência</span>
+              {selectedSolution === null && imageEditingReady && selectedView && <button className="chipButton" type="button" onClick={() => {
+                setSolutions((current) => ({ ...current, [selectedView.id]: undefined }));
+                setSolveAttempt((attempt) => attempt + 1);
+              }}>{t("ext.cameras.ground_lens.retry_solve")}</button>}
               {canAddPoint ? <button className="primaryButton" type="button" onClick={startMarking} disabled={snapshotState === "loading" || Boolean(pendingImage) || pointEditingBlocked}>{isMarkingImage ? "Clique na imagem" : `Marcar ${nextPointDescription}`}</button> : null}
             </div>
           </div>
@@ -1226,7 +1252,6 @@ export function CameraGroundMappingModal({
 
         {points.length ? <div className="cardMeta" style={{ paddingInline: 2 }}><strong>Ajustar:</strong> arraste qualquer marcador numerado na imagem ou na planta. O rascunho salva sozinho e Desfazer reverte o movimento.</div> : null}
 
-        {legacyViews.length ? <div className="cardMeta">A calibração anterior continua ativa até você ativar um novo mapeamento validado.</div> : null}
         {!imageEditingReady ? <div className="cardMeta" role="status">{imageDiagnostic}</div> : null}
 
         {selectedSourceHasPtz && isPtzControlsOpen ? <section className="card" style={{ margin: 0 }}>
@@ -1389,7 +1414,7 @@ export function CameraGroundMappingModal({
               <div className="cardMeta" role="status">{t("ext.cameras.ground_lens.metric_status")}: {t(imageEditingReady && selectedSolution?.metric_geometry?.status === "ready" ? "ext.cameras.ground_lens.ready" : "ext.cameras.ground_lens.unavailable")}</div>
               {selectedSolution?.metric_geometry?.reason ? <div className="cardMeta">{t("ext.cameras.ground_lens.metric_reason")}: <code>{selectedSolution.metric_geometry.reason}</code></div> : null}
               <div className="cardMeta">Cobertura: {selectedSolution ? `${Math.round(selectedSolution.quality.image_hull_area_ratio_uv * 100)}%` : "ainda não calculada"}</div>
-              <div className="cardMeta">{canActivate ? "Pronta para ativar." : fitCount < REQUIRED_FIT_POINTS ? "Faltam pontos de ajuste." : checkCount < REQUIRED_CHECK_POINTS ? "Faltam pontos de conferência." : failedCheckIndexes.length ? `Refaça ou ajuste a${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel}.` : "Aguarde o resultado da validação."}</div>
+              <div className="cardMeta">{canActivate ? "Pronta para ativar." : fitCount < REQUIRED_FIT_POINTS ? "Faltam pontos de ajuste." : checkCount < REQUIRED_CHECK_POINTS ? "Faltam pontos de conferência." : failedCheckIndexes.length ? `Refaça ou ajuste a${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel}.` : validationFeedback ?? "Aguarde o resultado da validação."}</div>
               {selectedSourceHasPtz && !poseIsBound ? <div className="cardMeta">Antes de ativar: vincule uma posição PTZ estável.</div> : null}
               {checkCount > 0 ? <div className="cardMeta">Os pontos de conferência são quadrados: eles não mudam o mapa, apenas medem o erro.</div> : null}
               {checkErrors.map((error, index) => <div className="cardMeta" key={`check-${index}`}>Conferência {index + 1}: {Number.isFinite(error) ? `${error.toFixed(2)} m${error <= MAX_CHECK_ERROR_METERS ? " · dentro do limite" : ` · refaça (limite ${MAX_CHECK_ERROR_METERS.toFixed(2)} m)`}` : "inválida · refaça"}</div>)}
@@ -1412,7 +1437,7 @@ export function CameraGroundMappingModal({
 
         <div className="rowWrap" style={{ justifyContent: "space-between" }}>
           <span className="cardMeta">A imagem não é deformada. O mapa só é ativado depois de validado.</span>
-          <button className="chipButton" type="button" onClick={onClose}>{t("core.actions.close")}</button>
+          <button className="chipButton" type="button" onClick={closeMapping}>{t("core.actions.close")}</button>
         </div>
       </div>
     </SubModal>

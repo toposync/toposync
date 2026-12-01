@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .metric_camera import MetricCamera, image_ray_camera
+from .pose_evidence import foot_mask_conflicts, has_pixel_contrast
 
 
 def vector(value, size=3):
@@ -19,7 +20,45 @@ def vector(value, size=3):
     return result
 
 
-def align_pose(
+def _landmark_pairs(pose, positions, names_by_index, threshold, conflicts=()):
+    points, images = {}, {}
+    for landmark in pose.get("landmarks", []):
+        if not isinstance(landmark, dict):
+            continue
+        index, score = landmark.get("index"), landmark.get("model_score")
+        if (
+            type(index) is not int
+            or not 0 <= index < 33
+            or landmark.get("invalid_reason")
+            or landmark.get("visibility") in ("occluded", "outside_image")
+            or landmark.get("provenance") != "image_estimate"
+            or isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(score)
+            or score < threshold
+        ):
+            continue
+        if index not in names_by_index:
+            continue
+        if landmark.get("name") != names_by_index[index]:
+            raise ValueError("pose_landmark_identity_mismatch")
+        if names_by_index[index] in conflicts:
+            continue
+        try:
+            image = vector(landmark.get("position"), 2)
+            point = vector(positions[index])
+        except ValueError:
+            continue
+        if np.any(image < 0) or np.any(image > 1):
+            continue
+        name = landmark.get("name")
+        if name in points:
+            raise ValueError("duplicate_pose_landmark")
+        points[name], images[name] = point, image
+    return points, images
+
+
+def _fit_pose(
     camera: MetricCamera, pose: dict, ground: dict, threshold: float, error_limit: float
 ):
     """Solve camera translation and positive uniform scale, not a rigid-pose PnP.
@@ -46,7 +85,6 @@ def align_pose(
     positions = relative.get("positions")
     if not isinstance(positions, list) or len(positions) != 33:
         raise ValueError("supported_image_3d_pose_required")
-    points, images = {}, {}
     names_by_index = {
         11: "left_shoulder",
         12: "right_shoulder",
@@ -61,37 +99,9 @@ def align_pose(
         31: "left_foot_index",
         32: "right_foot_index",
     }
-    for landmark in pose.get("landmarks", []):
-        if not isinstance(landmark, dict):
-            continue
-        index, score = landmark.get("index"), landmark.get("model_score")
-        if (
-            type(index) is not int
-            or not 0 <= index < 33
-            or landmark.get("invalid_reason")
-            or landmark.get("visibility") in ("occluded", "outside_image")
-            or landmark.get("provenance") != "image_estimate"
-            or isinstance(score, bool)
-            or not isinstance(score, (int, float))
-            or not math.isfinite(score)
-            or score < threshold
-        ):
-            continue
-        if index not in names_by_index:
-            continue
-        if landmark.get("name") != names_by_index[index]:
-            raise ValueError("pose_landmark_identity_mismatch")
-        try:
-            image = vector(landmark.get("position"), 2)
-            point = vector(positions[index])
-        except ValueError:
-            continue
-        if np.any(image < 0) or np.any(image > 1):
-            continue
-        name = landmark.get("name")
-        if name in points:
-            raise ValueError("duplicate_pose_landmark")
-        points[name], images[name] = point, image
+    points, images = _landmark_pairs(
+        pose, positions, names_by_index, threshold, foot_mask_conflicts(pose)
+    )
     torso = ("left_hip", "right_hip", "left_shoulder", "right_shoulder")
     if not all(name in points for name in torso):
         raise ValueError("torso_image_evidence_required")
@@ -164,20 +174,22 @@ def align_pose(
     # Propagate bounded metric-anchor perturbations through the actual fit.
     # This does not calibrate model error; the angular cone remains heuristic.
     inverse = np.linalg.pinv(matrix)
-    origin_radius = max(v[2] for v in supports)
-    for name in ("left_wrist", "right_wrist"):
-        if name not in points:
-            continue
-        sensitivity = rotation.T @ np.column_stack((np.eye(3), points[name])) @ inverse
-        bound = sum(
+
+    def support_error_at(point):
+        sensitivity = rotation.T @ np.column_stack((np.eye(3), point)) @ inverse
+        return sum(
             np.linalg.norm(sensitivity[:, 3 * (len(points) + i) : 3 * (len(points) + i + 1)], ord=2)
             * support[2]
             for i, support in enumerate(supports)
         )
-        origin_radius = max(origin_radius, float(bound))
+
+    origin_radius = max(v[2] for v in supports)
+    for name in ("left_wrist", "right_wrist"):
+        if name in points:
+            origin_radius = max(origin_radius, float(support_error_at(points[name])))
     if origin_radius > 0.75:
         raise ValueError("metric_pose_origin_ambiguous")
-    return world, {
+    alignment = {
         "method": "image_rays_and_current_metric_support",
         "scale": scale,
         "root_camera_meters": translation.tolist(),
@@ -194,9 +206,17 @@ def align_pose(
         "global_elevation_ambiguity_resolved": False,
     }
 
+    return world, alignment, support_error_at
+
+
+def align_pose(camera: MetricCamera, pose: dict, ground: dict, threshold: float, error_limit: float):
+    world, alignment, _ = _fit_pose(camera, pose, ground, threshold, error_limit)
+    return world, alignment
+
 
 def pointing_ray(world: dict, side: str, *, preferred_side: str | None = None):
     candidates = []
+    alongside_body = False
     for current in ("left", "right") if side == "auto" else (side,):
         names = [f"{current}_{joint}" for joint in ("shoulder", "elbow", "wrist")]
         if not all(name in world for name in names):
@@ -210,17 +230,104 @@ def pointing_ray(world: dict, side: str, *, preferred_side: str | None = None):
             or np.dot(upper, lower) / np.prod(lengths) < 0.8
         ):
             continue
+        # A straight arm beside the hip also passes the elbow extension test.
+        # Keep explicit choices and a current gesture cue eligible for low targets.
+        hip = world.get(f"{current}_hip")
+        if side == "auto" and current != preferred_side and hip is not None:
+            trunk = hip - shoulder
+            trunk_length = np.linalg.norm(trunk)
+            if (
+                trunk_length > 0
+                and np.linalg.norm(wrist - hip) <= lengths[1]
+                and upper @ trunk >= 0.8 * lengths[0] * trunk_length
+                and lower @ trunk >= 0.8 * lengths[1] * trunk_length
+            ):
+                alongside_body = True
+                continue
         candidates.append((current, wrist, lower / lengths[1]))
     if len(candidates) > 1 and preferred_side in ("left", "right"):
         candidates = [candidate for candidate in candidates if candidate[0] == preferred_side]
-    if len(candidates) != 1:
-        raise ValueError("pointing_arm_ambiguous" if candidates else "extended_arm_required")
+    if not candidates:
+        raise ValueError("pointing_arm_alongside_body" if alongside_body else "extended_arm_required")
+    if len(candidates) > 1:
+        raise ValueError("pointing_arm_ambiguous")
     return candidates[0]
+
+
+def aligned_pointing_ray(
+    camera, pose, ground, threshold, error_limit, arm, method, preferred_side=None, *, pose_artifact=None
+):
+    world, alignment, support_error_at = _fit_pose(camera, pose, ground, threshold, error_limit)
+    side, wrist, forearm_direction = pointing_ray(world, arm, preferred_side=preferred_side)
+    if method == "forearm":
+        return side, wrist, forearm_direction, alignment
+    if method != "head_index":
+        raise ValueError("unsupported_pointing_method")
+
+    index = f"{side}_index"
+    required = {7: "left_ear", 8: "right_ear", (19 if side == "left" else 20): index}
+    positions = pose["metadata"]["relative_landmarks_3d"]["positions"]
+    points, images = _landmark_pairs(pose, positions, required, threshold)
+    if len(points) != len(required):
+        raise ValueError("head_index_landmarks_required")
+
+    # These three landmarks must explain their own pixels under the existing fit.
+    # They never contribute equations to the body or floor alignment.
+    rotation = np.asarray(camera.world_to_camera)
+    translation = np.asarray(alignment["root_camera_meters"])
+    for name, point in points.items():
+        mapped = camera.camera_center + rotation.T @ (translation + alignment["scale"] * point)
+        projected = camera.project(tuple(mapped))
+        error = math.dist(projected, images[name]) if projected is not None else math.inf
+        if not error <= error_limit:
+            raise ValueError("head_index_reprojection_inconsistent")
+        alignment["maximum_reprojection_error"] = max(alignment["maximum_reprojection_error"], error)
+        world[name] = mapped
+    head = (world["left_ear"] + world["right_ear"]) / 2
+    direction = world[index] - head
+    length = np.linalg.norm(direction)
+    forearm_length = np.linalg.norm(wrist - world[f"{side}_elbow"])
+    shoulders = (world["left_shoulder"] + world["right_shoulder"]) / 2
+    hips = (world["left_hip"] + world["right_hip"]) / 2
+    shoulder_width = np.linalg.norm(world["left_shoulder"] - world["right_shoulder"])
+    if (
+        not 1e-6 < np.linalg.norm(world["left_ear"] - world["right_ear"]) <= shoulder_width
+        or np.linalg.norm(head - shoulders) > np.linalg.norm(shoulders - hips)
+        or not 1e-6 < np.linalg.norm(world[index] - wrist) <= forearm_length
+        or length < forearm_length
+    ):
+        raise ValueError("head_index_geometry_inconsistent")
+    if pose_artifact is None:
+        raise ValueError("head_index_pixels_required")
+    for image in images.values():
+        contrast = has_pixel_contrast(pose_artifact, image, image)
+        if contrast is None:
+            raise ValueError("head_index_pixels_required")
+        if not contrast:
+            raise ValueError("head_index_pixels_indistinguishable")
+    excluded = pose["metadata"].get("landmarks_outside_person_mask")
+    if isinstance(excluded, list) and any(name in excluded for name in points):
+        raise ValueError("head_index_outside_person_mask")
+    radius = max(alignment["origin_uncertainty_meters"], float(support_error_at(points[index])))
+    if radius > 0.75:
+        raise ValueError("metric_pose_origin_ambiguous")
+    alignment["origin_uncertainty_meters"] = radius
+    return side, world[index], direction / length, alignment
 
 
 def _rotation_y(angle):
     c, s = math.cos(angle), math.sin(angle)
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+
+
+def _model_basis(rotation):
+    # The viewport assigns Three.js Euler angles in its default intrinsic XYZ order.
+    x, y, z = rotation
+    cx, sx = math.cos(x), math.sin(x)
+    cz, sz = math.cos(z), math.sin(z)
+    pitch = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    roll = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return pitch @ _rotation_y(y) @ roll
 
 
 def composition_geometry(composition):
@@ -247,18 +354,27 @@ def composition_geometry(composition):
                     unknown_walls.append((start, end))
                     raise ValueError("wall_physical_height_or_opening_geometry_required")
                 size = vector([length, height, props["width"]])
+                if size[2] <= 0:
+                    raise ValueError("invalid_wall_width")
                 center = (start + end) / 2 + [0, height / 2, 0]
                 basis = _rotation_y(math.atan2(-(end - start)[2], (end - start)[0]))
                 entity = {"kind": "box", "center": center, "basis": basis, "half": size / 2}
             elif element.type == "com.toposync.models.gltf":
-                if rotation[0] != 0 or rotation[2] != 0 or props.get("animation_enabled"):
-                    raise ValueError("unsupported_volume_transform_or_animation")
-                size = vector([props["size"][axis] for axis in "xyz"]) * float(props["scale"])
-                center = position + [0, size[1] / 2, 0]
+                if props.get("animation_enabled"):
+                    raise ValueError("unsupported_volume_animation")
+                size = vector([props["size"][axis] for axis in "xyz"])
+                scale = props["scale"]
+                # The model editor and viewport use uniform scales from 0.001 to 1000.
+                if type(scale) not in (int, float) or not 0.001 <= scale <= 1000:
+                    raise ValueError("invalid_model_scale")
+                if np.any(size < 0) or np.count_nonzero(size) < 2:
+                    raise ValueError("invalid_model_dimensions")
+                size = size * scale
+                basis = _model_basis(rotation)
                 entity = {
                     "kind": "box",
-                    "center": center,
-                    "basis": _rotation_y(rotation[1]),
+                    "center": position + basis[:, 1] * (size[1] / 2),
+                    "basis": basis,
                     "half": size / 2,
                 }
             elif element.type == "com.toposync.structural.area":
@@ -276,11 +392,7 @@ def composition_geometry(composition):
                 if entity["kind"] == "box"
                 else max(np.linalg.norm(p - center) for p in vertices)
             )
-            if (
-                not math.isfinite(radius)
-                or radius <= 0
-                or (entity["kind"] == "box" and np.any(size <= 0))
-            ):
+            if not math.isfinite(radius) or radius <= 0:
                 raise ValueError("invalid_entity_dimensions")
             entities.append({**entity, "id": element.id, "radius": radius, "type": element.type})
         except (ValueError, TypeError, KeyError, OverflowError):
@@ -297,7 +409,7 @@ def _hit(entity, origin, direction):
         near, far = 0.0, math.inf
         for value, component, half in zip(local, ray, entity["half"]):
             if abs(component) < 1e-9:
-                if abs(value) > half:
+                if half == 0 or abs(value) > half:
                     return None
                 continue
             bounds = sorted(((-half - value) / component, (half - value) / component))
@@ -308,14 +420,49 @@ def _hit(entity, origin, direction):
     distance = -origin[1] / direction[1]
     if distance <= 0:
         return None
-    point, vertices = origin + distance * direction, entity["vertices"]
+    return distance if _inside_ground_area(origin + distance * direction, entity["vertices"]) else None
+
+
+def _inside_ground_area(point, vertices):
     inside = False
     for a, b in zip(vertices, np.roll(vertices, -1, axis=0)):
         if (a[2] > point[2]) != (b[2] > point[2]) and point[0] < (b[0] - a[0]) * (
             point[2] - a[2]
         ) / (b[2] - a[2]) + a[0]:
             inside = not inside
-    return distance if inside else None
+    return inside
+
+
+def _distance_to_entity(entity, point):
+    if entity["kind"] == "box":
+        local = entity["basis"].T @ (point - entity["center"])
+        return np.linalg.norm(np.maximum(np.abs(local) - entity["half"], 0))
+    vertices = entity["vertices"]
+    if _inside_ground_area(point, vertices):
+        return abs(point[1])
+    edges = np.roll(vertices, -1, axis=0) - vertices
+    length_squared = np.sum(edges * edges, axis=1)
+    projection = np.sum((point - vertices) * edges, axis=1)
+    fractions = np.divide(projection, length_squared, out=np.zeros_like(projection), where=length_squared > 0)
+    closest = vertices + edges * np.clip(fractions, 0, 1)[:, None]
+    return np.min(np.linalg.norm(point - closest, axis=1))
+
+
+def _outside_cone(entity, origin, direction, half_angle, origin_radius):
+    # A plane tangent to the cone on the entity's side contains every possible
+    # ray in one half-space. Moving the wrist can shift it by at most its radius.
+    delta = entity["center"] - origin
+    lateral = delta - (delta @ direction) * direction
+    length = np.linalg.norm(lateral)
+    if length < 1e-9:
+        return False
+    normal = math.cos(half_angle) * lateral / length - math.sin(half_angle) * direction
+    if entity["kind"] == "box":
+        extent = np.abs(entity["basis"].T @ normal) @ entity["half"]
+        minimum = delta @ normal - extent
+    else:
+        minimum = np.min((entity["vertices"] - origin) @ normal)
+    return minimum > origin_radius + 1e-9
 
 
 def select_target(
@@ -323,6 +470,7 @@ def select_target(
 ):
     entities, unknown_walls, diagnostics = composition_geometry(composition)
     candidates = []
+    half_angle = math.radians(cone_degrees)
     for entity in entities:
         delta = entity["center"] - origin
         distance = np.linalg.norm(delta)
@@ -330,7 +478,14 @@ def select_target(
         if distance - radius > maximum_distance or np.dot(delta, direction) + radius <= 0:
             continue
         angle = math.acos(float(np.clip(np.dot(delta, direction) / max(distance, 1e-9), -1, 1)))
-        if angle > math.radians(cone_degrees) + math.asin(min(1.0, radius / max(distance, 1e-9))):
+        # A sphere containing the origin has no bounded angular silhouette.
+        if distance > radius and angle > half_angle + math.asin(radius / distance) + 1e-9:
+            continue
+        if _outside_cone(entity, origin, direction, half_angle, origin_radius):
+            continue
+        # Refine the sphere bound only when the range limit cuts through it.
+        reach = maximum_distance + origin_radius
+        if distance + entity["radius"] > reach and _distance_to_entity(entity, origin) > reach + 1e-9:
             continue
         hit = _hit(entity, origin, direction)
         if hit is not None and hit > maximum_distance:
@@ -362,7 +517,7 @@ def select_target(
             candidate["occlusion"] = "blocked_on_central_ray"
         elif not unknown_walls:
             candidate["occlusion"] = "clear_in_supported_map_geometry"
-    # Bounding spheres deliberately over-cover the cone. Never force nearest.
+    # Remaining candidates may still over-cover the cone. Never force nearest.
     # A central-ray blocker does not prove the entire uncertain cone is blocked.
     # Keep deeper candidates, instead of implicitly selecting the nearest one.
     eligible = candidates
@@ -374,6 +529,8 @@ def select_target(
     elif len(eligible) == 1 and eligible[0]["central_ray_distance_meters"] is not None:
         selected = eligible[0]["entity_id"]
         status, reason = "candidate", "intent_and_accuracy_not_confirmed"
+    elif eligible:
+        status, reason = "none", "candidate_without_central_hit"
     else:
         status, reason = "none", "no_supported_target"
     return {

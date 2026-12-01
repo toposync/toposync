@@ -6,6 +6,7 @@ only integral images with explicit identity geometry, not crop/warp guesses.
 """
 
 import base64
+from dataclasses import replace
 import io
 import math
 import time
@@ -142,8 +143,8 @@ def _validated_metadata(packet: Packet, artifact: Any, width: int, height: int, 
     return evidence, geometry
 
 
-def build_ephemeral_notification_image(packet: Packet, input_artifact_name: str = "") -> tuple[dict | None, str]:
-    """Return a camelCase descriptor or a stable unavailability reason.
+def _prepare_notification_image(packet: Packet, input_artifact_name: str) -> tuple[tuple[dict, bytes] | None, str]:
+    """Return descriptor fields and verified encoded pixels, or an unavailability reason.
 
     No image selection fallback, disk reference dereference, resize, dtype
     coercion or automatic storage. Requires explicit source_stream_id because a
@@ -214,13 +215,38 @@ def build_ephemeral_notification_image(packet: Packet, input_artifact_name: str 
             return None, "image_clock_skew"
         if now * 1000 >= expires_at:
             return None, "image_expired"
-        return {"schemaVersion": 1, "packetId": packet.packet_id, "parentPacketId": packet.parent_packet_id,
+        descriptor = {"schemaVersion": 1, "packetId": packet.packet_id, "parentPacketId": packet.parent_packet_id,
             "cameraId": camera, "sourceStreamId": source, "artifactName": name,
             "mediaTimestamp": timestamp, "captureEvidence": evidence, "imageGeometry": geometry,
             "width": width, "height": height, "mimeType": mime,
-            "dataBase64": base64.b64encode(blob).decode("ascii"), "expiresAt": expires_at}, "ready"
+            "expiresAt": expires_at}
+        return (descriptor, blob), "ready"
     except ValueError as error:
         reason = str(error)
         return None, reason if reason.startswith("image_") and len(reason) < 64 else "image_encoding_invalid"
     except Exception:
         return None, "image_encoding_invalid"
+
+
+def build_ephemeral_notification_image(packet: Packet, input_artifact_name: str = "") -> tuple[dict | None, str]:
+    prepared, reason = _prepare_notification_image(packet, input_artifact_name)
+    if prepared is None:
+        return None, reason
+    descriptor, blob = prepared
+    return {**descriptor, "dataBase64": base64.b64encode(blob).decode("ascii")}, reason
+
+
+def compact_notification_preview(packet: Packet, name: str) -> Packet:
+    """Replace the selected image only on this output branch, keeping event identity and lifecycle."""
+    artifact = packet.artifacts.get(name)
+    if artifact is None:
+        return packet
+    prepared, _reason = _prepare_notification_image(packet, name)
+    if prepared is None:
+        remaining = dict(packet.artifacts)
+        del remaining[name]
+        return replace(packet, artifacts=remaining)
+    descriptor, blob = prepared
+    metadata = {**artifact.metadata, "image_geometry": descriptor["imageGeometry"]}
+    return packet.with_artifact(replace(artifact, data=blob, mime_type=descriptor["mimeType"],
+                                        reference=None, metadata=metadata))

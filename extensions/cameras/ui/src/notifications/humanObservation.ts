@@ -18,6 +18,7 @@ export type HumanAnchor = {
   reason: string;
   contact?: string;
   radius?: number;
+  imageEvidenceAgeSeconds?: number;
   envelope?: { minimum: Position; maximum: Position };
 };
 type GestureSideEvidence = { status: "available" | "unknown"; reason: string };
@@ -38,6 +39,7 @@ export type HumanObservation = {
   captureKey: string | null;
   scopeKey: string | null;
   metricScopeKey: string | null;
+  supportPixelsMissing: boolean;
   mapRevision: string | null;
   body: HumanAnchor;
   left: HumanAnchor;
@@ -51,7 +53,7 @@ export type HumanObservation = {
     selected: string | null;
     mapRevision: string | null;
     candidates: { id: string; distance: number | null; occlusion: string }[];
-    ray: { origin: Position; direction: Position; length: number | null; halfAngle: number; radius: number } | null;
+    ray: { method: "forearm" | "head_index" | null; origin: Position; direction: Position; length: number | null; halfAngle: number; radius: number } | null;
   };
 };
 
@@ -63,7 +65,7 @@ const unavailableAnchor = (reason = "unavailable"): HumanAnchor => ({ position: 
 
 function empty(state: HumanObservation["state"], reason: string): HumanObservation {
   return { state, reason, actor: null, camera: null, composition: null, timestamp: null, expiresAt: null,
-    captureKey: null, scopeKey: null, metricScopeKey: null, mapRevision: null, body: unavailableAnchor(reason), left: unavailableAnchor(reason), right: unavailableAnchor(reason),
+    captureKey: null, scopeKey: null, metricScopeKey: null, supportPixelsMissing: false, mapRevision: null, body: unavailableAnchor(reason), left: unavailableAnchor(reason), right: unavailableAnchor(reason),
     gestures: [], gestureEvidence: { status: "unknown", reason, side_evidence: null },
     pose2D: [], pointing: { status: "unavailable", reason, selected: null, mapRevision: null, candidates: [], ray: null } };
 }
@@ -106,9 +108,12 @@ function anchor(raw: unknown, body: boolean, timestamp: number): HumanAnchor {
       || !Number.isFinite(Math.fround(value.uncertainty_radius_meters))
       || !finite(value.valid_for_seconds) || value.valid_for_seconds <= 0) return unavailableAnchor("invalid_foot_evidence");
     result.radius = value.uncertainty_radius_meters;
-    if (provenance === "temporal_prediction" && (!finite(value.age_seconds) || value.age_seconds < 0
-      || !finite(value.image_evidence_timestamp) || Math.abs(timestamp - value.image_evidence_timestamp - value.age_seconds) > 0.001)) {
-      return unavailableAnchor("invalid_temporal_foot_evidence");
+    if (provenance === "temporal_prediction") {
+      if (!finite(value.age_seconds) || value.age_seconds < 0 || !finite(value.image_evidence_timestamp)
+        || Math.abs(timestamp - value.image_evidence_timestamp - value.age_seconds) > 0.001) {
+        return unavailableAnchor("invalid_temporal_foot_evidence");
+      }
+      result.imageEvidenceAgeSeconds = value.age_seconds;
     }
   }
   return result;
@@ -175,11 +180,23 @@ export function readHumanObservation(notification: Notification, now: number, co
   result.pose2D = landmarks.filter((item) => item.provenance === "image_estimate" && text(item.name)
     && Array.isArray(item.position) && item.position.length === 2 && item.position.every(finite))
     .map((item) => ({ name: text(item.name), position: [...item.position as [number, number]] }));
+  result.supportPixelsMissing = metricReady && ground.support_geometry_reason === "pose_3d_source_pixels_required";
   if (metricReady && ground.status === "estimated") {
     result.body = anchor(ground.body, true, timestamp);
     result.left = anchor(record(ground.feet).left, false, timestamp);
     result.right = anchor(record(ground.feet).right, false, timestamp);
     result.mapRevision = text(ground.map_revision) || null;
+  } else {
+    const reason = text(ground.reason) || text(camera.reason)
+      || (metricReady ? "ground_estimate_unavailable" : "metric_calibration_required");
+    const rejected = (raw: unknown) => {
+      const value = record(raw);
+      return unavailableAnchor(value.status === "unavailable" ? text(value.reason) || reason : reason);
+    };
+    const feet = record(ground.feet);
+    result.body = rejected(ground.body);
+    result.left = rejected(feet.left);
+    result.right = rejected(feet.right);
   }
   if ((gestures.status === "active" || gestures.status === "none" || gestures.status === "unknown")
     && gestures.coordinate_basis === "body_relative_2d") {
@@ -216,9 +233,6 @@ export function readHumanObservation(notification: Notification, now: number, co
   }
   if (!metricReady) {
     result.reason = text(camera.reason) || "metric_calibration_required";
-    result.body = unavailableAnchor(text(ground.reason) || result.reason);
-    result.left = unavailableAnchor(text(record(record(ground.feet).left).reason) || result.body.reason);
-    result.right = unavailableAnchor(text(record(record(ground.feet).right).reason) || result.body.reason);
     result.pointing.reason = text(pointing.reason) || result.reason;
     return result;
   }
@@ -257,7 +271,8 @@ export function readHumanObservation(notification: Notification, now: number, co
     && finite(uncertainty.half_angle_degrees) && uncertainty.half_angle_degrees >= 5 && uncertainty.half_angle_degrees <= 30
     && finite(uncertainty.origin_radius_meters) && uncertainty.origin_radius_meters >= 0 && uncertainty.origin_radius_meters <= 0.75
     && lengths.every((value) => value <= 100)) {
-    result.pointing.ray = { origin, direction, length: lengths.length ? Math.max(...lengths) : null,
+    const method = pointing.ray_method === undefined ? "forearm" : pointing.ray_method;
+    result.pointing.ray = { method: method === "forearm" || method === "head_index" ? method : null, origin, direction, length: lengths.length ? Math.max(...lengths) : null,
       halfAngle: uncertainty.half_angle_degrees, radius: uncertainty.origin_radius_meters };
   }
   return result;

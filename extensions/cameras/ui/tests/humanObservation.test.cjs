@@ -838,3 +838,181 @@ test("details expose the independent ground map revision without a pointing oper
     assert.doesNotMatch(html, /ext\.cameras\.human\./);
   }
 });
+
+test("pointing details identify both ray methods and explain missing evidence or an arm beside the body", () => {
+  const runtime = loadModules();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    for (const method of [undefined, "forearm", "head_index"]) {
+      const input = notification(), pointing = input.payload.data.spatial.pointing;
+      if (method) pointing.ray_method = method;
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages[`ext.cameras.human.ray_${method ?? "forearm"}`]));
+    }
+    for (const reason of ["head_index_pixels_indistinguishable", "head_index_outside_person_mask", "pointing_arm_alongside_body"]) {
+      const input = notification();
+      Object.assign(input.payload.data.spatial.pointing, { status: "unavailable", ray_method: "head_index",
+        reason, candidates: [], selected_entity_id: null });
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages[`ext.cameras.human.pointing_reason_${reason}`]));
+      assert.ok(!html.includes(messages["ext.cameras.human.ray_head_index"]));
+    }
+  }
+});
+
+test("details distinguish a possible entity without a central hit in current and older observations", () => {
+  const runtime = loadModules();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    for (const reason of ["candidate_without_central_hit", "no_supported_target"]) {
+      const input = notification(), pointing = input.payload.data.spatial.pointing;
+      Object.assign(pointing, { status: "none", reason, selected_entity_id: null });
+      pointing.candidates[0].central_ray_distance_meters = null;
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages["ext.cameras.human.pointing_reason_candidate_without_central_hit"]));
+      assert.ok(html.includes("wall-a") && !html.includes(messages["ext.cameras.human.selected"]));
+      pointing.candidates = [];
+      pointing.reason = "no_supported_target";
+      const empty = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(empty.includes(messages["ext.cameras.human.pointing_reason_no_supported_target"]));
+      assert.ok(!empty.includes("wall-a"));
+    }
+  }
+});
+
+test("foot details distinguish current, retained and unknown support in both languages", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    for (const contact of ["candidate", "stationary_support_hypothesis", "retained_support_hypothesis", "unknown", "future_value"]) {
+      const input = notification();
+      const { left, right } = input.payload.data.spatial.person_ground.feet;
+      left.contact = contact;
+      delete right.contact;
+      if (contact === "retained_support_hypothesis") {
+        Object.assign(left, { reason: "foot_landmark_indistinguishable_in_image", provenance: "temporal_prediction", image_evidence_timestamp: 41.8, age_seconds: 0.2 });
+      }
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      const expected = messages[`ext.cameras.human.contact_${contact === "future_value" ? "unknown" : contact}`];
+      assert.ok(expected && html.includes(expected), contact);
+      if (contact === "retained_support_hypothesis") {
+        const reason = messages["ext.cameras.human.anchor_reason_foot_landmark_indistinguishable_in_image"];
+        assert.ok(reason && html.includes(reason));
+      }
+      assert.doesNotMatch(html, /future_value|<code>(?:stationary_support_hypothesis|retained_support_hypothesis)<\/code>/);
+    }
+  }
+});
+
+test("a current image preserves ground rejection reasons without displaying rejected positions", () => {
+  const input = pairedNotification();
+  const ground = input.payload.data.spatial.person_ground;
+  ground.status = "unavailable";
+  for (const anchor of [ground.body, ground.feet.left, ground.feet.right]) anchor.status = "unavailable";
+  ground.body.reason = "torso_image_evidence_insufficient";
+  ground.feet.left.reason = "foot_image_evidence_insufficient";
+  ground.feet.right.reason = "foot_projection_unavailable";
+  const current = read(input, 1000050);
+  assert.equal(current.state, "current");
+  assert.ok(current.pose2D.length);
+  assert.equal(current.body.reason, ground.body.reason);
+  assert.equal(current.left.reason, ground.feet.left.reason);
+  assert.equal(current.right.reason, ground.feet.right.reason);
+  assert.ok([current.body, current.left, current.right].every((anchor) => anchor.position === null));
+
+  ground.reason = "validated_ground_calibration_required";
+  ground.body = null;
+  ground.feet = { left: null, right: null };
+  for (const status of ["ready", "unavailable"]) {
+    input.payload.data.spatial.camera.status = status;
+    const result = read(input, 1000050);
+    assert.equal(result.state, "current");
+    assert.ok([result.body, result.left, result.right].every((anchor) => anchor.reason === ground.reason));
+  }
+
+  ground.feet.right = { status: "estimated", reason: "recent_image_support", position: [1, 0, 2] };
+  assert.equal(read(input, 1000050).right.reason, ground.reason);
+});
+
+test("foot details explain competing silhouettes for unavailable and retained support", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    const expected = messages["ext.cameras.human.anchor_reason_foot_landmark_mask_conflict"];
+    for (const contact of ["unknown", "retained_support_hypothesis"]) {
+      const input = notification();
+      const left = input.payload.data.spatial.person_ground.feet.left;
+      Object.assign(left, { contact, reason: "foot_landmark_mask_conflict" });
+      if (contact === "unknown") Object.assign(left, { status: "unavailable", position: null });
+      else Object.assign(left, { provenance: "temporal_prediction", age_seconds: 0.2, image_evidence_timestamp: 41.8 });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(expected && html.includes(expected));
+    }
+  }
+});
+
+test("each foot shows its own radius and only retained support dates its image evidence", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: translations } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(translations)) {
+    const t = (key, params = {}, fallback) => (messages[key] ?? fallback ?? key)
+      .replace(/{{(\w+)}}/g, (_, name) => params[name]);
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification();
+    const feet = input.payload.data.spatial.person_ground.feet;
+    Object.assign(feet.left, { uncertainty_radius_meters: 0.156, provenance: "temporal_prediction",
+      contact: "retained_support_hypothesis", age_seconds: 0.245, image_evidence_timestamp: 41.755 });
+    Object.assign(feet.right, { uncertainty_radius_meters: 0.093, age_seconds: 0.5 });
+    const sections = () => renderToStaticMarkup(renderer.renderDetails(input)).split('<section class="card">').slice(1, 4);
+    const [body, left, right] = sections();
+    const radius = "ext.cameras.human.foot_radius", age = "ext.cameras.human.foot_evidence_age";
+    const local = number => number.toLocaleString(locale);
+    assert.ok(left.includes(t(radius, { radius: local(0.16) })));
+    assert.ok(right.includes(t(radius, { radius: local(0.093) })));
+    assert.ok(left.includes(t(age, { age: local(0.25) })));
+    assert.ok(!right.includes(t(age, { age: local(0.5) })));
+    assert.ok(!body.includes(t(radius, { radius: local(0.16) })));
+    for (const reason of ["non_upright_leg_geometry", "non_upright_torso_geometry", "upright_geometry_inconsistent",
+      "heel_toe_contact_inconsistent", "foot_above_other_support"]) {
+      Object.assign(feet.left, { status: "unavailable", position: null, reason });
+      const message = messages["ext.cameras.human.anchor_reason_" + reason];
+      const unavailable = sections()[1];
+      assert.ok(message && unavailable.includes(message));
+      assert.ok(!unavailable.includes(t(radius, { radius: local(0.16) })));
+      assert.ok(!unavailable.includes(t(age, { age: local(0.25) })));
+    }
+  }
+});
+
+test("missing source pixels explain the preview order only on the current observation", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const render = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification();
+    const detail = () => renderToStaticMarkup(render.renderDetails(input));
+    const hint = messages["ext.cameras.human.support_pixels_missing"];
+    runtime.clock.now = 1000000;
+    assert.ok(hint && !detail().includes(hint));
+    input.payload.data.spatial.person_ground.support_geometry_reason = "pose_3d_source_pixels_required";
+    assert.ok(detail().includes(hint));
+    runtime.clock.now = 1000751;
+    assert.ok(!detail().includes(hint));
+  }
+});

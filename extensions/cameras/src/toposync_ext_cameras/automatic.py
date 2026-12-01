@@ -293,6 +293,9 @@ def plan_observation(*, intent, configuration):
             )
         return identifier
 
+    # Palm reversals require several observations inside a single wave.
+    estimate_hands = intent.capability == "vision.gestures" and condition.resource_parameters.get("estimate_hands") is True
+    frames_per_second = 12 if estimate_hands else 4
     for index, source in enumerate(sources):
         prefix = f"camera_{index}_"
         tail = add(
@@ -301,7 +304,7 @@ def plan_observation(*, intent, configuration):
             {
                 "camera_id": source["camera_id"],
                 "source_id": source["source_id"],
-                "fps": 4,
+                "fps": frames_per_second,
                 **(
                     {
                         "observation_window_id": "automatic",
@@ -366,7 +369,7 @@ def plan_observation(*, intent, configuration):
             {
                 "tracker_id": "byte_world",
                 "pause_when_gate_closed": False,
-                "default_interval_seconds": 0.25,
+                "default_interval_seconds": 1 / frames_per_second,
                 "use_world_anchor": "auto" if area else "never",
             },
             tail,

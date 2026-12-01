@@ -245,18 +245,37 @@ def test_detail_catalog_and_parameters_preserve_duration_scope_and_consequence(m
     assert fields[0]["type"] == "select" and fields[0]["required"]
     assert fields[0]["choices"] == [{"value": "fixture_" + task, "title": {"en": "Fixture " + task}}]
     assert fields[1]["name"] == limit and fields[1]["step"] == 1
+    parameters = {"model_id": "fixture_" + task, limit: 3}
+    hand_fields = [field for field in fields if field["name"] == "estimate_hands"]
+    if capability == "vision.gestures":
+        hand_field, = hand_fields
+        assert hand_field["type"] == "boolean" and hand_field["default"] is False
+        parameters["estimate_hands"] = True
+    else:
+        assert not hand_fields
     original = intent(capability, minimum_duration_seconds=27)
     refined = original.model_copy(update={"condition": {
-        **original.condition, "resource_parameters": {"model_id": "fixture_" + task, limit: 3},
+        **original.condition, "resource_parameters": parameters,
     }})
     before = plan_observation(intent=original, configuration=configuration())["graph"]
     after = plan_observation(intent=refined, configuration=configuration())["graph"]
     changed = [node["id"] for node, other in zip(before["nodes"], after["nodes"], strict=True) if node != other]
     detail_id = "detail" if task == "segmentation" else "camera_0_detail"
-    assert changed == [detail_id]
+    if capability == "vision.gestures":
+        assert changed == ["camera_0_source", detail_id, "camera_0_track"]
+        for graph, rate in ((before, 4), (after, 12)):
+            config = {node["operator"]: node["config"] for node in graph["nodes"]}
+            assert config["camera.source"]["fps"] == rate
+            assert config["vision.track"]["default_interval_seconds"] == 1 / rate
+    else:
+        assert changed == [detail_id]
     detail = next(node for node in after["nodes"] if node["id"] == detail_id)
     assert detail["config"]["model_id"] == "fixture_" + task
     assert detail["config"][limit] == 3
+    if capability == "vision.gestures":
+        initial = next(node for node in before["nodes"] if node["id"] == detail_id)
+        assert initial["config"].get("estimate_hands", False) is False
+        assert detail["config"]["estimate_hands"] is True
     assert refined.scope == original.scope and refined.consequence == original.consequence
     assert refined.consents == original.consents == []
     assert refined.condition["minimum_duration_seconds"] == 27

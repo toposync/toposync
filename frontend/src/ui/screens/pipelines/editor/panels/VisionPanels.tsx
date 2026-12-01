@@ -156,6 +156,10 @@ function parseInstallJob(raw: unknown): VisionModelInstallJob | null {
   };
 }
 
+function canRepairPoseArtifact(item: VisionModelCatalogItem): boolean {
+  return item.availability === "incompatible" && item.artifactExists && item.compatibleProviderIds.length > 0;
+}
+
 function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
   if (!isRecord(raw)) return null;
   const modelId = String(raw.model_id || "").trim();
@@ -242,7 +246,7 @@ function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
 
 export function readTaskCatalog(
   status: Record<string, unknown> | undefined,
-  task: "classification" | "detection" | "segmentation" | "pose",
+  task: "classification" | "detection" | "segmentation" | "pose" | "palm_detection" | "hand_landmarks",
 ): VisionTaskCatalog | null {
   if (!status || !isRecord(status)) return null;
   const vision = isRecord(status.vision) ? status.vision : null;
@@ -1306,9 +1310,17 @@ export function VisionConfigCard({
     return readTaskCatalog(serverStatus.status, task);
   }, [serverStatus, task]);
 
+  const showHandModels = isPose && config.estimate_hands === true;
+  const handModels = useMemo(() => {
+    if (!showHandModels || !serverStatus?.ok) return [];
+    return (["palm_detection", "hand_landmarks"] as const).flatMap(handTask =>
+      readTaskCatalog(serverStatus.status, handTask)?.items.filter(item =>
+        item.modelId === (handTask === "palm_detection" ? "mediapipe_palm_detection" : "mediapipe_hand_21")) ?? []);
+  }, [showHandModels, serverStatus]);
+
   useEffect(() => {
     if (isTracking) return undefined;
-    const hasActiveInstall = (taskCatalog?.items || []).some((item) => {
+    const hasActiveInstall = [...(taskCatalog?.items || []), ...handModels].some((item) => {
       const status = String(item.installJob?.status || "").trim();
       return ["queued", "downloading", "verifying", "installing"].includes(status);
     });
@@ -1317,7 +1329,7 @@ export function VisionConfigCard({
       void reloadCatalog();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [isTracking, reloadCatalog, taskCatalog]);
+  }, [isTracking, reloadCatalog, taskCatalog, handModels]);
 
   useEffect(() => {
     setLocalBuildError(null);
@@ -1801,15 +1813,15 @@ export function VisionConfigCard({
     setLocalBuildError(null);
     setLocalBuildSuccess(null);
     try {
-      await installProcessingServerVisionModel(resolvedProcessingServerId, item.modelId);
-      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== item.modelId) return;
+      await installProcessingServerVisionModel(resolvedProcessingServerId, item.modelId, { force: canRepairPoseArtifact(item) });
+      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== modelId) return;
       setLocalBuildSuccess(t("core.ui.pipelines.panels.pose.install_started", { model: item.displayName, serverId: resolvedProcessingServerId }));
       await reloadCatalog();
     } catch (error: unknown) {
-      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== item.modelId) return;
+      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== modelId) return;
       setLocalBuildError(String(error instanceof Error ? error.message : error));
     } finally {
-      if (catalogServerRef.current === resolvedProcessingServerId && selectedModelRef.current === item.modelId) setLocalBuildLoadingModelId("");
+      if (catalogServerRef.current === resolvedProcessingServerId && selectedModelRef.current === modelId) setLocalBuildLoadingModelId("");
     }
   };
 
@@ -2025,13 +2037,13 @@ export function VisionConfigCard({
               {localBuildError ? <div className="errorText">{localBuildError}</div> : null}
               {!manualInstallItem.artifactExists || selectedModelIncompatible ? (
                 <div className="pipelinesProvisionActions">
-                  {isPose && manualInstallItem.installSupported && !selectedModelIncompatible && !manualInstallItem.acquisition.explicitConsentRequired ? (
+                  {isPose && manualInstallItem.installSupported && (!selectedModelIncompatible || canRepairPoseArtifact(manualInstallItem)) && !manualInstallItem.acquisition.explicitConsentRequired ? (
                     <button className="pillButton pillButtonPrimary" type="button"
                       disabled={!!localBuildLoadingModelId || manualInstallBusy || catalogLoading || !serverStatus?.ok}
                       onClick={() => void installPoseModel(manualInstallItem)}>
                       {localBuildLoadingModelId === manualInstallItem.modelId || manualInstallBusy
                         ? t("core.ui.pipelines.panels.yolo.installing_model")
-                        : t("core.ui.pipelines.panels.yolo.install_model", { model: manualInstallItem.displayName })}
+                        : t(canRepairPoseArtifact(manualInstallItem) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: manualInstallItem.displayName })}
                     </button>
                   ) : manualInstallNeedsExport && manualLocalBuildActionable && !selectedModelIncompatible ? (
                     <button
@@ -2338,6 +2350,32 @@ export function VisionConfigCard({
           <div id={`${stepUid}-pose-count-help`} className={maxPosesValid ? "pipelinesStepHint" : "errorText"}>
             {t(maxPosesValid ? "core.ui.pipelines.panels.pose.max_poses_hint" : "core.ui.pipelines.panels.pose.max_poses_error")}
           </div>
+          <label className="pipelinesLabel">
+            <span>{t("core.ui.pipelines.panels.pose.estimate_hands")}</span>
+            <input type="checkbox" checked={config.estimate_hands === true}
+              onChange={event => {
+                const checked = event.currentTarget.checked;
+                onUpdateConfig(previous => ({ ...previous, estimate_hands: checked }));
+              }} />
+          </label>
+          {showHandModels && handModels.map(item => {
+            const installing = ["queued", "downloading", "verifying", "installing"].includes(item.installJob?.status ?? "");
+            return <div className="pipelinesProvisionActions" key={item.modelId}>
+              {item.availability === "available" ? (
+                <span>{item.displayName} · {t("core.ui.processing_servers.custom_catalog.availability.available")}</span>
+              ) : item.installSupported && !item.acquisition.explicitConsentRequired && (item.availability !== "incompatible" || canRepairPoseArtifact(item)) ? (
+                <button type="button" className="pillButton" disabled={!!localBuildLoadingModelId || installing || catalogLoading || manualInstallBusy}
+                  onClick={() => void installPoseModel(item)}>
+                  {installing ? item.displayName + " · " + t("core.ui.pipelines.panels.yolo.installing_model")
+                    : t(canRepairPoseArtifact(item) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: item.displayName })}
+                </button>
+              ) : <span>{item.displayName} · {t("core.ui.pipelines.panels.pose.unavailable", { reason: item.availabilityReason })}</span>}
+              {item.installJob?.error && <span role="alert">{item.installJob.error}</span>}
+            </div>;
+          })}
+          {showHandModels && !catalogLoading && handModels.length < 2 && (
+            <div role="status">{t("core.ui.pipelines.panels.pose.hand_catalog_missing", { serverId: resolvedProcessingServerId })}</div>
+          )}
         </>
       ) : null}
 

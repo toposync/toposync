@@ -525,6 +525,21 @@ async def _write_bytes(path: Path, blob: bytes, *, overwrite: bool) -> None:
     await asyncio.to_thread(_sync)
 
 
+class NotificationPreviewConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    input_artifact_name: str = MAIN_ARTIFACT_NAME
+
+
+class NotificationPreviewRuntime(TransformOperatorRuntime):
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.name = normalize_artifact_name(NotificationPreviewConfig.model_validate(config).input_artifact_name)
+
+    async def process_packet(self, packet: Packet, context) -> list[Packet]:  # noqa: ANN001
+        from .notification_image import compact_notification_preview
+
+        return [await context.run_blocking(compact_notification_preview, packet, self.name)]
+
+
 class StoreImagesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     input_artifact_name: str = ""
@@ -1688,6 +1703,20 @@ def register_sink_operators(registry: OperatorRegistry) -> None:
     from .occurrence_sink import register_occurrence_sink
 
     register_occurrence_sink(registry)
+    registry.register_operator(
+        operator_id="core.notification_preview",
+        description="Prepare a bounded image for a notification branch after pixel processing. Events continue when the selected image is unavailable.",
+        config_model=NotificationPreviewConfig,
+        inputs=[{"name": "in", "required": True}],
+        outputs=[{"name": "out"}],
+        capabilities=["artifacts", "origin_compatible"],
+        defaults=NotificationPreviewConfig().model_dump(),
+        execution_mode="thread_pool",
+        max_concurrency=2,
+        share_strategy="by_signature",
+        owner="core",
+        runtime_factory=lambda config, _deps: NotificationPreviewRuntime(config),
+    )
     registry.register_operator(
         operator_id="core.store_images",
         description="Stores selected image artifacts to local /files storage as WebP/PNG/JPG and attaches references.",

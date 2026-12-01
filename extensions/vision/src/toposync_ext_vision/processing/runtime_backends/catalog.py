@@ -47,7 +47,7 @@ def collect_vision_runtime_backends() -> list[dict[str, Any]]:
             "id": "onnxruntime",
             "available": available,
             "version": version,
-            "tasks": ["classification", "detection", "segmentation", "pose", "embedding"],
+            "tasks": ["classification", "detection", "segmentation", "pose", "embedding", "palm_detection", "hand_landmarks"],
             "artifact_formats": ["onnx"],
             "execution_providers": execution_providers,
             "preferred_execution_providers": preferred_execution_providers,

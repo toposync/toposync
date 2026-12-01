@@ -15,16 +15,25 @@ def obscure(source, side):
     return source
 
 
+def shorten_forearm_below_one_pixel(source, side):
+    points = {point["name"]: point for point in source.payload["vision"]["poses"][0]["landmarks"]}
+    x, y = points[f"{side}_elbow"]["position"]
+    width, _ = source.payload["vision"]["pose_source_size"]
+    points[f"{side}_wrist"]["position"] = [x + 0.25 / (width - 1), y]
+    return source
+
+
 def entries(result, name, collection="candidates"):
     return [item for item in result[collection] if item["name"] == name]
 
 
-def test_wave_continues_on_observed_side_when_other_arm_becomes_unknown():
+@pytest.mark.parametrize("interrupt_arm", [obscure, shorten_forearm_below_one_pixel])
+def test_wave_continues_on_observed_side_when_other_arm_becomes_unknown(interrupt_arm):
     operator = runtime()
     for index, position in enumerate((220, 420, 220, 420, 220, 420)):
         source = packet(index / 10, "wave", wave_x=position)
         if index >= 2:
-            obscure(source, "right")
+            interrupt_arm(source, "right")
         result = annotation(operator, source)
     waves = entries(result, "wave", "active")
     assert len(waves) == 1 and waves[0]["side"] == "left"
@@ -35,18 +44,41 @@ def test_wave_continues_on_observed_side_when_other_arm_becomes_unknown():
     assert result["side_evidence"]["right"]["reason"]
 
 
-def test_wave_does_not_bridge_its_own_unknown_sample():
+@pytest.mark.parametrize("interrupt_arm", [obscure, shorten_forearm_below_one_pixel])
+def test_wave_does_not_bridge_its_own_unknown_sample(interrupt_arm):
     operator = runtime()
     for index, position in enumerate((220, 420, 220, 420, 220, 420)):
         result = annotation(operator, packet(index / 10, "wave", wave_x=position))
     assert entries(result, "wave", "active")[0]["evidence_current"] is True
-    missing = annotation(operator, obscure(packet(0.6, "wave"), "left"))
+    missing = annotation(operator, interrupt_arm(packet(0.6, "wave"), "left"))
     assert all(not item["evidence_current"] for item in entries(missing, "wave", "active"))
     # The old reversals must not confirm wave after only two fresh samples.
     for timestamp, position in ((0.7, 220), (0.8, 420)):
         result = annotation(operator, packet(timestamp, "wave", wave_x=position))
         assert entries(result, "wave") == []
         assert all(not item["evidence_current"] for item in entries(result, "wave", "active"))
+
+
+@pytest.mark.parametrize(("unresolved_x", "resolved_x"), [(419.75, 419), (60.25, 61)])
+def test_pointing_needs_two_resolved_arm_segments_and_recovers(unresolved_x, resolved_x):
+    operator = runtime(output_mode="events")
+
+    def pointing_sample(timestamp, elbow_x):
+        source = packet(timestamp, "point", size=(1025, 1025))
+        landmarks = source.payload["vision"]["poses"][0]["landmarks"]
+        elbow = next(point for point in landmarks if point["name"] == "left_elbow")
+        elbow["position"][0] = elbow_x / 1024
+        return source
+
+    for timestamp in (0, 0.1, 0.2, 0.3):
+        assert process(operator, pointing_sample(timestamp, unresolved_x)) == []
+
+    # On the one-pixel boundary a newly resolved arm starts its own dwell.
+    assert process(operator, pointing_sample(0.4, resolved_x)) == []
+    [opened] = process(operator, pointing_sample(0.6, resolved_x))
+    assert opened.lifecycle == Lifecycle.OPEN
+    assert opened.payload["gesture_event"]["name"] == "pointing_candidate"
+    assert opened.payload["gesture_event"]["side"] == "left"
 
 
 def test_both_hands_retained_episode_is_not_current_when_one_arm_is_unknown():

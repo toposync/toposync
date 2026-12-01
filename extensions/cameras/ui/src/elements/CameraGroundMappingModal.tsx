@@ -312,6 +312,7 @@ export function CameraGroundMappingModal({
   const ptzCommandInFlightRef = useRef(false);
   const captureRef = useRef<(bindPose?: boolean) => Promise<void>>();
   const solveAbortRef = useRef<AbortController | null>(null);
+  const markButtonRef = useRef<HTMLButtonElement | null>(null);
   const snapshotImageRef = useRef<HTMLImageElement | null>(null);
   const snapshotContextRef = useRef("");
   const snapshotRequestContextRef = useRef("");
@@ -1019,7 +1020,7 @@ export function CameraGroundMappingModal({
     }
     setPendingImage(image);
     setIsMarkingImage(false);
-    setMessage("Indique o mesmo marco na planta por clique ou coordenadas.");
+    setMessage(t("ext.cameras.ground_lens.match_map"));
   }
 
   function onImagePointerMove(event: React.PointerEvent<HTMLElement>): void {
@@ -1251,13 +1252,13 @@ export function CameraGroundMappingModal({
                 setSolutions((current) => ({ ...current, [selectedView.id]: undefined }));
                 setSolveAttempt((attempt) => attempt + 1);
               }}>{t("ext.cameras.ground_lens.retry_solve")}</button>}
-              {canAddPoint ? <button className="primaryButton" type="button" onClick={startMarking} disabled={snapshotState === "loading" || Boolean(pendingImage) || pointEditingBlocked}>{isMarkingImage ? "Clique na imagem" : `Marcar ${nextPointDescription}`}</button> : null}
+              {canAddPoint ? <button ref={markButtonRef} className="primaryButton" type="button" onClick={startMarking} disabled={snapshotState === "loading" || Boolean(pendingImage) || pointEditingBlocked}>{isMarkingImage ? "Clique na imagem" : `Marcar ${nextPointDescription}`}</button> : null}
             </div>
           </div>
         </section>
 
         {(isMarkingImage || pendingImage) && !pointEditingBlocked && <form key={pendingImage ? "world" : "image"}
-          className="rowWrap" aria-label={pendingImage ? "Coordenadas na planta" : "Coordenadas na imagem"}
+          className="rowWrap" aria-label={pendingImage ? t("ext.cameras.ground_lens.coordinates_map") : t("ext.cameras.ground_lens.coordinates_image")}
           onSubmit={event => {
             event.preventDefault();
             const fields = event.currentTarget.elements;
@@ -1267,14 +1268,15 @@ export function CameraGroundMappingModal({
             if (pendingImage) addWorldPoint({ x: first, z: second });
             else if ([first, second].every(value => value >= 0 && value <= 1)) markImagePoint({ x: first, y: second });
           }}>
-          <label>{pendingImage ? "X na planta (m)" : "Horizontal na imagem (0 à esquerda, 1 à direita)"}
+          <label>{pendingImage ? t("ext.cameras.ground_lens.map_x") : t("ext.cameras.ground_lens.image_u")}
             <input autoFocus required type="number" name="first" step="any" min={pendingImage ? undefined : 0} max={pendingImage ? undefined : 1} /></label>
-          <label>{pendingImage ? "Z na planta (m)" : "Vertical na imagem (0 no topo, 1 na base)"}
+          <label>{pendingImage ? t("ext.cameras.ground_lens.map_z") : t("ext.cameras.ground_lens.image_v")}
             <input required type="number" name="second" step="any" min={pendingImage ? undefined : 0} max={pendingImage ? undefined : 1} /></label>
-          <button type="submit">{pendingImage ? "Salvar par" : "Confirmar ponto na imagem"}</button>
+          <button type="submit">{pendingImage ? t("ext.cameras.ground_lens.save_pair") : t("ext.cameras.ground_lens.confirm_image")}</button>
           <button type="button" onClick={() => {
-            setPendingImage(null); setIsMarkingImage(false); setMessage("Marcação cancelada.");
-          }}>Cancelar marcação</button>
+            setPendingImage(null); setIsMarkingImage(false); setMessage(t("ext.cameras.ground_lens.mark_canceled"));
+            requestAnimationFrame(() => markButtonRef.current?.focus());
+          }}>{t("ext.cameras.ground_lens.cancel_mark")}</button>
         </form>}
 
         {points.length ? <div className="cardMeta" style={{ paddingInline: 2 }}><strong>Ajustar:</strong> arraste qualquer marcador numerado na imagem ou na planta. O rascunho salva sozinho e Desfazer reverte o movimento.</div> : null}

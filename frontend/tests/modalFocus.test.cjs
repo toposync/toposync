@@ -271,6 +271,7 @@ test("actual image-viewer portal traps above a modal, restores focus and preserv
     require(name) {
       if (name === "react") return React;
       if (name === "react-dom") return { createPortal: (content, target) => ({ content, target }) };
+      if (name === "./StoredImageEvidence") return { StoredImageEvidence: () => null };
       if (name === "./modalFocus") return h.focusModule;
       if (name === "../util/i18n") return { i18n: { useI18n: () => ({ t: (value) => value }) } };
       if (name === "./Icon") return { Icon: () => null };

@@ -49,16 +49,21 @@ test('mounted session rejects a late photograph after movement and retains histo
  const browser=await chromium.launch({headless:true,args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
  try {
   const page=await browser.newPage();
+  page.on('pageerror', error=>console.error(error.message));
   await page.setContent('<div id="root"></div>');
   await page.addScriptTag({path:require.resolve('react').replace(/index.js$/,'umd/react.development.js')});
   await page.addScriptTag({path:require.resolve('react-dom').replace(/index.js$/,'umd/react-dom.development.js')});
   const compile=name=>ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/live',name),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText;
-  await page.addScriptTag({content:'var exports={};'+compile('panoramaVideo.ts')+';window.projection=exports;'});
+  await page.addScriptTag({content:'(function(){var exports={};'+compile('livePanoramaTranslations.ts')+';window.messages=exports.livePanoramaTranslations["pt-BR"];})();'});
+  await page.addScriptTag({content:'(function(){var exports={};'+compile('livePanorama.ts')+';window.liveHelpers=exports;})();'});
+  await page.addScriptTag({content:'(function(){var exports={};'+compile('../settings/panoramaCrop.ts')+';window.crop=exports;})();'});
+  await page.addScriptTag({content:'(function(){var exports={};'+compile('panoramaVideo.ts')+';window.projection=exports;})();'});
   await page.addScriptTag({content:`var require=name=>({
    react:{...React,default:React},'@toposync/plugin-api':{resolveToposyncUrl:value=>value},
+   './AutomationPauseControl':{AutomationPauseControl:()=>null},'./PanoramaPresetMarkers':{PanoramaPresetMarkers:()=>null},
    './panoramaVideo':projection,'./FloatingVideoPanel':{FloatingVideoPanel:props=>React.createElement('div',null,props.children)},
-   '../settings/panoramaCrop':{validPanoramaCrop:()=>false},
-   './livePanorama':{isExternalMotionEpoch:()=>false,livePanoramaStyles:''}
+   '../settings/panoramaCrop':crop,
+   './livePanorama':liveHelpers
   }[name]);var exports={};`+compile('LivePanoramaView.tsx')+';window.Session=LiveSession;'});
   await page.evaluate(()=>{
    window.server={session_id:'test',sequence:0,moving:false,blocked:false,phase:'aligned'};
@@ -78,7 +83,7 @@ test('mounted session rejects a late photograph after movement and retains histo
    mask.getContext('2d').fillStyle='white';mask.getContext('2d').fillRect(0,0,512,256);
    window.picture=document.createElement('canvas');picture.width=160;picture.height=90;
    picture.getContext('2d').fillStyle='red';picture.getContext('2d').fillRect(0,0,160,90);
-   window.host={ui:{NavigableViewport:props=>{window.clickPanorama=props.onContentClick;return React.createElement('div',{style:{height:280,position:'relative'}},props.children);},
+   window.host={i18n:{useI18n:()=>({locale:'pt-BR',t:(key,args,fallback)=>messages[key]||fallback||key})},ui:{NavigableViewport:props=>{window.clickPanorama=props.onContentClick;return React.createElement('div',{style:{height:280,position:'relative'}},props.children);},
     LiveViewPlayer:props=>{window.deliver=props.onFrame;return null;}}};
    window.choice={camera_id:'camera',source_id:'wide',kind:'active',artifact:{id:'pano',revision:1,width:512,height:256,image_url:mask.toDataURL(),coverage_url:mask.toDataURL()}};
    window.reactRoot=ReactDOM.createRoot(document.getElementById('root'));

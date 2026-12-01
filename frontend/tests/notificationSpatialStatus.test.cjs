@@ -14,6 +14,7 @@ const rendererModule = { exports: {} };
 new Function("require", "module", "exports", compiled)(name => {
   if (name === "@toposync/plugin-api") return { resolveToposyncUrl: url => url };
   if (name === "../../util/i18n") return { i18n: { t: key => key } };
+  if (name === "./ActivityView" || name === "./activityOverlay") return {};
   return require(name);
 }, rendererModule, rendererModule.exports);
 const { builtinNotificationRenderers, renderNotificationSpatialStatus } = rendererModule.exports;
@@ -41,18 +42,20 @@ test("recovery preserves the pin but does not draw through a mapping gap in 2D o
       trail: [point(0), point(1), point(10, { gap_before: true }), point(11)] });
     const overlay2D = renderer.create2DOverlay({ compositionId: "yard" }, record, actions);
     assert.equal(overlay2D.pin().x, 11);
-    assert.deepEqual(overlay2D.pin().trail.map(item => item.x), [10, 11]);
+    assert.deepEqual(overlay2D.pin().trails.map(segment => segment.map(item => item.x)), [[0, 1], [10, 11]]);
     const overlay3D = renderer.create3DOverlay({ compositionId: "yard", THREE }, record, actions);
-    const geometry = overlay3D.object.children[0].geometry;
-    geometry.computeBoundingBox();
-    assert.ok(geometry.boundingBox.min.x > 9, "old segment must not be connected to recovery");
+    const renderedSegments = () => {
+      const geometry = overlay3D.object.children.find(child => child.isLineSegments).geometry;
+      const positions = geometry.getAttribute("position");
+      return Array.from({ length: geometry.drawRange.count }, (_, index) => positions.getX(index));
+    };
+    assert.deepEqual(renderedSegments(), [0, 1, 10, 11]);
     assert.match(renderToStaticMarkup(renderNotificationSpatialStatus(record)), /spatial.partial/);
     const missing = notification({ data: { mapping: { status: "unmapped", reason: "source_point_unavailable" } } });
     overlay3D.update(missing);
     assert.equal(overlay3D.object.visible, false);
     overlay3D.update(record);
-    overlay3D.object.children[0].geometry.computeBoundingBox();
-    assert.ok(overlay3D.object.children[0].geometry.boundingBox.min.x > 9);
+    assert.deepEqual(renderedSegments(), [0, 1, 10, 11]);
     overlay3D.dispose();
     assert.equal(renderer.create2DOverlay({ compositionId: "other" }, record, actions), null);
   } finally {
@@ -62,7 +65,7 @@ test("recovery preserves the pin but does not draw through a mapping gap in 2D o
 
 test("a single point has a pin without an invented trail; generic events do not acquire spatial warnings", () => {
   const record = notification({ trail: [point(2)] });
-  assert.deepEqual(renderer.create2DOverlay({ compositionId: "yard" }, record, actions).pin().trail, [{ x: 2, z: 1 }]);
+  assert.deepEqual(renderer.create2DOverlay({ compositionId: "yard" }, record, actions).pin().trails, [[{ x: 2, z: 1 }]]);
   assert.equal(renderNotificationSpatialStatus(record), null);
   assert.equal(renderNotificationSpatialStatus({ type: "pipelines.event", payload: {} }), null);
 });

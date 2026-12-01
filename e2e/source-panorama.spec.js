@@ -155,17 +155,14 @@ for (const partial of [false, true]) test(`completed capture becomes the single 
 
   if (!partial) await expect(section.getByText("Panorama updated.", { exact: true })).toBeVisible();
   if (partial) {
-    const limitations = section.getByTestId("panorama-limitations");
-    await expect(limitations).toBeVisible();
-    await limitations.locator("summary").click();
     await expect(section.getByRole("button", { name: "Return to the starting view", exact: true })).toBeVisible();
-    await expect(section.getByTestId("panorama-independent-outcomes")).not.toBeVisible();
+    await expect(section.getByTestId("panorama-independent-outcomes")).toBeVisible();
   }
   await expect(section.getByText("Update panorama and camera points", { exact: true })).toBeVisible();
   await expect(section.getByRole("button", { name: "Update panorama", exact: true })).not.toBeVisible();
   await expect(section.getByRole("button", { name: "Current panorama", exact: true })).toHaveCount(0);
   await expect(section.getByRole("button", { name: "New panorama", exact: true })).toHaveCount(0);
-  await expect(section.getByRole("list", { name: "Panorama progress", exact: true })).toHaveCount(0);
+  await expect(section.getByRole("list", { name: "Panorama progress", exact: true })).toHaveCount(partial ? 1 : 0);
   await expect(section.getByRole("link", { name: "Download original image", exact: true })).toHaveCount(0);
 
   await section.getByText("Details", { exact: true }).click();
@@ -1185,7 +1182,7 @@ test("source panorama localizes diagnostic codes, singular counts and numbers wi
 });
 
 
-test("usable partial panorama groups limitations without hiding an unconfirmed stop", async ({ page, request }) => {
+test("partial panorama exposes return recovery and escalates an unconfirmed stop", async ({ page, request }) => {
   const section = await ready(page, request);
   const source = await state(request);
   const active = { ...source.active, status: "partial", coverage: { ...source.active.coverage, acquisition_complete: false } };
@@ -1193,18 +1190,14 @@ test("usable partial panorama groups limitations without hiding an unconfirmed s
     quick_approach: { status: "unavailable", reason: "return_unconfirmed" } };
   await page.route(`**${resource}`, route => route.fulfill({ json: { ...source, active, job } }));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  const limitations = section.getByTestId("panorama-limitations");
-  await expect(limitations.locator("summary")).toHaveText("Panorama available with limitations · View details");
-  await expect(limitations).not.toHaveAttribute("open", "");
-  await expect(section.getByRole("button", { name: "Return to the starting view", exact: true })).not.toBeVisible();
   const before = (await fixture(request)).events;
-  await limitations.locator("summary").click();
-  await expect(limitations.getByText(/Some regions could not be confirmed/)).toBeVisible();
+  await expect(section.getByRole("button", { name: "Return to the starting view", exact: true })).toBeVisible();
+  await expect(section.getByText(/Some areas are missing/)).toBeVisible();
   await expect(section.getByTestId("panorama-approach-status")).toContainText("No qualified automatic approach");
   expect((await fixture(request)).events).toEqual(before);
   job.physical_state = "stop_unconfirmed";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(limitations).toHaveCount(0);
+  await expect(section.getByTestId("panorama-limitations")).toHaveCount(0);
   await expect(section.getByRole("alert")).toContainText("We could not confirm that the camera stopped.");
 });
 

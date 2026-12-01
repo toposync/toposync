@@ -52,8 +52,8 @@ const LIVE_VIEWS = [
 ];
 
 async function selectRenderMode(page, title) {
-  await page.getByRole("button", { name: /^Rendering:/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Rendering" });
+  await page.getByRole("button", { name: /^View:/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Visualization" });
   await expect(dialog).toBeVisible();
   await dialog.getByText(title, { exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -121,31 +121,31 @@ test.beforeEach(async ({ page }) => {
 test("render mode selector switches between spatial views, camera grid, and live camera", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
 
-  await expect(page.getByRole("button", { name: /^Rendering: 3D$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: 3D$/ })).toBeVisible();
 
   await selectRenderMode(page, "2D (Image)");
   await expect(page.locator(".main2dRoot")).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Rendering: 2D \(Image\)$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: 2D \(Image\)$/ })).toBeVisible();
 
   await selectRenderMode(page, "2D (Plan)");
   await expect(page.locator(".mainVector2dRoot")).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Rendering: 2D \(Plan\)$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: 2D \(Plan\)$/ })).toBeVisible();
 
   await selectRenderMode(page, "Camera Grid");
   await expect(page.locator(".streamsRoot")).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Rendering: Camera Grid$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: Camera Grid$/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "1x1" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "2x2" })).toBeVisible();
   await expect(page.getByRole("button", { name: "3x3" })).toBeVisible();
 
   await selectRenderMode(page, "Live Camera");
   await expect(page).toHaveURL(/\/cameras\/live\/camera-a$/);
-  await expect(page.getByRole("button", { name: /^Rendering: Live Camera$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: Live Camera$/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Camera: Front Door$/ })).toBeVisible();
 
   await selectRenderMode(page, "3D");
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("button", { name: /^Rendering: 3D$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: 3D$/ })).toBeVisible();
 });
 
 test("live camera render mode reopens the remembered selected camera", async ({ page }) => {
@@ -171,7 +171,7 @@ test("direct live camera links do not overwrite the remembered camera", async ({
   });
   await page.goto("/cameras/live/camera-a", { waitUntil: "domcontentloaded" });
 
-  await expect(page.getByRole("button", { name: /^Rendering: Live Camera$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^View: Live Camera$/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Camera: Front Door$/ })).toBeVisible();
   await expect(page).toHaveURL(/\/cameras\/live\/camera-a$/);
   const rememberedLiveViewId = await page.evaluate(() => localStorage.getItem("toposync.streams.last_live_view_id.v1"));

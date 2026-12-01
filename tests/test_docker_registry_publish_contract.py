@@ -161,12 +161,16 @@ def test_docker_publish_workflow_uses_ghcr_tags_and_attestations() -> None:
 def test_registry_public_version_defaults_remain_consistent() -> None:
     # Uma revisão de desenvolvimento não muda silenciosamente a versão pública documentada.
     app_version = re.search(r"ARG TOPOSYNC_VERSION=([^\n]+)", _read("Dockerfile.registry")).group(1)
-    streaming_version = _project_version("extensions/streaming/pyproject.toml")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", app_version)
+    app_project_version = _project_version("packages/toposync/pyproject.toml")
+    if ".dev" not in app_project_version:
+        assert app_project_version == app_version
+    assert _project_version("extensions/streaming/pyproject.toml") == app_project_version
 
     expectations = {
         "Dockerfile.registry": [
             f"ARG TOPOSYNC_VERSION={app_version}",
-            f"ARG TOPOSYNC_EXT_STREAMING_VERSION={streaming_version}",
+            f"ARG TOPOSYNC_EXT_STREAMING_VERSION={app_version}",
         ],
         ".github/workflows/docker-publish.yml": [f'default: "{app_version}"'],
         "scripts/check_docker_registry_image.py": [

@@ -499,7 +499,7 @@ test.describe('map continuity', () => {
       return Math.abs(after.x - before.x) + Math.abs(after.y - before.y);
     }).toBeLessThan(2);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByRole('button', { name: /^Compositions\b/ }).click();
+    await page.getByRole('button', { name: /^Spaces\b/ }).click();
     await page.getByRole('button', { name: 'Open editor for First', exact: true }).click();
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);

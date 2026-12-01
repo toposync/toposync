@@ -26,7 +26,7 @@ test('review shows calibrated values and an explicit unconfirmed state in both l
   for (const locale of ['en', 'pt-BR']) {
     const i18n = { useI18n: () => ({ locale }), t: key => key };
     const empty = renderToStaticMarkup(React.createElement(exportsObject.RecognitionPolicySummary, { i18n, config: {} }));
-    assert.match(empty, locale === 'en' ? /identity unconfirmed/ : /identidade não confirmada/);
+    assert.match(empty, locale === 'en' ? /Manual curation/ : /Curadoria manual/);
     const summary = renderToStaticMarkup(React.createElement(exportsObject.RecognitionPolicySummary, { i18n, config: { policies: [{ ...policy, calibrated_without_illumination_metadata: true }] } }));
     const legacy = renderToStaticMarkup(React.createElement(exportsObject.RecognitionPolicySummary, { i18n, config: { policies: [{ ...policy, automatic_enabled: true }] } }));
     assert.match(legacy, locale === 'en' ? /Manual identification/ : /Identificação manual/);

@@ -22,7 +22,7 @@ export type HumanAnchor = {
   imageEvidenceAgeSeconds?: number;
   envelope?: { minimum: Position; maximum: Position };
 };
-type GestureSideEvidence = { status: "available" | "unknown"; reason: string };
+type GestureSideEvidence = { status: "available" | "unknown"; reason: string; palmSamplingGap?: boolean };
 type GestureEvidence = {
   status: "active" | "none" | "unknown";
   reason: string;
@@ -97,7 +97,7 @@ export function readHumanGestureHistory(notification: Notification) {
 function gestureSideEvidence(raw: unknown): GestureSideEvidence {
   const value = record(raw);
   if ((value.status === "available" || value.status === "unknown") && typeof value.reason === "string") {
-    return { status: value.status, reason: value.reason };
+    return { status: value.status, reason: value.reason, ...(value.palm_sampling_gap === true ? { palmSamplingGap: true } : {}) };
   }
   return { status: "unknown", reason: "invalid_side_evidence" };
 }

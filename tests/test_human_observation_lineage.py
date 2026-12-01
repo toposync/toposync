@@ -103,8 +103,13 @@ def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(tmp_
             "update_interval_seconds": 0}, PipelineRuntimeDependencies(notifications_upsert=upsert))
         gesture = runtime(output_mode="annotate")
         for instant, kind, lifecycle in [(0, "raised", Lifecycle.OPEN), (.1, "raised", Lifecycle.UPDATE),
-                                         (.2, "raised", Lifecycle.UPDATE), (.3, "raised", Lifecycle.CLOSE)]:
+                                         (.2, "raised", Lifecycle.UPDATE), (.3, "raised", Lifecycle.UPDATE),
+                                         (.4, "point", Lifecycle.UPDATE), (.5, "point", Lifecycle.UPDATE),
+                                         (.6, "point", Lifecycle.UPDATE), (.7, "point", Lifecycle.UPDATE),
+                                         (.8, "point", Lifecycle.CLOSE)]:
             source = packet(instant, kind, lifecycle=lifecycle)
+            if instant == .3:
+                source.payload["capture_evidence"]["published_at"] -= 10
             source.payload["vision"]["poses"][0]["coordinate_storage_probe"] = "joint-probe-18493"
             for annotated in await gesture.process_packet(source, None):
                 await notify.process_packet(annotated, SimpleNamespace(pipeline_name="fixture", node_id="notify"))
@@ -114,6 +119,8 @@ def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(tmp_
         assert saved["payload"]["lifecycle"] == "close"
         summary = saved["payload"]["data"]["historical_evidence"]["vision"]["gestures"]["episode_history"]
         assert summary["actor_subject_id"] == "person:1"
+        assert any(item["name"] == "pointing_candidate" and item["ended_at"] == .7
+                   for item in summary["episodes"])
         assert any(item["name"] == "hand_raised" and item["side"] == "left"
                    and item["started_at"] == 0 and item["ended_at"] == .2 for item in summary["episodes"])
         rendered = read_notification(saved, """

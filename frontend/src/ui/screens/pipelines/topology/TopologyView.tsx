@@ -386,6 +386,7 @@ export function TopologyView({
           return;
         }
         const config: Record<string, unknown> = { ...operator.defaults, ...item.defaultsOverride };
+        if (item.operatorId === "camera.source" && estimateHands) config.fps = 12;
         if (item.operatorId === "vision.detect") config.model_id = models.detection;
         if (item.operatorId === "vision.pose_estimate") {
           config.model_id = models.pose;
@@ -415,6 +416,10 @@ export function TopologyView({
         }
       }
       commitGraphResult({ ok: true, graph: result.graph, nodeId: steps[0].nodeId });
+      if (estimateHands && parsed.steps.length) {
+        const fps = JSON.parse(parsed.steps[0].configText).fps ?? operatorsById["camera.source"]?.defaults?.fps;
+        if (typeof fps === "number" && fps < 5) setActionError(t("core.ui.pipelines.human_motion.palm_cadence"));
+      }
       setPaletteOpen(false);
     } catch {
       if (request.signal.aborted || presetContext.current.processingServerId !== snapshot.processingServerId || presetContext.current.graph !== snapshot.graph || !presetContext.current.editable) return;

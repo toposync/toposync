@@ -272,3 +272,12 @@ def test_outside_or_invalid_subject_never_falls_back_to_other_people(bbox):
     captured = []
     run(runtime_with([], captured=captured), packet)
     assert captured == [[]]
+
+
+def test_two_identical_poses_cannot_claim_a_single_overlapping_track():
+    bbox = (0.1, 0.1, 0.5, 0.9)
+    source = Packet.create(stream_id="camera:a", payload={"vision": {
+        "tracks": [{"tracking_id": "only", "label": "person", "bbox01": bbox}],
+    }}, artifacts={"main": Artifact("main", object())})
+    result, = run(runtime_with([pose(bbox), pose(bbox, 0.8)]), source)
+    assert all("tracking_id" not in item for item in result.payload["vision"]["poses"])

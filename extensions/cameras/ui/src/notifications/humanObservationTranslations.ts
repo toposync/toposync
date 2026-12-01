@@ -2,7 +2,9 @@ import type { TranslationBundle } from "@toposync/plugin-api";
 
 export const humanObservationTranslations: TranslationBundle = {
   en: {
-    "ext.cameras.human.episodes": "Last confirmed episodes by gesture and side (media time)",
+    "ext.cameras.human.episodes": "Last confirmed episodes by gesture and side",
+    "ext.cameras.human.palm_sampling_gap": "Too much time between hand observations to confirm a palm wave.",
+    "ext.cameras.human.episode_duration": "Duration: {{seconds}} s",
     "ext.cameras.human.end_unknown": "End not recorded",
     "ext.cameras.human.observe": "Observe pose and gestures",
     "ext.cameras.human.title": "Human observation — conditional estimates",
@@ -109,7 +111,9 @@ export const humanObservationTranslations: TranslationBundle = {
     "ext.cameras.human.clock": "Freshness uses source publication time (maximum 750 ms), not verified exposure time. Updates never renew the same capture.",
   },
   "pt-BR": {
-    "ext.cameras.human.episodes": "Últimos episódios confirmados por gesto e lado (tempo do vídeo)",
+    "ext.cameras.human.episodes": "Últimos episódios confirmados por gesto e lado",
+    "ext.cameras.human.palm_sampling_gap": "O intervalo entre as observações da mão foi longo demais para confirmar um aceno pela palma.",
+    "ext.cameras.human.episode_duration": "Duração: {{seconds}} s",
     "ext.cameras.human.end_unknown": "Fim ainda sem registro",
     "ext.cameras.human.observe": "Observar pose e gestos",
     "ext.cameras.human.title": "Observação humana — estimativas condicionais",

@@ -27,7 +27,7 @@ function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: st
 export function HumanObservationDetails({ notification, i18n, session }: {
   notification: Notification; i18n: HostI18n; session?: ReturnType<typeof createHumanObservationReader>;
 }) {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   const read = useMemo(() => session ?? createHumanObservationReader(), [notification.id, session]);
   const [, refresh] = useState(0);
   const model = read(notification, Date.now());
@@ -64,10 +64,13 @@ export function HumanObservationDetails({ notification, i18n, session }: {
       {model.actor && <p>{t("ext.cameras.human.actor")} · {model.actor}</p>}
       {history.length > 0 && <section><strong>{t("ext.cameras.human.episodes")}</strong>
         <ul>{history.map(item => <li key={item.id}>{item.actor} · {t("ext.cameras.human.gesture_name_" + item.name)}
-          {" · "}{t("ext.cameras.human.gesture_side_" + item.side)} · {item.started.toFixed(2)} s
-          {" – "}{item.ended === null ? t("ext.cameras.human.end_unknown") : item.ended.toFixed(2) + " s"}</li>)}</ul>
+          {" · "}{t("ext.cameras.human.gesture_side_" + item.side)} · {item.ended === null
+            ? t("ext.cameras.human.end_unknown")
+            : t("ext.cameras.human.episode_duration", { seconds: (item.ended - item.started).toLocaleString(locale, { maximumFractionDigits: 2 }) })}</li>)}</ul>
       </section>}
       <p>{t(`ext.cameras.human.gesture_status_${model.gestureEvidence.status}`)}</p>
+      {Object.values(model.gestureEvidence.side_evidence ?? {}).some(side => side.palmSamplingGap) &&
+        <p>{t("ext.cameras.human.palm_sampling_gap")}</p>}
       {model.gestures.length ? <ul>{model.gestures.map((gesture, index) => <li key={`${gesture.name}-${gesture.side}-${index}`}>
         {["hand_raised", "both_hands_raised", "wave", "pointing_candidate"].includes(gesture.name)
           ? t(`ext.cameras.human.gesture_name_${gesture.name}`, {}, gesture.name) : gesture.name}

@@ -1070,3 +1070,53 @@ test("pointing expires with the feet used by the fit and rejects malformed suppo
     assert.ok(observed.body.position);
   }
 });
+
+
+test("only a matching conditional map response renews the verified overlay", async () => {
+  let calls = 0;
+  const tag = '"revision-a"';
+  const runtime = loadModules({ fetch: async (_url, options) => {
+    calls++;
+    if (calls === 1) {
+      assert.equal(options.headers, undefined);
+      return { ok: true, headers: { get: () => tag }, json: async () => ({
+        composition_id: "map-1", map_revision: "revision-a", elements: [],
+      }) };
+    }
+    assert.equal(options.headers["If-None-Match"], tag);
+    return { status: 304, headers: { get: () => calls === 2 ? tag : '"other"' } };
+  } });
+  const { createHumanObservation3D } = runtime.load("humanObservationOverlays");
+  const overlay = createHumanObservation3D({ compositionId: "map-1", elements: [], THREE }, notification());
+  for (const visible of [true, true, false]) {
+    await runtime.runDue();
+    assert.equal(overlay.object.visible, visible);
+    runtime.clock.now += 50;
+  }
+  assert.equal(calls, 3);
+  overlay.dispose();
+});
+
+test("historical gesture shows elapsed duration and live palm sampling has its own hint", () => {
+  const runtime = loadModules(), input = notification();
+  input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+  input.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "person-1", camera_id: "camera-1", source_stream_id: "source-1", episodes: [{
+      name: "hand_raised", side: "left", event_id: "raise", started_at: 1796144978.72, ended_at: 1796144980.72,
+    }],
+  } } } };
+  input.payload.data.vision.gestures.side_evidence = {
+    left: { status: "available", reason: "evaluated", palm_sampling_gap: true },
+    right: { status: "available", reason: "evaluated" },
+  };
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(locales)) {
+    const t = (key, params) => (messages[key] ?? key).replace("{{seconds}}", params?.seconds ?? "");
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const html = renderToStaticMarkup(renderer.renderDetails(input));
+    assert.ok(html.includes(t("ext.cameras.human.episode_duration", { seconds: "2" })));
+    assert.ok(html.includes(t("ext.cameras.human.palm_sampling_gap")));
+    assert.doesNotMatch(html, /17961449/);
+  }
+});

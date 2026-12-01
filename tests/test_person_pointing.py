@@ -1052,3 +1052,31 @@ def test_competing_foot_mask_excludes_only_that_landmark_from_metric_alignment()
     del ground["feet"]["right"]
     with pytest.raises(ValueError, match="current_stationary_metric_support_required"):
         align_pose(camera, pose, ground, 0.65, 0.02)
+
+
+@pytest.mark.parametrize("source_wide", [False, True])
+def test_old_close_does_not_remove_new_pointing_capture(tmp_path, source_wide):
+    async def scenario():
+        runtime, first = await pointing_fixture(tmp_path, {})
+        for sequence in range(3):
+            incoming = deepcopy(first)
+            evidence = incoming.payload["capture_evidence"]
+            evidence.update(generation=1 if sequence == 0 else 2, sequence=sequence + 1,
+                            published_at=time.time())
+            incoming.artifacts["frame"].metadata["image_geometry"]["capture_evidence"] = evidence.copy()
+            ts = incoming.payload["media"]["ts"] + sequence * .1
+            incoming.payload["media"]["ts"] = incoming.payload["vision"]["pose_media_ts"] = ts
+            ground = incoming.payload["spatial"]["person_ground"]
+            ground["timestamp"] = ts
+            for foot in ground["feet"].values():
+                foot["image_evidence_timestamp"] = ts
+            current, = await runtime.process_packet(incoming, None)
+            assert current.payload["spatial"]["pointing"]["selected_entity_id"] == "target"
+            if sequence == 1:
+                late = replace(deepcopy(first), lifecycle=Lifecycle.CLOSE)
+                if source_wide:
+                    late.payload["subject"] = {}
+                assert await runtime.process_packet(late, None) == []
+        await runtime.shutdown()
+
+    asyncio.run(scenario())

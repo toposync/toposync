@@ -24,29 +24,15 @@ from toposync.runtime.pipelines.inspection import copy_inspection_frame
 from ..hand_association import associate_hands
 from ..inspection import pose_visuals
 from ..runtime_backends import build_pose_backend
+from .event_assembler import _bbox_iou
 
 
-def _iou01(
-    left: tuple[float, float, float, float],
-    right: tuple[float, float, float, float],
-) -> float:
-    lx1, ly1, lx2, ly2 = left
-    rx1, ry1, rx2, ry2 = right
-    ix1 = max(float(lx1), float(rx1))
-    iy1 = max(float(ly1), float(ry1))
-    ix2 = min(float(lx2), float(rx2))
-    iy2 = min(float(ly2), float(ry2))
-    iw = max(0.0, ix2 - ix1)
-    ih = max(0.0, iy2 - iy1)
-    intersection = iw * ih
-    if intersection <= 0.0:
-        return 0.0
-    left_area = max(0.0, float(lx2) - float(lx1)) * max(0.0, float(ly2) - float(ly1))
-    right_area = max(0.0, float(rx2) - float(rx1)) * max(0.0, float(ry2) - float(ry1))
-    union = left_area + right_area - intersection
-    if union <= 1e-9:
-        return 0.0
-    return float(intersection / union)
+def _unique_best(scores):
+    if not scores:
+        return None
+    best = max(scores.values())
+    tied = [key for key, score in scores.items() if math.isclose(score, best, abs_tol=1e-9)]
+    return tied[0] if len(tied) == 1 else None
 
 
 class VisionPoseEstimateRuntime(TransformOperatorRuntime):
@@ -97,14 +83,15 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         packet: Packet,
         *,
         selected_artifact_name: str | None = None,
-    ) -> list[DetectionObject]:
+    ) -> tuple[list[DetectionObject], list[tuple[float, float, float, float]]]:
         import numpy as np
         from toposync.runtime.pipelines.image_geometry import source_pixels
 
         vision = packet.payload.get("vision")
         raw_items = vision.get("detections") if isinstance(vision, dict) else None
         subject = packet.payload.get("subject")
-        if isinstance(subject, dict) and subject.get("id") and "bbox01" in subject:
+        scoped = isinstance(subject, dict) and subject.get("id") and "bbox01" in subject
+        if scoped:
             raw_items = [
                 {
                     "label": subject.get("category") or "person",
@@ -118,10 +105,11 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
                         "actor_subject_id": subject["id"],
                         "tracking_id": packet.payload.get("tracking_id"),
                     },
-                }
+                },
+                *(raw_items if isinstance(raw_items, list) else []),
             ]
         if not isinstance(raw_items, list):
-            return []
+            return [], []
         try:
             inverse = np.linalg.inv(
                 selected_image_to_stream_matrix(
@@ -137,7 +125,8 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             OverflowError,
             np.linalg.LinAlgError,
         ):
-            return []
+            return [], []
+        neighbour_boxes = []
         detections: list[DetectionObject] = []
         for index, raw in enumerate(raw_items):
             try:
@@ -161,12 +150,15 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
                 )
                 if selected_bbox[2] <= selected_bbox[0] or selected_bbox[3] <= selected_bbox[1]:
                     continue
+                neighbour_boxes.append(selected_bbox)
+                if scoped and index != 0:
+                    continue
                 metadata = {**detection.metadata, "pose_detection_index": index}
                 detections.append(replace(detection, bbox01=selected_bbox, metadata=metadata))
             except (ValueError, TypeError, AttributeError, OverflowError):
                 continue
         detections.sort(key=lambda detection: detection.score, reverse=True)
-        return detections[: int(self._parsed.max_poses_per_frame)]
+        return detections[:self._parsed.max_poses_per_frame], neighbour_boxes
 
     def _collect_track_hints(self, packet: Packet) -> list[dict[str, Any]]:
         vision = packet.payload.get("vision")
@@ -200,33 +192,36 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             )
         return tracks
 
-    def _resolve_tracking_id(
-        self,
-        pose: PoseObject,
-        *,
-        track_hints: list[dict[str, Any]],
-        used_tracking_ids: set[str],
-    ) -> str | None:
-        if pose.tracking_id:
-            return pose.tracking_id if pose.tracking_id not in used_tracking_ids else None
-        best_tracking_id: str | None = None
-        best_iou = 0.0
-        for hint in track_hints:
-            tracking_id = str(hint.get("tracking_id") or "").strip() or None
-            if tracking_id is None or tracking_id in used_tracking_ids:
+    def _assign_tracking_ids(self, poses, track_hints):
+        # Honor explicit identities first, including when no track hints were supplied.
+        assigned = {}
+        reserved = set()
+        for index, pose in enumerate(poses):
+            if pose.tracking_id and pose.tracking_id not in reserved:
+                assigned[index] = pose.tracking_id
+                reserved.add(pose.tracking_id)
+
+        proposals = {}
+        for index, pose in enumerate(poses):
+            if pose.tracking_id:
                 continue
-            hint_label = str(hint.get("label") or "").strip().lower()
-            if hint_label and pose.label and hint_label != pose.label:
-                continue
-            raw_bbox = hint.get("bbox01")
-            if not isinstance(raw_bbox, tuple):
-                continue
-            overlap = _iou01(pose.bbox01, raw_bbox)
-            if overlap < 0.3 or overlap <= best_iou:
-                continue
-            best_iou = overlap
-            best_tracking_id = tracking_id
-        return best_tracking_id
+            scores = {}
+            for hint in track_hints:
+                identifier = hint["tracking_id"]
+                if not identifier or identifier in reserved or hint["label"] not in ("", pose.label):
+                    continue
+                score = _bbox_iou(pose.bbox01, hint["bbox01"])
+                if score >= 0.3:
+                    scores[identifier] = max(score, scores.get(identifier, 0))
+            identifier = _unique_best(scores)
+            if identifier is not None:
+                proposals.setdefault(identifier, {})[index] = scores[identifier]
+
+        for identifier, scores in proposals.items():
+            index = _unique_best(scores)
+            if index is not None:
+                assigned[index] = identifier
+        return [replace(pose, tracking_id=assigned.get(index)) for index, pose in enumerate(poses)]
 
     def _normalize_poses(
         self,
@@ -297,21 +292,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         # Both sides now use the original stream coordinates. One track cannot
         # identify two people in a frame, even when their boxes overlap.
         selected_poses = poses[: int(self._parsed.max_poses_per_frame)]
-        explicit_tracking_ids = {pose.tracking_id for pose in selected_poses if pose.tracking_id}
-        used_tracking_ids: set[str] = set()
-        assigned: list[PoseObject] = []
-        for pose in selected_poses:
-            tracking_id = self._resolve_tracking_id(
-                pose,
-                track_hints=track_hints,
-                used_tracking_ids=used_tracking_ids
-                if pose.tracking_id
-                else used_tracking_ids | explicit_tracking_ids,
-            )
-            if tracking_id:
-                used_tracking_ids.add(tracking_id)
-            assigned.append(replace(pose, tracking_id=tracking_id))
-        return assigned
+        return self._assign_tracking_ids(selected_poses, track_hints)
 
     def _serialize_contract_pose(self, pose: PoseObject) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -341,6 +322,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         manifest: ModelManifest,
         backend: PoseBackend,
         poses: list[PoseObject],
+        selected_artifact_name: str,
     ) -> Packet:
         pose_payloads = [self._serialize_contract_pose(item) for item in poses]
         subject = packet.payload.get("subject")
@@ -364,21 +346,26 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
                 "pose_media_ts": resolve_media_ts(packet),
             }
         )
-        source_size = None
-        for artifact in packet.artifacts.values():
-            geometry = artifact.metadata.get("image_geometry")
-            if isinstance(geometry, dict) and geometry.get("source_size"):
-                source_size = geometry["source_size"]
-                break
-        if source_size is None:
-            original = packet.artifacts.get("original")
+        artifact = packet.artifacts[selected_artifact_name]
+        geometry = artifact.metadata.get("image_geometry")
+        source_size = geometry.get("source_size") if isinstance(geometry, dict) else None
+        if geometry is None:
+            transformed = any(
+                isinstance(transform, dict) and transform.get("output_artifact_name", "main") == selected_artifact_name
+                for transform in (packet.payload.get("frame_crop"), packet.payload.get("frame_warp"))
+            )
+            original = packet.artifacts.get("original") if transformed or selected_artifact_name == "main" else None
             if original is not None and getattr(original.data, "shape", None) is not None:
                 source_size = [original.data.shape[1], original.data.shape[0]]
-            elif not packet.payload.get("frame_crop") and not packet.payload.get("frame_warp"):
-                source_size = resolve_media_dimensions(packet)
+            elif not transformed:
+                shape = getattr(artifact.data, "shape", ())
+                if len(shape) >= 2:
+                    source_size = [shape[1], shape[0]]
+                elif selected_artifact_name == "main":
+                    source_size = resolve_media_dimensions(packet)
         vision["pose_source_size"] = (
             list(source_size)
-            if source_size and all(isinstance(v, int) and v > 1 for v in source_size)
+            if isinstance(source_size, (list, tuple)) and len(source_size) == 2 and all(isinstance(v, int) and v > 1 for v in source_size)
             else None
         )
         payload["vision"] = vision
@@ -473,16 +460,23 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
 
         manifest = self._ensure_manifest()
         backend = self._ensure_backend()
-        detection_hints = self._collect_detection_hints(
+        selected, neighbour_boxes = self._collect_detection_hints(
             packet, selected_artifact_name=artifact_name
         )
         track_hints = self._collect_track_hints(packet)
         inspection_frame = await copy_inspection_frame(context, frame)
         concurrency_key = f"vision.pose_estimate:{manifest.runtime}:{manifest.model_id}"
+        options = {}
+        if len(selected) < len(neighbour_boxes):
+            from ..runtime_backends.mediapipe_pose import MediaPipePoseBackend
+
+            if isinstance(backend, MediaPipePoseBackend):
+                options["neighbour_boxes"] = neighbour_boxes
         raw_poses = await context.run_blocking(
             backend.estimate_pose,
             frame,
-            detections=detection_hints,
+            detections=selected,
+            **options,
             concurrency_key=concurrency_key,
         )
         poses = self._normalize_poses(
@@ -499,12 +493,24 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
                                 visuals=pose_visuals(packet, artifact_name, poses))
             except Exception:
                 pass  # Diagnostic projection must not change the functional pose output.
-        result = self._annotate_packet(packet, manifest=manifest, backend=backend, poses=poses)
+        result = self._annotate_packet(
+            packet, manifest=manifest, backend=backend, poses=poses, selected_artifact_name=artifact_name,
+        )
         if self._parsed.estimate_hands:
-            result.payload["vision"]["hand_status"] = await context.run_blocking(
-                self._attach_hands, result, frame, artifact_name, detection_hints, poses,
-                concurrency_key=concurrency_key,
-            )
+            try:
+                status = await context.run_blocking(
+                    self._attach_hands, result, frame, artifact_name, selected, poses,
+                    concurrency_key=concurrency_key,
+                )
+            except Exception as error:
+                # Native hand inference is optional. Discard any partial assignments.
+                for pose in result.payload["vision"]["poses"]:
+                    pose.pop("hands", None)
+                metrics = getattr(context, "metrics", None)
+                if metrics is not None:
+                    metrics.record_error(error)
+                status = "inference_failed"
+            result.payload["vision"]["hand_status"] = status
         else:
             result.payload["vision"].pop("hand_status", None)
         return [result]

@@ -125,6 +125,7 @@ def packet(
         }
     return Packet.create(
         stream_id=f"event:{camera}:{actor}",
+        packet_id=f"{camera}:{timestamp}",
         lifecycle=lifecycle,
         payload=payload,
         artifacts={"main": Artifact("main", object())},
@@ -771,6 +772,7 @@ def test_wrist_patches_are_released_on_missing_image_out_of_order_and_close():
     process_frame(1.3, pose_delay=.02)
     assert not actor.wrist_patches
     process_frame(1.4)
+    actor = next(iter(operator._actors.values()))
     assert actor.wrist_patches
     process_frame(1.5, pixels=False, lifecycle=Lifecycle.CLOSE)
     assert not actor.wrist_patches and not operator._actors
@@ -891,3 +893,47 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
         assert not observe(t, angle, ["wave:left"] if angle is None else [])
     assert observe(.5, 20) == {"wave:left"}
     assert not observe(.71, -10)
+
+
+def test_foreign_pose_never_confirms_even_with_matching_timestamps():
+    operator = runtime(output_mode="annotate")
+    for ts in (0, .1, .2):
+        source = packet(ts, "raised")
+        source.payload["vision"]["pose_frame_packet_id"] = "foreign"
+        result = annotation(operator, source)
+        assert result["reason"] == "pose_frame_identity_mismatch"
+        assert not result["active"] and not result["candidates"]
+
+
+@pytest.mark.parametrize("fps, gap", [(4, True), (12, False)])
+def test_palm_sampling_gap_is_specific_to_the_observed_hand(fps, gap):
+    operator = runtime(output_mode="annotate")
+    for ts in (0, 1 / fps):
+        source = packet(ts, "raised")
+        source.payload["vision"]["poses"][0]["hands"] = [{
+            "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
+            "association": {"status": "matched", "side": "left"}, "open_palm_angle_degrees": 30,
+        }]
+        evidence = annotation(operator, source)["side_evidence"]
+    assert evidence["left"].get("palm_sampling_gap", False) is gap
+    assert "palm_sampling_gap" not in evidence["right"]
+
+
+@pytest.mark.parametrize("new_occurrence", [False, True])
+def test_timeout_retains_only_finished_episodes_of_same_occurrence(new_occurrence):
+    operator = runtime(output_mode="annotate")
+    for ts in (0, .1, .2):
+        source = packet(ts, "raised")
+        source.payload["correlation_id"] = "first"
+        annotation(operator, source)
+    actor, = operator._actors.values()
+    terminal, = operator._flush_due(actor.last_seen + operator._config.maximum_gap_seconds + .1)
+    assert terminal.payload["vision"]["gestures"]["episode_history"]["episodes"][0]["ended_at"] == .2
+    source = packet(.8, "point")
+    source.payload["correlation_id"] = "second" if new_occurrence else "first"
+    result = annotation(operator, source)
+    assert not result["active"]
+    if new_occurrence:
+        assert "episode_history" not in result
+    else:
+        assert result["episode_history"]["episodes"][0]["ended_at"] == .2

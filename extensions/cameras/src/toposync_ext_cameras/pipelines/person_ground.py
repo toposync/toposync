@@ -15,7 +15,7 @@ import time
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
+from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger, capture_accepts_close
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness, resolve_media_ts
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
@@ -466,6 +466,13 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             }
             return [replace(packet, payload={**packet.payload, "spatial": spatial})]
 
+        def accepts_close(sample):
+            return capture_accepts_close(
+                packet.payload.get("capture_evidence"), sample.capture_instance, sample.capture_generation,
+            )
+
+        if packet.lifecycle == Lifecycle.CLOSE and key in self.history and not accepts_close(self.history[key]):
+            return []
         if self.config.enabled and actor and packet.lifecycle == Lifecycle.CLOSE and subject_closed:
             return unavailable("subject_closed")
         if packet.lifecycle == Lifecycle.CLOSE or not self.config.enabled:
@@ -475,11 +482,15 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                 self.history.pop(key, None)
                 self.closed_subjects.forget_active(key)
             else:
-                if packet.lifecycle == Lifecycle.CLOSE:
-                    for existing in list(self.history):
-                        if existing[:2] == key[:2]:
-                            self._remember_closed_subject(existing)
-                self.history = {k: v for k, v in self.history.items() if k[:2] != key[:2]}
+                scoped = [item for item in self.history if item[:2] == key[:2]]
+                closing = packet.lifecycle == Lifecycle.CLOSE
+                selected = [item for item in scoped if not closing or accepts_close(self.history[item])]
+                if scoped and not selected:
+                    return []
+                for existing in selected:
+                    if closing:
+                        self._remember_closed_subject(existing)
+                    self.history.pop(existing, None)
             return unavailable(
                 "subject_closed" if packet.lifecycle == Lifecycle.CLOSE else "disabled"
             )

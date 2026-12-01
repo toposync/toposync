@@ -4314,25 +4314,39 @@ class CamerasExtension(BaseExtension):
             control_point_set = control_point_sets[0] if control_point_sets else None
             return _map_control_point_set(control_point_set, body.query)
 
+        # ConfigStore replaces its config snapshot after writes and external reloads.
+        revision_snapshot = None
+        observation_revisions: dict[str, str] = {}
+
         @app.get("/api/cameras/compositions/{composition_id}/observation-revision")
         async def get_observation_revision(request: Request, composition_id: str) -> Any:
             # Same authorization as the core composition reader; no inference or PTZ.
-            from fastapi.responses import JSONResponse
+            from fastapi.responses import JSONResponse, Response
             from .processing.composition_revision import composition_revision
 
+            nonlocal revision_snapshot
             _require_auth(request, action="core:compositions:read")
             config = await _config_store(request).get_config()
+            if config is not revision_snapshot:
+                observation_revisions.clear()
+                revision_snapshot = config
             composition = next((item for item in config.compositions if item.id == composition_id), None)
             if composition is None:
                 raise HTTPException(status_code=404, detail="Unknown composition")
             try:
-                revision = composition_revision(composition)
+                revision = observation_revisions.get(composition_id)
+                if revision is None:
+                    revision = composition_revision(composition)
+                    observation_revisions[composition_id] = revision
             except (ValueError, TypeError):
                 raise HTTPException(status_code=409, detail="Composition revision unavailable") from None
+            headers = {"Cache-Control": "no-store", "ETag": f'"{revision}"'}
+            if request.headers.get("if-none-match") == headers["ETag"]:
+                return Response(status_code=304, headers=headers)
             return JSONResponse(
                 {"composition_id": composition.id, "map_revision": revision,
                  "elements": [element.model_dump(mode="json") for element in composition.elements]},
-                headers={"Cache-Control": "no-store"},
+                headers=headers,
             )
 
         @app.post("/api/cameras/projection/solve")

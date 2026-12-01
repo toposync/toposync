@@ -15,7 +15,7 @@ from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
+from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger, capture_accepts_close
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
@@ -117,10 +117,7 @@ class _CaptureSample(NamedTuple):
         return "capture_restarted" if self.generation != previous.generation else ""
 
     def accepts_close(self, evidence):
-        instance, generation = evidence.get("capture_instance"), evidence.get("generation")
-        if not instance or type(generation) is not int:
-            return True  # A terminal lifecycle packet may have no image evidence.
-        return (instance, generation) == (self.instance, self.generation)
+        return capture_accepts_close(evidence, self.instance, self.generation)
 
 
 @dataclass
@@ -149,11 +146,14 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         self._operator_id = operator_id
         # Each operator instance owns its state; no globals or shared tracker state.
         self._actors: dict[tuple[str, str, str], _Actor] = {}
+        # Retired summaries survive gaps without preserving landmarks or active gestures.
+        self._summaries: dict[tuple[str, str, str], _Actor] = {}
         # Bounded tombstones prevent late UPDATEs from reopening a closed actor.
         self._closed = ClosedSubjectLedger(source_index=1)
 
     async def shutdown(self) -> None:
         self._actors.clear()
+        self._summaries.clear()
         self._closed.clear()
 
     def _remember_closed(self, key: tuple[str, str, str], subject=None) -> None:
@@ -190,6 +190,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                         await context.emit(output, port="out")
             finally:
                 self._actors.clear()
+                self._summaries.clear()
                 self._closed.clear()
 
     def _identity(self, packet):
@@ -376,6 +377,14 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         for history in actor.wrists.values():
             history.clear()
         self._actors.pop(actor.key, None)
+        self._summaries.pop(actor.key, None)
+        if actor.episodes and reason not in {
+            "disabled", "source_closed", "capture_restarted", "operator_stopped",
+            "closed_subject_capacity_reached", "capacity_limit",
+        }:
+            if len(self._summaries) >= self._config.maximum_subjects:
+                self._summaries.pop(next(iter(self._summaries)))
+            self._summaries[actor.key] = actor
         self._closed.forget_active(actor.key)
         if self._config.output_mode == "annotate" and annotation_lifecycle is not None:
             payload = dict(actor.packet.payload)
@@ -618,7 +627,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 unknown.add("both_hands_raised")
         return candidates, unknown, side_evidence
 
-    def _palm_waves(self, pose, actor, timestamp, unknown):
+    def _palm_waves(self, pose, actor, timestamp, unknown, side_evidence=None):
         confirmed = set()
         hands = pose.get("hands", [])
         if not hands and not actor.palm_angles:
@@ -629,7 +638,8 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         for side in ("left", "right"):
             name = f"wave:{side}"
             history = actor.palm_angles.setdefault(side, deque(maxlen=128))
-            if history and timestamp - history[-1][0] > .2 + 1e-9:
+            sampling_gap = bool(history and timestamp - history[-1][0] > .2 + 1e-9)
+            if sampling_gap:
                 history.clear()
             angles = [_number(h.get("open_palm_angle_degrees")) for h in hands
                       if isinstance(h, dict) and h.get("landmark_reference") == "stream_image"
@@ -638,6 +648,8 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                       and h["association"].get("side") == side]
             if name in unknown or len(angles) != 1 or angles[0] is None or abs(angles[0]) > 180:
                 continue
+            if sampling_gap and side_evidence is not None:
+                side_evidence[side]["palm_sampling_gap"] = True
             history.append((timestamp, angles[0]))
             while timestamp - history[0][0] > self._config.wave_window_seconds:
                 history.popleft()
@@ -756,12 +768,14 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             or subject.get("lifecycle") == "close"
         ):
             reason = "disabled" if not self._config.enabled else "source_closed"
+            known = {**self._summaries, **self._actors}
+            actor = known.get(key)
             targets = (
-                list(self._actors.values())
+                list(known.values())
                 if not self._config.enabled
                 else [
                     value
-                    for value in self._actors.values()
+                    for value in known.values()
                     if value.key == key or (not key[2] and value.key[:2] == key[:2])
                 ]
             )
@@ -807,6 +821,15 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         reason = ""
         pose_timestamp = _number(vision.get("pose_media_ts"))
         freshness = resolve_frame_freshness(packet)
+        summary = self._summaries.get(key)
+        if summary is not None:
+            old_subject = _mapping(summary.packet.payload.get("subject"))
+            if (packet.payload.get("correlation_id") != summary.packet.payload.get("correlation_id")
+                or any(subject.get(field) != old_subject.get(field)
+                       for field in ("lifecycle_epoch", "lifecycle_sequence"))):
+                self._summaries.pop(key)
+                summary = None
+        previous = actor or summary
         capture = None
         transition = ""
         if freshness.age_seconds is not None:
@@ -815,8 +838,8 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 evidence["capture_instance"], evidence["generation"], evidence["sequence"],
                 float(evidence["published_at"]),
             )
-            if actor:
-                transition = capture.transition_from(actor.capture)
+            if previous:
+                transition = capture.transition_from(previous.capture)
                 if transition == "out_of_order_frame":
                     await annotate(None, status="unknown", reason=transition, timestamp=timestamp)
                     return outputs
@@ -829,11 +852,13 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             or freshness.age_seconds > self._config.maximum_frame_age_seconds
         ):
             reason = "stale_frame"
-        elif pose_timestamp is not None and abs(pose_timestamp - timestamp) > 0.05:
+        elif vision.get("pose_frame_packet_id") and frame_id not in (packet.packet_id, packet.parent_packet_id):
+            reason = "pose_frame_identity_mismatch"
+        elif pose_timestamp is not None and abs(pose_timestamp - timestamp) > 0.001:
             reason = "pose_timestamp_mismatch"
         elif transition == "capture_restarted":
             # Close on the old media clock; the first new frame can start its own dwell.
-            outputs.extend(self._retire(actor, transition, annotation_lifecycle=None))
+            outputs.extend(self._retire(previous, transition, annotation_lifecycle=None))
             actor = None
         elif actor and (timestamp <= actor.last_timestamp or frame_id == actor.last_frame_id):
             reason = "out_of_order_frame"
@@ -849,9 +874,9 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 outputs.extend(self._retire(actor, reason, annotation_lifecycle=None))
                 # Keep a bounded watermark for rejection, without joint/event history.
                 if reason == "out_of_order_frame":
-                    actor.episodes.clear()
+                    self._summaries.pop(key, None)
                     self._actors[key] = actor
-            await annotate(None, status="unknown", reason=reason, timestamp=timestamp)
+            await annotate(actor, status="unknown", reason=reason, timestamp=timestamp)
             return outputs
         if actor is None and len(self._actors) >= self._config.maximum_subjects:
             oldest = min(self._actors.values(), key=lambda value: value.last_seen)
@@ -861,6 +886,9 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             return outputs
         if actor is None:
             actor = _Actor(key, fingerprint, timestamp, now, frame_id, capture, self._snapshot(packet))
+            summary = self._summaries.pop(key, None)
+            if summary and summary.capture[:2] == capture[:2]:
+                actor.episodes = summary.episodes
             self._actors[key] = actor
         actor.last_timestamp, actor.last_seen, actor.last_frame_id = timestamp, now, frame_id
         actor.capture = capture
@@ -884,7 +912,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         else:
             candidates, unknown, side_evidence = evaluation
             pose, _ = self._actor_pose(packet, key)
-            palm_waves = self._palm_waves(pose, actor, timestamp, unknown)
+            palm_waves = self._palm_waves(pose, actor, timestamp, unknown, side_evidence)
             candidates.update(palm_waves)
             if unknown:
                 reason = "partial_landmarks"

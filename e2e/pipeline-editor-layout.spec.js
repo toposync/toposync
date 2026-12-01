@@ -215,3 +215,36 @@ test("saving waits for the observation recipe to resolve on the selected server"
   await expect(page.getByRole("button", { name: "Prepare models" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
 });
+
+
+for (const existing of [false, true]) {
+  test("palm wave recipe " + (existing ? "preserves a slower source and explains its limit" : "sets a new source to 12 fps"), async ({ page }) => {
+    const source = fixture.pipeline.graph.nodes[0];
+    source.config.fps = 4;
+    fixture.pipeline.graph.nodes = existing ? [source] : [];
+    fixture.pipeline.graph.edges = [];
+    const operators = ["camera.source", "vision.detect", "vision.pose_estimate", "vision.track", "vision.gesture_recognize", "core.notify"];
+    await page.route("**/api/pipelines/operators", route => route.fulfill({ json: {
+      operators: operators.map(id => ({ id, description: id, defaults: {}, config_schema: {}, capabilities: [],
+        inputs: id === "camera.source" ? [] : [{ name: "in", type: "frame" }],
+        outputs: [{ name: "out", type: "frame" }], share_strategy: "never" })),
+    } }));
+    const ready = { availability: "available", artifact_exists: true };
+    await page.route("**/api/processing-servers/local/status", route => route.fulfill({ json: {
+      ok: true, status: { vision: { task_catalogs: {
+        detection: { items: [{ ...ready, model_id: "detector", classes: { source: "coco80" } }] },
+        pose: { items: [{ ...ready, model_id: "mediapipe_pose_33" }] },
+      } } },
+    } }));
+    await openPipelineEditor(page);
+    await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.getByLabel("Estimate hands for wave recognition").check();
+    await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
+    if (existing) await expect(page.getByText(/camera rate is too low for palm waves/)).toBeVisible();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => fixture.saves.length).toBe(1);
+    const nodes = fixture.saves[0].graph.nodes;
+    expect(nodes.find(node => node.operator === "camera.source").config.fps).toBe(existing ? 4 : 12);
+    expect(nodes.find(node => node.operator === "vision.pose_estimate").config.estimate_hands).toBe(true);
+  });
+}

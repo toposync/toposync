@@ -9,7 +9,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from toposync.runtime.config_store import ConfigStore
-from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
+from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger, capture_accepts_close
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts, resolve_source_id
 from toposync.runtime.pipelines.runtime import Lifecycle
@@ -165,7 +165,12 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             "source_id": resolve_source_id(packet),
             "camera_id": camera_id,
         }
+        def accepts_close(sample):
+            return capture_accepts_close(payload.get("capture_evidence"), *sample.epoch)
+
         try:
+            if packet.lifecycle == Lifecycle.CLOSE and key in self.timestamps and not accepts_close(self.timestamps[key]):
+                return []
             if self.config.enabled and actor and packet.lifecycle == Lifecycle.CLOSE and subject_closed:
                 raise ValueError("subject_closed")
             if packet.lifecycle == Lifecycle.CLOSE or not self.config.enabled:
@@ -175,13 +180,15 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                     self.timestamps.pop(key, None)
                     self.closed_subjects.forget_active(closed_key)
                 else:
-                    if packet.lifecycle == Lifecycle.CLOSE:
-                        for existing in list(self.timestamps):
-                            if existing[:4] == key[:4]:
-                                self._remember_closed_subject(
-                                    (existing[0], existing[1], existing[4])
-                                )
-                    self.timestamps = {k: v for k, v in self.timestamps.items() if k[:4] != key[:4]}
+                    scoped = [item for item in self.timestamps if item[:4] == key[:4]]
+                    closing = packet.lifecycle == Lifecycle.CLOSE
+                    selected = [item for item in scoped if not closing or accepts_close(self.timestamps[item])]
+                    if scoped and not selected:
+                        return []
+                    for existing in selected:
+                        if closing:
+                            self._remember_closed_subject((existing[0], existing[1], existing[4]))
+                        self.timestamps.pop(existing, None)
                 raise ValueError(
                     "subject_closed" if packet.lifecycle == Lifecycle.CLOSE else "disabled"
                 )

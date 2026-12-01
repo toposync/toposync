@@ -1054,3 +1054,25 @@ def test_rejected_torso_keeps_independent_foot_failure():
     assert result["feet"]["left"]["reason"] == result["body"]["reason"]
     assert result["feet"]["right"]["reason"] == "foot_landmark_mask_conflict"
     assert all(foot["position"] is None and foot["contact"] == "unknown" for foot in result["feet"].values())
+
+
+@pytest.mark.parametrize("source_wide", [False, True])
+def test_old_close_does_not_remove_new_ground_capture(source_wide):
+    async def scenario():
+        runtime = PersonGroundRuntime({"mapping": mapping_config()}, PipelineRuntimeDependencies())
+        for ts in (1, 2, 2.1):
+            incoming = packet(ts)
+            if ts > 1:
+                ev = incoming.payload["capture_evidence"]
+                ev["generation"] = 2
+                incoming.artifacts["frame"].metadata["image_geometry"]["capture_evidence"] = ev.copy()
+            current, = await runtime.process_packet(incoming, None)
+            assert current.payload["spatial"]["person_ground"]["status"] == "estimated"
+            if ts == 2:
+                late = packet(1.1, lifecycle=Lifecycle.CLOSE)
+                if source_wide:
+                    late.payload["subject"] = {}
+                assert await runtime.process_packet(late, None) == []
+        await runtime.shutdown()
+
+    asyncio.run(scenario())

@@ -64,3 +64,7 @@ export function replace(pathname: string): void {
   window.history.replaceState(null, "", resolveToposyncUrl(next));
   emit({ updatePrevious: false });
 }
+
+export function collectionPath(id: string): string {
+  return `/collections/${encodeURIComponent(id)}`;
+}

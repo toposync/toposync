@@ -225,15 +225,21 @@ def test_extension_resumes_persisted_retention_without_opening_ui(tmp_path, monk
     from toposync.runtime.services import ServiceRegistry
     from toposync_ext_vision.plugin import VisionExtension
 
+    import hashlib
+    removed_account = hashlib.sha256(b"test-site").hexdigest() + ":local:removed"
     if existing:
         store = IdentityStore(tmp_path / "identities", scope="installation")
+        store.set_album_order(removed_account, "favorites_first")
         store.observe(evidence(), policy())
         store._connection.execute("UPDATE observation SET created_at=?", (time.time() - 8 * 86400,))
         enable(store)
         store.close()
 
     async def scenario():
+        from types import SimpleNamespace
         app = FastAPI()
+        app.state.auth = SimpleNamespace(mode="local", store=SimpleNamespace(
+            get_or_create_secret=lambda _: "test-site", get_user_by_id=lambda _: None))
         from toposync.runtime.notifications import NotificationsRuntime
         if with_notifications:
             app.state.notifications = NotificationsRuntime(data_dir=tmp_path)
@@ -271,6 +277,7 @@ def test_extension_resumes_persisted_retention_without_opening_ui(tmp_path, monk
                 assert extension._identity_store is not None
                 assert (extension._identity_store.activity_authorized is None) is (not with_notifications)
                 assert extension._identity_store.observations() == []
+                assert extension._identity_store.album_preferences(removed_account) == ("name", set())
             else:
                 assert extension._identity_store is None
                 assert not (tmp_path / "identities").exists()

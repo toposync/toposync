@@ -193,6 +193,8 @@ export type NotificationDetailPanel = {
 };
 
 export type SettingsPanel = {
+  /** Expose this self-persisting panel as a collection on the main screen. */
+  standalone?: boolean;
   id: string;
   managesOwnPersistence?: boolean;
   pipelineAssistant?: boolean;
@@ -200,6 +202,8 @@ export type SettingsPanel = {
   description?: LocalizedString;
   icon?: string;
   render: (args: {
+    /** Transient navigation and view preferences isolated to this panel and signed-in account. */
+    collectionSession?: Map<string, unknown>;
     i18n: HostI18n;
     api: HostApi;
     settings: Record<string, unknown>;

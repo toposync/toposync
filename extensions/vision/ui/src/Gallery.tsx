@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { HostI18n, HostUi, Notification } from "@toposync/plugin-api";
-import { changed, photoUrl, read, write, type GalleryData, type Identity, type Observation, type Occurrence, type Operation, type Species } from "./api";
+import { changed, photoUrl, read, write, type AlbumOrder, type GalleryData, type Identity, type Observation, type Occurrence, type Operation, type Species } from "./api";
 import { styles } from "./styles";
 
 type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -27,7 +27,7 @@ function useRevision(includePortrait = false) {
 function notificationWindowActive() {
   return !document.hidden && document.hasFocus();
 }
-function useNotificationAccess() {
+function useIdentityAccess() {
   const [version, setVersion] = useState<number | null>(null);
   useEffect(() => {
     let generation = 0;
@@ -108,6 +108,7 @@ function usePhotos(path: string | null, accessVersion: number | null = 0) {
   const revision = useRevision();
   const [validated, setValidated] = useState(0);
   const [state, setState] = useState<{ data?: PhotoPage; path?: string; loading: boolean; error: boolean }>({ loading: false, error: false });
+  const pageWindow = useRef({ path, count: 1 });
   const operation = useRef<AbortController>();
   const locked = useRef(false);
   useEffect(() => {
@@ -116,9 +117,24 @@ function usePhotos(path: string | null, accessVersion: number | null = 0) {
     if (path === null) { setState({ loading: false, error: false }); return; }
     const controller = new AbortController(); operation.current = controller;
     setState((previous) => ({ data: previous.path === path ? previous.data : undefined, path, loading: true, error: false }));
-    void read<PhotoPage>(path, controller.signal).then((data) => {
-      if (!controller.signal.aborted) { setValidated(accessVersion); setState({ data, path, loading: false, error: false }); }
-    }).catch(() => { if (!controller.signal.aborted) setState({ path, loading: false, error: true }); });
+    if (pageWindow.current.path !== path) pageWindow.current = { path, count: 1 };
+    const reload = async () => {
+      const data = await read<PhotoPage>(path, controller.signal);
+      let pages = 1;
+      while (!controller.signal.aborted && pages < pageWindow.current.count && data.next_cursor) {
+        const next = await read<PhotoPage>(`${path}&cursor=${encodeURIComponent(data.next_cursor)}`, controller.signal);
+        if (next.revision !== data.revision) throw new Error("gallery revision changed");
+        data.observations.push(...next.observations);
+        data.next_cursor = next.next_cursor;
+        pages++;
+      }
+      if (!controller.signal.aborted) {
+        pageWindow.current.count = pages;
+        setValidated(accessVersion);
+        setState({ data, path, loading: false, error: false });
+      }
+    };
+    void reload().catch(() => { if (!controller.signal.aborted) setState({ path, loading: false, error: true }); });
     return () => operation.current?.abort();
   }, [path, revision, accessVersion]);
   const more = async () => {
@@ -129,7 +145,10 @@ function usePhotos(path: string | null, accessVersion: number | null = 0) {
     setState((previous) => ({ ...previous, loading: true, error: false }));
     try {
       const data = await read<PhotoPage>(`${path}&cursor=${encodeURIComponent(cursor)}`, controller.signal);
-      if (!controller.signal.aborted) setState((previous) => ({ path, loading: false, error: false, data: { ...data, observations: [...(previous.data?.observations || []), ...data.observations] } }));
+      if (!controller.signal.aborted) {
+        pageWindow.current.count++;
+        setState((previous) => ({ path, loading: false, error: false, data: { ...data, observations: [...(previous.data?.observations || []), ...data.observations] } }));
+      }
     } catch (cause) {
       if (!controller.signal.aborted) {
         const status = (cause as { status?: number })?.status;
@@ -151,10 +170,18 @@ function useMutation() {
   const run = async (path: string, body: Record<string, unknown>, method = "POST", onSaved = changed): Promise<boolean> => {
     if (locked.current) return false;
     locked.current = true; setBusy(true); setError("");
-    const signature = JSON.stringify([path, body, method]);
-    if (retryKey.current?.signature !== signature) retryKey.current = { signature, key: crypto.randomUUID() };
     try {
-      await write(path, path === "/curation" ? { ...body, request_key: retryKey.current.key } : body, method);
+      let payload = body;
+      if (path === "/curation") {
+        const signature = JSON.stringify([path, method, body]);
+        if (retryKey.current?.signature !== signature) {
+          const key = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            byte => byte.toString(16).padStart(2, "0")).join("");
+          retryKey.current = { signature, key };
+        }
+        payload = { ...body, request_key: retryKey.current.key };
+      }
+      await write(path, payload, method);
       retryKey.current = undefined; onSaved(); return true;
     } catch (cause) {
       const status = (cause as { status?: number })?.status;
@@ -193,9 +220,15 @@ function Retention({ t }: { t: Translate }) {
   </details>;
 }
 function Photo({ observation, portrait = false, full = false, t, onAvailability }: { observation: Pick<Observation,"id" | "has_image">; portrait?: boolean; full?: boolean; t: Translate; onAvailability?: (loaded: boolean) => void }) {
+  const [framing, setFraming] = useState<"close" | "wide">("wide");
   const [failedId, setFailedId] = useState<string | null>(null);
   if (observation.has_image === false || failedId === observation.id) return <span className="identityMuted">{t("photoUnavailable")}</span>;
-  return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" onLoad={() => onAvailability?.(true)} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
+  return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" data-framing={framing} onLoad={event => {
+    const { naturalWidth, naturalHeight } = event.currentTarget;
+    const ratio = naturalWidth / naturalHeight;
+    setFraming(ratio >= 0.64 && ratio <= 1.15 ? "close" : "wide");
+    onAvailability?.(true);
+  }} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
 }
 function GalleryPhotoButton({ observation, index, t, onInspect, onAvailability }: {
   observation: Observation; index: number; t: Translate; onInspect: (button: HTMLButtonElement) => void;
@@ -298,8 +331,8 @@ function PhotoInspector({ observation, navigation, t, onClose, children }: {
     </div>}
   </section>;
 }
-function ComparePhotos({ profile, label, observations, photoNumber, t, fallback }: {
-  profile?: Identity; label?: string; observations: Observation[]; photoNumber: (item: Observation) => number; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
+function ComparePhotos({ profile, label, observations, photoNumber, t, fallback, expanded = false }: {
+  expanded?: boolean; profile?: Identity; label?: string; observations: Observation[]; photoNumber: (item: Observation) => number; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
 }) {
   const portrait = profile?.representative_id;
   const photos = observations.filter(item => item.has_image === true && item.id !== portrait);
@@ -312,12 +345,12 @@ function ComparePhotos({ profile, label, observations, photoNumber, t, fallback 
   const button = useRef<HTMLButtonElement>(null);
   const groupId = useId();
   React.useLayoutEffect(() => {
-    setOpen(false);
+    setOpen(expanded);
     setPhotoId("");
     if (focused.current && (document.activeElement === document.body || container.current?.contains(document.activeElement))) {
       (button.current ?? fallback.current)?.focus();
     }
-  }, [profile?.id, portrait, comparable, fallback]);
+  }, [profile?.id, portrait, comparable, fallback, expanded]);
   React.useLayoutEffect(() => {
     if (!multiple && focused.current && document.activeElement === document.body) button.current?.focus();
   }, [multiple]);
@@ -360,19 +393,26 @@ type ReviewedSelection = { revision: number; observationIds: string[]; suggested
 function reviewedSelection(revision: number, observations: Observation[]): ReviewedSelection {
   return { revision, observationIds: observations.map(item => item.id).sort() };
 }
-function Editor({ species, observations, identities, revision, t, onClose, initialIdentity = "", reviewed, candidateLabels, selectPhotos = false, startEmpty = false }: { selectPhotos?: boolean; startEmpty?: boolean; candidateLabels?: Map<string, string>; reviewed?: ReviewedSelection; species: Species; observations: Observation[]; identities: Identity[]; revision: number; t: Translate; onClose: (saved?: boolean) => void; initialIdentity?: string }) {
+type EditorResume = {
+  mode: string; identity: string; query: string; name: string; referenceIds: string[]; revision: number;
+  scope: string;
+};
+function Editor({ species, observations, identities, revision, t, onClose, initialIdentity = "", resume, reviewed, candidateLabels, selectPhotos = false, startEmpty = false }: { resume?: React.MutableRefObject<EditorResume | null>; selectPhotos?: boolean; startEmpty?: boolean; candidateLabels?: Map<string, string>; reviewed?: ReviewedSelection; species: Species; observations: Observation[]; identities: Identity[]; revision: number; t: Translate; onClose: (saved?: boolean) => void; initialIdentity?: string }) {
   const available = identities.filter((item) => item.species === species);
   const labels = profileLabels(available, t);
   for (const [id, label] of candidateLabels ?? []) labels.set(id, label);
-  const [mode, setMode] = useState(available.length ? "existing" : "new");
-  const [identity, setIdentity] = useState(initialIdentity);
-  const [query, setQuery] = useState("");
+  // Only restore a local draft after the exact editable selection and identity choices were reauthorized.
+  const scope = resume ? JSON.stringify([observations.map(item => [item.id, item.editable, item.eligible, item.has_image]), available.map(item => item.id)]) : "";
+  const savedDraft = resume?.current?.revision === revision && resume.current.scope === scope ? resume.current : null;
+  const [mode, setMode] = useState(savedDraft?.mode ?? (available.length ? "existing" : "new"));
+  const [identity, setIdentity] = useState(savedDraft?.identity ?? initialIdentity);
+  const [query, setQuery] = useState(savedDraft?.query ?? "");
   const modeName = useId();
   const choiceName = useId();
   const searchName = normalizeSearchName(query.trim());
   const matching = available.filter((item) => normalizeSearchName(item.name).includes(searchName));
-  const [name, setName] = useState("");
-  const [referenceIds, setReferenceIds] = useState<string[]>([]);
+  const [name, setName] = useState(savedDraft?.name ?? "");
+  const [referenceIds, setReferenceIds] = useState<string[]>(savedDraft?.referenceIds ?? []);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const inspectButton = useRef<HTMLButtonElement | null>(null);
   const [selectedIds, setSelectedIds] = useState(() => startEmpty ? [] : observations.map(item => item.id));
@@ -388,6 +428,9 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const previewFocused = useRef(false);
   const { observationIds } = reviewedSelection(revision, observations);
   const [draft] = useState<ReviewedSelection>(() => reviewed ?? { revision, observationIds });
+  React.useLayoutEffect(() => {
+    if (resume) resume.current = { mode, identity, query, name, referenceIds, revision: draft.revision, scope };
+  }, [resume, mode, identity, query, name, referenceIds, draft.revision, scope]);
   const confirmingSuggestion = mode === "existing" && identity === draft.suggestedIdentity;
   const suggestionWithdrawn = confirmingSuggestion && !candidateLabels?.has(identity);
   const stale = suggestionWithdrawn || referenceIds.some(id => !eligible.some(item => item.id === id))
@@ -461,7 +504,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
           {!matching.length && <p className="identityMuted">{t("noMatches")}</p>}
         </div>
       </>}
-      <ComparePhotos profile={mode === "existing" && !stale ? matching.find(item => item.id === identity) : undefined}
+      <ComparePhotos expanded={Boolean(initialIdentity)} profile={mode === "existing" && !stale ? matching.find(item => item.id === identity) : undefined}
         label={labels.get(identity)} observations={selected} photoNumber={photoNumber} t={t} fallback={title} />
       <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
@@ -491,9 +534,12 @@ export function occurrenceId(notification: Notification): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 type GroupMember = { recognition_occurrence_id: string; category: Species };
-function groupMembers(notification: Notification): GroupMember[] {
+function notificationSubject(notification: Notification) {
   const payload = notification.payload as { subject?: { type?: unknown; members?: unknown }; data?: { subject?: { type?: unknown; members?: unknown } } } | undefined;
-  const subject = payload?.data?.subject ?? payload?.subject;
+  return payload?.data?.subject ?? payload?.subject;
+}
+function groupMembers(notification: Notification): GroupMember[] {
+  const subject = notificationSubject(notification);
   if (subject?.type !== "group_event" || !Array.isArray(subject.members)) return [];
   const seen = new Set<string>();
   return subject.members.filter((member): member is GroupMember => {
@@ -511,7 +557,7 @@ function matchesGroupMember(visit: Occurrence, member: GroupMember) {
   return visit.id === member.recognition_occurrence_id && visit.species === member.category;
 }
 function MemberChoice({ member, selected, choose, t, index, notification, ui }: { notification: Notification; ui?: HostUi; member: GroupMember; selected: boolean; choose: () => void; t: Translate; index: number }) {
-  const access = useNotificationAccess();
+  const access = useIdentityAccess();
   const visit = useLoad<Occurrence>(`/occurrences/${encodeURIComponent(member.recognition_occurrence_id)}`, notification.updatedAt ?? "", occurrenceDeadline(notification), access);
   const detail = visit.data && matchesGroupMember(visit.data, member) ? visit.data : undefined;
   const unavailable = visit.error || Boolean(visit.data && !detail);
@@ -530,11 +576,24 @@ function MemberChoice({ member, selected, choose, t, index, notification, ui }: 
   </>;
 }
 function NotificationIdentitySummary({ notification, occurrence }: { notification: Notification; occurrence: string }) {
-  const access = useNotificationAccess();
+  const access = useIdentityAccess();
   const visit = useLoad<{ name: string | null; closed: boolean }>(
     `/occurrences/${encodeURIComponent(occurrence)}/summary`, notification.updatedAt ?? "", occurrenceDeadline(notification), access
   );
   return visit.data?.name && !visit.checkingAccess ? <span className="notificationCardDesc">{visit.data.name}</span> : null;
+}
+function GroupSummary({ notification, t }: { notification: Notification; t: Translate }) {
+  const access = useIdentityAccess();
+  const visit = useLoad<{ names: string[]; remaining: Partial<Record<Species, number>>; closed: boolean }>(
+    `/notifications/${encodeURIComponent(notification.id)}/group-summary`, notification.updatedAt ?? "", occurrenceDeadline(notification), access
+  );
+  if (!visit.data || visit.checkingAccess || access === null) return null;
+  const labels = [...visit.data.names];
+  for (const species of ["person", "cat", "dog"] as const) {
+    const count = visit.data.remaining[species];
+    if (count) labels.push(t(`unidentified_${species}${count === 1 ? "One" : ""}`, { count }));
+  }
+  return <span className="notificationCardDesc">{labels.join(" · ")}</span>;
 }
 export function NotificationIdentity({ notification, i18n, ui, summary = false }: { notification: Notification; i18n: HostI18n; ui?: HostUi; summary?: boolean }) {
   const t = useText(i18n);
@@ -542,10 +601,11 @@ export function NotificationIdentity({ notification, i18n, ui, summary = false }
   const [selected, setSelected] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const groupHeading = useRef<HTMLHeadingElement>(null);
-  const individual = occurrenceId(notification);
+  const individual = notificationSubject(notification)?.type === "group_event" ? null : occurrenceId(notification);
   if (individual && summary) return <NotificationIdentitySummary key={individual} occurrence={individual} notification={notification} />;
   if (individual) return <IndividualIdentity key={individual} notification={notification} i18n={i18n} ui={ui} />;
-  if (!members.length || summary) return null;
+  if (!members.length) return null;
+  if (summary) return <GroupSummary key={JSON.stringify([notification.id, notification.updatedAt, members])} notification={notification} t={t} />;
   const currentPage = Math.min(page, Math.floor((members.length - 1) / 12));
   const start = currentPage * 12;
   const visible = members.slice(start, start + 12);
@@ -559,7 +619,7 @@ export function NotificationIdentity({ notification, i18n, ui, summary = false }
 function IndividualIdentity({ notification, i18n, ui }: { notification: Notification; i18n: HostI18n; ui?: HostUi }) {
   const t = useText(i18n);
   const key = occurrenceId(notification);
-  const access = useNotificationAccess();
+  const access = useIdentityAccess();
   const visit = useLoad<Occurrence>(key ? `/occurrences/${encodeURIComponent(key)}` : null, notification.updatedAt ?? "", occurrenceDeadline(notification), access);
   return <VisitDetails notification={notification} t={t} ui={ui} visit={visit} access={access} />;
 }
@@ -666,14 +726,21 @@ function VisitDetails({ notification, t, ui, visit, access }: {
     </>}
   </section>;
 }
-export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
+const albumPageSize = 18;
+type AlbumReturn = { profileLimit: number; profile: string; search: string; species: string; filtersOpen: boolean };
+
+export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; session?: Map<string, unknown> }) {
+  const [returning] = useState(() => session?.get("return") as AlbumReturn | undefined);
+  useEffect(() => { session?.delete("return"); }, [session]);
   const t = useText(i18n);
-  const [search, setSearch] = useState("");
-  const [species, setSpecies] = useState("");
-  const [profile, setProfile] = useState<string | null>(null);
+  const [search, setSearch] = useState(returning?.search ?? "");
+  const [species, setSpecies] = useState(returning?.species ?? "");
+  const [profile, setProfile] = useState<string | null>(returning?.profile ?? null);
   const [review, setReview] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [editing, setEditing] = useState(false);
+  const editorResume = useRef<EditorResume | null>(null);
+  const actionRevision = useRef<number>();
   const [action, setAction] = useState("");
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
@@ -687,15 +754,38 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   const pendingFocus = useRef(false);
   const actionHeading = useRef<HTMLHeadingElement>(null);
   const gallerySearch = useRef<HTMLInputElement>(null);
+  const [profileLimit, setProfileLimit] = useState(returning?.profileLimit ?? albumPageSize);
+  const loadMoreProfiles = React.useCallback((button: HTMLButtonElement | null) => {
+    albumObserver.current?.disconnect();
+    if (!button || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setProfileLimit(limit => limit + albumPageSize);
+      }
+    }, { rootMargin: "100px" });
+    observer.observe(button);
+    albumObserver.current = observer;
+  }, []);
+  const albumObserver = useRef<IntersectionObserver | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(returning?.filtersOpen ?? false);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const albumGrid = useRef<HTMLDivElement>(null);
+  const lastProfile = useRef<string | null>(returning?.profile ?? null);
+  const [sessionFavorites, setSessionFavorites] = useState<Set<string>>(() => (session?.get("favorites") as Set<string> | undefined) ?? new Set());
+  const [sessionOrder, setSessionOrder] = useState<AlbumOrder>(() => (session?.get("order") as AlbumOrder) ?? "name");
   const historyHeading = useRef<HTMLElement>(null);
-  const gallery = useLoad<GalleryData>("");
+  const access = useIdentityAccess();
+  const moveButton = useRef<HTMLButtonElement>(null);
+  const focusMove = useRef(false);
+  const gallery = useLoad<GalleryData>("", "", 0, access);
   const photoPath = profile ? `/observations?identity_id=${encodeURIComponent(profile)}` : review ? `/observations?unassigned=true${species ? `&species=${species}` : ""}` : null;
-  const photos = usePhotos(photoPath);
-  const history = useLoad<{ operations: Operation[]; revision: number }>(showHistory ? "/history" : null);
+  const photos = usePhotos(photoPath, access);
+  const history = useLoad<{ operations: Operation[]; revision: number }>(showHistory && gallery.data?.permissions.history ? "/history" : null, "", 0, access);
   const { busy, error, run } = useMutation();
   const current = gallery.data?.identities.find((item) => item.id === profile);
   useEffect(() => {
-    if (profile && !gallery.loading && gallery.data && !current) setProfile(null);
+    if (profile && !gallery.loading && gallery.data && !current) { pendingFocus.current = true; setProfile(null); }
   }, [profile, gallery.loading, gallery.data, current]);
   const writable = gallery.data?.permissions.curate === true;
   const observations = (photos.data?.observations || []).filter((item) => (!review || !item.identity_id) && (!species || item.species === species));
@@ -706,6 +796,7 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   }
   const tiles = Array.from(reviewGroups.values());
   const inspected = inspecting && observations.find(item => item.id === inspecting.id && item.has_image !== false);
+  const observedProfilePhotos = current && inspected?.confirmed ? observations.filter(photo => photo.confirmed && photo.has_image) : [];
   const inspectedGroup = review && inspected ? reviewGroups.get(inspected.cluster_id || inspected.occurrence_id || inspected.id) : undefined;
   const groupPhotos = inspectedGroup?.filter(item => item.has_image !== false);
   const openPhoto = (button: HTMLButtonElement, id: string) => {
@@ -717,9 +808,10 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   };
   const chosen = observations.filter((item) => selected.includes(item.id));
   useEffect(() => {
+    if (photos.loading || photos.checkingAccess || access === null) return;
     const visible = new Set((photos.data?.observations || []).map((item) => item.id));
     setSelected((previous) => { const retained = previous.filter((id) => visible.has(id)); return retained.length === previous.length ? previous : retained; });
-  }, [photos.data]);
+  }, [photos.data, photos.loading, photos.checkingAccess, access]);
   const [loadedPhotos, setLoadedPhotos] = useState<Set<string>>(() => new Set());
   const trackPhoto = React.useCallback((id: string, loaded: boolean) => {
     setLoadedPhotos(previous => {
@@ -732,34 +824,159 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   }, []);
   const selectedSpecies = chosen[0]?.species;
   const identities = (gallery.data?.identities || []).filter((item) => (!species || item.species === species) && item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
-  const reset = () => { setSelected([]); setEditing(false); setAction(""); setTarget(""); };
+  const labels = profileLabels(gallery.data?.identities ?? [], t, "albumNamesake");
+  const album = gallery.data?.album;
+  const order = album?.personal ? album.order : sessionOrder;
+  const favorite = (item: Identity) => album?.personal ? Boolean(item.favorite) : sessionFavorites.has(item.id);
+  if (order === "favorites_first") identities.sort((a, b) => Number(favorite(b)) - Number(favorite(a)));
+  const favoriteFocus = useRef<{ button: HTMLButtonElement; pressed: boolean }>();
+  React.useLayoutEffect(() => {
+    const pending = favoriteFocus.current;
+    if (!pending) return;
+    if (error || (pending.button.isConnected && pending.button.getAttribute("aria-pressed") !== String(pending.pressed))) {
+      if (document.activeElement === document.body && pending.button.isConnected) pending.button.focus();
+      favoriteFocus.current = undefined;
+    } else if (!pending.button.isConnected) {
+      if (document.activeElement === document.body) filterButton.current?.focus();
+      favoriteFocus.current = undefined;
+    }
+  });
+  const toggleFavorite = (item: Identity, button: HTMLButtonElement) => {
+    if (refreshPending) return;
+    if (document.activeElement === button) favoriteFocus.current = { button, pressed: favorite(item) };
+    if (album?.personal) {
+      void run(`/${encodeURIComponent(item.id)}/favorite`, { favorite: !item.favorite }, "PUT");
+    } else {
+      setSessionFavorites(previous => {
+        const next = new Set(previous);
+        if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+        session?.set("favorites", next);
+        return next;
+      });
+    }
+  };
+  const reset = () => { editorResume.current = null; setSelected([]); setEditing(false); setAction(""); setTarget(""); };
   const resetAfterSave = () => { pendingFocus.current = true; reset(); };
   useEffect(() => {
     // Loading temporarily unmounts these controls; focus only their settled render.
-    if (!pendingFocus.current || gallery.loading || photos.loading || gallery.error || photos.error || (photoPath !== null && photos.path !== photoPath)) return;
-    const destination = profile ? profileHeading.current : gallerySearch.current;
+    if (access === null || gallery.checkingAccess || photos.checkingAccess || !pendingFocus.current || gallery.loading || photos.loading || gallery.error || photos.error || (photoPath !== null && photos.path !== photoPath)) return;
+    const returningCard = Array.from(albumGrid.current?.querySelectorAll<HTMLButtonElement>("[data-profile]") ?? [])
+      .find(card => card.dataset.profile === lastProfile.current);
+    const destination = profile ? profileHeading.current : returningCard ?? filterButton.current;
     if (destination) { destination.focus(); pendingFocus.current = false; }
   });
   useEffect(() => { if (action) actionHeading.current?.focus(); }, [action]);
+  useEffect(() => {
+    if (gallery.error || photos.error || (gallery.data && !gallery.checkingAccess && !writable)) {
+      editorResume.current = null;
+      setAction(""); setName(""); setTarget(""); setEditing(false); setInspecting(null);
+    }
+    if (gallery.error) { lastProfile.current = null; setSearch(""); setSelected([]); setProfile(null); }
+    if (access === null && gallery.data) pendingFocus.current = true;
+    if (action && gallery.data && !gallery.checkingAccess && actionRevision.current !== gallery.data.revision) {
+      setAction(""); setName(""); setTarget("");
+    }
+
+  }, [access, gallery.error, photos.error, gallery.data, gallery.checkingAccess, writable, action]);
+  useEffect(() => {
+    if (focusMove.current && moveButton.current) {
+      focusMove.current = false; moveButton.current.focus();
+    }
+  });
+  const mergeOptions = (gallery.data?.identities || []).filter(item => item.species === current?.species && item.id !== profile);
+  const mergeLabels = profileLabels(mergeOptions, t);
+  const destination = mergeOptions.find(item => item.id === target);
+  const ambiguous = destination && mergeOptions.some(item => item.id !== target && item.name === destination.name);
+  const mergeAllowed = Boolean(destination && (!ambiguous || (destination.representative_id && loadedPhotos.has(destination.representative_id))));
   const saveAction = async () => {
     const revision = gallery.data?.revision;
+    if (action === "merge" && !mergeAllowed) return;
     const saved = action === "delete" ? await run(`/${encodeURIComponent(profile!)}`, { expected_revision: revision }, "DELETE") : await run("/curation", { action, expected_revision: revision, values: action === "merge" ? { source_id: profile, target_id: target } : { identity_id: profile, name } });
     if (saved) { resetAfterSave(); if (action !== "rename") setProfile(null); }
   };
   const refreshPending = gallery.loading || photos.loading || busy;
-  return <section className="identityGallery" aria-label={t("title")}><style>{styles}</style>
+  if (access === null || gallery.checkingAccess || photos.checkingAccess || history.checkingAccess ||
+      (photoPath !== null && photos.path !== photoPath)) return <p role="status">{t("loading")}</p>;
+  return <section className="identityGallery identityAlbum" aria-label={t("title")}><style>{styles}</style>
     {error && <ErrorMessage t={t} message={error} />}
-    <div className="identityActions"><button type="button" className="chipButton" aria-disabled={refreshPending} onClick={() => { if (!refreshPending) changed(); }}>{t("retry")}</button></div>
+    <div className="identityAlbumTools">
+      {!profile && <button ref={filterButton} type="button" className="chipButton" aria-expanded={filtersOpen}
+        onClick={() => { setFiltersOpen(!filtersOpen); if (!filtersOpen) requestAnimationFrame(() => gallerySearch.current?.focus()); }}>
+        {t("albumFilter")}
+      </button>}
+      <button type="button" className="chipButton identityAlbumRefresh" title={t("retry")} aria-label={t("retry")}
+        aria-disabled={refreshPending} onClick={() => { if (!refreshPending) changed(); }}>
+        <span aria-hidden="true">↻</span>
+      </button>
+    </div>
     {gallery.error || photos.error ? <ErrorMessage t={t} onRetry={() => { pendingFocus.current = true; changed(); }} /> : (gallery.loading && !gallery.data) || (photos.loading && !photos.data) ? <p role="status">{t("loading")}</p> : <>
-      {current ? <div className="identityToolbar"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => setSearch(event.target.value)} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label><label><input type="checkbox" checked={review} onChange={(event) => { setReview(event.target.checked); reset(); }} />{t("review")}</label></div>}
-      {!profile && !review && <div className="identityGrid">{identities.map((item) => <button className="identityTile" type="button" key={item.id} onClick={() => { setProfile(item.id); setReview(false); resetAfterSave(); }}>{item.representative_id && <Photo observation={{id:item.representative_id}} t={t} />}<span className="identityName">{item.name}</span><span className="identityMuted">{t(item.species)} · {t("references", { count: item.references })}</span></button>)}</div>}
-      {!profile && !review && !identities.length && <p className="identityMuted">{t(gallery.data?.identities.length ? "noSearchResults" : "empty")}</p>}
+      {current ? <div className="identityToolbar identityProfileHeader"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar identityAlbumFilters">{filtersOpen && <div className="identityAlbumSearch"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => { setSearch(event.target.value); setProfileLimit(albumPageSize); }} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); setProfileLimit(albumPageSize); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label></div>}{album && !review && <label className="identityAlbumOrder"><select aria-label={t("albumSort")} value={order} disabled={refreshPending} onChange={event => {
+        const next = event.target.value as AlbumOrder;
+        if (album.personal) void run("/preferences/order", { order: next }, "PUT");
+        else { session?.set("order", next); setSessionOrder(next); }
+      }}><option value="name">{t("albumNameOrder")}</option><option value="favorites_first">{t("albumFavoritesFirst")}</option></select></label>}<label><input type="checkbox" checked={review} onChange={(event) => { setReview(event.target.checked); reset(); }} />{t("review")}</label></div>}
+      {!profile && !review && <div ref={albumGrid} className="identityAlbumGrid">{identities.slice(0, profileLimit).map(item =>
+        <div key={item.id} className="identityAlbumTile">
+          <button type="button" className="identityAlbumCover" data-profile={item.id}
+            aria-label={`${labels.get(item.id)} · ${t(item.species)}`}
+            onClick={() => { lastProfile.current = item.id; setProfile(item.id); setReview(false); resetAfterSave(); }}>
+            {item.representative_id
+              ? <Photo key={item.representative_id} observation={{ id: item.representative_id }} t={t} />
+              : <span aria-hidden="true" className="identityInitial">{Array.from(item.name)[0]}</span>}
+            <span className="identityAlbumName">{labels.get(item.id)}</span>
+          </button>
+          {album && <button type="button" className="identityAlbumFavorite" aria-label={t("albumFavorite", { name: labels.get(item.id) ?? item.name })}
+            aria-pressed={favorite(item)} aria-disabled={refreshPending} onClick={event => toggleFavorite(item, event.currentTarget)}>
+            <span aria-hidden="true">{favorite(item) ? "♥" : "♡"}</span>
+          </button>}
+        </div>)}</div>}
+      {!profile && !review && identities.length > profileLimit && <button key={profileLimit} type="button" className="chipButton"
+        ref={loadMoreProfiles} onClick={() => setProfileLimit(limit => limit + albumPageSize)}>{t("moreProfiles")}</button>}
+      {!profile && !review && !identities.length && <p className="identityMuted">{t(gallery.data?.identities.length ? "noSearchResults" : "albumEmpty")}</p>}
       {!writable && <p className="identityMuted">{t("readOnly")}</p>}
-      {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` })}>{t("viewEvents")}</button>}
-      {current && writable && <div className="identityActions">{["rename", "merge", "delete"].map((item) => <button className="chipButton" type="button" key={item} onClick={() => { setAction(item); setName(current.name); setEditing(false); }}>{t(item)}</button>)}</div>}
-      {action && current && writable && <form className="identityForm" onSubmit={(event) => { event.preventDefault(); void saveAction(); }}><h3 ref={actionHeading} tabIndex={-1}>{t(action)}</h3><fieldset disabled={busy}>{action === "rename" ? <label className="identityField">{t("name")}<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label> : <><p>{t(action === "merge" ? "mergeHelp" : "deleteHelp")}</p><div className="identityToolbar">{[current, ...(action === "merge" ? gallery.data!.identities.filter((item) => item.id === target) : [])].map((item) => <div className="identityTile" key={item.id}>{item.representative_id && <Photo observation={{id:item.representative_id}} portrait t={t} />}<span className="identityName">{item.name}</span><span>{t("visits",{count:item.occurrences})} · {t("references",{count:item.references})}</span></div>)}</div>{action === "merge" && <label className="identityField">{t("existing")}<select required value={target} onChange={(event) => setTarget(event.target.value)}><option value="">{t("choose")}</option>{gallery.data?.identities.filter((item) => item.species === current.species && item.id !== profile).map((item) => <option key={item.id} value={item.id}>{item.name} · {t("references", { count: item.references })}</option>)}</select></label>}</>}<div className="identityActions"><button className="chipButton" type="button" onClick={resetAfterSave}>{t("cancel")}</button><button className="chipButton" type="submit" disabled={action === "merge" && !target}>{t(busy ? "saving" : action === "delete" ? "confirmDelete" : action === "merge" ? "confirmMerge" : "save")}</button></div></fieldset></form>}
+      {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => {
+        session?.set("return", { profileLimit, profile: current.id, search, species, filtersOpen } satisfies AlbumReturn);
+        ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` });
+      }}>{t("viewEvents")}</button>}
+      {current && writable && <details key={current.id} className="identityProfileActions"><summary>{t("albumEdit")}</summary><div className="identityActions">
+        {observations.some(photo => photo.has_image && photo.confirmed) && <button className="chipButton" type="button"
+          onClick={event => {
+            const first = observations.find(photo => photo.has_image && photo.confirmed);
+            if (first) openPhoto(event.currentTarget, first.id);
+          }}>{t("chooseProfileCover")}</button>}
+        {["rename", "merge", "delete"].map((item) => <button className="chipButton" type="button" key={item} onClick={() => { actionRevision.current = gallery.data?.revision; setTarget(""); setAction(item); setName(current.name); setEditing(false); }}>{t(item)}</button>)}</div></details>}
+      {action && actionRevision.current === gallery.data?.revision && current && writable && <form className="identityForm" onSubmit={event => { event.preventDefault(); void saveAction(); }}>
+        <h3 ref={actionHeading} tabIndex={-1}>{t(action)}</h3>
+        <fieldset disabled={busy}>
+          {action === "rename" ? <label className="identityField">{t("name")}
+            <input required maxLength={120} value={name} onChange={event => setName(event.target.value)} />
+          </label> : <>
+            <p>{t(action === "delete" ? "deleteHelp" : gallery.data?.permissions.history ? "mergeHelp" : "mergeRestrictedHelp")}</p>
+            <div className="identityToolbar">{[current, ...(action === "merge" && destination ? [destination] : [])].map(item =>
+              <div className="identityTile" key={item.id}>
+                {item.representative_id && <Photo observation={{ id: item.representative_id }} portrait t={t}
+                  onAvailability={loaded => trackPhoto(item.representative_id!, loaded)} />}
+                <span className="identityName">{mergeLabels.get(item.id) ?? item.name}</span>
+                <span>{t("visits", { count: item.occurrences })} · {t("references", { count: item.references })}</span>
+              </div>)}</div>
+            {action === "merge" && <label className="identityField">{t("existing")}
+              <select required value={target} onChange={event => setTarget(event.target.value)}>
+                <option value="">{t("choose")}</option>
+                {mergeOptions.map(item => <option key={item.id} value={item.id}>{mergeLabels.get(item.id)}</option>)}
+              </select>
+            </label>}
+            {ambiguous && !mergeAllowed && <p>{t("mergeNeedsPortrait")}</p>}
+          </>}
+          <div className="identityActions">
+            <button className="chipButton" type="button" onClick={resetAfterSave}>{t("cancel")}</button>
+            <button className="chipButton" type="submit" disabled={action === "merge" && !mergeAllowed}>
+              {t(busy ? "saving" : action === "delete" ? "confirmDelete" : action === "merge" ? "confirmMerge" : "save")}
+            </button>
+          </div>
+        </fieldset>
+      </form>}
       {inspecting && inspected && <PhotoInspector key={inspecting.opening} observation={inspected} t={t}
-        navigation={groupPhotos && { photos: groupPhotos, select: id => setInspecting({ ...inspecting, id }) }} onClose={() => {
+        navigation={(groupPhotos || (current && observedProfilePhotos.length > 1)) ? { photos: groupPhotos ?? observedProfilePhotos, select: id => setInspecting({ ...inspecting, id }) } : undefined} onClose={() => {
         setInspecting(null);
         requestAnimationFrame(() => {
           const button = photoButton.current;
@@ -799,8 +1016,8 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
         <button type="button" className="chipButton" disabled={busy || chosen.some((item) => !item.editable || !item.eligible || !item.confirmed || (!item.reference && (item.has_image === false || !loadedPhotos.has(item.id)))) || chosen.every((item) => item.reference)} onClick={() => { void run("/curation", { action: "reference", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.map((item) => item.id), enabled: true } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("addReferences")}</button>
         <button type="button" className="chipButton" disabled={busy || !chosen.some((item) => item.reference) || chosen.some((item) => item.reference && !item.editable)} onClick={() => { void run("/curation", { action: "reference", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.filter((item) => item.reference).map((item) => item.id), enabled: false } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("removeReferences")}</button>
       </div>}
-      {writable && chosen.every((item) => item.editable) && chosen.length > 0 && !editing && <div className="identityActions"><button type="button" className="chipButton" disabled={busy} onClick={() => { void run("/curation", { action: "unassign", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.map((item) => item.id) } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("removeAssociation")}</button><button type="button" className="chipButton" disabled={!selectedSpecies || chosen.some((item) => item.species !== selectedSpecies)} onClick={() => { setEditing(true); setAction(""); }}>{t("move")}</button></div>}
-      {editing && writable && chosen.every((item) => item.editable) && selectedSpecies && <Editor species={selectedSpecies} observations={chosen} identities={gallery.data!.identities} revision={gallery.data!.revision} t={t} onClose={resetAfterSave} />}</>}
+      {writable && chosen.every((item) => item.editable) && chosen.length > 0 && !editing && <div className="identityActions"><button type="button" className="chipButton" disabled={busy} onClick={() => { void run("/curation", { action: "unassign", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.map((item) => item.id) } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("removeAssociation")}</button><button type="button" className="chipButton" ref={moveButton} disabled={!selectedSpecies || chosen.some((item) => item.species !== selectedSpecies)} onClick={() => { editorResume.current = null; setEditing(true); setAction(""); }}>{t("move")}</button></div>}
+      {editing && writable && chosen.every((item) => item.editable) && selectedSpecies && <Editor resume={editorResume} species={selectedSpecies} observations={chosen} identities={gallery.data!.identities} revision={gallery.data!.revision} t={t} onClose={saved => { if (saved) resetAfterSave(); else { focusMove.current = true; setEditing(false); } }} />}</>}
     </>}
     {gallery.data?.permissions.history && <Retention t={t} />}
     {gallery.data?.permissions.history && <details open={showHistory} onToggle={(event) => setShowHistory(event.currentTarget.open)}><summary ref={historyHeading}>{t("history")}</summary>{showHistory && (history.error ? <ErrorMessage t={t} /> : history.loading ? <p>{t("loading")}</p> : history.data?.operations.length ? history.data.operations.map((item) => <div className="identityHistory" key={item.id}><span>{t(({ assign: "identify", unassign: "removeAssociation", reference: "referenceBadge", reject: "reject" } as Record<string, string>)[item.action] || item.action)} · {new Date(item.created_at * 1000).toLocaleString(i18n.getLocale())}</span><button className="chipButton" type="button" disabled={busy || Boolean(item.undone) || item.id !== history.data?.operations.find((operation) => !operation.undone)?.id} onClick={() => { void run(`/history/${item.id}/undo`, { expected_revision: history.data!.revision }).then((saved) => { if (saved) historyHeading.current?.focus(); }); }}>{t(item.undone ? "undone" : "undo")}</button></div>) : <p>{t("noHistory")}</p>)}</details>}

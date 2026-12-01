@@ -9142,3 +9142,8 @@ a[aria-disabled="true"] {
 .activityObservations li { padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, .1); }
 .activityObservations li > span, .activityObservations li > strong { display: block; }
 .activityView details > summary { cursor: pointer; padding-block: 6px; }
+
+.collectionPage{height:100%;width:100%;overflow:auto;box-sizing:border-box;padding:0 clamp(12px,3vw,40px) 32px;color:var(--text);background:var(--bg)}
+.collectionPage>*{max-width:78rem;margin-inline:auto}
+.collectionHeader{display:flex;align-items:center;gap:12px;padding:16px 0}
+.collectionHeader h1{font-size:clamp(1.4rem,3vw,2.25rem);line-height:1.15;margin:0}

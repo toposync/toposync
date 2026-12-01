@@ -291,6 +291,7 @@ class AuthPrincipal:
     display_name: str
     role: RoleName
     bypass: bool = False
+    ingress_user_id: str | None = None  # Empty for trusted ingress with only a display login.
 
 
 @dataclass(frozen=True, slots=True)
@@ -1631,6 +1632,7 @@ class AuthRuntime:
             username=normalized_username,
             display_name=normalized_display_name,
             role=self._ingress_role,
+            ingress_user_id=user_id,
             bypass=False,
         )
 

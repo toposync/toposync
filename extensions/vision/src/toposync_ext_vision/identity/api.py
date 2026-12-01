@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 
 from typing import Annotated, Callable, Literal
@@ -20,6 +21,14 @@ Selection = Annotated[list[Identifier], Field(min_length=1, max_length=500)]
 
 class _Values(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class FavoritePreference(_Values):
+    favorite: StrictBool
+
+
+class AlbumOrder(_Values):
+    order: Literal["name", "favorites_first"]
 
 
 class CreateValues(_Values):
@@ -197,19 +206,32 @@ async def identity_history_selection(*, request: Request, get_store: Callable[[]
     return {"scope": scope, "notification_ids": identifiers}
 
 
-def activity_policies(config, document):
-    """Resolve saved authorization independently of running producers or queued evidence."""
+def activity_policies(config, document, *, area_sources=()):
+    """Resolve current automatic-name policies for each camera in this visit."""
+    from toposync.runtime.automatic import AutomaticScope
     from .pipelines import RecognizeIdentityConfig
 
     automatic = config.settings.core.get("automatic", {})
+    cameras = set(document["scope"]["camera_ids"])
     profiles = []
     for intent in automatic.get("intents", []):
-        if intent["id"] != document["objective_id"]:
+        if (intent["id"] != document["objective_id"] or intent["capability"] != "vision.recognition"
+                or "recognition" not in intent.get("consents", [])):
             continue
+        scope = AutomaticScope.model_validate(intent["scope"])
+        allowed = cameras.difference(scope.excluded_camera_ids, automatic.get("blocked_camera_ids", ()))
+        if scope.camera_ids:
+            allowed.intersection_update(scope.camera_ids)
+        if scope.kind != "camera":
+            fingerprint = getattr(scope, "place_fingerprint", lambda: None)()
+            if not fingerprint or fingerprint != document["scope"].get("place_fingerprint"):
+                continue
+        if scope.kind == "physical_area":
+            allowed.intersection_update(area_sources)
         denied = automatic.get("denied_features", {})
-        if (intent["capability"] == "vision.recognition" and "recognition" in intent.get("consents", [])
-                and not any("recognition" in denied.get(camera, []) for camera in ["*", *document["scope"]["camera_ids"]])):
-            profiles.append({"enabled": True, **intent.get("condition", {}).get("resource_parameters", {})})
+        allowed = {camera for camera in allowed if not any(
+            "recognition" in denied.get(key, ()) for key in ("*", camera))}
+        profiles.append((allowed, {"enabled": True, **intent.get("condition", {}).get("resource_parameters", {})}))
     for pipeline in config.pipelines:
         if pipeline.graph.get("meta", {}).get("automatic", {}).get("intent_id"):
             continue
@@ -226,20 +248,24 @@ def activity_policies(config, document):
             if node.get("operator") == "core.record_occurrence" and key not in roots:
                 continue
             if node.get("operator") == "vision.recognize_identity":
-                profiles.append(node.get("config", {}))
+                profiles.append((cameras, node.get("config", {})))
             pending.extend(edge['to']['node'] for edge in pipeline.graph.get('edges', [])
                            if edge['from']['node'] == key and edge['to']['node'] in nodes)
-    policies = {}
-    conflicts = set()
-    for values in profiles:
+    policies = {camera: {} for camera in cameras}
+    for allowed, values in profiles:
         profile = RecognizeIdentityConfig.model_validate(values)
         for policy in profile.policies:
             key = (policy.species, policy.embedding_space)
-            if (not profile.enabled or not policy.automatic_enabled or not policy.calibrated_without_illumination_metadata
-                    or (key in policies and policies[key] != policy)):
-                conflicts.add(key)
-            policies[key] = policy
-    return {key: value for key, value in policies.items() if key not in conflicts}
+            for camera in allowed:
+                saved = policies[camera]
+                if (not profile.enabled or not policy.automatic_enabled or not policy.calibrated_without_illumination_metadata
+                        or saved.get(key, policy) != policy):
+                    saved[key] = None
+                else:
+                    saved[key] = policy
+    return {camera: {key: policy for key, policy in saved.items() if policy is not None}
+            for camera, saved in policies.items()}
+
 
 
 async def activity_projection(*, request: Request, document: dict, get_store: Callable) -> dict:
@@ -261,7 +287,19 @@ async def activity_projection(*, request: Request, document: dict, get_store: Ca
     if await disabled():
         return unavailable("unavailable")
     config = (await request.app.state.config_store.get_config()).model_copy(deep=True)
-    policies = activity_policies(config, document)
+    area_sources = ()
+    if document["scope"].get("place_fingerprint"):
+        from toposync.runtime.automatic import AutomaticScope
+
+        for intent in config.settings.core.get("automatic", {}).get("intents", []):
+            if intent["id"] != document["objective_id"] or intent["scope"].get("kind") != "physical_area":
+                continue
+            if "automatic.sources.cameras" in request.app.state.services.list_ids():
+                sources, _, _ = await request.app.state.services.call("automatic.sources.cameras",
+                    scope=AutomaticScope.model_validate(intent["scope"]), configuration=config)
+                area_sources = {source["camera_id"] for source in sources}
+            break
+    policies = activity_policies(config, document, area_sources=area_sources)
 
     def project():
         try:
@@ -303,6 +341,11 @@ async def activity_projection(*, request: Request, document: dict, get_store: Ca
             name=f"{sample.get('camera_name') or sample['camera_id']} · {sample.get('source_name') or sample['source_id']} · {sample['observed_at']}",
             image_href=f"{prefix}/api/vision/identities/observations/{quote(item['id'], safe='')}/image?activity_id={quote(document['id'], safe='')}" if item['has_image'] else None)
     return result
+
+
+def album_installation(auth: AuthRuntime) -> str:
+    namespace = auth.store.get_or_create_secret("vision_album_namespace")
+    return hashlib.sha256(namespace.encode()).hexdigest()
 
 
 def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
@@ -363,21 +406,64 @@ def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
                 }
         return item
 
+    def album_account(request: Request) -> str | None:
+        actor = _authorize(request)
+        context = request.state.auth_context
+        principal = context.principal
+        if principal.bypass or principal.role == "service":
+            return None
+        ingress_id = getattr(principal, "ingress_user_id", None)
+        if ingress_id is not None:
+            if not ingress_id:
+                return None
+            account = f"ingress:{ingress_id}"
+        elif not hasattr(principal, "ingress_user_id") and context.mode in {"ingress", "hybrid"}:
+            return None
+        elif request.app.state.auth.store.get_user_by_id(actor):
+            account = f"local:{actor}"
+        else:
+            return None
+        # A restored gallery must not link favorites across different installations.
+        return f"{album_installation(request.app.state.auth)}:{account}"
+
+    @router.put("/preferences/order")
+    def update_album_order(request: Request, body: AlbumOrder):
+        account = album_account(request)
+        if account is None:
+            raise HTTPException(403, "Personal account required")
+        store().set_album_order(account, body.order)
+        return {"order": body.order}
+
+    @router.put("/{identity_id}/favorite")
+    def update_favorite(request: Request, identity_id: Identifier, body: FavoritePreference):
+        account = album_account(request)
+        if account is None:
+            raise HTTPException(403, "Personal account required")
+        gallery = store()
+        try:
+            gallery.set_favorite(account, identity_id, body.favorite,
+                                 authorize_cameras=lambda cameras: _authorize(request, cameras=cameras))
+        except (KeyError, HTTPException):
+            raise HTTPException(404, "Profile unavailable") from None
+        return {"favorite": body.favorite}
+
     @router.get("")
     def identities(
         request: Request, species: Literal["person", "cat", "dog"] | None = None, search: str = ""
     ):
-        _authorize(request)
+        account = album_account(request)
         gallery = store()
+        order, favorites = gallery.album_preferences(account) if account else ("name", set())
         result = []
         for item in gallery.list_identities(species=species, search=search[:120]):
             try:
                 _authorize(request, cameras=gallery.camera_ids(identity_id=item["id"]))
             except HTTPException:
                 continue
-            result.append(item)
+            result.append({**item, "favorite": item["id"] in favorites})
         return {
             "identities": result,
+            "album": {"order": order, "personal": account is not None},
             "revision": gallery.revision,
             "permissions": {
                 "curate": can_curate(request),
@@ -501,6 +587,50 @@ def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
             project_observation(request, gallery, item) for item in page["observations"]
         ]
         return page
+
+    @router.get("/notifications/{notification_id}/group-summary")
+    def group_summary(request: Request, response: Response, notification_id: Identifier):
+        from toposync.runtime.notifications.access import NotificationAccess
+
+        _authorize(request)
+        access = NotificationAccess(request)
+        access.principal()
+        record = request.app.state.notifications.store.get(notification_id, read_filter=access)
+        missing = HTTPException(404, "Group summary unavailable", headers={"Cache-Control": "private, no-store"})
+        if record is None:
+            raise missing
+        payload = record.payload
+        data = payload.get("data")
+        subject = data.get("subject", payload.get("subject")) if isinstance(data, dict) else payload.get("subject")
+        rows = subject.get("members") if isinstance(subject, dict) and subject.get("type") == "group_event" else None
+        if not isinstance(rows, list) or not 0 < len(rows) <= 128:
+            raise missing
+        declared = subject.get("category_summary")
+        if declared is not None and (not isinstance(declared, dict) or declared.get("member_count") != len(rows)):
+            raise missing
+        members = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise missing
+            key, species = row.get("recognition_occurrence_id"), row.get("category")
+            if not isinstance(key, str) or not 0 < len(key) <= 512 or species not in ("person", "cat", "dog"):
+                raise missing
+            if members.setdefault(key, species) != species:
+                raise missing
+        camera_id = data.get("camera_id", payload.get("camera_id")) if isinstance(data, dict) else payload.get("camera_id")
+        if not isinstance(camera_id, str) or not camera_id:
+            raise missing
+        try:
+            summary = store().group_summary(members, camera_id, authorize_cameras=lambda cameras: _authorize(request, cameras=cameras))
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise missing from exc
+            raise
+        current = request.app.state.notifications.store.get(notification_id, read_filter=access)
+        if summary is None or current is None or current.updated_at != record.updated_at:
+            raise missing
+        response.headers["Cache-Control"] = "private, no-store"
+        return summary
 
     @router.get("/occurrences/{occurrence_id}/summary")
     def occurrence_summary(request: Request, response: Response, occurrence_id: str):

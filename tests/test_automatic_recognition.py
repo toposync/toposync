@@ -36,6 +36,7 @@ def test_recognition_policy_survives_removing_a_participant(excluded):
     value = activity()
     value.scope.excluded_camera_ids = excluded
     plan = plan_observation(intent=value, configuration=configuration())
+    assert plan["place_fingerprint"] == value.scope.place_fingerprint()
     graph = plan["graph"]
     producer = Pipeline(name="recognition", graph=graph)
     output = graph["meta"]["outputs"][0]

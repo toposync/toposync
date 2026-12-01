@@ -1,5 +1,12 @@
 const { test, expect } = require("@playwright/test");
 
+async function showNotificationCard(card, toggle) {
+  await expect(async () => {
+    if (!await card.isVisible() && await toggle.isVisible()) await toggle.click({ timeout: 500 });
+    await expect(card).toBeVisible({ timeout: 800 });
+  }).toPass({ timeout: 8000 });
+}
+
 test("choosing a namesake suggestion opens a draft tied to the reviewed visit", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
   const notification = { id: "suggestion-notice", type: "pipelines.event", title: "Visita com sugestões", priority: "high",
@@ -40,7 +47,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   const notice = page.getByRole("button", { name: /Visita com sugestões/ }).first();
   const toggle = page.locator(".notificationsToggleButton:visible");
   await expect(notice.or(toggle).first()).toBeVisible();
-  if (!await notice.isVisible()) await toggle.click();
+  await showNotificationCard(notice, toggle);
   await notice.click();
   const dialog = page.getByRole("dialog");
   if (!await dialog.isVisible()) await page.getByRole("button", { name: /detalhes da notifica/i }).click();
@@ -168,7 +175,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   await expect(dialog.locator(".identityVisitPhotos img")).toHaveAttribute("src", /earlier\/image$/);
   await suggestions.first().press("Enter");
   const compare = form.getByRole("button", { name: "Comparar fotos" });
-  await compare.press("Enter");
+  await expect(compare).toHaveAttribute("aria-expanded", "true");
   const selector = form.getByRole("combobox", { name: "Foto para comparar" });
   await selector.focus();
   earlierAvailable = false;
@@ -252,6 +259,31 @@ test("a card mounted in the background checks permission before displaying a clo
   expect(detailReads).toBe(0);
 });
 
+test("group cards use an authorized summary without opening member photos", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const notification = { id: "two-cats", updatedAt: new Date().toISOString(), type: "pipelines.event", title: "Dois gatos",
+    payload: { data: { subject: { type: "group_event", members: ["one", "two"].map(id => ({
+      recognition_occurrence_id: id, category: "cat",
+    })) } } } };
+  await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [notification], next_cursor: null } }));
+  let memberReads = 0;
+  page.on("request", request => {
+    if (/\/vision\/identities\/(occurrences|observations)\//.test(request.url())) memberReads++;
+  });
+  let ready = false;
+  await page.route("**/identities/notifications/two-cats/group-summary", route => {
+    if (!ready) { ready = true; return route.fulfill({ status: 404, json: {} }); }
+    return route.fulfill({ json: { names: ["Amora"], remaining: { cat: 1 }, closed: true } });
+  });
+  await page.goto("/#/main");
+  const card = page.getByRole("button", { name: /Dois gatos/ }).first();
+  const toggle = page.locator(".notificationsToggleButton:visible");
+  await expect(card.or(toggle).first()).toBeVisible();
+  await showNotificationCard(card, toggle);
+  await expect(card).toContainText("Amora · 1 gato por identificar");
+  expect(memberReads).toBe(0);
+});
+
 test("group review only edits a visible member whose visit matches the notification", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
   const members = Array.from({ length: 13 }, (_, i) => ({ recognition_occurrence_id: `member-${i + 1}`, category: "cat" }));
@@ -276,7 +308,7 @@ test("group review only edits a visible member whose visit matches the notificat
   const notice = page.getByRole("button", { name: /Gatos no jardim/ }).first();
   const toggle = page.locator(".notificationsToggleButton:visible");
   await expect(notice.or(toggle).first()).toBeVisible();
-  if (!await notice.isVisible()) await toggle.click();
+  await showNotificationCard(notice, toggle);
   await notice.click();
   const dialog = page.getByRole("dialog");
   if (!await dialog.isVisible()) await page.getByRole("button", { name: /detalhes da notifica/i }).click();

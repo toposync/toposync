@@ -118,7 +118,7 @@ def test_overlapping_distant_and_different_compositions_do_not_override_visual_i
     store.close()
 
 
-def test_spatial_snapshot_is_private_transport_data_and_does_not_multiply_evidence(monkeypatch):
+def test_spatial_snapshot_is_private_transport_data_and_does_not_multiply_evidence(monkeypatch, tmp_path):
     async def scenario():
         original = mapped().with_artifact(Artifact(name="main", data=np.zeros((128, 128, 3), dtype=np.uint8)))
         sample = evidence(occurrence_key(original), species="cat")
@@ -135,7 +135,13 @@ def test_spatial_snapshot_is_private_transport_data_and_does_not_multiply_eviden
         assert decoded["evidence"]["spatial_context"]["composition_id"] == "ground"
         assert "physical_bounds_unavailable" not in json.dumps(transported.payload)
         with_context = sample.model_copy(update={"spatial_context": spatial_context(original)})
-        assert sample.observation_id("test") == with_context.observation_id("test")
+        store = IdentityStore(tmp_path, scope="test")
+        try:
+            original_id = store.observe(sample, None).observation_id
+            assert store.observe(with_context, None).observation_id == original_id
+            assert len(store.observations()) == 1
+        finally:
+            store.close()
 
     asyncio.run(scenario())
 

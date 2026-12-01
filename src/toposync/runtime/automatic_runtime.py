@@ -318,6 +318,7 @@ class AutomaticController:
                                if item["key"] == "automatic." + original.id), None)
                 if output is None or "activity_observation" not in output["contract"].get("payload_keys", []):
                     raise ValueError("Recording requires the observation evidence contract")
+                place = plan.get("place_fingerprint")
                 effect = {
                     "operator": "core.record_occurrence",
                     "config": {
@@ -327,6 +328,7 @@ class AutomaticController:
                         "kind": original.capability,
                         "enrich": bool(plan.get("enrichment")),
                         "scope": {"camera_ids": cameras,
+                                  **({"place_fingerprint": place} if place else {}),
                                   "area_ids": [original.scope.area_id] if original.scope.area_id else [],
                                   "association_scope": (effective.condition.get("association") or {}).get("scope")},
                     },

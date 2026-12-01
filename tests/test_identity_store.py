@@ -1150,6 +1150,31 @@ def test_consistent_backup_restores_feedback_references_and_identity_in_fresh_di
         restored.close()
 
 
+def test_album_preferences_survive_restore_merge_and_undo_and_prune_only_obsolete_owners(store, tmp_path):
+    first = curate(store, "create", {"name": "Nina", "species": "cat"})["identity_id"]
+    second = curate(store, "create", {"name": "Lua", "species": "cat"})["identity_id"]
+    accounts = ["site:local:active", "site:ingress:individual", "site:local:removed", "old:local:active"]
+    for account in accounts:
+        store.set_album_order(account, "favorites_first")
+        store.set_favorite(account, first, True, authorize_cameras=lambda cameras: None)
+    backup = tmp_path / "album-backup"
+    store.backup_to(backup)
+    restored = IdentityStore.restore_backup(backup, tmp_path / "restored-album", scope=store.scope)
+    try:
+        merged = curate(restored, "merge", {"source_id": first, "target_id": second})
+        assert first not in {item["id"] for item in restored.list_identities()}
+        assert second not in restored.album_preferences(accounts[0])[1]
+        restored.undo(merged["operation_id"], expected_revision=restored.revision)
+        assert first in {item["id"] for item in restored.list_identities()}
+        restored.prune_album_preferences("site", lambda uid: uid == "active")
+        for account in accounts[:2]:
+            assert restored.album_preferences(account) == ("favorites_first", {first})
+        for account in accounts[2:]:
+            assert restored.album_preferences(account) == ("name", set())
+    finally:
+        restored.close()
+
+
 def test_backup_rejects_partial_wrong_scope_and_corrupt_encrypted_content(store, tmp_path):
     import hashlib
     import json
@@ -1768,3 +1793,83 @@ def test_missing_frame_after_photo_review_withholds_name_and_preserves_diagnosti
     stored = store.occurrence_details("visit-one")
     assert stored["decision"]["identity_id"] is None and stored["observations"][0]["identity_id"] == result["identity_id"]
     assert store.observe(evidence(capture="new", observed_at=3), policy()).identity_id is None
+
+
+def test_frame_replay_keys_survive_restart_and_erasure(tmp_path):
+    from toposync_ext_vision.identity.contracts import IdentitySpatialContext
+
+    def frame(sequence, token):
+        spatial = IdentitySpatialContext(status="unavailable", reason="physical_bounds_unavailable",
+            capture_instance="decoder", capture_sequence=sequence, capture_generation=1)
+        return evidence(capture=token).model_copy(update={"spatial_context": spatial})
+
+    gallery = IdentityStore(tmp_path, scope="test")
+    first = frame(10, "same-timestamp")
+    legacy = first.observation_id("test", legacy=True)
+    # Persist a pre-upgrade record under its original ID.
+    with pytest.MonkeyPatch.context() as patch:
+        original = type(first).observation_id
+        patch.setattr(type(first), "observation_id", lambda self, scope, **_: original(self, scope, legacy=True))
+        assert gallery.observe(first, None).observation_id == legacy
+    gallery._connection.execute("DROP TABLE observation_capture")
+    gallery.close()
+    gallery = IdentityStore(tmp_path, scope="test")
+    try:
+        assert gallery.observe(frame(10, "alternate-parent"), None).observation_id == legacy
+        newer = gallery.observe(frame(11, "same-timestamp"), None)
+        assert newer.observation_id != legacy and len(gallery.observations()) == 2
+        identity = curate(gallery, "identify", {"observation_ids": [legacy], "name": "Test", "species": "person"})
+        gallery.delete_identity(identity["identity_id"], expected_revision=gallery.revision)
+        gallery.observe(frame(10, "another-token"), None)
+        assert [item["id"] for item in gallery.observations()] == [newer.observation_id]
+    finally:
+        gallery.close()
+
+
+def test_idle_clustering_skips_embeddings_and_notices_expiry(store, monkeypatch):
+    from unittest.mock import Mock
+
+    p = policy("cat")
+    store.configure_retention(enabled=True, expected_revision=store.revision)
+    store.register_policy(p)
+    sample = store.observe(evidence("one", species="cat"), p)
+    assert store.cluster_pending()["processed"] == 1
+    plan = Mock(wraps=store._cluster_plan)
+    monkeypatch.setattr(store, "_cluster_plan", plan)
+    assert store.cluster_pending()["processed"] == 0
+    plan.assert_not_called()
+    store.observe(evidence("two", species="cat"), p)
+    assert store.cluster_pending()["processed"] == 2
+    store._connection.execute("UPDATE observation SET created_at=0 WHERE id=?", (sample.observation_id,))
+    assert store.cluster_pending()["processed"] == 1
+    assert plan.call_count == 2
+
+
+def test_restore_interrupted_copy_can_retry(tmp_path, store, monkeypatch):
+    import os
+    enroll(store)
+    backup, destination = tmp_path / "backup", tmp_path / "destination"
+    store.backup_to(backup)
+    def fail(_):
+        raise OSError("injected write failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail)
+        with pytest.raises(OSError, match="injected write"):
+            IdentityStore.restore_backup(backup, destination, scope=store.scope)
+    assert list(destination.iterdir()) == []
+    restored = IdentityStore.restore_backup(backup, destination, scope=store.scope)
+    try:
+        assert restored.list_identities() == store.list_identities()
+    finally:
+        restored.close()
+
+
+def test_restore_rejects_unreadable_activity_reference(tmp_path, store):
+    store.activity_authorized = lambda _: True
+    store.observe(evidence(), None, activity_reference={"occurrence_id": "activity"})
+    store._connection.execute("UPDATE activity_reference SET reference=?", (b"broken-record",))
+    backup, destination = tmp_path / "backup", tmp_path / "destination"
+    store.backup_to(backup)
+    with pytest.raises(IdentityConflict, match="backup"):
+        IdentityStore.restore_backup(backup, destination, scope=store.scope)
+    assert not destination.exists()

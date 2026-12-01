@@ -15,7 +15,7 @@ def saved_policy(client, value):
     client.portal.call(partial(client.app.state.config_store.save_config, config))
 
 
-def trio(client, *, third_camera='camera'):
+def trio(client, *, second_camera='camera', third_camera='camera'):
     history = client.app.state.notifications
     gallery = client.portal.call(partial(client.app.state.services.call, 'vision.identity.store'))
     gallery.register_policy(policy())
@@ -34,9 +34,9 @@ def trio(client, *, third_camera='camera'):
                   for index, vector in enumerate(vectors)]
     sources = []
     for index in range(3):
-        camera = third_camera if index == 2 else 'camera'
+        camera = ('camera', second_camera, third_camera)[index]
         value = contribution(f'open-{index}', objective_id='presence_garage', camera_id=camera, camera_name=camera.title(), source_id=camera + ':source',
-            scope={'camera_ids': sorted({'camera', third_camera}), 'area_ids': ['garage'] if third_camera != 'camera' else []}, participant_id=f'person-{index}', member_id=f'visit-{index}')
+            scope={'camera_ids': sorted({'camera', second_camera, third_camera}), 'area_ids': ['garage'] if third_camera != 'camera' else []}, participant_id=f'person-{index}', member_id=f'visit-{index}')
         sources.append(value)
         document = client.portal.call(partial(history.record_occurrence, value, retention_seconds=3600.0, request_notice=True))
     for index, value in enumerate(sources):
@@ -47,7 +47,8 @@ def trio(client, *, third_camera='camera'):
     for index, vector in enumerate(vectors):
         reference = {'occurrence_id': document['id'], 'privacy_revision': 1, 'observed_at': 10.0,
                      'evidence_id': f'open-{index}', 'participant_id': f'person-{index}'}
-        sample = evidence(f'private-visit-{index}', vector=vector, observed_at=10.0)
+        sample = evidence(f'private-visit-{index}', vector=vector, observed_at=10.0).model_copy(
+            update={'camera_id': sources[index].camera_id, 'source_id': sources[index].source_id})
         decision = gallery.observe(sample, policy(), activity_reference=reference)
         assert decision.identity_id == identities[index]
         document = client.portal.call(partial(history.enrich_occurrence, enrichment(document['id'],
@@ -56,7 +57,7 @@ def trio(client, *, third_camera='camera'):
     return history, gallery, document, identities
 
 
-@pytest.mark.parametrize('change', ['restart', 'remove', 'disable', 'recalibrate', 'revoke', 'illumination'])
+@pytest.mark.parametrize('change', ['restart', 'remove', 'disable', 'recalibrate', 'revoke', 'illumination', 'move_camera', 'exclude_camera'])
 def test_history_uses_current_saved_policy_without_new_capture(client, change):
     history, gallery, document, identities = trio(client)
     gallery.unregister_policies(None)
@@ -64,6 +65,10 @@ def test_history_uses_current_saved_policy_without_new_capture(client, change):
     state = config.settings.core['automatic']
     if change == 'remove':
         state['intents'] = []
+    elif change == 'move_camera':
+        state['intents'][0]['scope']['camera_ids'] = ['elsewhere']
+    elif change == 'exclude_camera':
+        state['intents'][0]['scope']['excluded_camera_ids'] = ['camera']
     elif change == 'revoke':
         state['denied_features'] = {'camera': ['recognition']}
     elif change == 'illumination':
@@ -123,7 +128,7 @@ def test_new_capture_does_not_replace_an_earlier_activitys_owned_decision(client
     original = gallery.decision('private-visit-0').observation_id
     vector = [1.] + [0.] * 15 if later_matches else [0., 0., 1.] + [0.] * 13
     later = history.occurrences.record(contribution('later', objective_id='second', participant_id='person-0',
-        observed_at=30, started_at=30), retention_seconds=3600).document
+        camera_id='camera', source_id='camera:source', scope={'camera_ids': ['camera']}, observed_at=30, started_at=30), retention_seconds=3600).document
     reference = {'occurrence_id': later['id'], 'privacy_revision': 1, 'evidence_id': 'later',
         'participant_id': 'person-0', 'observed_at': 30}
     gallery.observe(evidence('private-visit-0', capture='later', observed_at=30, vector=vector), policy(),
@@ -486,10 +491,44 @@ def test_manual_history_policy_follows_only_its_enrichment_branch():
         'schema_version': 2, 'nodes': nodes, 'edges': [edge('a', 'recognize_a'), edge('b', 'recognize_b'), edge('recognize_a', 'a')],
     })])
     document = {'objective_id': 'a', 'scope': {'camera_ids': ['camera']}}
-    assert len(activity_policies(config, document)) == 1
+    assert len(activity_policies(config, document)["camera"]) == 1
     config.pipelines[0].graph['edges'] = [edge('b', 'recognize_b')]
-    assert activity_policies(config, document) == {}
+    assert activity_policies(config, document)["camera"] == {}
     # Different calibration on a connected branch fails closed; unrelated branches do not.
     nodes[-1]['config'] = {'enabled': True, 'policies': [policy(automatic=False).model_dump()]}
     config.pipelines[0].graph['edges'] = [edge('a', 'recognize_a'), edge('a', 'disconnected')]
-    assert activity_policies(config, document) == {}
+    assert activity_policies(config, document)["camera"] == {}
+
+
+@pytest.mark.parametrize("kind", ["image_region", "physical_area"])
+def test_history_checks_recorded_place_and_each_camera(kind):
+    from toposync.runtime.automatic import AutomaticScope
+    from toposync.runtime.config_store import AppConfig
+    from toposync_ext_vision.identity.api import activity_policies
+
+    place = {"region": {"x": 0.5}} if kind == "image_region" else {"composition_id": "house", "area_id": "porch"}
+    scope = AutomaticScope(kind=kind, camera_ids=["camera"] if kind == "image_region" else [], **place)
+    config = AppConfig()
+    config.settings.core["automatic"] = {"intents": [{"id": "who", "scope": scope.model_dump(),
+        "capability": "vision.recognition", "consents": ["recognition"],
+        "condition": {"resource_parameters": {"policies": [policy().model_dump()]}}}]}
+    doc = {"objective_id": "who", "scope": {"camera_ids": ["camera", "other"], "place_fingerprint": scope.place_fingerprint()}}
+    result = activity_policies(config, doc, area_sources=["camera"])
+    assert result["camera"] and not result["other"]
+    doc["scope"]["place_fingerprint"] = "old-place"
+    assert not any(activity_policies(config, doc, area_sources=["camera"]).values())
+
+
+def test_changing_camera_only_removes_automatic_names_outside_the_current_scope(client):
+    _, gallery, doc, identities = trio(client, second_camera="garage")
+    def participants():
+        values = client.get("/api/activity/" + doc["id"]).json()["occurrence"]["participants"]
+        return [values[f"person-{index}"]["identification"]["status"] for index in range(3)]
+    assert participants() == ["recognized", "unknown", "unknown"]
+    config = client.portal.call(client.app.state.config_store.get_config).model_copy(deep=True)
+    config.settings.core["automatic"]["intents"][0]["scope"]["camera_ids"] = ["garage"]
+    client.portal.call(partial(client.app.state.config_store.save_config, config))
+    assert participants() == ["unknown", "recognized", "unknown"]
+    curate(gallery, "assign", {"identity_id": identities[0],
+        "observation_ids": [gallery.decision("private-visit-0").observation_id]})
+    assert participants()[0] == "recognized"

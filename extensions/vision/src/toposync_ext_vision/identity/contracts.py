@@ -103,12 +103,16 @@ class IdentityEvidence(BaseModel):
             raise ValueError("only real usable embeddings can become references")
         return self
 
-    def observation_id(self, scope: str) -> str:
-        # O mesmo quadro/indivíduo em dois ramos tem a mesma procedência.
+    def observation_id(self, scope: str, *, legacy: bool = False) -> str:
+        capture = self.capture_id
+        frame = self.spatial_context
+        if (not legacy and frame and frame.capture_instance and frame.capture_generation is not None
+                and frame.capture_sequence is not None):
+            capture = [self.camera_id, frame.capture_instance, frame.capture_generation, frame.capture_sequence]
         key = [
             scope,
             self.source_id,
-            self.capture_id,
+            capture,
             self.occurrence_id,
             self.species,
             self.embedding_space,

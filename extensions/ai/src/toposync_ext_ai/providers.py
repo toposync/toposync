@@ -489,7 +489,7 @@ class OllamaProvider:
         return self._attach_condition_meta(result)
 
     async def generate_json(self, *, messages: list[dict[str, Any]]) -> dict[str, Any]:
-        return await self._chat_json(image=None, messages=messages)
+        return await self._chat_json(image=None, messages=messages, trust_env=False)
 
     async def list_models(self) -> list[dict[str, Any]]:
         try:
@@ -552,7 +552,7 @@ class OllamaProvider:
                         yield item
 
     async def _chat_json(self, *, image: Any, messages: list[dict[str, Any]],
-                         encoded_images: list[EncodedImage] | None = None,
+                         encoded_images: list[EncodedImage] | None = None, trust_env: bool = True,
                          response_schema: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
             import httpx
@@ -586,7 +586,7 @@ class OllamaProvider:
         base_url = self._provider.host.rstrip("/")
         timeout = httpx.Timeout(float(self._profile.timeout_seconds), connect=5.0)
         options = {"transport": BoundedVisualTransport()} if response_schema is not None else {}
-        async with httpx.AsyncClient(timeout=timeout, **options) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=trust_env, **options) as client:
             version_response = await client.get(f"{base_url}/api/version")
             version_response.raise_for_status()
             version = str(version_response.json().get("version", "")).split("-")[0].split(".")

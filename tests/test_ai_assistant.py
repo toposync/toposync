@@ -94,6 +94,34 @@ def test_assistant_validates_existing_operator_and_reference_changes():
         validate_proposal(before, {"graph": {**graph, "nodes": [{**graph["nodes"][0], "config": {"frames": "invalid"}}]}}, compiler)
 
 
+def test_local_history_text_uses_direct_transport(monkeypatch):
+    import httpx
+    from toposync_ext_ai.providers import OllamaProvider
+    from toposync_ext_ai.settings import AiProfileConfig, AiProviderConfig
+
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.path)
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "0.34.4"})
+        return httpx.Response(200, json={
+            "done": True, "done_reason": "stop", "message": {"content": '{"citations":[]}'},
+        })
+
+    original = httpx.AsyncClient
+
+    def direct_client(**options):
+        assert options.get("trust_env") is False
+        return original(**options, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(httpx, "AsyncClient", direct_client)
+    provider = OllamaProvider(AiProviderConfig(id="local"), AiProfileConfig(id="local"))
+    result = asyncio.run(provider.generate_json(messages=[{"role": "user", "content": "fixture"}]))
+    assert result == {"citations": []}
+    assert requests == ["/api/version", "/api/chat"]
+
+
 @pytest.mark.parametrize("visual", [False, True])
 def test_local_json_disables_unbounded_thinking(monkeypatch, visual):
     import json

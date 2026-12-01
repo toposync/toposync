@@ -274,14 +274,24 @@ test("valid data keeps body, feet and target separate without changing input", (
   assert.equal(humanObservationPayloadPaths.length, 16);
 });
 
-test("publication expiry is exact, capped, independent of updatedAt and shortened by foot evidence", () => {
+test("publication expiry is exact, capped, independent of updatedAt and isolated per foot", () => {
   const input = notification();
   input.updatedAt = new Date().toISOString();
   assert.equal(read(input, 1000749).state, "current");
   assert.equal(read(input, 1000750).state, "expired");
   assert.equal(read(input, 999999).reason, "capture_clock_skew");
   input.payload.data.spatial.person_ground.feet.left.valid_for_seconds = 0.1;
-  assert.equal(read(input, 1000100).state, "expired");
+  const session = reader();
+  assert.ok(session(input, 1000099).left.position);
+  for (const now of [1000100, 1000101]) {
+    const model = session(input, now);
+    assert.equal(model.state, "current");
+    assert.equal(model.left.position, null);
+    assert.ok(model.right.position && model.body.position && model.gestures.length);
+  }
+  input.payload.data.spatial.person_ground.feet.left.valid_for_seconds = 1;
+  assert.equal(session(input, 1000102).left.position, null);
+  assert.equal(session(input, 1000750).state, "expired");
 });
 
 test("duplicate updates, clock rollback and renewed same-capture timestamps do not revive expired data", () => {
@@ -291,6 +301,16 @@ test("duplicate updates, clock rollback and renewed same-capture timestamps do n
   assert.equal(session(input, 1000300).state, "expired");
   input.payload.data.capture_evidence.published_at = 1000.7;
   assert.equal(session(input, 1000750).state, "expired");
+});
+
+test("a different notification cannot close a current observation", () => {
+  const input = notification(), session = reader();
+  assert.equal(session(input, 1000000).state, "current");
+  const foreign = notification();
+  foreign.id = "unrelated";
+  foreign.payload.lifecycle = "close";
+  assert.equal(session(foreign, 1001000).reason, "notification_identity_changed");
+  assert.equal(session(input, 1000010).state, "current");
 });
 
 test("CLOSE hides before inspecting data and cannot be reversed by late updates", () => {
@@ -1015,4 +1035,19 @@ test("missing source pixels explain the preview order only on the current observ
     runtime.clock.now = 1000751;
     assert.ok(!detail().includes(hint));
   }
+});
+
+test("gesture and camera-bound preview remain readable when joint storage is off", () => {
+  const value = pairedNotification();
+  delete value.payload.data.vision.poses;
+  const model = read(value, 1000000);
+  assert.equal(model.state, "current");
+  assert.ok(model.gestures.length);
+  assert.equal(model.pose2D.length, 0);
+  const { readHumanObservationImage } = loadModules().load("humanObservationImage");
+  assert.equal(readHumanObservationImage(value, model, 1000000).points.length, 0);
+  value.ephemeralImage.sourceStreamId = "another-camera-stream";
+  assert.equal(readHumanObservationImage(value, model, 1000000), null);
+  value.payload.data.vision.gestures.actor_subject_id = "another-actor";
+  assert.equal(read(value, 1000000).state, "unavailable");
 });

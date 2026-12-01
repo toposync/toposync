@@ -16,10 +16,23 @@ from toposync_ext_vision.pipelines.schemas import VisionTrackConfig
 from toposync_ext_vision.processing.tasks.event_assembler import TrackEventAssembler, _EventState
 
 
-def test_tracker_parent_frame_survives_notify_projection_and_uncalibrated_reader():
+def read_notification(notification, assertions):
     root = Path(__file__).resolve().parents[1]
     if not shutil.which("node") or not (root / "node_modules/typescript").is_dir():
         pytest.skip("Cross-language contract requires the existing frontend dependencies")
+    script = """
+const fs = require('node:fs'), vm = require('node:vm'), ts = require('typescript');
+const source = fs.readFileSync('extensions/cameras/ui/src/notifications/humanObservation.ts', 'utf8');
+const context = {exports:{}};
+vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText, context);
+const notification = JSON.parse(fs.readFileSync(0,'utf8'));
+""" + assertions
+    result = subprocess.run(["node", "-e", script], input=json.dumps(notification), text=True,
+                            capture_output=True, cwd=root, check=True)
+    return json.loads(result.stdout)
+
+
+def test_tracker_parent_frame_survives_notify_projection_and_uncalibrated_reader():
     source = Packet.create(
         stream_id="camera-source", lifecycle=Lifecycle.UPDATE,
         payload={
@@ -54,22 +67,65 @@ def test_tracker_parent_frame_survives_notify_projection_and_uncalibrated_reader
         PipelineRuntimeDependencies(notifications_upsert=upsert))
     asyncio.run(notify.process_packet(child, SimpleNamespace(pipeline_name="fixture", node_id="notify")))
     notification = {"id": "notification", "type": emitted[0]["type"], "title": "Fixture", "payload": emitted[0]["payload"]}
-    script = """
-const fs = require('node:fs'), vm = require('node:vm'), ts = require('typescript');
-const source = fs.readFileSync('extensions/cameras/ui/src/notifications/humanObservation.ts', 'utf8');
-const context = {exports:{}};
-vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText, context);
-const notification = JSON.parse(fs.readFileSync(0,'utf8'));
+    models = read_notification(notification, """
 const good = context.exports.readHumanObservation(notification, 1000100);
 notification.payload.parent_packet_id = 'unrelated-frame';
 const bad = context.exports.readHumanObservation(notification, 1000100);
 process.stdout.write(JSON.stringify({good,bad}));
-"""
-    result = subprocess.run(["node", "-e", script], input=json.dumps(notification), text=True,
-                            capture_output=True, cwd=root, check=True)
-    models = json.loads(result.stdout)
+""")
     assert models["good"]["state"] == "current"
     assert models["good"]["actor"] == "actor-a"
     assert models["good"]["pose2D"][0]["name"] == "left_wrist"
     assert models["good"]["body"]["position"] is None
     assert models["bad"]["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("record_joints", [False, True])
+def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(tmp_path, record_joints):
+    from toposync.runtime.notifications.runtime import NotificationsRuntime
+    from test_vision_gestures import packet, runtime
+
+    async def scenario():
+        store = NotificationsRuntime(data_dir=tmp_path)
+        ids = set()
+
+        async def upsert(**kwargs):
+            record = await store.upsert(**kwargs)
+            ids.add(record["id"])
+            return record
+
+        paths = ["subject", "camera_id", "source_stream_id", "capture_evidence",
+                 "vision.pose_frame_packet_id", "vision.pose_media_ts", "vision.gestures"]
+        if record_joints:
+            paths.append("vision.poses")
+        notify = NotifyRuntime({"notification_type": "com.toposync.cameras.human_observation",
+            "dedupe_by_occurrence": True, "include_payload_paths": paths, "historical_evidence_paths": ["vision.gestures.episode_history"],
+            "update_interval_seconds": 0}, PipelineRuntimeDependencies(notifications_upsert=upsert))
+        gesture = runtime(output_mode="annotate")
+        for instant, kind, lifecycle in [(0, "raised", Lifecycle.OPEN), (.1, "raised", Lifecycle.UPDATE),
+                                         (.2, "raised", Lifecycle.UPDATE), (.3, "raised", Lifecycle.CLOSE)]:
+            source = packet(instant, kind, lifecycle=lifecycle)
+            source.payload["vision"]["poses"][0]["coordinate_storage_probe"] = "joint-probe-18493"
+            for annotated in await gesture.process_packet(source, None):
+                await notify.process_packet(annotated, SimpleNamespace(pipeline_name="fixture", node_id="notify"))
+        assert len(ids) == 1
+        reopened = NotificationsRuntime(data_dir=tmp_path)
+        saved = await reopened.get(ids.pop())
+        assert saved["payload"]["lifecycle"] == "close"
+        summary = saved["payload"]["data"]["historical_evidence"]["vision"]["gestures"]["episode_history"]
+        assert summary["actor_subject_id"] == "person:1"
+        assert any(item["name"] == "hand_raised" and item["side"] == "left"
+                   and item["started_at"] == 0 and item["ended_at"] == .2 for item in summary["episodes"])
+        rendered = read_notification(saved, """
+const history = context.exports.readHumanGestureHistory(notification);
+notification.payload.access_scope.camera_ids = ['other-camera'];
+const foreign = context.exports.readHumanGestureHistory(notification);
+process.stdout.write(JSON.stringify({history,foreign}));
+""")
+        assert any(item["name"] == "hand_raised" and item["actor"] == "person:1" and item["ended"] == .2
+                   for item in rendered["history"])
+        assert rendered["foreign"] == []
+        files = list((tmp_path / "notifications").glob("notifications.sqlite3*"))
+        assert files and any(b"joint-probe-18493" in file.read_bytes() for file in files) == record_joints
+
+    asyncio.run(scenario())

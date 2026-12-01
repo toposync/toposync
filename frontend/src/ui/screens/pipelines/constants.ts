@@ -141,8 +141,10 @@ export const PIPELINE_OPERATOR_RECIPES = [
       { operatorId: "vision.gesture_recognize", defaultsOverride: { output_mode: "annotate" } },
       { operatorId: "core.notify", defaultsOverride: {
         notification_type: "com.toposync.cameras.human_observation",
-        realtime: true, include_ephemeral_image: true, update_interval_seconds: 0,
-        include_payload_paths: ["subject", "camera_id", "source_stream_id", "capture_evidence", "vision.poses", "vision.pose_media_ts", "vision.pose_frame_packet_id", "vision.gestures"],
+        realtime: true, include_ephemeral_image: false, update_interval_seconds: 0,
+        dedupe_by_occurrence: true,
+        historical_evidence_paths: ["vision.gestures.episode_history"],
+        include_payload_paths: ["subject", "camera_id", "source_stream_id", "capture_evidence", "vision.pose_media_ts", "vision.pose_frame_packet_id", "vision.gestures"],
       } },
     ],
   },

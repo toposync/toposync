@@ -1859,7 +1859,9 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
       ) : normalizedPathname.startsWith("/settings/pipelines") ? (
         <PipelinesScreen
           onClose={closeSettingsChild}
-          onOpenProcessingServers={openProcessingServersSettings}
+          onOpenProcessingServers={serverId => serverId
+            ? navigate("/settings/processing-servers?" + new URLSearchParams({ server: serverId }))
+            : openProcessingServersSettings()}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           reviewPanels={Object.values(pipelineReviewPanels)}
           assistants={Object.values(settingsPanelsById).filter(panel => panel.pipelineAssistant)}

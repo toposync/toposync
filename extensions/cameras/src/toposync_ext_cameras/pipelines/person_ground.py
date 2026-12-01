@@ -713,6 +713,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             "status": "estimated" if body_position is not None else "unavailable",
             "calibration_digest": camera.calibration_digest,
             "map_revision": camera_record.get("map_revision"),
+            "body_valid_for_seconds": self.config.maximum_history_seconds,
             "valid_for_seconds": min(
                 [self.config.maximum_history_seconds]
                 + [

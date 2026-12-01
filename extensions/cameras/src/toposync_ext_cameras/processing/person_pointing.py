@@ -107,6 +107,7 @@ def _fit_pose(
         raise ValueError("torso_image_evidence_required")
     rotation = np.asarray(camera.world_to_camera)
     blocks, values, supports = [], [], []
+    support_sides = []
     for name, point in points.items():
         ray = image_ray_camera(camera.lens, tuple(images[name]))
         perpendicular = np.eye(3) - np.outer(ray, ray)
@@ -132,6 +133,7 @@ def _fit_pose(
         blocks.append(np.column_stack((np.eye(3), midpoint)))
         values.append(rotation @ (support - camera.camera_center))
         supports.append((midpoint, support, radius))
+        support_sides.append(side)
     if not supports:
         raise ValueError("current_stationary_metric_support_required")
     # API returns rank and singular values, which are checked explicitly:
@@ -195,6 +197,7 @@ def _fit_pose(
         "root_camera_meters": translation.tolist(),
         "maximum_reprojection_error": max(errors),
         "support_count": len(supports),
+        "support_sides": support_sides,
         "origin_uncertainty_meters": origin_radius,
         "assumptions": [
             "model_camera_axes_correct",

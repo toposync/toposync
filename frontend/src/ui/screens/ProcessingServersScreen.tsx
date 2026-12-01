@@ -510,6 +510,8 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [servers, setServers] = useState<ProcessingServer[]>([]);
+  const requestedServer = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("server") : null;
+  const selectedServerId = servers.find(server => server.id === requestedServer)?.id;
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverModalTarget, setServerModalTarget] = useState<ProcessingServer | null>(null);
   const [serverStatusById, setServerStatusById] = useState<Record<string, ProcessingServerStatus>>({});
@@ -587,6 +589,12 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
       setServerTestingById((prev) => ({ ...prev, [sid]: false }));
     }
   }, []);
+
+  useEffect(() => {
+    if (!selectedServerId) return;
+    document.getElementById("processing-server-" + selectedServerId)?.focus();
+    void handleTestServer(selectedServerId);
+  }, [selectedServerId, handleTestServer]);
 
   const handleStartLocalBuild = useCallback(
     async (serverId: string, item: VisionDetectionCatalogItem) => {
@@ -787,7 +795,7 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                 ? formatMetricSummary(originMetrics.jobsBySourceKind, (key, total) => formatSourceMetric(key, total, t))
                 : "";
               return (
-                <div key={server.id} className={["pipelinesServerRow", server.id === "local" ? "isBuiltIn" : ""].filter(Boolean).join(" ")}>
+                <div key={server.id} id={"processing-server-" + server.id} tabIndex={-1} className={["pipelinesServerRow", server.id === "local" ? "isBuiltIn" : ""].filter(Boolean).join(" ")}>
                   <div className="pipelinesServerMain">
                     <div className="pipelinesServerId">
                       {server.id}
@@ -904,7 +912,7 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                     {localBuilder?.lastJob?.error ? <div className="errorText processingServerInlineIssue">{localBuilder.lastJob.error}</div> : null}
                     {visionCatalog || customCatalog.length ? <details
                       className="processingServerDetails"
-                      open={[...(visionCatalog?.items || []), ...customCatalog].some((item) => {
+                      open={server.id === selectedServerId || [...(visionCatalog?.items || []), ...customCatalog].some((item) => {
                         const status = String(item.installJob?.status || "");
                         return isActiveInstallStatus(status) || status === "failed";
                       })}

@@ -133,6 +133,7 @@ class _Actor:
     capture: _CaptureSample
     packet: Packet
     gestures: dict[str, _Gesture] = field(default_factory=dict)
+    episodes: dict[str, dict] = field(default_factory=dict)
     interrupted_gestures: set[str] = field(default_factory=set)
     previous_shoulder_span: float = 0.0
     wrist_patches: dict[str, WristPatch] = field(default_factory=dict)
@@ -276,6 +277,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             "camera_id": key[0],
             "source_stream_id": key[1],
             "frame_ts": timestamp,
+            "frame_packet_id": _mapping(packet.payload.get("vision")).get("pose_frame_packet_id") or packet.packet_id,
             "coordinate_basis": "body_relative_2d",
             "side_evidence": side_evidence or {
                 side: {"status": "unknown", "reason": reason} for side in ("left", "right")
@@ -290,6 +292,12 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 for name in sorted(candidates)
             ],
         }
+        if actor and actor.episodes:
+            # One latest confirmed episode per class and side; never retain images or landmarks.
+            result["episode_history"] = {
+                "actor_subject_id": key[2], "camera_id": key[0], "source_stream_id": key[1],
+                "episodes": [dict(value) for value in actor.episodes.values()],
+            }
         freshness = resolve_frame_freshness(packet)
         result["frame_freshness"] = {
             "age_seconds": freshness.age_seconds,
@@ -355,6 +363,8 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         outputs = []
         timestamp = actor.last_timestamp if timestamp is None else timestamp
         for name, gesture in actor.gestures.items():
+            if gesture.event_id and name in actor.episodes:
+                actor.episodes[name]["ended_at"] = timestamp
             if gesture.event_id and self._config.output_mode == "events":
                 outputs.append(
                     self._event(actor, name, gesture, Lifecycle.CLOSE, reason, timestamp)
@@ -676,6 +686,8 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                             timestamp,
                         )
                     )
+                if name in actor.episodes:
+                    actor.episodes[name]["ended_at"] = timestamp
                 gesture.event_id = ""
                 gesture.started_at = None
                 gesture.losing_since = None
@@ -694,6 +706,10 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 ):
                     gesture.started_at = gesture.candidate_since
                     gesture.event_id = f"gesture:{uuid.uuid4().hex}"
+                    if self._config.output_mode == "annotate":
+                        label, _, side = name.partition(":")
+                        actor.episodes[name] = {"name": label, "side": side or "both",
+                            "event_id": gesture.event_id, "started_at": gesture.started_at, "ended_at": None}
                     if self._config.output_mode == "events":
                         outputs.append(
                             self._event(
@@ -771,7 +787,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 for remaining in list(self._actors.values()):
                     outputs.extend(self._retire(remaining, "closed_subject_capacity_reached"))
             if not partial_close:
-                await annotate(None, status="unknown", reason=reason)
+                await annotate(actor, status="unknown", reason=reason)
             return outputs
         if not key[1] or not key[2]:
             await annotate(None, status="unknown", reason="actor_identity_missing")
@@ -833,6 +849,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 outputs.extend(self._retire(actor, reason, annotation_lifecycle=None))
                 # Keep a bounded watermark for rejection, without joint/event history.
                 if reason == "out_of_order_frame":
+                    actor.episodes.clear()
                     self._actors[key] = actor
             await annotate(None, status="unknown", reason=reason, timestamp=timestamp)
             return outputs

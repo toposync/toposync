@@ -1003,6 +1003,12 @@ export function CameraGroundMappingModal({
       setMessage("Use “Marcar ponto de ajuste” ou “Marcar ponto de conferência” e então escolha um marco no chão da imagem.");
       return;
     }
+    markImagePoint(image);
+  }
+
+  function markImagePoint(image: PendingImagePoint): void {
+    const active = selectedView;
+    if (!active || pointEditingBlockedRef.current || snapshotState !== "ready" || !isMarkingImage) return;
     const activeFitCount = active.projection_model.correspondences.filter((point) => point.role === "fit").length;
     const activeCheckCount = active.projection_model.correspondences.filter((point) => point.role === "check").length;
     if (activeFitCount >= REQUIRED_FIT_POINTS && activeCheckCount >= REQUIRED_CHECK_POINTS) {
@@ -1013,7 +1019,7 @@ export function CameraGroundMappingModal({
     }
     setPendingImage(image);
     setIsMarkingImage(false);
-    setMessage("Agora clique no mesmo marco na planta.");
+    setMessage("Indique o mesmo marco na planta por clique ou coordenadas.");
   }
 
   function onImagePointerMove(event: React.PointerEvent<HTMLElement>): void {
@@ -1249,6 +1255,27 @@ export function CameraGroundMappingModal({
             </div>
           </div>
         </section>
+
+        {(isMarkingImage || pendingImage) && !pointEditingBlocked && <form key={pendingImage ? "world" : "image"}
+          className="rowWrap" aria-label={pendingImage ? "Coordenadas na planta" : "Coordenadas na imagem"}
+          onSubmit={event => {
+            event.preventDefault();
+            const fields = event.currentTarget.elements;
+            const first = (fields.namedItem("first") as HTMLInputElement).valueAsNumber;
+            const second = (fields.namedItem("second") as HTMLInputElement).valueAsNumber;
+            if (!Number.isFinite(first) || !Number.isFinite(second)) return;
+            if (pendingImage) addWorldPoint({ x: first, z: second });
+            else if ([first, second].every(value => value >= 0 && value <= 1)) markImagePoint({ x: first, y: second });
+          }}>
+          <label>{pendingImage ? "X na planta (m)" : "Horizontal na imagem (0 à esquerda, 1 à direita)"}
+            <input autoFocus required type="number" name="first" step="any" min={pendingImage ? undefined : 0} max={pendingImage ? undefined : 1} /></label>
+          <label>{pendingImage ? "Z na planta (m)" : "Vertical na imagem (0 no topo, 1 na base)"}
+            <input required type="number" name="second" step="any" min={pendingImage ? undefined : 0} max={pendingImage ? undefined : 1} /></label>
+          <button type="submit">{pendingImage ? "Salvar par" : "Confirmar ponto na imagem"}</button>
+          <button type="button" onClick={() => {
+            setPendingImage(null); setIsMarkingImage(false); setMessage("Marcação cancelada.");
+          }}>Cancelar marcação</button>
+        </form>}
 
         {points.length ? <div className="cardMeta" style={{ paddingInline: 2 }}><strong>Ajustar:</strong> arraste qualquer marcador numerado na imagem ou na planta. O rascunho salva sozinho e Desfazer reverte o movimento.</div> : null}
 

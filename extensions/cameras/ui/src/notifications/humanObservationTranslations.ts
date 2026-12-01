@@ -2,6 +2,9 @@ import type { TranslationBundle } from "@toposync/plugin-api";
 
 export const humanObservationTranslations: TranslationBundle = {
   en: {
+    "ext.cameras.human.episodes": "Last confirmed episodes by gesture and side (media time)",
+    "ext.cameras.human.end_unknown": "End not recorded",
+    "ext.cameras.human.observe": "Observe pose and gestures",
     "ext.cameras.human.title": "Human observation — conditional estimates",
     "ext.cameras.human.current": "Recent evidence",
     "ext.cameras.human.closed": "Observation closed",
@@ -80,6 +83,8 @@ export const humanObservationTranslations: TranslationBundle = {
     "ext.cameras.human.pointing_reason_candidate_without_central_hit": "One entity remains possible within the pointing uncertainty. The central ray has no recorded hit on it within range.",
     "ext.cameras.human.pointing_reason_no_supported_target": "No mapped entity was found in the pointing direction within range.",
     "ext.cameras.human.pointing_reason_multiple_entities_in_uncertainty_cone": "Several mapped entities could be the target.",
+    "ext.cameras.human.pointing_reason_pointing_gesture_required": "Waiting for a current pointing gesture from one arm.",
+    "ext.cameras.human.pointing_reason_target_dwell_pending": "The arm must keep pointing at the same target for 0.3 seconds.",
     "ext.cameras.human.pointing_reason_pointing_arm_alongside_body": "The extended arm is alongside the body. Select an arm to inspect pointing near the hip.",
     "ext.cameras.human.pointing_reason_map_geometry_incomplete": "The map lacks usable geometry to resolve the target.",
     "ext.cameras.human.pointing_reason_intent_and_accuracy_not_confirmed": "The central ray intersects one candidate.",
@@ -104,6 +109,9 @@ export const humanObservationTranslations: TranslationBundle = {
     "ext.cameras.human.clock": "Freshness uses source publication time (maximum 750 ms), not verified exposure time. Updates never renew the same capture.",
   },
   "pt-BR": {
+    "ext.cameras.human.episodes": "Últimos episódios confirmados por gesto e lado (tempo do vídeo)",
+    "ext.cameras.human.end_unknown": "Fim ainda sem registro",
+    "ext.cameras.human.observe": "Observar pose e gestos",
     "ext.cameras.human.title": "Observação humana — estimativas condicionais",
     "ext.cameras.human.current": "Evidência recente",
     "ext.cameras.human.closed": "Observação encerrada",
@@ -182,6 +190,8 @@ export const humanObservationTranslations: TranslationBundle = {
     "ext.cameras.human.pointing_reason_candidate_without_central_hit": "Uma entidade continua possível pela incerteza do apontamento. O raio central não registrou interseção com ela dentro do alcance.",
     "ext.cameras.human.pointing_reason_no_supported_target": "Nenhuma entidade do mapa foi encontrada na direção do apontamento dentro do alcance.",
     "ext.cameras.human.pointing_reason_multiple_entities_in_uncertainty_cone": "Várias entidades do mapa podem ser o alvo.",
+    "ext.cameras.human.pointing_reason_pointing_gesture_required": "Aguardando um gesto de apontar atual de um único braço.",
+    "ext.cameras.human.pointing_reason_target_dwell_pending": "O braço precisa continuar apontando para o mesmo alvo por 0,3 segundo.",
     "ext.cameras.human.pointing_reason_pointing_arm_alongside_body": "O braço estendido está junto ao corpo. Selecione um braço para examinar um apontamento próximo ao quadril.",
     "ext.cameras.human.pointing_reason_map_geometry_incomplete": "Faltam dados de geometria no mapa para identificar o alvo.",
     "ext.cameras.human.pointing_reason_intent_and_accuracy_not_confirmed": "O raio central intercepta uma entidade candidata.",

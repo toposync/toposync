@@ -17,10 +17,10 @@ import "@xyflow/react/dist/style.css";
 import "./topology.css";
 
 import type { CamerasIndexResponse, GraphRuntimeInfo, PipelineAlert, PipelineOperatorDefinition } from "../../../../util/api";
-import { getProcessingServerStatus } from "../../../../util/api";
+import { getComposition, getProcessingServerStatus } from "../../../../util/api";
 import { i18n } from "../../../../util/i18n";
-import { buildGraphFromInteractiveSteps, buildInteractiveStepsFromGraph, createInteractiveStep, prettyOperatorDescription, prettyOperatorName } from "../utils";
-import { PIPELINE_OPERATOR_RECIPES } from "../constants";
+import { isRecord, buildGraphFromInteractiveSteps, buildInteractiveStepsFromGraph, createInteractiveStep, prettyOperatorDescription, prettyOperatorName } from "../utils";
+import { PIPELINE_OPERATOR_RECIPES, type PipelineOperatorRecipeStep } from "../constants";
 import { readTaskCatalog } from "../editor/panels/VisionPanels";
 import { selectHumanMotionModels } from "../editor/panels/visionCatalogSelection";
 import type { SelectOption, TelemetryFieldInspectorRequest } from "../types";
@@ -53,6 +53,8 @@ const NODE_HEIGHT = 112;
 const EDGE_INSERT_THRESHOLD = 72;
 
 type Props = {
+  suggestHumanMotion?: boolean;
+  cameraCompositionId?: string;
   pipelineName: string;
   graph: unknown;
   graphText: string;
@@ -130,6 +132,8 @@ function TopologyInternalsUpdater({ nodes }: { nodes: TopologyNode[] }): null {
 }
 
 export function TopologyView({
+  suggestHumanMotion,
+  cameraCompositionId,
   pipelineName,
   graph,
   graphText,
@@ -157,8 +161,15 @@ export function TopologyView({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [operatorQuery, setOperatorQuery] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [estimateHands, setEstimateHands] = useState(false);
+  const [spatialObservation, setSpatialObservation] = useState(false);
   const [preparingHumanMotion, setPreparingHumanMotion] = useState(false);
   const [humanMotionNeedsModels, setHumanMotionNeedsModels] = useState(false);
+  const catalogRequest = useRef<AbortController | null>(null);
+  const [catalogRetryServer, setCatalogRetryServer] = useState<string | null>(null);
+  const normalizeSearch = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const showHumanRecipe = normalizeSearch([t("core.ui.pipelines.recipe_name.vision.observe_human_motion"),
+    t("core.ui.pipelines.human_motion.search_terms")].join(" ")).includes(normalizeSearch(operatorQuery));
   const presetContext = useRef({ graph, processingServerId, editable });
   presetContext.current = { graph, processingServerId, editable };
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<TopologyNode, TopologyEdge> | null>(null);
@@ -296,52 +307,118 @@ export function TopologyView({
     [onChangeGraph, t],
   );
 
+  useEffect(() => {
+    setPreparingHumanMotion(false);
+    setSpatialObservation(false);
+    setEstimateHands(false);
+    setHumanMotionNeedsModels(false);
+    setCatalogRetryServer(null);
+    setActionError(null);
+    return () => { catalogRequest.current?.abort(); catalogRequest.current = null; };
+  }, [processingServerId, pipelineName]);
+
   const prepareHumanMotion = async () => {
-    if (!canEdit || preparingHumanMotion) return;
+    if (!canEdit || catalogRequest.current) return;
     const snapshot = presetContext.current;
     const parsed = buildInteractiveStepsFromGraph(snapshot.graph, operatorsById);
     if (parsed.warning || parsed.steps.length > 1 || (parsed.steps.length === 1 && parsed.steps[0].operatorId !== "camera.source")) {
       setActionError(t("core.ui.pipelines.human_motion.new_flow"));
       return;
     }
+    const request = new AbortController();
+    catalogRequest.current = request;
+    setCatalogRetryServer(null);
     setPreparingHumanMotion(true);
     setHumanMotionNeedsModels(false);
     setPaletteOpen(false);
     setActionError(t("core.ui.pipelines.human_motion.checking"));
     try {
-      const response = await getProcessingServerStatus(snapshot.processingServerId);
+      const response = await getProcessingServerStatus(snapshot.processingServerId, { signal: request.signal });
       const current = presetContext.current;
-      if (!current.editable || current.graph !== snapshot.graph || current.processingServerId !== snapshot.processingServerId) return;
+      if (request.signal.aborted || !current.editable || current.graph !== snapshot.graph || current.processingServerId !== snapshot.processingServerId) return;
+      const detection = readTaskCatalog(response.status, "detection"), pose = readTaskCatalog(response.status, "pose");
+      if (!response.ok || !detection || !pose) throw new Error("Catalog unavailable");
       const models = selectHumanMotionModels({
         serverId: current.processingServerId, responseServerId: snapshot.processingServerId, responseOk: response.ok,
-        detection: readTaskCatalog(response.status, "detection")?.items ?? null,
-        pose: readTaskCatalog(response.status, "pose")?.items ?? null,
+        detection: detection.items, pose: spatialObservation ? pose.items.filter(item => item.modelId === "mediapipe_pose_33") : pose.items,
       });
       if (!models) {
         setHumanMotionNeedsModels(true);
-        setActionError(t("core.ui.pipelines.human_motion.models_required", { server: processingServerId }));
+        const invalid = [...detection.items.filter(item => item.classesSource === "coco80"),
+          ...pose.items.filter(item => item.modelId === "mediapipe_pose_33" || (!spatialObservation && item.modelId === "rtmpose_halpe26"))]
+          .find(item => item.artifactExists && item.availability === "incompatible");
+        const reason = invalid ? "repair_required" : spatialObservation ? "metric_models_required" : "models_required";
+        setActionError(t("core.ui.pipelines.human_motion." + reason, { server: processingServerId, model: invalid?.displayName ?? "" }));
         return;
       }
       const recipe = PIPELINE_OPERATOR_RECIPES.find(item => item.id === "recipe.vision.observe_human_motion")!;
       const steps = [...parsed.steps];
       const used = new Set(steps.map(step => step.nodeId));
+      const recipeSteps: PipelineOperatorRecipeStep[] = [];
       for (const item of recipe.steps) {
+        if (spatialObservation && item.operatorId === "vision.gesture_recognize") {
+          let composition: string | undefined;
+          try { composition = cameraCompositionId || (await getComposition()).id; }
+          catch { /* Report a composition-specific error below. */ }
+          if (request.signal.aborted || presetContext.current.graph !== snapshot.graph || !presetContext.current.editable) return;
+          if (!composition) { setActionError(t("core.ui.pipelines.human_motion.composition_required")); return; }
+          recipeSteps.push({ operatorId: "camera.person_ground_estimate", defaultsOverride: {
+            complete_hidden_feet: true, mapping: { composition_id: composition, ptz_state_fetch: { enabled: false } },
+          } });
+        }
+        if (spatialObservation && item.operatorId === "core.notify") recipeSteps.push({
+          operatorId: "camera.pointing_target", defaultsOverride: { arm: "gesture" },
+        });
+        recipeSteps.push(item);
+      }
+      for (const item of recipeSteps) {
         if (item.operatorId === "camera.source" && steps.length) continue;
         const operator = operatorsById[item.operatorId];
-        if (!operator) throw new Error("Operator unavailable");
+        if (!operator) {
+          setActionError(t("core.ui.pipelines.human_motion.operator_unavailable", { operator: item.operatorId }));
+          return;
+        }
         const config: Record<string, unknown> = { ...operator.defaults, ...item.defaultsOverride };
         if (item.operatorId === "vision.detect") config.model_id = models.detection;
-        if (item.operatorId === "vision.pose_estimate") config.model_id = models.pose;
-        if (item.operatorId === "core.notify") config.title = t(recipe.labelKey);
+        if (item.operatorId === "vision.pose_estimate") {
+          config.model_id = models.pose;
+          config.estimate_hands = estimateHands;
+        }
+        if (item.operatorId === "core.notify") {
+          config.title = t(recipe.labelKey);
+          if (spatialObservation && Array.isArray(config.include_payload_paths)) {
+            config.include_payload_paths = [...config.include_payload_paths, "spatial.person_ground", "spatial.pointing",
+              "spatial.camera.status", "spatial.camera.frame_packet_id", "spatial.camera.camera_id",
+              "spatial.camera.composition_id", "spatial.camera.physical_view_id", "spatial.camera.geometry.calibration_digest"];
+          }
+        }
         steps.push(createInteractiveStep(item.operatorId, config, used));
       }
       const result = buildGraphFromInteractiveSteps(steps, operatorsById, snapshot.graph);
-      if (!result.graph || result.error) throw new Error(result.error || "Invalid recipe");
+      if (!result.graph || result.error) {
+        setActionError(result.error || t("core.ui.pipelines.human_motion.new_flow"));
+        return;
+      }
+      // Tracking fans one frame out into several subjects. A global latest-only queue drops siblings.
+      const trackIndex = steps.findIndex(step => step.operatorId === "vision.track");
+      const subjectNodes = new Set(steps.slice(trackIndex).map(step => step.nodeId));
+      for (const edge of Array.isArray(result.graph.edges) ? result.graph.edges : []) {
+        if (isRecord(edge) && isRecord(edge.from) && subjectNodes.has(String(edge.from.node))) {
+          edge.queue = { ...(isRecord(edge.queue) ? edge.queue : {}), max_items: 16, drop_policy: "keyed_latest_only" };
+        }
+      }
       commitGraphResult({ ok: true, graph: result.graph, nodeId: steps[0].nodeId });
       setPaletteOpen(false);
     } catch {
+      if (request.signal.aborted || presetContext.current.processingServerId !== snapshot.processingServerId || presetContext.current.graph !== snapshot.graph || !presetContext.current.editable) return;
+      setCatalogRetryServer(snapshot.processingServerId);
       setActionError(t("core.ui.pipelines.human_motion.catalog_failed", { server: processingServerId }));
-    } finally { setPreparingHumanMotion(false); }
+    } finally {
+      if (catalogRequest.current === request) {
+        catalogRequest.current = null;
+        setPreparingHumanMotion(false);
+      }
+    }
   };
 
   const undoLastEdit = useCallback(() => {
@@ -657,6 +734,8 @@ export function TopologyView({
               t("core.ui.pipelines.topology.not_validated", {}, "Not validated")
             )}
           </span>
+          {suggestHumanMotion && canEdit && nodes.length === 1 && <button type="button" className="pillButton" disabled={preparingHumanMotion}
+            onClick={() => { setOperatorQuery(t("core.ui.pipelines.recipe_name.vision.observe_human_motion")); setPaletteOpen(true); }}>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</button>}
           <button className="pillButton" type="button" disabled={!canEdit} onClick={() => setPaletteOpen((prev) => !prev)}>
             <i className="fa-solid fa-plus" aria-hidden="true" />
             {t("core.ui.pipelines.topology.add_node", {}, "Add node")}
@@ -717,7 +796,12 @@ export function TopologyView({
                 onChange={(event) => setOperatorQuery(event.target.value)}
               />
               <div className="pipelineTopologyPaletteList">
-                {!operatorQuery.trim() || /pose|gest|motion/i.test(operatorQuery) ? <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
+                {showHumanRecipe && <label><input type="checkbox" checked={estimateHands}
+                  onChange={event => setEstimateHands(event.target.checked)} />{t("core.ui.pipelines.panels.pose.estimate_hands")}</label>}
+                {showHumanRecipe && operatorsById["camera.person_ground_estimate"] && operatorsById["camera.pointing_target"] &&
+                  <label><input type="checkbox" checked={spatialObservation} onChange={event => setSpatialObservation(event.target.checked)} />
+                    {t("core.ui.pipelines.human_motion.include_map")}</label>}
+                {showHumanRecipe ? <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
                   <strong>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</strong>
                   <span>{t(preparingHumanMotion ? "core.ui.pipelines.human_motion.checking" : "core.ui.pipelines.recipe_description.vision.observe_human_motion")}</span>
                 </button> : null}
@@ -739,7 +823,7 @@ export function TopologyView({
                     </button>
                   );
                 })}
-                {filteredOperatorOptions.length === 0 ? (
+                {filteredOperatorOptions.length === 0 && !showHumanRecipe ? (
                   <div className="pipelineTopologyPaletteEmpty">
                     {t("core.ui.pipelines.topology.no_operators", {}, "No operators found.")}
                   </div>
@@ -749,6 +833,8 @@ export function TopologyView({
           ) : null}
           {actionError || validationError ? (
             <div className="pipelineTopologyActionError" role="status">{actionError || validationError}
+              {catalogRetryServer === processingServerId && actionError === t("core.ui.pipelines.human_motion.catalog_failed", { server: processingServerId })
+                && <button type="button" className="pillButton" onClick={() => void prepareHumanMotion()}>{t("core.ui.pipelines.human_motion.retry")}</button>}
               {humanMotionNeedsModels && onOpenProcessingServers ? <button type="button" className="pillButton" onClick={onOpenProcessingServers}>{t("core.ui.pipelines.human_motion.prepare_models")}</button> : null}
             </div>
           ) : null}

@@ -7,10 +7,10 @@ Recurso experimental, composto por operadores de visão e câmera. Estimativas n
 Para começar com pose e gestos de imagem, crie um fluxo desativado e escolha
 **Adicionar nó → Observar pose e gestos**. O preset consulta os modelos instalados
 no servidor selecionado e prepara câmera, detecção contínua, pose, acompanhamento,
-gestos e notificação com imagem efêmera. Escolha a câmera na primeira etapa.
+gestos e notificação textual. Escolha a câmera na primeira etapa ou abra **Observar pose e gestos** nas propriedades de um elemento de câmera para criar o fluxo já vinculado. A prévia de imagem e o registro das coordenadas têm controles separados na etapa de notificação.
 Se faltar detector compatível ou pose, o rascunho permanece intacto e o editor
 oferece preparar os modelos. Também é possível partir somente de uma etapa de câmera.
-Este preset não adiciona calibração, localização métrica ou atuação física.
+Para uma vista calibrada, selecione **Incluir e registrar corpo, pés e alvos apontados no mapa calibrado** antes de aplicar o preset. Ele usa MediaPipe Pose 33, vincula o estimador à composição e acrescenta hipóteses de pé oculto. A seleção de alvo usa o braço de um único gesto de apontar confirmado. O raio precisa intersectar a mesma entidade durante 0,3 segundo. Uma mudança de episódio, vista ou revisão do mapa reinicia essa confirmação. Sem a calibração correspondente, os componentes espaciais informam o motivo da indisponibilidade. As filas após o rastreador conservam a última atualização de cada pessoa.
 
 No editor de fluxos, escolha o servidor de processamento antes de preparar os modelos. Adicione as etapas nesta ordem:
 
@@ -47,6 +47,8 @@ Vincule a câmera a um elemento da composição. Nas propriedades do elemento, a
 Informe parâmetros medidos da lente da fonte e resolução correspondentes. Os valores `fx/cx` são divididos por largura menos um; `fy/cy`, por altura menos um. Coeficientes de distorção são adimensionais e devem ser preenchidos, inclusive zeros medidos. Identidade permite o mapeamento plano legado, mas não fornece intrínsecos métricos. Dimensões sugeridas pela configuração da fonte não comprovam a resolução de uma calibração medida.
 
 A imagem precisa ter sido decodificada pelo navegador e pertencer à fonte e vista atuais. Resoluções divergentes bloqueiam marcação e ativação; o editor mostra as dimensões observadas sem redimensionar intrínsecos automaticamente. Corrija a fonte ou informe a calibração correspondente. Alterar parâmetros invalida a solução anterior.
+
+A marcação aceita clique ou teclado. Após **Marcar**, informe a posição horizontal e vertical da imagem entre 0 e 1, confirme e indique X e Z em metros na planta. **Salvar par** usa a mesma correspondência da marcação por clique.
 
 Use ao menos seis pontos de ajuste no chão e dois pontos independentes de conferência. Pontos da imagem e do mapa precisam representar o mesmo lugar físico; não marque correspondências arbitrárias para obter estado pronto. Não extrapole além do domínio validado. Câmeras móveis exigem evidência de vista compatível no instante da imagem.
 
@@ -181,7 +183,7 @@ Corpo e pés no mapa não dependem de adicionar o operador de apontamento ou de 
 
 Esse transporte é opt-in e persiste metadados na notificação; não grava pixels nem cria referência de imagem. O renderer precisa verificar identidade, instante e validade dos campos antes de desenhar. A aparência de uma notificação não demonstra a precisão do estimador.
 
-Ao selecionar `vision.poses` em `include_payload_paths`, a notificação grava as coordenadas das articulações no SQLite durante a observação. O fechamento substitui os dados exibidos, mas coordenadas anteriores podem permanecer no arquivo do banco e no diário de escrita (WAL). Para registrar apenas o gesto, selecione explicitamente `vision.gestures` e os campos de identificação necessários, omitindo `vision.poses` e seu caminho pai `vision`. A opção de imagem efêmera controla os pixels separadamente.
+Ao selecionar `vision.poses` em `include_payload_paths`, a notificação grava as coordenadas das articulações no SQLite durante a observação. O fechamento substitui os dados exibidos, mas coordenadas anteriores podem permanecer no arquivo do banco e no diário de escrita (WAL). O preset novo registra o gesto e conserva o último episódio confirmado de cada classe e lado, com início e encerramento quando observado, inclusive ao reabrir o histórico. Cada pé tem validade própria e o apontamento expira junto com o apoio que sustenta a geometria. Para configurar manualmente o registro de gestos, selecione `vision.gestures` e os campos de identificação necessários, omitindo `vision.poses` e seu caminho pai `vision`. A opção de imagem efêmera controla os pixels separadamente.
 
 A duração de uma notificação de pipeline é o intervalo recebido **até a última atualização publicada**, não um relógio que continua contando sem novos frames. `event.started_ts`, `ts` e `duration_seconds` mantêm a linha temporal do episódio; `time_basis` distingue mídia de fallback em `packet_created_at`. Valores de mídia não são datas Unix, mesmo quando sua magnitude se parece com uma data. Amostras atrasadas não reduzem a duração; fechamento sem frame, shutdown e recuperação após reinício não acrescentam tempo sem evidência. O runtime considera também amostras suprimidas por deduplicação ou intervalo ao publicar o fechamento. Mudança conhecida de domínio, instância ou geração da captura torna a duração indisponível (`duration_status: clock_changed`); não soma relógios distintos. Sem metadados de época, não é possível distinguir um seek não declarado de uma amostra atrasada. Datas civis `createdAt` e `updatedAt` continuam separadas para histórico e ordenação operacional. Registros antigos sem base temporal explícita não são extrapolados pelo relógio do navegador.
 
@@ -283,7 +285,7 @@ Testes sintéticos validam contratos e matemática, não acurácia em pessoas re
 
 ### Evidência de mão para acenos
 
-A opção **Estimar mãos para reconhecer acenos** (`estimate_hands`) vem desligada. Para ativá-la, abra o nó **Estimar pose** no editor do pipeline e marque a opção. O painel consulta o servidor de processamento selecionado para esse nó.
+A opção **Estimar mãos para reconhecer acenos** (`estimate_hands`) vem desligada. Marque-a ao criar o fluxo em **Observar pose e gestos** ou abra o nó **Estimar pose** para alterá-la depois. O painel consulta o servidor de processamento selecionado para esse nó.
 
 1. Clique em **Instalar** para cada modelo que falta, **MediaPipe Palm Detection** e **MediaPipe Hand 21**. Aguarde o estado **pronto** nos dois.
 2. Se o painel oferecer **Reinstalar** para um arquivo inválido, acione esse botão e aguarde **pronto**. O reparo substitui o arquivo no servidor selecionado.

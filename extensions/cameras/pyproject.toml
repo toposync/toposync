@@ -1,12 +1,12 @@
 [project]
 name = "toposync-ext-cameras"
-version = "0.11.0"
+version = "0.12.0.dev0"
 description = "Toposync first-party extension: RTSP cameras and camera pipeline operators."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["toposync-core>=0.11.0", "numpy>=1.26", "opencv-python-headless>=4.10", "pillow>=10,<13", "scipy>=1.13,<2"]
+dependencies = ["toposync-core>=0.12.0.dev0", "numpy>=1.26", "opencv-python-headless>=4.10", "pillow>=10,<13", "scipy>=1.13,<2"]
 
 [project.optional-dependencies]
 transcription = ["faster-whisper>=1.2,<2"]

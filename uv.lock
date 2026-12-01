@@ -1789,11 +1789,11 @@ name = "onnxruntime-directml"
 version = "1.24.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "flatbuffers" },
-    { name = "numpy" },
-    { name = "packaging" },
-    { name = "protobuf" },
-    { name = "sympy" },
+    { name = "flatbuffers", marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
+    { name = "numpy", marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
+    { name = "packaging", marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
+    { name = "protobuf", marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
+    { name = "sympy", marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/be/90/99566dc6398028e7691a5b12720fd85f757a0901818b84599d28abb3f085/onnxruntime_directml-1.24.4-cp311-cp311-win_amd64.whl", hash = "sha256:96642a787e5a6f33bf043521c0f06eb1eb663f6b830e5862a2026d03f9c90543", size = 25106000, upload-time = "2026-03-17T21:47:15.438Z" },
@@ -1807,10 +1807,10 @@ name = "onnxruntime-gpu"
 version = "1.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "flatbuffers" },
-    { name = "numpy" },
-    { name = "packaging" },
-    { name = "protobuf" },
+    { name = "flatbuffers", marker = "sys_platform != 'darwin'" },
+    { name = "numpy", marker = "sys_platform != 'darwin'" },
+    { name = "packaging", marker = "sys_platform != 'darwin'" },
+    { name = "protobuf", marker = "sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ea/71/b225bd559a718f6cefb058d4f4c4c95e556543f47d4be0e81819681ac347/onnxruntime_gpu-1.30.0-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:4fbf0c5d7b5fb99266c2e8a802e3e64af68bdc383e0f3c7349b985f1087eedaa", size = 246658419, upload-time = "2026-09-10T16:12:59.168Z" },
@@ -2737,7 +2737,7 @@ name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mpmath" },
+    { name = "mpmath", marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [
@@ -2826,7 +2826,7 @@ wheels = [
 
 [[package]]
 name = "toposync-core"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -2903,7 +2903,7 @@ extensions = [
 
 [[package]]
 name = "toposync-ext-ai"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/ai" }
 dependencies = [
     { name = "httpx" },
@@ -2917,12 +2917,12 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "litellm", specifier = ">=1.74,<2" },
     { name = "pillow", specifier = ">=10,<13" },
-    { name = "toposync-core", specifier = ">=0.11.0" },
+    { name = "toposync-core", specifier = ">=0.12.0.dev0" },
 ]
 
 [[package]]
 name = "toposync-ext-cameras"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/cameras" }
 dependencies = [
     { name = "numpy" },
@@ -2944,24 +2944,24 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = ">=4.10" },
     { name = "pillow", specifier = ">=10,<13" },
     { name = "scipy", specifier = ">=1.13,<2" },
-    { name = "toposync-core", specifier = ">=0.11.0" },
+    { name = "toposync-core", specifier = ">=0.12.0.dev0" },
 ]
 provides-extras = ["transcription"]
 
 [[package]]
 name = "toposync-ext-cinematic"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/cinematic" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.12.0.dev0" }]
 
 [[package]]
 name = "toposync-ext-home-assistant"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/home_assistant" }
 dependencies = [
     { name = "httpx" },
@@ -2972,35 +2972,35 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
-    { name = "toposync-core", specifier = ">=0.11.0" },
+    { name = "toposync-core", specifier = ">=0.12.0.dev0" },
     { name = "websockets", specifier = ">=12.0" },
 ]
 
 [[package]]
 name = "toposync-ext-images"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/images" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.12.0.dev0" }]
 
 [[package]]
 name = "toposync-ext-models"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/models" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.12.0.dev0" }]
 
 [[package]]
 name = "toposync-ext-ptz-attention"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/ptz_attention" }
 dependencies = [
     { name = "toposync-core" },
@@ -3009,24 +3009,24 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "toposync-core", specifier = ">=0.11.0" },
-    { name = "toposync-ext-cameras", specifier = ">=0.11.0" },
+    { name = "toposync-core", specifier = ">=0.12.0.dev0" },
+    { name = "toposync-ext-cameras", specifier = ">=0.12.0.dev0" },
 ]
 
 [[package]]
 name = "toposync-ext-spatial-video"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/spatial_video" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.12.0.dev0" }]
 
 [[package]]
 name = "toposync-ext-streaming"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/streaming" }
 dependencies = [
     { name = "numpy" },
@@ -3039,24 +3039,24 @@ dependencies = [
 requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = ">=4.10" },
-    { name = "toposync-core", specifier = ">=0.11.0" },
+    { name = "toposync-core", specifier = ">=0.12.0.dev0" },
     { name = "websockets", specifier = ">=12.0" },
 ]
 
 [[package]]
 name = "toposync-ext-structural"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/structural" }
 dependencies = [
     { name = "toposync-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "toposync-core", specifier = ">=0.11.0" }]
+requires-dist = [{ name = "toposync-core", specifier = ">=0.12.0.dev0" }]
 
 [[package]]
 name = "toposync-ext-vision"
-version = "0.11.0"
+version = "0.12.0.dev0"
 source = { editable = "extensions/vision" }
 dependencies = [
     { name = "cryptography" },
@@ -3084,8 +3084,8 @@ requires-dist = [
     { name = "pillow", specifier = ">=10,<13" },
     { name = "safetensors", specifier = ">=0.4,<1" },
     { name = "tokenizers", specifier = ">=0.22,<1" },
-    { name = "toposync-core", specifier = ">=0.11.0" },
-    { name = "toposync-ext-cameras", specifier = ">=0.11.0" },
+    { name = "toposync-core", specifier = ">=0.12.0.dev0" },
+    { name = "toposync-ext-cameras", specifier = ">=0.12.0.dev0" },
 ]
 
 [[package]]

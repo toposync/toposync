@@ -1,12 +1,12 @@
 [project]
 name = "toposync-ext-cinematic"
-version = "0.11.0"
+version = "0.12.0.dev0"
 description = "Toposync first-party extension: cinematic event-directed camera transmission."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["toposync-core>=0.11.0"]
+dependencies = ["toposync-core>=0.12.0.dev0"]
 
 [project.entry-points."toposync.extensions"]
 cinematic = "toposync_ext_cinematic.plugin:CinematicExtension"

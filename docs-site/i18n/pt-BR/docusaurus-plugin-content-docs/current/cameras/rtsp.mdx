@@ -108,3 +108,23 @@ alcançável pelo container ou runtime do add-on, não `localhost`.
 
 Comece com um stream de menor resolução e valide [Live viewing](live-viewing.mdx)
 antes de adicionar visão ou pipelines de processamento.
+
+## Relay externo e controle da câmera {/* #external-relay-and-camera-control */}
+
+A URL da fonte pode apontar à câmera ou a um relay externo, por exemplo
+`rtsp://relay.example:8554/entrada`. Escolha **Ler a URL configurada** para consumir
+esse endereço sem ingestão gerenciada pelo Toposync. **Centralizar** acrescenta
+o serviço de ingestão do Toposync; não significa que a entrada já venha de um
+relay. A mudança é deliberada e afeta apenas a fonte selecionada.
+
+Mantenha controle e eventos ONVIF no endereço original da câmera. Não use o
+endereço do relay como ONVIF nem deduza o perfil pelo nome. Para uma relação
+verificada entre relay e perfil, use o
+[vínculo explícito de perfil ONVIF](onvif-resources.mdx). Valide novamente quando
+endereço ou perfil mudar. Não anuncie um novo fluxo H.264 como JPEG somente
+porque um perfil antigo continha esse metadado.
+
+Use conta dedicada por consumidor, nomes estáveis e verifique vídeo e áudio
+separadamente em cada consumidor. Dentro de um contêiner, `localhost` indica
+esse contêiner, não outro serviço nem o host. Consumir uma URL válida não exige
+reconfigurar Frigate, Scrypted, Home Assistant ou o relay externo.

@@ -343,6 +343,21 @@ class HttpProcessingTransport:
             error_prefix="Processing vision model retry failed",
         )
 
+    async def cleanup_vision_builder(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post_json(
+            "/api/processing/vision/models/builder/cleanup",
+            payload,
+            error_prefix="Processing vision builder cleanup failed",
+        )
+
+    async def probe_vision_runtime(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post_json(
+            "/api/processing/vision/runtime/probe",
+            payload,
+            error_prefix="Processing vision runtime probe failed",
+            timeout_s=max(self._timeout_s, 120.0),
+        )
+
     async def upload_vision_model_artifact(
         self,
         *,

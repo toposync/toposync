@@ -659,7 +659,15 @@ class _PublisherRuntime:
         for encoder in sorted(self._quarantined_encoders):
             if encoder in _HARDWARE_H264_ENCODERS:
                 return (await self._encoder_store.state_for(encoder)).as_dict()
-        return {"state": "candidate", "reason": None, "until_unix": None}
+        reason = None
+        if codec == _CPU_H264_ENCODER:
+            if self._effective_encoder_mode() == "cpu" or not self._config.encoding.prefer_hardware:
+                reason = "cpu_selected"
+            elif str(self._config.encoding.video_codec or "").strip().lower() == _CPU_H264_ENCODER:
+                reason = "cpu_codec_requested"
+            else:
+                reason = "no_suitable_hardware_encoder"
+        return {"state": "candidate", "reason": reason, "until_unix": None}
 
     def _resolve_latency_profile(self) -> tuple[str, str]:
         profile = str(self._config.encoding.latency_profile or "normal").strip().lower()
@@ -712,6 +720,7 @@ class PublisherManager:
         self._ffmpeg_source: str | None = None
         self._ffmpeg_last_probe_error: str | None = None
         self._ffmpeg_supported_encoders: set[str] = set()
+        self._ffmpeg_encoder_probes: list[dict[str, Any]] = []
         self._ffmpeg_version = str(ffmpeg_version or FFMPEG_VERSION).strip() or FFMPEG_VERSION
         self._data_dir = Path(data_dir)
         self._logger = logger or LOGGER
@@ -745,10 +754,12 @@ class PublisherManager:
         if self._ffmpeg_path is None:
             self._ffmpeg_last_probe_error = resolved.error
             self._ffmpeg_supported_encoders.clear()
+            self._ffmpeg_encoder_probes.clear()
             return None
 
         self._ffmpeg_last_probe_error = None
-        self._ffmpeg_supported_encoders = _probe_ffmpeg_encoders(self._ffmpeg_path, logger=self._logger)
+        self._ffmpeg_encoder_probes = _probe_ffmpeg_encoders(self._ffmpeg_path, logger=self._logger)
+        self._ffmpeg_supported_encoders = {item["encoder"] for item in self._ffmpeg_encoder_probes if item["usable"]}
         return self._ffmpeg_path
 
     async def start_publisher(
@@ -915,6 +926,7 @@ class PublisherManager:
             "ffmpeg_path": self._ffmpeg_path,
             "ffmpeg_source": self._ffmpeg_source,
             "supported_encoders": sorted(self._ffmpeg_supported_encoders),
+            "probes": self._ffmpeg_encoder_probes,
             "policy": self._encoder_policy_snapshot(),
             "states": list(state_snapshot.get("states") or []),
             "outputs": [
@@ -1006,19 +1018,21 @@ def _split_output_key(value: str) -> tuple[str, str]:
     return left, right
 
 
-def _probe_ffmpeg_encoders(path: str, *, logger: logging.Logger) -> set[str]:
+def _probe_ffmpeg_encoders(path: str, *, logger: logging.Logger) -> list[dict[str, Any]]:
     announced = _probe_ffmpeg_announced_encoders(path, logger=logger)
-    candidates = [
-        encoder for encoder in _AUTO_H264_ENCODER_CANDIDATES if not announced or encoder in announced
-    ]
-    if not announced:
-        candidates = [_CPU_H264_ENCODER]
-
-    usable: set[str] = set()
-    for encoder in candidates:
-        if _probe_ffmpeg_encoder_runtime(path, encoder, logger=logger):
-            usable.add(encoder)
-    return usable
+    results: list[dict[str, Any]] = []
+    for encoder in _AUTO_H264_ENCODER_CANDIDATES:
+        tested = encoder in announced or (not announced and encoder == _CPU_H264_ENCODER)
+        error = _probe_ffmpeg_encoder_runtime(path, encoder, logger=logger) if tested else "encoder_not_advertised"
+        results.append({
+            "encoder": encoder,
+            "advertised": encoder in announced,
+            "tested": tested,
+            "usable": tested and error is None,
+            "error": error,
+            "checked_at_unix": time.time(),
+        })
+    return results
 
 
 def _probe_ffmpeg_announced_encoders(path: str, *, logger: logging.Logger) -> set[str]:
@@ -1062,7 +1076,7 @@ def _probe_ffmpeg_announced_encoders(path: str, *, logger: logging.Logger) -> se
     return encoders
 
 
-def _probe_ffmpeg_encoder_runtime(path: str, encoder: str, *, logger: logging.Logger) -> bool:
+def _probe_ffmpeg_encoder_runtime(path: str, encoder: str, *, logger: logging.Logger) -> str | None:
     args = _ffmpeg_encoder_runtime_probe_args(path, encoder)
     try:
         completed = subprocess.run(
@@ -1073,20 +1087,21 @@ def _probe_ffmpeg_encoder_runtime(path: str, encoder: str, *, logger: logging.Lo
             timeout=_ENCODER_RUNTIME_PROBE_TIMEOUT_S,
         )
     except Exception as exc:
-        logger.info("FFmpeg encoder '%s' failed runtime capability probe: %s", encoder, exc)
-        return False
+        error = _sanitize_log_line(str(exc)) or type(exc).__name__
+        logger.info("FFmpeg encoder '%s' failed runtime capability probe: %s", encoder, error)
+        return error
 
     if completed.returncode == 0:
-        return True
+        return None
 
-    detail = _summarize_process_output(completed.stdout, completed.stderr)
+    detail = _sanitize_log_line(" · ".join((completed.stderr or completed.stdout or "").splitlines()[-4:]))
     suffix = f": {detail}" if detail else ""
     logger.info(
         "FFmpeg encoder '%s' is advertised but not usable at runtime%s",
         encoder,
         suffix,
     )
-    return False
+    return detail or f"FFmpeg exited with code {completed.returncode}"
 
 
 def _ffmpeg_encoder_runtime_probe_args(path: str, encoder: str) -> list[str]:
@@ -1099,7 +1114,8 @@ def _ffmpeg_encoder_runtime_probe_args(path: str, encoder: str) -> list[str]:
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=64x64:rate=1",
+        # Tiny frames can fail hardware minimum dimensions despite a usable encoder.
+        "testsrc2=size=320x240:rate=1",
         "-frames:v",
         "1",
         "-an",

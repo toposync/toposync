@@ -38,18 +38,38 @@ Create a deployment directory and a Compose file:
 ```yaml title="docker-compose.yml"
 services:
   toposync:
-    image: ghcr.io/toposync/toposync:0.11.0
+    image: ${TOPOSYNC_IMAGE:?Set TOPOSYNC_IMAGE in .env}
     ports:
       - "${TOPOSYNC_PORT:-8000}:8000"
     volumes:
-      - ${TOPOSYNC_DATA_VOLUME:-./toposync-data}:/data
+      - type: bind
+        source: ${TOPOSYNC_DATA_VOLUME:?Set an absolute data directory in .env}
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      TOPOSYNC_DATA_DIR: /data
     restart: unless-stopped
+```
+
+In the same directory, save the image, port, and absolute path in `.env`. Create the directory once; for an existing installation, use the path confirmed by `docker inspect`.
+
+```dotenv title=".env"
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.11.0
+TOPOSYNC_PORT=8000
+TOPOSYNC_DATA_VOLUME=/srv/toposync/data
+```
+
+```bash
+mkdir -p /srv/toposync/data
+unset TOPOSYNC_IMAGE TOPOSYNC_PORT TOPOSYNC_DATA_VOLUME
+docker compose --env-file .env config
 ```
 
 Start Toposync:
 
 ```bash
-docker compose up -d
+docker compose --env-file .env up -d
 ```
 
 If you are using the repository checkout, the root `docker-compose.yml` already
@@ -58,7 +78,7 @@ uses the same public image by default.
 By default:
 
 - public port: `8000`;
-- data directory on the host: `./toposync-data`;
+- data directory on the host: the absolute path saved in `.env`;
 - data directory in the container: `/data`.
 
 ## How to run
@@ -66,7 +86,7 @@ By default:
 Start:
 
 ```bash
-docker compose up -d
+docker compose --env-file .env up -d
 ```
 
 Stop:
@@ -81,17 +101,7 @@ View logs:
 docker compose logs -f toposync
 ```
 
-Change the public port:
-
-```bash
-TOPOSYNC_PORT=8080 docker compose up -d
-```
-
-Change the data directory:
-
-```bash
-TOPOSYNC_DATA_VOLUME=/path/to/toposync-data docker compose up -d
-```
+To change the port, edit `TOPOSYNC_PORT` in `.env` and recreate the service. To move data, follow [Backup, migration, and recovery](../reference/backup-recovery.mdx); pointing at an empty directory starts another instance. Exported shell variables override `.env`: unset stale values before operating.
 
 ## How to access
 
@@ -138,15 +148,17 @@ view.
 
 ## How to update
 
-Pull the new image and recreate the container:
+Make a consistent backup and record the actual mount **before** changing the image. Follow [Backup, migration, and recovery](../reference/backup-recovery.mdx). Edit only `TOPOSYNC_IMAGE` in `.env`, preserving the port and data directory; then pull and recreate only Toposync:
 
 ```bash
-docker compose pull
-docker compose up -d
+docker compose --env-file .env pull toposync
+docker compose --env-file .env up -d --no-deps toposync
 ```
 
 For a fixed release, pin the exact tag in `docker-compose.yml`, for example
 `ghcr.io/toposync/toposync:0.11.0`.
+
+Compare `docker inspect` before/after, instance identity, login, and data. Today's rendered Compose configuration does not prove the previous container mount. If login fails, check the volume before resetting passwords. The published tag above does not certify a local candidate runtime; see [Runtime variants](runtime-variants.mdx).
 
 ## Advanced: local build {/* #advanced-local-build */}
 
@@ -168,20 +180,16 @@ Stop and remove the container:
 docker compose down
 ```
 
-Also remove the local data:
-
-```bash
-rm -rf ./toposync-data
-```
+The absolute data directory remains preserved. Remove data only as a separate decision after verifying the recovery copy.
 
 ## Troubleshooting
 
 ### Port 8000 is already in use
 
-Use another host port:
+Set `TOPOSYNC_PORT=8080` in `.env`, then recreate the service:
 
 ```bash
-TOPOSYNC_PORT=8080 docker compose up -d
+docker compose --env-file .env up -d
 ```
 
 ### The container does not become healthy

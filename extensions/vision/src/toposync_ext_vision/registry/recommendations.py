@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import Any
 
 from .builtin_data import (
@@ -232,6 +231,7 @@ def _availability_for_manifest(
     *,
     execution_providers: list[str] | None,
     runtime_backends: list[dict[str, Any]] | None,
+    validation: dict[str, Any] | None = None,
 ) -> tuple[str, str, list[str]]:
     runtime = str(manifest.runtime or "").strip().lower()
     backend_statuses = _runtime_backend_status_by_id(
@@ -265,32 +265,13 @@ def _availability_for_manifest(
         error = _pose_artifact_error(manifest)
         if error:
             return "incompatible", error, compatible_provider_ids
+
+    if manifest.task in {"detection", "segmentation", "classification", "pose"}:
+        from .model_store import model_validation_receipt
+        receipt = validation if validation is not None else model_validation_receipt(manifest)
+        if receipt["state"] != "verified":
+            return "incompatible", str(receipt["reason"]), compatible_provider_ids
     return "available", "ok", compatible_provider_ids
-
-
-@lru_cache(maxsize=16)
-def _validate_cached_pose_artifact(manifest_json: str, signature: tuple[int, int, int]) -> str:
-    """Cache validation results, never inference sessions, for catalog polling."""
-    from .model_store import _validate_manifest_runtime
-
-    _ = signature  # File replacement or modification invalidates the cache key.
-    try:
-        _validate_manifest_runtime(ModelManifest.model_validate_json(manifest_json))
-    except Exception as exc:
-        return str(exc)
-    return ""
-
-
-def _pose_artifact_error(manifest: ModelManifest) -> str:
-    try:
-        path = manifest.resolve_artifact_path()
-        stat = path.stat()
-        resolved = manifest.model_copy(update={"artifact_path": str(path)})
-        return _validate_cached_pose_artifact(
-            resolved.model_dump_json(), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        )
-    except OSError as exc:
-        return str(exc)
 
 
 def _catalog_entry(
@@ -304,11 +285,16 @@ def _catalog_entry(
     recommended_index: int | None,
     install_manager: VisionModelInstallManager | None,
 ) -> dict[str, Any]:
+    from .model_store import model_validation_receipt
+    validation = install_manager.validation_info(manifest) if install_manager is not None else model_validation_receipt(manifest)
     availability, availability_reason, compatible_provider_ids = _availability_for_manifest(
         manifest,
         execution_providers=execution_providers,
         runtime_backends=runtime_backends,
+        validation=validation,
     )
+    from ..processing.runtime_backends.onnxruntime_backend import loaded_model_observations
+    loaded_sessions = [item for item in loaded_model_observations() if item["model_id"] == manifest.model_id and item["artifact_path"] == str(manifest.resolve_artifact_path())]
     official = is_official_model_id(manifest.model_id)
     install_info = (
         install_manager.acquisition_info(manifest, system_info=system_info)
@@ -342,6 +328,8 @@ def _catalog_entry(
         availability = "manifest_only" if availability_reason == "artifact_missing" else "incompatible"
     return {
         "model_id": manifest.model_id,
+        "validation": validation,
+        "loaded_sessions": loaded_sessions,
         "display_name": manifest.display_name,
         "task": task,
         "runtime": manifest.runtime,

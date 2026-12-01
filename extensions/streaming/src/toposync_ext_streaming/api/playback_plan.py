@@ -172,11 +172,14 @@ def build_playback_plan_response(
     mse_output = _best_mse_output(urls=urls, quality_profile_id=quality_profile_id)
     jsmpeg_output = _best_jsmpeg_output(urls=urls, quality_profile_id=quality_profile_id)
 
-    hls_blocking: list[str] = []
+    publication_blocking = [] if urls.engine_running else [
+        "The streaming engine is stopped: browser publication is unavailable. Direct source capture may still be running. Start the streaming engine deliberately in settings."
+    ]
+    hls_blocking: list[str] = list(publication_blocking)
     if hls_output is None:
         hls_blocking.append("No HLS output is available.")
 
-    webrtc_blocking: list[str] = []
+    webrtc_blocking: list[str] = list(publication_blocking)
     if webrtc_output is None:
         webrtc_blocking.append(
             "This transmission has no WebRTC/WHEP output. Enable low-latency playback on a zoom/PTZ publication or set transport_policy.enable_webrtc=true."

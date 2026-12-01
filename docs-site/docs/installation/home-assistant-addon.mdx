@@ -51,7 +51,9 @@ address for this check.
 
 In **Toposync Remote Instance**, configure `server_url` with the server's HTTPS origin
 and `proxy_token` with the same credential. Certificate verification stays
-enabled. The `allow_http` option is only for an existing encrypted private
+enabled. For a local authority or self-signed certificate, configure
+`trusted_certificate` with the public PEM file in the add-on dedicated folder;
+follow its guide to verify the fingerprint and renew trust. The `allow_http` option is only for an existing encrypted private
 tunnel. `localhost` in the add-on refers to its own container, including when
 the server and Home Assistant are virtual machines on the same host.
 

@@ -7,7 +7,15 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-  "toposync==0.11.0",
+  "toposync-core==0.11.0",
+  "toposync-ext-structural==0.11.0",
+  "toposync-ext-models==0.11.0",
+  "toposync-ext-home-assistant==0.11.0",
+  "toposync-ext-images==0.11.0",
+  "toposync-ext-cameras==0.11.0",
+  "toposync-ext-ptz-attention==0.11.0",
+  "toposync-ext-vision==0.11.0",
+  "toposync-ext-spatial-video==0.11.0",
   "toposync-ext-cinematic==0.11.0",
   "toposync-ext-streaming==0.11.0",
 ]
@@ -20,6 +28,14 @@ build-backend = "hatchling.build"
 only-include = ["README.md"]
 
 [tool.uv.sources]
-toposync = { path = "../toposync" }
+toposync-core = { path = "../.." }
+toposync-ext-structural = { path = "../../extensions/structural" }
+toposync-ext-models = { path = "../../extensions/models" }
+toposync-ext-home-assistant = { path = "../../extensions/home_assistant" }
+toposync-ext-images = { path = "../../extensions/images" }
+toposync-ext-cameras = { path = "../../extensions/cameras" }
+toposync-ext-ptz-attention = { path = "../../extensions/ptz_attention" }
+toposync-ext-vision = { path = "../../extensions/vision" }
+toposync-ext-spatial-video = { path = "../../extensions/spatial_video" }
 toposync-ext-cinematic = { path = "../../extensions/cinematic" }
 toposync-ext-streaming = { path = "../../extensions/streaming" }

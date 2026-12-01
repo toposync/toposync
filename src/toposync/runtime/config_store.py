@@ -820,6 +820,56 @@ class ConfigStore:
             await self._persist_locked(cfg2)
             return composition
 
+    async def import_composition_package(
+        self, candidate: AppConfig, *, expected_revision: str, files: dict[str, bytes]
+    ) -> None:
+        from .composition_packages import digest, local_path, revision
+
+        await self.load()
+        async with self._lock:
+            current = self._config or _default_config()
+            if revision(current) != expected_revision or _path_stamp(self._paths.config_path) != self._config_stamp:
+                raise ValueError("package_destination_changed")
+            created: list[tuple[Path, bytes]] = []
+            committed = False
+            try:
+                with tempfile.TemporaryDirectory(prefix=".composition-import-", dir=self._paths.data_dir) as temporary:
+                    for index, (name, data) in enumerate(files.items()):
+                        destination = local_path(self._paths.data_dir, name)
+                        if destination.exists():
+                            if not destination.is_file() or digest(destination.read_bytes()) != digest(data):
+                                raise ValueError("package_file_collision")
+                            continue
+                        staged = Path(temporary) / str(index)
+                        with staged.open("xb") as handle:
+                            handle.write(data)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        # Link exclusivo publica somente o arquivo completo; colisão nunca sobrescreve.
+                        os.link(staged, destination)
+                        created.append((destination, data))
+                if _path_stamp(self._paths.config_path) != self._config_stamp:
+                    raise ValueError("package_destination_changed")
+                # Cancelar o cliente não cancela a escrita atômica já iniciada em outra thread.
+                persistence = asyncio.create_task(self._persist_locked(candidate))
+                cancelled = False
+                while not persistence.done():
+                    try:
+                        await asyncio.shield(persistence)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                persistence.result()
+                committed = True
+                if cancelled:
+                    raise asyncio.CancelledError
+            except BaseException:
+                if not committed:
+                    for path, data in reversed(created):
+                        if path.exists() and path.read_bytes() == data:
+                            path.unlink()
+                raise
+
     async def patch_composition_meta(
         self, composition_id: str, *, changes: dict[str, Any], expected: dict[str, Any]
     ) -> Composition:

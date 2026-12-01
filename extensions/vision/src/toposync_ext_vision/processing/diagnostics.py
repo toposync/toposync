@@ -9,6 +9,8 @@ from ..registry import (
 )
 from ..registry.builtin_data import OFFICIAL_DETECTION_MODEL_IDS
 from ..registry.local_build import probe_local_builder
+from ..registry.model_store import model_validation_receipt
+from .runtime_backends.onnxruntime_backend import loaded_model_observations
 from ..registry.recommendations import (
     build_task_model_catalog,
     list_official_detection_shortlist,
@@ -143,6 +145,7 @@ def collect_vision_diagnostics(
         onnxruntime_backend.get("preferred_execution_providers") or []
     )
 
+    loaded = loaded_model_observations()
     models_installed = [
         {
             "model_id": manifest.model_id,
@@ -153,6 +156,8 @@ def collect_vision_diagnostics(
             "accelerator_ids": list(manifest.hardware_profiles.accelerators or []),
             "artifact_path": str(manifest.resolve_artifact_path()),
             "artifact_exists": manifest.resolve_artifact_path().is_file(),
+            "validation": model_validation_receipt(manifest, data_dir=data_dir),
+            "loaded_sessions": [item for item in loaded if item["model_id"] == manifest.model_id and item["artifact_path"] == str(manifest.resolve_artifact_path())],
         }
         for manifest in registry.list_manifests()
     ]
@@ -170,6 +175,8 @@ def collect_vision_diagnostics(
         "preferred_execution_providers": preferred_execution_providers,
         "runtime_upgrades": runtime_upgrades,
         "models_installed": models_installed,
+        "models_installed_semantics": "declared_catalog; inspect artifact_exists, validation and loaded_sessions separately",
+        "loaded_model_observations": loaded,
         "model_registry_errors": list(getattr(registry, "load_errors", []) or []),
         "official_shortlists": {
             "classification": [],

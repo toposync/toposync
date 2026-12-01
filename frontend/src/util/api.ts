@@ -2058,6 +2058,23 @@ export async function importProcessingServerVisionHuggingFace(
   return res.json();
 }
 
+export async function probeProcessingServerVisionRuntime(serverId: string, provider: string): Promise<Record<string, unknown>> {
+  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/runtime/probe`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }),
+  });
+  if (!res.ok) throw new Error(await _parseHttpError(res, `Runtime probe failed: ${res.status}`));
+  return res.json();
+}
+
+export async function cleanupProcessingServerVisionBuilder(serverId: string, modelId: string): Promise<{ removed_bytes: number }> {
+  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/builder/cleanup`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model_id: modelId, acknowledge_cleanup: true }),
+  });
+  if (!res.ok) throw new Error(await _parseHttpError(res, `Builder cleanup failed: ${res.status}`));
+  return res.json();
+}
+
 export async function installProcessingServerVisionModel(
   serverId: string,
   modelId: string,

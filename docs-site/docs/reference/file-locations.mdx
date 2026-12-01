@@ -105,30 +105,11 @@ The development script reads `.env` by default. Use `TOPOSYNC_ENV_FILE` to point
 
 The Docker image uses `/data` inside the container:
 
-```yaml
-volumes:
-  - "${TOPOSYNC_DATA_VOLUME:-./toposync-data}:/data"
-```
+Save `TOPOSYNC_DATA_VOLUME=/srv/toposync/data` in the deployment `.env` file. This value is the host bind; `TOPOSYNC_DATA_DIR=/data` is the process path inside the container. Follow the persistent recipe in [Docker CPU](../installation/docker-cpu.mdx) or [Docker CUDA](../installation/docker-cuda.mdx).
 
-Default host path:
+Compare the actual container mount with `docker inspect` before and after updating. `/api/system/paths` reports process paths, not the host bind. If login fails after an update, check the volume first; do not initialize another instance or reset passwords as the first attempt.
 
-```text
-./toposync-data
-```
-
-Override it:
-
-```bash
-TOPOSYNC_DATA_VOLUME=/srv/toposync/data docker compose up -d --build
-```
-
-Container runtime paths:
-
-| Path | Purpose |
-| --- | --- |
-| `/data/config.json` | Main configuration. |
-| `/data/files/` | User files and generated files. |
-| `/data/runtime/` | Streaming runtime cache and generated media configs. |
+`/data/runtime/` contains persisted extension state, including panoramas and references in `runtime/cameras/`; do not treat the entire directory as disposable cache. See [Backup, migration, and recovery](backup-recovery.mdx).
 
 ## Home Assistant add-on {/* #home-assistant-add-on */}
 
@@ -191,10 +172,10 @@ Docker and the Home Assistant add-on normally move runtime caches under `/data/r
 
 ## Verify the active paths {/* #verify-the-active-paths */}
 
-With Toposync running:
+With Toposync running, use an authenticated session permitted to read system paths (`core:system:paths:read`). In the browser where you signed in, open `/api/system/paths`, or use a private cookie file:
 
 ```bash
-curl http://127.0.0.1:8000/api/system/info
+curl --cookie /private/path/session.cookies http://127.0.0.1:8000/api/system/paths
 ```
 
 The response includes the active `data_dir`, `config_path`, and `files_dir`.
@@ -209,11 +190,11 @@ Start Toposync with an explicit directory:
 toposync serve --data-dir ./toposync-data
 ```
 
-Then check `/api/system/info`.
+Then check `/api/system/paths`.
 
 ### Docker data disappeared after rebuild
 
-Confirm that you are using a stable host bind mount through `TOPOSYNC_DATA_VOLUME` or the default `./toposync-data`.
+Compare the previous and current actual mounts before changing credentials. Follow [Backup, migration, and recovery](backup-recovery.mdx).
 
 ### Home Assistant disk usage is growing
 

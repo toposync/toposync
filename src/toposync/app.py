@@ -697,6 +697,17 @@ class ProcessingServerVisionModelInstallRequest(BaseModel):
     requested_by: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProcessingServerVisionBuilderCleanupRequest(BaseModel):
+    model_id: str
+    acknowledge_cleanup: bool = False
+
+
+class ProcessingServerVisionRuntimeProbeRequest(BaseModel):
+    provider: Literal[
+        "CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"
+    ] = "CPUExecutionProvider"
+
+
 class ProcessingServerVisionModelInstallResponse(BaseModel):
     job_id: str
     model_id: str
@@ -705,6 +716,11 @@ class ProcessingServerVisionModelInstallResponse(BaseModel):
     status: str = ""
     phase: str = ""
     progress_pct: float = 0.0
+    progress_mode: str = "indeterminate"
+    last_activity_at: float | None = None
+    activity_kind: str | None = None
+    output_bytes: int | None = None
+    upstream_terms_acknowledged: bool = False
     bytes_completed: int = 0
     bytes_total: int = 0
     source_kind: str = ""
@@ -3323,6 +3339,88 @@ def create_app() -> FastAPI:
         finally:
             await _close_processing_transport(transport)
 
+    @app.post("/api/processing-servers/{server_id}/vision/models/builder/cleanup")
+    async def cleanup_processing_server_vision_builder(
+        request: Request,
+        server_id: str,
+        body: ProcessingServerVisionBuilderCleanupRequest,
+    ) -> dict[str, Any]:
+        _require(request, action="core:processing_servers:write")
+        config_store: ConfigStore = request.app.state.config_store
+        sid = str(server_id or "").strip().lower()
+        server = next(
+            (item for item in await config_store.list_processing_servers() if item.id == sid),
+            None,
+        )
+        if server is None:
+            raise HTTPException(status_code=404, detail="Unknown processing server")
+        if not body.acknowledge_cleanup:
+            raise HTTPException(status_code=400, detail="Builder cleanup requires confirmation")
+        if server.kind != "http":
+            try:
+                result = await request.app.state.services.call(
+                    "vision.model_install.cleanup_builder",
+                    **body.model_dump(),
+                    data_dir=config_store.paths.data_dir,
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=500, detail="Vision install service unavailable") from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return dict(result or {})
+        try:
+            transport = _http_processing_transport(server, timeout_s=20.0)
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return await transport.cleanup_vision_builder(body.model_dump(mode="json"))
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            await _close_processing_transport(transport)
+
+    @app.post("/api/processing-servers/{server_id}/vision/runtime/probe")
+    async def probe_processing_server_vision_runtime(
+        request: Request,
+        server_id: str,
+        body: ProcessingServerVisionRuntimeProbeRequest,
+    ) -> dict[str, Any]:
+        _require(request, action="core:processing_servers:write")
+        config_store: ConfigStore = request.app.state.config_store
+        sid = str(server_id or "").strip().lower()
+        server = next(
+            (item for item in await config_store.list_processing_servers() if item.id == sid),
+            None,
+        )
+        if server is None:
+            raise HTTPException(status_code=404, detail="Unknown processing server")
+        if server.kind != "http":
+            try:
+                result = await request.app.state.services.call(
+                    "vision.runtime.probe",
+                    provider=body.provider,
+                    data_dir=config_store.paths.data_dir,
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=500, detail="Vision runtime service unavailable") from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return dict(result or {})
+        try:
+            transport = _http_processing_transport(server, timeout_s=120.0)
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return await transport.probe_vision_runtime(body.model_dump(mode="json"))
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            await _close_processing_transport(transport)
+
     @app.post(
         "/api/processing-servers/{server_id}/vision/models/{model_id}/install",
         response_model=ProcessingServerVisionModelInstallResponse,
@@ -3880,8 +3978,8 @@ def create_app() -> FastAPI:
                     raise HTTPException(
                         status_code=504,
                         detail=last_capture_issue or ("reference_capture_timeout" if reference_capture else (
-                            "Timed out waiting for a preview frame. Check the camera source or leave the pipeline "
-                            "running until this point so a stored snapshot can be collected."
+                            "Timed out waiting for a preview frame. Check the source and the selected step. Use passive inspection of a "
+                            "running pipeline or explicitly capture a step snapshot; stored snapshots are optional."
                         )),
                     ) from exc
             finally:
@@ -4810,6 +4908,26 @@ def create_app() -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Unknown pipeline") from exc
 
+    async def authorize_user_file(request: Request, path: str) -> Path:
+        _require(request, action="core:files:read")
+        base_dir = request.app.state.config_store.paths.files_dir.resolve()
+        candidate = (base_dir / path).resolve()
+        if not candidate.is_relative_to(base_dir) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        if candidate.relative_to(base_dir).parts[:2] == ("pipelines", "activity-media"):
+            raise HTTPException(status_code=404, detail="File not found")
+        principal = _auth_context(request).principal
+        if not principal.bypass and principal.role != "owner":
+            if not await asyncio.to_thread(
+                request.app.state.notifications.store.file_visible,
+                candidate.relative_to(base_dir).as_posix(), read_filter=NotificationAccess(request),
+            ):
+                raise HTTPException(status_code=404, detail="File not found")
+        return candidate
+
+    from .runtime.composition_packages import install_composition_package_routes
+    install_composition_package_routes(app, _require, authorize_file=authorize_user_file)
+
     @app.get("/api/composition", response_model=Composition)
     async def get_composition(request: Request) -> Composition:
         _require(request, action="core:compositions:read")
@@ -5014,25 +5132,7 @@ def create_app() -> FastAPI:
 
     @app.get("/files/{path:path}")
     async def get_user_file(request: Request, path: str) -> Response:
-        _require(request, action="core:files:read")
-        config_store: ConfigStore = request.app.state.config_store
-        base_dir = config_store.paths.files_dir.resolve()
-        candidate = (base_dir / path).resolve()
-
-        if not candidate.is_relative_to(base_dir):
-            raise HTTPException(status_code=404, detail="File not found")
-        if not candidate.is_file():
-            raise HTTPException(status_code=404, detail="File not found")
-
-        # Event images always require the occurrence's current authorization and expiry.
-        if candidate.relative_to(base_dir).parts[:2] == ("pipelines", "activity-media"):
-            raise HTTPException(status_code=404, detail="File not found")
-
-        principal = _auth_context(request).principal
-        if not principal.bypass and principal.role != "owner":
-            if not await asyncio.to_thread(request.app.state.notifications.store.file_visible,
-                                          candidate.relative_to(base_dir).as_posix(), read_filter=NotificationAccess(request)):
-                raise HTTPException(status_code=404, detail="File not found")
+        candidate = await authorize_user_file(request, path)
 
         return FileResponse(
             path=candidate,

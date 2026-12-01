@@ -41,6 +41,8 @@ After that, follow the guide for your operating system.
 | `toposync-vision-directml` | You want Windows GPU acceleration through DirectML |
 | `toposync-vision-cuda` | You want NVIDIA CUDA acceleration |
 
-Start with `toposync`. Add streaming or GPU packages later when there is a concrete need.
+Start with `toposync`. Streaming can be added later. To use a GPU, replace the CPU bundle using the switching instructions below.
 
 For compatibility details, see [Compatibility](architecture-support.mdx).
+
+[Runtime selection and safe switching](runtime-variants.mdx): choose exactly one CPU, CUDA or DirectML bundle. Streaming does not select a runtime; GPU variants replace the CPU bundle rather than being installed over it.

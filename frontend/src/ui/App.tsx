@@ -1681,6 +1681,11 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     [flushSave],
   );
 
+  const refreshCompositions = useCallback(async (): Promise<void> => {
+    const index = await listCompositions();
+    setCompositions(index.compositions);
+  }, []);
+
   const createNewComposition = useCallback(
     async (name: string): Promise<Composition> => {
       await flushSave();
@@ -1997,6 +2002,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           onEditComposition={(initialAction, elementId) => { editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
           onOpenPipelines={openPipelinesSettings}
           onOpenSettings={openSettings}
+          onRefreshCompositions={refreshCompositions}
           onActivateComposition={activateCompositionById}
           onCreateComposition={createNewComposition}
           onRenameComposition={renameExistingComposition}
@@ -2047,6 +2053,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           }}
           onOpenSettings={openSettings}
           onOpenAutomatic={targetId => navigate(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: targetId })}`)}
+          onRefreshCompositions={refreshCompositions}
           onActivateComposition={activateCompositionById}
           onCreateComposition={createNewComposition}
           onRenameComposition={renameExistingComposition}

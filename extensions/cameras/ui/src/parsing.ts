@@ -734,3 +734,17 @@ export function readOnvifConfig(
     hardware: hardware || undefined,
   };
 }
+
+export function sourceAddressForDisplay(value: string): string {
+  try {
+    const address = new URL(value);
+    if (!["rtsp:", "rtsps:", "http:", "https:"].includes(address.protocol)) return "";
+    address.username = "";
+    address.password = "";
+    address.search = "";
+    address.hash = "";
+    return address.toString();
+  } catch {
+    return "";
+  }
+}

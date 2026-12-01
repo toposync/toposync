@@ -49,7 +49,9 @@ preserva o endereço da conexão nessa verificação.
 
 Na configuração de **Toposync Remote Instance**, preencha `server_url` com a origem
 HTTPS do servidor e `proxy_token` com a mesma credencial. A verificação do certificado
-permanece ativa. `allow_http` destina-se somente a um túnel privado criptografado
+permanece ativa. Para uma autoridade local ou certificado autoassinado, configure
+`trusted_certificate` com o arquivo PEM público na pasta dedicada do complemento;
+siga seu guia para verificar a impressão digital e renovar a confiança. `allow_http` destina-se somente a um túnel privado criptografado
 já existente. `localhost` aponta para o próprio complemento, mesmo que as máquinas
 virtuais estejam no mesmo servidor físico.
 

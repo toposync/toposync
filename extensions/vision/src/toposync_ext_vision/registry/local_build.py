@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from contextlib import contextmanager
 import os
 import shutil
 import subprocess
@@ -570,6 +572,16 @@ def probe_local_builder(
         "minimum_disk_free_bytes": minimum_disk_free_bytes,
         "missing_tools": [],
     }
+    paths = local_build_paths(manifest, data_dir=data_dir, job_id="preflight")
+    marker_path = _venv_marker_path(paths["env_dir"])
+    result.update({"environment_bytes": None, "environment_present": paths["env_dir"].is_dir(), "environment_reusable": False, "cache_policy": "retained_shared_environment"})
+    if marker_path.is_file():
+        try:
+            marker = json.loads(marker_path.read_text())
+            result["environment_bytes"] = marker.get("environment_bytes")
+            result["environment_reusable"] = bool(marker.get("resolved_packages"))
+        except (OSError, ValueError):
+            pass
     if manifest.task != "detection":
         result["reason"] = "task_unsupported"
         return result
@@ -630,6 +642,7 @@ def _run_logged_command(
     cwd: Path | None,
     log_path: Path,
     cancel_check: CancelCheck | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as handle:
@@ -642,7 +655,12 @@ def _run_logged_command(
             stderr=subprocess.STDOUT,
             text=True,
         )
+        observed_size = log_path.stat().st_size
         while True:
+            current_size = log_path.stat().st_size
+            if current_size > observed_size:
+                _emit(on_progress, last_activity_at=time.time(), activity_kind="process_output", output_bytes=current_size, progress_mode="indeterminate")
+                observed_size = current_size
             returncode = process.poll()
             if returncode is not None:
                 handle.write(f"\n[exit_code] {returncode}\n")
@@ -684,6 +702,7 @@ def _container_image_exists(runtime_path: str, image_ref: str) -> bool:
 
 
 def _emit(on_progress: ProgressCallback | None, **payload: Any) -> None:
+    payload.setdefault("progress_mode", "indeterminate")
     if on_progress is None:
         return
     on_progress(dict(payload))
@@ -693,6 +712,49 @@ def _write_provenance(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
 
+
+
+_BUILDER_LOCKS: dict[str, threading.Lock] = {}
+_BUILDER_LOCKS_GUARD = threading.Lock()
+
+
+def _environment_lock(env_dir: Path) -> threading.Lock:
+    with _BUILDER_LOCKS_GUARD:
+        return _BUILDER_LOCKS.setdefault(str(env_dir.resolve()), threading.Lock())
+
+
+def builder_environment_info(env_dir: Path) -> dict[str, Any]:
+    size = sum(path.stat().st_size for path in env_dir.rglob("*") if path.is_file() and not path.is_symlink()) if env_dir.is_dir() else 0
+    return {"environment_bytes": size, "environment_reusable": _venv_marker_path(env_dir).is_file(),
+            "cache_policy": "Builder retained for reuse; temporary exports removed after success; explicit cleanup preserves models and provenance."}
+
+
+def cleanup_builder_environment(env_dir: Path) -> dict[str, Any]:
+    lock = _environment_lock(env_dir)
+    if not lock.acquire(blocking=False):
+        raise RuntimeError("Builder environment is in use; wait for every preparation job to finish")
+    try:
+        if env_dir.is_symlink():
+            raise RuntimeError("Refusing to clean a symbolic-link builder environment")
+        info = builder_environment_info(env_dir)
+        if env_dir.exists():
+            shutil.rmtree(env_dir)
+        return {"removed_bytes": info["environment_bytes"], "models_preserved": True, "provenance_preserved": True}
+    finally:
+        lock.release()
+
+
+@contextmanager
+def _use_builder_environment(env_dir: Path, cancel_check: CancelCheck | None, on_progress: ProgressCallback | None):
+    lock = _environment_lock(env_dir)
+    _emit(on_progress, phase="waiting_for_builder", progress_mode="indeterminate")
+    while not lock.acquire(timeout=0.2):
+        if cancel_check is not None and cancel_check():
+            raise BuildCancelledError("Canceled while waiting for shared builder environment")
+    try:
+        yield
+    finally:
+        lock.release()
 
 def _venv_python_path(env_dir: Path) -> Path:
     scripts_dir = "Scripts" if os.name == "nt" else "bin"
@@ -710,6 +772,7 @@ def _ensure_host_python_env(
     env_dir: Path,
     log_path: Path,
     cancel_check: CancelCheck | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> str:
     marker_path = _venv_marker_path(env_dir)
     venv_python = _venv_python_path(env_dir)
@@ -720,38 +783,53 @@ def _ensure_host_python_env(
                 isinstance(marker, dict)
                 and str(marker.get("pip_spec") or "").strip() == _rfdetr_pip_spec()
                 and str(marker.get("python") or "").strip() == _python_version_text(python_executable)
+                and bool(marker.get("resolved_packages"))
+                and (env_dir.parent / f"{env_dir.name}.requirements.txt").is_file()
             ):
                 return str(venv_python)
         except Exception:
             pass
 
+    if env_dir.is_symlink():
+        raise RuntimeError("Refusing to recreate a symbolic-link builder environment")
     if env_dir.exists():
-        shutil.rmtree(env_dir, ignore_errors=True)
+        shutil.rmtree(env_dir)
     env_dir.parent.mkdir(parents=True, exist_ok=True)
     _run_logged_command(
         [python_executable, "-m", "venv", str(env_dir)],
         cwd=None,
         log_path=log_path,
         cancel_check=cancel_check,
+        on_progress=on_progress,
     )
     venv_python = _venv_python_path(env_dir)
     if not venv_python.is_file():
         raise FileNotFoundError(f"Builder virtualenv python not found: {venv_python}")
     _run_logged_command(
-        [str(venv_python), "-m", "pip", "install", "--upgrade", "pip", "setuptools<81", "wheel"],
+        [str(venv_python), "-m", "pip", "install", "pip==25.3", "setuptools==80.9.0", "wheel==0.45.1"],
         cwd=None,
         log_path=log_path,
         cancel_check=cancel_check,
+        on_progress=on_progress,
     )
+    inventory_path = env_dir.parent / f"{env_dir.name}.requirements.txt"
+    requirements = ["-r", str(inventory_path)] if inventory_path.is_file() else [_rfdetr_pip_spec()]
     _run_logged_command(
-        [str(venv_python), "-m", "pip", "install", _rfdetr_pip_spec()],
+        [str(venv_python), "-m", "pip", "install", *requirements],
         cwd=None,
         log_path=log_path,
         cancel_check=cancel_check,
+        on_progress=on_progress,
     )
+    resolved = subprocess.run([str(venv_python), "-m", "pip", "freeze", "--all"], capture_output=True, text=True, check=True, timeout=60)
+    inventory_path.write_text(resolved.stdout, encoding="utf-8")
+    environment_bytes = builder_environment_info(env_dir)["environment_bytes"]
     marker_path.write_text(
         json.dumps(
             {
+                "environment_bytes": environment_bytes,
+                "resolved_requirements": str(inventory_path),
+                "resolved_packages": resolved.stdout.splitlines(),
                 "created_at": float(time.time()),
                 "pip_spec": _rfdetr_pip_spec(),
                 "python": _python_version_text(python_executable),
@@ -764,7 +842,16 @@ def _ensure_host_python_env(
     return str(venv_python)
 
 
-def run_local_builder(
+
+def run_local_builder(manifest: ModelManifest, *, data_dir: str | Path | None, job_id: str,
+                      requested_by: dict[str, Any] | None = None, on_progress: ProgressCallback | None = None,
+                      cancel_check: CancelCheck | None = None) -> dict[str, Any]:
+    paths = local_build_paths(manifest, data_dir=data_dir, job_id=job_id)
+    with _use_builder_environment(paths["env_dir"], cancel_check, on_progress):
+        return _run_local_builder_locked(manifest, data_dir=data_dir, job_id=job_id,
+            requested_by=requested_by, on_progress=on_progress, cancel_check=cancel_check)
+
+def _run_local_builder_locked(
     manifest: ModelManifest,
     *,
     data_dir: str | Path | None,
@@ -828,6 +915,7 @@ def run_local_builder(
                     cwd=context_dir,
                     log_path=build_log_path,
                     cancel_check=cancel_check,
+                    on_progress=on_progress,
                 )
 
             _emit(on_progress, status="installing", phase="exporting_onnx", progress_pct=55.0)
@@ -851,6 +939,7 @@ def run_local_builder(
                 cwd=workspace_dir,
                 log_path=export_log_path,
                 cancel_check=cancel_check,
+                on_progress=on_progress,
             )
         elif family == "rfdetr":
             spec = _rfdetr_model_spec(manifest)
@@ -864,7 +953,11 @@ def run_local_builder(
                 env_dir=paths["env_dir"],
                 log_path=build_log_path,
                 cancel_check=cancel_check,
+                on_progress=on_progress,
             )
+            marker = json.loads(_venv_marker_path(paths["env_dir"]).read_text(encoding="utf-8"))
+            provenance["resolved_environment"] = marker
+            _write_provenance(provenance_path, provenance)
             weights_dir = workspace_dir / "weights"
             output_dir = workspace_dir / "output"
             weights_dir.mkdir(parents=True, exist_ok=True)
@@ -891,6 +984,7 @@ def run_local_builder(
                 cwd=workspace_dir,
                 log_path=export_log_path,
                 cancel_check=cancel_check,
+                on_progress=on_progress,
             )
             if builder_metadata_path.is_file():
                 try:

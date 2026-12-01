@@ -184,9 +184,9 @@ Optional upgrades:
 
 ```bash
 uv pip install toposync-streaming
-uv pip install toposync-vision-cuda
-uv pip install toposync-vision-directml
 ```
+
+GPU bundles replace the CPU bundle. Choose one runtime and follow [safe switching](docs-site/docs/installation/runtime-variants.mdx). Do not install all variants together.
 
 Use CUDA for NVIDIA hosts and DirectML for Windows GPU acceleration. Streaming is optional because it brings additional media-runtime requirements.
 

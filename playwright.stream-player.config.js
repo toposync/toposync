@@ -6,7 +6,7 @@ module.exports = defineConfig({
   workers: 1,
   timeout: 30000,
   expect: { timeout: 12000 },
-  outputDir: '.toposync-data/stream-player-validation/results',
+  outputDir: require('node:path').join(process.env.TOPOSYNC_TEST_ARTIFACT_DIR || require('node:path').join(require('node:os').tmpdir(), 'toposync-stream-player-validation'), 'results'),
   use: {
     baseURL: 'http://127.0.0.1:5190',
     headless: true,

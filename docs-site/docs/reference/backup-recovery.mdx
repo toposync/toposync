@@ -1,0 +1,94 @@
+---
+title: Backup, migration, and recovery
+description: "Preserve the complete Toposync data directory, verify Docker mounts, and rehearse recovery in isolation."
+sidebar_position: 4
+---
+
+# Backup, migration, and recovery
+
+A full recovery copy is private: it includes authentication, credentials, and other sensitive state. Store it with restricted access. A selective composition package is not a full backup.
+
+## Define the recovery boundary
+
+| Set | Preserve or explicitly record as outside this backup |
+| --- | --- |
+| Home Assistant | Its own backup, history database, add-ons, and the recovery key when configured. Verify the selected backup contents. |
+| Local add-ons | Source and configuration needed to rebuild anything not included in the Home Assistant backup. |
+| Toposync | The entire effective data directory: `config.json`, authentication, files, notification and pipeline databases, persistent runtime state, and installed extension data. |
+| Vision | Model manifests, provenance, accepted terms, and required artifacts. Record which downloads/builds are reproducible and which artifacts must be copied. |
+| Compositions and cameras | Elements, background/floor plan, panoramas, mapping records, calibration, references, and original identities. |
+| External dependencies | Other volumes, remote processing servers, relays, secrets, and configuration outside Toposync/HA. Back these up separately. |
+
+Inventory installed extensions and their additional directories. Do not reduce the backup to a fixed list of databases. In particular, `runtime/cameras/` contains persisted panoramas and reference state; `runtime/` is not entirely disposable cache. Files already missing at the source cannot be recovered by this procedure. A copied calibration does not certify the camera's present physical position.
+
+Keep the deployment Compose and `.env` files, image tag/digest, application revision, extension versions, and coverage notes alongside the protected backup. Keep an independent copy on another storage system. If existing backup encryption is enabled, verify the recovery key separately; do not invent an encryption format.
+
+## Identify the actual data directory before updating
+
+In an authenticated owner session, open `/api/system/paths`. The endpoint requires `core:system:paths:read` and returns process paths. In Docker, `/data` does **not** identify the host directory. Do not expose paths or backups on the public login page.
+
+From the existing deployment directory, before stopping or recreating the container:
+
+```bash
+umask 077
+container_before=$(docker compose --env-file .env ps -q toposync)
+test -n "$container_before"
+docker inspect --format '{{json .Mounts}}' "$container_before" > mounts-before.json
+docker inspect --format '{{.Image}}' "$container_before" > image-before.txt
+```
+
+Inspect `mounts-before.json`: record the mount `Type`, absolute `Source`, `Destination` `/data`, and read/write mode. Preserve the previous record. Two renders of today's Compose file do not prove what the old container mounted.
+
+For a permanent deployment, save `TOPOSYNC_IMAGE`, `TOPOSYNC_PORT`, and an absolute `TOPOSYNC_DATA_VOLUME` in `.env`; follow [Docker CPU](../installation/docker-cpu.mdx) or [Docker CUDA](../installation/docker-cuda.mdx). `TOPOSYNC_DATA_VOLUME` is interpreted on the host; `TOPOSYNC_DATA_DIR=/data` belongs to the process in the container. Shell variables override `.env`, so unset stale overrides and verify `docker compose --env-file .env config` in a fresh shell. See [Docker interpolation](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/).
+
+If login or stored data appears missing after an update, compare the actual mounts first. Restore the known mount before resetting passwords, initializing another instance, or restoring a database. Do not search the disk automatically for alternate authentication databases.
+
+## Make a consistent full copy
+
+Schedule a deliberate pause of **only Toposync**. For Docker, from its deployment directory:
+
+```bash
+docker compose --env-file .env stop toposync
+docker inspect --format '{{.State.Status}}' "$container_before"
+```
+
+Confirm `exited` before copying. For a native service or add-on, stop only that Toposync service through its normal service manager. Do not stop Home Assistant or other consumers. Also stop any separate writer sharing this same data directory.
+
+Copy the entire verified data directory to a **new**, private destination outside that directory. Example after replacing both absolute paths:
+
+```bash
+test -d /srv/toposync/data
+test ! -e /srv/backups/toposync-before-update
+cp -a /srv/toposync/data /srv/backups/toposync-before-update
+```
+
+Keep ownership, permissions, nested files, and any SQLite companion files together. Resolve storage outside the data directory (including symlink targets) explicitly in the coverage inventory. Check the copy before proceeding. Do not copy live SQLite files and call the application backup consistent: even SQLite's [online backup API](https://www.sqlite.org/backup.html) only coordinates that database, not related configuration and files.
+
+Resume the original Toposync service after the copy, or proceed with the planned update while it remains stopped. Never leave it stopped without recording that state.
+
+## Rehearse restoration in isolation
+
+1. Preserve the backup unchanged. Copy it to a new test data directory. Use the same application/extension versions initially, a separate port, and the new absolute bind.
+2. **Before launching restored settings**, isolate outbound networking from cameras, relays, Home Assistant, notification services, and processing servers. A different port alone does not prevent restored pipelines from contacting devices. A Docker `--network none` container permits checks inside that container; browser checks require a deliberately restricted laboratory network with synthetic services only.
+3. On the stopped copy, run `PRAGMA integrity_check` for every discovered SQLite database, including extension databases. Compare SQLite schema and table contents semantically, not only file sizes or row counts. Compare `config.json` IDs, values, references, and every copied asset hash. SQLite byte hashes may change after a legitimate reopen/checkpoint.
+4. Launch the isolated copy and sign in with the restored user. Confirm setup is not requested. Check `/api/system/paths`, instance identity, composition elements and background, original camera/source identities, panoramas and mapping references, notification/history records, model manifests/provenance, and extension data. An inaccessible external dependency remains explicitly unverified.
+5. Stop the isolated instance normally and check that no temporary sessions or publishers remain. Never replace the original directory during rehearsal. Do not format or delete the source.
+
+Do not point an older application at data migrated by a newer version without a supported downgrade path. For rollback, use the previous image with the untouched pre-update backup in a separate directory.
+
+## Update and close the recovery window
+
+Change only the pinned image in `.env`, preserving the confirmed data directory and port. Pull and recreate only Toposync:
+
+```bash
+docker compose --env-file .env pull toposync
+docker compose --env-file .env up -d --no-deps toposync
+container_after=$(docker compose --env-file .env ps -q toposync)
+test -n "$container_after"
+docker inspect --format '{{json .Mounts}}' "$container_after" > mounts-after.json
+docker inspect --format '{{.Image}}' "$container_after" > image-after.txt
+```
+
+Compare the `/data` source, destination, type, and mode with the saved **previous container** mount. Confirm health, login, instance identity, compositions/files, and expected services. Authentication success alone does not establish full data recovery.
+
+After the final adjustments, repeat the controlled stop and full copy to a new backup destination, then resume Toposync and confirm health again. Record the application revision/image digest, tested restore scenarios, excluded external storage, missing files, and unverified hardware. Retain the independent pre-update copy and recovery keys.

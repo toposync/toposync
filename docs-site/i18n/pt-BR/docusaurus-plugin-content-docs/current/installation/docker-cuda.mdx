@@ -50,11 +50,18 @@ Crie uma pasta de deploy e um arquivo Compose:
 ```yaml title="docker-compose.yml"
 services:
   toposync:
-    image: ghcr.io/toposync/toposync:0.11.0-cuda
+    image: ${TOPOSYNC_IMAGE:?Set TOPOSYNC_IMAGE in .env}
     ports:
       - "${TOPOSYNC_PORT:-8000}:8000"
     volumes:
-      - ${TOPOSYNC_DATA_VOLUME:-./toposync-data}:/data
+      - type: bind
+        source: ${TOPOSYNC_DATA_VOLUME:?Set an absolute data directory in .env}
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      TOPOSYNC_DATA_DIR: /data
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     deploy:
       resources:
         reservations:
@@ -65,23 +72,32 @@ services:
     restart: unless-stopped
 ```
 
+Na mesma pasta, salve imagem, porta e caminho absoluto em `.env`. Crie o diretório uma única vez; em uma instalação existente, use o caminho confirmado por `docker inspect`.
+
+```dotenv title=".env"
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.11.0-cuda
+TOPOSYNC_PORT=8000
+TOPOSYNC_DATA_VOLUME=/srv/toposync/data
+```
+
+```bash
+mkdir -p /srv/toposync/data
+unset TOPOSYNC_IMAGE TOPOSYNC_PORT TOPOSYNC_DATA_VOLUME
+docker compose --env-file .env config
+```
+
 Suba o Toposync:
 
 ```bash
-docker compose up -d
+docker compose --env-file .env up -d
 ```
 
-Se você estiver usando o checkout do repositório, use os arquivos Compose já
-incluídos:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.cuda.yml up -d
-```
+Para instalação permanente, use o Compose acima. Os arquivos de desenvolvimento do repositório possuem outras variáveis de imagem e não substituem essa configuração persistente.
 
 Por padrão:
 
 - porta pública: `8000`;
-- pasta de dados no host: `./toposync-data`;
+- pasta de dados no host: o caminho absoluto salvo em `.env`;
 - pasta de dados no container: `/data`;
 - bundle instalado: `toposync-vision-cuda`;
 - extensão de streaming: instalada.
@@ -91,7 +107,7 @@ Por padrão:
 Subir:
 
 ```bash
-docker compose up -d
+docker compose --env-file .env up -d
 ```
 
 Parar:
@@ -106,12 +122,7 @@ Ver logs:
 docker compose logs -f toposync
 ```
 
-Alterar porta pública:
-
-```bash
-TOPOSYNC_PORT=8080 \
-docker compose up -d
-```
+Para alterar a porta, edite `TOPOSYNC_PORT` em `.env` e recrie o serviço. Para mudar o diretório, siga [Backup, migração e recuperação](../reference/backup-recovery.mdx); apontar para uma pasta vazia inicia outra instância. Variáveis exportadas na shell prevalecem sobre `.env`: remova valores antigos antes de operar.
 
 ## Como Acessar
 
@@ -157,17 +168,21 @@ Depois de concluir o setup/login pela UI, a API autenticada passa a responder as
 Streaming já vem incluído na imagem CUDA pública. O FFmpeg está no `PATH`, e o
 go2rtc fica embutido em `/usr/local/bin/go2rtc`.
 
+`NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` expõe as bibliotecas do driver necessárias para CUDA, diagnóstico e codecs de vídeo. Isso solicita vídeo explicitamente conforme o contrato do toolkit; a exposição efetiva das bibliotecas também depende da configuração do toolkit no host. Consulte a [documentação do NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/runtime/docker.html). Uma inferência CUDA bem-sucedida não certifica a codificação NVENC: valide NVENC separadamente na GPU e no driver de destino.
+
 ## Como Atualizar
 
-Baixe a nova imagem e recrie o container:
+Faça um backup consistente e registre a montagem real **antes** de alterar a imagem. Siga [Backup, migração e recuperação](../reference/backup-recovery.mdx). Edite somente `TOPOSYNC_IMAGE` em `.env`, mantendo porta e diretório; depois baixe a imagem e recrie apenas o Toposync:
 
 ```bash
-docker compose pull
-docker compose up -d
+docker compose --env-file .env pull toposync
+docker compose --env-file .env up -d --no-deps toposync
 ```
 
 Para uma release fixa, pinne a tag exata no `docker-compose.yml`, por exemplo
 `ghcr.io/toposync/toposync:0.11.0-cuda`.
+
+Compare `docker inspect` antes/depois, identidade da instância, login e dados. A renderização atual de Compose não prova a montagem anterior. Se o login falhar, confira o volume antes de redefinir senha. A tag publicada acima não comprova o runtime de um candidato local; veja [Variantes de runtime](runtime-variants.mdx).
 
 ## Avançado: build local {/* #advanced-local-build */}
 
@@ -191,11 +206,7 @@ Parar e remover o container:
 docker compose down
 ```
 
-Remover também os dados locais:
-
-```bash
-rm -rf ./toposync-data
-```
+O diretório absoluto de dados permanece preservado. Só remova dados por decisão separada, após verificar a cópia de recuperação.
 
 ## Troubleshooting
 

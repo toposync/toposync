@@ -3,7 +3,9 @@ from __future__ import annotations
 import os
 import platform
 import statistics
+import threading
 import time
+import weakref
 from importlib import metadata
 from typing import Any
 
@@ -19,6 +21,20 @@ from ..parsers import (
     parse_rtmdet_ins_outputs,
     parse_rtmdet_outputs,
 )
+
+
+_active_backends: weakref.WeakSet = weakref.WeakSet()
+_active_backends_lock = threading.Lock()
+
+
+def loaded_model_observations() -> list[dict[str, Any]]:
+    with _active_backends_lock:
+        backends = list(_active_backends)
+    return [
+        {"model_id": backend._manifest.model_id, "artifact_path": str(backend._model_path),
+         "session_providers": backend.providers, "scope": "loaded_session"}
+        for backend in backends
+    ]
 
 
 def _import_onnxruntime():
@@ -299,6 +315,8 @@ class _OnnxRuntimeSessionBackend:
         if not session_inputs:
             raise RuntimeError("ONNX model has no inputs")
         self._input_name = str(manifest.input.tensor_name or session_inputs[0].name)
+        with _active_backends_lock:
+            _active_backends.add(self)
 
     @property
     def providers(self) -> list[str]:

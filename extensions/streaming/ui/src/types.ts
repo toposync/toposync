@@ -570,6 +570,7 @@ export type StreamingRuntimeEncodersResponse = {
   ffmpeg_path?: string | null;
   ffmpeg_source?: string | null;
   supported_encoders?: string[];
+  probes?: Array<{ encoder: string; advertised: boolean; tested: boolean; usable: boolean; error: string | null; checked_at_unix: number }>;
   policy?: StreamingRuntimeEncoderPolicyResponse;
   states?: StreamingRuntimeEncoderStateItem[];
   outputs?: StreamingRuntimeEncoderOutputItem[];
@@ -768,4 +769,13 @@ export type StreamingWizardCreatePipelineResponse = {
   preset_id: StreamingWizardPresetId;
   engine_running: boolean;
   warnings?: string[];
+};
+
+export type StreamingJsmpegStatusResponse = {
+  running_session_count: number;
+  sessions_by_transmission: Record<string, number>;
+  frames_encoded: number;
+  bytes_sent: number;
+  last_error: string | null;
+  warnings: string[];
 };

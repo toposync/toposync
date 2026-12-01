@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import importlib.metadata
+import sys
+from functools import lru_cache
 import os
 import time
 from pathlib import Path
@@ -102,6 +106,68 @@ def _validate_manifest_runtime(manifest: ModelManifest) -> None:
         return
     raise ModelRegistryError(f"Unsupported custom manifest task: {manifest.task}")
 
+
+
+def _runtime_identity() -> tuple[str, ...]:
+    from ..processing.runtime_backends import available_onnxruntime_execution_providers, resolve_onnxruntime_execution_providers
+
+    versions = []
+    for package in ("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml", "opencv-python", "mediapipe"):
+        try:
+            versions.append(f"{package}={importlib.metadata.version(package)}")
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    available = available_onnxruntime_execution_providers()
+    resolved = resolve_onnxruntime_execution_providers()
+    module = sys.modules.get("onnxruntime")
+    return tuple(versions + [str(getattr(module, "__file__", "")), str(getattr(module, "__version__", ""))] + available + resolved)
+
+
+@lru_cache(maxsize=64)
+def _validation_receipt(manifest_json: str, signature: tuple, runtime_identity: tuple[str, ...]) -> dict[str, Any]:
+    # O recibo guarda resultados, nunca sessões; arquivo, manifesto e runtime invalidam a chave.
+    manifest = ModelManifest.model_validate_json(manifest_json)
+    try:
+        primary_digest = ""
+        for index, (path, _size, _modified, _changed, expected) in enumerate(signature):
+            expected = expected.strip().lower()
+            with Path(path).open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if index == 0:
+                primary_digest = digest
+            if expected and digest != expected:
+                raise ModelRegistryError(f"Checksum mismatch for {Path(path).name}")
+        _validate_manifest_runtime(manifest)
+        return {"state": "verified", "reason": "ok", "checked_at": time.time(),
+                "scope": "artifact_integrity_and_runtime_session", "runtime_identity": list(runtime_identity),
+                "sha256": primary_digest, "checksum_source": "upstream_compared" if manifest.sha256.strip() else "locally_computed",
+                "artifact_bytes": sum(item[1] for item in signature)}
+    except Exception as exc:
+        return {"state": "invalid", "reason": str(exc), "checked_at": time.time(),
+                "scope": "artifact_integrity_and_runtime_session"}
+
+
+def model_validation_receipt(manifest: ModelManifest, *, data_dir: str | Path | None = None) -> dict[str, Any]:
+    try:
+        paths = [(manifest.resolve_artifact_path(), manifest.sha256)]
+        paths.extend((path, asset.sha256) for path, asset in manifest.resolve_auxiliary_artifacts(data_dir))
+        signature = []
+        for path, expected in paths:
+            stat = path.stat()
+            signature.append((str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, expected))
+        if manifest.task not in {"detection", "segmentation", "classification", "pose"} or (manifest.runtime != "onnxruntime" and manifest.task != "pose"):
+            return {"state": "unverified", "reason": "runtime_validation_unavailable"}
+        resolved = manifest.model_copy(update={"artifact_path": str(manifest.resolve_artifact_path())})
+        return dict(_validation_receipt(resolved.model_dump_json(), tuple(signature), _runtime_identity()))
+    except OSError:
+        return {"state": "missing", "reason": "artifact_missing"}
+
+
+def require_valid_model(manifest: ModelManifest, *, data_dir: str | Path | None = None) -> dict[str, Any]:
+    receipt = model_validation_receipt(manifest, data_dir=data_dir)
+    if receipt["state"] != "verified":
+        raise ModelRegistryError(str(receipt["reason"]))
+    return receipt
 
 def _load_existing_manifest(path: Path) -> ModelManifest | None:
     if not path.is_file():

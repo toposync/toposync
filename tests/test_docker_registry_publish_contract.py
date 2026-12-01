@@ -20,7 +20,7 @@ def _project_version(path: str) -> str:
 
 
 def test_application_bundles_include_ptz_attention() -> None:
-    app_version = _project_version("packages/toposync/pyproject.toml")
+    app_version = _project_version("extensions/ptz_attention/pyproject.toml")
     dependency = f'"toposync-ext-ptz-attention=={app_version}"'
     source = 'toposync-ext-ptz-attention = { path = "../../extensions/ptz_attention" }'
 
@@ -57,8 +57,8 @@ def test_registry_dockerfile_installs_public_cpu_streaming_runtime() -> None:
     dockerfile = _read("Dockerfile.registry")
     runtime_cpu = _section(
         dockerfile,
-        "FROM python:3.12-slim-bookworm AS runtime-cpu",
-        "FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04 AS runtime-cuda",
+        "AS runtime-cpu",
+        "AS runtime-cuda",
     )
 
     assert 'org.opencontainers.image.source="${TOPOSYNC_IMAGE_SOURCE}"' in runtime_cpu
@@ -83,7 +83,7 @@ def test_registry_dockerfile_installs_cuda_streaming_without_cpu_bundle() -> Non
     dockerfile = _read("Dockerfile.registry")
     runtime_cuda = _section(
         dockerfile,
-        "FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04 AS runtime-cuda",
+        "AS runtime-cuda",
     )
 
     assert 'org.opencontainers.image.source="${TOPOSYNC_IMAGE_SOURCE}"' in runtime_cuda
@@ -99,7 +99,7 @@ def test_registry_dockerfile_resolves_go2rtc_from_streaming_extension_wheel() ->
     go2rtc_stage = _section(
         dockerfile,
         "FROM python:3.12-slim-bookworm AS go2rtc-build",
-        "FROM python:3.12-slim-bookworm AS runtime-cpu",
+        "AS runtime-cpu",
     )
 
     assert "ARG GO2RTC_VERSION" in go2rtc_stage
@@ -118,7 +118,7 @@ def test_compose_defaults_pull_public_ghcr_images() -> None:
     compose = _read("docker-compose.yml")
     compose_cuda = _read("docker-compose.cuda.yml")
     local_build = _read("docker-compose.local-build.yml")
-    app_version = _project_version("packages/toposync/pyproject.toml")
+    app_version = re.search(r"ARG TOPOSYNC_VERSION=([^\n]+)", _read("Dockerfile.registry")).group(1)
 
     assert f"image: ${{TOPOSYNC_IMAGE:-ghcr.io/toposync/toposync:{app_version}}}" in compose
     assert (
@@ -150,7 +150,7 @@ def test_docker_publish_workflow_uses_ghcr_tags_and_attestations() -> None:
     assert "toposync-streaming" in workflow
     assert "toposync-vision-cuda" in workflow
     assert "toposync-ext-ptz-attention" in workflow
-    assert "${{ steps.release.outputs.version }}-cuda" in workflow
+    assert '--tag "$IMAGE:$VERSION-cuda"' in workflow
     assert "Verify anonymous GHCR pull" in workflow
     assert 'docker logout "${{ env.REGISTRY }}" || true' in workflow
     assert "GHCR package is not public" in workflow
@@ -158,8 +158,9 @@ def test_docker_publish_workflow_uses_ghcr_tags_and_attestations() -> None:
     assert "gcloud" not in workflow.lower()
 
 
-def test_registry_public_version_defaults_match_project_versions() -> None:
-    app_version = _project_version("packages/toposync/pyproject.toml")
+def test_registry_public_version_defaults_remain_consistent() -> None:
+    # Uma revisão de desenvolvimento não muda silenciosamente a versão pública documentada.
+    app_version = re.search(r"ARG TOPOSYNC_VERSION=([^\n]+)", _read("Dockerfile.registry")).group(1)
     streaming_version = _project_version("extensions/streaming/pyproject.toml")
 
     expectations = {
@@ -233,3 +234,20 @@ def test_distribution_smokes_require_ptz_attention() -> None:
     )
     assert '"toposync_ext_ptz_attention.plugin"' in registry_smoke
     assert '"com.toposync.ptz_attention"' in arm64_smoke
+
+
+def test_both_dockerfiles_consume_hashed_variant_recipes():
+    for path in ("Dockerfile", "Dockerfile.registry"):
+        text = _read(path)
+        for variant in ("cpu", "cuda"):
+            section = _section(text, f"AS runtime-{variant}")
+            if variant == "cpu":
+                section = section.split("\nFROM ", 1)[0]
+            assert f"COPY requirements/runtime-{variant}.txt /opt/toposync/requirements.txt" in section
+            assert f"COPY requirements/runtime-{variant}.constraints.txt /opt/toposync/constraints.txt" in section
+            assert "--require-hashes -r /opt/toposync/requirements.txt" in section
+            assert "ENV PIP_CONSTRAINT=/opt/toposync/constraints.txt" in section
+            assert "pip check" in section
+            assert "pip inspect" in section
+        assert "nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04@sha256:" in text
+        assert "python:3.12-slim-bookworm@sha256:" in text

@@ -5229,6 +5229,8 @@ class CamerasExtension(BaseExtension):
             acquisition_policy=REGION_POLICY,
         )
         panorama_service.camera_factory = _source_panorama_camera_factory
+        from .composition_package import CameraCompositionPackage
+        app.state.composition_package_cameras = CameraCompositionPackage(source_panorama_service)
         from .visual_regions import register_visual_region_routes
         register_visual_region_routes(app, panorama_service, source_panorama_service, services)
         from .live_panorama import register_live_panorama_routes

@@ -1459,6 +1459,7 @@ function StreamAdvancedSettingsModal({
   playbackTransport,
   webRtcStats,
   webRtcFallbackActive,
+  fallbackReason,
   hlsProbeSummary,
   hlsUrl,
   playbackPlan,
@@ -1484,6 +1485,7 @@ function StreamAdvancedSettingsModal({
   playbackTransport: TilePlaybackTransport;
   webRtcStats: WebRtcStatsSummary | null;
   webRtcFallbackActive: boolean;
+  fallbackReason: string | null;
   hlsProbeSummary: string | null;
   hlsUrl: string | null;
   playbackPlan: StreamPlaybackPlan;
@@ -1572,7 +1574,7 @@ function StreamAdvancedSettingsModal({
       </div>
 
       <section className="streamsAdvancedSection">
-        <div className="streamsAdvancedSectionTitle">{t("core.ui.streams.advanced.state", {}, "Estado")}</div>
+        <div className="streamsAdvancedSectionTitle">{t("core.ui.streams.advanced.internal_state", {}, "Internal stream health")}</div>
         <div className="streamsAdvancedDetailGrid">
           <TechnicalDetailRow
             label={t("core.ui.streams.advanced.state_label", {}, "Estado")}
@@ -1597,8 +1599,10 @@ function StreamAdvancedSettingsModal({
         <div className="streamsAdvancedSectionTitle">{t("core.ui.streams.advanced.playback", {}, "Reprodução")}</div>
         <div className="streamsAdvancedDetailGrid">
           <TechnicalDetailRow label={t("core.ui.streams.advanced.player_status", {}, "Estado do player")} value={playbackStatus} />
-          <TechnicalDetailRow label={t("core.ui.streams.advanced.active_transport", {}, "Transporte ativo")} value={playbackTransport === "none" ? "-" : playbackTransport.toUpperCase()} />
-          <TechnicalDetailRow label={t("core.ui.streams.advanced.effective_mode", {}, "Modo efetivo")} value={webRtcFallbackActive ? effectiveTransportModeLabel("hls_fallback", t) : effectiveTransportModeLabel(playbackPlan.effectiveMode, t)} />
+          <TechnicalDetailRow label={t("core.ui.streams.advanced.active_transport", {}, "Transporte ativo")} value={playbackStatus !== "playing" || playbackTransport === "none" ? "-" : playbackTransport.toUpperCase()} />
+          <TechnicalDetailRow label={t("core.ui.streams.advanced.effective_mode", {}, "Modo efetivo")} value={effectiveTransportModeLabel(playbackPlan.effectiveMode, t)} />
+          <TechnicalDetailRow label={t("core.ui.streams.advanced.playback_fallback_reason", {}, "Transport fallback reason")} value={fallbackReason || "-"} />
+          {playbackTransport === "jsmpeg" ? <p>{t("core.ui.streams.jsmpeg_cost", {}, "JSMPEG is video-only. Each open session runs its own encoder; published HLS outputs are shared.")}</p> : null}
           <TechnicalDetailRow label={t("core.ui.streams.advanced.transport_preference", {}, "Preferência de transporte")} value={transportPreferenceLabel(transportPreference, t)} />
           <TechnicalDetailRow label={t("core.ui.streams.advanced.quality_preference", {}, "Preferência de qualidade")} value={qualityPreferenceLabel(qualityPreference, t)} />
           <TechnicalDetailRow label={t("core.ui.streams.advanced.low_latency_requested", {}, "Baixa latência solicitada")} value={formatTechnicalBoolean(lowLatencyRequested)} />
@@ -1826,6 +1830,7 @@ export function StreamTilePlayer({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [webRtcStats, setWebRtcStats] = useState<WebRtcStatsSummary | null>(null);
   const [webRtcFallbackActive, setWebRtcFallbackActive] = useState(false);
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [hlsProbeSummary, setHlsProbeSummary] = useState<string | null>(null);
   const [pictureInPictureActive, setPictureInPictureActive] = useState(false);
   const [fullscreenActive, setFullscreenActive] = useState(false);
@@ -2197,6 +2202,7 @@ export function StreamTilePlayer({
     let nativeCleanup: (() => void) | null = null;
     let retryTimerId: number | null = null;
     let attempt = 0;
+    let hlsWarmupStartedAtMs: number | null = null;
     let hlsPlayer: Hls | null = null;
     let hlsLivenessTimerId: number | null = null;
     let hlsLastLiveKey: string | null = null;
@@ -2657,7 +2663,7 @@ export function StreamTilePlayer({
       let nativeRecovering = false;
       let healthyProbeRecoveries = 0;
       const onPlaying = () => {
-        if (cancelled) return;
+        if (cancelled || !videoHasCurrentFrame(video)) return;
         hlsAuthRenewedRef.current = null;
         setFirstFrameReady(true);
         setStatus("playing");
@@ -2752,7 +2758,7 @@ export function StreamTilePlayer({
       hlsPlayer = hls;
 
       const onPlaying = () => {
-        if (cancelled) return;
+        if (cancelled || !videoHasCurrentFrame(video)) return;
         hlsAuthRenewedRef.current = null;
         setFirstFrameReady(true);
         setStatus("playing");
@@ -3189,6 +3195,7 @@ export function StreamTilePlayer({
 
     const retryHlsWarmupError = (message: string): boolean => {
       if (!isHlsWarmupRecoverableError(message, runtimeHealthRef.current)) return false;
+      if (hlsWarmupStartedAtMs === null || Date.now() - hlsWarmupStartedAtMs >= HLS_PLAYBACK_WARMUP_MS) return false;
       setStatus("loading");
       setTransport("hls");
       setErrorText(null);
@@ -3238,12 +3245,14 @@ export function StreamTilePlayer({
       setStatus("loading");
       setErrorText(null);
       setTransport("none");
-      setPlaybackWarmupUntilMs(Date.now() + HLS_PLAYBACK_WARMUP_MS);
+      setPlaybackWarmupUntilMs((hlsWarmupStartedAtMs ?? Date.now()) + HLS_PLAYBACK_WARMUP_MS);
       setWebRtcFallbackActive(false);
+      setFallbackReason(null);
       if (cancelled) return;
 
       let webRtcError: string | null = null;
       const startHlsWithTelemetry = async (fallbackFromError: string | null): Promise<void> => {
+        hlsWarmupStartedAtMs ??= Date.now();
         await primePlaybackOutput(hlsOutputId ?? outputId, hlsQualityProfileId);
         recordWebPlaybackEvent("hls_start", {
           severity: "info",
@@ -3251,25 +3260,41 @@ export function StreamTilePlayer({
             output_id: hlsOutputId ?? outputId,
             quality_profile_id: hlsQualityProfileId,
             fallback_transport: fallbackFromError ? "hls" : null,
-            fallback_successful: fallbackFromError ? true : null,
+            fallback_successful: null,
           }),
         });
-        if (fallbackFromError) {
-          setWebRtcFallbackActive(true);
-        }
         await startHlsPlayback(video);
-        if (fallbackFromError) {
-          recordWebPlaybackEvent("playback_fallback_hls", {
-            severity: "warn",
-            message: fallbackFromError,
-            data: withTransportTelemetry({
-              output_id: hlsOutputId ?? outputId,
-              fallback_transport: "hls",
-              fallback_successful: true,
-              effective_transport: "hls_fallback",
-            }),
-          });
-        }
+        if (cancelled) return;
+        const reportHlsFrame = () => {
+          if (cancelled || !videoHasCurrentFrame(video)) return;
+          clearFrameListeners();
+          setWebRtcFallbackActive(Boolean(fallbackFromError));
+          setFallbackReason(fallbackFromError);
+          if (fallbackFromError) {
+            recordWebPlaybackEvent("playback_fallback_hls", {
+              severity: "warn",
+              message: fallbackFromError,
+              data: withTransportTelemetry({
+                output_id: hlsOutputId ?? outputId,
+                fallback_transport: "hls",
+                fallback_successful: true,
+                effective_transport: "hls_fallback",
+              }),
+            });
+          }
+        };
+        const clearFrameListeners = () => {
+          video.removeEventListener("loadeddata", reportHlsFrame);
+          video.removeEventListener("playing", reportHlsFrame);
+        };
+        const previousCleanup = nativeCleanup;
+        nativeCleanup = () => {
+          clearFrameListeners();
+          previousCleanup?.();
+        };
+        video.addEventListener("loadeddata", reportHlsFrame);
+        video.addEventListener("playing", reportHlsFrame);
+        reportHlsFrame();
       };
 
       const startMseWithTelemetry = async (fallbackFromError: string | null): Promise<void> => {
@@ -3280,10 +3305,12 @@ export function StreamTilePlayer({
             output_id: mseOutputId ?? hlsOutputId ?? outputId,
             quality_profile_id: hlsQualityProfileId,
             fallback_transport: fallbackFromError ? "mse" : null,
-            fallback_successful: fallbackFromError ? true : null,
+            fallback_successful: null,
           }),
         });
         await startMsePlayback(video);
+        setWebRtcFallbackActive(false);
+        setFallbackReason(fallbackFromError);
         if (fallbackFromError) {
           recordWebPlaybackEvent("mse_fallback_success", {
             severity: "warn",
@@ -3306,10 +3333,12 @@ export function StreamTilePlayer({
             output_id: jsmpegOutputId ?? hlsOutputId ?? outputId,
             quality_profile_id: hlsQualityProfileId,
             fallback_transport: fallbackFromError ? "jsmpeg" : null,
-            fallback_successful: fallbackFromError ? true : null,
+            fallback_successful: null,
           }),
         });
         await startJsmpegPlayback();
+        setWebRtcFallbackActive(false);
+        setFallbackReason(fallbackFromError);
         if (fallbackFromError) {
           recordWebPlaybackEvent("playback_fallback_jsmpeg", {
             severity: "warn",
@@ -3579,6 +3608,7 @@ export function StreamTilePlayer({
       setTransport("none");
       setErrorText(null);
       setWebRtcFallbackActive(false);
+      setFallbackReason(null);
       setHlsProbeSummary(null);
       setPlaybackWarmupUntilMs(0);
       setFirstFrameReady(false);
@@ -3771,9 +3801,9 @@ export function StreamTilePlayer({
           {!inspectionPaired && <span className={["streamsPlaybackDot", `is-${playbackDotStatus}`].join(" ")} />}
           <span className="streamsTileOverlayTitle">{label}</span>
           {!inspectionPaired && <span className="streamsTileOverlayMeta">{playbackStatusLabel}</span>}
-          {!inspectionPaired && webRtcFallbackActive ? (
-            <span className="streamsTileOverlayMeta" title={t("core.ui.streams.transport.hls_fallback_hint", {}, "Low latency unavailable; using HLS fallback.")}>
-              {t("core.ui.streams.transport.hls_fallback", {}, "HLS fallback")}
+          {!inspectionPaired && fallbackReason && status === "playing" ? (
+            <span className="streamsTileOverlayMeta" title={fallbackReason}>
+              {t("core.ui.streams.transport.fallback_in_use", { transport: transport.toUpperCase() }, `${transport.toUpperCase()} fallback`)}
             </span>
           ) : null}
         </div>
@@ -3879,6 +3909,7 @@ export function StreamTilePlayer({
         playbackTransport={transport}
         webRtcStats={webRtcStats}
         webRtcFallbackActive={webRtcFallbackActive}
+        fallbackReason={fallbackReason}
         hlsProbeSummary={hlsProbeSummary}
         hlsUrl={hlsUrl}
         playbackPlan={playbackPlan}

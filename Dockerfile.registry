@@ -68,7 +68,7 @@ os.chmod(target, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 PY
 
 
-FROM python:3.12-slim-bookworm AS runtime-cpu
+FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258 AS runtime-cpu
 
 ARG TOPOSYNC_VERSION
 ARG TOPOSYNC_IMAGE_SOURCE
@@ -86,7 +86,11 @@ LABEL org.opencontainers.image.title="Toposync" \
       org.opencontainers.image.revision="${TOPOSYNC_IMAGE_REVISION}" \
       org.opencontainers.image.created="${TOPOSYNC_IMAGE_CREATED}"
 
+COPY requirements/runtime-cpu.txt /opt/toposync/requirements.txt
+COPY requirements/runtime-cpu.constraints.txt /opt/toposync/constraints.txt
+
 WORKDIR /srv/toposync
+ENV PIP_CONSTRAINT=/opt/toposync/constraints.txt
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
 ENV VIRTUAL_ENV=/opt/toposync/.venv
@@ -110,8 +114,11 @@ RUN apt-get update \
     curl \
  && rm -rf /var/lib/apt/lists/* \
  && python -m venv "${VIRTUAL_ENV}" \
- && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip \
- && "${VIRTUAL_ENV}/bin/python" -m pip install "toposync-streaming==${TOPOSYNC_VERSION}" ${TOPOSYNC_EXTRA_PIP_PACKAGES} \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip==26.0.1 \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --require-hashes -r /opt/toposync/requirements.txt \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install "toposync==${TOPOSYNC_VERSION}" "toposync-streaming==${TOPOSYNC_VERSION}" ${TOPOSYNC_EXTRA_PIP_PACKAGES} \
+ && "${VIRTUAL_ENV}/bin/python" -m pip check \
+ && "${VIRTUAL_ENV}/bin/python" -m pip inspect > /opt/toposync/installed.json \
  && mkdir -p /data
 
 EXPOSE 8000
@@ -123,7 +130,7 @@ ENTRYPOINT ["tini", "--"]
 CMD ["toposync", "serve", "--host", "0.0.0.0", "--port", "8000", "--data-dir", "/data"]
 
 
-FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04 AS runtime-cuda
+FROM nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04@sha256:14d94b039cb94bbd5da559f303b46bc4b0d5d6c24ab1a9d7b186e566ed3400dc AS runtime-cuda
 
 ARG TOPOSYNC_VERSION
 ARG TOPOSYNC_EXT_STREAMING_VERSION
@@ -142,7 +149,11 @@ LABEL org.opencontainers.image.title="Toposync" \
       org.opencontainers.image.revision="${TOPOSYNC_IMAGE_REVISION}" \
       org.opencontainers.image.created="${TOPOSYNC_IMAGE_CREATED}"
 
+COPY requirements/runtime-cuda.txt /opt/toposync/requirements.txt
+COPY requirements/runtime-cuda.constraints.txt /opt/toposync/constraints.txt
+
 WORKDIR /srv/toposync
+ENV PIP_CONSTRAINT=/opt/toposync/constraints.txt
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
 ENV VIRTUAL_ENV=/opt/toposync/.venv
@@ -169,11 +180,14 @@ RUN apt-get update \
     curl \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m venv "${VIRTUAL_ENV}" \
- && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip==26.0.1 \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --require-hashes -r /opt/toposync/requirements.txt \
  && "${VIRTUAL_ENV}/bin/python" -m pip install \
     "toposync-vision-cuda==${TOPOSYNC_VERSION}" \
     "toposync-ext-streaming==${TOPOSYNC_EXT_STREAMING_VERSION}" \
     ${TOPOSYNC_EXTRA_PIP_PACKAGES} \
+ && "${VIRTUAL_ENV}/bin/python" -m pip check \
+ && "${VIRTUAL_ENV}/bin/python" -m pip inspect > /opt/toposync/installed.json \
  && mkdir -p /data
 
 EXPOSE 8000

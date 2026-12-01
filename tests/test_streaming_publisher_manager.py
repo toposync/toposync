@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import asyncio
@@ -48,7 +49,49 @@ def test_ffmpeg_encoder_probe_filters_advertised_nvenc_without_cuda(monkeypatch)
         logger=logging.getLogger("tests.streaming.publisher"),
     )
 
-    assert encoders == {"libx264"}
+    assert {item["encoder"] for item in encoders if item["usable"]} == {"libx264"}
+    nvenc = next(item for item in encoders if item["encoder"] == "h264_nvenc")
+    assert nvenc["advertised"] and nvenc["tested"] and not nvenc["usable"]
+    assert "Cannot load libcuda.so.1" in nvenc["error"]
+    assert nvenc["checked_at_unix"] > 0
+
+
+def test_encoder_probe_does_not_reject_nvenc_due_to_tiny_synthetic_frame(monkeypatch) -> None:
+    monkeypatch.setattr(
+        publisher_manager_module,
+        "_probe_ffmpeg_announced_encoders",
+        lambda *args, **kwargs: {"h264_nvenc", "libx264"},
+    )
+    observed_inputs = {}
+
+    def fake_run(args, **kwargs):
+        encoder = args[args.index("-c:v") + 1]
+        source = args[args.index("-i") + 1]
+        observed_inputs[encoder] = source
+        size = source.split("size=", 1)[1].split(":", 1)[0]
+        width, height = map(int, size.split("x"))
+        # Reproduce the hardware rejection without touching a camera or requiring a GPU.
+        too_small = encoder == "h264_nvenc" and min(width, height) < 128
+        assert args[args.index("-frames:v") + 1] == "1"
+        assert args[-3:] == ["-f", "null", "-"]
+        assert kwargs["timeout"] == publisher_manager_module._ENCODER_RUNTIME_PROBE_TIMEOUT_S
+        return SimpleNamespace(
+            returncode=1 if too_small else 0,
+            stdout="",
+            stderr="Frame Dimension less than the minimum supported value" if too_small else "",
+        )
+
+    monkeypatch.setattr(publisher_manager_module.subprocess, "run", fake_run)
+    probes = publisher_manager_module._probe_ffmpeg_encoders(
+        "/usr/bin/ffmpeg", logger=logging.getLogger("tests.streaming.publisher"),
+    )
+
+    nvenc = next(item for item in probes if item["encoder"] == "h264_nvenc")
+    assert nvenc["usable"] and nvenc["error"] is None
+    assert observed_inputs == {
+        "h264_nvenc": "testsrc2=size=320x240:rate=1",
+        "libx264": "testsrc2=size=320x240:rate=1",
+    }
 
 
 def test_auto_hardware_selection_falls_back_to_libx264_when_only_cpu_encoder_is_usable(
@@ -295,3 +338,27 @@ def test_live_raw_frames_keep_elapsed_time_when_arrival_is_slower_than_nominal_r
             process.kill()
             process.wait(timeout=5)
         process.stderr.close()
+
+def test_encoder_probe_retains_sanitized_failure_and_marks_unadvertised_encoders(monkeypatch, tmp_path) -> None:
+    from toposync_ext_streaming.api.models import StreamingRuntimeEncodersResponse
+
+    monkeypatch.setattr(publisher_manager_module, "resolve_ffmpeg_binary", lambda **kwargs: SimpleNamespace(path=Path("/usr/bin/ffmpeg"), source="test"))
+    monkeypatch.setattr(publisher_manager_module, "_probe_ffmpeg_announced_encoders", lambda *args, **kwargs: {"h264_nvenc", "libx264"})
+    def fake_run(args, **kwargs):
+        encoder = args[args.index("-c:v") + 1]
+        return SimpleNamespace(returncode=0 if encoder == "libx264" else 1, stdout="", stderr="password=private")
+    monkeypatch.setattr(publisher_manager_module.subprocess, "run", fake_run)
+    manager = publisher_manager_module.PublisherManager(data_dir=tmp_path)
+    manager.probe_ffmpeg()
+    snapshot = StreamingRuntimeEncodersResponse.model_validate(asyncio.run(manager.encoders_snapshot()))
+    assert snapshot.supported_encoders == ["libx264"]
+    nvenc = next(item for item in snapshot.probes if item.encoder == "h264_nvenc")
+    assert nvenc.tested and not nvenc.usable and nvenc.error == "[REDACTED]"
+    missing = next(item for item in snapshot.probes if item.encoder == "h264_vaapi")
+    assert not missing.advertised and not missing.tested and not missing.usable
+
+
+def test_cpu_encoder_status_explains_selection_without_claiming_hardware(tmp_path) -> None:
+    runtime = _make_runtime(tmp_path, supported_encoders={"libx264"}, encoding=PublisherEncodingSettings(width=64, height=64, fps=10, prefer_hardware=True))
+    runtime.active_codec = "libx264"
+    assert asyncio.run(runtime.status()).encoder_reason == "no_suitable_hardware_encoder"

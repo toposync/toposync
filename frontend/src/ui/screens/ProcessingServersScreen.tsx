@@ -3,6 +3,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { ProcessingServer, ProcessingServerStatus } from "../../util/api";
 import {
   cancelProcessingServerVisionModel,
+  cleanupProcessingServerVisionBuilder,
+  probeProcessingServerVisionRuntime,
   deleteProcessingServer,
   getProcessingServerStatus,
   installProcessingServerVisionModel,
@@ -12,7 +14,9 @@ import {
 } from "../../util/api";
 import { i18n } from "../../util/i18n";
 import { extractProcessingRuntimeNodeIssues } from "../processingRuntimeHealth";
+import { VisionPreparationProgress, parsePreparationProgress, type PreparationProgress } from "../VisionPreparationProgress";
 import { LocalBuildConsentModal } from "../LocalBuildConsentModal";
+import { Modal } from "../Modal";
 import { ProcessingServerModal } from "../ProcessingServerModal";
 
 type Props = {
@@ -32,10 +36,13 @@ type VisionDetectionCatalogItem = {
   localBuildSourceLabel: string;
   localBuildMissingTools: string[];
   explicitConsentRequired: boolean;
-  installJob: { status: string; phase: string; progressPct: number; error: string } | null;
+  validationState: string;
+  loadedProviders: string[];
+  localBuildCost?: { minimum_disk_free_bytes?: number; environment_bytes?: number | null; environment_reusable?: boolean; environment_present?: boolean };
+  installJob: (PreparationProgress & { status: string; phase: string; progressPct: number; error: string }) | null;
 };
 
-type VisionInstallJobSummary = {
+type VisionInstallJobSummary = PreparationProgress & {
   modelId: string;
   displayName: string;
   status: string;
@@ -186,7 +193,7 @@ function readVisionDetectionCatalog(status: Record<string, unknown> | undefined)
   const detection = taskCatalogs && isRecord(taskCatalogs.detection) ? taskCatalogs.detection : null;
   const itemsRaw = detection && Array.isArray(detection.items) ? detection.items : [];
   const items = itemsRaw
-    .map((raw) => {
+    .map((raw): VisionDetectionCatalogItem | null => {
       if (!isRecord(raw)) return null;
       const modelId = String(raw.model_id || "").trim();
       if (String(raw.source_kind || "").trim() === "custom") return null;
@@ -199,6 +206,9 @@ function readVisionDetectionCatalog(status: Record<string, unknown> | undefined)
         availability: String(raw.availability || "").trim(),
         badgeIds: Array.isArray(raw.badge_ids) ? raw.badge_ids.map((value) => String(value || "").trim()).filter(Boolean) : [],
         artifactExists: !!raw.artifact_exists,
+        loadedProviders: Array.isArray(raw.loaded_sessions) ? raw.loaded_sessions.flatMap((session: any) => Array.isArray(session?.session_providers) ? session.session_providers.map(String) : []) : [],
+        validationState: isRecord(raw.validation) ? String(raw.validation.state || "unverified") : "unverified",
+        localBuildCost: isRecord(raw.local_build_cost) ? raw.local_build_cost : undefined,
         localBuildSupported: !!raw.local_build_supported,
         localBuildReason: String(raw.local_build_reason || "").trim(),
         localBuildRuntime: String(raw.local_build_runtime || "").trim(),
@@ -212,6 +222,7 @@ function readVisionDetectionCatalog(status: Record<string, unknown> | undefined)
               status: String(raw.install_job.status || "").trim(),
               phase: String(raw.install_job.phase || "").trim(),
               progressPct: Number(raw.install_job.progress_pct ?? 0),
+              ...parsePreparationProgress(raw.install_job),
               error: String(raw.install_job.error || "").trim(),
             }
           : null,
@@ -244,6 +255,7 @@ function readVisionInstallJobs(status: Record<string, unknown> | undefined): Vis
         status: String(raw.status || "").trim(),
         phase: String(raw.phase || "").trim(),
         progressPct: Number(raw.progress_pct ?? 0),
+        ...parsePreparationProgress(raw),
         error: String(raw.error || "").trim(),
         sourceKind: String(raw.source_kind || "").trim(),
       };
@@ -294,6 +306,7 @@ function readVisionCustomCatalog(status: Record<string, unknown> | undefined): V
             status: String(raw.install_job.status || "").trim(),
             phase: String(raw.install_job.phase || "").trim(),
             progressPct: Number(raw.install_job.progress_pct ?? 0),
+              ...parsePreparationProgress(raw.install_job),
             error: String(raw.install_job.error || "").trim(),
             sourceKind: String(raw.install_job.source_kind || raw.install_source_kind || "").trim(),
           }
@@ -518,6 +531,11 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
   const [serverTestingById, setServerTestingById] = useState<Record<string, boolean>>({});
   const [provisioningByKey, setProvisioningByKey] = useState<Record<string, boolean>>({});
   const [serverProvisionErrorById, setServerProvisionErrorById] = useState<Record<string, string>>({});
+  const [runtimeProbeByServer, setRuntimeProbeByServer] = useState<Record<string, Record<string, unknown>>>({});
+  const [runtimeProbeBusy, setRuntimeProbeBusy] = useState<string | null>(null);
+  const [cleanupTarget, setCleanupTarget] = useState<LocalBuildConsentState | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
   const [localBuildConsent, setLocalBuildConsent] = useState<LocalBuildConsentState | null>(null);
   const [localBuildConsentChecked, setLocalBuildConsentChecked] = useState(false);
   const [localBuildConsentSubmitting, setLocalBuildConsentSubmitting] = useState(false);
@@ -606,6 +624,7 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
       try {
         await installProcessingServerVisionModel(sid, item.modelId, {
           mode: "local_build",
+          force: item.artifactExists && item.validationState !== "verified",
           acknowledge_upstream_terms: true,
         });
         await handleTestServer(sid);
@@ -829,6 +848,20 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                     {probe?.ok ? <details className="processingServerDetails">
                       <summary>{t("core.ui.processing_servers.technical_details")}</summary>
                       {diagnosticsLine ? <div className="pipelinesServerMeta pipelinesServerMetaDiag">{diagnosticsLine}</div> : null}
+                      {canManageProvisioning ? <div className="processingServerModelActions">
+                        {["CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"].map((provider) => <button key={provider}
+                          className="pillButton" type="button" disabled={!!runtimeProbeBusy}
+                          onClick={async () => {
+                            setRuntimeProbeBusy(server.id);
+                            try { const result = await probeProcessingServerVisionRuntime(server.id, provider); setRuntimeProbeByServer((previous) => ({ ...previous, [server.id]: result })); await handleTestServer(server.id); }
+                            catch (error) { setRuntimeProbeByServer((previous) => ({ ...previous, [server.id]: { state: "failed", reason: String(error instanceof Error ? error.message : error) } })); }
+                            finally { setRuntimeProbeBusy(null); }
+                          }}>{t("core.ui.vision.runtime.test", { provider })}</button>)}
+                      </div> : null}
+                      {runtimeProbeByServer[server.id] ? <div role="status" className="pipelinesServerMeta" style={{ overflowWrap: "anywhere" }}>
+                        {t("core.ui.vision.runtime.result", { state: String(runtimeProbeByServer[server.id].state || ""), reason: String(runtimeProbeByServer[server.id].reason || ""), provider: String(runtimeProbeByServer[server.id].provider || "") })}
+                        {runtimeProbeByServer[server.id].checked_at ? <div>{new Date(String(runtimeProbeByServer[server.id].checked_at)).toLocaleString()}</div> : null}
+                      </div> : null}
                       {runtimeUpgrades.map((item) => (
                         <div key={item.id} className="pipelinesServerMeta pipelinesServerMetaDiag">
                           <div>
@@ -914,7 +947,7 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                       className="processingServerDetails"
                       open={server.id === selectedServerId || [...(visionCatalog?.items || []), ...customCatalog].some((item) => {
                         const status = String(item.installJob?.status || "");
-                        return isActiveInstallStatus(status) || status === "failed";
+                        return isActiveInstallStatus(status) || ["failed", "canceled", "completed"].includes(status);
                       })}
                     >
                       <summary>{t("core.ui.processing_servers.models", { count: (visionCatalog?.items.length || 0) + customCatalog.length })}</summary>
@@ -931,7 +964,7 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                             const badges = item.badgeIds.map(renderRecommendationBadge).filter(Boolean);
                             const suffix = badges.length ? ` • ${badges.join(" • ")}` : "";
                             const installedSuffix = item.artifactExists
-                              ? ` • ${t("core.ui.processing_servers.vision_recommendations.installed")}`
+                              ? ` • ${t(`core.ui.vision.model.${item.validationState}`)}`
                               : ` • ${t("core.ui.processing_servers.vision_recommendations.needs_model_file")}`;
                             const jobPhase = item.installJob?.phase ? installPhaseLabel(item.installJob.phase, t) : "";
                             const key = `${server.id}:${item.modelId}`;
@@ -940,9 +973,9 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                             const installStatus = String(item.installJob?.status || "").trim();
                             const canPrepareLocally =
                               canManageProvisioning &&
-                              !item.artifactExists &&
+                              item.validationState !== "verified" &&
                               item.localBuildSupported &&
-                              !item.installJob;
+                              !isActiveInstallStatus(installStatus) && !["failed", "canceled"].includes(installStatus);
                             const canCancel =
                               canManageProvisioning && isActiveInstallStatus(installStatus) && installStatus !== "canceling";
                             const canRetry =
@@ -953,15 +986,10 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                                   {item.displayName}
                                   {suffix}
                                   {installedSuffix}
+                                  {item.loadedProviders.length ? ` • ${t("core.ui.vision.model.loaded", { providers: item.loadedProviders.join(", ") })}` : ""}
                                 </div>
-                                {item.installJob ? (
-                                  <div>
-                                    {t("core.ui.pipelines.panels.yolo.local_build.job_progress", {
-                                      phase: jobPhase || item.installJob.phase || "queued",
-                                      progress: Math.max(0, Math.min(100, Math.round(item.installJob.progressPct || 0))),
-                                    })}
-                                  </div>
-                                ) : null}
+                                {item.installJob ? <VisionPreparationProgress job={item.installJob} /> : null}
+                                {item.installJob?.error ? <div className="errorText" role="alert">{item.installJob.error}</div> : null}
                                 {!item.artifactExists && !item.localBuildSupported && item.localBuildReason ? (
                                   <>
                                     <div>
@@ -978,6 +1006,11 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                                     </div>
                                   </>
                                 ) : null}
+                                {item.localBuildCost?.environment_present && canManageProvisioning ? <button
+                                  className="pillButton" type="button" disabled={isActiveInstallStatus(installStatus)}
+                                  onClick={() => { setCleanupError(null); setCleanupTarget({ serverId: server.id, item }); }}>
+                                  {t("core.ui.vision.preparation.cleanup")}
+                                </button> : null}
                                 {canPrepareLocally || canCancel || canRetry ? (
                                   <div className="processingServerModelActions">
                                     {canPrepareLocally ? (
@@ -1088,15 +1121,7 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                                     })}
                                   </div>
                                 ) : null}
-                                {item.installJob ? (
-                                  <div>
-                                    {t("core.ui.pipelines.panels.yolo.local_build.job_progress", {
-                                      phase: installPhase || item.installJob.phase || item.installJob.status || "queued",
-                                      progress: Math.max(0, Math.min(100, Math.round(item.installJob.progressPct || 0))),
-                                    })}
-                                    {item.installJob.error ? ` • ${item.installJob.error}` : ""}
-                                  </div>
-                                ) : null}
+                                {item.installJob ? <><VisionPreparationProgress job={item.installJob} />{item.installJob.error ? <div className="errorText">{item.installJob.error}</div> : null}</> : null}
                                 {canCancel || canRetry ? (
                                   <div className="processingServerModelActions">
                                     {canCancel ? (
@@ -1199,11 +1224,28 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
         onTest={handleTestServer}
       />
 
+      <Modal open={!!cleanupTarget} title={t("core.ui.vision.preparation.cleanup")} onClose={() => { if (!cleanupBusy) setCleanupTarget(null); }}>
+        <p>{t("core.ui.vision.preparation.cleanup_confirm")}</p>
+        <p>{t("core.ui.vision.preparation.environment", { size: cleanupTarget?.item.localBuildCost?.environment_bytes == null ? t("core.ui.vision.preparation.unknown") : `${(cleanupTarget.item.localBuildCost.environment_bytes / 1024 ** 3).toFixed(2)} GiB` })}</p>
+        {cleanupError ? <div role="alert" className="errorText">{cleanupError}</div> : null}
+        <div className="modalFooter">
+          <button className="pillButton" disabled={cleanupBusy} onClick={() => setCleanupTarget(null)}>{t("core.actions.cancel")}</button>
+          <button className="pillButton" disabled={cleanupBusy} onClick={async () => {
+            if (!cleanupTarget) return;
+            setCleanupBusy(true);
+            try { await cleanupProcessingServerVisionBuilder(cleanupTarget.serverId, cleanupTarget.item.modelId); await handleTestServer(cleanupTarget.serverId); setCleanupTarget(null); }
+            catch (error) { setCleanupError(String(error instanceof Error ? error.message : error)); }
+            finally { setCleanupBusy(false); }
+          }}>{t("core.ui.vision.preparation.cleanup")}</button>
+        </div>
+      </Modal>
+
       <LocalBuildConsentModal
         open={!!localBuildConsent}
         action="prepare"
         serverId={localBuildConsent?.serverId || ""}
         modelName={localBuildConsent?.item.displayName || ""}
+        cost={localBuildConsent?.item.localBuildCost}
         runtimeLabel={localBuildConsent?.item.localBuildRuntime || "docker / podman"}
         sourceLabel={localBuildConsent?.item.localBuildSourceLabel || ""}
         checked={localBuildConsentChecked}

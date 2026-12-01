@@ -52,6 +52,7 @@ type Props = {
   onOpenSettings: () => void;
   onOpenAutomatic: (targetId: string) => void;
   onActivateComposition: (compositionId: string) => Promise<Composition>;
+  onRefreshCompositions: () => Promise<void>;
   onCreateComposition: (name: string) => Promise<Composition>;
   onRenameComposition: (compositionId: string, name: string) => Promise<Composition>;
   onDeleteComposition: (compositionId: string) => Promise<void>;
@@ -246,6 +247,7 @@ export function CompositionEditorScreen({
   onOpenSettings,
   onOpenAutomatic,
   onActivateComposition,
+  onRefreshCompositions,
   onCreateComposition,
   onRenameComposition,
   onDeleteComposition,
@@ -1421,6 +1423,7 @@ export function CompositionEditorScreen({
         onClose={() => setIsCompositionModalOpen(false)}
         onPosition={async id => { if (id !== activeCompositionId) await onActivateComposition(id); setIsMapOpen(true); }}
         onActivate={onActivateComposition}
+        onImported={onRefreshCompositions}
         onCreate={onCreateComposition}
         onRename={onRenameComposition}
         onDelete={onDeleteComposition}

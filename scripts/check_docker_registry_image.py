@@ -141,6 +141,7 @@ def _run_container(args: argparse.Namespace) -> None:
                 f"{HOST}:{port}:8000",
                 "-v",
                 f"{volume_name}:/data",
+                *(["--gpus", "all"] if args.verify_cuda else []),
                 args.image,
             ],
             capture=True,
@@ -153,11 +154,28 @@ def _run_container(args: argparse.Namespace) -> None:
             _assert_extensions(base_url)
             for binary_name in args.required_binary:
                 _assert_binary(container_id, binary_name)
-            if args.expect_cuda:
+            if args.variant == "cuda":
                 _assert_python_distribution(container_id, "toposync-vision-cuda")
                 _assert_python_distribution(container_id, "toposync-ext-streaming")
             else:
                 _assert_python_distribution(container_id, "toposync-streaming")
+            _run(["docker", "exec", container_id, "python", "-m", "pip", "check"])
+            expected = "onnxruntime-gpu" if args.variant == "cuda" else "onnxruntime"
+            inventory = (
+                "from importlib import metadata; "
+                "names={d.metadata['Name'].lower() for d in metadata.distributions()}; "
+                "runtimes=names & {'onnxruntime','onnxruntime-gpu','onnxruntime-directml'}; "
+                f"assert runtimes == {{{expected!r}}}, runtimes; print(runtimes)"
+            )
+            _run(["docker", "exec", container_id, "python", "-c", inventory])
+            if args.verify_cuda:
+                _run(["docker", "exec", container_id, "python", "-m",
+                      "toposync_ext_vision.processing.runtime_probe", "--provider", "CUDAExecutionProvider"])
+            elif args.variant == "cuda":
+                print("CUDA hardware acceptance: not reached (packaging smoke only).", flush=True)
+            else:
+                _run(["docker", "exec", container_id, "python", "-m",
+                      "toposync_ext_vision.processing.runtime_probe", "--provider", "CPUExecutionProvider"])
             _assert_python_distribution(container_id, "toposync-ext-ptz-attention")
             for module_name in (
                 "toposync",
@@ -187,7 +205,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Smoke-test a published Toposync container image.")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--platform", default="linux/amd64")
-    parser.add_argument("--expect-cuda", action="store_true")
+    parser.add_argument("--variant", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--verify-cuda", action="store_true", help="Require exposed GPU, numerical inference and CUDA kernel profile")
     parser.add_argument("--skip-pull", action="store_true")
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument(
@@ -195,7 +214,10 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=["ffmpeg", "go2rtc", "cmake", "gcc", "g++", "make", "ninja", "git", "pkg-config"],
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.verify_cuda and args.variant != "cuda":
+        parser.error("--verify-cuda requires --variant cuda")
+    return args
 
 
 def main() -> int:

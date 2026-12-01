@@ -6,8 +6,8 @@ async function openCameras(page, locale = "en") {
     localStorage.setItem("toposync.locale", locale);
     localStorage.setItem("toposync.theme", locale === "en" ? "topo-day" : "topo-night");
   }, locale);
-  await page.route("**/api/cameras/processing/servers/local/status", route => route.fulfill({ json: {
-    vision: { models: [{ model_id: "rfdetr_det_medium", display_name: "RF-DETR Medium", availability: "available", artifact_exists: true }] },
+  await page.route("**/api/processing-servers/local/status", route => route.fulfill({ json: {
+    vision: { task_catalogs: { detection: { items: [{ model_id: "rfdetr_det_medium", display_name: "RF-DETR Medium", availability: "available", artifact_exists: true }] } } },
   } }));
   await page.goto("/settings");
   if (page.viewportSize().width < 800) await page.locator(".settingsMobileNavigation select").selectOption("com.toposync.cameras");
@@ -146,6 +146,8 @@ test("recipe lists compatible signals with details and excludes vendor or other-
   await expect(dialog.getByRole("option", { name: /Person.*PeopleDetector.*synthetic-one/ })).toBeVisible();
   await dialog.getByRole("option", { name: /Person.*PeopleDetector/ }).click();
   await expect(dialog.getByLabel(/I verified that this signal covers people/)).not.toBeChecked();
+  const refreshed = page.waitForResponse(response => response.url().includes("/onvif/capabilities?refresh=true"));
   await dialog.getByRole("button", { name: "Refresh resources", exact: true }).click();
+  await refreshed;
   await expect(dialog.getByLabel("Use camera detection to start analysis", { exact: true })).toBeChecked();
 });

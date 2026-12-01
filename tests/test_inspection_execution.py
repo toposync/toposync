@@ -101,8 +101,9 @@ def test_custom_loops_observe_processing_without_changing_existing_error_policy(
         async def emit(value, **kwargs):
             context.outputs.append(value)
         context.read, context.emit = read, emit
-        runtime = runtime_type.__new__(runtime_type)
-        runtime._actors, runtime._closed = {}, {}
+        runtime = VisionGestureRecognizeRuntime({}) if runtime_type is VisionGestureRecognizeRuntime else runtime_type.__new__(runtime_type)
+        if runtime_type is not VisionGestureRecognizeRuntime:
+            runtime._actors, runtime._closed = {}, {}
         runtime.expire_events = lambda: []
         runtime.occurrences = SimpleNamespace(expire_events=lambda: [], states={})
         runtime.groups, runtime.members = {}, {}

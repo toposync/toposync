@@ -347,6 +347,7 @@ def test_transmission_playback_plan_keeps_webrtc_contextual_for_web(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
+        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -377,7 +378,7 @@ def test_transmission_playback_plan_keeps_webrtc_contextual_for_web(
     ]
     assert payload["transports"][0]["available"] is False
     assert any(
-        "MSE sidecar" in item or "MediaMTX engine" in item
+        "MSE sidecar" in item or "MSE needs the internal RTSP output" in item
         for item in payload["transports"][0]["blocking_errors"]
     )
     passive_webrtc = next(item for item in payload["transports"] if item["transport"] == "webrtc")
@@ -641,6 +642,7 @@ def test_transmission_playback_plan_prefers_hls_for_native_app(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
+        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -677,6 +679,7 @@ def test_transmission_playback_plan_ha_ingress_blocks_direct_webrtc(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
+        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -740,6 +743,7 @@ def test_transmission_playback_plan_respects_multi_stream_selection(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
+        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
         created_res = client.post(
             "/api/streams/transmissions",
             json={

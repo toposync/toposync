@@ -75,7 +75,7 @@ test("audio tools handle errors and abort analysis when leaving without changing
   await page.getByRole("button", { name: /^Cameras\b/ }).click();
   await cancelled;
   release();
-  await expect(page.getByTestId("camera-device-settings")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan network", exact: true })).toBeVisible();
   await expect(page.getByText(/^Unsaved:/)).toHaveCount(0);
   await expect(page.getByText("Delayed synthetic failure", { exact: true })).toHaveCount(0);
 });

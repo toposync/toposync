@@ -331,7 +331,7 @@ test("combined recognition shows one progress panel and publishes located pins b
       }
     }).observe(element, { subtree: true, childList: true, characterData: true });
   });
-  const clock = progress.getByText(/^Elapsed:/);
+  const clock = progress.getByText(/^Time in this run:/);
   const elapsed = await clock.textContent();
   const observation = progress.getByText(/^Last physical observation:/);
   const previousObservation = await observation.textContent();
@@ -376,8 +376,8 @@ test("combined recognition shows one progress panel and publishes located pins b
   points.catalog.revision += 1;
   await expect(progress).toHaveAttribute("data-state", "partial");
   await expect(progress.getByText("Some points still need preparation", { exact: true })).toBeVisible();
-  await expect(progress.getByText("Camera stop confirmed", { exact: true })).toBeVisible();
-  await progress.getByText("Results by point", { exact: true }).click();
+  await expect(progress.getByText("State when this preparation ended: Camera stop confirmed", { exact: true })).toBeVisible();
+  await expect(progress.locator("details")).toHaveJSProperty("open", true);
   await expect(progress.getByRole("listitem").filter({ hasText: "Outside view" })).toContainText("Preparation failed");
   await expect(located).toBeVisible();
   await progress.scrollIntoViewIfNeeded();
@@ -501,7 +501,7 @@ test("Prepare saves, applies and starts one job; close and reload retain progres
   await expect(editor.getByTestId("panorama-point-job")).toHaveAttribute("data-state", "running");
   await editor.getByRole("button", { name: "Stop preparation", exact: true }).first().click();
   await expect(editor.getByTestId("panorama-point-job")).toHaveAttribute("data-state", "interrupted");
-  await expect(editor.getByText("Camera stop confirmed", { exact: true })).toBeVisible();
+  await expect(editor.getByText("State when this preparation ended: Camera stop confirmed", { exact: true })).toBeVisible();
   expect(points.writes().filter(entry => entry.suffix === "/jobs")).toHaveLength(1);
   expect(points.writes().filter(entry => entry.suffix.endsWith("/stop"))).toHaveLength(1);
 });

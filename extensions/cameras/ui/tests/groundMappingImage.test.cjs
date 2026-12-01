@@ -51,7 +51,7 @@ function harness({ state = "ready", size = { width: 1400, height: 1016 }, calibr
     c[`set${field[0].toUpperCase()}${field.slice(1)}`] = (value) => { c[field] = value; };
   }
   vm.createContext(c);
-  vm.runInContext(compile(["imageContentBox", "imagePoint", "onImagePointerDown", "onImagePointerMove"].map((name) => functions[name]).join("\n")), c);
+  vm.runInContext(compile(["imageContentBox", "imagePoint", "markImagePoint", "onImagePointerDown", "onImagePointerMove"].map((name) => functions[name]).join("\n")), c);
   for (const name of ["startMarking", "addWorldPoint", "movePoint"]) vm.runInContext(compile(`${name} = ${declarations[name]}`), c);
   for (const [name, expression] of Object.entries(imageHandlers)) vm.runInContext(compile(`${name} = ${expression}`), c);
   const refresh = () => {

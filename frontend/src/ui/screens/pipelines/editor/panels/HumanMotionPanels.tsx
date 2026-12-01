@@ -101,6 +101,7 @@ export function PointingConfigCard({ config, onUpdateConfig, showAdvanced }: Pro
     <label className="pipelinesLabel"><span>{t(`${prefix}pointing_arm`)}</span>
       <select className="pipelinesSelect" value={String(config.arm ?? "auto")} onChange={event => set("arm", event.target.value)}>
         <option value="auto">{t(`${prefix}arm_auto`)}</option>
+        <option value="gesture">{t(`${prefix}arm_gesture`)}</option>
         <option value="left">{t(`${prefix}arm_left`)}</option>
         <option value="right">{t(`${prefix}arm_right`)}</option>
       </select>

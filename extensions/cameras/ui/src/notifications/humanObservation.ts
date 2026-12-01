@@ -18,10 +18,11 @@ export type HumanAnchor = {
   reason: string;
   contact?: string;
   radius?: number;
+  expiresAt?: number;
   imageEvidenceAgeSeconds?: number;
   envelope?: { minimum: Position; maximum: Position };
 };
-type GestureSideEvidence = { status: "available" | "unknown"; reason: string };
+type GestureSideEvidence = { status: "available" | "unknown"; reason: string; palmSamplingGap?: boolean };
 type GestureEvidence = {
   status: "active" | "none" | "unknown";
   reason: string;
@@ -36,6 +37,7 @@ export type HumanObservation = {
   composition: string | null;
   timestamp: number | null;
   expiresAt: number | null;
+  nextChangeAt: number | null;
   captureKey: string | null;
   scopeKey: string | null;
   metricScopeKey: string | null;
@@ -51,6 +53,7 @@ export type HumanObservation = {
     status: string;
     reason: string;
     selected: string | null;
+    expiresAt?: number;
     mapRevision: string | null;
     candidates: { id: string; distance: number | null; occlusion: string }[];
     ray: { method: "forearm" | "head_index" | null; origin: Position; direction: Position; length: number | null; halfAngle: number; radius: number } | null;
@@ -64,16 +67,37 @@ const position = (value: unknown): Position | null => Array.isArray(value) && va
 const unavailableAnchor = (reason = "unavailable"): HumanAnchor => ({ position: null, provenance: "unavailable", reason });
 
 function empty(state: HumanObservation["state"], reason: string): HumanObservation {
-  return { state, reason, actor: null, camera: null, composition: null, timestamp: null, expiresAt: null,
+  return { state, reason, actor: null, camera: null, composition: null, timestamp: null, expiresAt: null, nextChangeAt: null,
     captureKey: null, scopeKey: null, metricScopeKey: null, supportPixelsMissing: false, mapRevision: null, body: unavailableAnchor(reason), left: unavailableAnchor(reason), right: unavailableAnchor(reason),
     gestures: [], gestureEvidence: { status: "unknown", reason, side_evidence: null },
     pose2D: [], pointing: { status: "unavailable", reason, selected: null, mapRevision: null, candidates: [], ray: null } };
 }
 
+/** Historical text is isolated from live geometry and capture timers. */
+export function readHumanGestureHistory(notification: Notification) {
+  if (notification.type !== HUMAN_OBSERVATION_TYPE) return [];
+  const payload = record(notification.payload), data = record(payload.data);
+  const saved = record(data.historical_evidence), history = record(record(record(saved.vision).gestures).episode_history);
+  const actor = text(history.actor_subject_id), camera = text(history.camera_id), stream = text(history.source_stream_id);
+  if (!actor || !camera || !stream || !Array.isArray(history.episodes) || history.episodes.length > 7) return [];
+  const scope = record(payload.access_scope);
+  if (scope.complete !== true || !Array.isArray(scope.camera_ids) || !scope.camera_ids.includes(camera)) return [];
+  if ([payload.subject_id, record(payload.subject).id, record(data.subject).id].some(id => id != null && id !== actor)
+    || (data.camera_id != null && data.camera_id !== camera) || (data.source_stream_id != null && data.source_stream_id !== stream)) return [];
+  return history.episodes.flatMap(raw => {
+    const episode = record(raw), name = text(episode.name), side = text(episode.side);
+    if (!["hand_raised", "wave", "both_hands_raised", "pointing_candidate"].includes(name)
+      || !(name === "both_hands_raised" ? side === "both" : ["left", "right"].includes(side))
+      || !text(episode.event_id) || !finite(episode.started_at)
+      || !(episode.ended_at === null || (finite(episode.ended_at) && episode.ended_at >= episode.started_at))) return [];
+    return [{ actor, name, side, id: text(episode.event_id), started: episode.started_at, ended: episode.ended_at as number | null }];
+  });
+}
+
 function gestureSideEvidence(raw: unknown): GestureSideEvidence {
   const value = record(raw);
   if ((value.status === "available" || value.status === "unknown") && typeof value.reason === "string") {
-    return { status: value.status, reason: value.reason };
+    return { status: value.status, reason: value.reason, ...(value.palm_sampling_gap === true ? { palmSamplingGap: true } : {}) };
   }
   return { status: "unknown", reason: "invalid_side_evidence" };
 }
@@ -120,7 +144,8 @@ function anchor(raw: unknown, body: boolean, timestamp: number): HumanAnchor {
 }
 
 /** now is explicit in milliseconds for deterministic expiry tests. No update/receive timestamps are used. */
-export function readHumanObservation(notification: Notification, now: number, compositionId?: string): HumanObservation {
+function parseHumanObservation(notification: Notification, now: number, compositionId?: string): HumanObservation {
+  if (notification.type !== HUMAN_OBSERVATION_TYPE || !finite(now)) return empty("unavailable", "invalid_payload");
   const payload = record(notification.payload);
   // CLOSE wins before reading data, including stale or malformed geometry.
   if (payload.lifecycle === "close" || payload.status === "closed") return empty("closed", "subject_closed");
@@ -130,7 +155,7 @@ export function readHumanObservation(notification: Notification, now: number, co
   const vision = record(data.vision), spatial = record(data.spatial), camera = record(spatial.camera);
   const ground = record(spatial.person_ground), pointing = record(spatial.pointing), gestures = record(vision.gestures);
   const capture = record(data.capture_evidence), timestamp = vision.pose_media_ts, packet = text(vision.pose_frame_packet_id);
-  if (notification.type !== HUMAN_OBSERVATION_TYPE || !finite(now) || nonfinite(data)) return empty("unavailable", "invalid_payload");
+  if (nonfinite(data)) return empty("unavailable", "invalid_payload");
   const envelope = text(payload.packet_id), parent = text(payload.parent_packet_id);
   // Tracking's event assembler creates one child envelope and preserves the image
   // payload. Only its explicit immediate parent proves this frame lineage.
@@ -147,8 +172,8 @@ export function readHumanObservation(notification: Notification, now: number, co
     || !composition || !calibration || !text(camera.physical_view_id))) return empty("unavailable", "metric_camera_binding_required");
   if (metricReady && compositionId !== undefined && compositionId !== composition) return empty("unavailable", "composition_mismatch");
   const poses = Array.isArray(vision.poses) ? vision.poses.map(record).filter((pose) => pose.actor_subject_id === actor) : [];
-  if (poses.length !== 1 || (poses[0].camera_id !== undefined && poses[0].camera_id !== cameraId)
-    || (poses[0].source_stream_id !== undefined && poses[0].source_stream_id !== stream)) return empty("unavailable", "pose_identity_mismatch");
+  if ((vision.poses !== undefined || !Object.keys(gestures).length) && (poses.length !== 1 || (poses[0].camera_id !== undefined && poses[0].camera_id !== cameraId)
+    || (poses[0].source_stream_id !== undefined && poses[0].source_stream_id !== stream))) return empty("unavailable", "pose_identity_mismatch");
   for (const value of metricReady ? [ground, pointing] : []) {
     if (!Object.keys(value).length) continue;
     if (value.schema_version !== 1 || value.actor_subject_id !== actor || value.frame_packet_id !== cameraFrame || !finite(value.timestamp) || Math.abs(value.timestamp - timestamp) > 0.001
@@ -159,32 +184,37 @@ export function readHumanObservation(notification: Notification, now: number, co
       || (value.composition_id !== undefined && value.composition_id !== composition)) return empty("unavailable", "spatial_binding_mismatch");
   }
   if (Object.keys(gestures).length && (gestures.schema_version !== 1 || gestures.actor_subject_id !== actor || gestures.camera_id !== cameraId || gestures.source_stream_id !== stream
+    || (gestures.frame_packet_id !== undefined && gestures.frame_packet_id !== packet)
     || !finite(gestures.frame_ts) || Math.abs(gestures.frame_ts - timestamp) > 0.001)) return empty("unavailable", "gesture_binding_mismatch");
-  const durations = [HUMAN_OBSERVATION_MAX_AGE_MS];
-  if (metricReady && ground.status === "estimated") {
-    if (ground.calibration_digest !== calibration || !finite(ground.valid_for_seconds) || ground.valid_for_seconds <= 0) return empty("unavailable", "ground_validity_required");
-    durations.push(ground.valid_for_seconds * 1000);
-    for (const foot of Object.values(record(ground.feet)).map(record)) {
-      if (foot.status === "estimated" && finite(foot.valid_for_seconds)) durations.push(foot.valid_for_seconds * 1000);
-    }
-  }
-  const published = capture.published_at * 1000, expiresAt = published + Math.min(...durations);
-  const base = { actor, camera: cameraId, composition: composition || null, timestamp, expiresAt,
+  const published = capture.published_at * 1000, expiresAt = published + HUMAN_OBSERVATION_MAX_AGE_MS;
+  const base = { actor, camera: cameraId, composition: composition || null, timestamp, expiresAt, nextChangeAt: expiresAt,
     scopeKey: JSON.stringify([actor, cameraId, stream]),
     metricScopeKey: metricReady ? JSON.stringify([composition, calibration, camera.physical_view_id]) : null,
     captureKey: JSON.stringify([capture.capture_instance, capture.generation, capture.sequence]) };
   if (now < published) return { ...empty("unavailable", "capture_clock_skew"), ...base };
   if (now >= expiresAt) return { ...empty("expired", "evidence_expired"), ...base };
   const result: HumanObservation = { ...empty("current", "source_publication_age_only"), ...base };
-  const landmarks = Array.isArray(poses[0].landmarks) ? poses[0].landmarks.map(record) : [];
+  const landmarks = Array.isArray(poses[0]?.landmarks) ? poses[0].landmarks.map(record) : [];
   result.pose2D = landmarks.filter((item) => item.provenance === "image_estimate" && text(item.name)
     && Array.isArray(item.position) && item.position.length === 2 && item.position.every(finite))
     .map((item) => ({ name: text(item.name), position: [...item.position as [number, number]] }));
   result.supportPixelsMissing = metricReady && ground.support_geometry_reason === "pose_3d_source_pixels_required";
   if (metricReady && ground.status === "estimated") {
-    result.body = anchor(ground.body, true, timestamp);
-    result.left = anchor(record(ground.feet).left, false, timestamp);
-    result.right = anchor(record(ground.feet).right, false, timestamp);
+    // Older producers published the earliest spatial expiry in valid_for_seconds.
+    const bodyDuration = ground.body_valid_for_seconds ?? ground.valid_for_seconds;
+    const feet = record(ground.feet);
+    for (const part of ["body", "left", "right"] as const) {
+      const rawAnchor = part === "body" ? ground.body : feet[part];
+      const value = anchor(rawAnchor, part === "body", timestamp);
+      if (!value.position) { result[part] = value; continue; }
+      const duration = part === "body" ? bodyDuration : record(rawAnchor).valid_for_seconds;
+      if (ground.calibration_digest !== calibration || !finite(bodyDuration) || bodyDuration <= 0 || !finite(duration) || duration <= 0) {
+        result[part] = unavailableAnchor("ground_validity_required");
+        continue;
+      }
+      const deadline = Math.min(expiresAt, published + 1000 * Math.min(duration, bodyDuration));
+      result[part] = { ...value, expiresAt: deadline };
+    }
     result.mapRevision = text(ground.map_revision) || null;
   } else {
     const reason = text(ground.reason) || text(camera.reason)
@@ -242,9 +272,19 @@ export function readHumanObservation(notification: Notification, now: number, co
     result.pointing.reason = "pointing_geometry_unverified";
     return result;
   }
+  const supportSides = record(pointing.alignment).support_sides;
+  if (supportSides !== undefined && (!Array.isArray(supportSides) || !supportSides.length || supportSides.length > 2
+    || new Set(supportSides).size !== supportSides.length || supportSides.some(side => side !== "left" && side !== "right"))) {
+    result.pointing.reason = "pointing_geometry_unverified";
+    return result;
+  }
+  const supportDeadlines = Array.isArray(supportSides)
+    ? supportSides.map((side: "left" | "right") => result[side].expiresAt ?? published)
+    : [finite(ground.valid_for_seconds) ? published + ground.valid_for_seconds * 1000 : published];
+  const pointingDeadline = Math.min(expiresAt, result.body.expiresAt ?? published, ...supportDeadlines);
   const candidateValues = Array.isArray(pointing.candidates) ? pointing.candidates.map(record) : [];
   result.pointing = { status: text(pointing.status) || "unavailable", reason: text(pointing.reason), selected: null,
-    mapRevision: text(pointing.map_revision) || null, ray: null,
+    expiresAt: pointingDeadline, mapRevision: text(pointing.map_revision) || null, ray: null,
     candidates: candidateValues.filter((value) => text(value.entity_id) && (value.central_ray_distance_meters === null
       || (finite(value.central_ray_distance_meters) && value.central_ray_distance_meters > 0)))
       .map((value) => ({ id: text(value.entity_id), distance: value.central_ray_distance_meters as number | null, occlusion: text(value.occlusion) })) };
@@ -278,41 +318,81 @@ export function readHumanObservation(notification: Notification, now: number, co
   return result;
 }
 
+type AnchorDeadlines = Partial<Record<"body" | "left" | "right" | "pointing", number>>;
+
+function expireAnchors(model: HumanObservation, now: number, deadlines: AnchorDeadlines = {}) {
+  if (model.state !== "current" || model.expiresAt === null) return model;
+  model.nextChangeAt = model.expiresAt;
+  for (const part of ["body", "left", "right"] as const) {
+    const deadline = model[part].expiresAt;
+    if (deadline === undefined) continue;
+    const earliest = Math.min(deadlines[part] ?? Infinity, deadline, model.expiresAt);
+    deadlines[part] = earliest;
+    if (now >= earliest) model[part] = unavailableAnchor("evidence_expired");
+    else model.nextChangeAt = Math.min(model.nextChangeAt, earliest);
+  }
+  if (model.pointing.expiresAt !== undefined && model.pointing.status !== "unavailable") {
+    const deadline = Math.min(deadlines.pointing ?? Infinity, model.pointing.expiresAt);
+    deadlines.pointing = deadline;
+    if (now >= deadline) model.pointing = empty("expired", "evidence_expired").pointing;
+    else model.nextChangeAt = Math.min(model.nextChangeAt, deadline);
+  }
+  return model;
+}
+
+export function readHumanObservation(notification: Notification, now: number, compositionId?: string) {
+  return expireAnchors(parseHumanObservation(notification, now, compositionId), now);
+}
+
 /** Per-notification lifetime: duplicate updates cannot extend a captured frame. */
 export function createHumanObservationReader(compositionId?: string) {
   let scope: string | null = null, notificationId: string | null = null, closed = false;
   let metricScope: string | null = null;
   let latestTimestamp = -Infinity, latestCapture: string | null = null;
-  let latestEpoch = "", latestSequence = -1;
+  let latestInstance = "", latestGeneration = -1, latestSequence = -1, latestPublished = -Infinity;
   let maximumNow = -Infinity;
-  const deadlines = new Map<string, number>();
+  const deadlines = new Map<string, { capture: number; anchors: AnchorDeadlines }>();
   return (notification: Notification, now: number): HumanObservation => {
     if (!finite(now)) return empty("unavailable", "invalid_clock");
+    if (notificationId !== null && notificationId !== notification.id) return empty("unavailable", "notification_identity_changed");
     maximumNow = Math.max(maximumNow, now);
     if (closed) return empty("closed", "subject_closed");
-    const result = readHumanObservation(notification, maximumNow, compositionId);
+    const result = parseHumanObservation(notification, maximumNow, compositionId);
     if (result.state === "closed") { closed = true; return result; }
-    if (notificationId !== null && notificationId !== notification.id) return empty("unavailable", "notification_identity_changed");
     notificationId = notification.id;
     if (scope !== null && result.scopeKey !== null && scope !== result.scopeKey) return empty("unavailable", "observation_scope_changed");
     if (metricScope !== null && result.metricScopeKey !== null && metricScope !== result.metricScopeKey) return empty("unavailable", "observation_scope_changed");
     if (result.scopeKey) scope = result.scopeKey;
     if (result.metricScopeKey) metricScope = result.metricScopeKey;
-    if (result.timestamp !== null && result.captureKey !== latestCapture && result.timestamp <= latestTimestamp) return empty("unavailable", "superseded_frame");
-    if (result.state === "current" && result.timestamp !== null && result.captureKey) {
+    if (result.state === "current" && result.timestamp !== null && result.captureKey && result.expiresAt !== null) {
       const [instance, generation, sequence] = JSON.parse(result.captureKey) as [string, number, number];
-      const epoch = JSON.stringify([instance, generation]);
-      if (result.captureKey !== latestCapture && epoch === latestEpoch && sequence <= latestSequence) return empty("unavailable", "superseded_capture_sequence");
-      latestTimestamp = result.timestamp; latestCapture = result.captureKey; latestEpoch = epoch; latestSequence = sequence;
+      const published = result.expiresAt - HUMAN_OBSERVATION_MAX_AGE_MS;
+      if (result.captureKey !== latestCapture) {
+        if (instance === latestInstance && generation === latestGeneration) {
+          if (result.timestamp <= latestTimestamp) return empty("unavailable", "superseded_frame");
+          if (sequence <= latestSequence) return empty("unavailable", "superseded_capture_sequence");
+        } else if (published <= latestPublished || (instance === latestInstance && generation < latestGeneration)) {
+          return empty("unavailable", "superseded_capture_epoch");
+        }
+        latestTimestamp = result.timestamp;
+        latestCapture = result.captureKey;
+        latestInstance = instance;
+        latestGeneration = generation;
+        latestSequence = sequence;
+        latestPublished = published;
+      } else if (result.timestamp !== latestTimestamp) return empty("unavailable", "capture_timestamp_changed");
     }
     if (result.captureKey && result.expiresAt !== null) {
-      const deadline = Math.min(deadlines.get(result.captureKey) ?? Infinity, result.expiresAt);
-      deadlines.set(result.captureKey, deadline);
+      const saved = deadlines.get(result.captureKey) ?? { capture: result.expiresAt, anchors: {} };
+      const deadline = Math.min(saved.capture, result.expiresAt);
+      saved.capture = deadline;
+      deadlines.set(result.captureKey, saved);
       // Bound retained frame deadlines; old frames already fail the 750 ms age check.
       if (deadlines.size > 64) deadlines.delete(deadlines.keys().next().value!);
       if (maximumNow >= deadline) return { ...empty("expired", "evidence_expired"), actor: result.actor, camera: result.camera,
         composition: result.composition, timestamp: result.timestamp, captureKey: result.captureKey, scopeKey: result.scopeKey, expiresAt: deadline };
       result.expiresAt = deadline;
+      expireAnchors(result, maximumNow, saved.anchors);
     }
     return result;
   };

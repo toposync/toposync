@@ -19,7 +19,7 @@ from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
 from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
 from toposync.runtime.pipelines.image_geometry import image_geometry
 from toposync_ext_cameras.pipelines.pointing import (
-    PointingTargetRuntime, _check_image_axes, _current_gesture_arm,
+    PointingTargetRuntime, _check_image_axes, _current_pointing_gesture,
 )
 from toposync_ext_cameras.processing.person_pointing import aligned_pointing_ray, align_pose, pointing_ray, select_target
 from test_metric_camera import known_camera
@@ -352,74 +352,125 @@ def test_gesture_arm_requires_current_evidence_for_the_same_subject_and_source(c
                     "evidence_current": True}],
     }
     change(gesture)
-    assert _current_gesture_arm(gesture, actor="person", camera="camera", stream="stream",
-                                timestamp=1.0) == expected
+    active = _current_pointing_gesture(gesture, actor="person", camera="camera", stream="stream",
+                                       timestamp=1.0)
+    assert (active and active["side"]) == expected
+
+
+async def pointing_fixture(tmp_path, config):
+    store = ConfigStore(
+        paths=UserDataPaths(tmp_path, tmp_path / "config.json", tmp_path / "files")
+    )
+    placed_camera = CompositionElement(
+        id="camera-placement",
+        type="camera",
+        props={"camera_id": "camera", "calibrated_views": mapping_config()["calibrated_views"]},
+    )
+    await store.set_active_composition(
+        Composition(id="map", name="Map", elements=[volume(), placed_camera])
+    )
+    runtime = PointingTargetRuntime(config, PipelineRuntimeDependencies(config_store=store))
+    _, pose, ground = scene()
+    camera = solve_metric_camera(
+        _parse_mapping_control_point_sets_from_props(placed_camera.props)[0].ground_projection
+    )
+    evidence = {
+        "capture_instance": "fixture",
+        "generation": 1,
+        "sequence": 1,
+        "published_at": time.time(),
+        "physical_timestamp_verified": False,
+    }
+    sample = Packet.create(
+        stream_id="camera",
+        payload={
+            "camera_id": "camera",
+            "source": {"source_id": "recording", "view_id": "fixed"},
+            "capture_evidence": evidence,
+            "subject": {"id": "person"},
+            "media": {"ts": 1.0},
+            "vision": {"pose_media_ts": 1.0, "poses": [pose]},
+        },
+        artifacts={
+            "frame": Artifact(
+                "frame",
+                np.zeros((20, 30, 3), dtype=np.uint8),
+                metadata={"image_geometry": image_geometry(30, 20, evidence)},
+            )
+        },
+    )
+    ground.update(
+        status="estimated",
+        actor_subject_id="person",
+        frame_packet_id=sample.packet_id,
+        calibration_digest=camera.calibration_digest,
+        units="meters",
+        world_axes="x_y_up_z",
+    )
+    sample.payload["spatial"] = {
+        "person_ground": ground,
+        "camera": {
+            "status": "ready",
+            "frame_packet_id": sample.packet_id,
+            "camera_id": "camera",
+            "source_stream_id": "camera",
+            "composition_id": "map",
+            "calibrated_view_id": "fixed",
+            "physical_view_id": "fixed",
+            "geometry": camera.to_dict(),
+        },
+    }
+    return runtime, sample
+
+
+def test_gesture_target_requires_continuous_same_episode_and_frame_lineage(tmp_path):
+    async def scenario():
+        runtime, template = await pointing_fixture(tmp_path, {"arm": "gesture"})
+        for sequence, (timestamp, event, expected) in enumerate([
+            (1.0, None, "pointing_gesture_required"),
+            (1.1, "foreign-frame", "pointing_gesture_required"),
+            (1.2, "a", "target_dwell_pending"),
+            (1.4, "a", "target_dwell_pending"),
+            (1.5, "a", "intent_and_accuracy_not_confirmed"),
+            (1.6, "b", "target_dwell_pending"),
+            (2.0, "b", "target_dwell_pending"),
+            (2.1, None, "pointing_gesture_required"),
+            (2.2, "b", "target_dwell_pending"),
+        ], start=1):
+            frame = f"frame-{sequence}"
+            sample = replace(deepcopy(template), packet_id=frame)
+            evidence = sample.payload["capture_evidence"]
+            evidence.update(sequence=sequence, published_at=time.time())
+            sample.artifacts["frame"].metadata["image_geometry"] = image_geometry(30, 20, evidence)
+            sample.payload["media"]["ts"] = timestamp
+            ground = sample.payload["spatial"]["person_ground"]
+            ground.update(timestamp=timestamp, frame_packet_id=frame)
+            for foot in ground["feet"].values():
+                foot["image_evidence_timestamp"] = timestamp
+            sample.payload["spatial"]["camera"]["frame_packet_id"] = frame
+            vision = sample.payload["vision"]
+            vision.update(pose_media_ts=timestamp, pose_frame_packet_id=frame)
+            if event:
+                vision["gestures"] = {
+                    "schema_version": 1, "status": "active", "coordinate_basis": "body_relative_2d",
+                    "actor_subject_id": "person", "camera_id": "camera", "source_stream_id": "camera",
+                    "frame_ts": timestamp, "frame_packet_id": frame if event != "foreign-frame" else "other",
+                    "side_evidence": {"right": {"status": "available"}},
+                    "active": [{"name": "pointing_candidate", "side": "right", "event_id": event,
+                                "evidence": "heuristic_2d", "evidence_current": True}],
+                }
+            decision = (await runtime.process_packet(sample, None))[0].payload["spatial"]["pointing"]
+            assert decision["reason"] == expected
+            assert decision["selected_entity_id"] == ("target" if timestamp == 1.5 else None)
+        await runtime.shutdown()
+        assert not runtime.timestamps
+
+    asyncio.run(scenario())
 
 
 def test_closed_pointing_subject_cannot_reopen_but_new_identity_can(tmp_path):
     async def scenario():
-        store = ConfigStore(
-            paths=UserDataPaths(tmp_path, tmp_path / "config.json", tmp_path / "files")
-        )
-        placed_camera = CompositionElement(
-            id="camera-placement",
-            type="camera",
-            props={"camera_id": "camera", "calibrated_views": mapping_config()["calibrated_views"]},
-        )
-        await store.set_active_composition(
-            Composition(id="map", name="Map", elements=[volume(), placed_camera])
-        )
-        runtime = PointingTargetRuntime({}, PipelineRuntimeDependencies(config_store=store))
-        _, pose, ground = scene()
-        camera = solve_metric_camera(
-            _parse_mapping_control_point_sets_from_props(placed_camera.props)[0].ground_projection
-        )
-        evidence = {
-            "capture_instance": "fixture",
-            "generation": 1,
-            "sequence": 1,
-            "published_at": time.time(),
-            "physical_timestamp_verified": False,
-        }
-        sample = Packet.create(
-            stream_id="camera",
-            payload={
-                "camera_id": "camera",
-                "source": {"source_id": "recording", "view_id": "fixed"},
-                "capture_evidence": evidence,
-                "subject": {"id": "person"},
-                "media": {"ts": 1.0},
-                "vision": {"pose_media_ts": 1.0, "poses": [pose]},
-            },
-            artifacts={
-                "frame": Artifact(
-                    "frame",
-                    np.zeros((20, 30, 3), dtype=np.uint8),
-                    metadata={"image_geometry": image_geometry(30, 20, evidence)},
-                )
-            },
-        )
-        ground.update(
-            status="estimated",
-            actor_subject_id="person",
-            frame_packet_id=sample.packet_id,
-            calibration_digest=camera.calibration_digest,
-            units="meters",
-            world_axes="x_y_up_z",
-        )
-        sample.payload["spatial"] = {
-            "person_ground": ground,
-            "camera": {
-                "status": "ready",
-                "frame_packet_id": sample.packet_id,
-                "camera_id": "camera",
-                "source_stream_id": "camera",
-                "composition_id": "map",
-                "calibrated_view_id": "fixed",
-                "physical_view_id": "fixed",
-                "geometry": camera.to_dict(),
-            },
-        }
+        runtime, sample = await pointing_fixture(tmp_path, {})
         assert (await runtime.process_packet(sample, None))[0].payload["spatial"]["pointing"][
             "selected_entity_id"
         ] == "target"
@@ -1001,3 +1052,31 @@ def test_competing_foot_mask_excludes_only_that_landmark_from_metric_alignment()
     del ground["feet"]["right"]
     with pytest.raises(ValueError, match="current_stationary_metric_support_required"):
         align_pose(camera, pose, ground, 0.65, 0.02)
+
+
+@pytest.mark.parametrize("source_wide", [False, True])
+def test_old_close_does_not_remove_new_pointing_capture(tmp_path, source_wide):
+    async def scenario():
+        runtime, first = await pointing_fixture(tmp_path, {})
+        for sequence in range(3):
+            incoming = deepcopy(first)
+            evidence = incoming.payload["capture_evidence"]
+            evidence.update(generation=1 if sequence == 0 else 2, sequence=sequence + 1,
+                            published_at=time.time())
+            incoming.artifacts["frame"].metadata["image_geometry"]["capture_evidence"] = evidence.copy()
+            ts = incoming.payload["media"]["ts"] + sequence * .1
+            incoming.payload["media"]["ts"] = incoming.payload["vision"]["pose_media_ts"] = ts
+            ground = incoming.payload["spatial"]["person_ground"]
+            ground["timestamp"] = ts
+            for foot in ground["feet"].values():
+                foot["image_evidence_timestamp"] = ts
+            current, = await runtime.process_packet(incoming, None)
+            assert current.payload["spatial"]["pointing"]["selected_entity_id"] == "target"
+            if sequence == 1:
+                late = replace(deepcopy(first), lifecycle=Lifecycle.CLOSE)
+                if source_wide:
+                    late.payload["subject"] = {}
+                assert await runtime.process_packet(late, None) == []
+        await runtime.shutdown()
+
+    asyncio.run(scenario())

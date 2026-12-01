@@ -312,6 +312,8 @@ export function CameraGroundMappingModal({
   const ptzCommandInFlightRef = useRef(false);
   const captureRef = useRef<(bindPose?: boolean) => Promise<void>>();
   const solveAbortRef = useRef<AbortController | null>(null);
+  const markButtonRef = useRef<HTMLButtonElement | null>(null);
+  const workflowStatusRef = useRef<HTMLDivElement>(null);
   const snapshotImageRef = useRef<HTMLImageElement | null>(null);
   const snapshotContextRef = useRef("");
   const snapshotRequestContextRef = useRef("");
@@ -639,16 +641,16 @@ export function CameraGroundMappingModal({
       setMessage(
         selectedSourceHasPtz
           ? bindPose
-            ? "Posição PTZ vinculada e quadro atualizado. Adicione pontos no chão."
-            : "Quadro atualizado. Você já pode marcar pontos; vincule a posição PTZ apenas antes de ativar o mapa."
-          : "Quadro atualizado. Adicione um ponto no chão da imagem.",
+            ? t("ext.cameras.ground_lens.frame_bound")
+            : t("ext.cameras.ground_lens.frame_unbound")
+          : t("ext.cameras.ground_lens.frame_ready"),
       );
     } catch (error) {
       if (controller.signal.aborted) return;
       setSnapshotState("error");
       setMessage(error instanceof Error ? error.message : "Não foi possível capturar a vista.");
     }
-  }, [applySnapshotBlob, cameraId, selectedSourceHasPtz, selectedView, updateSelected]);
+  }, [applySnapshotBlob, cameraId, selectedSourceHasPtz, selectedView, t, updateSelected]);
 
   captureRef.current = capture;
 
@@ -805,14 +807,8 @@ export function CameraGroundMappingModal({
     );
     setPendingImage(null);
     setIsMarkingImage(false);
-    setMessage(
-      role === "fit"
-        ? "Ponto de ajuste salvo. Marque outro marco no chão."
-        : existingCheckCount + 1 === REQUIRED_CHECK_POINTS
-          ? "Os dois pontos de conferência foram salvos. Veja o resultado da validação abaixo."
-          : "Primeiro ponto de conferência salvo. Marque mais um marco diferente para conferir o resultado.",
-    );
-  }, [updateSelected]);
+    setMessage(t(role === "fit" ? "ext.cameras.ground_lens.fit_saved" : "ext.cameras.ground_lens.check_saved"));
+  }, [t, updateSelected]);
 
   const movePoint = useCallback((id: string, side: DragTarget["side"], point: { x: number; y: number } | { x: number; z: number }) => {
     if (pointEditingBlockedRef.current) return;
@@ -1003,6 +999,12 @@ export function CameraGroundMappingModal({
       setMessage("Use “Marcar ponto de ajuste” ou “Marcar ponto de conferência” e então escolha um marco no chão da imagem.");
       return;
     }
+    markImagePoint(image);
+  }
+
+  function markImagePoint(image: PendingImagePoint): void {
+    const active = selectedView;
+    if (!active || pointEditingBlockedRef.current || snapshotState !== "ready" || !isMarkingImage) return;
     const activeFitCount = active.projection_model.correspondences.filter((point) => point.role === "fit").length;
     const activeCheckCount = active.projection_model.correspondences.filter((point) => point.role === "check").length;
     if (activeFitCount >= REQUIRED_FIT_POINTS && activeCheckCount >= REQUIRED_CHECK_POINTS) {
@@ -1013,7 +1015,7 @@ export function CameraGroundMappingModal({
     }
     setPendingImage(image);
     setIsMarkingImage(false);
-    setMessage("Agora clique no mesmo marco na planta.");
+    setMessage("");
   }
 
   function onImagePointerMove(event: React.PointerEvent<HTMLElement>): void {
@@ -1069,33 +1071,33 @@ export function CameraGroundMappingModal({
   const canActivate = Boolean(selectedSolution?.accepted && poseIsBound && imageEditingReady && !pointEditingBlocked && lensEditingId !== selectedView?.id);
   const pointsAreComplete = fitCount >= REQUIRED_FIT_POINTS && checkCount >= REQUIRED_CHECK_POINTS;
   const canAddPoint = !pointsAreComplete;
-  const nextPointDescription = fitCount < REQUIRED_FIT_POINTS
-    ? `ponto de ajuste ${fitCount + 1} de ${REQUIRED_FIT_POINTS}`
-    : `ponto de conferência ${checkCount + 1} de ${REQUIRED_CHECK_POINTS}`;
+  const markPointLabel = fitCount < REQUIRED_FIT_POINTS
+    ? t("ext.cameras.ground_lens.mark_fit", { number: fitCount + 1, total: REQUIRED_FIT_POINTS })
+    : t("ext.cameras.ground_lens.mark_check", { number: checkCount + 1, total: REQUIRED_CHECK_POINTS });
   const checkErrors = selectedSolution?.quality.check_errors_meters ?? [];
   const failedCheckIndexes = checkErrors
     .map((error, index) => Number.isFinite(error) && error <= MAX_CHECK_ERROR_METERS ? null : index)
     .filter((index): index is number => index !== null);
-  const failedCheckLabel = failedCheckIndexes.map((index) => index + 1).join(" e ");
-  const failedCheckVerb = failedCheckIndexes.length === 1 ? "ficou" : "ficaram";
+  const failedCheckLabel = failedCheckIndexes.map((index) => index + 1).join(", ");
   const validationFeedback = selectedSolution === null
     ? t("ext.cameras.ground_lens.solve_failed")
     : selectedSolution && !selectedSolution.accepted
       ? t("ext.cameras.ground_lens.solve_review")
       : undefined;
-  const workflowInstruction = selectedSolution === null ? validationFeedback : pendingImage
-    ? "2. Agora clique no mesmo marco na planta."
-    : isMarkingImage
-      ? "1. Clique em um marco fixo que esteja no chão da imagem."
-      : canActivate
-        ? "A validação passou. Ative este mapeamento quando estiver satisfeito."
-        : fitCount < REQUIRED_FIT_POINTS
-          ? `Marque o ${nextPointDescription}. Prefira quinas, juntas de piso e bases de objetos.`
-          : checkCount < REQUIRED_CHECK_POINTS
-            ? `Marque o ${nextPointDescription}. Ele não ajusta o mapa: só mede se os seis pontos anteriores funcionam.`
-            : failedCheckIndexes.length
-              ? `A${failedCheckIndexes.length === 1 ? " conferência" : "s conferências"} ${failedCheckLabel} ${failedCheckVerb} fora do limite de ${MAX_CHECK_ERROR_METERS.toFixed(2)} m. Arraste ou refaça ${failedCheckIndexes.length === 1 ? "apenas esse ponto" : "apenas esses pontos"}.`
-              : validationFeedback ?? "Os 8 pontos foram marcados. A validação está sendo calculada.";
+  const workflowInstruction = pendingImage ? t("ext.cameras.ground_lens.match_map")
+    : isMarkingImage ? t("ext.cameras.ground_lens.image_instruction")
+    : selectedSolution === null ? validationFeedback
+    : canActivate ? t("ext.cameras.ground_lens.solve_passed")
+    : fitCount < REQUIRED_FIT_POINTS ? t("ext.cameras.ground_lens.fit_hint")
+    : canAddPoint ? t("ext.cameras.ground_lens.check_hint")
+    : selectedSolution?.accepted && !poseIsBound ? t("ext.cameras.ground_lens.bind_before_activation")
+    : failedCheckIndexes.length ? t("ext.cameras.ground_lens.check_failed", {
+        points: failedCheckLabel, limit: MAX_CHECK_ERROR_METERS.toFixed(2),
+      })
+    : validationFeedback ?? t("ext.cameras.ground_lens.solve_pending");
+  function focusAfterPointForm() {
+    requestAnimationFrame(() => (markButtonRef.current ?? workflowStatusRef.current)?.focus());
+  }
   const movePtz = (pan: number, tilt: number, zoom: number, actionLabel: string) => {
     const sourceId = selectedSource?.id ?? selectedView?.stream_scope.compatible_source_ids[0] ?? "";
     if (!cameraId || !sourceId) return;
@@ -1124,26 +1126,9 @@ export function CameraGroundMappingModal({
     );
   };
   const startMarking = () => {
-    if (pointEditingBlockedRef.current) {
-      setMessage(!imageEditingReady ? imageDiagnostic : "Aguarde a câmera estabilizar ou volte à posição vinculada antes de marcar pontos.");
-      return;
-    }
-    if (pendingImage) {
-      setMessage("Conclua o par atual clicando no mesmo marco na planta.");
-      return;
-    }
-    if (snapshotState !== "ready") {
-      setMessage("Espere o quadro atual da câmera carregar antes de marcar um ponto.");
-      return;
-    }
-    if (!canAddPoint) {
-      setPendingImage(null);
-      setIsMarkingImage(false);
-      setMessage("Os 8 pontos necessários já existem. Não há ponto de revisão para adicionar; ajuste ou refaça um ponto de conferência se ele estiver fora do limite.");
-      return;
-    }
+    if (pointEditingBlockedRef.current || pendingImage || snapshotState !== "ready" || !canAddPoint) return;
+    setMessage("");
     setIsMarkingImage(true);
-    setMessage(`1. Clique no ${nextPointDescription} na imagem.`);
   };
   const closeMapping = () => {
     const current = viewsRef.current;
@@ -1213,7 +1198,7 @@ export function CameraGroundMappingModal({
           </div>
           <div className="rowWrap" style={{ gap: 6 }}>
             {selectedSourceHasPtz ? <button className="chipButton" type="button" aria-expanded={isPtzControlsOpen} onClick={() => setIsPtzControlsOpen((value) => !value)}>{isPtzControlsOpen ? "Fechar PTZ" : "Posicionar PTZ"}</button> : null}
-            <span className="cardMeta" role="status" aria-live="polite">{draftSaveState === "saving" ? "Salvando rascunho…" : "Rascunho salvo"}</span>
+            <span className="cardMeta" role="status" aria-live="polite">{t(draftSaveState === "saving" ? "ext.cameras.ground_lens.saving_draft" : "ext.cameras.ground_lens.saved_draft")}</span>
             <button className="chipButton" type="button" disabled={!undo.length} onClick={() => {
               const previous = undo[undo.length - 1];
               setRedo((history) => [...history, viewsRef.current.map(cloneView)]);
@@ -1228,27 +1213,51 @@ export function CameraGroundMappingModal({
               setViews(next.map(cloneView));
               setMessage("Alteração refeita. Recalculando a validação…");
             }}>Refazer</button>
-            {canActivate ? <button className="primaryButton" type="button" onClick={activateCurrentMapping}>Ativar mapeamento</button> : null}
+            {canActivate ? <button className="primaryButton" type="button" onClick={activateCurrentMapping}>{t("ext.cameras.ground_lens.activate")}</button> : null}
           </div>
         </div>
 
         <section className="card" style={{ margin: 0 }}>
           <div className="cardBody rowWrap" style={{ justifyContent: "space-between", gap: 10, padding: 12 }}>
             <div>
-              <strong>{pendingImage ? "Complete este par" : isMarkingImage ? "Escolha o ponto na imagem" : pointsAreComplete ? "Confira o resultado" : "Marque pontos em comum"}</strong>
-              <div className="cardMeta" role="status" aria-live="polite">{workflowInstruction}</div>
+              <strong>{t(pendingImage ? "ext.cameras.ground_lens.pair_heading" : isMarkingImage ? "ext.cameras.ground_lens.choose_image" : pointsAreComplete ? "ext.cameras.ground_lens.review_heading" : "ext.cameras.ground_lens.mark_heading")}</strong>
+              <div ref={workflowStatusRef} tabIndex={-1} className="cardMeta" role="status" aria-live="polite">{workflowInstruction}</div>
               <div className="cardMeta">{message}</div>
             </div>
             <div className="rowWrap" style={{ gap: 8 }}>
-              <span className="cardMeta">{fitCount}/{REQUIRED_FIT_POINTS} ajuste · {checkCount}/{REQUIRED_CHECK_POINTS} conferência</span>
+              <span className="cardMeta">{t("ext.cameras.ground_lens.progress", { fit: fitCount, fits: REQUIRED_FIT_POINTS, check: checkCount, checks: REQUIRED_CHECK_POINTS })}</span>
               {selectedSolution === null && imageEditingReady && selectedView && <button className="chipButton" type="button" onClick={() => {
                 setSolutions((current) => ({ ...current, [selectedView.id]: undefined }));
                 setSolveAttempt((attempt) => attempt + 1);
               }}>{t("ext.cameras.ground_lens.retry_solve")}</button>}
-              {canAddPoint ? <button className="primaryButton" type="button" onClick={startMarking} disabled={snapshotState === "loading" || Boolean(pendingImage) || pointEditingBlocked}>{isMarkingImage ? "Clique na imagem" : `Marcar ${nextPointDescription}`}</button> : null}
+              {canAddPoint ? <button ref={markButtonRef} className="primaryButton" type="button" onClick={startMarking} disabled={snapshotState === "loading" || Boolean(pendingImage) || pointEditingBlocked}>{isMarkingImage ? t("ext.cameras.ground_lens.choose_image") : markPointLabel}</button> : null}
             </div>
           </div>
         </section>
+
+        {(isMarkingImage || pendingImage) && !pointEditingBlocked && <form key={pendingImage ? "world" : "image"}
+          className="rowWrap" aria-label={pendingImage ? t("ext.cameras.ground_lens.coordinates_map") : t("ext.cameras.ground_lens.coordinates_image")}
+          onSubmit={event => {
+            event.preventDefault();
+            const fields = event.currentTarget.elements;
+            const first = (fields.namedItem("first") as HTMLInputElement).valueAsNumber;
+            const second = (fields.namedItem("second") as HTMLInputElement).valueAsNumber;
+            if (!Number.isFinite(first) || !Number.isFinite(second)) return;
+            if (pendingImage) {
+              addWorldPoint({ x: first, z: second });
+              focusAfterPointForm();
+            } else if ([first, second].every(value => value >= 0 && value <= 1)) markImagePoint({ x: first, y: second });
+          }}>
+          <label>{pendingImage ? t("ext.cameras.ground_lens.map_x") : t("ext.cameras.ground_lens.image_u")}
+            <input autoFocus required type="number" name="first" step="any" min={pendingImage ? undefined : 0} max={pendingImage ? undefined : 1} /></label>
+          <label>{pendingImage ? t("ext.cameras.ground_lens.map_z") : t("ext.cameras.ground_lens.image_v")}
+            <input required type="number" name="second" step="any" min={pendingImage ? undefined : 0} max={pendingImage ? undefined : 1} /></label>
+          <button type="submit">{pendingImage ? t("ext.cameras.ground_lens.save_pair") : t("ext.cameras.ground_lens.confirm_image")}</button>
+          <button type="button" onClick={() => {
+            setPendingImage(null); setIsMarkingImage(false); setMessage(t("ext.cameras.ground_lens.mark_canceled"));
+            focusAfterPointForm();
+          }}>{t("ext.cameras.ground_lens.cancel_mark")}</button>
+        </form>}
 
         {points.length ? <div className="cardMeta" style={{ paddingInline: 2 }}><strong>Ajustar:</strong> arraste qualquer marcador numerado na imagem ou na planta. O rascunho salva sozinho e Desfazer reverte o movimento.</div> : null}
 

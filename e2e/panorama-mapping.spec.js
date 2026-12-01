@@ -44,10 +44,10 @@ async function currentJob(request) {
   return (await response.json()).job;
 }
 
-async function openCameraEditor(page) {
+async function openCameraEditor(page, locale = "en") {
   await page.goto("/");
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  const tools = page.getByRole("button", { name: /^Tools and layers:/ });
+  await page.getByRole("button", { name: locale === "en" ? "Edit" : "Editar", exact: true }).click();
+  const tools = page.getByRole("button", { name: locale === "en" ? /^Tools and layers:/ : /^Ferramentas e camadas:/ });
   if (await tools.getAttribute("aria-expanded") === "false") await tools.click();
   await page.getByText("Câmera simulada", { exact: true }).dblclick();
 }
@@ -232,6 +232,50 @@ test.beforeEach(async ({ page, request }) => {
     if (!localStorage.getItem("toposync.theme")) localStorage.setItem("toposync.theme", "topo-day");
   });
 });
+
+for (const locale of ["en", "pt-BR"]) {
+  test(`${locale}: ground calibration keeps keyboard focus through all eight point pairs`, async ({ page }) => {
+    const english = locale === "en";
+    await page.addInitScript(value => localStorage.setItem("toposync.locale", value), locale);
+    await page.route(`**/api/cameras/cameras/${cameraId}/snapshot?**`, route => route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"/>',
+    }));
+    await page.route(`**/api/cameras/cameras/${cameraId}/ptz/status?**`, route =>
+      route.fulfill({ json: { camera_id: cameraId, status: { move_status: "idle", pan: 0, tilt: 0, zoom: 0 } } }));
+    await openCameraEditor(page, locale);
+    await page.getByRole("button", { name: english ? "Calibrate ground and metric geometry" : "Calibrar chão e geometria métrica" }).click();
+    const image = page.getByRole("form", { name: english ? "Image coordinates" : "Coordenadas na imagem" });
+    const map = page.getByRole("form", { name: english ? "Map coordinates" : "Coordenadas na planta" });
+    const markButton = index => {
+      const label = index < 6
+        ? (english ? `Mark fit point ${index + 1} of 6` : `Marcar ponto de ajuste ${index + 1} de 6`)
+        : (english ? `Mark check point ${index - 5} of 2` : `Marcar ponto de conferência ${index - 5} de 2`);
+      return page.getByRole("button", { name: label, exact: true });
+    };
+    const first = markButton(0);
+    await expect(first).toBeEnabled();
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await image.getByRole("button", { name: english ? "Cancel point" : "Cancelar marcação" }).press("Enter");
+    await expect(first).toBeFocused();
+
+    for (let index = 0; index < 8; index++) {
+      await expect(markButton(index)).toBeFocused();
+      await page.keyboard.press("Enter");
+      const x = 1 + index % 4, z = 1 + Math.floor(index / 4);
+      for (const [form, horizontal, vertical] of [[image, x / 5, z / 3], [map, x, z]]) {
+        const inputs = form.getByRole("spinbutton");
+        await expect(inputs.first()).toBeFocused();
+        await inputs.first().fill(String(horizontal));
+        await inputs.nth(1).fill(String(vertical));
+        await page.keyboard.press("Enter");
+      }
+    }
+    await expect(page.getByText(english ? "Fit: 6/6 · Check: 2/2" : "6/6 ajuste · 2/2 conferência", { exact: true })).toBeVisible();
+    await expect(page.getByRole("status").and(page.locator('[tabindex="-1"]'))).toBeFocused();
+  });
+}
 
 for (const [input, width] of [["keyboard", 1280], ["touch", 390]]) {
   test.describe(`camera editing with ${input}`, () => {

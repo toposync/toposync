@@ -107,3 +107,48 @@ def test_vision_pose_estimate_runtime_annotates_packet_and_links_tracking_ids() 
         assert out.payload.get("tracking_id") == "trk:camera:test:7"
 
     asyncio.run(scenario())
+
+
+def test_capped_pose_keeps_neighbours_and_selected_geometry_when_hands_fail():
+    import numpy as np
+    from toposync.runtime.pipelines.image_geometry import image_geometry
+    from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import MediaPipePoseBackend
+
+    first, second = (.26, .15, .44, .88), (.48, .15, .66, .88)
+
+    class Body(MediaPipePoseBackend):
+        def __init__(self):
+            pass
+
+        def estimate_pose(self, frame, *, detections, neighbour_boxes):
+            assert [item.bbox01 for item in detections] == [first]
+            assert neighbour_boxes == [first, second]
+            return [PoseObject("person", .98, first, [(.33, .3, .9)], "fake.pose")]
+
+    class Hands:
+        def estimate_person_hands(self, frame, detections):
+            raise ValueError("Hand proposal capacity exceeded")
+
+    deps = PipelineRuntimeDependencies(vision_model_registry=_build_registry(),
+                                       pose_backend_factory=lambda manifest: Body())
+    runtime = VisionPoseEstimateRuntime(
+        {"model_id": "fake.pose", "estimate_hands": True, "max_poses_per_frame": 1}, deps,
+    )
+    runtime._hands_backend = Hands()
+    def image(name, width, height):
+        return Artifact(name, np.zeros((height, width, 3), np.uint8),
+                        metadata={"image_geometry": image_geometry(width, height, {})})
+
+    tracks = [dict(label="person", bbox01=first, tracking_id=name) for name in ("A", "B")]
+    detections = [dict(label="person", label_id=0, score=score, bbox01=bbox, model_id="test")
+                  for score, bbox in ((.98, first), (.78, second))]
+    for ordered in (tracks, tracks[::-1]):
+        source = Packet.create(stream_id="camera", artifacts={
+            "reference": image("reference", 200, 800), "main": image("main", 400, 320),
+        }, payload={"vision": {"tracks": ordered, "detections": detections}})
+        result, = asyncio.run(runtime.process_packet(source, _Context()))
+        vision = result.payload["vision"]
+        assert vision["pose_source_size"] == [400, 320] and vision["pose_status"] == "ready"
+        assert vision["hand_status"] == "inference_failed"
+        pose, = vision["poses"]
+        assert "tracking_id" not in pose and "hands" not in pose

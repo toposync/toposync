@@ -31,6 +31,7 @@ export function createHumanObservationMapGate(
   let requestTimer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
   let activeKey: string | null = null, verifiedAt = 0, verifiedUntil = 0;
+  let validatedResponse: { key: string; tag: string } | null = null;
   let expectedElements: string | null = null;
   try { if (elements) expectedElements = snapshot(elements); } catch { /* fail closed */ }
   const key = (model: HumanObservation) => model.state === "current" && model.composition === compositionId
@@ -67,18 +68,25 @@ export function createHumanObservationMapGate(
       schedule(MAP_REFRESH_MS);
     }, MAP_LEASE_MS);
     try {
+      const tag = validatedResponse?.key === requestedKey ? validatedResponse.tag : null;
       const response = await fetch(resolveToposyncUrl(`/api/cameras/compositions/${encodeURIComponent(compositionId)}/observation-revision`),
-        { cache: "no-store", credentials: "same-origin", signal: requestController.signal });
-      if (!response.ok) throw new Error("Map verification failed");
-      const result: unknown = await response.json();
-      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid map response");
-      const current = result as Record<string, unknown>, after = read();
+        { cache: "no-store", credentials: "same-origin", signal: requestController.signal,
+          headers: tag ? { "If-None-Match": tag } : undefined });
+      const responseTag = response.headers?.get("ETag");
+      let matches = false;
+      if (response.status === 304) {
+        matches = tag !== null && responseTag === tag;
+      } else if (response.ok) {
+        const result = await response.json();
+        matches = result?.composition_id === compositionId && result.map_revision === before.mapRevision
+          && Array.isArray(result.elements) && snapshot(result.elements) === expectedElements;
+      }
       if (disposed || timedOut || attempt !== generation) return;
-      if (key(after) !== requestedKey || performance.now() < started || performance.now() >= started + MAP_LEASE_MS) {
+      if (key(read()) !== requestedKey || performance.now() < started || performance.now() >= started + MAP_LEASE_MS) {
         clearVerification(); return;
       }
-      if (current.composition_id === compositionId && current.map_revision === after.mapRevision
-        && Array.isArray(current.elements) && snapshot(current.elements) === expectedElements) {
+      validatedResponse = matches && responseTag ? { key: requestedKey, tag: responseTag } : null;
+      if (matches) {
         const changedVerdict = verified !== requestedKey || performance.now() >= verifiedUntil;
         verified = requestedKey; verifiedAt = started; verifiedUntil = started + MAP_LEASE_MS;
         if (expiryTimer !== undefined) clearTimeout(expiryTimer);

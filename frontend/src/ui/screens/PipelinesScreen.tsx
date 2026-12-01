@@ -46,6 +46,7 @@ import type { EditorMode, InteractiveStep, SelectOption, TelemetryFieldInspector
 import {
   buildGraphFromInteractiveSteps,
   buildInteractiveStepsFromGraph,
+  createInteractiveStep,
   defaultPipeline,
   newPipelineIdentifier,
   emptyGraph,
@@ -58,7 +59,7 @@ import {
 
 type Props = {
   onClose: () => void;
-  onOpenProcessingServers?: () => void;
+  onOpenProcessingServers?: (serverId?: string) => void;
   operatorPanels?: Record<string, PipelineOperatorPanel>;
   reviewPanels?: PipelineReviewPanel[];
   assistants?: SettingsPanel[];
@@ -246,9 +247,14 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   const [camerasIndex, setCamerasIndex] = useState<CamerasIndexResponse>({ cameras: [] });
 
   const [createName, setCreateName] = useState("");
+  const [cameraDraft, setCameraDraft] = useState<{ name: string; composition?: string }>();
+  const cameraQuery = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
+  const requestedCamera = isAggregateHome && cameraQuery.get("recipe") === "observe_human_motion"
+    ? camerasIndex.cameras.find(camera => camera.id === cameraQuery.get("camera_id")) : undefined;
 
   const [draft, setDraft] = useState<Pipeline | null>(null);
   const [saving, setSaving] = useState(false);
+  const [preparingHumanMotion, setPreparingHumanMotion] = useState(false);
   const [conflictDraft, setConflictDraft] = useState<Pipeline | null>(null);
   const [graphText, setGraphText] = useState<string>("");
   const [pythonText, setPythonText] = useState<string>("");
@@ -864,23 +870,38 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     [applyTopologyGraphChange, telemetryFieldInspector, topologyGraph],
   );
 
-  const handleCreate = async () => {
-    const name = createName.trim();
+  const handleCreate = async (camera?: CamerasIndexResponse["cameras"][number]) => {
+    if (saving) return;
+    const name = camera ? t("core.ui.pipelines.recipe_name.vision.observe_human_motion") + " · " + (camera.name || camera.id) : createName.trim();
     if (!name) return;
     setError(null);
     try {
-      const created = await createPipeline({ ...defaultPipeline(newPipelineIdentifier()), display_name: name });
+      setSaving(true);
+      const pipeline = defaultPipeline(newPipelineIdentifier());
+      if (camera) {
+        const source = operatorsById["camera.source"];
+        if (!source) throw new Error(t("core.ui.pipelines.human_motion.source_unavailable"));
+        const enabledSources = camera.sources?.filter(item => item.enabled !== false) ?? [];
+        const selectedSource = enabledSources.find(item => item.is_default) ?? enabledSources[0];
+        const step = createInteractiveStep(source.id, { ...source.defaults, camera_id: camera.id,
+          source_id: selectedSource?.id ?? "", rtsp_url: "", username: "", password: "" }, new Set<string>());
+        const result = buildGraphFromInteractiveSteps([step], operatorsById, pipeline.graph);
+        if (!result.graph || result.error) throw new Error(result.error || t("core.ui.pipelines.human_motion.source_unavailable"));
+        pipeline.graph = result.graph;
+      }
+      const created = await createPipeline({ ...pipeline, display_name: name });
+      setCameraDraft(camera ? { name: created.name, composition: cameraQuery.get("composition_id") || undefined } : undefined);
       setPipelines((prev) => sortPipelinesForDisplay([...prev, created]));
       setSelectedName(created.name);
       if (compactLayout) closeSidebar();
       setCreateName("");
     } catch (err: any) {
       setError(String(err?.message ?? err));
-    }
+    } finally { setSaving(false); }
   };
 
   const handleSave = async () => {
-    if (!draft || saving) return;
+    if (!draft || saving || preparingHumanMotion) return;
     if (isDraftReadOnly) {
       setError(t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here."));
       return;
@@ -1121,7 +1142,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
             <div className="pipelinesSidebarTitle">{t("core.ui.pipelines.sidebar.processing_servers.title")}</div>
             <div className="pipelinesHint">{t("core.ui.pipelines.sidebar.processing_servers.desc")}</div>
             {onOpenProcessingServers ? (
-              <button className="pillButton" type="button" onClick={onOpenProcessingServers}>
+              <button className="pillButton" type="button" onClick={() => onOpenProcessingServers()}>
                 <i className="fa-solid fa-server" aria-hidden="true" />
                 {t("core.ui.pipelines.sidebar.processing_servers.manage")}
               </button>
@@ -1137,6 +1158,8 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   <div className="cardBody">{error}</div>
                 </div>
               ) : null}
+              {requestedCamera && <button type="button" className="pillButton" disabled={saving || loading}
+                onClick={() => void handleCreate(requestedCamera)}>{t("core.ui.pipelines.human_motion.create_camera_flow", { camera: requestedCamera.name || requestedCamera.id })}</button>}
               <PipelineTelemetryOverviewCard operators={operators} aggregate pipelineName={null} steps={[]} availablePipelines={aggregatePipelineOptions} />
             </>
           ) : loading ? (
@@ -1194,7 +1217,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     className="pillButton pillButtonPrimary"
                     type="button"
                     onClick={() => void handleSave()}
-                    disabled={isDraftReadOnly || saving}
+                    disabled={isDraftReadOnly || saving || preparingHumanMotion}
                     title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here.") : undefined}
                   >
                     <i className="fa-solid fa-floppy-disk" aria-hidden="true" />
@@ -1389,13 +1412,17 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   </div>
                   <div className="pipelinesEditorPanel">
                     <TopologyView
+                      preparingHumanMotion={preparingHumanMotion}
+                      setPreparingHumanMotion={setPreparingHumanMotion}
+                      suggestHumanMotion={draft.name === cameraDraft?.name}
+                      cameraCompositionId={draft.name === cameraDraft?.name ? cameraDraft?.composition : undefined}
                       pipelineName={draft.name}
                       graph={topologyGraph}
                       graphText={graphText}
                       operatorsById={operatorsById}
                       camerasIndex={camerasIndex}
                       processingServerId={draft?.processing_server_id ?? "local"}
-                      onOpenProcessingServers={onOpenProcessingServers}
+                      onOpenProcessingServers={onOpenProcessingServers && (() => onOpenProcessingServers(draft.processing_server_id || "local"))}
                       operatorPanels={operatorPanels}
                       onOpenTelemetryField={isDraftReadOnly ? undefined : openTelemetryFieldInspector}
                       alerts={recommendations}

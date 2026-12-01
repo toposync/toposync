@@ -2150,6 +2150,11 @@ export function NotifyConfigCard({ config, showAdvanced, onUpdateConfig }: Notif
   const payloadPaths = Array.isArray(config.include_payload_paths)
     ? config.include_payload_paths.filter((value): value is string => typeof value === "string")
     : [];
+  const historyPaths = Array.isArray(config.historical_evidence_paths)
+    ? config.historical_evidence_paths.filter((value): value is string => typeof value === "string") : [];
+  const storesCoordinates = (path: string) => path === "vision.poses" || path.startsWith("vision.poses.");
+  const parentSelected = payloadPaths.includes("vision") || historyPaths.includes("vision");
+  const recordsJoints = parentSelected || [...payloadPaths, ...historyPaths].some(storesCoordinates);
   const payloadPathOptions = payloadPaths.map((value) => ({ value, label: value }));
 
   return (
@@ -2220,6 +2225,21 @@ export function NotifyConfigCard({ config, showAdvanced, onUpdateConfig }: Notif
           onChange={(event) => { if (realtime) onUpdateConfig((prev) => ({ ...prev, include_ephemeral_image: event.target.checked })); }} />
       </label>
       <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.notify.ephemeral_image_hint")}</div>
+      {notificationType === "com.toposync.cameras.human_observation" && <>
+        <label className="pipelinesLabel">
+          <span>{t("core.ui.pipelines.human_motion.store_joints")}</span>
+          <input type="checkbox" checked={recordsJoints}
+            disabled={parentSelected || (!recordsJoints && payloadPaths.length >= 16)}
+            onChange={event => {
+              const paths = payloadPaths.filter(path => !storesCoordinates(path));
+              if (event.target.checked) paths.push("vision.poses");
+              onUpdateConfig(prev => ({ ...prev, include_payload_paths: paths,
+                historical_evidence_paths: historyPaths.filter(path => !storesCoordinates(path)) }));
+            }} />
+        </label>
+        <div className="pipelinesStepHint">{t(parentSelected
+          ? "core.ui.pipelines.human_motion.store_parent" : "core.ui.pipelines.human_motion.store_hint")}</div>
+      </>}
 
       <label className="pipelinesLabel">
         <span>{t("core.ui.pipelines.panels.notify.update_interval_seconds")}</span>

@@ -270,11 +270,11 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
         if self._threshold is None:
             self._threshold = 0.5
 
-    def estimate_pose(self, frame, *, detections: list[DetectionObject] | None = None):
+    def estimate_pose(self, frame, *, detections: list[DetectionObject] | None = None, neighbour_boxes=None):
         from ..pose_landmarks import PoseLandmark
 
         poses = []
-        people = [d.bbox01 for d in detections or [] if d.label == "person"]
+        people = neighbour_boxes if neighbour_boxes is not None else [d.bbox01 for d in detections or [] if d.label == "person"]
         masks = []
         output_names = ["Identity", "Identity_1", "Identity_4"]
         if self._has_person_mask:

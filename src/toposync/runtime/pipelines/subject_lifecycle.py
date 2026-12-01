@@ -3,6 +3,17 @@
 from bisect import bisect_left
 
 
+def capture_accepts_close(evidence, instance, generation):
+    """Terminal lifecycle packets can omit image evidence."""
+    if not isinstance(evidence, dict):
+        return True
+    incoming_instance = evidence.get("capture_instance")
+    incoming_generation = evidence.get("generation")
+    if not incoming_instance or type(incoming_generation) is not int:
+        return True
+    return (incoming_instance, incoming_generation) == (instance, generation)
+
+
 class ClosedSubjectLedger:
     def __init__(self, capacity=4096, *, source_index=0):
         self.source_index = source_index

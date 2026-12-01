@@ -13,14 +13,16 @@ export function createHumanObservation2D(ctx: Notification2DContext, initial: No
   let scheduledCapture: string | null = null, scheduledDeadline = Infinity;
   const scheduleExpiry = () => {
     const model = read(notification, Date.now());
-    if (timer && model.state === "current" && model.captureKey === scheduledCapture && model.expiresAt! >= scheduledDeadline) return;
+    if (timer && model.state === "current" && model.captureKey === scheduledCapture && model.nextChangeAt! === scheduledDeadline) return;
     if (timer) clearTimeout(timer);
     if (model.state === "current" && model.expiresAt !== null) {
-      scheduledCapture = model.captureKey; scheduledDeadline = model.expiresAt;
+      scheduledCapture = model.captureKey; scheduledDeadline = model.nextChangeAt!;
       timer = setTimeout(() => { if (!disposed) {
-        read(notification, Math.max(Date.now(), model.expiresAt!));
+        read(notification, Math.max(Date.now(), scheduledDeadline));
+        timer = undefined;
+        scheduleExpiry();
         ctx.requestRender?.();
-      } }, Math.max(0, model.expiresAt - Date.now()));
+      } }, Math.max(0, scheduledDeadline - Date.now()));
     }
   };
   scheduleExpiry();
@@ -106,13 +108,14 @@ export function createHumanObservation3D(ctx: Scene3DContext, initial: Notificat
     model = read(notification, Date.now());
     object.visible = gate.allows(model);
     if (model.state === "current") {
-      if (!timer || model.captureKey !== scheduledCapture || model.expiresAt! < scheduledDeadline) {
+      if (!timer || model.captureKey !== scheduledCapture || model.nextChangeAt! !== scheduledDeadline) {
         if (timer) clearTimeout(timer);
-        scheduledCapture = model.captureKey; scheduledDeadline = model.expiresAt!;
+        scheduledCapture = model.captureKey; scheduledDeadline = model.nextChangeAt!;
         const deadline = scheduledDeadline;
         timer = setTimeout(() => { if (!disposed) {
           read(notification, Math.max(Date.now(), deadline));
-          object.visible = false; ctx.requestRender?.();
+          timer = undefined;
+          rebuild();
         } }, Math.max(0, deadline - Date.now()));
       }
     } else if (timer) { clearTimeout(timer); timer = undefined; }
@@ -145,6 +148,7 @@ export function createHumanObservation3D(ctx: Scene3DContext, initial: Notificat
       if (disposed || !object.visible) return false;
       const current = read(notification, Date.now());
       if (!gate.allows(current)) object.visible = false;
+      else if (current.nextChangeAt !== model.nextChangeAt) rebuild();
       // The host must draw the visible-to-hidden transition too. The following
       // tick returns false, so expiry does not keep an idle scene animating.
       return true;

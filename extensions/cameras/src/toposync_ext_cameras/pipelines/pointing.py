@@ -1,6 +1,6 @@
 """Image-derived pointing annotation, scoped to a current calibrated composition."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 import math
 from typing import Literal
@@ -9,7 +9,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from toposync.runtime.config_store import ConfigStore
-from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
+from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger, capture_accepts_close
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts, resolve_source_id
 from toposync.runtime.pipelines.runtime import Lifecycle
@@ -21,7 +21,7 @@ from ..processing.composition_revision import composition_revision
 class PointingTargetConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     enabled: bool = True
-    arm: Literal["auto", "left", "right"] = "auto"
+    arm: Literal["auto", "gesture", "left", "right"] = "auto"
     ray_method: Literal["forearm", "head_index"] = "forearm"
     minimum_model_score: float = Field(default=0.65, ge=0, le=1)
     maximum_reprojection_error: float = Field(default=0.02, gt=0, le=0.03)
@@ -30,7 +30,7 @@ class PointingTargetConfig(BaseModel):
     maximum_frame_age_ms: float = Field(default=750, gt=0, le=5000)
 
 
-def _current_gesture_arm(gesture, *, actor, camera, stream, timestamp):
+def _current_pointing_gesture(gesture, *, actor, camera, stream, timestamp):
     if not isinstance(gesture, dict) or (
         type(gesture.get("schema_version")) is not int
         or gesture["schema_version"] != 1
@@ -50,17 +50,34 @@ def _current_gesture_arm(gesture, *, actor, camera, stream, timestamp):
         or not isinstance(evidence, dict)
     ):
         return None
-    sides = {
-        item["side"] for item in active
+    matches = [
+        item for item in active
         if isinstance(item, dict) and item.get("name") == "pointing_candidate"
         and item.get("side") in ("left", "right")
         and item.get("evidence") == "heuristic_2d" and item.get("evidence_current") is True
-    }
-    if len(sides) != 1:
+    ]
+    if len(matches) != 1:
         return None
-    side = sides.pop()
-    side_evidence = evidence.get(side)
-    return side if isinstance(side_evidence, dict) and side_evidence.get("status") == "available" else None
+    side_evidence = evidence.get(matches[0]["side"])
+    return matches[0] if isinstance(side_evidence, dict) and side_evidence.get("status") == "available" else None
+
+
+@dataclass(slots=True)
+class _PointingSample:
+    timestamp: float
+    epoch: tuple
+    sequence: int
+    published_at: float
+    target: tuple | None = None
+    since: float = 0.0
+
+    def sustained(self, target, previous):
+        self.target = target
+        self.since = self.timestamp
+        if (previous and previous.epoch == self.epoch and previous.target == target
+                and 0 < self.timestamp - previous.timestamp <= 0.300001):
+            self.since = previous.since
+        return self.timestamp - self.since >= 0.299999
 
 
 def _check_current_calibration(composition, record, camera, packet):
@@ -148,7 +165,12 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             "source_id": resolve_source_id(packet),
             "camera_id": camera_id,
         }
+        def accepts_close(sample):
+            return capture_accepts_close(payload.get("capture_evidence"), *sample.epoch)
+
         try:
+            if packet.lifecycle == Lifecycle.CLOSE and key in self.timestamps and not accepts_close(self.timestamps[key]):
+                return []
             if self.config.enabled and actor and packet.lifecycle == Lifecycle.CLOSE and subject_closed:
                 raise ValueError("subject_closed")
             if packet.lifecycle == Lifecycle.CLOSE or not self.config.enabled:
@@ -158,13 +180,15 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                     self.timestamps.pop(key, None)
                     self.closed_subjects.forget_active(closed_key)
                 else:
-                    if packet.lifecycle == Lifecycle.CLOSE:
-                        for existing in list(self.timestamps):
-                            if existing[:4] == key[:4]:
-                                self._remember_closed_subject(
-                                    (existing[0], existing[1], existing[4])
-                                )
-                    self.timestamps = {k: v for k, v in self.timestamps.items() if k[:4] != key[:4]}
+                    scoped = [item for item in self.timestamps if item[:4] == key[:4]]
+                    closing = packet.lifecycle == Lifecycle.CLOSE
+                    selected = [item for item in scoped if not closing or accepts_close(self.timestamps[item])]
+                    if scoped and not selected:
+                        return []
+                    for existing in selected:
+                        if closing:
+                            self._remember_closed_subject((existing[0], existing[1], existing[4]))
+                        self.timestamps.pop(existing, None)
                 raise ValueError(
                     "subject_closed" if packet.lifecycle == Lifecycle.CLOSE else "disabled"
                 )
@@ -189,11 +213,11 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             epoch = (evidence.get("capture_instance"), evidence.get("generation"))
             previous = self.timestamps.get(key)
             if previous:
-                if epoch == previous[1] and (
-                    timestamp <= previous[0] or evidence["sequence"] <= previous[2]
+                if epoch == previous.epoch and (
+                    timestamp <= previous.timestamp or evidence["sequence"] <= previous.sequence
                 ):
                     raise ValueError("non_increasing_timestamp")
-                if epoch != previous[1] and evidence["published_at"] <= previous[3]:
+                if epoch != previous.epoch and evidence["published_at"] <= previous.published_at:
                     raise ValueError("superseded_capture_epoch")
             if key not in self.timestamps and len(self.timestamps) >= 256:
                 oldest = next(iter(self.timestamps))
@@ -201,7 +225,7 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 self.closed_subjects.forget_active((oldest[0], oldest[1], oldest[4]))
             if self.closed_subjects.observe(closed_key, payload.get("subject") or {}):
                 raise ValueError("closed_subject_capacity_reached")
-            self.timestamps[key] = (
+            self.timestamps[key] = sample = _PointingSample(
                 timestamp,
                 epoch,
                 evidence["sequence"],
@@ -261,14 +285,22 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 raise ValueError("calibrated_composition_required")
             _check_current_calibration(composition, record, camera, packet)
             revision = composition_revision(composition)
-            preferred_arm = _current_gesture_arm(
-                vision.get("gestures"), actor=actor, camera=camera_id, stream=source_stream,
-                timestamp=timestamp,
-            ) if self.config.arm == "auto" else None
+            arm = self.config.arm
+            gesture = vision.get("gestures")
+            active = _current_pointing_gesture(
+                gesture, actor=actor, camera=camera_id, stream=source_stream, timestamp=timestamp,
+            ) if arm in ("gesture", "auto") else None
+            if arm == "gesture":
+                pose_frame = vision.get("pose_frame_packet_id")
+                if (not active or not isinstance(active.get("event_id"), str) or not active["event_id"]
+                        or not pose_frame or pose_frame not in (packet.packet_id, packet.parent_packet_id)
+                        or gesture.get("frame_packet_id") != pose_frame):
+                    raise ValueError("pointing_gesture_required")
+                arm = active["side"]
             side, origin, direction, alignment = aligned_pointing_ray(
                 camera, poses[0], ground, self.config.minimum_model_score,
-                self.config.maximum_reprojection_error, self.config.arm, self.config.ray_method,
-                preferred_side=preferred_arm, pose_artifact=pose_artifact,
+                self.config.maximum_reprojection_error, arm, self.config.ray_method,
+                preferred_side=active["side"] if active else None, pose_artifact=pose_artifact,
             )
             selection = select_target(
                 composition,
@@ -279,6 +311,11 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 self.config.maximum_distance_meters,
                 camera,
             )
+            if self.config.arm == "gesture" and selection["selected_entity_id"]:
+                target = (active["event_id"], side, composition.id, revision, camera.calibration_digest,
+                          record.get("physical_view_id"), selection["selected_entity_id"])
+                if not sample.sustained(target, previous):
+                    selection.update(status="pending", reason="target_dwell_pending", selected_entity_id=None)
             result.update(
                 selection,
                 origin=origin.tolist(),

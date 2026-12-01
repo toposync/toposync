@@ -274,14 +274,24 @@ test("valid data keeps body, feet and target separate without changing input", (
   assert.equal(humanObservationPayloadPaths.length, 16);
 });
 
-test("publication expiry is exact, capped, independent of updatedAt and shortened by foot evidence", () => {
+test("publication expiry is exact, capped, independent of updatedAt and isolated per foot", () => {
   const input = notification();
   input.updatedAt = new Date().toISOString();
   assert.equal(read(input, 1000749).state, "current");
   assert.equal(read(input, 1000750).state, "expired");
   assert.equal(read(input, 999999).reason, "capture_clock_skew");
   input.payload.data.spatial.person_ground.feet.left.valid_for_seconds = 0.1;
-  assert.equal(read(input, 1000100).state, "expired");
+  const session = reader();
+  assert.ok(session(input, 1000099).left.position);
+  for (const now of [1000100, 1000101]) {
+    const model = session(input, now);
+    assert.equal(model.state, "current");
+    assert.equal(model.left.position, null);
+    assert.ok(model.right.position && model.body.position && model.gestures.length);
+  }
+  input.payload.data.spatial.person_ground.feet.left.valid_for_seconds = 1;
+  assert.equal(session(input, 1000102).left.position, null);
+  assert.equal(session(input, 1000750).state, "expired");
 });
 
 test("duplicate updates, clock rollback and renewed same-capture timestamps do not revive expired data", () => {
@@ -291,6 +301,16 @@ test("duplicate updates, clock rollback and renewed same-capture timestamps do n
   assert.equal(session(input, 1000300).state, "expired");
   input.payload.data.capture_evidence.published_at = 1000.7;
   assert.equal(session(input, 1000750).state, "expired");
+});
+
+test("a different notification cannot close a current observation", () => {
+  const input = notification(), session = reader();
+  assert.equal(session(input, 1000000).state, "current");
+  const foreign = notification();
+  foreign.id = "unrelated";
+  foreign.payload.lifecycle = "close";
+  assert.equal(session(foreign, 1001000).reason, "notification_identity_changed");
+  assert.equal(session(input, 1000010).state, "current");
 });
 
 test("CLOSE hides before inspecting data and cannot be reversed by late updates", () => {
@@ -1014,5 +1034,89 @@ test("missing source pixels explain the preview order only on the current observ
     assert.ok(detail().includes(hint));
     runtime.clock.now = 1000751;
     assert.ok(!detail().includes(hint));
+  }
+});
+
+test("gesture and camera-bound preview remain readable when joint storage is off", () => {
+  const value = pairedNotification();
+  delete value.payload.data.vision.poses;
+  const model = read(value, 1000000);
+  assert.equal(model.state, "current");
+  assert.ok(model.gestures.length);
+  assert.equal(model.pose2D.length, 0);
+  const { readHumanObservationImage } = loadModules().load("humanObservationImage");
+  assert.equal(readHumanObservationImage(value, model, 1000000).points.length, 0);
+  value.ephemeralImage.sourceStreamId = "another-camera-stream";
+  assert.equal(readHumanObservationImage(value, model, 1000000), null);
+  value.payload.data.vision.gestures.actor_subject_id = "another-actor";
+  assert.equal(read(value, 1000000).state, "unavailable");
+});
+
+test("pointing expires with the feet used by the fit and rejects malformed support lists", () => {
+  const input = notification();
+  const { person_ground: ground, pointing } = input.payload.data.spatial;
+  ground.body_valid_for_seconds = 0.75;
+  ground.feet.left.valid_for_seconds = 0.1;
+  ground.feet.right.valid_for_seconds = 0.6;
+  pointing.alignment.support_sides = ["right"];
+  assert.equal(read(input, 1000200).pointing.selected, "wall-a");
+  pointing.alignment.support_sides = ["left", "right"];
+  assert.equal(read(input, 1000200).pointing.selected, null);
+  for (const malformed of [[], ["right", "right"], ["unknown"], "left"]) {
+    pointing.alignment.support_sides = malformed;
+    const observed = read(input, 1000050);
+    assert.equal(observed.pointing.reason, "pointing_geometry_unverified");
+    assert.equal(observed.pointing.selected, null);
+    assert.ok(observed.body.position);
+  }
+});
+
+
+test("only a matching conditional map response renews the verified overlay", async () => {
+  let calls = 0;
+  const tag = '"revision-a"';
+  const runtime = loadModules({ fetch: async (_url, options) => {
+    calls++;
+    if (calls === 1) {
+      assert.equal(options.headers, undefined);
+      return { ok: true, headers: { get: () => tag }, json: async () => ({
+        composition_id: "map-1", map_revision: "revision-a", elements: [],
+      }) };
+    }
+    assert.equal(options.headers["If-None-Match"], tag);
+    return { status: 304, headers: { get: () => calls === 2 ? tag : '"other"' } };
+  } });
+  const { createHumanObservation3D } = runtime.load("humanObservationOverlays");
+  const overlay = createHumanObservation3D({ compositionId: "map-1", elements: [], THREE }, notification());
+  for (const visible of [true, true, false]) {
+    await runtime.runDue();
+    assert.equal(overlay.object.visible, visible);
+    runtime.clock.now += 50;
+  }
+  assert.equal(calls, 3);
+  overlay.dispose();
+});
+
+test("historical gesture shows elapsed duration and live palm sampling has its own hint", () => {
+  const runtime = loadModules(), input = notification();
+  input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+  input.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "person-1", camera_id: "camera-1", source_stream_id: "source-1", episodes: [{
+      name: "hand_raised", side: "left", event_id: "raise", started_at: 1796144978.72, ended_at: 1796144980.72,
+    }],
+  } } } };
+  input.payload.data.vision.gestures.side_evidence = {
+    left: { status: "available", reason: "evaluated", palm_sampling_gap: true },
+    right: { status: "available", reason: "evaluated" },
+  };
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(locales)) {
+    const t = (key, params) => (messages[key] ?? key).replace("{{seconds}}", params?.seconds ?? "");
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const html = renderToStaticMarkup(renderer.renderDetails(input));
+    assert.ok(html.includes(t("ext.cameras.human.episode_duration", { seconds: "2" })));
+    assert.ok(html.includes(t("ext.cameras.human.palm_sampling_gap")));
+    assert.doesNotMatch(html, /17961449/);
   }
 });

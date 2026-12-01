@@ -186,3 +186,38 @@ for (const locale of ["en", "pt-BR"]) {
     assert.ok(!unknown.includes("ext.cameras.human."));
   });
 }
+
+test("episode history is readable after restart and rejects conflicting subjects or camera scope", () => {
+  const { readHumanGestureHistory } = load("humanObservation");
+  const value = notification();
+  value.payload.lifecycle = "close";
+  value.payload.access_scope = { complete: true, camera_ids: ["camera"] };
+  value.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "actor", camera_id: "camera", source_stream_id: "stream", episodes: [
+      { name: "wave", side: "right", event_id: "wave-1", started_at: 4, ended_at: 5.2 },
+    ],
+  } } } };
+  const [episode] = readHumanGestureHistory(JSON.parse(JSON.stringify(value)));
+  assert.equal(episode.actor, "actor");
+  assert.deepEqual([episode.started, episode.ended], [4, 5.2]);
+  assert.equal(read(value, 1001000).gestures.length, 0);
+  value.payload.subject.id = "other";
+  assert.equal(readHumanGestureHistory(value).length, 0);
+  value.payload.subject.id = "actor";
+  value.payload.access_scope.camera_ids = ["other"];
+  assert.equal(readHumanGestureHistory(value).length, 0);
+});
+
+test("new capture generation restarts the media clock and rejects the retired generation", () => {
+  const session = createHumanObservationReader(), first = notification();
+  assert.equal(session(first, 1000000).state, "current");
+  const next = structuredClone(first), data = next.payload.data;
+  data.capture_evidence.generation++;
+  data.capture_evidence.published_at += .1;
+  data.vision.gestures.frame_ts = data.vision.pose_media_ts = 0;
+  assert.equal(session(next, 1000100).state, "current");
+  assert.equal(session(first, 1000100).state, "unavailable");
+  data.vision.gestures.frame_packet_id = "foreign-frame";
+  delete data.vision.poses;
+  assert.equal(read(next, 1000100).reason, "gesture_binding_mismatch");
+});

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { HostI18n, Notification, NotificationRenderer, ToposyncHost } from "@toposync/plugin-api";
-import { createHumanObservationReader, HUMAN_OBSERVATION_TYPE } from "./humanObservation";
+import { createHumanObservationReader, HUMAN_OBSERVATION_TYPE, readHumanGestureHistory } from "./humanObservation";
 import type { HumanAnchor } from "./humanObservation";
 import { createHumanObservation2D, createHumanObservation3D } from "./humanObservationOverlays";
 import { HumanObservationPreview } from "./HumanObservationPreview";
@@ -27,10 +27,11 @@ function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: st
 export function HumanObservationDetails({ notification, i18n, session }: {
   notification: Notification; i18n: HostI18n; session?: ReturnType<typeof createHumanObservationReader>;
 }) {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   const read = useMemo(() => session ?? createHumanObservationReader(), [notification.id, session]);
   const [, refresh] = useState(0);
   const model = read(notification, Date.now());
+  const history = readHumanGestureHistory(notification);
   const pointing = model.pointing;
   const ray = pointing.ray;
   // Older observations used no_supported_target even when they retained one possible entity.
@@ -38,14 +39,14 @@ export function HumanObservationDetails({ notification, i18n, session }: {
     && pointing.candidates.length === 1 && pointing.candidates[0].distance === null
     ? "candidate_without_central_hit" : pointing.reason;
   useEffect(() => {
-    if (model.state !== "current" || model.expiresAt === null) return;
-    const deadline = model.expiresAt;
+    if (model.state !== "current" || model.nextChangeAt === null) return;
+    const deadline = model.nextChangeAt;
     const timer = setTimeout(() => {
       read(notification, Math.max(Date.now(), deadline));
       refresh((value) => value + 1);
     }, Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
-  }, [notification, model.expiresAt, model.state]);
+  }, [notification, model.nextChangeAt, model.state]);
   return <section className="card" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
     <div className="cardBody">
       <h3>{t("ext.cameras.human.title")}</h3>
@@ -60,7 +61,16 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         </li>)}</ul>
       </details> : <p>{t("ext.cameras.human.unavailable")}</p>}
       <h4>{t("ext.cameras.human.gestures")}</h4>
+      {model.actor && <p>{t("ext.cameras.human.actor")} · {model.actor}</p>}
+      {history.length > 0 && <section><strong>{t("ext.cameras.human.episodes")}</strong>
+        <ul>{history.map(item => <li key={item.id}>{item.actor} · {t("ext.cameras.human.gesture_name_" + item.name)}
+          {" · "}{t("ext.cameras.human.gesture_side_" + item.side)} · {item.ended === null
+            ? t("ext.cameras.human.end_unknown")
+            : t("ext.cameras.human.episode_duration", { seconds: (item.ended - item.started).toLocaleString(locale, { maximumFractionDigits: 2 }) })}</li>)}</ul>
+      </section>}
       <p>{t(`ext.cameras.human.gesture_status_${model.gestureEvidence.status}`)}</p>
+      {Object.values(model.gestureEvidence.side_evidence ?? {}).some(side => side.palmSamplingGap) &&
+        <p>{t("ext.cameras.human.palm_sampling_gap")}</p>}
       {model.gestures.length ? <ul>{model.gestures.map((gesture, index) => <li key={`${gesture.name}-${gesture.side}-${index}`}>
         {["hand_raised", "both_hands_raised", "wave", "pointing_candidate"].includes(gesture.name)
           ? t(`ext.cameras.human.gesture_name_${gesture.name}`, {}, gesture.name) : gesture.name}
@@ -77,7 +87,7 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         <p className="cardMeta">{t("ext.cameras.human.foot_provenance_legend")}</p>
         <p className="cardMeta">{t("ext.cameras.human.uncertainty")}</p>
         <h4>{t("ext.cameras.human.pointing")}</h4>
-        <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || ["map_geometry_incomplete", "pointing_arm_alongside_body"].includes(pointingReason) || pointingReason.startsWith("head_index_")
+        <p>{["none", "ambiguous", "candidate", "pending"].includes(pointing.status) || ["map_geometry_incomplete", "pointing_arm_alongside_body", "pointing_gesture_required"].includes(pointingReason) || pointingReason.startsWith("head_index_")
           ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
           : pointingReason && pointingReason === model.body.reason
             ? t(`ext.cameras.human.anchor_reason_${pointingReason}`, {}, pointingReason)

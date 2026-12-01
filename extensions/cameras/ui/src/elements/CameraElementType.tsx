@@ -738,6 +738,14 @@ function CameraEditor({
         </button>
       </div> : null}
 
+      {selectedCameraId && <button type="button" className="chipButton" onClick={() => {
+        const query = new URLSearchParams({ camera_id: selectedCameraId, recipe: "observe_human_motion" });
+        if (compositionId) query.set("composition_id", compositionId);
+        close();
+        window.history.pushState({}, "", resolveToposyncUrl("/settings/pipelines?" + query));
+        window.dispatchEvent(new Event("popstate"));
+      }}>{t("ext.cameras.human.observe")}</button>}
+
       <div className="field">
         <label className="label">{t("ext.cameras.editor.spatial_clip")}</label>
         <Select<CameraAreaClipOption, false>

@@ -79,7 +79,9 @@ export function HumanObservationDetails({ notification, i18n, session }: {
         <h4>{t("ext.cameras.human.pointing")}</h4>
         <p>{["none", "ambiguous", "candidate"].includes(pointing.status) || ["map_geometry_incomplete", "pointing_arm_alongside_body"].includes(pointingReason) || pointingReason.startsWith("head_index_")
           ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
-          : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
+          : pointingReason && pointingReason === model.body.reason
+            ? t(`ext.cameras.human.anchor_reason_${pointingReason}`, {}, pointingReason)
+            : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
         {model.pointing.selected ? <p>{t("ext.cameras.human.selected")}: {model.pointing.selected}</p> : null}
         {model.pointing.candidates.length ? <>
           <p>{t("ext.cameras.human.candidates")}</p>

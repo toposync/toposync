@@ -5581,7 +5581,12 @@ const translationsByLocale: Record<Locale, Translations> = {
   },
 };
 
-let locale: Locale = resolveInitialLocale();
+function applyDocumentLanguage(next: Locale): Locale {
+  if (typeof document !== "undefined") document.documentElement.lang = next;
+  return next;
+}
+
+let locale: Locale = applyDocumentLanguage(resolveInitialLocale());
 const listeners = new Set<() => void>();
 
 function isLocale(value: unknown): value is Locale {
@@ -5632,7 +5637,7 @@ export const i18n: I18nApi = {
   },
   setLocale(next: Locale): void {
     if (next === locale) return;
-    locale = next;
+    locale = applyDocumentLanguage(next);
     safeSetStorage(STORAGE_KEY, next);
     notify();
   },

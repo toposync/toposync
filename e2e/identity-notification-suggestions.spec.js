@@ -36,6 +36,7 @@ test("choosing a namesake suggestion opens a draft tied to the reviewed visit", 
   });
 
   await page.goto("/#/main?notification=suggestion-notice");
+  await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
   const notice = page.getByRole("button", { name: /Visita com sugestões/ }).first();
   const toggle = page.locator(".notificationsToggleButton:visible");
   await expect(notice.or(toggle).first()).toBeVisible();

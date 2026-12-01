@@ -370,6 +370,17 @@ export const visualStateTranslations: TranslationBundle = {
     "core.ui.pipelines.operator_description.vision.visual_state": "Reconhece estados visíveis com exemplos privados, confirmação temporal e evidência com validade." },
 };
 const messages: Record<string, [string, string]> = {
+  albumNamesake: ["{{name}} ({{index}}/{{total}})", "{{name}} ({{index}}/{{total}})"],
+  chooseProfileCover: ["Choose cover", "Escolher capa"],
+  moreProfiles: ["Show more profiles", "Mostrar mais perfis"],
+  albumFilter: ["Search and filter", "Buscar e filtrar"],
+  albumEdit: ["Edit profile", "Editar perfil"],
+  albumSort: ["Sort", "Ordenar"],
+  albumNameOrder: ["By name", "Por nome"],
+  albumFavoritesFirst: ["Favorites first", "Favoritos primeiro"],
+  albumFavorite: ["Favorite {{name}}", "Favoritar {{name}}"],
+  albumEmpty: ["Profiles appear here when you name someone in a visit.", "Os perfis aparecem aqui quando você dá um nome a alguém em uma visita."],
+
   historyCategory: ["Detected object", "Objeto detectado"],
   viewEvents: ["View associated events", "Ver acontecimentos associados"],
   associatedPhotos: ["Associated photos", "Fotos associadas"],

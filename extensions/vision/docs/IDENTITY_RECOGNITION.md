@@ -233,3 +233,9 @@ notification permissions on every call. Its private scope and occurrence keys
 are not model context or public notification fields. Consumers must revalidate
 after generation before returning evidence; the service does not certify model
 accuracy or authorize device actions.
+
+### Camera scope and replay compatibility
+
+Automatic names in activity history follow the objective’s current camera scope for each participant. For an image region or a physical area, the recorder also saves a fingerprint of the configured place. A visit recorded without that fingerprint remains available for manual review when the current objective is limited to a region or area. A confirmed human name still follows the gallery's read permissions.
+
+When the decoder identifies a frame by instance, generation and sequence, replay uses that identity even if the timestamp or parent packet changes. On upgrade the gallery indexes existing observations while retaining their original photo IDs, references and undo history. Previously erased legacy records contain only an opaque key. The gallery can still block their original replay key, but cannot reconstruct frame metadata that was erased before upgrade.

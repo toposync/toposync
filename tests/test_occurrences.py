@@ -417,3 +417,16 @@ def test_revocation_scrubs_projection_without_new_notification_time_unread_or_no
         assert 'enrichments' not in event['notification']['payload']['data']['occurrence']
         runtime.broadcaster.unsubscribe(queue)
     asyncio.run(scenario())
+
+
+def test_upgraded_recorder_finishes_legacy_scope_without_retroactive_place_proof(tmp_path):
+    runtime = NotificationsRuntime(data_dir=tmp_path)
+    first = contribution()
+    occurrence = runtime.occurrences.record(first, retention_seconds=60).document
+    upgraded = first.scope.model_copy(update={"place_fingerprint": "a" * 64})
+    replay = first.model_copy(update={"scope": upgraded})
+    assert runtime.occurrences.record(replay, retention_seconds=60).document == occurrence
+    assert runtime.occurrences.interrupt(first.objective_id, first.kind, upgraded) == [occurrence["id"]]
+    close = contribution("closed", scope=upgraded, lifecycle="CLOSE", observed_at=12)
+    finished = runtime.occurrences.record(close, retention_seconds=60).document
+    assert finished["status"] == "CLOSE" and "place_fingerprint" not in finished["scope"]

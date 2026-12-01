@@ -658,6 +658,8 @@ def plan_observation(*, intent, configuration):
         "limitations": limitations,
         "preparation": preparation,
         "enrichment": enrichment,
+        **({"place_fingerprint": intent.scope.place_fingerprint()}
+           if late_recognition and intent.scope.kind != "camera" and hasattr(intent.scope, "place_fingerprint") else {}),
     }
 
 
@@ -840,4 +842,5 @@ def register_automatic_planner(services):
 
     services.register("automatic.plan.camera_observation", plan)
     services.register("automatic.validate.camera_observation", validate)
+    services.register("automatic.sources.cameras", resolve_sources)
     services.register("automatic.targets.cameras", observation_targets)

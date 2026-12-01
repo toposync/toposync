@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { HostI18n, HostUi, Notification } from "@toposync/plugin-api";
-import { changed, photoUrl, read, write, type GalleryData, type Identity, type Observation, type Occurrence, type Operation, type Species } from "./api";
+import { changed, photoUrl, read, write, type AlbumOrder, type GalleryData, type Identity, type Observation, type Occurrence, type Operation, type Species } from "./api";
 import { styles } from "./styles";
 
 type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -220,9 +220,15 @@ function Retention({ t }: { t: Translate }) {
   </details>;
 }
 function Photo({ observation, portrait = false, full = false, t, onAvailability }: { observation: Pick<Observation,"id" | "has_image">; portrait?: boolean; full?: boolean; t: Translate; onAvailability?: (loaded: boolean) => void }) {
+  const [framing, setFraming] = useState<"close" | "wide">("wide");
   const [failedId, setFailedId] = useState<string | null>(null);
   if (observation.has_image === false || failedId === observation.id) return <span className="identityMuted">{t("photoUnavailable")}</span>;
-  return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" onLoad={() => onAvailability?.(true)} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
+  return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" data-framing={framing} onLoad={event => {
+    const { naturalWidth, naturalHeight } = event.currentTarget;
+    const ratio = naturalWidth / naturalHeight;
+    setFraming(ratio >= 0.64 && ratio <= 1.15 ? "close" : "wide");
+    onAvailability?.(true);
+  }} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
 }
 function GalleryPhotoButton({ observation, index, t, onInspect, onAvailability }: {
   observation: Observation; index: number; t: Translate; onInspect: (button: HTMLButtonElement) => void;
@@ -325,8 +331,8 @@ function PhotoInspector({ observation, navigation, t, onClose, children }: {
     </div>}
   </section>;
 }
-function ComparePhotos({ profile, label, observations, photoNumber, t, fallback }: {
-  profile?: Identity; label?: string; observations: Observation[]; photoNumber: (item: Observation) => number; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
+function ComparePhotos({ profile, label, observations, photoNumber, t, fallback, expanded = false }: {
+  expanded?: boolean; profile?: Identity; label?: string; observations: Observation[]; photoNumber: (item: Observation) => number; t: Translate; fallback: React.RefObject<HTMLHeadingElement>;
 }) {
   const portrait = profile?.representative_id;
   const photos = observations.filter(item => item.has_image === true && item.id !== portrait);
@@ -339,12 +345,12 @@ function ComparePhotos({ profile, label, observations, photoNumber, t, fallback 
   const button = useRef<HTMLButtonElement>(null);
   const groupId = useId();
   React.useLayoutEffect(() => {
-    setOpen(false);
+    setOpen(expanded);
     setPhotoId("");
     if (focused.current && (document.activeElement === document.body || container.current?.contains(document.activeElement))) {
       (button.current ?? fallback.current)?.focus();
     }
-  }, [profile?.id, portrait, comparable, fallback]);
+  }, [profile?.id, portrait, comparable, fallback, expanded]);
   React.useLayoutEffect(() => {
     if (!multiple && focused.current && document.activeElement === document.body) button.current?.focus();
   }, [multiple]);
@@ -498,7 +504,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
           {!matching.length && <p className="identityMuted">{t("noMatches")}</p>}
         </div>
       </>}
-      <ComparePhotos profile={mode === "existing" && !stale ? matching.find(item => item.id === identity) : undefined}
+      <ComparePhotos expanded={Boolean(initialIdentity)} profile={mode === "existing" && !stale ? matching.find(item => item.id === identity) : undefined}
         label={labels.get(identity)} observations={selected} photoNumber={photoNumber} t={t} fallback={title} />
       <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
@@ -720,11 +726,16 @@ function VisitDetails({ notification, t, ui, visit, access }: {
     </>}
   </section>;
 }
-export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
+const albumPageSize = 18;
+type AlbumReturn = { profileLimit: number; profile: string; search: string; species: string; filtersOpen: boolean };
+
+export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; session?: Map<string, unknown> }) {
+  const [returning] = useState(() => session?.get("return") as AlbumReturn | undefined);
+  useEffect(() => { session?.delete("return"); }, [session]);
   const t = useText(i18n);
-  const [search, setSearch] = useState("");
-  const [species, setSpecies] = useState("");
-  const [profile, setProfile] = useState<string | null>(null);
+  const [search, setSearch] = useState(returning?.search ?? "");
+  const [species, setSpecies] = useState(returning?.species ?? "");
+  const [profile, setProfile] = useState<string | null>(returning?.profile ?? null);
   const [review, setReview] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [editing, setEditing] = useState(false);
@@ -743,6 +754,26 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   const pendingFocus = useRef(false);
   const actionHeading = useRef<HTMLHeadingElement>(null);
   const gallerySearch = useRef<HTMLInputElement>(null);
+  const [profileLimit, setProfileLimit] = useState(returning?.profileLimit ?? albumPageSize);
+  const loadMoreProfiles = React.useCallback((button: HTMLButtonElement | null) => {
+    albumObserver.current?.disconnect();
+    if (!button || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setProfileLimit(limit => limit + albumPageSize);
+      }
+    }, { rootMargin: "100px" });
+    observer.observe(button);
+    albumObserver.current = observer;
+  }, []);
+  const albumObserver = useRef<IntersectionObserver | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(returning?.filtersOpen ?? false);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const albumGrid = useRef<HTMLDivElement>(null);
+  const lastProfile = useRef<string | null>(returning?.profile ?? null);
+  const [sessionFavorites, setSessionFavorites] = useState<Set<string>>(() => (session?.get("favorites") as Set<string> | undefined) ?? new Set());
+  const [sessionOrder, setSessionOrder] = useState<AlbumOrder>(() => (session?.get("order") as AlbumOrder) ?? "name");
   const historyHeading = useRef<HTMLElement>(null);
   const access = useIdentityAccess();
   const moveButton = useRef<HTMLButtonElement>(null);
@@ -765,6 +796,7 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   }
   const tiles = Array.from(reviewGroups.values());
   const inspected = inspecting && observations.find(item => item.id === inspecting.id && item.has_image !== false);
+  const observedProfilePhotos = current && inspected?.confirmed ? observations.filter(photo => photo.confirmed && photo.has_image) : [];
   const inspectedGroup = review && inspected ? reviewGroups.get(inspected.cluster_id || inspected.occurrence_id || inspected.id) : undefined;
   const groupPhotos = inspectedGroup?.filter(item => item.has_image !== false);
   const openPhoto = (button: HTMLButtonElement, id: string) => {
@@ -792,12 +824,45 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   }, []);
   const selectedSpecies = chosen[0]?.species;
   const identities = (gallery.data?.identities || []).filter((item) => (!species || item.species === species) && item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
+  const labels = profileLabels(gallery.data?.identities ?? [], t, "albumNamesake");
+  const album = gallery.data?.album;
+  const order = album?.personal ? album.order : sessionOrder;
+  const favorite = (item: Identity) => album?.personal ? Boolean(item.favorite) : sessionFavorites.has(item.id);
+  if (order === "favorites_first") identities.sort((a, b) => Number(favorite(b)) - Number(favorite(a)));
+  const favoriteFocus = useRef<{ button: HTMLButtonElement; pressed: boolean }>();
+  React.useLayoutEffect(() => {
+    const pending = favoriteFocus.current;
+    if (!pending) return;
+    if (error || (pending.button.isConnected && pending.button.getAttribute("aria-pressed") !== String(pending.pressed))) {
+      if (document.activeElement === document.body && pending.button.isConnected) pending.button.focus();
+      favoriteFocus.current = undefined;
+    } else if (!pending.button.isConnected) {
+      if (document.activeElement === document.body) filterButton.current?.focus();
+      favoriteFocus.current = undefined;
+    }
+  });
+  const toggleFavorite = (item: Identity, button: HTMLButtonElement) => {
+    if (refreshPending) return;
+    if (document.activeElement === button) favoriteFocus.current = { button, pressed: favorite(item) };
+    if (album?.personal) {
+      void run(`/${encodeURIComponent(item.id)}/favorite`, { favorite: !item.favorite }, "PUT");
+    } else {
+      setSessionFavorites(previous => {
+        const next = new Set(previous);
+        if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+        session?.set("favorites", next);
+        return next;
+      });
+    }
+  };
   const reset = () => { editorResume.current = null; setSelected([]); setEditing(false); setAction(""); setTarget(""); };
   const resetAfterSave = () => { pendingFocus.current = true; reset(); };
   useEffect(() => {
     // Loading temporarily unmounts these controls; focus only their settled render.
     if (access === null || gallery.checkingAccess || photos.checkingAccess || !pendingFocus.current || gallery.loading || photos.loading || gallery.error || photos.error || (photoPath !== null && photos.path !== photoPath)) return;
-    const destination = profile ? profileHeading.current : gallerySearch.current;
+    const returningCard = Array.from(albumGrid.current?.querySelectorAll<HTMLButtonElement>("[data-profile]") ?? [])
+      .find(card => card.dataset.profile === lastProfile.current);
+    const destination = profile ? profileHeading.current : returningCard ?? filterButton.current;
     if (destination) { destination.focus(); pendingFocus.current = false; }
   });
   useEffect(() => { if (action) actionHeading.current?.focus(); }, [action]);
@@ -806,8 +871,8 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
       editorResume.current = null;
       setAction(""); setName(""); setTarget(""); setEditing(false); setInspecting(null);
     }
-    if (gallery.error) { setSearch(""); setSelected([]); setProfile(null); }
-    if (access === null) pendingFocus.current = true;
+    if (gallery.error) { lastProfile.current = null; setSearch(""); setSelected([]); setProfile(null); }
+    if (access === null && gallery.data) pendingFocus.current = true;
     if (action && gallery.data && !gallery.checkingAccess && actionRevision.current !== gallery.data.revision) {
       setAction(""); setName(""); setTarget("");
     }
@@ -832,16 +897,54 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
   const refreshPending = gallery.loading || photos.loading || busy;
   if (access === null || gallery.checkingAccess || photos.checkingAccess || history.checkingAccess ||
       (photoPath !== null && photos.path !== photoPath)) return <p role="status">{t("loading")}</p>;
-  return <section className="identityGallery" aria-label={t("title")}><style>{styles}</style>
+  return <section className="identityGallery identityAlbum" aria-label={t("title")}><style>{styles}</style>
     {error && <ErrorMessage t={t} message={error} />}
-    <div className="identityActions"><button type="button" className="chipButton" aria-disabled={refreshPending} onClick={() => { if (!refreshPending) changed(); }}>{t("retry")}</button></div>
+    <div className="identityAlbumTools">
+      {!profile && <button ref={filterButton} type="button" className="chipButton" aria-expanded={filtersOpen}
+        onClick={() => { setFiltersOpen(!filtersOpen); if (!filtersOpen) requestAnimationFrame(() => gallerySearch.current?.focus()); }}>
+        {t("albumFilter")}
+      </button>}
+      <button type="button" className="chipButton identityAlbumRefresh" title={t("retry")} aria-label={t("retry")}
+        aria-disabled={refreshPending} onClick={() => { if (!refreshPending) changed(); }}>
+        <span aria-hidden="true">↻</span>
+      </button>
+    </div>
     {gallery.error || photos.error ? <ErrorMessage t={t} onRetry={() => { pendingFocus.current = true; changed(); }} /> : (gallery.loading && !gallery.data) || (photos.loading && !photos.data) ? <p role="status">{t("loading")}</p> : <>
-      {current ? <div className="identityToolbar"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => setSearch(event.target.value)} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label><label><input type="checkbox" checked={review} onChange={(event) => { setReview(event.target.checked); reset(); }} />{t("review")}</label></div>}
-      {!profile && !review && <div className="identityGrid">{identities.map((item) => <button className="identityTile" type="button" key={item.id} onClick={() => { setProfile(item.id); setReview(false); resetAfterSave(); }}>{item.representative_id && <Photo observation={{id:item.representative_id}} t={t} />}<span className="identityName">{item.name}</span><span className="identityMuted">{t(item.species)} · {t("references", { count: item.references })}</span></button>)}</div>}
-      {!profile && !review && !identities.length && <p className="identityMuted">{t(gallery.data?.identities.length ? "noSearchResults" : "empty")}</p>}
+      {current ? <div className="identityToolbar identityProfileHeader"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar identityAlbumFilters">{filtersOpen && <div className="identityAlbumSearch"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => { setSearch(event.target.value); setProfileLimit(albumPageSize); }} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); setProfileLimit(albumPageSize); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label></div>}{album && !review && <label className="identityAlbumOrder"><select aria-label={t("albumSort")} value={order} disabled={refreshPending} onChange={event => {
+        const next = event.target.value as AlbumOrder;
+        if (album.personal) void run("/preferences/order", { order: next }, "PUT");
+        else { session?.set("order", next); setSessionOrder(next); }
+      }}><option value="name">{t("albumNameOrder")}</option><option value="favorites_first">{t("albumFavoritesFirst")}</option></select></label>}<label><input type="checkbox" checked={review} onChange={(event) => { setReview(event.target.checked); reset(); }} />{t("review")}</label></div>}
+      {!profile && !review && <div ref={albumGrid} className="identityAlbumGrid">{identities.slice(0, profileLimit).map(item =>
+        <div key={item.id} className="identityAlbumTile">
+          <button type="button" className="identityAlbumCover" data-profile={item.id}
+            aria-label={`${labels.get(item.id)} · ${t(item.species)}`}
+            onClick={() => { lastProfile.current = item.id; setProfile(item.id); setReview(false); resetAfterSave(); }}>
+            {item.representative_id
+              ? <Photo key={item.representative_id} observation={{ id: item.representative_id }} t={t} />
+              : <span aria-hidden="true" className="identityInitial">{Array.from(item.name)[0]}</span>}
+            <span className="identityAlbumName">{labels.get(item.id)}</span>
+          </button>
+          {album && <button type="button" className="identityAlbumFavorite" aria-label={t("albumFavorite", { name: labels.get(item.id) ?? item.name })}
+            aria-pressed={favorite(item)} aria-disabled={refreshPending} onClick={event => toggleFavorite(item, event.currentTarget)}>
+            <span aria-hidden="true">{favorite(item) ? "♥" : "♡"}</span>
+          </button>}
+        </div>)}</div>}
+      {!profile && !review && identities.length > profileLimit && <button key={profileLimit} type="button" className="chipButton"
+        ref={loadMoreProfiles} onClick={() => setProfileLimit(limit => limit + albumPageSize)}>{t("moreProfiles")}</button>}
+      {!profile && !review && !identities.length && <p className="identityMuted">{t(gallery.data?.identities.length ? "noSearchResults" : "albumEmpty")}</p>}
       {!writable && <p className="identityMuted">{t("readOnly")}</p>}
-      {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` })}>{t("viewEvents")}</button>}
-      {current && writable && <div className="identityActions">{["rename", "merge", "delete"].map((item) => <button className="chipButton" type="button" key={item} onClick={() => { actionRevision.current = gallery.data?.revision; setTarget(""); setAction(item); setName(current.name); setEditing(false); }}>{t(item)}</button>)}</div>}
+      {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => {
+        session?.set("return", { profileLimit, profile: current.id, search, species, filtersOpen } satisfies AlbumReturn);
+        ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` });
+      }}>{t("viewEvents")}</button>}
+      {current && writable && <details key={current.id} className="identityProfileActions"><summary>{t("albumEdit")}</summary><div className="identityActions">
+        {observations.some(photo => photo.has_image && photo.confirmed) && <button className="chipButton" type="button"
+          onClick={event => {
+            const first = observations.find(photo => photo.has_image && photo.confirmed);
+            if (first) openPhoto(event.currentTarget, first.id);
+          }}>{t("chooseProfileCover")}</button>}
+        {["rename", "merge", "delete"].map((item) => <button className="chipButton" type="button" key={item} onClick={() => { actionRevision.current = gallery.data?.revision; setTarget(""); setAction(item); setName(current.name); setEditing(false); }}>{t(item)}</button>)}</div></details>}
       {action && actionRevision.current === gallery.data?.revision && current && writable && <form className="identityForm" onSubmit={event => { event.preventDefault(); void saveAction(); }}>
         <h3 ref={actionHeading} tabIndex={-1}>{t(action)}</h3>
         <fieldset disabled={busy}>
@@ -873,7 +976,7 @@ export function Gallery({ i18n, ui }: { i18n: HostI18n; ui?: HostUi }) {
         </fieldset>
       </form>}
       {inspecting && inspected && <PhotoInspector key={inspecting.opening} observation={inspected} t={t}
-        navigation={groupPhotos && { photos: groupPhotos, select: id => setInspecting({ ...inspecting, id }) }} onClose={() => {
+        navigation={(groupPhotos || (current && observedProfilePhotos.length > 1)) ? { photos: groupPhotos ?? observedProfilePhotos, select: id => setInspecting({ ...inspecting, id }) } : undefined} onClose={() => {
         setInspecting(null);
         requestAnimationFrame(() => {
           const button = photoButton.current;

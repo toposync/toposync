@@ -97,6 +97,47 @@ def test_identity_api_persists_rename_and_undo_without_exposing_biometry(client)
     assert "vector" not in client.get("/api/vision/identities").text
 
 
+def test_album_preferences_are_personal_idempotent_and_independent_of_curation(client):
+    path = "/api/vision/identities"
+    profile = client.post(path + "/curation", json={
+        "action": "create", "values": {"name": "Nina", "species": "cat"},
+        "request_key": "album-nina", "expected_revision": 0,
+    }).json()["identity_id"]
+    for _ in range(2):
+        assert client.put(f"{path}/{profile}/favorite", json={"favorite": True}).status_code == 200
+        assert client.put(path + "/preferences/order", json={"order": "favorites_first"}).status_code == 200
+    album = client.get(path).json()
+    assert album["revision"] == 1
+    assert album["album"] == {"order": "favorites_first", "personal": True}
+    assert album["identities"][0]["favorite"] is True
+    assert client.put(path + "/missing/favorite", json={"favorite": False}).status_code == 404
+    client.post("/api/access/users", json={"username": "other-owner", "role": "owner", "password": "password123"})
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login", json={"username": "other-owner", "password": "password123"}).status_code == 200
+    other = client.get(path).json()
+    assert other["identities"][0]["favorite"] is False
+    assert other["album"]["order"] == "name"
+    client.post("/api/auth/logout")
+    assert client.put(f"{path}/{profile}/favorite", json={"favorite": True}).status_code == 401
+
+
+def test_album_ingress_preferences_require_stable_trusted_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOPOSYNC_DATA_DIR", str(tmp_path / "ingress"))
+    monkeypatch.setenv("TOPOSYNC_AUTH_MODE", "home_assistant_ingress")
+    monkeypatch.setenv("TOPOSYNC_AUTH_INGRESS_TRUSTED_IPS", "testclient")
+    monkeypatch.setattr(manager, "_iter_entry_points", lambda _: [VisionEntryPoint()])
+    path = "/api/vision/identities"
+    with TestClient(create_app()) as client:
+        first = {"x-remote-user-id": "a", "x-remote-user-name": "shared"}
+        second = {"x-remote-user-id": "b", "x-remote-user-name": "shared"}
+        transient = {"x-remote-user-name": "shared"}
+        assert client.put(path + "/preferences/order", headers=first, json={"order": "favorites_first"}).status_code == 200
+        assert client.get(path, headers=first).json()["album"] == {"order": "favorites_first", "personal": True}
+        assert client.get(path, headers=second).json()["album"] == {"order": "name", "personal": True}
+        assert client.get(path, headers=transient).json()["album"]["personal"] is False
+        assert client.put(path + "/preferences/order", headers=transient, json={"order": "name"}).status_code == 403
+
+
 def test_identity_api_rejects_stale_writes_and_missing_images(client):
     body = {
         "action": "create",
@@ -222,6 +263,7 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
     concealed = client.get(group_path)
     assert concealed.status_code == 404
     assert "Private identity" not in concealed.text
+    assert client.put(f"/api/vision/identities/{identity}/favorite", json={"favorite": True}).status_code == 404
     assert client.get("/api/vision/identities").json()["identities"] == []
     assert client.get("/api/vision/identities").json()["permissions"] == {
         "curate": False,
@@ -273,6 +315,7 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
 
 @pytest.mark.parametrize("mutation", ["reference", "unassign", "identify"])
 @pytest.mark.parametrize("camera_include,camera_exclude", [(["public"], []), (["*"], ["secret"])])
+
 def test_camera_scope_survives_unassignment_and_protects_implicit_curation(
     client, mutation, camera_include, camera_exclude
 ):

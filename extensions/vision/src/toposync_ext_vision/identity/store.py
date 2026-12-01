@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Iterator
@@ -74,6 +75,13 @@ CREATE TABLE IF NOT EXISTS observation (
  identity_id TEXT REFERENCES identity(id), confirmed INTEGER NOT NULL DEFAULT 0,
  reference INTEGER NOT NULL DEFAULT 0, cluster_id TEXT, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS album_favorite (
+ account TEXT NOT NULL, identity_id TEXT NOT NULL REFERENCES identity(id) ON DELETE CASCADE,
+ PRIMARY KEY(account, identity_id)
+);
+CREATE TABLE IF NOT EXISTS album_order (
+ account TEXT PRIMARY KEY, ordering TEXT NOT NULL CHECK(ordering IN ('name', 'favorites_first'))
+);
 CREATE TABLE IF NOT EXISTS profile_portrait (
  identity_id TEXT PRIMARY KEY REFERENCES identity(id) ON DELETE CASCADE,
  observation_id TEXT NOT NULL REFERENCES observation(id) ON DELETE CASCADE
@@ -127,6 +135,12 @@ CREATE TABLE IF NOT EXISTS retention_policy (
 INSERT OR IGNORE INTO retention_policy VALUES(1,0);
 -- Only opaque observation keys survive erasure, to reject delayed duplicate packets.
 CREATE TABLE IF NOT EXISTS erased_observation (id TEXT PRIMARY KEY);
+-- Opaque replay keys survive erasure alongside erased_observation; no photo or vector is stored here.
+CREATE TABLE IF NOT EXISTS observation_capture (
+ stored_id TEXT PRIMARY KEY, frame_id TEXT, legacy_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS observation_capture_frame ON observation_capture(frame_id);
+CREATE INDEX IF NOT EXISTS observation_capture_legacy ON observation_capture(legacy_id);
 CREATE TABLE IF NOT EXISTS occurrence_retention (
  id TEXT PRIMARY KEY REFERENCES occurrence(id) ON DELETE CASCADE, received_at REAL NOT NULL
 );
@@ -175,6 +189,7 @@ class IdentityStore:
         self.activity_authorized = activity_authorized
         self._activity_cursor = ""
         self._policy_owners: dict[tuple[str, str], dict[object, RecognitionPolicy]] = {}
+        self._settled_clusters: dict[tuple[str, str], tuple[RecognitionPolicy, int, tuple[str, ...]]] = {}
         self.maintenance_error: str | None = None
         self.directory = directory / hashlib.sha256(scope.encode()).hexdigest()[:32]
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -215,6 +230,14 @@ class IdentityStore:
         self._connection.create_function("observation_available", 3, self._observation_available)
         self._connection.execute("CREATE TEMP VIEW available_observation AS SELECT rowid,* FROM observation "
                                  "WHERE observation_available(id,reference,created_at)")
+        # Backfill only rows written by older binaries. Public IDs and existing references stay intact.
+        with self._transaction() as db:
+            legacy_rows = db.execute(
+                "SELECT id,evidence FROM observation WHERE NOT EXISTS "
+                "(SELECT 1 FROM observation_capture WHERE stored_id=observation.id)")
+            for row in legacy_rows:
+                evidence = IdentityEvidence.model_validate(self._open(row["evidence"]))
+                self._index_capture(db, evidence, row["id"])
         database_path.chmod(0o600)
 
     def _observation_available(self, identifier: str, reference: int, created_at: float) -> bool:
@@ -331,6 +354,7 @@ class IdentityStore:
                 ):
                     raise ValueError("backup revision differs")
                 for table, columns in (
+                    ("activity_reference", ("reference",)),
                     ("identity", ("name",)),
                     ("observation", ("evidence", "crop")),
                     ("occurrence", ("decision",)),
@@ -339,7 +363,7 @@ class IdentityStore:
                     ("reference_representation", ("evidence",)),
                 ):
                     if (
-                        table in {"reference_representation", "observation_decision"}
+                        table in {"activity_reference", "reference_representation", "observation_decision"}
                         and connection.execute(
                             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
                         ).fetchone()
@@ -355,18 +379,26 @@ class IdentityStore:
         except Exception as exc:
             raise IdentityConflict("backup is incomplete, incompatible or damaged") from exc
         target = directory / scope_hash
-        target.mkdir(parents=True, exist_ok=False, mode=0o700)
-        target.chmod(0o700)
-        # Copy as a stream: a large gallery must not be duplicated in memory.
-        for name in ("gallery.sqlite3", "gallery.key"):
-            descriptor = os.open(target / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(descriptor, "wb") as output, (backup / name).open("rb") as source:
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    output.write(chunk)
-                output.flush()
-                os.fsync(output.fileno())
-            if cls._file_hash(target / name) != manifest["sha256"][name]:
-                raise IdentityConflict("backup changed during recovery; incomplete target retained")
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.path.lexists(target):
+            raise FileExistsError(target)
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".restore-") as staging:
+            staged = Path(staging) / scope_hash
+            staged.mkdir(mode=0o700)
+            for name in ("gallery.sqlite3", "gallery.key"):
+                descriptor = os.open(staged / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(descriptor, "wb") as output, (backup / name).open("rb") as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        output.write(chunk)
+                    output.flush()
+                    os.fsync(output.fileno())
+                if cls._file_hash(staged / name) != manifest["sha256"][name]:
+                    raise IdentityConflict("backup changed during recovery")
+            # Verify schema initialization and key loading before publishing the complete directory.
+            cls(Path(staging), scope=scope).close()
+            if os.path.lexists(target):
+                raise FileExistsError(target)
+            staged.rename(target)
         return cls(directory, scope=scope)
 
     def _seal(self, value: Any) -> bytes:
@@ -441,6 +473,52 @@ class IdentityStore:
                     }
                 )
             return sorted(result, key=lambda item: (item["name"].casefold(), item["id"]))
+
+    def album_preferences(self, account: str) -> tuple[str, set[str]]:
+        with self._lock:
+            order = self._connection.execute(
+                "SELECT ordering FROM album_order WHERE account=?", (account,)
+            ).fetchone()
+            favorites = self._connection.execute(
+                "SELECT identity_id FROM album_favorite WHERE account=?", (account,)
+            ).fetchall()
+            return (order[0] if order else "name"), {row[0] for row in favorites}
+
+    def prune_album_preferences(self, installation: str, local_user_exists: Callable[[str], bool]) -> None:
+        with self._lock:
+            accounts = [row[0] for row in self._connection.execute(
+                "SELECT account FROM album_order UNION SELECT account FROM album_favorite"
+            )]
+        obsolete = []
+        for account in accounts:
+            namespace, kind, user_id = account.split(":", 2)
+            if namespace != installation or (kind == "local" and not local_user_exists(user_id)):
+                obsolete.append((account,))
+        if obsolete:
+            with self._transaction() as db:
+                db.executemany("DELETE FROM album_order WHERE account=?", obsolete)
+                db.executemany("DELETE FROM album_favorite WHERE account=?", obsolete)
+
+    def set_album_order(self, account: str, order: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "INSERT INTO album_order(account,ordering) VALUES (?,?) "
+                "ON CONFLICT(account) DO UPDATE SET ordering=excluded.ordering",
+                (account, order),
+            )
+
+    def set_favorite(self, account: str, identity_id: str, favorite: bool, *,
+                     authorize_cameras: Callable[[set[str]], None]) -> None:
+        with self._transaction() as db:
+            authorize_cameras(self.camera_ids(identity_id=identity_id))
+            if not db.execute(
+                "SELECT 1 FROM identity WHERE id=? AND merged_into IS NULL", (identity_id,)
+            ).fetchone():
+                raise KeyError(identity_id)
+            if favorite:
+                db.execute("INSERT OR IGNORE INTO album_favorite VALUES (?,?)", (account, identity_id))
+            else:
+                db.execute("DELETE FROM album_favorite WHERE account=? AND identity_id=?", (account, identity_id))
 
     def set_portrait(
         self, identity_id: str, observation_id: str | None, *, previous_observation_id: str | None,
@@ -629,9 +707,10 @@ class IdentityStore:
                     continue
                 for observation_id in owned:
                     saved = self._connection.execute(
-                        "SELECT o.identity_id,o.confirmed,d.decision FROM available_observation o "
+                        "SELECT o.identity_id,o.confirmed,d.decision,c.camera_id FROM available_observation o JOIN occurrence c ON c.id=o.occurrence_id "
                         "LEFT JOIN observation_decision d ON d.id=o.id WHERE o.id=?", (observation_id,)).fetchone()
-                    if saved is None:
+                    sample = document["evidence"].get(item["evidence_id"])
+                    if saved is None or not sample or sample["camera_id"] != saved["camera_id"]:
                         continue
                     if saved['confirmed']:
                         current = RecognitionDecision(occurrence_id=target, observation_id=observation_id,
@@ -642,7 +721,8 @@ class IdentityStore:
                         current = RecognitionDecision.model_validate(self._open(saved['decision']))
                         if current.provenance == 'human' or current.identity_id != saved['identity_id']:
                             continue
-                        current = self._validated_decision(current, observed_at=item['observed_at'], max_age_seconds=0, policies=policies)
+                        camera_policies = policies.get(saved["camera_id"], {}) if policies is not None else None
+                        current = self._validated_decision(current, observed_at=item['observed_at'], max_age_seconds=0, policies=camera_policies)
                     else:
                         continue
                     if current is not None and current.reason == 'identity_conflict':
@@ -1071,21 +1151,33 @@ class IdentityStore:
             len(pending) - len(selected),
         )
 
-    def cluster_unknowns(self, policy: RecognitionPolicy, *, batch_size: int = 128, require_active: bool = False) -> dict:
+    def cluster_unknowns(self, policy: RecognitionPolicy, *, batch_size: int = 128, require_active: bool = False, skip_settled: bool = False) -> dict:
         if not 1 <= batch_size <= 128:
             raise ValueError("clustering batch must contain at most 128 observations")
-        query = (
-            "SELECT o.id,o.occurrence_id,o.evidence,o.cluster_id,o.created_at,d.decision "
-            "FROM available_observation o LEFT JOIN observation_decision d ON d.id=o.id "
-            "WHERE o.identity_id IS NULL AND o.confirmed=0 AND o.eligible=1 AND o.species=? AND o.space=? "
+        selection = (
+            " WHERE o.identity_id IS NULL AND o.confirmed=0 AND o.eligible=1 AND o.species=? AND o.space=? "
             "ORDER BY o.created_at,o.id LIMIT ?"
         )
-        parameters = (policy.species, policy.embedding_space, self.max_observations + 1)
+        query = (
+            "SELECT o.id,o.occurrence_id,o.evidence,o.cluster_id,o.created_at,d.decision "
+            "FROM available_observation o LEFT JOIN observation_decision d ON d.id=o.id" + selection
+        )
+        key = (policy.species, policy.embedding_space)
+        parameters = (*key, self.max_observations + 1)
         with self._lock:
             revision = self.revision
+            if require_active and self._active_policy(key) != policy:
+                raise IdentityConflict("calibration changed while clustering")
+            if skip_settled and key in self._settled_clusters:
+                # The visible set can change through expiration or activity revocation without a gallery edit.
+                ids = tuple(row[0] for row in self._connection.execute(
+                    "SELECT o.id FROM available_observation o" + selection, parameters))
+                if self._settled_clusters[key] == (policy, revision, ids):
+                    return {"processed": 0, "limited": False, "revision": revision}
             rows = [dict(row) for row in self._connection.execute(query, parameters)]
         if len(rows) > self.max_observations:
             raise IdentityCapacityError("clustering observation budget reached")
+        scanned_ids = tuple(row["id"] for row in rows) if skip_settled else ()
         if require_active:
             fingerprint = policy.fingerprint()
             rows = [row for row in rows if row["decision"] is not None
@@ -1109,6 +1201,8 @@ class IdentityStore:
             if changes:
                 connection.executemany("UPDATE observation SET cluster_id=? WHERE id=?", changes)
                 self._advance_maintenance_revision(connection, references_removed=False)
+            if skip_settled and not pending:
+                self._settled_clusters[key] = (policy, self.revision, scanned_ids)
             return {
                 "clusters": proposals,
                 "limited": pending > 0,
@@ -1137,6 +1231,7 @@ class IdentityStore:
             owners.pop(owner, None)
             if not owners:
                 del self._policy_owners[key]
+                self._settled_clusters.pop(key, None)
 
     def unregister_policies(self, owner: object) -> None:
         with self._lock:
@@ -1148,7 +1243,7 @@ class IdentityStore:
             policies = [policy for key in self._policy_owners if (policy := self._active_policy(key))]
         processed = 0
         for policy in policies:
-            result = self.cluster_unknowns(policy, batch_size=128, require_active=True)
+            result = self.cluster_unknowns(policy, batch_size=128, require_active=True, skip_settled=True)
             processed += result["processed"]
         self.maintenance_error = None
         return {"profiles": len(policies), "processed": processed}
@@ -1367,6 +1462,32 @@ class IdentityStore:
         connection.execute("INSERT INTO activity_reference VALUES(?,?,?,?) ON CONFLICT(owner_id,observation_id) DO UPDATE SET reference=excluded.reference",
                            (owner, occurrence_id, observation_id, self._seal(reference)))
 
+    def _index_capture(self, db, evidence: IdentityEvidence, stored_id: str) -> None:
+        legacy = evidence.observation_id(self.scope, legacy=True)
+        frame = evidence.observation_id(self.scope)
+        db.execute("INSERT INTO observation_capture VALUES(?,?,?)",
+                   (stored_id, frame if frame != legacy else None, legacy))
+
+    def _capture_id(self, db, evidence: IdentityEvidence) -> str:
+        legacy = evidence.observation_id(self.scope, legacy=True)
+        frame = evidence.observation_id(self.scope)
+        column = "legacy_id" if frame == legacy else "frame_id"
+        row = db.execute(
+            f"SELECT c.stored_id FROM observation_capture c LEFT JOIN erased_observation e ON e.id=c.stored_id "
+            f"WHERE c.{column}=? ORDER BY e.id IS NULL,c.stored_id LIMIT 1", (frame,)).fetchone()
+        if row:
+            return row[0]
+        if frame != legacy:
+            # Older erasures have no frame metadata. Do not recreate their original capture token.
+            if db.execute("SELECT 1 FROM erased_observation WHERE id=? AND NOT EXISTS "
+                          "(SELECT 1 FROM observation_capture WHERE stored_id=? AND frame_id IS NOT NULL)",
+                          (legacy, legacy)).fetchone():
+                return legacy
+            if db.execute("UPDATE observation_capture SET frame_id=? WHERE stored_id=? AND frame_id IS NULL",
+                          (frame, legacy)).rowcount:
+                return legacy
+        return frame
+
     def observe(
         self,
         evidence: IdentityEvidence,
@@ -1400,8 +1521,8 @@ class IdentityStore:
                         raise ValueError("sanitized crop exceeds one megabyte")
             except Exception as exc:
                 raise ValueError("invalid retained crop") from exc
-        observation_id = evidence.observation_id(self.scope)
         with self._transaction() as connection:
+            observation_id = self._capture_id(connection, evidence)
             gallery_revision = self.revision
             if activity_reference is not None:
                 if self.activity_authorized is None or not self.activity_authorized(activity_reference):
@@ -1583,6 +1704,7 @@ class IdentityStore:
                     time.time(),
                 ),
             )
+            self._index_capture(connection, evidence, observation_id)
             connection.execute('INSERT INTO observation_decision(id,decision) VALUES(?,?)',
                 (observation_id, self._seal(decision.model_dump())))
             self._retain_activity_reference(connection, activity_reference, evidence.occurrence_id, observation_id)
@@ -1790,7 +1912,11 @@ class IdentityStore:
             connection.execute("UPDATE occurrence SET closed=1 WHERE id=? AND closed=0", (occurrence_id,))
             return self.decision(occurrence_id) if row else None
 
-    def _curation_state(self, connection) -> dict:
+    def _curation_state(self, connection, *, renamed_id: str | None = None) -> dict:
+        if renamed_id is not None:
+            row = self._identity(connection, renamed_id)
+            return {"identity": [{**dict(row), "name": base64.b64encode(row["name"]).decode()}],
+                    "observation": [], "occurrence": [], "rejection": []}
         # Histórico não duplica imagens ou vetores. Exclusão pode eliminá-los definitivamente.
         return {
             "identity": [
@@ -1892,10 +2018,11 @@ class IdentityStore:
                 return result
             if self.revision != expected_revision:
                 raise IdentityConflict("gallery revision changed; reload before editing")
-            before = self._curation_state(connection)
+            renamed_id = values["identity_id"] if action == "rename" else None
+            before = self._curation_state(connection, renamed_id=renamed_id)
             revision = expected_revision + 1
             result = self._apply_curation(connection, action, values, revision)
-            after = self._curation_state(connection)
+            after = self._curation_state(connection, renamed_id=renamed_id)
             # Somente linhas afetadas são restauradas; novas ocorrências nunca são apagadas.
             changes = {}
             for table in before:
@@ -2163,7 +2290,8 @@ class IdentityStore:
                 for value in pair:
                     if value and not connection.execute("SELECT 1 FROM available_observation WHERE id=?", (value["id"],)).fetchone():
                         raise IdentityConflict("observation is no longer available")
-            state = self._curation_state(connection)
+            renamed_id = changes["identity"][0][1]["id"] if row["action"] == "rename" else None
+            state = self._curation_state(connection, renamed_id=renamed_id)
             # Toda divergência aborta antes de qualquer restauração.
             for table, pairs in changes.items():
                 for old, new in pairs:

@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import type { GeographicView } from "./geographic/GeographicMap";
 import { StreamingAvailabilityBoundary, StreamingAvailabilityContext, type StreamingAvailability } from "./streams/StreamingAvailability";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -70,7 +71,7 @@ import {
   type BuiltinThemeId,
   type Viewport3DBackground,
 } from "../util/theme";
-import { getPreviousPathname, navigate, replace, usePathname } from "./router";
+import { collectionPath, getPreviousPathname, navigate, replace, usePathname } from "./router";
 import { Viewport2D } from "./Viewport2D";
 import { NavigableViewport } from "./NavigableViewport";
 import { ImageMaskEditor } from "./screens/pipelines/editor/panels/ImageDrawModals";
@@ -1816,9 +1817,19 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     return raw;
   }, [pathname]);
 
+  const collectionPanels = Object.values(settingsPanelsById).filter(panel => panel.standalone && panel.managesOwnPersistence);
+  const collection = collectionPanels.find(panel => collectionPath(panel.id) === normalizedPathname);
+  const collectionSessions = useMemo(() => new Map<string, Map<string, unknown>>(), [authMode, authUser?.id]);
+  if (collection && !collectionSessions.has(collection.id)) collectionSessions.set(collection.id, new Map());
+  const collectionReturn = useRef("/");
+  const openCollection = (id: string) => {
+    collectionReturn.current = normalizedPathname;
+    if (normalizedPathname === "/settings" && new URLSearchParams(location.search).has("panel")) replace(collectionPath(id));
+    else navigate(collectionPath(id));
+  };
   const lastNonSettingsPathRef = useRef<string>("/");
   useEffect(() => {
-    if (screen === "main" && !normalizedPathname.startsWith("/settings")) lastNonSettingsPathRef.current = normalizedPathname;
+    if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/")) lastNonSettingsPathRef.current = normalizedPathname;
   }, [normalizedPathname, screen]);
 
   const openSettings = useCallback(() => navigate("/settings"), []);
@@ -1854,7 +1865,21 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
   return (
     <StreamingAvailabilityContext.Provider value={streamingAvailability}>
     <div className="appShell">
-      {normalizedPathname.startsWith("/streams/debug") ? (
+      {normalizedPathname.startsWith("/collections/") ? (
+        <main className="collectionPage">
+          <header className="collectionHeader">
+            <button type="button" className="iconButton" aria-label={i18n.t("core.actions.back")} onClick={() => {
+              if (getPreviousPathname() === collectionReturn.current) window.history.back();
+              else replace(collectionReturn.current);
+            }}><Icon name="chevron-left" /></button>
+            {collection && <h1>{resolveLocalizedString(collection.name)}</h1>}
+          </header>
+          {collection ? collection.render({
+            i18n, api: host.api, collectionSession: collectionSessions.get(collection.id), settings: settings.extensions?.[collection.id] ?? {},
+            updateSettings: patch => { void updateExtensionSettings(collection.id, patch); },
+          }) : <p role="status">{allExtensionsLoaded ? i18n.t("core.ui.collection_unavailable") : i18n.t("core.ui.loading")}</p>}
+        </main>
+      ) : normalizedPathname.startsWith("/streams/debug") ? (
         <StreamingAvailabilityBoundary><StreamTransportDebugScreen /></StreamingAvailabilityBoundary>
       ) : normalizedPathname.startsWith("/settings/pipelines") ? (
         <PipelinesScreen
@@ -1883,6 +1908,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         />
       ) : normalizedPathname.startsWith("/settings") ? (
         <SettingsScreen
+          onOpenCollection={openCollection}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           backendAvailable={backendAvailable}
           api={host.api}
@@ -1922,6 +1948,10 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         />
       ) : screen === "main" ? (
         <MainScreen
+          collectionButtons={collectionPanels.map(panel => <button key={panel.id} className="iconButton" type="button"
+            title={resolveLocalizedString(panel.name)} aria-label={resolveLocalizedString(panel.name)} onClick={() => openCollection(panel.id)}>
+            <Icon name={panel.icon ?? "images"} />
+          </button>)}
           compositionName={composition.name}
           georeference={composition.meta?.georeference}
           compositions={compositions}

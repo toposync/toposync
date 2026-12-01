@@ -6,6 +6,7 @@ import hashlib
 import logging
 
 from typing import Any
+from functools import partial
 from pathlib import Path
 import threading
 
@@ -76,7 +77,6 @@ class VisionExtension(BaseExtension):
 
         services.register("vision.history_setup", history_setup)
 
-        from functools import partial
         identity_store = partial(self._identity_gallery, app)
         from .identity.api import create_identity_router, identity_history_selection, activity_projection
         from .history import create_history_router
@@ -130,11 +130,7 @@ class VisionExtension(BaseExtension):
 
         def maintain_existing_gallery():
             association_repository().maintain()
-            # Reopen existing galleries after restart without creating one for unused installations.
-            store = identity_store(create=False)
-            if store is not None:
-                store.reconcile_activity_references()
-                store.maintain()
+            self._maintain_gallery(app, cluster=True)
 
         self._start_identity_maintenance(app, maintain_existing_gallery)
 
@@ -209,12 +205,22 @@ class VisionExtension(BaseExtension):
             return self._identity_store
 
     async def setup_retention(self, app: FastAPI) -> None:
-        def maintain_retained_gallery():
-            store = self._identity_gallery(app, create=False)
-            if store is not None:
-                store.reconcile_activity_references()
-                store.apply_retention()
-        self._start_identity_maintenance(app, maintain_retained_gallery)
+        self._start_identity_maintenance(app, partial(self._maintain_gallery, app, cluster=False))
+
+    def _maintain_gallery(self, app: FastAPI, *, cluster: bool) -> None:
+        store = self._identity_gallery(app, create=False)
+        if store is None:
+            return
+        store.reconcile_activity_references()
+        auth = getattr(app.state, "auth", None)
+        if auth is not None and auth.mode != "bypass":
+            from .identity.api import album_installation
+
+            store.prune_album_preferences(album_installation(auth), lambda uid: auth.store.get_user_by_id(uid) is not None)
+        if cluster:
+            store.maintain()
+        else:
+            store.apply_retention()
 
     def _start_identity_maintenance(self, app: FastAPI, maintain_existing_gallery) -> None:
         register_extension_shutdown_callback(app, self.shutdown)

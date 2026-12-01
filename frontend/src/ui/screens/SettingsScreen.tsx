@@ -49,6 +49,7 @@ type Props = {
   onSetInstallationTimezone: (timezone: string | null) => Promise<void>;
   onPatchExtensionSettings: (extensionId: string, patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
   extensionActivationDiagnostics: Record<string, string>;
+  onOpenCollection: (id: string) => void;
   onOpenPipelines: () => void;
   onOpenProcessingServers: () => void;
   onOpenAccess: () => void;
@@ -74,7 +75,7 @@ const CAMERAS_PANEL_ID = "com.toposync.cameras";
 const ACTIVE_PANEL_STORAGE_KEY = "toposync.settings.active_panel.v5";
 const PRIMARY_SETTINGS_PANEL_IDS = new Set([CORE_PANEL_ID, COMPOSITIONS_PANEL_ID, CAMERAS_PANEL_ID, AUTOMATIC_PANEL_ID]);
 
-type ExitAction = "close" | "pipelines" | "processing_servers" | "access" | "logout" | "composition_editor";
+type ExitAction = `collection:${string}` | "close" | "pipelines" | "processing_servers" | "access" | "logout" | "composition_editor";
 
 type SettingsEntry =
   | {
@@ -142,6 +143,7 @@ export function SettingsScreen({
   onPatchExtensionSettings,
   extensionActivationDiagnostics,
   operatorPanels,
+  onOpenCollection,
   onOpenPipelines,
   onOpenProcessingServers,
   onOpenAccess,
@@ -630,6 +632,15 @@ export function SettingsScreen({
     [activePanelId, entries],
   );
 
+  useEffect(() => {
+    if (activeEntry?.kind !== "extension" || activeEntry.id !== activePanelId ||
+        !activeEntry.panel.standalone || !activeEntry.panel.managesOwnPersistence) return;
+    // Legacy bookmarks and the last-opened settings panel enter the same collection.
+    setActivePanelId(CORE_PANEL_ID);
+    try { localStorage.setItem(ACTIVE_PANEL_STORAGE_KEY, CORE_PANEL_ID); } catch { /* storage unavailable */ }
+    requestExit(`collection:${activeEntry.id}`);
+  }, [activeEntry, activePanelId]);
+
   const primarySidebarEntries = useMemo(
     () => entries.filter((entry) => PRIMARY_SETTINGS_PANEL_IDS.has(entry.id)),
     [entries],
@@ -859,6 +870,12 @@ export function SettingsScreen({
     setSaveError(null);
   }
 
+  function selectPanel(id: string): void {
+    const panel = panels.find(item => item.id === id && item.standalone && item.managesOwnPersistence);
+    if (panel) requestExit(`collection:${id}`);
+    else if (id === activePanelId || !automaticDirty || window.confirm(automaticText(locale, "discard"))) setActivePanelId(id);
+  }
+
   function requestExit(action: ExitAction): void {
     if (saving || (automaticDirty && !window.confirm(automaticText(locale, "discard")))) return;
     if (action !== "composition_editor") setPendingCompositionEditorId(null);
@@ -867,7 +884,8 @@ export function SettingsScreen({
       setConfirmExitOpen(true);
       return;
     }
-    if (action === "pipelines") onOpenPipelines();
+    if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
+    else if (action === "pipelines") onOpenPipelines();
     else if (action === "processing_servers") onOpenProcessingServers();
     else if (action === "access") onOpenAccess();
     else if (action === "logout") void onLogout();
@@ -876,6 +894,7 @@ export function SettingsScreen({
   }
 
   const exitTitle = useMemo(() => {
+    if (pendingExitAction?.startsWith("collection:")) return t("core.ui.collection_open_title");
     if (pendingExitAction === "pipelines") return t("core.ui.settings.confirm_open_pipelines_title");
     if (pendingExitAction === "processing_servers") return t("core.ui.settings.confirm_open_processing_servers_title");
     if (pendingExitAction === "access") return t("core.ui.settings.confirm_open_access_title");
@@ -886,7 +905,7 @@ export function SettingsScreen({
 
   const exitDesc = useMemo(() => {
     if (
-      pendingExitAction === "pipelines" ||
+      pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
       pendingExitAction === "processing_servers" ||
       pendingExitAction === "access" ||
       pendingExitAction === "logout" ||
@@ -900,7 +919,7 @@ export function SettingsScreen({
 
   const exitConfirmLabel = useMemo(() => {
     if (
-      pendingExitAction === "pipelines" ||
+      pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
       pendingExitAction === "processing_servers" ||
       pendingExitAction === "access" ||
       pendingExitAction === "logout" ||
@@ -1428,7 +1447,7 @@ export function SettingsScreen({
         key={entry.id}
         type="button"
         className={["settingsNavItem", selected ? "isSelected" : ""].filter(Boolean).join(" ")}
-        onClick={() => { if (entry.id === activePanelId || !automaticDirty || window.confirm(automaticText(locale, "discard"))) setActivePanelId(entry.id); }}
+        onClick={() => { selectPanel(entry.id); }}
       >
         <span className="settingsNavIcon">
           <Icon name={entry.icon} />
@@ -1492,7 +1511,7 @@ export function SettingsScreen({
             if (value === "__action_pipelines") requestExit("pipelines");
             else if (value === "__action_processing_servers") requestExit("processing_servers");
             else if (value === "__action_access") requestExit("access");
-            else if (!automaticDirty || window.confirm(automaticText(locale, "discard"))) setActivePanelId(value);
+            else selectPanel(value);
           }}>
             <optgroup label={t("core.ui.settings.sidebar.main")}>
               {primarySidebarEntries.map(renderMobileOption)}
@@ -1658,7 +1677,8 @@ export function SettingsScreen({
 	                    setConfirmExitOpen(false);
 	                    setPendingExitAction(null);
 	                    setPendingCompositionEditorId(null);
-	                    if (action === "pipelines") onOpenPipelines();
+	                    if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
+	                    else if (action === "pipelines") onOpenPipelines();
 	                    else if (action === "processing_servers") onOpenProcessingServers();
 	                    else if (action === "access") onOpenAccess();
 	                    else if (action === "logout") void onLogout();

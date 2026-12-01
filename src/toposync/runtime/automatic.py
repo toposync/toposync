@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Literal
@@ -22,6 +23,12 @@ class AutomaticScope(AutomaticValue):
     composition_id: str = Field(default="", max_length=128)
     area_id: str = Field(default="", max_length=128)
     region: dict[str, JsonValue] | None = None
+
+    def place_fingerprint(self) -> str | None:
+        if self.kind == "camera":
+            return None
+        place = [self.kind, self.composition_id, self.area_id, self.region]
+        return hashlib.sha256(json.dumps(place, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     @model_validator(mode="after")
     def validate_target(self):

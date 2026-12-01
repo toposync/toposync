@@ -89,6 +89,7 @@ type Props = {
   updateElement: (elementId: string, patch: CompositionElementPatch) => void;
   geographicView: React.MutableRefObject<GeographicView | null>;
   onEditComposition: (initialAction?: string, elementId?: string) => void;
+  collectionButtons?: React.ReactNode;
   onOpenPipelines: () => void;
   onOpenSettings: () => void;
   onActivateComposition: (compositionId: string) => Promise<Composition>;
@@ -426,6 +427,7 @@ export function MainScreen({
   updateElement,
   geographicView,
   onEditComposition,
+  collectionButtons,
   onOpenPipelines,
   onOpenSettings,
   onActivateComposition,
@@ -1260,6 +1262,7 @@ export function MainScreen({
             <span className="mainSelectorButtonText">{compositionButtonLabel}</span>
           </button>
         ) : null}
+        {collectionButtons}
         <button
           className="iconButton"
           type="button"

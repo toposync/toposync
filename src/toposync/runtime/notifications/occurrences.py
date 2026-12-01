@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_serializer, model_validator
 
 from .access import ReadFilter
 from .store import NotificationStore
@@ -22,6 +22,15 @@ class Scope(BaseModel):
     camera_ids: list[Identifier] = Field(min_length=1, max_length=128)
     area_ids: list[Identifier] = Field(default_factory=list, max_length=128)
     association_scope: Identifier | None = None
+    place_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_serializer(mode="wrap")
+    def serialize_scope(self, serializer):
+        result = serializer(self)
+        if self.place_fingerprint is None:
+            # Keep stored scopes and replay hashes from older installations byte-compatible.
+            result.pop("place_fingerprint", None)
+        return result
 
     @field_validator("camera_ids", "area_ids")
     @classmethod
@@ -235,6 +244,10 @@ class OccurrenceStore:
             admitted = document is None and admit_live_update and contribution.lifecycle == "UPDATE" and not contribution.replay
             if document and (document["status"] in {"deleted", "expired"} or now >= document["expires_at"]):
                 raise OccurrenceConflict("occurrence_unavailable")
+            if document and contribution.scope.place_fingerprint and "place_fingerprint" not in document["scope"]:
+                # Complete an existing episode using the scope recorded at OPEN, including its original replay hash.
+                contribution = contribution.model_copy(update={
+                    "scope": contribution.scope.model_copy(update={"place_fingerprint": None})})
             if not self._remember(connection, identifier, contribution):
                 return OccurrenceChange(document, False)
             if document is None:
@@ -326,6 +339,7 @@ class OccurrenceStore:
     def interrupt(self, objective_id: str, kind: str, scope: Scope, *, now: float | None = None) -> list[str]:
         now = TypeAdapter(Timestamp).validate_python(time.time() if now is None else now)
         scope = Scope.model_validate(scope).model_dump(mode="json")
+        legacy_scope = {key: value for key, value in scope.items() if key != "place_fingerprint"}
         changed, cursor = [], ""
         while True:
             with self._transaction() as connection:
@@ -334,7 +348,7 @@ class OccurrenceStore:
                     ORDER BY id LIMIT 250""", (objective_id, cursor)).fetchall()
                 for row in rows:
                     document = json.loads(row["document_json"])
-                    if (document["kind"] != kind or document["scope"] != scope or now >= document["expires_at"]
+                    if (document["kind"] != kind or document["scope"] not in (scope, legacy_scope) or now >= document["expires_at"]
                             or document.get("observation_state") == "interrupted"):
                         continue
                     document["observation_state"] = "interrupted"

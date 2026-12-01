@@ -14,6 +14,9 @@ from .builtin_data import OFFICIAL_VISION_MODEL_IDS
 from .manifests import ModelManifest, ModelRegistryError
 
 
+RUNTIME_VALIDATED_TASKS = frozenset({"detection", "segmentation", "classification", "pose", "palm_detection", "hand_landmarks"})
+
+
 def default_custom_manifest_dir(*, data_dir: str | Path | None = None) -> Path:
     if data_dir is not None:
         return Path(data_dir).expanduser().resolve() / "vision-manifests"
@@ -155,7 +158,7 @@ def model_validation_receipt(manifest: ModelManifest, *, data_dir: str | Path | 
         for path, expected in paths:
             stat = path.stat()
             signature.append((str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, expected))
-        if manifest.task not in {"detection", "segmentation", "classification", "pose"} or (manifest.runtime != "onnxruntime" and manifest.task != "pose"):
+        if manifest.task not in RUNTIME_VALIDATED_TASKS or (manifest.runtime != "onnxruntime" and manifest.task != "pose"):
             return {"state": "unverified", "reason": "runtime_validation_unavailable"}
         resolved = manifest.model_copy(update={"artifact_path": str(manifest.resolve_artifact_path())})
         return dict(_validation_receipt(resolved.model_dump_json(), tuple(signature), _runtime_identity()))

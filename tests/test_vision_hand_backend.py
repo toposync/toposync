@@ -71,6 +71,23 @@ def cpu_only(monkeypatch):
     monkeypatch.setenv('TOPOSYNC_VISION_ONNXRUNTIME_PROVIDERS', 'CPUExecutionProvider')
 
 
+def test_catalog_verifies_palm_and_hand_artifacts(tmp_path):
+    from toposync_ext_vision.registry.manifests import ModelRegistry
+    from toposync_ext_vision.registry.recommendations import build_task_model_catalog
+
+    for fixture, task in zip(artifacts(tmp_path), ("palm_detection", "hand_landmarks"), strict=True):
+        selected = fixture.model_copy(update={"task": task})
+        registry = ModelRegistry([selected])
+        def entry():
+            return build_task_model_catalog(
+                task=task, model_registry=registry, execution_providers=["CPUExecutionProvider"]
+            )["items"][0]
+
+        assert entry()["availability"] == "available"
+        selected.resolve_artifact_path().write_bytes(b"changed artifact")
+        assert "checksum mismatch" in entry()["availability_reason"].lower()
+
+
 def test_real_sessions_produce_named_unassigned_hand_without_fictitious_joint_scores(tmp_path):
     runtime = backend(artifacts(tmp_path))
     results = runtime.estimate_hands(np.zeros((192, 192, 3), np.uint8))

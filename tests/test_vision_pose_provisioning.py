@@ -142,7 +142,7 @@ def test_catalog_revalidates_modified_artifact_and_recovers(tmp_path):
     path.write_bytes(b"x" * len(original))
     invalid = _catalog(manifest)
     assert invalid["availability"] == "incompatible"
-    assert "checksum mismatch" in invalid["availability_reason"]
+    assert "checksum mismatch" in invalid["availability_reason"].lower()
     path.write_bytes(original)
     assert _catalog(manifest)["availability"] == "available"
 

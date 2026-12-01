@@ -9,7 +9,7 @@ from .builtin_data import (
 )
 from .installer import VisionModelInstallManager
 from .manifests import ModelManifest, ModelRegistry, VisionTask, build_default_model_registry
-from .model_store import is_official_model_id
+from .model_store import RUNTIME_VALIDATED_TASKS, is_official_model_id, model_validation_receipt
 
 ProfileId = str
 
@@ -261,13 +261,7 @@ def _availability_for_manifest(
         return "incompatible", "hardware_incompatible", []
     if not artifact_exists:
         return "manifest_only", "artifact_missing", compatible_provider_ids
-    if manifest.task in ("pose", "palm_detection", "hand_landmarks"):
-        error = _pose_artifact_error(manifest)
-        if error:
-            return "incompatible", error, compatible_provider_ids
-
-    if manifest.task in {"detection", "segmentation", "classification", "pose"}:
-        from .model_store import model_validation_receipt
+    if manifest.task in RUNTIME_VALIDATED_TASKS:
         receipt = validation if validation is not None else model_validation_receipt(manifest)
         if receipt["state"] != "verified":
             return "incompatible", str(receipt["reason"]), compatible_provider_ids
@@ -285,7 +279,6 @@ def _catalog_entry(
     recommended_index: int | None,
     install_manager: VisionModelInstallManager | None,
 ) -> dict[str, Any]:
-    from .model_store import model_validation_receipt
     validation = install_manager.validation_info(manifest) if install_manager is not None else model_validation_receipt(manifest)
     availability, availability_reason, compatible_provider_ids = _availability_for_manifest(
         manifest,

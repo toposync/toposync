@@ -24,7 +24,7 @@ from .local_build import (
     run_local_builder,
     update_local_build_provenance,
 )
-from .model_store import require_valid_model, model_validation_receipt
+from .model_store import RUNTIME_VALIDATED_TASKS, model_validation_receipt, require_valid_model
 from .manifests import ModelManifest, ModelRegistry, ModelRegistryError, build_default_model_registry
 
 
@@ -565,7 +565,7 @@ class VisionModelInstallManager:
                 expected = str(candidate.sha256 or "").strip().lower()
                 if expected and digest.lower() != expected:
                     raise RuntimeError(f"Checksum mismatch for {candidate_path.name}: expected {expected}, got {digest.lower()}")
-                if candidate.task in {"detection", "segmentation", "classification", "pose", "palm_detection", "hand_landmarks"}:
+                if candidate.task in RUNTIME_VALIDATED_TASKS:
                     from .model_store import _validate_manifest_runtime
                     await asyncio.to_thread(_validate_manifest_runtime,
                         candidate.model_copy(update={"artifact_path": str(candidate_path.resolve())}))
@@ -574,7 +574,7 @@ class VisionModelInstallManager:
                 if not reuse:
                     os.replace(temp_path, target_path)
                 self._update_job(manifest.model_id, files_completed=index + 1, progress_pct=100.0)
-            if manifest.task in {"detection", "segmentation", "classification", "pose"}:
+            if manifest.task in RUNTIME_VALIDATED_TASKS:
                 await asyncio.to_thread(require_valid_model, manifest, data_dir=self._data_dir)
             self._update_job(manifest.model_id, status="completed",
                 phase="already_ready" if all_reused else "completed", progress_pct=100.0,

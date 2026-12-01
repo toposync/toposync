@@ -1368,6 +1368,68 @@ def test_no_effect_window_is_qualified_before_unneeded_endpoint_analysis(
     assert not list(tmp_path.glob("capture-*.jpg"))
 
 
+@pytest.mark.parametrize("case", ["subpixel", "larger", "larger_native_static", "changed_endpoint"])
+def test_late_subpixel_transition_can_only_qualify_as_stationary(tmp_path, monkeypatch, case):
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    original_frame = camera.frame
+    if case == "larger_native_static":
+        original_position = camera.position
+
+        async def unchanged_native_position():
+            return {**await original_position(), "native_pan": 10}
+
+        camera.position = unchanged_native_position
+
+    async def late_small_effect(**options):
+        camera.remaining_motion_frames = 0
+        displacement = .03 if case.startswith("larger") else .0057 / 3
+        camera.pan = displacement if camera.now >= 110.9 else 0
+        frame = await original_frame(**options)
+        frame.update(image=cv2.resize(frame["image"], (960, 720)), width=960, height=720)
+        return frame
+
+    camera.frame = late_small_effect
+
+    async def scenario():
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+        scanner.last_pose = await camera.position()
+        if case == "changed_endpoint":
+            commit = scanner._commit_endpoint_frame
+
+            async def changed_endpoint(*args, **options):
+                result = await commit(*args, **options)
+                assert result is False
+                args[1].value["endpoint_commit"]["reason"] = "endpoint_changed"
+                return result
+
+            scanner._commit_endpoint_frame = changed_endpoint
+        return await scanner._move(
+            lambda: camera.move_velocity(pan=.1, timeout_s=.09),
+            duration=.09, allow_stationary=True,
+            requested_velocity={"pan": .1, "tilt": 0},
+        )
+
+    if case == "subpixel":
+        result = asyncio.run(scenario())
+        assert result["stationary"] is True
+        assert result["stable"] is False
+    else:
+        with pytest.raises(PanoramaCaptureError, match="stability_timeout"):
+            asyncio.run(scenario())
+    attempt = json.loads((tmp_path / "scan-diagnostics.json").read_text())["attempts"][-1]
+    assert attempt["last_result"]["stable"] is True
+    assert attempt["endpoint_commit"]["reason"] == (
+        "endpoint_changed" if case == "changed_endpoint" else "commit_window_unavailable")
+    assert attempt["endpoint_commit"]["verified"] is False
+    assert attempt["outcome"] == ("stationary_boundary_observed" if case == "subpixel" else "stability_timeout")
+    assert attempt["first_motion_transition_seconds"] > 10
+    if case == "subpixel":
+        assert attempt["no_motion_observation_policy"] == "full_attempt_budget"
+    elif case == "larger_native_static":
+        assert attempt["native_stationary_evidence"]["verified"] is True
+
+
 def test_unconfirmed_command_records_the_cleanup_stop_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1450,6 +1512,66 @@ def test_slow_position_queries_do_not_interrupt_continuous_video_observation(tmp
     assert result['observation_frame']['received_monotonic'] > result['frame']['received_monotonic']
     assert result['observation_frame']['generation'] == result['frame']['generation']
     assert camera.now - result['observation_frame']['received_monotonic'] <= 1.0
+
+
+@pytest.mark.parametrize("slow_stage", ["frame", "observation"])
+def test_pulse_deadline_stops_while_waiting_for_visual_work(tmp_path, monkeypatch, slow_stage):
+    import threading
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    release_worker = threading.Event()
+
+    async def scenario():
+        entered, stopped, release_frame = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+        original_frame, original_stop, original_observation = camera.frame, camera.stop, scanner._observation
+        observations = 0
+
+        async def frame(**options):
+            result = await original_frame(**options)
+            if slow_stage == "frame" and camera.sequence == 2:
+                entered.set()
+                await release_frame.wait()
+            return result
+
+        def observe(*args):
+            nonlocal observations
+            observations += 1
+            if slow_stage == "observation" and observations == 2:
+                loop.call_soon_threadsafe(entered.set)
+                if not release_worker.wait(5):
+                    raise RuntimeError("Test observer was not released")
+            return original_observation(*args)
+
+        async def stop():
+            result = await original_stop()
+            stopped.set()
+            return result
+
+        camera.frame, camera.stop, scanner._observation = frame, stop, observe
+        await camera.acquire()
+        task = asyncio.create_task(scanner._move(
+            lambda: camera.move_velocity(pan=.2, timeout_s=.5), duration=.5))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert _event_names(camera).count("velocity") == 1
+            camera.now += 1
+            await asyncio.wait_for(stopped.wait(), .5)
+            assert not task.done()  # Stopping cannot release the still-running observer.
+            assert not release_worker.is_set() and not release_frame.is_set()
+        finally:
+            task.cancel()
+            release_worker.set()
+            release_frame.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        attempt = scanner.checkpoint["diagnostics"]["attempts"][-1]
+        assert attempt["stop_reason"] == "pulse_deadline"
+        assert _event_names(camera).count("stop") == 1
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize('cancellation', ['retarget', 'task'])
@@ -2214,8 +2336,9 @@ def test_large_overlapping_absolute_return_uses_coarse_recall_before_visual_fini
     assert scanner.physical_state != "restored"
 
 
+@pytest.mark.parametrize("expiry", [None, "once", "repeated", "refresh_failure", "changed_frame", "moving", "cancel", "exhausted"])
 def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, expiry
 ):
     from toposync_ext_cameras import panorama_navigation
 
@@ -2275,10 +2398,43 @@ def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
         return {"frame": scanner.last_frame, "pose": scanner.last_pose, "stable": True}
 
     visual_calls = []
+    refreshed = []
+    command_ledger = []
+    scanner.checkpoint["return_correction_commands"] = command_ledger
 
-    async def visual_finish(owner, reference, result, *, maximum_error_pixels):
+    async def refresh():
+        refreshed.append(True)
+        if expiry == "refresh_failure":
+            raise PanoramaCaptureError("stop_observation_unconfirmed")
+        scanner.last_frame = await camera.frame()
+        return scanner.last_frame
+
+    scanner.refresh_stopped_frame = refresh
+
+    provider = object()
+    correct_reference = panorama_navigation.correct_reference
+
+    async def visual_finish(owner, reference, result, *, maximum_error_pixels, direction_provider):
+        assert direction_provider is provider
         assert maximum_error_pixels == 3
+        assert owner.checkpoint["return_correction_commands"] is command_ledger
+        assert result["frame"] is scanner.last_frame
+        if visual_calls:
+            assert result["frame"] is not visual_calls[-1][1]["frame"]
         visual_calls.append((owner, result))
+        if expiry == "exhausted":
+            if len(visual_calls) == 1:
+                command_ledger.extend({"state": "observed"} for _ in range(4))
+            else:
+                return await correct_reference(owner, reference, result, maximum_error_pixels=maximum_error_pixels)
+        if expiry == "cancel":
+            raise asyncio.CancelledError()
+        if expiry == "changed_frame":
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+        if expiry == "moving":
+            scanner.physical_state = "moving"
+        if expiry and (len(visual_calls) == 1 or expiry == "repeated"):
+            raise panorama_navigation._ExpiredQualifiedFrame()
         return result
 
     async def forbidden_absolute(*_args, **_options):
@@ -2288,10 +2444,19 @@ def test_unclosed_pilot_uses_one_coarse_recall_then_safe_visual_finish(
     scanner._absolute = forbidden_absolute
     monkeypatch.setattr(panorama_navigation, "correct_reference", visual_finish)
 
-    asyncio.run(scanner._restore())
+    if expiry == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(scanner._restore(direction_provider=provider))
+    else:
+        asyncio.run(scanner._restore(direction_provider=provider))
 
     assert _event_names(camera).count("return") == 1
-    assert len(visual_calls) == 1
+    assert len(visual_calls) == (3 if expiry == "repeated" else 2 if expiry in {"once", "exhausted"} else 1)
+    assert len(refreshed) == (2 if expiry == "repeated" else 1 if expiry in {"once", "refresh_failure", "exhausted"} else 0)
+    assert scanner.checkpoint["return_correction_commands"] is command_ledger
+    assert len(command_ledger) == (4 if expiry == "exhausted" else 0)
+    if expiry not in {None, "once", "cancel"}:
+        assert any(item["code"] == "return_framing_unconfirmed" for item in scanner.issues)
     assert scanner.checkpoint["return_correction_strategy"] == {
         "coarse": "saved_destination",
         "finish": "visual_continuous",
@@ -10794,7 +10959,8 @@ def test_return_precision_is_requested_without_changing_capture_default(tmp_path
     assert result['maximum_error_pixels'] == limit
 
 
-def test_return_can_accept_current_stopped_view_without_resetting_exhausted_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("contextual", [False, True])
+def test_return_can_accept_current_stopped_view_without_resetting_exhausted_budget(tmp_path, monkeypatch, contextual):
     from unittest.mock import AsyncMock
     camera = SimulatedCamera()
     frame = asyncio.run(camera.frame())
@@ -10813,12 +10979,18 @@ def test_return_can_accept_current_stopped_view_without_resetting_exhausted_budg
     scanner._confirm_stop = AsyncMock(side_effect=stop)
     scanner._move = AsyncMock(side_effect=AssertionError('No new movement allowed'))
     monkeypatch.setattr(scan, '_match', lambda *args: {'verified': True, 'overlap': .99, 'displacement': 5.46})
+    if contextual:
+        monkeypatch.setattr(scan, '_match', lambda *args: {'verified': False, 'code': 'insufficient_correspondences'})
+        scanner.return_comparator = AsyncMock(return_value={'verified': True, 'overlap': .99, 'displacement': 5.46})
     asyncio.run(scanner._restore(maximum_error_pixels=12))
     assert scanner.physical_state == 'restored'
     assert scanner.checkpoint['return_epoch'] == 'final'
     assert scanner.checkpoint['return_correction_commands'] == commands
     scanner._move.assert_not_awaited()
     scanner._confirm_stop.assert_awaited_once()
+    if contextual:
+        assert scanner.return_comparator.await_count == 2
+
 
 
 def test_stop_reference_diagnostics_preserve_bounded_motion_samples_without_images():
@@ -10868,6 +11040,179 @@ def test_motion_frame_offer_does_not_replace_stop_or_stability(tmp_path, monkeyp
     assert diagnostic["stop_command_accepted"] is True
 
 
+def test_motion_localization_can_finish_while_stability_is_processing(tmp_path, monkeypatch):
+    from threading import Event
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    localized = Event()
+    observations = []
+    workers = []
+    original = scanner._observation
+
+    async def localize(frame):
+        await asyncio.sleep(0)
+        observations.append(frame["sequence"])
+        localized.set()
+
+    def offer(frame):
+        workers.append(asyncio.create_task(localize(frame)))
+
+    def delayed_stability(detector, frame, pose):
+        if "velocity" in _event_names(camera) and not observations:
+            assert localized.wait(.5), "Localization waited for stability processing"
+        return original(detector, frame, pose)
+
+    monkeypatch.setattr(scanner, "_observation", delayed_stability)
+
+    async def scenario():
+        try:
+            result = await scanner._move(lambda: camera.move_velocity(pan=.1, timeout_s=.6),
+                duration=.6, allow_stationary=True, frame_observer=offer)
+            assert result["stable"] is True and scanner.physical_state == "stopped"
+        finally:
+            await asyncio.gather(*workers)
+
+    asyncio.run(scenario())
+    assert observations and _event_names(camera).count("stop") == 1
+
+
+
+@pytest.mark.parametrize("action", ["update", "stop", "target_expired", "cancel"])
+@pytest.mark.parametrize("new_frame_required", [False, True])
+@pytest.mark.parametrize("pending_work", ["stability", "frame", "diagnostic"])
+def test_motion_feedback_responds_while_stability_is_pending(tmp_path, monkeypatch, action, new_frame_required, pending_work):
+    from threading import Event
+
+    pose_ready, response_sent, stability_finished = Event(), Event(), Event()
+    work_started = Event()
+    record, plans, updates, workers = {}, [], [], []
+
+    class Camera(SimulatedCamera):
+        available_frame = None
+
+        def peek_frame(self, *, after=None):
+            candidate = self.available_frame
+            if candidate is None or after == (self.capture_instance, 1, candidate["sequence"]):
+                return None
+            return candidate
+
+        async def frame(self, **kwargs):
+            if pending_work == "frame" and record and not stability_finished.is_set():
+                await asyncio.to_thread(blocking_work)
+            return await super().frame(**kwargs)
+
+        async def move_velocity(self, *, dispatch_guard=None, **kwargs):
+            if dispatch_guard is not None:
+                dispatch_guard()
+                updates.append(self.now - record["received"])
+                assert not stability_finished.is_set()
+                response_sent.set()
+            return await super().move_velocity(**kwargs)
+
+        async def stop(self):
+            if record and not stability_finished.is_set():
+                response_sent.set()
+            return await super().stop()
+
+    camera = Camera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.capabilities.update(velocity_supported=True, defaults={"continuous": "normalized"},
+        spaces={"continuous": [{"uri": "normalized", "normalized": True,
+            "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]})
+    original_observation, original_persist = scanner._observation, scanner._persist
+
+    async def localize():
+        while not work_started.is_set():
+            await asyncio.sleep(0)
+        camera.now += .126425
+        if new_frame_required:
+            camera.sequence += 1
+            camera.available_frame = {**record["initial_frame"], "sequence": camera.sequence,
+                "received_monotonic": camera.now}
+        else:
+            pose_ready.set()
+
+    def offer(frame):
+        if not record:
+            record.update(received=frame["received_monotonic"], sequence=frame["sequence"], initial_frame=frame)
+            workers.append(asyncio.create_task(localize()))
+        elif new_frame_required and frame["sequence"] > record["sequence"] and not pose_ready.is_set():
+            assert not stability_finished.is_set()
+            record.update(received=frame["received_monotonic"], sequence=frame["sequence"])
+            pose_ready.set()
+
+    def blocking_work():
+        work_started.set()
+        assert pose_ready.wait(.5)
+        if not response_sent.wait(.2):
+            camera.now = max(camera.now, record["received"] + .319361)
+        stability_finished.set()
+
+    def stability(detector, frame, pose):
+        if pending_work == "stability" and frame["sequence"] == record.get("initial_frame", {}).get("sequence"):
+            blocking_work()
+        return original_observation(detector, frame, pose)
+
+    original_diagnostic = scan._AttemptDiagnostic.frame
+
+    def diagnostic_frame(self, frame, *args, **kwargs):
+        if pending_work == "diagnostic" and frame["sequence"] == record.get("initial_frame", {}).get("sequence"):
+            blocking_work()
+        return original_diagnostic(self, frame, *args, **kwargs)
+
+    monkeypatch.setattr(scan._AttemptDiagnostic, "frame", diagnostic_frame)
+
+    async def persist():
+        if plans:
+            camera.now += .027343
+        await original_persist()
+
+    def feedback(context):
+        if not pose_ready.is_set() or plans or action == "stop":
+            return None
+        plans.append(context)
+        if action == "target_expired":
+            raise PanoramaCaptureError("following_observation_expired")
+        if action == "cancel":
+            raise asyncio.CancelledError()
+        camera.now += .036345
+        return {"velocity": {"pan": .05, "tilt": 0.},
+            "frame_received_monotonic": record["received"],
+            "capture_evidence": {"capture_instance": camera.capture_instance,
+                "generation": 1, "sequence": record["sequence"]},
+            "dispatch_guard": lambda: None, "reserve": lambda entry: None}
+
+    monkeypatch.setattr(scanner, "_observation", stability)
+    monkeypatch.setattr(scanner, "_persist", persist)
+
+    async def scenario():
+        try:
+            return await scanner._move(lambda: camera.move_velocity(pan=.1, timeout_s=1.2),
+                duration=1.2, allow_stationary=True, requested_velocity={"pan": .1, "tilt": 0.},
+                frame_observer=offer, motion_velocity_update=feedback,
+                motion_stop_requested=lambda: "visual_feedback_target_reached"
+                    if action == "stop" and pose_ready.is_set() else None)
+        finally:
+            await asyncio.gather(*workers)
+
+    if action == "target_expired":
+        with pytest.raises(PanoramaCaptureError, match="following_observation_expired"):
+            asyncio.run(scenario())
+    elif action == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(scenario())
+    else:
+        assert asyncio.run(scenario())["stable"] is True
+    assert response_sent.is_set() and stability_finished.is_set()
+    assert _event_names(camera).count("stop") == 1
+    assert len(updates) == (1 if action == "update" else 0)
+    if updates:
+        assert updates[0] < .35
+
+
 @pytest.mark.parametrize("stop_fails", [False, True])
 def test_visual_feedback_uses_existing_stop_before_pulse_deadline(tmp_path, monkeypatch, stop_fails):
     class Camera(SimulatedCamera):
@@ -10902,19 +11247,32 @@ def test_visual_feedback_uses_existing_stop_before_pulse_deadline(tmp_path, monk
     assert _event_names(camera).count("stop") == 1
 
 
-@pytest.mark.parametrize("failure", ["expired_target", "invalid_reason"])
+@pytest.mark.parametrize("failure", ["expired_target", "invalid_reason", "capture_geometry"])
 def test_visual_feedback_failure_still_stops_the_shared_command(tmp_path, monkeypatch, failure):
     camera = SimulatedCamera()
     _clock(monkeypatch, camera)
     scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    if failure == "capture_geometry":
+        def peek_frame(**_kwargs):
+            raise PanoramaCaptureError("source_geometry_changed")
+        camera.peek_frame = peek_frame
+        original_observation = scanner._observation
+        def delayed_observation(*args):
+            camera.now += .11
+            return original_observation(*args)
+        monkeypatch.setattr(scanner, "_observation", delayed_observation)
     def request_stop():
+        if failure == "capture_geometry":
+            return None
         if failure == "expired_target":
             raise PanoramaCaptureError("following_observation_expired")
         return "untrusted reason"
     async def scenario():
         await scanner._move(lambda: camera.move_velocity(pan=.1, timeout_s=1.2),
-            duration=1.2, allow_stationary=True, motion_stop_requested=request_stop)
-    expected = "following_observation_expired" if failure == "expired_target" else "invalid_visual_feedback"
+            duration=1.2, allow_stationary=True, motion_stop_requested=request_stop,
+            frame_observer=(lambda _frame: None) if failure == "capture_geometry" else None)
+    expected = {"expired_target": "following_observation_expired", "invalid_reason": "invalid_visual_feedback",
+                "capture_geometry": "source_geometry_changed"}[failure]
     with pytest.raises(PanoramaCaptureError, match=expected):
         asyncio.run(scenario())
     assert len([event for event in camera.events if event[0] == "velocity"]) == 1
@@ -11096,9 +11454,13 @@ def test_following_window_requires_bounded_live_velocity_control(tmp_path, case)
     assert not camera.events
 
 
-@pytest.mark.parametrize("delay_frames,localization_seconds,target_delay", [(0, 0, 0), (2, 0, 0),
-    (4, 0, 0), (5, 0, 0), (4, .25, 0), (4, .25, .3)])
-def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path, monkeypatch, delay_frames, localization_seconds, target_delay):
+@pytest.mark.parametrize("delay_frames,localization_seconds,target_delay,pulse_seconds,command_limit", [
+    (0, 0, 0, 1.2, 64), (2, 0, 0, 1.2, 64), (4, 0, 0, 1.2, 64), (5, 0, 0, 1.2, 64),
+    (4, .25, 0, 1.2, 64), (4, .25, .3, 1.2, 64),
+    (0, 0, 0, .6887878417968751, 64), (0, 0, 0, .8654296875, 64),
+    (0, 0, 0, .6887878417968751, 10)])
+def test_following_window_tracks_a_moving_direction_with_delayed_video(
+        tmp_path, monkeypatch, delay_frames, localization_seconds, target_delay, pulse_seconds, command_limit):
     from toposync_ext_cameras import panorama_navigation as navigation
     history, errors, updates = [], [], []
     class Camera(SimulatedCamera):
@@ -11139,14 +11501,14 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path,
             "x": {"min": -1., "max": 1.}, "y": {"min": -1., "max": 1.}}]})
     lens = {"width": 960, "height": 540, "fx": 560., "fy": 560., "cx": 479.5, "cy": 269.5}
     model = SimpleNamespace(lens=lens, coverage_mask=np.ones((20, 40)), target_reference=lambda _: {"id": "reference"})
-    navigator = navigation.VisualNavigator(scanner, model)
+    navigator = navigation.VisualNavigator(scanner, model, maximum_commands=command_limit)
     navigator.following_seconds, navigator.trace = 6., [{}]
     # Acceleration makes a stopped finite-pulse gain smaller than cruise rate.
     pulse_gain = .15 if localization_seconds else .2
     navigator.response["pan"] = np.array([-pulse_gain, 0.])
     navigator.response_rotations["pan"] = np.eye(3)
     navigator.direction_responses[("pan", 1)] = (.6, np.array([-.6 * pulse_gain, 0.]))
-    navigator.pulse_limits["pan"] = 1.2
+    navigator.pulse_limits["pan"] = pulse_seconds
     motion = navigation.TargetMotion()
     ray = [np.array([1., 0., 0.])]
     target_queue = []
@@ -11189,14 +11551,24 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path,
         publish()
         errors.append((camera.now - camera.started, abs(target_angle - frame["test_angle"])))
     async def scenario():
-        return await scanner._pulse("pan", 1, 1.2, following_seconds=6., frame_observer=observe,
+        return await scanner._pulse("pan", 1, pulse_seconds, following_seconds=6., frame_observer=observe,
             observation_guard=lambda: None,
             motion_stop_requested=lambda: (publish(), navigator._motion_stop_reason(observer, "pan", 1))[1],
             motion_velocity_update=navigator._velocity_feedback(observer, "pan", 1, .1))
+    if command_limit == 10:
+        with pytest.raises(PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
+            asyncio.run(scenario())
+        assert navigator.commands == command_limit and len(updates) == command_limit
+        assert _event_names(camera).count("stop") == 1
+        diagnostic = json.loads((tmp_path / "scan-diagnostics.json").read_text())["attempts"][-1]
+        failed = diagnostic["motion_velocity_updates"][-1]
+        assert failed["failure_stage"] == "reservation" and not failed.get("transport_started_monotonic")
+        return
     result = asyncio.run(scenario())
     assert len(updates) >= 2, {"stop": result.get("motion_feedback_stop"), "poses": published, "errors": errors}
-    assert updates[-1] - camera.started > 1.2
-    assert len(updates) <= 8
+    assert updates[-1] - camera.started > pulse_seconds
+    assert len(updates) <= navigator.maximum_commands
+    assert navigator.commands == len(updates)
     if localization_seconds:
         assert updates[-1] - camera.started >= 4.5, "Continue tracking beyond the acquisition transient"
     assert _event_names(camera).count("stop") == 1 and result["stable"] is True
@@ -11213,7 +11585,7 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(tmp_path,
         "velocities": [entry["velocity"] for entry in result["motion_velocity_updates"]]}
 
     print("FOLLOWING_METRICS", {"delay_frames": delay_frames, "localization_seconds": localization_seconds,
-        "target_delay": target_delay, "p95_pixels": float(np.percentile(following, 95) * 560),
+        "target_delay": target_delay, "pulse_seconds": pulse_seconds, "p95_pixels": float(np.percentile(following, 95) * 560),
         "updates_seconds": [round(t-camera.started, 3) for t in updates], "feedback_stop": result.get("motion_feedback_stop")})
 
 
@@ -11270,8 +11642,9 @@ def test_live_observation_guard_is_preserved_by_each_scanner_transport(tmp_path,
     assert not any(name in _event_names(camera) for name in ("velocity", "relative", "absolute"))
 
 
+@pytest.mark.parametrize('qualification', [False, True])
 @pytest.mark.parametrize('failure', ['no_capacity', 'write', 'rename'])
-def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_evidence(tmp_path, monkeypatch, failure):
+def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_evidence(tmp_path, monkeypatch, failure, qualification):
     from contextlib import nullcontext
     camera = SimulatedCamera()
     scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
@@ -11283,6 +11656,7 @@ def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_e
     attempt = scan._AttemptDiagnostic('movement')
     attempt.frame(asyncio.run(camera.frame()), {'code': 'moving'})
     attempt.value['outcome'] = 'motion_not_observed'
+    attempt.value['qualification_probe'] = qualification
     if failure == 'write':
         monkeypatch.setattr(np.lib.format, 'write_array', lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('disk unavailable')))
     elif failure == 'rename':
@@ -11300,10 +11674,11 @@ def test_optional_replay_storage_failure_preserves_motion_outcome_and_existing_e
     assert set(tmp_path.iterdir()) == {old, old_pixels}
 
 
+@pytest.mark.parametrize("localization_seconds", [.25, .05])
 @pytest.mark.parametrize('source_delay', [0.0, 0.3])
 @pytest.mark.parametrize('target_start', [-0.3, -0.22, -0.14], ids=['long_acquisition', 'short_acquisition', 'near_center'])
 @pytest.mark.parametrize('target_direction', [-1, 1], ids=['right_to_left', 'left_to_right'])
-def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path, monkeypatch, source_delay, target_start, target_direction, record_property):
+def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path, monkeypatch, source_delay, target_start, target_direction, record_property, localization_seconds):
     """Synthetic full acquisition with prepared response, delayed video, and source observations."""
     from toposync_ext_cameras import panorama_navigation as nav
     target_rate, pulse_limit = (0.06 if target_start == -0.14 else 0.05, 1.2)
@@ -11370,7 +11745,8 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
 
     class DelayedPose:
 
-        def __init__(self, localizer, records, command):
+        def __init__(self, localizer, records, command, target_image_provider=None):
+            assert target_image_provider is None, "This simulator measures pose delay, not target pixel flow"
             self.command, self.records, self.closed, self.qualified_rate = (command, records, False, None)
             self.pending = self.processing = self._latest = None
 
@@ -11378,10 +11754,11 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
         def latest(self):
             if self.processing is not None and self.processing[0] <= camera.now:
                 self._latest = self.processing[1]
+                self._latest['elapsed_seconds'] = camera.now - (self.processing[0] - localization_seconds)
                 self.records.append(self._latest)
                 self.processing = None
             if self.processing is None and self.pending is not None:
-                self.processing = (camera.now + 0.25, self.pending)
+                self.processing = (camera.now + localization_seconds, self.pending)
                 self.pending = None
             return self._latest
 
@@ -11393,6 +11770,10 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
 
         async def close(self):
             self.closed = True
+
+        async def preserve_target_inputs(self, scanner):
+            assert self.closed
+            return None
     monkeypatch.setattr(nav, 'MotionFrameObservations', DelayedPose)
     result = {}
 
@@ -11437,7 +11818,7 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
     updates_in_trace = [entry for step in navigator.trace for entry in step.get('velocity_updates', [])]
     assert updates_in_trace and any((entry['measurement']['kind'] == 'finite_response_model' for entry in updates_in_trace))
     assert all((entry['measurement']['qualified_velocity'] is None for entry in updates_in_trace if entry['measurement']['kind'] == 'finite_response_model'))
-    assert all((len(step.get('velocity_updates', [])) <= 8 for step in navigator.trace))
+    assert sum(len(step.get('velocity_updates', [])) for step in navigator.trace) <= navigator.maximum_commands
     assert navigator.commands <= navigator.maximum_commands
 
 
@@ -11465,3 +11846,325 @@ def test_direct_following_envelope_rejects_invalid_initial_vector_before_transpo
             frame_observer=lambda _: None, observation_guard=lambda: None,
             motion_stop_requested=lambda: None, motion_velocity_update=lambda _: None))
     assert not camera.events
+
+
+@pytest.mark.parametrize("unconfirmed", [False, True])
+def test_movement_observation_binds_receipts_and_clears_previous_attempt(tmp_path, monkeypatch, unconfirmed):
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+
+    async def scenario():
+        await camera.acquire()
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+        async def command():
+            if unconfirmed:
+                raise PanoramaCaptureError("movement_unconfirmed")
+            await camera.move_velocity(pan=.2, timeout_s=.5)
+            return {"command_id": "current-command", "command_kind": "continuous_move",
+                    "accepted": True, "stale_after_execution": False}
+        reference = await camera.frame()
+        if unconfirmed:
+            with pytest.raises(PanoramaCaptureError, match="movement_unconfirmed"):
+                await scanner._move(command, duration=.5, expected_frame=reference)
+        else:
+            await scanner._move(command, duration=.5, expected_frame=reference)
+        evidence = scanner.last_movement_observation
+        assert evidence["command_outcome"] == ("unconfirmed" if unconfirmed else "accepted")
+        assert evidence["baseline"]["capture_instance"] == camera.capture_instance
+        assert evidence["baseline"]["sequence"] > 0
+        assert "image" not in evidence["baseline"]
+        assert evidence["stop_command_accepted"] is True
+        assert evidence["precondition_reference"] == {key: reference[key] for key in ("capture_instance", "generation", "sequence")}
+        assert evidence["correction_precondition"]["verified"] is True
+        if unconfirmed:
+            assert "command_receipt" not in evidence
+        else:
+            assert evidence["command_receipt"]["command_id"] == "current-command"
+            scanner.checkpoint["diagnostics"]["attempts"][-1]["command_receipt"]["command_id"] = "changed"
+            assert evidence["command_receipt"]["command_id"] == "current-command"
+        async def unavailable_frame():
+            raise PanoramaCaptureError("capture_unavailable")
+        camera.frame = unavailable_frame
+        with pytest.raises(PanoramaCaptureError, match="capture_unavailable"):
+            await scanner._move(command, duration=.5)
+        assert scanner.last_movement_observation is None
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("native, calibrated, selected, native_calls", [
+    ({"verified": True, "overlap": .99, "displacement": 14},
+     {"verified": True, "overlap": .99, "displacement": 0}, "calibrated", 0),
+    ({"verified": True, "overlap": .99, "displacement": 0},
+     {"verified": True, "overlap": .99, "displacement": 14}, "calibrated", 0),
+    ({"verified": True, "displacement": 0},
+     {"verified": False, "code": "calibrated_correspondences_unqualified"}, "calibrated", 0),
+    ({"verified": True, "displacement": 0},
+     {"verified": False, "code": "dimensions_changed"}, "calibrated", 0),
+    ({"verified": True, "displacement": 0},
+     {"verified": False, "code": "correspondence_model_folded"}, "calibrated", 0),
+    ({"verified": True, "overlap": .99, "displacement": 14},
+     {"verified": False, "code": "contextual_matching_unavailable"}, "native", 1),
+    ({"verified": False, "code": "insufficient_correspondences"},
+     {"verified": False, "code": "contextual_matching_unavailable"}, "native", 1),
+    ({"verified": True, "displacement": 0}, OSError("unavailable"), "failure", 0),
+])
+def test_return_selects_bound_calibrated_method_before_considering_error(
+        native, calibrated, selected, native_calls):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    comparator = (AsyncMock(side_effect=calibrated) if isinstance(calibrated, Exception)
+                  else AsyncMock(return_value=calibrated))
+    matcher = Mock(return_value=native)
+    scanner = SimpleNamespace(return_comparator=comparator)
+    image = np.zeros((20, 30), np.uint8)
+    result = asyncio.run(scan._return_match(scanner, image, image, matcher=matcher))
+    assert comparator.await_count == 1
+    assert matcher.call_count == native_calls
+    if selected == "failure":
+        assert result == {"verified": False, "code": "correspondence_model_failed", "contextual_failure": "OSError"}
+    else:
+        expected = native if selected == "native" else calibrated
+        assert result == expected
+        assert scan._return_confirmed(result, 3) == scan._return_confirmed(expected, 3)
+
+
+def test_return_without_bound_comparator_uses_native_measurement():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    measured = {"verified": True, "overlap": .99, "displacement": 8}
+    matcher = Mock(return_value=measured)
+    image = np.zeros((20, 30), np.uint8)
+    result = asyncio.run(scan._return_match(SimpleNamespace(), image, image, matcher=matcher))
+    assert result is measured
+    matcher.assert_called_once_with(image, image)
+    assert not scan._return_confirmed(result, 3)
+
+
+@pytest.mark.parametrize('displacement, accepted', [(0, True), (12, True), (12.01, False), (float('nan'), False)])
+def test_contextual_return_still_requires_requested_pixel_limit(tmp_path, monkeypatch, displacement, accepted):
+    from unittest.mock import AsyncMock
+    camera = SimulatedCamera()
+    frame = asyncio.run(camera.frame())
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, {})
+    scanner.physical_state = 'stopped'
+    monkeypatch.setattr(scan, '_match', lambda *args: {'verified': False, 'code': 'insufficient_correspondences'})
+    scanner.return_comparator = AsyncMock(return_value={'verified': True, 'overlap': .99, 'displacement': displacement})
+    asyncio.run(scanner._validate_return(frame['image'], frame, maximum_error_pixels=12))
+    assert (scanner.physical_state == 'restored') is accepted
+
+
+@pytest.mark.parametrize("outcome", ["capture_stable", "motion_not_observed"])
+def test_qualification_replay_survives_regular_quota_without_replacing_evidence(tmp_path, outcome):
+    camera = SimulatedCamera()
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    frame = asyncio.run(camera.frame())
+    for category in ("accepted", "rejected"):
+        for index in range(2):
+            (tmp_path / f"replay-{category}-{index}.json").write_text("prior evidence")
+    prior = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    for _ in range(3):
+        attempt = scan._AttemptDiagnostic("movement")
+        attempt.frame(frame, {"code": "moving"})
+        attempt.value.update(outcome=outcome, qualification_probe=True)
+        asyncio.run(scanner._preserve_replay(attempt))
+    records = list(tmp_path.glob("replay-qualification-*.json"))
+    assert len(records) == 2
+    for record in records:
+        metadata = json.loads(record.read_text())
+        assert metadata["attempt"]["outcome"] == outcome
+        assert metadata["attempt"]["qualification_probe"] is True
+        assert metadata["frames"][0]["capture_evidence"] == frame.get("capture_evidence", {})
+        with np.load(record.with_suffix(".npz"), allow_pickle=False) as images:
+            np.testing.assert_array_equal(images["frame_0"], scan._gray(frame["image"]))
+    assert all(path.read_bytes() == content for path, content in prior.items())
+
+
+@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("preserve", [False, True])
+def test_pulse_forwards_qualification_replay_without_changing_motion(tmp_path, relative, preserve):
+    camera = SimulatedCamera()
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.capabilities = {"relative_supported" if relative else "velocity_supported": True,
+                            "axes": {"pan": True}}
+    async def move(command, **options):
+        return options
+    scanner._move = move
+    result = asyncio.run(scanner._pulse("pan", 1, .3, preserve_probe_replay=preserve))
+    assert result.get("preserve_probe_replay", False) is preserve
+    assert result["movement_intent"] == {"type": "seek_pulse", "axis": "pan", "direction": 1, "duration": .3}
+    if not relative:
+        assert result["requested_velocity"] == {"pan": .1, "tilt": 0.}
+        assert result["duration"] == .3
+
+
+def test_movement_qualification_replay_is_written_after_stop(tmp_path, monkeypatch):
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.capabilities = {"velocity_supported": True, "axes": {"pan": True}}
+    observed = []
+    async def preserve(attempt, **options):
+        assert "stop" in _event_names(camera)
+        observed.append(attempt.value.copy())
+    scanner._preserve_replay = preserve
+    asyncio.run(scanner._pulse("pan", 1, .3, preserve_probe_replay=True))
+    assert len(observed) == 1 and observed[0]["qualification_probe"] is True
+    assert observed[0]["stop_command_accepted"] is True
+
+
+@pytest.mark.parametrize("prediction", ["absent", "refused", "accepted"])
+def test_following_control_does_not_treat_refused_prediction_as_stationary(prediction):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    navigator = object.__new__(navigation.VisualNavigator)
+    navigator._error = lambda ray, geometry: np.asarray(ray)
+    forecast = ({"ray": [.12, 0.], "horizon_seconds": .2, "observation_age_seconds": .1}, {})
+    navigator.motion_prediction = None if prediction == "absent" else lambda *_: forecast if prediction == "accepted" else None
+    model = {"rate": np.array([-.2, 0.]), "interval_seconds": .1}
+    result = navigator._following_control(np.array([.1, 0.]), {}, model, .1)
+    if prediction == "refused":
+        assert result is None, "An unavailable velocity is not evidence of a stationary target"
+    else:
+        assert result is not None
+        assert result["target_rate"][0] == pytest.approx(.1 if prediction == "accepted" else 0.)
+
+
+@pytest.mark.parametrize("observed_arrival", [False, True])
+def test_predicted_arrival_requires_bounded_observed_confirmation(tmp_path, monkeypatch, observed_arrival):
+    from unittest.mock import AsyncMock
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.last_frame = asyncio.run(camera.frame())
+    scanner.physical_state = "stopped"
+    reference = {"id": "reference", "rotation_matrix": np.eye(3).tolist()}
+    lens = {"width": 960, "height": 540, "fx": 560., "fy": 560., "cx": 479.5, "cy": 269.5}
+    model = SimpleNamespace(lens=lens, references=[reference], model={"overlap_links": []},
+                            target_reference=lambda _: reference)
+    navigator = navigation.VisualNavigator(scanner, model)
+    geometry = {**reference, "reference_id": "reference", "analysis_width": 960,
+                "validation_matches": 24, "validation_p95_pixels": 1., "inlier_fraction": .9}
+    navigator.locate = AsyncMock(return_value=geometry)
+    outside = {"error_pixels": [20., 0.], "center_error_pixels": 20., "analysis_width": 960}
+    inside = {**outside, "error_pixels": [2., 0.], "center_error_pixels": 2.}
+    navigator._target_measurement = AsyncMock(side_effect=[outside, inside] if observed_arrival else None,
+                                              return_value=outside)
+    navigator._predict_target = lambda *_: ({"ray": [1., 0., 0.]}, inside)
+    scanner.refresh_stopped_frame = AsyncMock(side_effect=camera.frame)
+    ray = np.array([np.cos(.04), np.sin(.04), 0.])
+    async def scenario():
+        return await navigator.aim(ray, target_provider=lambda: ray, target_observation_provider=lambda: None)
+    if observed_arrival:
+        result = asyncio.run(scenario())
+        assert result["verified"] is True
+        assert scanner.refresh_stopped_frame.await_count == 1
+    else:
+        with pytest.raises(PanoramaCaptureError, match="visual_arrival_unconfirmed"):
+            asyncio.run(scenario())
+        assert scanner.refresh_stopped_frame.await_count == 2
+    assert not any(event[0] in {"velocity", "relative", "absolute"} for event in camera.events)
+
+
+@pytest.mark.parametrize("outcome", ["capture_stable", "motion_not_observed"])
+@pytest.mark.parametrize("storage_available", [False, True])
+def test_following_replay_has_one_slot_independent_of_preparation(tmp_path, outcome, storage_available):
+    from contextlib import nullcontext
+
+    camera = SimulatedCamera()
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.replay_storage_guard = lambda: nullcontext(None if storage_available else 0)
+    frame = asyncio.run(camera.frame())
+    for category in ("accepted", "rejected", "qualification"):
+        for index in range(2):
+            (tmp_path / f"replay-{category}-{index}.json").write_text("prior evidence")
+    prior = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    for _ in range(3):
+        attempt = scan._AttemptDiagnostic("movement")
+        attempt.frame(frame, {"code": "moving"})
+        attempt.value.update(outcome=outcome, following_window_seconds=4.)
+        asyncio.run(scanner._preserve_replay(attempt))
+    records = list(tmp_path.glob("replay-following-*.json"))
+    assert len(records) == int(storage_available)
+    assert all(path.read_bytes() == content for path, content in prior.items())
+    assert not list(tmp_path.glob("*.partial"))
+    for record in records:
+        metadata = json.loads(record.read_text())
+        assert metadata["attempt"]["outcome"] == outcome
+        assert metadata["attempt"]["following_window_seconds"] == 4.
+        assert metadata["frames"][0]["capture_evidence"] == frame.get("capture_evidence", {})
+        with np.load(record.with_suffix(".npz"), allow_pickle=False) as images:
+            np.testing.assert_array_equal(images["frame_0"], scan._gray(frame["image"]))
+
+
+@pytest.mark.parametrize("outcome", ["arrival", "readback_error", "cancelled", "task_cancelled"])
+def test_absolute_status_does_not_block_video_and_drains_before_release(tmp_path, monkeypatch, outcome):
+    class SlowStatus(SimulatedCamera):
+        def __init__(self):
+            super().__init__()
+            self.release_status = asyncio.Event()
+            self.pending_status = False
+            self.delayed_once = False
+            self.frames_while_pending = 0
+            self.active_queries = self.maximum_queries = 0
+            self.cancel_requested = False
+            self.stop_before_release = False
+
+        async def position(self):
+            self.active_queries += 1
+            self.maximum_queries = max(self.maximum_queries, self.active_queries)
+            try:
+                if "absolute" in _event_names(self) and not self.delayed_once:
+                    self.delayed_once = self.pending_status = True
+                    await self.release_status.wait()
+                    self.pending_status = False
+                    if outcome == "readback_error":
+                        raise PanoramaCaptureError("position_unavailable")
+                return await super().position()
+            finally:
+                self.active_queries -= 1
+
+        async def frame(self, **options):
+            frame = await super().frame(**options)
+            if self.pending_status:
+                self.frames_while_pending += 1
+                if self.frames_while_pending >= 3:
+                    if outcome == "task_cancelled":
+                        self.movement_task.cancel()
+                    elif outcome == "cancelled":
+                        self.cancel_requested = True
+                    else:
+                        self.release_status.set()
+            return frame
+
+        async def stop(self):
+            if self.pending_status:
+                self.stop_before_release = not self.release_status.is_set()
+                self.release_status.set()
+            return await super().stop()
+
+    camera = SlowStatus()
+    _clock(monkeypatch, camera)
+
+    async def scenario():
+        scanner = scan._Scan(camera, tmp_path, _progress, lambda: camera.cancel_requested, None)
+        scanner.last_pose = await camera.position()
+        operation = asyncio.create_task(scanner._move(lambda: camera.move_absolute(pan=.1, tilt=.05),
+                                  target={"pan": .1, "tilt": .05}))
+        camera.movement_task = operation
+        if outcome == "arrival":
+            assert (await operation)["stable"]
+        elif outcome == "readback_error":
+            with pytest.raises(PanoramaCaptureError, match="position_unavailable"):
+                await operation
+        else:
+            with pytest.raises(asyncio.CancelledError if outcome == "task_cancelled" else scan._Stopped):
+                await operation
+            assert camera.stop_before_release
+        assert camera.frames_while_pending >= 3
+        assert camera.maximum_queries == 1
+        assert camera.active_queries == 0
+        assert "stop" in _event_names(camera)
+
+    asyncio.run(scenario())

@@ -3,7 +3,7 @@ import { playbackEndpointIdentity } from './playbackEndpointIdentity';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type Hls from "hls.js";
 import type { LiveViewFrame } from "@toposync/plugin-api";
-import { usePresentedFrame } from "./usePresentedFrame";
+import { createPresentedFrameEpoch, usePresentedFrame } from "./usePresentedFrame";
 import { PipelineInspectionPanel } from "./PipelineInspectionPanel";
 
 import {
@@ -1835,6 +1835,8 @@ export function StreamTilePlayer({
   const endpointsIdentity = [mseUrl, hlsUrl, hlsNativeUrl, webrtcUrl, jsmpegUrl].map(playbackEndpointIdentity).join('\0');
   const activeTransport = useRef(transport);
   activeTransport.current = transport;
+  const frameConsumer = useRef(onFrame);
+  frameConsumer.current = onFrame;
   const previousHlsCredential = useRef({ hlsUrl, hlsNativeUrl });
   const [hlsCredentialRevision, setHlsCredentialRevision] = useState(0);
   useEffect(() => {
@@ -3044,6 +3046,10 @@ export function StreamTilePlayer({
       if (!jsmpegUrl) throw new Error("JSMpeg URL is not available.");
       const canvas = jsmpegCanvasRef.current;
       if (!canvas) throw new Error("JSMpeg canvas is not available.");
+      const frameEpoch = createPresentedFrameEpoch();
+      let frameSequence = 0;
+      const frameOutput = urls?.outputs.find(output => output.protocol === "jsmpeg"
+        && output.output_id === (jsmpegOutputId ?? hlsOutputId ?? outputId));
       setTransport("jsmpeg");
       const wsUrl = normalizeWebSocketUrl(jsmpegUrl);
       recordWebPlaybackEvent("jsmpeg_start", {
@@ -3098,7 +3104,15 @@ export function StreamTilePlayer({
               });
               rejectOnce(error);
             },
-            onVideoDecode: () => {
+            onVideoDecode: (decoder) => {
+              if (!cancelled && Number.isFinite(decoder.currentTime) && canvas.width > 0 && canvas.height > 0) {
+                const resolutionMatches = frameOutput?.resolution?.width === canvas.width
+                  && frameOutput?.resolution?.height === canvas.height;
+                frameConsumer.current?.({ image: canvas, width: canvas.width, height: canvas.height,
+                  epoch: frameEpoch, sequence: ++frameSequence, mediaTime: decoder.currentTime,
+                  presentedAt: performance.now(), timingBasis: 'browser_presented_frame',
+                  contentRect: resolutionMatches ? frameOutput?.content_rect ?? undefined : undefined });
+              }
               recordWebPlaybackEvent("jsmpeg_video_decode", {
                 severity: "debug",
                 data: withTransportTelemetry({ output_id: jsmpegOutputId ?? hlsOutputId ?? outputId }),

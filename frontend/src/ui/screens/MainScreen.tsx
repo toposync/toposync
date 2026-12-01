@@ -783,6 +783,11 @@ export function MainScreen({
     return notificationRenderers.find((r) => r.type === activeNotification.type) ?? null;
   }, [activeNotification, notificationRenderers]);
 
+  const activeNotificationExtensionDetails = activeNotification
+    ? notificationDetailPanels.filter(panel => panel.supports(activeNotification)).map(panel => (
+      <React.Fragment key={panel.id}>{panel.render(activeNotification)}</React.Fragment>
+    )) : null;
+
   const activeElement = useMemo(
     () => (activeElementId ? elements.find((e) => e.id === activeElementId) ?? null : null),
     [activeElementId, elements],
@@ -1773,7 +1778,10 @@ export function MainScreen({
 
       {isNotificationDetailsOpen && activeNotification?.type === "occurrences.activity" && <aside className="activityPlaybackDock" aria-label={t("core.ui.notifications.details.title", {}, "Notification details")} onKeyDown={event => { if (event.key === "Escape") closeNotificationDetails(); }}>
         <div className="modalHeader"><strong>{activeNotification.title}</strong><button className="iconButton" type="button" autoFocus onClick={closeNotificationDetails} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button></div>
-        <div className="modalBody">{activeNotificationRenderer?.renderDetails?.(activeNotification)}</div>
+        <div className="modalBody">
+          {activeNotificationRenderer?.renderDetails?.(activeNotification)}
+          {activeNotificationExtensionDetails}
+        </div>
       </aside>}
       <Modal
         open={isNotificationDetailsOpen && activeNotification?.type !== "occurrences.activity"}
@@ -1794,9 +1802,7 @@ export function MainScreen({
             {activeNotificationRenderer?.renderDetails ? (
               activeNotificationRenderer.renderDetails(activeNotification)
             ) : null}
-            {notificationDetailPanels.filter((panel) => panel.supports(activeNotification)).map((panel) => (
-              <React.Fragment key={panel.id}>{panel.render(activeNotification)}</React.Fragment>
-            ))}
+            {activeNotificationExtensionDetails}
 
             {activeNotificationImage ? (
               <div className="notificationGallery">

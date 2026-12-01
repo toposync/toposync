@@ -1590,6 +1590,70 @@ def test_new_capture_reconciles_presets_without_deleting_historical_evidence(env
     assert service.jobs[second["id"]]["_checkpoint"]["return"] is None
 
 
+@pytest.mark.parametrize("restored", [False, True])
+def test_new_capture_preserves_original_return_evidence_when_superseding(environment, restored):
+    client, fake, service, _ = environment
+    first = wait_done(client, create(client, "original-return-evidence"))
+    stored = service.jobs[first["id"]]
+    original = pending_cleanup(stored, "original", role="original")
+    checkpoint = stored["_checkpoint"]
+    checkpoint.update(**{"return": original}, pending_returns=[original],
+                      initial_path="/private/original.jpg",
+                      return_corrections=[{"state": "observed", "after_pixels": 13}],
+                      continuous_cursor={"reference_destination": {"kind": "preset", "token": "work"}})
+    if restored:
+        checkpoint["restored_return_epoch"] = "final"
+    else:
+        checkpoint.pop("restored_return_epoch", None)
+    stored.update(status="partial", physical_state="restored" if restored else "stopped", can_resume=False)
+    stored.setdefault("issues", []).append({"code": "return_framing_unconfirmed"})
+    service._save(stored)
+
+    second = wait_done(client, create(client, "replacement-return-evidence"))
+    public = client.get(f"{JOBS}/{first['id']}").json()["job"]
+    closure = public["return_closure"]
+    assert closure["decision"] == "superseded_by_capture"
+    assert closure["successor_id"] == second["id"]
+    assert closure["return_verified"] is restored
+    assert closure["resources_released"] is True
+    assert "references" not in closure
+    assert public["physical_state"] == ("restored" if restored else "stopped")
+    assert "return_framing_unconfirmed" in public["issue_codes"]
+    assert not public["can_return"]
+    saved = service._read(service._job_directory(stored) / "job.json")
+    references = saved["return_closure"]["references"]
+    assert references["return"] == original and references["pending_returns"] == [original]
+    assert references["initial_path"] == "/private/original.jpg"
+    assert references["reference_destination"] == {"kind": "preset", "token": "work"}
+    assert saved["_checkpoint"]["return_corrections"] == [{"state": "observed", "after_pixels": 13}]
+    assert saved["_checkpoint"]["return"] is None
+    third = wait_done(client, create(client, "another-replacement"))
+    assert third["id"] != second["id"]
+    assert service._read(service._job_directory(stored) / "job.json")["return_closure"] == saved["return_closure"]
+
+
+def test_failed_reconciliation_does_not_close_or_erase_previous_return(environment, monkeypatch):
+    client, fake, service, _ = environment
+    first = wait_done(client, create(client, "before-failed-reconciliation"))
+    stored = service.jobs[first["id"]]
+    original = pending_cleanup(stored, "original", role="original")
+    stored.update(status="partial", physical_state="stopped", can_resume=False)
+    stored["_checkpoint"].update(**{"return": original}, pending_returns=[original])
+    service._save(stored)
+    before = copy.deepcopy(stored)
+    calls = fake.calls
+
+    async def fail_cleanup(self):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(FakeReturnReconciler, "remove_managed_returns", fail_cleanup)
+    response = client.post(BASE + "/jobs", json={"idempotency_key": "failed-reconciliation"})
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "return_cleanup_unconfirmed"
+    assert service._read(service._job_directory(stored) / "job.json") == before
+    assert fake.calls == calls and len(service.jobs) == 1
+
+
 def test_identity_change_blocks_resume_without_motion(environment):
     client, fake, service, _ = environment
     fake.block = True
@@ -3938,11 +4002,7 @@ def test_coverage_progress_exposes_bounded_recovery_state(environment):
 
 
 def test_capture_publishes_independent_approach_without_extra_device_preparation(environment):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
     client, scanner, service, _ = environment
-    prepare = AsyncMock(side_effect=AssertionError("Reconstruction must not start more movement"))
-    service.app.state.camera_panorama = SimpleNamespace(prepare_native_reference=prepare)
     job = wait_done(client, create(client, "automatic-response"))
     artifact = client.get(BASE).json()["active"]
     assert artifact["approach"]["status"] == "unavailable"
@@ -3950,7 +4010,6 @@ def test_capture_publishes_independent_approach_without_extra_device_preparation
     assert "samples" not in artifact["approach"]
     assert artifact["quality_approved"] is True
     assert "quick_approach" not in job
-    prepare.assert_not_awaited()
     moves = scanner.moves
     client.get(BASE)
     client.get(f"{JOBS}/{job['id']}")

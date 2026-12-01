@@ -1,4 +1,652 @@
-# Panorâmica ao vivo — seguimento móvel em validação, 20/10/2026
+# Pontos de navegação — MVP de preparação validado, 06/11/2026
+
+## Navegação independente do vídeo do navegador — 07/11/2026
+
+O vídeo apresentado no navegador orienta a sobreposição, mas não é pré-requisito
+para enviar um destino. O executor captura e observa a câmera sob seu próprio
+controle. Perda ou troca do transporte de reprodução não cancela essa observação;
+cancelamento explícito, troca de alvo, perda de posse e parada incerta continuam
+valendo. Uma localização anterior do navegador não autoriza pulsos mecânicos.
+
+O atalho de preset encerra com chamada nativa e parada observada, sem exigir
+localização visual nem fazer refinamento. Esse resultado não certifica alinhamento
+ou centralização. O clique livre continua exigindo geometria fresca para corrigir;
+quando a partida não pode ser localizada, uma referência nativa preparada pode
+recuperar a vista, antes de nova localização e ajuste. Ambiguidade visual não é
+convertida em autorização. Metadados demorados exigem renovar a observação parada,
+sem estender o prazo de validade da imagem anterior.
+
+A reprodução alternativa JSMpeg entrega seus quadros decodificados ao consumidor
+com identidade própria. A API anuncia a resolução efetiva desse transporte,
+calculada pelo mesmo redimensionamento do produtor; resolução divergente não
+qualifica o recorte óptico. A validação física noturna da Frente inclui presets,
+troca de destino e clique livre com refinamento. Chuva e reconhecimento insuficiente
+continuam limitando a sobreposição e a precisão visual; não representam aprovação
+de todos os pontos nem de cobertura panorâmica.
+
+## Consumidores de pontos e interesse fixo — validação de software
+
+A panorâmica ao vivo e a atenção consomem o catálogo canônico de pontos preparados.
+Marcadores discretos representam o centro nativo observado acima da imagem
+sobreposta. Seu acionamento chama somente o preset; a localização da imagem não
+provoca refinamento mecânico. Clique livre e ocorrência fixa aproveitam a posição
+atual ou uma referência vantajosa e refinam apenas o destino final pelo navegador
+compartilhado. Coordenadas absolutas arbitrárias exigem conversão qualificada;
+pontos absolutos preparados não equivalem a essa conversão.
+
+A atenção fixa mantém a região admitida mesmo recebendo atualizações. Encerramentos
+podem distinguir borda, interior e causa desconhecida; a espera desconta a ausência
+já consumida no detector e na entrega. Os campos do operador herdam o perfil quando
+não há valor explícito. Atualização de quadro não renova a recência da ocorrência.
+
+Novos perfis preferem a ocorrência confirmada mais recente em caso de empate.
+A escolha explícita de manter o interesse atual continua válida. Durante a troca,
+o comando anterior é invalidado e cancelado; o pipeline continua admitindo eventos
+enquanto Stop conclui. Somente o vencedor ainda elegível parte após posse e parada
+confirmadas. Resultado antigo não restaura chegada. Se a limpeza exceder o prazo
+do movimento, o estado registra falha e recuperação, mantendo a tarefa até sua
+conclusão, sem autorizar nova movimentação.
+
+Testes sintéticos exercitam catálogo, interface, retenção e concorrência, inclusive
+A → B → C, perda de controle, Stop incerto, resultado tardio e retorno sem interesse.
+A interface usa o idioma selecionado, inclusive nos atalhos e nas recusas da API.
+Cenários de navegador verificam ingress, teclado, toque e sobreposição com os
+estilos reais do produto em telas ampla e pequena.
+Esses testes não certificam latência, enquadramento ou permanência físicos.
+O usuário aprovou a precisão e a velocidade da panorâmica ao vivo da Frente em
+uso manual. Essa aprovação não substitui a comparação controlada nem comprova
+o ciclo automático de eventos, que continua pendente. O aceite integrado da
+Garagem também permanece distinto da preparação qualificada de seus pontos.
+
+A descoberta ONVIF distingue capacidades anunciadas, desconhecidas e contraditórias
+de uma validação física. O inventário agrupa presets pelo nó PTZ, preserva espaços
+de coordenadas e informa capacidade ocupada sem transformar uma leitura incompleta
+em vaga disponível. Consultar o catálogo não certifica criação ou chegada.
+
+A aproximação nativa compartilhada mede separadamente o erro após preset ou
+movimento absoluto e o erro final. Com parada, óptica e localização qualificadas,
+um offset pode ser refinado pelo navegador existente, dentro do mesmo orçamento
+e tolerância. Falta de confiança, substituição do alvo e parada incerta continuam
+interrompendo a operação. Uma correção não cria um offset global de calibração.
+
+O catálogo, os rascunhos, a aplicação da configuração e a fila de preparação
+persistem suas revisões e resultados. A criação registra a intenção antes de
+acionar a câmera; a reconciliação distingue um preset ausente de outro que
+reutilizou seu número. Existência e propriedade não certificam localização ou
+retorno. Uma falha de retorno preserva também a causa anterior da preparação.
+
+Esses contratos passaram por regressão de software. A preparação de um ponto
+criado pela aplicação foi concluída em cada câmera, Frente e Garagem, com
+chegada e retorno original confirmados por imagem. A recuperação inicial da
+Garagem exigiu assistência explícita; ensaios posteriores comprovaram retorno
+autônomo. Três repetições de um ponto por câmera confirmaram chegada e retorno
+dentro de 12 pixels na análise de 960 pixels de largura. Dois novos pontos distantes
+da Frente também foram criados e validados; outro destino falhou na resposta vertical
+e permaneceu sem preset. A captura usa o MediaMTX. A comparação de seis destinos
+com três repetições continua pendente; esses resultados não certificam cobertura
+nem ganho de velocidade.
+
+Na Garagem, dois pontos absolutos locais foram preparados e verificados sem
+ocupar presets físicos. Um chegou com erro de 0,62 pixel e dispensou correção;
+o outro reduziu o erro de 26,90 para 10,45 pixels com um refinamento visual.
+Os retornos originais foram confirmados. Isso comprova absoluto preparado com
+e sem refinamento, mas não conversão arbitrária de qualquer pixel em coordenada
+ONVIF. Os números usam a análise de 960 pixels e a tolerância de 12 pixels.
+
+A interrupção e a retomada do preparo também foram demonstradas na Garagem:
+a recuperação restaurou a origem, a retomada concluiu somente o ponto pendente
+e preservou o resultado já verificado. Os oito presets do inventário permaneceram
+inalterados. A jornada integral após uma nova panorâmica, a comparação completa
+e a leitura por tecnologia assistiva continuam pendentes.
+
+O catálogo agora conserva vínculos separados para cada panorâmica da mesma fonte,
+inclusive a referência óptica de cada observação. Reconhecer uma candidata não
+remove os pontos qualificados da panorâmica ativa; uma mudança no recurso físico
+invalida todos os vínculos afetados. Centro fora da área fotografada pode ficar
+sem localização, preservando o preset. Esses dois ajustes passaram nos testes
+de software. A coexistência foi comprovada fisicamente na Garagem: um preset
+foi qualificado na nova panorâmica, com erro final de 8,15 pixels após um
+refinamento, preservando as oito referências da panorâmica ativa e os oito
+presets físicos. O retorno original teve erro de 0,18 pixel. A nova panorâmica
+não foi ativada automaticamente. O ramo específico de centro fora da cobertura
+ainda não foi exercitado fisicamente.
+
+Um preset da Garagem permaneceu sem localização em um ensaio real; o fluxo
+restaurou o enquadramento inicial com erro de 1,70 pixel, confirmou a parada e
+preservou os oito presets e os oito pontos preparados. Isso valida o resultado
+parcial com recuperação, mas não comprova que a causa foi falta de cobertura.
+A mensagem de localização descreve somente essa falha; o retorno e a parada
+são informados separadamente pelo acompanhamento da operação.
+Quando o resultado pertence a outra panorâmica ou revisão, a interface avisa
+e não oferece retomar seus pontos a partir da imagem exibida. Parar a operação
+ou recuperar o enquadramento continua disponível. Esse contrato passou em
+testes de software e foi conferido na interface da Garagem após a atualização:
+a imagem ativa mantém seus oito marcadores e o novo ponto aparece na candidata;
+a retomada dos pontos fica disponível somente no contexto correspondente.
+
+Um salto nativo sem transição visual reconhecida pode exigir nova observação
+após Stop confirmado. O navegador não reenvia o comando: renova a imagem e mantém
+as verificações de localização, óptica e chegada. O diagnóstico distingue esse
+endpoint observado da transição efetivamente vista. Transporte incerto, parada
+inconclusiva ou imagem sem confiança não autorizam continuar.
+Esse caminho foi exercitado na validação física do segundo ponto distante:
+chegada de 11,49 pixels após nova observação, sem reenviar o comando nativo,
+e retorno original de 6,47 pixels. Isso não mede ganho de velocidade.
+
+Uma comparação física foi interrompida por falsa divergência na navegação visual:
+o ponto intermediário mudou, mas seu erro foi comparado ao do ponto anterior.
+O navegador agora compara partida e chegada do mesmo alvo quando ele muda;
+divergência real continua recusada. Regressão de software aprovada, revalidação
+física e comparação completa ainda pendentes.
+
+A configuração mostra os pontos localizados na imagem principal e mantém os
+demais na lista, sem inventar posições. Selecionar um marcador não movimenta a
+câmera. Consulta do inventário, mapeamento físico e atualização da panorâmica
+ficam agrupados, com indicação explícita das ações que movimentam a câmera.
+Conflitos entre a edição local e uma posição verificada são apresentados com
+orientação para recarregar os pontos, preservando o rascunho para revisão.
+Uma recuperação pode retornar ao enquadramento inicial sem retomar os pontos
+pendentes; essa retomada permanece uma ação separada.
+
+Preparação e consumidores compartilham o catálogo de referências verificadas,
+vinculadas à fonte e à geometria atuais. A posição observada após a chamada
+nativa permanece distinta da posição final refinada. O contrato permite chamar
+um preset sem refinamento mecânico, observando onde ele chegou; essa observação
+não equivale à confirmação do destino solicitado. O aceite manual da Frente
+não certifica eventos de posição fixa nem os demais cenários de integração.
+
+Referências sem telemetria óptica podem exigir compatibilidade visual com o
+modelo panorâmico vinculado. Essa política não declara zoom fixo: a imagem
+recente, a lente, o suporte geométrico e a validação reservada continuam
+obrigatórios depois da chegada. Telemetria esperada que falhou não é convertida
+silenciosamente em prova visual. Presets importados permanecem externos e não
+ganham propriedade de limpeza pela associação.
+
+Uma referência intermediária pode encurtar o percurso sem exigir centragem
+exata no próprio marco. Sua chegada observada não certifica o alvo final; a
+precisão continua sendo verificada no destino solicitado. A captura respeita
+a transmissão configurada, inclusive centralizadores, e não abre um stream
+direto na câmera como alternativa silenciosa após falha de vídeo.
+
+A entrega atual prioriza o preparo completo na configuração da câmera.
+Consumo em eventos de posição fixa é a integração posterior prioritária;
+rastreamento contínuo de alvos móveis permanece uma etapa futura.
+
+## Histórico de seguimento móvel — 20/10/2026
+
+## Candidato de latência e arbitragem, 26/10
+
+O apontamento estático arbitra novas ocorrências durante a aquisição e o retorno ordinário. Reutiliza o cancelamento, Stop e concessão existentes; limite de frequência impede cancelar uma viagem quando o novo alvo não pode ser admitido. Retorno manual, recuperação e encerramento por prazo/orçamento permanecem protegidos. O produto encerra novas saídas ao atingir a reserva de retorno, sem cancelar o próprio retorno em andamento.
+
+O navegador compartilhado considera marcos nativos intermediários já verificados somente quando encurtam materialmente o trajeto. Confirma a imagem no marco antes da correção final. A preparação explícita da vista atual exige uma saída curta e um retorno nativo observado, com no máximo dois movimentos, vínculo de fonte/geometria e Stop confirmado. Não é executada implicitamente pela aquisição. Falha de retorno preserva o recurso e a pendência para reconciliação.
+
+Uma sonda curta eficaz pode orientar a duração inicial de outra sonda, na mesma referência, região e direção, por até um dia. Não reutiliza ganho, não amplia o limite de pulso e mede novamente a resposta física. Referências inválidas ou indisponíveis conservam o caminho visual anterior. Testes de software exercitam as transições e recusas; redução real de latência, enquadramento de pessoas e seguimento móvel exigem observações físicas distintas.
+
+## Compensação relativa com a imagem exata do detector
+
+A semente visual conserva pontos distribuídos de fundo, fora da caixa do alvo e da margem de suporte do fluxo. Cada medição compara a mesma imagem original com o quadro atual; não encadeia orientações nem renova identidade. Correspondências que entram no envelope atual do alvo e sobreposições fixas são excluídas antes do ajuste compartilhado de rotação, com partição reservada e suporte geométrico inalterados.
+
+A alternativa relativa exige as duas poses globais qualificadas, mesma lente, capturas e referência. Só é usada se reduzir o escore de erro e concordar com a projeção global dentro do orçamento combinado. A orientação global publicada permanece intacta; método, rotação relativa, escore próprio e soma global ficam separados no diagnóstico. O consumidor verifica a conversão de escala do erro relativo antes de aplicá-lo à previsão existente. Os escores são critérios de engenharia, não limites probabilísticos garantidos.
+
+O ajuste compartilhado modela os dois primeiros coeficientes radiais. Lentes com outros coeficientes não nulos mantêm a compensação global; não são aproximadas silenciosamente. Falta de fundo distribuído, recorte material pequeno ou desacordo também conserva o caminho global qualificado. Perda do fluxo do alvo não pode ser substituída por movimento do fundo.
+
+O recorte em modo de movimento já preserva a imagem inteira e informa a região de inferência. A semente existente aproveita esses pixels; nenhum decoder, captura paralela ou cache global foi acrescentado. O replay limitado conserva também os pontos de fundo para reprodução. Testes com fundo/alvo independentes exercitam previsão e feedback, mas o candidato ainda precisa de ensaio físico com pessoa, enquadramento e recuperação. Recortes de diagnóstico em quadros antigos não equivalem a detecções reais.
+
+## Previsão curta refinada pelo fluxo compensado
+
+O navegador compartilhado pode refinar uma previsão já admitida do detector com a taxa visual compensada pelo movimento da câmera. A medição precisa partir da última captura e direção confirmadas, manter fonte, lente e referência, superar o ruído de pose e concordar com a trajetória recente. A divergência do refinamento somada ao escore de qualidade deve caber em metade da tolerância vigente. Esse escore é um critério de engenharia, não uma garantia probabilística de erro físico.
+
+A previsão original passa primeiro pelas verificações existentes de cobertura, projeção e divergência histórica. O refinamento passa pelas mesmas verificações; sua recusa conserva a previsão original válida. Como a pose é publicada antes do fluxo opcional, o consumidor pode projetar a última medição concluída em uma pose posterior da mesma fonte. Isso não renova a idade da medição nem repete o processamento da pose. Uma recusa mais recente não é ocultada por uma medição antiga favorável.
+
+O refinamento altera somente a direção prevista usada pelo feedback existente. Mantém história, identidade, sequência, horizonte e idade da detecção; não inicia seguimento sozinho, não prolonga validade e não escreve posições previstas no rastro observado. `control_eligible=false` na compensação isolada continua significando ausência de autoridade própria: somente a combinação com uma previsão válida pode afetar o controle. Stop, retorno, posse e orçamento permanecem no mesmo caminho.
+
+Contrastes de software exercitam o consumidor real de previsão e feedback, inclusive câmera móvel com fundo imóvel, estimativa invertida ou ruidosa, publicação posterior, expiração, mudança de alvo e preservação de recusas. As poses dos cenários são conhecidas; não certificam associação de pessoas, oclusão real, enquadramento Wide/Zoom ou latência física. O candidato ainda não foi carregado no backend da câmera. A soma dos erros das duas localizações globais pode recusar todos os pares de uma sequência real, mesmo com fluxo útil. A disponibilidade do refinamento precisa ser medida; erro relativo qualificado entre quadros é uma alternativa a avaliar no caminho visual existente, sem reduzir arbitrariamente a tolerância.
+
+## Compensação diagnóstica do fluxo por pose
+
+A imagem selecionada pode conservar sua pose original, ligada à captura e à referência realmente carregada. O observador projeta cada correspondência com a lente e a pose da respectiva imagem, estimando deslocamento residual e variação de direção mundial. Captura, referência, lente ou qualidade incompatíveis recusam a compensação e preservam o diagnóstico de fluxo bruto. As duas poses e os pixels exatos permanecem recuperáveis pelo replay privado existente.
+
+A estimativa isolada não autoriza movimento, renova identidade ou entra no rastro observado. Seu uso como refinamento exige a previsão qualificada descrita acima. O tempo usa publicação, não exposição certificada. A dispersão e a soma dos erros de validação das poses são diagnósticos, não um limite físico garantido. Testes com rotações conhecidas não certificam localização real, paralaxe, oclusão, Zoom ou seguimento de pessoas.
+
+O fluxo temporal limita níveis de pirâmide que deixariam menos de duas janelas no eixo curto da imagem. O modo explícito de deslocamento grande conserva a busca anterior. Limiares de correspondência e retenção permanecem; falta de suporte continua recusada.
+
+## Replay privado do par usado pelo fluxo do alvo
+
+O observador pode conservar o primeiro par de rasters realmente comparados pelo fluxo: imagem selecionada e quadro seguinte, com pontos, captura, geometria da região e hash dos pixels. A retenção não reconstrói a imagem do detector a partir de um quadro posterior. Usa o gravador de replay existente após Stop e drenagem, com uma vaga `target-flow` e o mesmo limite global de armazenamento. O par exige espaço integral; recusa por memória, disco ou vaga ocupada preserva evidências anteriores.
+
+O escopo `target_flow_input_pair` e `complete=true` significam apenas dois insumos recuperáveis. Não provam identidade, visibilidade, trajetória completa, associação correta ou êxito físico. O replay não muda direção, predição, rastro ou orçamento do motor. A largura registrada é a da região efetivamente medida, e `image_geometry` mantém sua transformação para a fonte. Fonte única permanece o caminho básico.
+
+## Imagem selecionada para diagnóstico entre detecções
+
+O operador de atenção pode reter uma única imagem cinza da ocorrência selecionada por dispositivo, limitada a 960 pixels por eixo e validade de 1 segundo. Captura, sequência, publicação, fonte e geometria do recorte vinculam os pixels à observação; candidatos enfileirados não retêm imagens. Troca, encerramento, pausa e expiração liberam a referência. O recorte é comparado no mesmo retângulo de suporte real, sem tratar preenchimento preto como cena.
+
+O navegador encaminha essa referência ao observador visual existente. A imagem de origem é fixada na entrada do quadro, antes da localização; o observador conserva apenas um quadro em trabalho e um pendente. A pose é publicada antes da medição de fluxo bidirecional. Resultados `target_flow` são medidas privadas limitadas ao diário existente; não renovam a observação do detector, não entram no rastro e não certificam identidade, visibilidade ou chegada. Somente o refinamento admitido pelas verificações da previsão pode afetar o feedback. Falha opcional não invalida a pose nem substitui Stop/retorno. O quadro seguinte precisa ser nativo da mesma fonte; transformação desconhecida é recusada. A ponte ainda precisa de contraste em pessoas reais e validação de deriva em ensaio físico delimitado. Não constitui aceite físico de tracking nem de Zoom.
+
+## Evidência do primeiro seguimento — 26/10/2026
+
+O replay da primeira janela de seguimento possui uma vaga própria, preservada
+mesmo quando a preparação já preencheu as cotas de aceitos e rejeitados. A vaga
+registra tanto sucesso quanto falha, mantém pixels e proveniência e não substitui
+replays anteriores. O limite global de armazenamento, a reserva de imagens
+obrigatórias e a escrita somente após Stop continuam vigentes. Ausência de espaço
+recusa a evidência opcional sem interromper parada ou recuperação.
+
+Esse registro melhora o diagnóstico; não qualifica o seguimento nem altera
+comandos, velocidades, critérios geométricos ou capacidades exigidas.
+
+## Orçamento de comandos da campanha — 26/10/2026
+
+Campanhas panorâmicas podem definir `campaign_command_budget` no perfil de atenção,
+com `maximum_commands` e `return_commands_reserved`, além de `campaign_ends_at`.
+O orçamento é opcional; os perfis existentes mantêm o comportamento anterior.
+A contagem é persistida por perfil e prazo, antes do transporte, no armazenamento
+já usado pela atenção. Pulsos, aproximações por referência nativa e renovações de
+velocidade usam a mesma reserva do navegador. Tentativas incertas não são devolvidas.
+A preparação de resposta consome a cota comum; somente o retorno pode usar a reserva.
+Stop e liberação continuam possíveis após esgotar o orçamento.
+
+Trocar de navegação, pausar, reiniciar ou remover o campo do perfil mantendo o mesmo
+prazo não repõe comandos consumidos. Alterar os limites depois da primeira reserva
+é recusado. Outro prazo identifica outra campanha e exige protocolo/autorização
+correspondentes; não deve ser usado para repetir um ensaio esgotado.
+O status da atenção expõe consumo e limites; os recibos acompanham o histórico do
+navegador. Esses números são reservas conservadoras de tentativas, não prova de
+movimento físico. O limite de requisições por minuto continua sendo outra medida.
+
+Validação cobre persistência, concorrência de conexões, reserva de retorno,
+preparação, pulsos, referência nativa, renovação e passagem pelo controlador.
+Ainda não carregado ou ensaiado fisicamente; caminhada e Zoom seguem sem aceite.
+
+## Feedback durante captura e diagnóstico — 26/10/2026
+
+O scanner consulta o mesmo feedback visual durante as esperas pela próxima imagem,
+pela análise de estabilidade e pela preparação do diagnóstico. Atualização de
+velocidade, parada, expiração do alvo e cancelamento mantêm o caminho compartilhado.
+Falhas iniciam Stop e drenam a tarefa pendente antes de permitir outra operação.
+Não há controlador adicional, aumento de duração ou relaxamento de frescor.
+Uma previsão de velocidade recusada não é tratada como alvo parado: não gera
+correção calculada com velocidade presumida zero. A continuação limitada na
+velocidade original ainda pode renovar o comando quando a direção visual recente
+e a correção restante a justificam, com as mesmas guardas, prazo e orçamento.
+Essa continuação não certifica velocidade de cruzeiro nem predição do alvo.
+Uma previsão dentro da tolerância de centro exige nova observação parada, limitada
+a duas renovações de imagem. Somente a posição observada pode certificar chegada;
+a previsão não é erro de resolução.
+A reprodução local cobre as três esperas, atrasos de alvo e localização, aquisição
+nas duas direções e recusa de chegada apenas prevista. Não certifica latência
+física ou seguimento de alvos móveis.
+
+## Sondagem durante retorno com capacidade atual — 25/10/2026
+
+Uma sondagem longa solicitada na qualificação pode ocorrer uma única vez durante
+o retorno, enquanto a câmera está parada e a capacidade visual vigente e os dois
+sentidos autorizam sua duração. O mesmo navegador revalida antes de atuar, consome
+o orçamento compartilhado e exige reenquadramento do destino depois da sondagem.
+Não se aplica a alvos dinâmicos; chamadas sem sondagem e sondagens curtas mantêm
+o caminho existente. Capacidade histórica ou vencida não autoriza movimento.
+
+Na preparação posterior, limpar a calibração exige começar pelo pulso básico
+limitado, mesmo que a qualificação anterior tenha medido um pulso longo. Somente
+a capacidade recém-medida pode autorizar a extensão já existente. Retorno, Stop
+e tratamento de falhas permanecem obrigatórios. Software não certifica taxa
+física, seguimento de caminhada, Zoom ou outras câmeras.
+
+## Contrato de sondagem com capacidade existente — 25/10/2026
+
+A qualificação aceita solicitar até 1,2 segundo na velocidade padrão 0,1,
+como já suporta o navegador compartilhado. O navegador continua recusando
+pulso maior que a capacidade atual, resposta unidirecional, geometria alterada,
+capacidade vencida e câmera sem parada confirmada. Velocidades finas mantêm
+limite de 0,6 segundo; maiores que 0,1 mantêm 0,24 segundo. Duração padrão
+permanece 0,12 segundo. Aceitar a requisição não certifica movimento ou tracking.
+
+
+## Observação recente durante análise de estabilidade — 25/10/2026
+
+O navegador fornece imagens da captura já aberta ao observador de movimento
+mesmo enquanto a análise de estabilidade trabalha. A leitura compartilha validação
+atômica, preserva o cursor principal e mantém cadência e fila limitadas. Geometria
+inválida interrompe pelo Stop existente. Não há segundo controlador ou decoder.
+Regressões cobrem segunda imagem, atualização, parada, cancelamento e expiração.
+Essa correção de software não certifica seguimento físico, Zoom ou latência do motor.
+
+
+## Captura sem observações artificiais — 25/10/2026
+
+O capturador FFmpeg seleciona quadros de entrada sem duplicá-los para preencher a
+cadência solicitada. Lacunas, taxa baixa e timestamps regressivos/ausentes não
+viram cópias de uma observação antiga. O relógio interno do encoder JPEG é
+normalizado depois da seleção e descartado na saída; não certifica exposição.
+Recepção, publicação, identidade e geometria continuam no contrato existente.
+
+87 testes de captura/serviço/inicialização/hub passaram, incluindo sete cenários
+semânticos com FFmpeg real. Comparação sequencial A/B/A na Frente observou 38/0/50
+duplicatas consecutivas exatas; candidato final recebeu 228 quadros sem duplicatas,
+reinícios ou falhas de decodificação. Avisos de codec continuam registrados.
+Captura somente leitura, sem movimento ou recarga do backend principal. A mudança
+não certifica latência de atuação, enquadramento, Zoom, rastro ou seguimento móvel.
+
+## Proveniência dos dois intervalos de taxa — 25/10/2026
+
+A taxa visual conserva os dois extremos de seu intervalo de comparação, inclusive
+quando um quadro de baixo deslocamento deixa um intervalo entre as duas medições.
+O conjunto anterior de três identificadores omitia um extremo nesse caso.
+A correção preserva cálculo, temporização e comandos; adiciona a proveniência ao
+modelo e ao diagnóstico da proposta de velocidade.
+
+Dois testes reproduziram a ausência; os 979 testes de observações, navegação e
+atenção passaram. Auditoria independente de matrizes/relógios em 103 quadros
+preservados confirmou as taxas e a equivalência numérica antes/depois da correção.
+Nos dois pulsos de 0,6 segundo analisados, a taxa chegou depois do Stop; no episódio
+móvel mais longo houve pouca margem. Isso não certifica cruzeiro mecânico, seguimento
+ou enquadramento. A correção ainda não foi carregada no backend físico.
+
+## Geometria temporal preservada por comando — 25/10/2026
+
+O navegador conserva uma cópia das até 32 observações concluídas de cada comando,
+após encerrar o observador, junto do resumo existente. Isso mantém identidade,
+poses, recusas e relógios para diagnóstico depois que o histórico compartilhado gira.
+Não adiciona imagens ou localização, não concede capacidade nem certifica chegada.
+O limite é por comando; não representa todos os quadros do vídeo.
+
+As regressões cobrem rotação do histórico, geometria independente, falha e
+cancelamento. Os 977 testes de observações, navegação e atenção passaram.
+Reproduções dos dois ensaios recentes preservam a recusa por capacidade abaixo
+de um segundo. Recibo de Stop não substitui tempo mecânico; não foi alterado o
+modelo de controle. A retenção nova ainda não foi carregada no backend físico.
+
+## Sondagem finita das velocidades finas — 25/10/2026
+
+O ensaio de qualificação aceita os níveis existentes 0,025 e 0,05, limitados a
+0,6 segundo, conservando evidência visual e recuperação. Esses resultados não
+substituem o ganho medido em 0,1, não herdam sua capacidade nem liberam seguimento.
+Velocidades acima de 0,1 permanecem limitadas a 0,24 segundo. Foram aprovados
+1.030 testes dos consumidores; resposta física nas novas sondagens ainda pendente.
+
+## Taxa inicial sem diluição pela partida — 25/10/2026
+
+O medidor prefere o par recente quando há deslocamento observável e intervalo válido;
+acumula quadros apenas quando necessário para superar o ruído. Isso evita misturar
+quadros parados na primeira taxa após a partida. Quadros mais frequentes que 80
+milissegundos também conservam a âncora até o intervalo ser válido, mantendo duas taxas concordantes,
+limites temporais, frescor e Stop. As duas regressões foram reproduzidas antes da correção.
+Os 1.124 testes do navegador, observações e scanner passaram em 254,51 segundos.
+
+A matriz diagnóstica de capacidade e atraso preserva seis reprovações em doze casos.
+Melhora do localizador ou da primeira taxa não libera automaticamente a preparação:
+ainda falta comprovar margem temporal dentro do deslocamento seguro e seguimento real.
+
+## Primeira taxa visual em movimento lento — 25/10/2026
+
+O medidor acumula pequenos deslocamentos também antes da primeira taxa qualificada.
+Mantém uma observação recente separada: se a âncora acumulada exceder o intervalo,
+um par recente válido ainda pode ser usado. Ruído mínimo, intervalo máximo,
+duas taxas concordantes, reinício por mudança de velocidade, frescor, reserva e
+Stop permanecem obrigatórios. Ruído sem deslocamento e intervalos excessivos não qualificam taxa.
+Os 1.122 testes do navegador, observações e scanner passaram em 250,93 segundos.
+
+Uma tentativa que guardava apenas a âncora foi rejeitada na simulação lenta; a
+correção conserva ambas as observações. Isso evita perder a inicialização, mas não
+certifica preparação, seguimento físico ou enquadramento. A limitação de capacidade
+observada na preparação real continua pendente, sem redução dos critérios.
+
+## Localização geométrica com hipóteses em lote — 25/10/2026
+
+O ajuste da orientação calcula as mesmas 128 hipóteses determinísticas em quatro
+blocos. Reutiliza alinhamento de raios e projeção, mantém a primeira hipótese nos
+empates e limita a memória intermediária. Partição de validação independente,
+resíduos, suporte espacial e rejeição de ambiguidades permanecem iguais. A
+reconstrução continua usando o mesmo alinhamento para entradas individuais.
+
+Comparação offline em 96 conjuntos de correspondências de um replay móvel
+preservou todos os resultados, incluindo 36 recusas, sem diferença numérica na
+amostra. O cálculo isolado consumiu cerca de 36% do tempo anterior nesse ensaio;
+isso não representa a latência total da câmera nem certifica outras cenas.
+As suítes pertinentes passaram 1.220 testes. A alteração ainda não foi carregada ou validada fisicamente. A preparação e o
+seguimento móvel continuam com pendências; não reduzir limites para compensá-las.
+
+
+## Orçamento único para atualizações de seguimento — 25/10/2026
+
+As atualizações dentro da janela de seguimento usam a reserva compartilhada do
+navegador, incluindo os movimentos iniciais. O teto duplicado de oito atualizações
+podia interromper silenciosamente a correção antes do prazo e do orçamento global.
+Cada envio continua dependendo de reserva persistida, imagem recente, capacidade,
+transporte exclusivo e prazo. Esgotamento recusa a próxima tentativa antes do
+transporte e confirma a parada. Movimentos finitos sem janela de seguimento
+conservam seu teto anterior.
+
+Regressões reutilizam o cenário de alvo móvel e incluem pulsos curtos e orçamento
+esgotado. Uma matriz diagnóstica continua reprovando três casos com atraso; a
+exigência de preparação não foi reduzida. Alteração validada em software, ainda
+não carregada nem aprovada fisicamente. Seguimento móvel continua sem aceite.
+
+
+## Consulta de feedback durante a estabilidade — 25/10/2026
+
+O scanner compartilhado consulta o mesmo feedback também durante a espera pelo
+trabalhador de estabilidade. Atualização, Stop, expiração do alvo e cancelamento
+não precisam aguardar o término dessa análise; a drenagem do trabalhador continua
+obrigatória antes de outra operação física. O diagnóstico conserva a distinção
+entre comando não confirmado e observação interrompida após aceite.
+
+A regressão reproduz custos medidos da tentativa anterior, sem afirmar o instante
+não registrado de conclusão da localização. Novos timestamps separam oferta,
+início/fim da localização e fim do planejamento. O limite de 350 milissegundos,
+a geometria e a validação de chegada permanecem.
+
+Carregada na Frente, a alteração ainda não recebeu uma prova móvel: a preparação
+interrompeu antes de habilitar o pipeline. Duas correções de aproximadamente 150 e
+142 milissegundos produziram 11,04 e 22,72 pixels; a resposta finita mais rápida
+reduziu a capacidade conservadora a 0,689 segundo, abaixo do requisito de um
+segundo. A reprodução da conta no produto confirmou esse resultado. O retorno
+foi confirmado em 10,40 pixels/960, sem comando adicional de navegação. Pilotos
+encerrados e perfil pausado. Revisar a relação entre pulsos finitos, transporte de
+Stop e capacidade antes de repetir; nenhuma prova de seguimento móvel nesta etapa.
+
+
+## Feedback visual sem espera pela estabilidade — 25/10/2026
+
+O scanner oferece o quadro ao consumidor de localização antes de processar a
+estabilidade e o diagnóstico. O consumidor existente continua limitado a um
+trabalhador e um quadro pendente; erros, mudança de captura, frescor, Stop e
+aceite de chegada conservam suas verificações. Uma regressão reproduz a espera
+anterior e exige que a localização possa concluir enquanto a estabilidade
+continua trabalhando. Não há novo controlador ou ajuste do limite temporal.
+
+A motivação foi uma reação física a pessoa passando: a continuação planejada
+chegou ao guard com imagem de 378 milissegundos, acima do limite de 350, e foi
+recusada antes do transporte. A Wide mostrou a pessoa perto do centro horizontal
+por um instante, mas a Zoom cortou seu corpo e não houve seguimento sustentado.
+A primeira mudança da cena ocorreu entre 3,34 e 4,32 segundos após abertura do
+candidato, pela recepção local das imagens. O retorno foi confirmado em 9,27
+pixels/960. Esse resultado foi obtido antes da oferta antecipada.
+
+Em nova prova com a oferta antecipada, um veículo provocou movimento, mas a
+inversão planejada novamente expirou antes do transporte: 383 milissegundos.
+O retorno foi confirmado em 5,89 pixels/960. A mudança remove uma espera, mas
+não resolveu o seguimento. A próxima regressão deve cobrir a consulta da pose
+pronta enquanto a estabilidade ainda trabalha e o custo de planejamento e
+persistência, conservando o guard temporal. Não repetir o ensaio equivalente.
+
+## Resposta inicial limitada e preparação sem recall intermediário — 25/10/2026
+
+O planejamento compartilhado de partida limita a duração à resposta observada
+até duas medições qualificadas no mesmo sentido. Navegação e retorno usam a
+mesma regra; a contagem é limitada e invalidada junto do modelo, inclusive após
+preset, mudança de orientação e nova fronteira estacionária. Cache antigo sem
+contagem conserva o comportamento cauteloso. Isso não certifica linearidade ou
+velocidade contínua da câmera.
+
+A preparação aproxima por referência nativa antes de medir o motor, quando
+aplicável. Depois da sondagem, o retorno usa o navegador visual existente; um
+recall intermediário apagava os ganhos que a própria preparação precisava
+verificar. A invalidação após preset, a resposta bidirecional e o aceite visual
+permanecem obrigatórios.
+
+Regressões cobrem o planejamento da sequência real C20 em pan/tilt com sinais
+invertidos e a composição entre preset, medição e retorno. Validação de software
+não comprova seguimento físico, enquadramento Zoom ou melhora de latência.
+
+## Preparação física após correções — 25/10/2026
+
+Uma preparação na Frente qualificou pan bidirecional e chegou ao home com
+10,48 pixels de erro em 23,50 segundos. O retorno final ficou em 10,47 pixels.
+O pipeline permaneceu desativado: não houve atualização de velocidade nem Stop
+causado pelo feedback visual. As cinco correções finitas deixaram de 0,016 a
+0,298 segundos após o transporte, abaixo dos 0,36 segundos mínimos necessários
+para duas medições de taxa e margem de atuação no caminho estático atual.
+
+A primeira transição visual das correções foi detectada após Stop confirmado.
+Essa medição não separa atraso de motor e vídeo. Tilt não foi exercitado;
+seguimento móvel, Zoom e rastro continuam sem aceite. Replays não foram gravados
+por limite de armazenamento; as imagens inspecionadas mostram início e fim.
+O próximo ensaio precisa preservar evidência intermediária e exercer feedback
+em um percurso compatível com a capacidade já medida, sem relaxar frescor ou
+promover ganho de pulso finito a velocidade contínua.
+
+## Retorno com imagem renovada e contagem causal — 25/10/2026
+
+Cada tentativa de navegação grava o ordinal no ponto em que reserva o comando,
+inclusive a qualificação de velocidade e tentativas recusadas antes do transporte.
+O ordinal não comprova envio ou movimento; os recibos e o estado da tentativa
+continuam separados. O orçamento compartilhado não foi ampliado.
+
+Se a imagem da correção de retorno expirar enquanto a câmera permanece parada,
+o fluxo pode renová-la até duas vezes pelo verificador de estabilidade existente.
+A comparação com a referência e a direção são recalculadas sobre a nova imagem;
+o preset não é reenviado e comandos já consumidos não são repostos. Troca de
+quadro, relógio inválido, falha geométrica, cancelamento ou parada não confirmada
+não recebem essa recuperação automática.
+
+O ensaio inicial chegou aos três destinos, mas falhou na recuperação final por
+expiração; a recuperação reservada confirmou 2,77 pixels. Após a correção, uma
+nova qualificação integral passou: três chegadas dentro de 12 pixels/960 e
+retorno original em 0,71 pixel, com imagens Wide inspecionadas e perfil pronto.
+O recall bastou nessa execução; a renovação por expiração não foi exercitada.
+As etapas levaram de 12 a 33 segundos. Não houve atualização de velocidade por
+feedback nem aceite de seguimento de pessoas ou enquadramento Zoom. Pilotos
+encerrados desativados; reutilizar a qualificação vinculada para o próximo ensaio.
+
+## Orçamento de sondagens e correções finas — 25/10/2026
+
+A identificação da resposta mecânica por eixo e sentido consome o orçamento total
+compartilhado de navegação. Ela não consome as seis correções finas reservadas ao
+controle com resposta conhecida. Antes, seis sondagens próximas ao destino podiam
+encerrar o percurso antes da primeira correção com feedback.
+
+O teto total, o limite de seis correções finas e o aceite visual de até 12 pixels
+permanecem separados e limitados. Os testes cobrem chegada simulada após identificação,
+esgotamento do teto total e encerramento após seis correções sem convergência.
+Essa correção de contabilização não comprova precisão ou latência na câmera real.
+
+## Comparação contextual do retorno — 25/10/2026
+
+Quando a comparação fotográfica comum não encontra suporte suficiente, o retorno pode reutilizar o matcher contextual do localizador vinculado à fonte e à lente. A fotografia original permanece a referência; orientação anterior ou posição ONVIF não comprovam chegada. O fallback exige validação independente de rotação e mantém a métrica de deslocamento, distribuição espacial e sobreposição do comparador comum.
+
+As verificações antes de mover, após parar e nas correções usam esse caminho compartilhado. Comparação comum válida não é substituída; ausência dos modelos locais ou falha de geometria mantém o retorno não confirmado. A recuperação não baixa modelos pela rede. A rota de retorno aceita `verify_only=true` para conferir a imagem parada e limpar apenas o retorno confirmado, sem apontamento ou correção adicional; falha preserva a pendência. A integração foi verificada com imagens arquivadas e testes de software; ainda requer aceite físico do retorno e do seguimento.
+
+## Correção visual de destino estático — 25/10/2026
+
+O apontamento estático usa o mesmo observador visual do seguimento durante uma
+correção com resposta já conhecida e velocidade contínua padrão. A pose recente
+pode reduzir a velocidade ou solicitar Stop antes do prazo original. Isso não
+transforma a direção fixa em alvo móvel, não abre uma janela renovável e não
+amplia orçamento. Sondagens sem resposta qualificada continuam separadas.
+
+Uma interrupção por feedback não qualifica o ganho do pulso completo nem uma
+fronteira estacionária. A chegada exige nova medição após a parada; a pose
+transitória não a certifica. O resumo das imagens permanece vinculado à operação
+original mesmo quando uma atualização de velocidade consome outro comando.
+
+A integração reutiliza captura, localização, atuação e verificações existentes,
+sem exigir segunda lente. A validação sintética não certifica retorno físico,
+precisão mecânica ou acompanhamento de pessoas na câmera real.
+
+## Direção após substituição legítima da captura — 24/10/2026
+
+O cache retém pares causais com captura e idade originais; guardar um par não
+permite usá-lo automaticamente. No mesmo leitor, a sequência continua sendo
+verificada. Em outro leitor ou geração, o navegador exige sua própria localização
+bem-sucedida do quadro atual, recente e parado, sem transformação de recorte.
+Troca de quadro, resultado, identidade, tempo ou comando invalida essa prova.
+Falha em nova localização também a elimina. A seleção mantém concordância de
+pelo menos dois comandos e localidade geométrica; usa somente o sentido.
+
+O serviço conserva os vínculos existentes de dispositivo, fonte, óptica e modelo.
+Essa revalidação não transfere velocidade/histórico de alvo, não renova observações
+e não concede ganhos, duração ou orçamento de movimento. O contrato separado de
+reuso de resposta do motor não foi ampliado. Não exige posição PTZ numérica ou Zoom.
+Testes incluem retorno por preset e visual; aceite físico continua pendente.
+
+## Demanda de captura compartilhada durante atenção — 24/10/2026
+
+O consumidor de sessão e cada movimento usam a mesma política de frequência da
+fonte, limitada entre 12 e 60 quadros por segundo. A atenção resolve a fonte pelo
+serviço existente, confere câmera/fonte e usa o mesmo cálculo da navegação.
+Isso evita alternar o leitor entre 12 e 25/60 quadros por segundo ao encerrar
+cada movimento. São frequências solicitadas, não prova da cadência física.
+
+A preparação continua em tarefa cancelável; falha de resolução não impede Stop.
+Ao encerrar a sessão, os consumidores são liberados normalmente. Não se mantém
+captura artificial depois da liberação, nem se usa a frequência de um observador
+de diagnóstico como requisito do produto. A troca legítima de captura entre
+sessões exige a revalidação direcional acima; não constitui continuidade de alvo.
+
+Reprodução integrada com leitores sintéticos demonstrou e corrigiu a troca em
+fontes de 25 e 60 quadros por segundo, preservando fontes de 5 e 12. Isso não
+certifica reação, enquadramento ou rastro no hardware.
+
+## Direção compartilhada no retorno da qualificação — 24/10/2026
+
+A qualificação transmite ao retorno o seletor direcional do mesmo navegador.
+O refinamento pode escolher o sentido da primeira sondagem contínua usando
+correspondência distribuída com a fotografia original, localização do mesmo
+quadro recente e óptica vinculada. A projeção usa o modelo de lente existente;
+não pressupõe sinais de pan/tilt, coordenadas nativas ou uma lente adicional.
+Duração, ganho, orçamento e verificação final continuam próprios do retorno.
+
+A indicação não autoriza retorno relativo, não substitui uma resposta já medida
+e não reabre registros rejeitados ou orçamento esgotado. Mudança de quadro,
+expiração ou falha de localização interrompem o caminho. Evidência insuficiente
+não é promovida a indicação direcional.
+
+Entre operações, o cache existente pode fornecer apenas as observações direcionais
+ao retorno, sem importar o ganho motor. Exige a mesma câmera, fonte, perfil e
+identidade óptica, revisão de composição e geometria. O navegador revalida captura,
+geração, sequência e idade original de cada observação; cópia ou consulta não
+renova os cinco minutos. Histórico limitado a 64 observações, duplicatas excluídas.
+Falha crítica de retorno/localização, falha de Stop ou interrupção da limpeza
+invalidam o cache, inclusive antes de criar outro navegador. Nenhuma evidência
+é reconstruída após reinício do processo.
+O reuso exige continuidade do leitor compartilhado. Se o último consumidor fecha
+a captura e outra sessão cria uma nova, a indicação anterior é recusada; isso
+não autoriza manter captura ou movimento artificialmente para passar o contrato.
+
+O custo físico da localização e o efeito do reuso continuam sem medição no hardware.
+Testes de contrato com sinais invertidos e ópticas diferentes não certificam
+recuperação da Frente, seguimento móvel ou outras marcas.
+
+## Direção local a partir de comandos observados — 24/10/2026
+
+O navegador compartilhado pode orientar uma sondagem com duas respostas
+independentes registradas na própria navegação. Exige comando e Stop confirmados,
+quadros ordenados e recentes, mesma captura e geração, vínculo entre a imagem
+localizada e o quadro-base do comando, movimento visual distribuído e rotações
+válidas. Duplicatas, interrupções, mudança de velocidade e respostas conflitantes
+não qualificam direção. O histórico local expira em cinco minutos e mantém o
+limite de proximidade de 15 graus do seletor já existente.
+
+Sondagens e qualificação de velocidade usam a comparação visual de precondição
+compartilhada; o registro conserva a identidade exata da imagem comparada.
+O reuso escolhe somente o sentido da sondagem, sem importar ganho, velocidade ou
+calibração de outro dispositivo. Não constitui uma calibração persistente nem
+transfere automaticamente histórico entre sessões. Limites, posse e orçamentos
+físicos continuam obrigatórios.
+
+Validação de software não comprova recuperação, latência ou enquadramento no
+hardware. A comparação adicional pode afetar o tempo de preparação; seu custo
+real e o seguimento móvel continuam pendentes de ensaio físico delimitado.
 
 ## Aquisição de alvo móvel perto do centro — 24/10/2026
 
@@ -1100,3 +1748,283 @@ Validação automatizada e de navegador usa imagens sintéticas e serviços simu
 Não houve movimento físico nem habilitação de pipelines reais nesta entrega;
 precisão física, iluminação noturna e retorno mecânico continuam pendentes de
 aceite por câmera. Esta implementação não certifica cobertura ou segurança física.
+
+
+### Prontidão da resposta para seguimento
+
+A preparação local e seu estado passivo exigem resposta bidirecional no eixo, usando o mesmo verificador do navegador. Capacidade temporal e resposta em apenas um sentido não certificam prontidão para seguir. Cache sem essa evidência exige nova preparação dentro do orçamento vigente; não renova idade, concessão ou capacidade. Os testes de software não certificam seguimento físico.
+
+
+### Orçamento da qualificação visual
+
+`qualify-attention` aceita `maximum_commands`, inteiro de1 a64, preservando64 quando omitido. O mesmo navegador contabiliza origem, chegada, volta, sondagem e atualizações de velocidade; etapas não renovam o limite. A recuperação da referência original usa seu orçamento separado e persistente, que deve ser reservado pelo chamador. Esgotar navegação mantém parada e a pendência de retorno, sem certificar qualificação.
+
+
+### Evidência das sondagens de resposta
+
+Sondagens explícitas de velocidade preservam até dois replays privados em cota própria, para que os movimentos iniciais não consumam toda a evidência antes da medição de resposta. O escritor compartilhado continua limitado por memória e armazenamento e grava após a parada, preservando os resultados negativos e os replays anteriores. Falha de diagnóstico não substitui o resultado do comando ou a recuperação. A categoria registra quadros consumidos pela observação, não todos os quadros do decoder; não certifica exposição, velocidade de cruzeiro ou seguimento físico.
+
+
+### Preparação na configuração: estados e documentação
+
+O fluxo de área útil e pontos mantém seleção sem atuação, rascunho, aplicação e preparação como ações distintas. A documentação nos dois idiomas descreve presets físicos, posições absolutas locais, capacidade e verificação visual. Os testes acompanham os marcadores interativos e o menu agrupado de atualização.
+
+O acompanhamento anuncia mudanças do ponto atual e da contagem de pontos verificados, preservando o foco na ação de parar. Relógio e horário da última observação permanecem disponíveis para leitura sem anúncios a cada atualização. A árvore de acessibilidade do Chromium e as mudanças de conteúdo foram verificadas; isso não substitui uma avaliação auditiva com leitor de tela.
+
+Sem imagem disponível, o resultado continua mostrando o trabalho e não anuncia uma panorâmica atualizada. Após a conclusão, os detalhes recolhidos preservam a contagem de fotografias e vistas; uma região inicial continua explicitamente distinta do alcance total da câmera. A verificação desta alteração usa dados sintéticos e não certifica nova cobertura, latência ou retorno físico.
+
+Falha ou interrupção do reconhecimento antes de existir um trabalho por ponto permanece visível na seção. O aviso distingue o resultado do mapeamento da panorâmica já salva e orienta uma nova tentativa explícita, sem reiniciar movimento ao abrir a tela.
+
+Após uma transição nativa sem estabilidade confirmada, a navegação pode observar novamente o destino parado, assim como já fazia quando não conseguia observar o movimento. Isso não repete o comando nativo nem certifica chegada pelo timeout: continuam obrigatórias a confirmação de parada, imagem recente, óptica compatível e medição visual dentro da tolerância. Falha de transporte, cancelamento ou parada incerta continuam impedindo a chegada.
+
+O prazo de um pulso finito também é acompanhado durante a espera por vídeo ou análise visual, pelo observador compartilhado de movimento. A solicitação de parada não aguarda o próximo quadro; o trabalho visual em execução continua sendo encerrado antes de liberar o controle. Essa mudança não altera a tolerância de chegada nem substitui a confirmação física de parada. Movimentos absolutos continuam exigindo observação independente da chegada.
+
+
+### Observação local do último comando PTZ
+
+Os dois endpoints de diagnóstico projetam o tipo do último comando a partir de `last_command.kind` do controlador. A resposta pública conserva apenas estado, tipo, época de movimento e segurança geométrica; identificadores de comando, concessão e preset continuam privados. `control-status` observa essa sequência sem consultar `GetStatus` da câmera. Testes do controlador real com transporte simulado e das rotas cobrem chamada, Stop e ausência de consulta física. Essa correção de observabilidade não certifica, por si, preempção mecânica.
+
+
+### Operador direto de atenção e retorno qualificado
+
+A configuração direta de `ptz_attention.request` por câmera, fonte e composição
+agora consome o mapeamento panorâmico ativo, sem criar um perfil de vistas antigas
+quando existe panorâmica selecionada. O contexto público informa `attention` com
+qualificação e origem de retorno derivadas da ida e volta verificada da mesma
+revisão, fonte, composição e geometria. Evidência incompleta, origem fora da região
+mapeada ou referência desatualizada bloqueiam o perfil automático. Consulta de
+prontidão e geração do perfil são serializadas por câmera; o retorno automático
+reconfere a origem qualificada e a revisão efetivamente resolvida.
+
+O perfil usa a região de suporte existente, preserva pausa e limites de campanha,
+e consulta prontidão local sem provocar leitura física a cada evento. Câmeras
+sem mapeamento panorâmico continuam usando suas vistas calibradas. A cobertura
+inclui a entrada real do operador, proveniência do retorno e recusa sem alternativa
+silenciosa. Testes de software não certificam ocorrência real, enquadramento ou
+retorno físico nas câmeras; esses aceites permanecem separados.
+
+Validação desta integração: 1.085 testes de atenção e API panorâmica aprovados,
+verificação de tipos da extensão de câmeras aprovada. As nove ocorrências de
+estilo já existentes no teste de atenção foram conferidas na base e preservadas;
+nenhuma ocorrência nova no trecho alterado.
+
+
+### Enquadramento inicial da panorâmica ao vivo
+
+Sem recorte explicitamente salvo, a panorâmica ao vivo usa a mesma área fotografada
+já usada na configuração, pela função compartilhada de apresentação. Recortes
+salvos, inclusive a imagem integral e regiões que cruzam a costura, continuam
+prioritários. O ajuste muda somente a vista inicial; não grava recorte, altera
+coordenadas ou movimenta a câmera.
+
+Regressão reproduzida antes do reparo. Após a correção: 23 jornadas de interface,
+11 testes de recorte e verificação de tipos aprovados. Uma jornada adicional com
+fotografia preservada confirmou o enquadramento offline; não certifica vídeo ao
+vivo, precisão de registro ou nova chegada física.
+
+
+### Seleção direta de composição panorâmica no operador
+
+A configuração direta de atenção oferece os mapeamentos panorâmicos do catálogo,
+inclusive quando a câmera não tem vistas antigas. A existência de um mapeamento
+é distinta de sua qualificação física de atenção. Fonte incompatível, múltiplos
+mapeamentos na composição ou qualificação pendente mantêm o aviso de bloqueio;
+uma panorâmica aplicada impede a alternativa silenciosa para vistas antigas.
+Sem panorâmica aplicada, as vistas calibradas existentes continuam disponíveis.
+
+O catálogo também informa a disponibilidade da consulta panorâmica obrigatória.
+Sem ela ou sem o diagnóstico local do controle, a configuração direta não parece
+pronta. A origem de retorno verificada só é descrita quando o mapeamento está
+qualificado; estas informações de interface não substituem as validações atuais
+do servidor no despacho. Validação: 62 testes de API, nove jornadas de interface,
+tipos, análise de estilo e build da extensão aprovados, sem movimentos físicos.
+
+### Nova verificação de preset reprovada
+
+Quando o reconhecimento repete a ida e volta de um preset já localizado e essa
+verificação falha, sua qualificação anterior passa a exigir revalidação. O ponto
+continua na imagem com sua posição e evidências preservadas, mas deixa de ser
+oferecido como referência pronta. A invalidação usa a revisão, fonte, geometria
+e destino congelados; não afeta outra fonte nem uma observação posterior.
+Falha antes da visita não contradiz o retorno antigo, e falha ao restaurar a
+origem não desfaz um destino que acabou de ser verificado.
+
+A regressão reproduziu o marcador incorretamente pronto antes da correção.
+Após o reparo, 181 testes de preparação, persistência, recuperação e API passaram;
+outros 40 testes de recursos e catálogo também passaram. Validação de software
+não certifica a repetibilidade física do preset que motivou a correção.
+
+### Interrupção nas etapas de preparação
+
+O Stop foi exercitado em nove fronteiras da preparação, da localização inicial
+ao retorno à origem, incluindo uma resposta de criação de preset que só chega
+depois da interrupção. Nenhum movimento ou criação adicional atravessa a parada;
+o recurso já criado é reconciliado e o destino já verificado é preservado.
+Os 50 testes do worker passaram. Essa validação determinística complementa a
+recuperação física parcial observada, sem certificar latência ou interrupção
+mecânica durante movimento.
+
+### Renovação da imagem entre consultas de navegação
+
+Quando uma imagem recém-localizada envelhece entre a preparação e a seleção do
+destino, o navegador pode renovar a observação pela verificação de continuidade
+já existente. Isso exige o mesmo quadro, contador de comandos e recibo de Stop;
+a época do controle é conferida antes e depois da renovação. A imagem renovada
+passa novamente pela localização e pelo limite de um segundo. Mudança de quadro,
+comando, recibo ou estado mantém a janela completa; falhas não reaproveitam a
+qualificação antiga. Cancelamento durante a consulta impede outra localização.
+
+A espera redundante e o cancelamento tardio foram reproduzidos antes das
+correções. Passaram 1.339 testes do navegador, panorâmica ao vivo e atenção,
+incluindo 13 cenários novos, e seis testes da verificação de continuidade.
+A revisão de código não encontrou impedimento. Não houve atuação física nesta
+validação; a redução de latência ainda deve ser medida no hardware. Os limites
+de parada, continuidade e frescor não foram ampliados.
+
+### Refinamento após resposta inicial de um sentido
+
+Uma sequência de pulsos sem efeito após inverter o sentido não comprova que o
+mesmo atraso se repete em cada movimento. Depois da primeira resposta medida,
+o ajuste fino considera também a hipótese de resposta sem esse atraso e usa o
+menor pulso previsto. Se a câmera continuar parada, a observação permite manter
+a compensação existente. A validação dos dados, os limites de comandos e de erro,
+e a rejeição de divergência permanecem ativos.
+
+A divergência foi reproduzida em teste a partir de uma sequência observada na
+Frente. O caso com atraso transitório e os casos com atraso permanente passaram,
+junto de 1.340 testes de navegação, panorâmica ao vivo e atenção. O cenário com
+atraso permanente exige uma observação adicional dentro do mesmo orçamento.
+A alteração ainda depende de confirmação física; a comparação interrompida
+não comprova a meta de ganho de velocidade.
+
+
+### Qualificação supervisionada da Garagem pelo consumidor
+
+Na revisão 87f2b7c6, um mapeamento da panorâmica atual foi aplicado temporariamente
+e qualificado pelo serviço de atenção, com os demais fluxos automáticos desligados.
+A única ida e volta levou 19,989 segundos: origem 0,568 pixel, chegada 3,470 pixels
+e retorno 0,528 pixel na análise de 960 pixels, dentro da tolerância de 12 pixels.
+Foram dois comandos, sem refinamento ou recuperação adicional. O registro mostra
+preset de Entrada na ida e posição absoluta na volta; não comprova ida absoluta.
+O desvio de 27,408 pixels da referência nativa é distinto do erro do alvo final.
+
+O catálogo de atenção reconheceu o mapa aplicado como pronto e qualificado, sem
+erros parciais. As fotografias foram inspecionadas pelo responsável e por revisor
+somente leitura: deslocamento visível e enquadramento original restaurado; a parte
+inferior do veículo continua parcialmente cortada. O serviço terminou com retorno
+verificado, parada confirmada e nenhuma recuperação pendente. O controle global
+ficou livre com Stop como último comando, mas ainda informou movimento e geometria
+insegura; essa inconsistência permanece pendente.
+
+A configuração anterior foi restaurada integralmente, os 35 fluxos ficaram desligados
+e o mapeamento temporário foi desativado, preservando o trabalho e suas evidências.
+Este resultado não certifica preempção, acionamento por evento real, permanência,
+marcador nativo, precisão métrica da planta ou ganho da correção de latência.
+
+### Interrupção e retomada do preparo na Frente
+
+Na mesma implementação 87f2b7c6, o retorno após verificar o primeiro de dois
+presets foi interrompido pelo serviço de preparação. O Stop foi solicitado
+43 milissegundos após o aceite do comando nativo. A imagem parada foi localizada
+entre o ponto verificado e a vista inicial, confirmando deslocamento interrompido;
+o recibo do comando, isoladamente, não foi usado como prova de movimento.
+
+A recuperação explícita restaurou a vista inicial sem retomar os itens. Depois,
+o mesmo trabalho concluiu somente o segundo ponto, preservando integralmente o
+resultado do primeiro. Os erros finais foram 3,793 e 2,266 pixels na análise de
+960 pixels. Retorno final, parada, limpeza do recurso temporário e inventário
+original foram conferidos. Não houve comando de movimento entre o pedido de Stop
+e a fotografia parada, anterior à recuperação explícita.
+
+O Chrome mostrou a recuperação pendente e, após recarregar, reencontrou o trabalho
+com o segundo ponto em execução; ao final mostrou dois pontos verificados. Este
+ensaio comprova esse percurso na Frente. A interrupção equivalente na Garagem,
+a validação com leitor de tela e a comparação completa de desempenho permanecem
+pendentes; não se infere aceite integral da configuração a partir deste resultado.
+
+
+### Atalhos de preset da Frente pelo navegador
+
+Na revisão carregada 87f2b7c6, os seis presets elegíveis do catálogo canônico
+apareceram como marcadores discretos na panorâmica ao vivo. Uma sessão real do
+navegador foi localizada e alinhada; os marcadores permaneceram visíveis sobre o
+vídeo atual. Dois cliques, em “Rua em frente” e depois “Aproximação da frente”,
+executaram um GotoPreset cada, sem ContinuousMove ou refinamento. Cada sequência
+terminou com parada qualificada, sem erro, em aproximadamente 8,74 segundos.
+
+Os desvios dos centros nativos observados foram 3,286 e 3,380 pixels na análise
+de 960 pixels. O retorno ficou a 0,651 pixel da origem observada antes do ensaio.
+As imagens foram inspecionadas: deslocamento evidente para a rua, enquadramento
+útil e retorno coerente com portão, fachada, pavimento e limites da sobreposição.
+O ramo de atalho registra observação nativa, não qualificação de alvo livre;
+os campos `verified` e `arrival_verified` permaneceram falsos por esse contrato.
+
+A sessão foi encerrada e a transmissão Wide, única habilitada no ensaio, foi
+restaurada. A configuração final correspondeu integralmente à recebida; nenhum
+reinício ocorreu. O controle terminou livre, com Stop como último comando,
+movimento desconhecido e geometria ainda insegura. Esse estado global não deve
+ser promovido a estabilidade apenas pelo recibo de Stop.
+
+O ensaio comprova esses dois atalhos por clique e a sobreposição observada, sem
+certificar teclado/toque físico, interrupção durante movimento, eventos reais,
+permanência ou prioridade. O mapeamento aplicado da Frente continua rejeitado
+por `panorama_reference_invalid`, sem qualificação de atenção. Os timestamps
+físicos das capturas não foram verificados; o buffer de requisições do navegador
+foi truncado, preservando-se os resultados do serviço, replays e imagens.
+
+## Sondagens direcionais — validação de software, 07/11/2026
+
+A atenção conserva observações direcionais qualificadas mesmo quando o ganho
+do motor deixou de estar disponível. O reaproveitamento não importa um ganho
+a partir dessas observações nem renova sua idade; preserva os vínculos, limites
+e confirmações de parada existentes. Falhas de controle ou parada impedem
+a retenção. Os registros explicam sondagem, direção, reaproveitamento e seleção
+de aproximação nativa. Os campos são aditivos e não alteram a política de presets.
+
+A regressão reproduziu a perda de direção sem ganho e passou após a correção.
+Os testes focados de atenção, navegação, direção e catálogo somaram 1.349 casos
+aprovados. Ganho de tempo e redução de inversões ainda exigem comparação física;
+essa validação não amplia cobertura nem certifica precisão mecânica.
+
+Na Frente, seis trajetos comparáveis chegaram dentro de 12 pixels nas versões
+anterior e candidata, com imagens preservadas. As medianas foram 8,15 e 8,42 s;
+os destinos utilizaram movimentos nativos, sem sondagens. Isso não demonstra
+ganho de velocidade da retenção direcional. O retorno final da candidata
+excedeu o prazo existente de 30 s após dez comandos; a parada foi confirmada.
+A recuperação ordinária confirmou o repouso em 4,55 s, sem novos movimentos,
+com erro de 10,98 pixels. O perfil contínuo foi retomado sem falha.
+
+O diagnóstico desse retorno registrou direção horizontal qualificada e direção
+vertical indisponível porque as três observações estavam fora da região angular
+permitida. A comparação de retorno é inconclusiva: o runtime anterior tinha
+resposta reutilizável de operações anteriores; a candidata iniciou após reinício.
+Os ensaios físicos adicionais de preempção foram suspensos conforme o critério
+de parada do lote. Permanecem pendentes o aceite integral de retorno/preempção
+e a demonstração de economia em ocorrências naturais com sondagem.
+
+## Pausa de movimentos automáticos na panorâmica — 07/11/2026
+
+- A barra da câmera mostra o estado da automação e permite pausa temporária, retomada antecipada e pausa sem prazo. Abertura, zoom e arraste da panorâmica não suspendem movimentos.
+- Intenções manuais válidas suspendem movimentos automáticos no controlador do dispositivo; após parada confirmada inicia-se prazo de 120 segundos. Novos destinos renovam o prazo e conclusões antigas não alteram a suspensão atual.
+- Detecção permanece ativa. A retomada considera interesse ainda válido ou retorna ao repouso, respeitando falhas, manutenção e recuperação física pendente.
+- Suspensão e revisão persistem no servidor; contagem em execução usa relógio monotônico. O estado é compartilhado entre fontes do mesmo dispositivo e abas, com rejeição de ações desatualizadas.
+- Validação física e limites do ensaio ficam no registro externo da tarefa; testes virtuais não certificam chegada física sob chuva ou perda de localização.
+
+## Confiabilidade da atenção por eventos — 07/11/2026
+
+- Diagnósticos da navegação passam a ser arquivados por comando, com vínculo à referência, tempos de entrada, sondagem, aproximação e verificação disponíveis no traço existente. A rotação das oito operações recentes não elimina esses arquivos. Resultado anterior não certifica comando novo.
+- Ocupação por outro controlador adia a aquisição, sem disputar controle, consumir cota de movimentos ou entrar em falha permanente. Ao liberar, somente eventos ainda atuais são elegíveis. Falhas de transporte, parada e recuperação não recebem essa retomada automática.
+- O consumidor conserva a causa e os tempos da confirmação de parada. Perda explícita de observação na própria câmera durante aquisição de um destino fixo pode preservar interesse regional até o limite de estabilização; após chegada comprovada aplica-se a espera configurada. Isso não comprova presença do objeto nem reúne identificadores distintos. Saída pelas bordas, movimento observado e encerramento de origem ambíguo mantêm o comportamento anterior.
+- Etapa, tipo e código disponível da falha acompanham os registros de aquisição, retorno e chegada. Exceções sem código permanecem identificadas como desconhecidas.
+- Verificação virtual: 1.957 testes aprovados, incluindo disputa, expiração, preempção, pausa, prazo limitado e persistência além da rotação. O perfil continua pausado e o pipeline desativado. Esta alteração não foi carregada no servidor nem validada fisicamente; ganho de tempo e continuidade em ocorrências naturais permanecem pendentes.
+
+## Sondagem curta e retomada da atenção — 08/11/2026
+
+- Uma duração curta previamente medida pode ser reutilizada no sentido já escolhido pelo navegador, inclusive o sentido padrão quando não há votos suficientes para orientar a sondagem. O registro não escolhe sentido, não fornece ganho nem amplia capacidade; permanecem as restrições de idade, região, proximidade e duração.
+- O retorno inicial excedeu o prazo total de navegação durante identificação vertical. A recuperação posterior confirmou o repouso e a parada; os trajetos e estados iniciais são diferentes, portanto não constituem comparação de desempenho.
+- Correção carregada, atenção e pipeline da campanha retomados com as regras anteriores. A relação experimental pessoa–carro foi compilada e validada em replay; sua aplicação e a mudança do prazo total continuam pendentes de confirmação específica.
+- Passaram 1.068 testes direcionados e sete cenários de replay dos operadores. Ganho de tempo em sondagens, detecção natural da relação e cobertura integral permanecem sem comprovação. Evidências e estado corrente estão no diretório externo da campanha `ensaio-diurno-20261108/recuperacao-e-relacoes`.
+
+### 10/11/2026 — escolha da aproximação nativa
+
+A seleção compartilhada passa a preferir a referência nativa qualificada mais próxima do alvo sem exigir redução de 50% ou ganho de 2 graus. Mantém margem angular equivalente a um pixel de análise e evita recall quando a posição atual já está dentro da tolerância final. Parada, validade da referência e comprovação visual da chegada permanecem obrigatórias. Validação: 1226 testes de navegação/referências/atenção passaram; retorno físico observado com parada confirmada. O ganho de tempo em aproximações pequenas permanece em avaliação; isso não certifica cobertura da panorâmica.

@@ -366,3 +366,82 @@ def test_out_of_order_track_does_not_replace_latest_evidence_but_new_clock_is_no
         assert emitted[0].payload['frame_ts'] == 1
         assert emitted[0].payload['capture_evidence']['generation'] == 2
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["border", "interior", "crop", "padded", "moving", "epoch", "capture", "source", "missing_pose", "missing_geometry", "same_frame", "disconnect"])
+def test_disappearance_cause_requires_original_image_and_unchanged_stopped_camera(case):
+    from copy import deepcopy
+    import numpy as np
+    from toposync.runtime.pipelines import Artifact
+    from toposync.runtime.pipelines.image_geometry import image_geometry
+
+    async def scenario():
+        runtime = _runtime({"close_after_seconds": 2})
+        box = (0., .2, .2, .6) if case in {"border", "crop"} else (.4, .2, .6, .6)
+        first = _packet(1000., [_track("one", bbox01=box)])
+        capture = {"capture_instance": "decoder", "generation": 1, "sequence": 1, "published_at": 1000.}
+        first.payload.update(source={"device_id": "camera", "source_id": "wide"}, capture_evidence=capture,
+            pan_tilt_zoom_state={"geometry_safe": True, "motion_state": "stable", "motion_epoch": 4})
+        geometry = image_geometry(101, 101, capture)
+        if case == "crop":
+            geometry.update(source_size=[201, 101], to_source=[[1, 0, 50], [0, 1, 0], [0, 0, 1]])
+        if case == "padded":
+            geometry["valid_domains"] = [{"size": [101, 101], "matrix": [[1, 0, -80], [0, 1, 0], [0, 0, 1]]}]
+        first.artifacts["main"] = Artifact("main", np.zeros((101, 101, 3), np.uint8),
+            metadata={} if case == "missing_geometry" else {"image_geometry": geometry})
+        if case == "missing_pose":
+            first.payload.pop("pan_tilt_zoom_state")
+        opened = (await runtime.process_packet(first, None))[0]
+        final = _packet(1004., [])
+        final.payload.update(deepcopy({key: first.payload[key] for key in ("source", "capture_evidence", "pan_tilt_zoom_state") if key in first.payload}))
+        final.payload["capture_evidence"].update(sequence=2, published_at=1004.)
+        if case == "moving":
+            final.payload["pan_tilt_zoom_state"].update(geometry_safe=False, motion_state="moving")
+        if case == "epoch":
+            final.payload["pan_tilt_zoom_state"]["motion_epoch"] += 1
+        if case == "capture":
+            final.payload["capture_evidence"]["generation"] += 1
+        if case == "source":
+            final.payload["source"]["source_id"] = "zoom"
+        if case == "same_frame":
+            final.payload["capture_evidence"] = capture
+        closed = (runtime.close_stream(final) if case == "disconnect" else await runtime.process_packet(final, None))[0]
+        ending = closed.payload["event_end"]
+        assert ending["event_id"] == opened.payload["event_id"]
+        assert ending["cause"] == (case if case in {"border", "interior"} else "unknown")
+        assert ending["unobserved_seconds"] == (0 if case == "disconnect" else 4.)
+        assert closed.artifacts == {} and closed.payload["capture_evidence"] == capture
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_detector_and_stationary_queues_preserve_total_absence_once(monkeypatch, idle):
+    from dataclasses import replace
+    from toposync.runtime.pipelines.operators_core import StationaryEventRuntime
+    clock = [1000.]
+    monkeypatch.setattr("toposync_ext_vision.processing.tasks.event_assembler.time.time", lambda: clock[0])
+    monkeypatch.setattr("toposync_ext_vision.processing.tasks.event_assembler.time.monotonic", lambda: clock[0])
+
+    async def scenario():
+        detector = _runtime({"default_interval_seconds": 0, "close_after_seconds": 2})
+        stationary = StationaryEventRuntime({"min_stationary_seconds": 1, "min_valid_samples": 2})
+        for now in (1000., 1001.):
+            clock[0] = now
+            frame = _packet(now, [_track("one", world_anchor={"x": 1, "z": 1})])
+            for observed in await detector.process_packet(frame, None):
+                observed.payload.update(world={"x": 1, "z": 1}, velocity={"valid": True, "stopped": True, "speed_mps": 0})
+                condition = await stationary.process_packet(observed, None)
+        assert condition[0].lifecycle == Lifecycle.OPEN
+        clock[0] = 1010.
+        missing = replace(_packet(1005., []), created_at=1005.)
+        if idle:
+            missing.metadata["vision_track_idle_flush"] = True
+        closed = (await detector.process_packet(missing, None))[0]
+        assert closed.payload["event_end"]["unobserved_seconds"] == (9. if idle else 4.)
+        assert closed.created_at == (1010. if idle else 1005.)
+        clock[0] = 1013.
+        forwarded = (await stationary.process_packet(closed, None))[0]
+        assert forwarded.payload["event_end"] == closed.payload["event_end"]
+        remaining = 20. - forwarded.payload["event_end"]["unobserved_seconds"] - (clock[0] - forwarded.created_at)
+        assert remaining == 8., "Detector and both queues count once from the last observation at 1001"
+    asyncio.run(scenario())

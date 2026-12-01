@@ -319,9 +319,10 @@ export function FilterConfigCard({ config, steps, index, operatorsById, onUpdate
 
       {presetSelected.value === "" ? (
         <>
-          <label className="pipelinesLabel">
+          <div className="pipelinesLabel">
             <span>{t("core.ui.pipelines.panels.filter.expression")}</span>
             <FilterExpressionEditor
+              ariaLabel={t("core.ui.pipelines.panels.filter.expression")}
               value={expression}
               artifactSuggestions={packetArtifactSuggestions}
               payloadPathSuggestions={upstreamContext.payloadPathSuggestions}
@@ -330,7 +331,7 @@ export function FilterConfigCard({ config, steps, index, operatorsById, onUpdate
                 onUpdateConfig((prev) => ({ ...prev, expression: nextValue }));
               }}
             />
-          </label>
+          </div>
           <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.filter.expression_hint")}</div>
         </>
       ) : presetSelected.value === "object_category_in" || presetSelected.value === "object_category_not_in" ? (

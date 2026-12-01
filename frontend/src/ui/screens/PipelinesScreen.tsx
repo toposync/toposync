@@ -787,30 +787,32 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   }, [pipelineStats]);
 
   const pipelineStorageLimitBytes = useMemo(() => {
-    if (!draft || !isRecord(draft.graph) || !isRecord((draft.graph as any).limits)) return null;
-    const value = Number(((draft.graph as any).limits as Record<string, unknown>).storage_max_bytes ?? 0);
+    if (!isRecord(topologyGraph) || !isRecord(topologyGraph.limits)) return null;
+    const value = Number(topologyGraph.limits.storage_max_bytes ?? 0);
     if (!Number.isFinite(value) || value <= 0) return null;
     return Math.round(value);
-  }, [draft?.graph]);
+  }, [topologyGraph]);
 
   const updatePipelineStorageLimitBytes = useCallback((value: number | null) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      const graph = isRecord(prev.graph) ? { ...prev.graph } : emptyGraph();
-      const limits = isRecord((graph as any).limits) ? { ...((graph as any).limits as Record<string, unknown>) } : {};
-      if (value && Number.isFinite(value) && value > 0) {
-        limits.storage_max_bytes = Math.round(value);
-      } else {
-        delete limits.storage_max_bytes;
-      }
-      if (Object.keys(limits).length > 0) {
-        graph.limits = limits;
-      } else {
-        delete graph.limits;
-      }
-      return { ...prev, graph };
-    });
-  }, []);
+    if (!isRecord(topologyGraph)) return;
+    const graph = { ...topologyGraph };
+    const limits = isRecord(graph.limits) ? { ...graph.limits } : {};
+    if (value && Number.isFinite(value) && value > 0) {
+      limits.storage_max_bytes = Math.round(value);
+    } else {
+      delete limits.storage_max_bytes;
+    }
+    if (Object.keys(limits).length > 0) {
+      graph.limits = limits;
+    } else {
+      delete graph.limits;
+    }
+    if (mode === "json") {
+      applyTopologyGraphChange(graph);
+    } else {
+      setDraft((prev) => prev ? { ...prev, graph } : prev);
+    }
+  }, [applyTopologyGraphChange, mode, topologyGraph]);
 
   const openTelemetryFieldInspector = useCallback((request: TelemetryFieldInspectorRequest) => {
     setTelemetryFieldInspector(request);
@@ -1135,7 +1137,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   <div className="cardBody">{error}</div>
                 </div>
               ) : null}
-              <PipelineTelemetryOverviewCard aggregate pipelineName={null} steps={[]} availablePipelines={aggregatePipelineOptions} />
+              <PipelineTelemetryOverviewCard operators={operators} aggregate pipelineName={null} steps={[]} availablePipelines={aggregatePipelineOptions} />
             </>
           ) : loading ? (
             <div className="card">
@@ -1413,6 +1415,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   </div>
 
                   <PipelineTelemetryOverviewCard
+                    operators={operators}
                     pipelineName={draft?.name ?? null}
                     steps={interactiveSteps}
                     externalRefreshNonce={telemetryResetNonce}

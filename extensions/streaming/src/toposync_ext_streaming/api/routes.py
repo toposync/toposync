@@ -52,7 +52,7 @@ from ..streaming.ingest_auth import (
     REDACTED_PASSWORD,
     redact_ingest_secret,
 )
-from ..streaming.jsmpeg_manager import JsmpegSessionManager
+from ..streaming.jsmpeg_manager import JsmpegSessionManager, normalize_jsmpeg_dimensions
 from ..streaming.mediamtx_api_client import MediaMtxApiClient
 from ..streaming.mediamtx_config import MediaMTXPathAuth, normalize_path_slug
 from ..streaming.mediamtx_binary import extract_mediamtx_binary, find_installed_mediamtx_binary
@@ -2126,6 +2126,16 @@ def _signed_proxy_output_url(
         ttl_seconds=ttl_seconds,
     )
     proxy_url = _mse_proxy_url if transport == "mse" else _jsmpeg_proxy_url
+    if transport == "jsmpeg":
+        dimensions = normalize_jsmpeg_dimensions(
+            output_width=output.resolution.width if output.resolution else None,
+            output_height=output.resolution.height if output.resolution else None,
+            max_width=settings.engine.jsmpeg.max_width,
+            max_height=settings.engine.jsmpeg.max_height,
+        )
+        # The canvas decoder receives the constrained raster, not the HLS resolution.
+        output = TransmissionOutput.model_validate({**output.model_dump(mode="python"),
+            "resolution": {"width": dimensions.width, "height": dimensions.height}})
     return _transmission_output_url(
         output=output,
         protocol=transport,

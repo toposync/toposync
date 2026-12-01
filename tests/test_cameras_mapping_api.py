@@ -602,7 +602,11 @@ def test_camera_ptz_routes_forward_to_services(
             assert preset_token == "home"
             return {"ok": True}
 
+        status_calls = []
+        snapshot_refreshes = []
+
         async def get_status(*, camera_id: str, camera_source_id: str | None = None):
+            status_calls.append(camera_id)
             assert camera_id == "cam1"
             assert camera_source_id is None
             return {
@@ -649,15 +653,15 @@ def test_camera_ptz_routes_forward_to_services(
         async def control_snapshot(**kwargs):
             assert kwargs["camera_id"] == "cam1"
             assert kwargs["source_id"] is None
-            assert kwargs["refresh_physical"] in {True, False}
+            snapshot_refreshes.append(kwargs["refresh_physical"])
             return {
                 "state": "manual_override",
                 "move_status": "IDLE",
                 "motion_state": "stable",
                 "motion_epoch": 9,
-                "last_command_kind": "continuous_move",
+                "last_command": {"kind": "continuous_move", "command_id": "must-not-be-exposed"},
                 "geometry_safe": True,
-                "lease": {"owner_id": "must-not-be-exposed"},
+                "active_lease": {"owner_id": "must-not-be-exposed"},
             }
 
         def assert_submitted_commands() -> None:
@@ -745,7 +749,10 @@ def test_camera_ptz_routes_forward_to_services(
             "geometry_safe": True,
         }
 
+        physical_reads_before = len(status_calls)
         control_status = client.get("/api/cameras/cameras/cam1/ptz/control-status")
+        assert len(status_calls) == physical_reads_before
+        assert snapshot_refreshes == [True, False]
         assert control_status.status_code == 200, control_status.text
         assert control_status.json() == {
             "camera_id": "cam1",

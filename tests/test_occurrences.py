@@ -28,6 +28,47 @@ def contribution(message='open', **changes):
     })
 
 
+def test_external_recording_references_are_durable_scoped_and_immutable(tmp_path):
+    async def scenario():
+        runtime = NotificationsRuntime(data_dir=tmp_path)
+        reference = {'provider': 'com.example.recorder', 'connection_id': 'server',
+                     'resource_id': 'wide', 'timestamp': 999.0, 'time_basis': 'source_publication'}
+        original = contribution(recording_references=[reference])
+        document = await runtime.record_occurrence(original, retention_seconds=60.0)
+        duplicate = await runtime.record_occurrence(original, retention_seconds=60.0)
+        assert duplicate['revision'] == document['revision']
+        # Labels and ordinary updates do not reinterpret an already retained capture.
+        await runtime.record_occurrence(contribution('update', evidence_id='open', lifecycle='UPDATE'), retention_seconds=60.0)
+        await runtime.record_occurrence(contribution('remap', evidence_id='open', lifecycle='UPDATE',
+            recording_references=[{**reference, 'resource_id': 'another'}]), retention_seconds=60.0)
+        await runtime.record_occurrence(contribution('close', lifecycle='CLOSE', observed_at=12.0,
+            camera_id='garage', source_id='zoom', recording_references=[{**reference, 'resource_id': 'zoom', 'timestamp': 1000.0}]),
+            retention_seconds=60.0)
+        saved = NotificationsRuntime(data_dir=tmp_path)
+        readback = await saved.get_occurrence(document['id'], read_filter=lambda _: True)
+        evidence = readback['evidence']
+        assert evidence['open']['recording_references'] == [reference]
+        assert evidence['open']['camera_id'] == 'front'
+        assert evidence['close']['source_id'] == 'zoom'
+        assert evidence['close']['recording_references'][0]['resource_id'] == 'zoom'
+        assert await saved.get_occurrence(document['id'], read_filter=lambda _: False) is None
+        await saved.erase_occurrence(document['id'], expected_revision=readback['revision'])
+        assert await saved.get_occurrence(document['id'], read_filter=lambda _: True) == {
+            'id': document['id'], 'status': 'deleted',
+        }
+    asyncio.run(scenario())
+
+
+def test_external_recording_references_reject_unbounded_or_untyped_data():
+    reference = {'provider': 'com.example.recorder', 'connection_id': 'server',
+                 'resource_id': 'wide', 'timestamp': 999.0, 'time_basis': 'source_publication'}
+    for references in ([{**reference, 'url': 'https://user:secret@recorder'}],
+                       [{**reference, 'timestamp': float('nan')}],
+                       [{**reference, 'time_basis': 'guessed'}], [reference] * 9):
+        with pytest.raises(ValidationError):
+            contribution(recording_references=references)
+
+
 def enrichment(identifier, **changes):
     return Enrichment.model_validate({
         'message_id': 'late-result', 'occurrence_id': identifier,

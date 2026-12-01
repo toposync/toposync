@@ -138,6 +138,7 @@ class OnvifCapabilitiesCatalog:
         result = {"camera_id": context.camera_id, "camera_name": context.camera_name,
                   "queried_at": now, "valid_until": now + 300,
                   "identification": {}, "services": [], "profiles": [], "events": [],
+                  "ptz_nodes": [], "read_only": True, "physical_validation": "not_performed",
                   "sections": {}, "warnings": []}
 
         async def read(section, operation):
@@ -165,16 +166,62 @@ class OnvifCapabilitiesCatalog:
         if addresses:
             media_address, ptz_address = addresses
             if media_address:
+                inventories = {}
                 profiles = await read("profiles", lambda: client.get_profiles(
                     camera_service_address(context.xaddr, media_address)))
                 for profile in (profiles or [])[:32]:
                     row = asdict(profile)
                     row["ptz"] = None
+                    row["ptz_status"] = None
                     if profile.has_ptz and ptz_address:
                         row["ptz"] = await read(f"ptz:{profile.token}", lambda: client.get_ptz_capabilities(
                             camera_service_address(context.xaddr, ptz_address),
                             profile_token=profile.token, configuration_token=profile.ptz_configuration_token))
+                        status = await read(f"ptz_status:{profile.token}", lambda: client.get_ptz_status(
+                            camera_service_address(context.xaddr, ptz_address), profile_token=profile.token))
+                        row["ptz_status"] = asdict(status) if status is not None else None
+                        capabilities = row["ptz"] or {}
+                        if capabilities.get("reasons"):
+                            result["warnings"].append(f"ptz:{profile.token}")
+                        node_token = capabilities.get("node_token")
+                        key = ("node", node_token) if node_token else ("profile", profile.token)
+                        if key not in inventories:
+                            presets = await read(f"presets:{profile.token}", lambda: client.get_ptz_presets(
+                                camera_service_address(context.xaddr, ptz_address), profile_token=profile.token))
+                            maximum = (capabilities.get("presets") or {}).get("maximum_count")
+                            count = len(presets) if presets is not None else None
+                            contradictory = presets is not None and (
+                                len({preset.token for preset in presets}) != count
+                                or maximum is not None and count > maximum
+                            )
+                            inventories[key] = {
+                                "node_token": node_token, "profile_tokens": [], "configuration_tokens": [],
+                                "presets": [asdict(preset) for preset in presets] if presets is not None else None,
+                                "maximum_count": maximum, "used_count": count,
+                                "available_count": maximum - count if maximum is not None and count is not None and not contradictory else None,
+                                "status": "contradictory" if contradictory else "consulted" if presets is not None else "unknown",
+                                "physical_validation": "not_performed",
+                            }
+                        inventory = inventories[key]
+                        inventory["profile_tokens"].append(profile.token)
+                        configuration_token = capabilities.get("configuration_token")
+                        if configuration_token and configuration_token not in inventory["configuration_tokens"]:
+                            inventory["configuration_tokens"].append(configuration_token)
+                        maximum = (capabilities.get("presets") or {}).get("maximum_count")
+                        if maximum is not None and inventory["maximum_count"] is None and inventory["status"] != "contradictory":
+                            inventory["maximum_count"] = maximum
+                            count = inventory["used_count"]
+                            if count is not None:
+                                if count > maximum:
+                                    inventory["status"] = "contradictory"
+                                else:
+                                    inventory["available_count"] = maximum - count
+                        elif maximum is not None and inventory["maximum_count"] != maximum:
+                            inventory.update(status="contradictory", maximum_count=None, available_count=None)
+                        if inventory["status"] == "contradictory":
+                            result["warnings"].append(f"presets:{profile.token}")
                     result["profiles"].append(row)
+                result["ptz_nodes"] = list(inventories.values())
         events = await read("events", lambda: self._event_manager.list_descriptors(
             context.camera_id, refresh=refresh))
         if events:

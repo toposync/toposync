@@ -484,29 +484,6 @@ function sourcePanoramaPath(cameraId: string, sourceId: string): string {
   return `/api/cameras/cameras/${encodeURIComponent(cameraId)}/sources/${encodeURIComponent(sourceId)}/panorama`;
 }
 
-export type PanoramaNativeReference = {
-  id: string;
-  status: "queued" | "preparing" | "stopping" | "ready" | "unverified";
-  physical_state: string;
-  cleanup_confirmed: boolean;
-};
-
-function nativeReferencePath(cameraId: string): string {
-  return `/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/native-reference`;
-}
-
-export function fetchPanoramaNativeReferences(cameraId: string, sourceId: string, artifactId: string, revision: number, signal?: AbortSignal): Promise<{ references: PanoramaNativeReference[] }> {
-  const query = new URLSearchParams({ source_id: sourceId, artifact_id: artifactId, revision: String(revision) });
-  return requestSourcePanorama(`${nativeReferencePath(cameraId)}?${query}`, { signal });
-}
-
-export function operatePanoramaNativeReference(cameraId: string, sourceId: string, artifactId: string, revision: number, preparationId: string, action: "prepare" | "stop" | "remove"): Promise<{ id: string; status: string }> {
-  return requestPanorama(`${nativeReferencePath(cameraId)}${action === "stop" ? "/stop" : ""}`, {
-    method: action === "remove" ? "DELETE" : "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ source_id: sourceId, artifact_id: artifactId, revision, preparation_id: preparationId }),
-  }, action === "prepare" ? 85_000 : 20_000);
-}
-
 export function fetchCameraSourcePanorama(cameraId: string, sourceId: string, signal?: AbortSignal): Promise<import("../types").CameraSourcePanorama> {
   return requestSourcePanorama(sourcePanoramaPath(cameraId, sourceId), { signal });
 }
@@ -515,9 +492,9 @@ export function finalizeCameraSourcePanoramaReplacement(cameraId: string, source
   return requestSourcePanorama(`${sourcePanoramaPath(cameraId, sourceId)}/finalize`, { method: "POST", signal, ...(selection ? { headers: { "content-type": "application/json" }, body: JSON.stringify(selection) } : {}) });
 }
 
-export async function createCameraSourcePanorama(cameraId: string, sourceId: string, idempotencyKey: string, operation: "capture" | "capture_static" = "capture"): Promise<import("../types").CameraSourcePanoramaJob> {
+export async function createCameraSourcePanorama(cameraId: string, sourceId: string, idempotencyKey: string, operation: "capture" | "capture_static" = "capture", recognizePresets = true): Promise<import("../types").CameraSourcePanoramaJob> {
   const result = await requestSourcePanorama<{ job: import("../types").CameraSourcePanoramaJob }>(`${sourcePanoramaPath(cameraId, sourceId)}/jobs`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey, operation }),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey, operation, recognize_presets: recognizePresets }),
   });
   return result.job;
 }
@@ -538,6 +515,78 @@ export async function saveCameraSourcePanoramaCrop(cameraId: string, sourceId: s
     body: JSON.stringify({ artifact_id: artifactId, expected_revision: expectedRevision, crop }),
   });
   return result.artifact;
+}
+
+export type CameraNavigationPointDraftRequest = {
+  artifact_id: string;
+  revision: number;
+  expected_revision: number;
+  crop: import("../types").CameraSourcePanoramaCrop;
+  points: import("../types").CameraNavigationPointInput[];
+};
+export type CameraNavigationPointApplicationRequest = {
+  artifact_id: string;
+  revision: number;
+  expected_revision: number;
+  expected_crop_revision: number;
+  idempotency_key: string;
+};
+export type CameraNavigationPointJobRequest = {
+  artifact_id: string;
+  revision: number;
+  expected_revision: number;
+  idempotency_key: string;
+  kind: "recognize" | "prepare";
+  point_ids: string[];
+};
+export type CameraNavigationPointJobResponse = { job: import("../types").CameraNavigationPointJob; revision: number };
+export type CameraNavigationPointApplicationResponse = {
+  catalog: import("../types").CameraNavigationPoints;
+  artifact: import("../types").CameraSourcePanoramaArtifact;
+  application: import("../types").CameraNavigationPointApplication;
+};
+
+function navigationPointsPath(cameraId: string, sourceId: string): string {
+  return `${sourcePanoramaPath(cameraId, sourceId)}/points`;
+}
+
+export function fetchCameraNavigationPoints(cameraId: string, sourceId: string, artifactId: string, revision: number, refresh: boolean, signal?: AbortSignal): Promise<import("../types").CameraNavigationPoints> {
+  const query = new URLSearchParams({ artifact_id: artifactId, revision: String(revision), refresh: String(refresh) });
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}?${query}`, { signal });
+}
+
+export function saveCameraNavigationPointDraft(cameraId: string, sourceId: string, body: CameraNavigationPointDraftRequest): Promise<import("../types").CameraNavigationPoints> {
+  return requestSourcePanorama(navigationPointsPath(cameraId, sourceId), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+export function deleteCameraNavigationPoints(cameraId: string, sourceId: string, body: {
+  artifact_id: string; revision: number; expected_revision: number; point_ids: string[]; delete_camera_presets: true;
+}): Promise<{ catalog: import("../types").CameraNavigationPoints; removed_ids: string[]; failures: Array<{ point_id: string; error: string }> }> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/delete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+export function applyCameraNavigationPointDraft(cameraId: string, sourceId: string, body: CameraNavigationPointApplicationRequest): Promise<CameraNavigationPointApplicationResponse> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/apply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+export function createCameraNavigationPointJob(cameraId: string, sourceId: string, body: CameraNavigationPointJobRequest): Promise<CameraNavigationPointJobResponse> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/jobs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+export function fetchCameraNavigationPointJob(cameraId: string, sourceId: string, jobId: string, signal?: AbortSignal): Promise<CameraNavigationPointJobResponse> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/jobs/${encodeURIComponent(jobId)}`, { signal });
+}
+
+export function operateCameraNavigationPointJob(cameraId: string, sourceId: string, jobId: string, action: "stop" | "resume", revision?: number, pointIds?: string[]): Promise<CameraNavigationPointJobResponse> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/jobs/${encodeURIComponent(jobId)}/${action}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(action === "resume" ? { expected_revision: revision, point_ids: pointIds } : {}),
+  });
+}
+
+export function stopCameraNavigationPointRequest(cameraId: string, sourceId: string, idempotencyKey: string): Promise<{ job: CameraNavigationPointJobResponse["job"] | null; revision: number; cancelled: boolean }> {
+  return requestSourcePanorama(`${navigationPointsPath(cameraId, sourceId)}/jobs/stop-request`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey }),
+  });
 }
 
 export async function fetchCameraOnvifCapabilities(cameraId: string, refresh = false, signal?: AbortSignal): Promise<import("../types").CameraOnvifCapabilities> {

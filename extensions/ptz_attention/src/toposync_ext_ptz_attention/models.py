@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import json
 import re
 import uuid
 from typing import Any, Literal
@@ -121,12 +122,24 @@ class EventPolicy(StrictModel):
         return value
 
 
+class CampaignCommandBudget(StrictModel):
+    maximum_commands: int = Field(strict=True, ge=2, le=4096)
+    return_commands_reserved: int = Field(strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def _reserve(self) -> "CampaignCommandBudget":
+        if self.return_commands_reserved >= self.maximum_commands:
+            raise ValueError("return reserve must be smaller than the campaign command limit")
+        return self
+
+
 class AttentionProfile(StrictModel):
     id: str
     name: str
     mode: AttentionMode = "disabled"
     resume_mode: ResumableMode | None = None
     campaign_ends_at: float | None = Field(default=None, gt=0, le=253402300799)
+    campaign_command_budget: CampaignCommandBudget | None = None
     camera_id: str
     source_id: str = ""
     ptz_device_id: str
@@ -139,10 +152,13 @@ class AttentionProfile(StrictModel):
     home_view_id: str = ""
     eligible_view_ids: list[str] = Field(default_factory=list)
     event_policies: list[EventPolicy] = Field(default_factory=list)
+    equal_priority_policy: Literal["keep_current", "newest_confirmed"] = "newest_confirmed"
     candidate_confirm_seconds: float = Field(default=0.5, ge=0.0, le=60.0)
     min_focus_seconds: float = Field(default=10.0, ge=0.0, le=3600.0)
     max_focus_seconds: float = Field(default=120.0, gt=0.0, le=7200.0)
     close_grace_seconds: float = Field(default=5.0, ge=0.0, le=3600.0)
+    border_grace_seconds: float = Field(default=3.0, ge=0.0, le=3600.0)
+    interior_grace_seconds: float = Field(default=12.0, ge=0.0, le=3600.0)
     cooldown_seconds: float = Field(default=10.0, ge=0.0, le=3600.0)
     stale_timeout_seconds: float = Field(default=12.0, ge=0.5, le=3600.0)
     settle_timeout_seconds: float = Field(default=8.0, ge=0.5, le=120.0)
@@ -211,6 +227,10 @@ class AttentionProfile(StrictModel):
     @model_validator(mode="after")
     def _mode_contract(self) -> "AttentionProfile":
         effective_mode = self.resume_mode if self.mode == "paused" else self.mode
+        if self.campaign_command_budget is not None and (
+            self.campaign_ends_at is None or not self.panorama_element_id
+        ):
+            raise ValueError("campaign command budget requires a deadline and panoramic navigation")
         if self.panorama_element_id:
             if not self.source_id or not self.composition_id or self.home_target is None:
                 raise ValueError("panorama attention requires source, composition and home target")
@@ -349,6 +369,8 @@ class AttentionIntent(StrictModel):
     lifecycle: IntentLifecycle
     priority: int = Field(default=0, ge=-1000, le=1000)
     hold_after_close_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    close_cause: Literal["border", "interior", "unknown"] = "unknown"
+    unobserved_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     target: AttentionTarget | None = None
     preferred_view_id: str = ""
     event_at: float
@@ -357,6 +379,22 @@ class AttentionIntent(StrictModel):
     framing_observation: FramingObservation | None = None
     group_framing: GroupFramingEstimate | None = None
     group_member_event_ids: tuple[str, ...] | None = None
+    target_member_event_id: str = Field(default="", max_length=512)
+    event_evidence: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("event_evidence", mode="before")
+    @classmethod
+    def _bounded_event_evidence(cls, value):
+        if not isinstance(value, dict):
+            return {}
+        try:
+            encoded = json.dumps({key: value[key] for key in (
+                "member_decisions", "matched_member_event_ids", "matched_members", "distance_quality",
+                "coordinate_space", "distance", "dwell_seconds", "stationary_event", "observer_camera_id")
+                if key in value}, allow_nan=False)
+            return json.loads(encoded) if len(encoded.encode()) <= 8192 else {}
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return {}
 
     @field_validator("group_member_event_ids")
     @classmethod
@@ -379,6 +417,7 @@ class AttentionIntent(StrictModel):
         "pipeline_name",
         "node_id",
         "preferred_view_id",
+        "target_member_event_id",
         mode="before",
     )
     @classmethod
@@ -478,7 +517,9 @@ class PtzAttentionRequestConfig(StrictModel):
     source_id: str = ""
     composition_id: str = ""
     priority: int = Field(default=0, ge=-1000, le=1000)
-    hold_after_close_seconds: float = Field(default=8.0, ge=0.0, le=3600.0)
+    hold_after_close_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    hold_after_border_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    hold_after_interior_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
     native_tracking_disabled_confirmed: bool = False
     event_type: str = ""
     event_type_field: str = "payload.event_type"
@@ -486,6 +527,7 @@ class PtzAttentionRequestConfig(StrictModel):
     world_envelope_field: str = "payload.world_envelope"
     world_anchor_field: str = "payload.world_anchor"
     bbox01_field: str = "payload.subject.bbox01"
+    target_member_role: str = Field(default="", max_length=128)
     preferred_view_id_field: str = "payload.ptz_attention.preferred_view_id"
 
     @field_validator("profile_id", "camera_id", "source_id", "composition_id", mode="before")
@@ -493,7 +535,7 @@ class PtzAttentionRequestConfig(StrictModel):
     def _profile_id(cls, value: Any) -> str:
         return str(value or "").strip()
 
-    @field_validator("event_type", mode="before")
+    @field_validator("event_type", "target_member_role", mode="before")
     @classmethod
     def _event_type(cls, value: Any) -> str:
         return str(value or "").strip()
@@ -547,6 +589,7 @@ class DecisionRecord(StrictModel):
 
 
 class DeviceStatus(StrictModel):
+    campaign_command_budget: dict[str, Any] | None = None
     campaign_expired: bool = False
     campaign_finishing: bool = False
     follow_view_updates: bool = False

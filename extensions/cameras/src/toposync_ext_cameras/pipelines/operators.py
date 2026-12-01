@@ -266,6 +266,11 @@ def _motion_gate_expression_hints() -> list[Any]:
             description="Normalized motion bounding boxes.",
         ),
         payload_path_hint(
+            "payload.motion.bboxes_truncated",
+            value_type="boolean",
+            description="Whether the motion region limit discarded additional regions.",
+        ),
+        payload_path_hint(
             "payload.motion.latency_ms",
             value_type="number",
             description="Motion detector latency in milliseconds.",
@@ -2470,6 +2475,7 @@ class MotionGateRuntime(TransformOperatorRuntime):
             "active": bool(motion.active),
             "score": float(motion.score),
             "bboxes01": [list(bbox) for bbox in motion.bboxes01],
+            "bboxes_truncated": motion.bboxes_truncated,
             "latency_ms": float(motion.last_latency_ms),
             "fps": float(motion.fps),
             "hold_active": now <= hold_until,
@@ -3673,6 +3679,7 @@ def register_camera_pipeline_operators(registry: OperatorRegistry) -> None:
     )
     registry.register_operator(
         operator_id="camera.onvif_state_gate",
+        telemetry_metrics=[{"id": "onvif.gate_open", "label": "ONVIF condition", "labels": {"pt-BR": "Condição ONVIF"}}],
         description="ONVIF observation window maintained by a property state or a declared occurrence.",
         config_model=OnvifStateGateConfig,
         inputs=[],
@@ -3760,6 +3767,7 @@ def register_camera_pipeline_operators(registry: OperatorRegistry) -> None:
     )
     registry.register_operator(
         operator_id="camera.motion_gate",
+        telemetry_metrics=[{"id": "motion.score", "label": "Motion score", "labels": {"pt-BR": "Índice de movimento"}}],
         description="Motion gate with hold/debounce behavior that does not close events by default.",
         config_model=MotionGateConfig,
         inputs=[{"name": "in", "required": True}],
@@ -3778,6 +3786,7 @@ def register_camera_pipeline_operators(registry: OperatorRegistry) -> None:
     )
     registry.register_operator(
         operator_id="camera.motion_bgsub_adaptive",
+        telemetry_metrics=[{"id": "motion.score", "label": "Motion score", "labels": {"pt-BR": "Índice de movimento"}}],
         description="Adaptive background-subtraction motion detector with boolean filtering.",
         config_model=MotionBgSubAdaptiveConfig,
         inputs=[{"name": "in", "required": True}],
@@ -3799,6 +3808,7 @@ def register_camera_pipeline_operators(registry: OperatorRegistry) -> None:
     )
     registry.register_operator(
         operator_id="camera.motion_sample_bg",
+        telemetry_metrics=[{"id": "motion.score", "label": "Motion score", "labels": {"pt-BR": "Índice de movimento"}}],
         description="Sample-based PBAS-lite motion detector with boolean filtering.",
         config_model=MotionSampleBgConfig,
         inputs=[{"name": "in", "required": True}],

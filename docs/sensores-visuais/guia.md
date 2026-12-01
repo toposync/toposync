@@ -156,6 +156,30 @@ cobertura parcial ou localização recusada não produz classificação negativa
 Ao retornar, novas observações precisam confirmar. Ter geometria válida não prova
 que o alvo está visível: oclusão, reflexo e saturação precisam de exemplos e ensaios.
 
+### Quando alguém encobre o alvo
+
+A comparação local atual pode confirmar uma classe mesmo com uma pessoa encobrindo
+o alvo. Ela compara aparência; não contém um detector validado de oclusão. Aumentar
+o recorte também não garante melhora: ensaios exploratórios encontraram rejeição
+de um estado visível e confirmação indevida de um alvo encoberto após ampliar a região.
+Esses ensaios ainda não qualificam o recurso para uso complementar em alarmes.
+
+Quando a análise identifica explicitamente que o alvo não está observável, o estado
+fica desconhecido sem esperar confirmação de outra classe. Isso depende de reconhecer
+a oclusão corretamente. Reduzir a retenção durante dúvida retira antes o valor antigo,
+mas não corrige uma classificação indevida com escore alto e pode aumentar períodos
+sem estado. Meça tanto erros quanto tempo observável com classe confirmada.
+
+Uma caixa de pessoa sobre o recorte não prova que a informação necessária ficou
+encoberta. Não conecte um detector anterior como se isso ativasse uma proteção de
+oclusão: esse sinal ainda não é consumido pelo sensor, e a captura de referências
+recusa esse prefixo. Uma futura integração precisa preservar identidade, geometria
+e frescor da mesma imagem, distinguindo análise omitida de análise sem detecções.
+
+A IA multimodal também pode errar com confiança alta em imagens encobertas. Valide
+seu acerto e tempo de resposta antes de usá-la como contingência; não aumente a idade
+útil da imagem para acomodar demora nem promova respostas diretamente a referências.
+
 ## Revisar sugestões e condições noturnas
 
 Sugestões de IA ficam separadas das referências utilizadas na decisão. Confira a

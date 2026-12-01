@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { i18n } from "../util/i18n";
 import { Icon } from "./Icon";
+import { StoredImageEvidence } from "./StoredImageEvidence";
 import { activateModalFocus, isActiveModalFocus } from "./modalFocus";
 
 export type FullscreenImageViewerItem = {
@@ -182,10 +183,9 @@ export function FullscreenImageViewer({ open, items, index, onIndexChange, onClo
         </button>
 
         <div className="fullscreenImageViewerImageBox">
-          <img
-            className="fullscreenImageViewerImage"
-            src={activeItem.url}
-            alt={activeItem.label || ""}
+          <StoredImageEvidence
+            url={activeItem.url}
+            label={activeItem.label || ""}
             onError={() => onImageError?.(activeItem.url)}
           />
         </div>

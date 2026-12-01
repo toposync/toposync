@@ -47,7 +47,7 @@ The camera source owns the saved panorama; each composition element owns its acc
 
 Acquisition now saves causal movement responses with the final reconstruction geometry. It does not create an extra preset after reconstruction or require manual approach points. A local continuous response candidate only predicts a bounded pulse inside consistent observed support, with fixed optical zoom. Fresh stopped video and the existing independent arrival measurement remain mandatory. Candidate data are not physical qualification; automatic prediction stays disabled until qualified. Without it, the existing visual navigator measures its response live.
 
-Saved approach points are retired from navigation. Their managed resources can still be cleaned up explicitly; foreign camera presets are preserved. Opening settings, inspecting mapping and editing a crop do not move the camera.
+Prepared navigation points complement the saved panorama. Verified camera presets and local absolute positions can shorten a later movement; visual checks still determine where the camera actually arrived. Opening settings, selecting a marker and editing the useful area do not move the camera.
 
 Metric calibration remains a separate resource: a ground mapping does not supply camera height or three-dimensional extrinsics. Existing metric records remain readable. An active panorama also prevents attention from silently selecting an obsolete view preset; the canonical target resolver returns a ray and revision without moving the camera. Attention profiles now select the panorama mapping, an explicit region and return point. Software integration is available in shadow; physical arrival and return require separate qualification. The camera editor can copy existing metric records into `metric_calibrations` without overwriting records or inferring lens/pose data.
 
@@ -112,6 +112,80 @@ the independent checks decide whether it is acceptable.
 Every saved view is bound to its physical `view_id`, source, and image geometry.
 The same role name is not enough: a main, zoom, crop, mirrored stream, or a
 different lens needs its own calibration.
+
+## Prepare navigation points {/* #navigation-points */}
+
+In **Settings → Cameras**, choose the camera and video source. Generate a panorama
+or open the saved one. **Map existing presets after capturing the panorama (may move the camera)**
+adds a physical preparation step after reconstruction; you can defer it.
+Located presets appear as markers on the image. Presets without a confirmed
+location remain in the list, with their result or reason.
+
+A dashed **Estimated position — not verified** marker can appear when previously
+verified points provide enough evidence to relate native camera positions to the
+panorama. It is a location hint; it does not make that preset ready for automatic
+movement. Without sufficient evidence, Toposync keeps the preset in the list
+without placing a marker.
+
+A preset can point outside the photographed region, such as the floor below a
+partial panorama. It can remain unlocated even when the preset itself works.
+Selecting the useful area does not extend photographic coverage. You can keep
+using verified points in the covered region without discarding that panorama.
+
+1. Open **Edit useful area and points**, select the useful area and mark
+   the destinations you want. Selecting an existing marker only shows its details.
+   Names are optional, and local names do not rename presets on the camera.
+2. Use **Save draft** to keep your edits without moving the camera.
+   **Apply configuration** saves the useful area without starting preparation.
+3. Choose **Prepare points** when you want Toposync to move to the pending
+   destinations, check their images and save the requested positions.
+   Follow the current point, phase and individual results; you can leave the
+   screen and return while this server-side work continues.
+4. Review the results. A failed point does not discard verified points or the
+   saved panorama. **Return camera to the starting view** performs recovery
+   without resuming pending points; resuming preparation is a separate action.
+
+To start over, open **Edit useful area and points** and choose **Delete all points…**.
+You can also select an existing point and choose **Delete point**. The confirmation
+shows the number of points and linked camera presets. Confirming deletes those
+presets from the camera too, including ones created in its own app; other apps lose
+those destinations. The panorama and useful area remain available for new points.
+Pause camera automation before deleting presets. If a deletion cannot be confirmed,
+the point remains listed so you can retry; already confirmed deletions are kept.
+Use **Refresh camera presets** first if you have changed presets in another app.
+
+**Time in this run** counts from the latest resumption when you resume an
+interrupted preparation; it excludes the time spent waiting between runs.
+The physical state shown for a finished preparation describes its last verified
+observation, not the camera's current state. If progress updates fail, the camera
+may still be moving; use **Stop preparation** and wait for its confirmed result.
+
+If a new panorama is saved alongside the current one, switch between **Current
+panorama** and **New panorama** to review their points. Mapping the new image
+preserves the current image's verified references. A preparation for another
+panorama or version is identified in its results; select the corresponding image
+before resuming its points. If that image has been replaced, map the presets on
+the current image instead. Stopping and recovering remain available separately.
+
+The available destination types depend on the camera's capabilities:
+
+| Destination | What is saved | Uses a camera preset slot |
+| --- | --- | --- |
+| Preset on the camera | A physical preset, created after visual alignment | Yes |
+| Position saved in Toposync | An observed absolute position and its visual reference | No |
+| Visual point | A visual destination for later alignment | No |
+
+A full preset list does not silently turn a requested preset into a local
+position. An absolute position must be observed and verified; published ONVIF
+coordinates alone do not provide a calibrated conversion from every panorama
+pixel. Even an absolute move may need visual refinement. Cameras with limited
+movement controls may need more time during preparation.
+
+Under **Update panorama and camera points**, **Read camera presets** only updates
+the inventory. **Move camera and map presets** visits existing destinations to
+locate them. Importing presets does not overwrite or delete them. If a read
+fails, the last inventory remains visible as outdated. Changes to the source,
+optics or panorama can require revalidation before a point is used again.
 
 ## Prepare a panorama and review existing mapping {/* #panorama-mapping */}
 

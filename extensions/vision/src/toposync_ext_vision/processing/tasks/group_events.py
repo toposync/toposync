@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from toposync.runtime.pipelines.inspection import frame_reference, inspection_execution
-from toposync.runtime.pipelines.image_geometry import inspection_geometry
-from toposync.runtime.pipelines.images import resolve_image_artifact_for_data
+from toposync.runtime.pipelines.inspection import inspection_execution
+from .image_observation import observe_image
 
 import math
 import time
@@ -22,21 +21,6 @@ from ..contracts import normalize_bbox01
 
 def _normalize_string(value: Any) -> str:
     return str(value or "").strip()
-
-
-def _member_image_observation(packet: Packet) -> dict | None:
-    reference = frame_reference(packet)
-    name, image = resolve_image_artifact_for_data(packet, input_artifact_name=None)
-    shape = getattr(image, "shape", ())
-    artifact = packet.artifacts.get(name)
-    if (reference is None or not reference.get("device_id") or not reference.get("source_id")
-            or reference.get("published_at") is None or artifact is None or len(shape) < 2):
-        return None
-    original = artifact.metadata.get("image_geometry")
-    if not isinstance(original, dict) or original.get("capture_evidence") != packet.payload.get("capture_evidence"):
-        return None
-    geometry = inspection_geometry(original, shape[1], shape[0], reference)
-    return {"frame_reference": reference, "geometry": geometry} if geometry is not None else None
 
 
 def _normalize_label(value: Any) -> str:
@@ -219,6 +203,9 @@ class _MemberState:
     capture_evidence: dict[str, Any] | None = None
     mapping: dict[str, Any] | None = None
     image_observation: dict[str, Any] | None = None
+    stationary_event: dict[str, Any] | None = None
+    world_projection: dict[str, Any] | None = None
+    source_anchor: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -556,6 +543,9 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
                 "frame_ts": member.last_seen_packet_ts,
                 "capture_evidence": dict(member.capture_evidence) if member.capture_evidence else None,
                 "image_observation": deepcopy(member.image_observation),
+                "stationary_event": deepcopy(member.stationary_event),
+                "world_projection": deepcopy(member.world_projection),
+                "source_anchor": deepcopy(member.source_anchor),
             }
             if member.world_anchor:
                 item["world_anchor"] = dict(member.world_anchor)
@@ -652,7 +642,7 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
             payload["world_envelope"] = world_envelope
         members = [member for member in group.members.values() if member.active] or list(group.members.values())
         mappings = [member.mapping for member in members if member.mapping]
-        image_observation = _member_image_observation(source_packet)
+        image_observation = observe_image(source_packet)
         source_mapping = source_packet.payload.get("mapping")
         visual_localization = source_mapping.get("visual_localization") if isinstance(source_mapping, dict) else None
         image_coherent = not terminal and image_observation is not None and all(
@@ -768,7 +758,11 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
                               if isinstance(member.packet.payload.get("capture_evidence"), dict) else None),
             mapping=(deepcopy(member.packet.payload["mapping"])
                      if isinstance(member.packet.payload.get("mapping"), dict) else None),
-            image_observation=_member_image_observation(member.packet),
+            image_observation=observe_image(member.packet),
+            world_projection=deepcopy(member.packet.payload.get("world_projection")),
+            source_anchor=deepcopy(member.subject.get("source_anchor")),
+            stationary_event=(deepcopy(member.packet.payload["stationary_event"])
+                              if isinstance(member.packet.payload.get("stationary_event"), dict) else None),
         )
         self._group_id_by_member_key[self._member_key(member.source_stream_id, member.event_id)] = (
             group.group_event_id

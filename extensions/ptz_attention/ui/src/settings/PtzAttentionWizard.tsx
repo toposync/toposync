@@ -30,10 +30,13 @@ const DEFAULT_PROFILE: AttentionProfile = {
   home_view_id: "",
   eligible_view_ids: [],
   event_policies: [],
+  equal_priority_policy: "newest_confirmed",
   candidate_confirm_seconds: 3,
   min_focus_seconds: 10,
   max_focus_seconds: 120,
   close_grace_seconds: 6,
+  border_grace_seconds: 3,
+  interior_grace_seconds: 12,
   cooldown_seconds: 10,
   stale_timeout_seconds: 18,
   settle_timeout_seconds: 8,
@@ -831,13 +834,26 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
           <small>{t("ext.ptz_attention.campaign.end_help", {}, "Local time. At the deadline, attention stops. An unconfirmed return requires explicit recovery.")}</small>
         </label>
         <label className="ptzAttentionField">
+          <span>{t("ext.ptz_attention.wizard.policy.equal_priority", {}, "When priorities are equal")}</span>
+          <select className="input" value={profile.equal_priority_policy ?? "newest_confirmed"}
+            onChange={event => onChange({ ...profile,
+              equal_priority_policy: event.target.value === "newest_confirmed" ? "newest_confirmed" : "keep_current" })}>
+            <option value="keep_current">{t("ext.ptz_attention.wizard.policy.keep_current", {}, "Keep the current interest")}</option>
+            <option value="newest_confirmed">{t("ext.ptz_attention.wizard.policy.newest_confirmed", {}, "Prefer the newest confirmed occurrence")}</option>
+          </select>
+          <small>{t("ext.ptz_attention.wizard.policy.recency_help", {}, "Waits for confirmation, without waiting for minimum focus. Updates to the same occurrence do not make it newer. Higher priorities still take precedence.")}</small>
+        </label>
+        <label className="ptzAttentionField">
           <span>{t("ext.ptz_attention.wizard.policy.minimum_focus", {}, "Minimum focus")} ({t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")})</span>
           {numberField("min_focus_seconds", profile.min_focus_seconds, 0, 3600, 1)}
         </label>
-        <label className="ptzAttentionField">
-          <span>{t("ext.ptz_attention.wizard.policy.close_grace", {}, "Grace after close")} ({t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")})</span>
-          {numberField("close_grace_seconds", profile.close_grace_seconds, 0, 3600, 1)}
-        </label>
+        {(["border", "interior", "close"] as const).map(cause => {
+          const key = `${cause}_grace_seconds` as const;
+          return <label className="ptzAttentionField" key={key}>
+            <span>{t(`ext.ptz_attention.operator.hold_${cause}`)}</span>
+            {numberField(key, profile[key], 0, 3600, 1)}
+          </label>;
+        })}
       </div>
       <details className="ptzAttentionAdvanced" style={{ marginTop: 14 }}>
         <summary>{t("ext.ptz_attention.wizard.policy.advanced", {}, "Advanced timing and movement limits")}</summary>

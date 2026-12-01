@@ -759,3 +759,47 @@ def test_native_recognition_seeds_original_pixels_and_recovers_after_tracking_lo
             assert len(calls) == 3  # Native and normalized recovery were attempted.
             assert result["status"] == "unlocalized"
             assert "rotation_matrix" not in result
+
+
+@pytest.mark.parametrize("case", ["static", "rotation", "zoom", "concentrated", "permuted", "dimensions", "missing_models", "missing_models_resized"])
+def test_independent_return_comparison_preserves_geometry_and_rejects_wrong_support(case, monkeypatch, tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    lens, current, reference, _ = _correspondences()
+    if case == "static":
+        reference = current.copy()
+    elif case == "zoom":
+        reference = (current - [lens["cx"], lens["cy"]]) * 1.2 + [lens["cx"], lens["cy"]]
+    elif case == "concentrated":
+        keep = (current[:, 0] < 480) & (current[:, 1] > 270)
+        current, reference = current[keep], reference[keep]
+    elif case == "permuted":
+        reference = reference[np.random.default_rng(25).permutation(len(reference))]
+    image = np.zeros((540, 960), np.uint8)
+    original = np.ones_like(image)
+    matching = SimpleNamespace(width=960, height=540,
+        features=lambda pixels: (reference[None] if pixels is original else current[None], None),
+        correspondences=lambda first, second: (first[0][0], second[0][0]))
+    localizer = PanoramaLocalizer.__new__(PanoramaLocalizer)
+    localizer.lens, localizer._lock = lens, threading.RLock()
+    localizer._contextual_matcher = matching if case != "missing_models" else None
+    if case == "missing_models_resized":
+        matching.width = 320
+    localizer.model_directory = tmp_path
+    localizer.references, localizer._anchors = [], {}
+    if case == "dimensions":
+        image = image[:, :800]
+    # Cached orientation must never participate in the original-photo comparison.
+    monkeypatch.setattr(localizer, "locate", lambda *args: pytest.fail("Cached pose is not return evidence"))
+    result = localizer.compare_reference(original, image)
+    assert (result.get("verified") is True) == (case in {"static", "rotation"})
+    if case == "static":
+        assert result["displacement"] < 1e-3
+        assert result["overlap"] > .99
+    elif case == "rotation":
+        assert result["displacement"] > 12
+        assert result["rotation_validation_p95_pixels"] < 1e-4
+        assert result["support_scope"] == "distributed_scene"
+    elif case in {"missing_models", "missing_models_resized"}:
+        assert result["code"] == "contextual_matching_unavailable"

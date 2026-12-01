@@ -18,6 +18,7 @@ class MotionResult:
     last_latency_ms: float
     fps: float
     bboxes01: tuple[tuple[float, float, float, float], ...] = ()
+    bboxes_truncated: bool = False
 
 
 class MotionDetector:
@@ -25,7 +26,7 @@ class MotionDetector:
         self,
         *,
         threshold: float = 0.010,
-        min_blob_area_ratio: float = 0.0006,
+        min_blob_area_ratio: float = 0.0001,
         max_blobs: int = 6,
     ) -> None:
         if cv2 is None:
@@ -115,16 +116,23 @@ class MotionDetector:
         active = score >= self._threshold if self._threshold > 0 else score > 0
 
         bboxes01: tuple[tuple[float, float, float, float], ...] = ()
-        if active:
-            bboxes01 = self._extract_bboxes01(thresh)
+        bboxes_truncated = False
+        # Local inspection must not require motion across a large fraction of a 4K image.
+        if changed:
+            bboxes01, bboxes_truncated = self._extract_bboxes01(thresh)
 
         t1 = time.time()
         self._update_metrics(t0, t1)
-        return MotionResult(score=score, active=active, last_latency_ms=self._last_latency_ms, fps=self._fps, bboxes01=bboxes01)
+        return MotionResult(
+            score=score, active=active, last_latency_ms=self._last_latency_ms, fps=self._fps,
+            bboxes01=bboxes01, bboxes_truncated=bboxes_truncated,
+        )
 
-    def _extract_bboxes01(self, mask: Any) -> tuple[tuple[float, float, float, float], ...]:
+    def _extract_bboxes01(
+        self, mask: Any
+    ) -> tuple[tuple[tuple[float, float, float, float], ...], bool]:
         if cv2 is None:
-            return ()
+            return (), False
         try:
             h, w = mask.shape[:2]
             total = float(max(1, w * h))
@@ -152,22 +160,14 @@ class MotionDetector:
                 boxes.append((x1, y1, x2, y2, float(bw * bh)))
             boxes.sort(key=lambda b: b[4], reverse=True)
             if boxes:
-                return tuple((b[0], b[1], b[2], b[3]) for b in boxes[: self._max_blobs])
+                return (
+                    tuple((b[0], b[1], b[2], b[3]) for b in boxes[: self._max_blobs]),
+                    len(boxes) > self._max_blobs,
+                )
 
-            # Fallback: if contour filtering removed everything, use the global bounding box.
-            nonzero = cv2.findNonZero(mask)
-            if nonzero is None:
-                return ()
-            x, y, bw, bh = cv2.boundingRect(nonzero)
-            x1 = max(0.0, min(1.0, float(x) / float(max(1, w))))
-            y1 = max(0.0, min(1.0, float(y) / float(max(1, h))))
-            x2 = max(0.0, min(1.0, float(x + bw) / float(max(1, w))))
-            y2 = max(0.0, min(1.0, float(y + bh) / float(max(1, h))))
-            if x2 <= x1 or y2 <= y1:
-                return ()
-            return ((x1, y1, x2, y2),)
+            return (), False
         except Exception:
-            return ()
+            return (), False
 
     def _update_metrics(self, start_ts: float, end_ts: float) -> None:
         self._last_latency_ms = (end_ts - start_ts) * 1000.0

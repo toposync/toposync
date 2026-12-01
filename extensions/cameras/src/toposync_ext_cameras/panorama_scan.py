@@ -27,9 +27,16 @@ import numpy as np
 
 from toposync.runtime.pipelines.image_geometry import image_geometry
 
+from .processing.panorama_correspondences import (
+    deterministic_homography,
+    match_frame_correspondences,
+    DISTRIBUTED_CONNECTION_MINIMUM_INLIERS,
+)
 from .panorama_capture import PanoramaCaptureError
 from .processing.panorama_stability import VisualStabilityDetector
 from .panorama_region import acquire_region, region_policy, region_progress, region_resume_error
+
+_deterministic_homography = deterministic_homography
 
 MAX_CAPTURES = 256
 MAX_JOB_SECONDS = 1200.0
@@ -39,6 +46,7 @@ MAX_ATTEMPTS = 3
 FRAME_BUFFER_BYTES = 96 * 1024**2
 ATTEMPT_SECONDS = 12.0
 MAX_RETURN_ATTEMPT_SECONDS = 60.0
+MAXIMUM_RETURN_DISPLACEMENT_PIXELS = 3.0
 DEVICE_ARRIVAL_TOLERANCE = 0.018
 ANALYSIS_WIDTH = 960
 CORRECTION_PRECONDITION_PIXELS = 1.0
@@ -73,7 +81,6 @@ MINIMUM_VISUAL_BAND_RETURN_PULSE_SECONDS = 0.6
 GRID_TARGET_OVERLAP = 0.68
 ABSOLUTE_GRID_VERSION = 3
 MAX_GRID_PILOT_CYCLES_PER_AXIS = 3
-DISTRIBUTED_CONNECTION_MINIMUM_INLIERS = 24
 FULL_PULSE_VISUAL_SUPPORT_INLIERS = 4 * DISTRIBUTED_CONNECTION_MINIMUM_INLIERS
 FULL_PULSE_MINIMUM_FEATURE_RETENTION = 0.8
 
@@ -920,10 +927,6 @@ class _AttemptDiagnostic:
             self.value["capture_instance"] = frame.get("capture_instance")
             self.value["capture_generation"] = frame.get("generation")
             self.value["first_sequence"] = frame.get("sequence")
-            if frame.get("transport_fallback_reason"):
-                self.value["capture_transport_fallback_reason"] = frame[
-                    "transport_fallback_reason"
-                ]
             self.value["physical_timestamp_verified"] = bool(frame.get("physical_timestamp_verified", False))
         code = str(result.get("code", "unknown"))
         counts = self.value["code_counts"]
@@ -945,37 +948,32 @@ class _AttemptDiagnostic:
         self.last_receive, self.last_media, self.last_generation = received, media, generation
         if self.value["kind"] == "movement" and isinstance(frame.get("image"), np.ndarray):
             gray = _gray(frame["image"])
-            encoded_ok, encoded = cv2.imencode(".png", gray, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-            if encoded_ok and self.replay_bytes + encoded.nbytes <= MAX_REPLAY_BYTES and len(self.replay) < 256:
-                evidence = {key: frame["capture_evidence"][key] for key in (
-                    "capture_instance", "generation", "sequence", "published_at",
-                    "received_monotonic", "physical_timestamp_verified", "captured_monotonic",
-                ) if key in (frame.get("capture_evidence") or {})}
-                height, width = frame["image"].shape[:2]
-                geometry = image_geometry(width, height, evidence)
-                horizontal, vertical = width / gray.shape[1], height / gray.shape[0]
-                # Preserve the actual resize, including rounded height and pixel centres.
-                geometry.update(image_size=list(gray.shape[::-1]), to_source=[
-                    [horizontal, 0, (horizontal - 1) / 2],
-                    [0, vertical, (vertical - 1) / 2], [0, 0, 1],
-                ])
-                self.replay.append((encoded, {
-                    "capture_evidence": evidence,
-                    "image_geometry": geometry,
-                    "observed_seconds": now - self.start,
-                    "received_monotonic": received,
-                    "media_time": media,
-                    "sequence": frame.get("sequence"),
-                    "generation": generation,
-                    "physical_timestamp_verified": frame.get("physical_timestamp_verified", False),
-                    "pose": {key: _finite(pose.get(key)) for key in (
-                        "pan", "tilt", "zoom", "native_pan", "native_tilt",
-                    )} if pose else None,
-                    "result": dict(self.value["last_result"]),
-                }))
-                self.replay_bytes += encoded.nbytes
-            else:
-                self.value["replay_truncated"] = True
+            evidence = {key: frame["capture_evidence"][key] for key in (
+                "capture_instance", "generation", "sequence", "published_at",
+                "received_monotonic", "physical_timestamp_verified", "captured_monotonic",
+            ) if key in (frame.get("capture_evidence") or {})}
+            height, width = frame["image"].shape[:2]
+            geometry = image_geometry(width, height, evidence)
+            horizontal, vertical = width / gray.shape[1], height / gray.shape[0]
+            # Preserve the actual resize, including rounded height and pixel centres.
+            geometry.update(image_size=list(gray.shape[::-1]), to_source=[
+                [horizontal, 0, (horizontal - 1) / 2],
+                [0, vertical, (vertical - 1) / 2], [0, 0, 1],
+            ])
+            self.retain_pixels(gray, {
+                "capture_evidence": evidence,
+                "image_geometry": geometry,
+                "observed_seconds": now - self.start,
+                "received_monotonic": received,
+                "media_time": media,
+                "sequence": frame.get("sequence"),
+                "generation": generation,
+                "physical_timestamp_verified": frame.get("physical_timestamp_verified", False),
+                "pose": {key: _finite(pose.get(key)) for key in (
+                    "pan", "tilt", "zoom", "native_pan", "native_tilt",
+                )} if pose else None,
+                "result": dict(self.value["last_result"]),
+            })
         if "samples" in self.value:
             state = result.get("state")
             sample = {
@@ -1007,6 +1005,15 @@ class _AttemptDiagnostic:
                 # Deterministic thinning retains the initial and latest frame.
                 # Elapsed coordinates preserve the resulting uneven intervals.
                 self.value["samples"] = samples[:1] + samples[1:-1:2] + samples[-1:]
+
+    def retain_pixels(self, gray: np.ndarray, record: dict) -> None:
+        """Share bounded, lossless private retention without changing frame telemetry."""
+        encoded_ok, encoded = cv2.imencode(".png", gray, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        if encoded_ok and self.replay_bytes + encoded.nbytes <= MAX_REPLAY_BYTES and len(self.replay) < 256:
+            self.replay.append((encoded, record))
+            self.replay_bytes += encoded.nbytes
+        else:
+            self.value["replay_truncated"] = True
 
     def telemetry(self) -> dict | None:
         if self.value["kind"] != "movement":
@@ -1757,21 +1764,6 @@ def _texture_support(image: np.ndarray) -> dict:
     }
 
 
-def _deterministic_homography(
-    source: np.ndarray, target: np.ndarray
-) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Estimate one reproducible robust model for identical correspondence input."""
-    parameters = cv2.UsacParams()
-    parameters.confidence = 0.999
-    parameters.maxIterations = 10_000
-    parameters.threshold = 2.5
-    parameters.isParallel = False
-    parameters.randomGeneratorState = 0
-    parameters.sampler = cv2.SAMPLING_UNIFORM
-    parameters.score = cv2.SCORE_METHOD_RANSAC
-    parameters.loMethod = cv2.LOCAL_OPTIM_INNER_LO
-    return cv2.findHomography(source, target, parameters)
-
 
 def _correspondence_match(
     first: np.ndarray,
@@ -1819,94 +1811,38 @@ def _correspondence_match(
     source = np.float32([first_keys[match.queryIdx].pt for match in matches])
     target = np.float32([second_keys[match.trainIdx].pt for match in matches])
     height, width = first_gray.shape
-    candidates = []
-    for candidate in range(3):
-        if len(source) < minimum_inliers:
-            return {
-                "verified": False,
-                "code": "correspondences_not_distributed",
-                "model_candidates": candidates,
-            }
-        homography, inliers = _deterministic_homography(source, target)
-        if homography is None or inliers is None or not np.isfinite(homography).all():
-            return {
-                "verified": False,
-                "code": "correspondence_model_failed",
-                "model_candidates": candidates,
-            }
-        inlier_mask = inliers.ravel().astype(bool)
-        support = source[inlier_mask]
-        cells = {(min(3, int(x * 4 / width)), min(2, int(y * 3 / height))) for x, y in support}
-        supported_area = float(cv2.contourArea(cv2.convexHull(support))) if len(support) >= 3 else 0
-        candidates.append(
-            {
-                "inliers": len(support),
-                "occupied_cells": len(cells),
-                "hull_fraction": supported_area / (width * height),
-            }
-        )
-        if (
-            len(support) >= minimum_inliers
-            and len(cells) >= minimum_occupied_cells
-            and supported_area >= width * height * minimum_hull_fraction
-        ):
-            # USAC selects the robust consensus; an ordinary least-squares fit
-            # over that fixed inlier set removes seed-dependent model jitter
-            # and gives static scenes a near-identity transform.
-            refined, _ = cv2.findHomography(
-                source[inlier_mask], target[inlier_mask], method=0
-            )
-            if refined is not None and np.isfinite(refined).all():
-                homography = refined
-            break
-        # A distorted lens can produce a larger, spatially localized consensus
-        # than the useful background. Remove only a spatially rejected consensus
-        # and try at most two more candidates, retaining every original gate.
-        source, target = source[~inlier_mask], target[~inlier_mask]
-    else:
-        return {
-            "verified": False,
-            "code": "correspondences_not_distributed",
-            "model_candidates": candidates,
-        }
-    corners = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
-    transformed = cv2.perspectiveTransform(corners[None], homography)[0]
-    if not cv2.isContourConvex(transformed):
-        return {"verified": False, "code": "correspondence_model_folded"}
-    # OpenCV's convex intersection can lose most of an otherwise identical
-    # polygon when floating-point homography noise puts one corner a few
-    # femtopixels outside the frame. Snap only numerical boundary residue; real
-    # out-of-frame geometry remains untouched.
-    for coordinate, maximum in ((0, width - 1), (1, height - 1)):
-        values = transformed[:, coordinate]
-        values[np.abs(values) <= 1e-3] = 0
-        values[np.abs(values - maximum) <= 1e-3] = maximum
-    intersection, _ = cv2.intersectConvexConvex(corners, transformed)
-    grid = np.float32([[width * x, height * y] for y in (0.2, 0.5, 0.8) for x in (0.2, 0.5, 0.8)])
-    displaced = cv2.perspectiveTransform(grid[None], homography)[0] - grid
-    return {
-        "verified": True,
-        "support_scope": (
-            "localized_command_transition"
-            if localized_command_support
-            else "distributed_scene"
-        ),
-        "source_features": len(first_keys),
-        "target_features": len(second_keys),
-        "inliers": len(support),
-        "model_candidates": candidates,
-        "analysis_size": [width, height],
-        "overlap": float(np.clip(intersection / (width * height), 0, 1)),
-        "shift_x": float(np.median(displaced[:, 0])),
-        "shift_y": float(np.median(displaced[:, 1])),
-        "displacement": float(np.percentile(np.linalg.norm(displaced, axis=1), 95)),
-        "homography": homography.tolist(),
-    }
+    return match_frame_correspondences(
+        source, target, (width, height), minimum_inliers=minimum_inliers,
+        minimum_occupied_cells=minimum_occupied_cells, minimum_hull_fraction=minimum_hull_fraction,
+        localized_command_support=localized_command_support,
+        source_features=len(first_keys), target_features=len(second_keys),
+    )
 
 
 def _match(first: np.ndarray, second: np.ndarray) -> dict[str, Any]:
     """Independent distributed image correspondence for geometry and navigation."""
     return _correspondence_match(first, second, localized_command_support=False)
+
+
+def _return_confirmed(comparison: dict, maximum_error_pixels: float) -> bool:
+    overlap, displacement = _finite(comparison.get("overlap")), _finite(comparison.get("displacement"))
+    return (comparison.get("verified") is True and overlap is not None and overlap >= .85
+            and displacement is not None and 0 <= displacement <= maximum_error_pixels)
+
+
+async def _return_match(scanner: Any, reference: np.ndarray, image: np.ndarray, *, matcher=None) -> dict:
+    """Choose calibrated reference evidence before evaluating the arrival error."""
+    contextual = getattr(scanner, "return_comparator", None)
+    if callable(contextual):
+        try:
+            comparison = await contextual(reference, image)
+        except Exception as error:
+            return {"verified": False, "code": "correspondence_model_failed",
+                    "contextual_failure": type(error).__name__}
+        # Missing optional weights allow native matching; a geometric rejection does not.
+        if comparison.get("code") != "contextual_matching_unavailable":
+            return comparison
+    return await asyncio.to_thread(matcher or _match, reference, image)
 
 
 def _command_match(first: np.ndarray, second: np.ndarray) -> dict[str, Any]:
@@ -2350,6 +2286,7 @@ class _Scan:
         ]
         self.capabilities: dict = {}
         self.last_frame: dict | None = None
+        self.last_movement_observation: dict | None = None
         self.last_pose: dict = {}
         self.saved_return: dict | None = self.checkpoint.get("return")
         self.physical_state = "unknown"
@@ -2383,10 +2320,21 @@ class _Scan:
 
     async def _preserve_replay(self, attempt: _AttemptDiagnostic, *, correction_failed: bool = False) -> None:
         """Persist only after Stop; never put private images in public telemetry."""
-        outcome = "correction-failed" if correction_failed else "accepted" if attempt.value["outcome"] == "capture_stable" else "rejected"
+        outcome = ("target-flow" if attempt.value["kind"] == "target_flow" else
+                   "correction-failed" if correction_failed else
+                   "qualification" if attempt.value.get("qualification_probe") else
+                   "following" if attempt.value.get("following_window_seconds") else
+                   "accepted" if attempt.value["outcome"] == "capture_stable" else "rejected")
+        # Ordinary preparation must not consume the bounded probe evidence quota.
         # Reserve one bounded replay for a failure identified after settling.
-        limit = 1 if correction_failed else MAX_REPLAYS_PER_OUTCOME
+        # Preparation must also leave a diagnostic slot for the first following window.
+        limit = 1 if outcome in {"correction-failed", "following", "target-flow"} else MAX_REPLAYS_PER_OUTCOME
+        if outcome == "target-flow" and (len(attempt.replay) != 2 or attempt.value.get("replay_truncated")):
+            attempt.value["replay_unavailable"] = "target_input_pair_incomplete"
+            return
         if not attempt.replay or len({path.stem for path in self.directory.glob(f"replay-{outcome}-*")}) >= limit:
+            if outcome == "target-flow":
+                attempt.value["replay_unavailable"] = "outcome_quota"
             return
         identifier = f"replay-{outcome}-{uuid.uuid4().hex}"
 
@@ -2403,10 +2351,11 @@ class _Scan:
 
             records = [record for _, record in attempt.replay]
             metadata = {
-                "version": 1, "analysis_width": ANALYSIS_WIDTH,
+                "version": 1, "analysis_width": (records[0]["image_geometry"]["image_size"][0]
+                    if outcome == "target-flow" else ANALYSIS_WIDTH),
                 "started_monotonic": attempt.start,
                 "complete": not attempt.value.get("replay_truncated", False),
-                "scope": "consumed_frames_not_all_decoder_frames",
+                "scope": "target_flow_input_pair" if outcome == "target-flow" else "consumed_frames_not_all_decoder_frames",
                 "attempt": attempt.finish(), "frames": records,
             }
             # PNG bytes in memory do not bound the decoded ZIP_STORED output.
@@ -2416,6 +2365,12 @@ class _Scan:
             retained = []
             try:
                 with self.replay_storage_guard() as available:
+                    if outcome == "target-flow" and available is not None:
+                        required = metadata_reserve + 4096 + sum(
+                            cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE).nbytes + 1024 for encoded, _ in attempt.replay)
+                        if required > available:
+                            attempt.value["replay_unavailable"] = "storage_budget"
+                            return False
                     # Decode one lossless diagnostic at a time, keeping the same NPZ
                     # replay format without a second uncompressed frame collection.
                     # Store without a second compression pass: serialization runs after
@@ -3363,9 +3318,11 @@ class _Scan:
         movement_intent: dict[str, Any] | None = None,
         persist_recovery_return_intent: bool = False,
         connection_recovery_phase: str | None = None,
+        preserve_probe_replay: bool = False,
         attempt_seconds: float = ATTEMPT_SECONDS,
     ) -> dict:
         """Observe the actual movement concurrently with its controller command."""
+        self.last_movement_observation = None
         self._check(budget=not self.returning)
         if observation_guard is not None:
             observation_guard()
@@ -3467,6 +3424,8 @@ class _Scan:
         observation_deadline = attempt_deadline
         detector.reset(now=start)
         diagnostic = _AttemptDiagnostic("movement", total_seconds=attempt_seconds)
+        if preserve_probe_replay:
+            diagnostic.value["qualification_probe"] = True
         diagnostic.value.update(
             movement_id=(transition or {}).get("movement_id"),
             command_kind="absolute"
@@ -3825,6 +3784,7 @@ class _Scan:
         stop_operation: asyncio.Task[bool] | None = None
         pose_time = start - 1
         pose_matches = 0
+        pose_operation = None
         endpoint_probe_attempts = 0
         # Device status is quantized and sometimes leads the motor. This fixed
         # gate only establishes coarse command proximity, never angular accuracy
@@ -3837,6 +3797,47 @@ class _Scan:
             for axis, value in target.items()
         )
         last_result: dict = {}
+
+        async def read_pose():
+            started = time.monotonic()
+            try:
+                return await self._absolute_readback()
+            finally:
+                diagnostic.value["position_readback_seconds"] = time.monotonic() - started
+
+        def poll_pose():
+            nonlocal pose_operation, pose_time, pose_matches
+            if target is None or not operation.done():
+                return
+            if pose_operation is not None and pose_operation.done():
+                self.last_pose = pose_operation.result()
+                pose_operation = None
+                pose_time = time.monotonic()
+                at_target = all(
+                    _finite(self.last_pose.get(axis)) is not None
+                    and abs(self.last_pose[axis] - value) <= DEVICE_ARRIVAL_TOLERANCE
+                    for axis, value in target.items()
+                )
+                diagnostic.value["arrival_delta_device_units"] = {
+                    axis: self.last_pose[axis] - value
+                    if _finite(self.last_pose.get(axis)) is not None else None
+                    for axis, value in target.items()
+                }
+                diagnostic.value["coarse_device_arrival"] = at_target
+                pose_matches = pose_matches + 1 if at_target else 0
+                if at_target:
+                    diagnostic.value.setdefault("first_target_readback_seconds", pose_time - start)
+            if pose_operation is None and time.monotonic() - pose_time >= (.25 if stopped else .15):
+                pose_operation = asyncio.create_task(read_pose())
+
+        async def terminal_readback():
+            nonlocal pose_operation
+            if pose_operation is not None:
+                # Drain transport before a fresh terminal query; cancelling its
+                # coroutine alone may leave a device request running in a thread.
+                await asyncio.shield(pose_operation)
+                pose_operation = None
+            return await self._movement_readback(target=target, diagnostic=diagnostic)
 
         def deadline_code() -> str:
             if diagnostic.value["frame_count"] <= 1:
@@ -3934,67 +3935,124 @@ class _Scan:
                     failed_monotonic=time.monotonic())
                 raise
 
+        last_motion_frame_key = None
+        last_motion_frame_poll = -float("inf")
+
+        def offer_motion_frame(frame: dict) -> None:
+            nonlocal last_motion_frame_key, last_motion_frame_poll
+            last_motion_frame_key = (frame.get("capture_instance"), frame.get("generation"), frame.get("sequence"))
+            last_motion_frame_poll = time.monotonic()
+            try:
+                frame_observer(frame)
+            except Exception:
+                diagnostic.value["frame_observer_failed"] = True
+
+        def poll_motion_feedback() -> None:
+            nonlocal update_operation, velocity_deadline, last_motion_frame_poll
+            # Target validity outlives the motor pulse: probes and settling
+            # must not spend their remaining budget on an obsolete subject.
+            if observation_guard is not None:
+                observation_guard()
+            if operation.done():
+                operation.result()
+                if velocity_deadline is None:
+                    receipt = diagnostic.value.get("command_receipt", {})
+                    velocity_deadline = start + (
+                        diagnostic.value.get("command_accepted_seconds", 0)
+                        + max(0., receipt["pulse_remaining_seconds"])
+                        if "pulse_remaining_seconds" in receipt else duration)
+                    velocity_context["accepted_monotonic"] = start + diagnostic.value.get("command_accepted_seconds", 0)
+                # A finite pulse must stop while video or visual analysis is waiting;
+                # absolute travel still requires its independent arrival observation.
+                if (target is None and duration > 0 and not stopped and stop_operation is None
+                        and time.monotonic() >= velocity_deadline):
+                    start_stop("pulse_deadline")
+                if update_operation is not None and update_operation.done():
+                    update_operation.result()
+                    update_operation = None
+                # Stability analysis must not starve the existing latest-only pose worker.
+                peek = getattr(self.camera, "peek_frame", None)
+                if (frame_observer is not None and callable(peek) and not stopped and stop_operation is None
+                        and time.monotonic() - last_motion_frame_poll >= .1):
+                    last_motion_frame_poll = time.monotonic()
+                    current = peek(after=last_motion_frame_key)
+                    if current is not None:
+                        offer_motion_frame(current)
+                plan = None
+                if (motion_velocity_update is not None and update_operation is None and not stopped
+                        and stop_operation is None
+                        and velocity_deadline - time.monotonic() >= .1):
+                    plan = motion_velocity_update({**velocity_context, "deadline_monotonic": velocity_deadline,
+                        **({"window_deadline_monotonic": window_deadline, "maximum_duration_seconds": duration,
+                            "observed_response_seconds": max(0., diagnostic.value.get("first_motion_transition_seconds", 0)
+                                - diagnostic.value.get("command_accepted_seconds", 0))}
+                            if window_deadline is not None else {})})
+                if motion_stop_requested is not None and not stopped and stop_operation is None:
+                    reason = motion_stop_requested()
+                    if reason is not None:
+                        if (not isinstance(reason, str) or not reason.startswith("visual_feedback_")
+                                or len(reason) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz_" for c in reason)):
+                            raise PanoramaCaptureError("invalid_visual_feedback")
+                        diagnostic.value["motion_feedback_stop"] = reason
+                        start_stop(reason)
+                # Following already reserves every update in the shared navigation budget.
+                if (plan is not None and stop_operation is None
+                        and (window_deadline is not None or len(velocity_updates) < 8)):
+                    velocity = plan.get("velocity", {})
+                    # Keep the axis and speed envelope. Reversal requires measured
+                    # support in a bounded window; renewal cannot lengthen a pulse.
+                    if (set(velocity) != {"pan", "tilt"}
+                            or any(_finite(v) is None or (v * requested_velocity.get(axis, 0) < 0
+                                and not (window_deadline is not None and plan.get("reversal_qualified") is True))
+                                or abs(v) > feedback_velocity_limits.get(axis, 0) for axis, v in velocity.items())
+                            or not any(velocity.values()) or not callable(plan.get("dispatch_guard"))
+                            or not callable(plan.get("reserve"))):
+                        raise PanoramaCaptureError("invalid_visual_feedback")
+                    if "duration_seconds" in plan and (
+                        window_deadline is None or _finite(plan["duration_seconds"]) is None
+                        or not .05 <= plan["duration_seconds"] <= duration
+                    ):
+                        raise PanoramaCaptureError("invalid_visual_feedback")
+                    if not _exact_velocity_supported(self.capabilities, velocity):
+                        raise PanoramaCaptureError("visual_control_resolution_unverified")
+                    entry = {"id": uuid.uuid4().hex, "state": "pending", "kind": "velocity_update",
+                        "velocity": dict(velocity), "returning": False,
+                        "measurement": copy.deepcopy(plan.get("measurement")),
+                        "capture_evidence": copy.deepcopy(plan["capture_evidence"]),
+                        "frame_received_monotonic": plan["frame_received_monotonic"]}
+                    velocity_updates.append(entry)
+                    update_operation = asyncio.create_task(issue_velocity_update(plan, entry))
+
+        async def await_motion_observation(awaitable, *, poll_completed=True):
+            observation = asyncio.create_task(awaitable)
+            try:
+                # Learned recovery can take longer than a user's retarget.
+                # Keep cancellation responsive while the CPU work runs;
+                # neither cancelling its Future nor using its old result
+                # would stop that worker safely.
+                # Capture and diagnostics use this same feedback path.
+                while not observation.done():
+                    await asyncio.wait({observation}, timeout=0.025)
+                    if poll_completed or not observation.done():
+                        self._check(budget=not self.returning)
+                        poll_motion_feedback()
+                return observation.result()
+            except BaseException:
+                start_stop(
+                    "observation_interrupted"
+                    if diagnostic.value.get("command_outcome") == "accepted"
+                    else "attempt_cleanup"
+                )
+                # Stop may execute now, but another physical operation must
+                # wait until this observer has drained and cleanup completes.
+                await asyncio.shield(asyncio.gather(observation, return_exceptions=True))
+                raise
+
         try:
             while time.monotonic() < observation_deadline:
                 self._check(budget=not self.returning)
-                # Target validity outlives the motor pulse: probes and settling
-                # must not spend their remaining budget on an obsolete subject.
-                if observation_guard is not None:
-                    observation_guard()
-                if operation.done():
-                    operation.result()
-                    if velocity_deadline is None:
-                        receipt = diagnostic.value.get("command_receipt", {})
-                        velocity_deadline = start + (
-                            diagnostic.value.get("command_accepted_seconds", 0)
-                            + max(0., receipt["pulse_remaining_seconds"])
-                            if "pulse_remaining_seconds" in receipt else duration)
-                        velocity_context["accepted_monotonic"] = start + diagnostic.value.get("command_accepted_seconds", 0)
-                    if update_operation is not None and update_operation.done():
-                        update_operation.result()
-                        update_operation = None
-                    plan = None
-                    if (motion_velocity_update is not None and update_operation is None and not stopped
-                            and stop_operation is None
-                            and velocity_deadline - time.monotonic() >= .1):
-                        plan = motion_velocity_update({**velocity_context, "deadline_monotonic": velocity_deadline,
-                            **({"window_deadline_monotonic": window_deadline, "maximum_duration_seconds": duration,
-                                "observed_response_seconds": max(0., diagnostic.value.get("first_motion_transition_seconds", 0)
-                                    - diagnostic.value.get("command_accepted_seconds", 0))}
-                                if window_deadline is not None else {})})
-                    if motion_stop_requested is not None and not stopped and stop_operation is None:
-                        reason = motion_stop_requested()
-                        if reason is not None:
-                            if (not isinstance(reason, str) or not reason.startswith("visual_feedback_")
-                                    or len(reason) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz_" for c in reason)):
-                                raise PanoramaCaptureError("invalid_visual_feedback")
-                            diagnostic.value["motion_feedback_stop"] = reason
-                            start_stop(reason)
-                    if plan is not None and stop_operation is None and len(velocity_updates) < 8:
-                        velocity = plan.get("velocity", {})
-                        # Keep the axis and speed envelope. Reversal requires measured
-                        # support in a bounded window; renewal cannot lengthen a pulse.
-                        if (set(velocity) != {"pan", "tilt"}
-                                or any(_finite(v) is None or (v * requested_velocity.get(axis, 0) < 0
-                                    and not (window_deadline is not None and plan.get("reversal_qualified") is True))
-                                    or abs(v) > feedback_velocity_limits.get(axis, 0) for axis, v in velocity.items())
-                                or not any(velocity.values()) or not callable(plan.get("dispatch_guard"))
-                                or not callable(plan.get("reserve"))):
-                            raise PanoramaCaptureError("invalid_visual_feedback")
-                        if "duration_seconds" in plan and (
-                            window_deadline is None or _finite(plan["duration_seconds"]) is None
-                            or not .05 <= plan["duration_seconds"] <= duration
-                        ):
-                            raise PanoramaCaptureError("invalid_visual_feedback")
-                        if not _exact_velocity_supported(self.capabilities, velocity):
-                            raise PanoramaCaptureError("visual_control_resolution_unverified")
-                        entry = {"id": uuid.uuid4().hex, "state": "pending", "kind": "velocity_update",
-                            "velocity": dict(velocity), "returning": False,
-                            "measurement": copy.deepcopy(plan.get("measurement")),
-                            "capture_evidence": copy.deepcopy(plan["capture_evidence"]),
-                            "frame_received_monotonic": plan["frame_received_monotonic"]}
-                        velocity_updates.append(entry)
-                        update_operation = asyncio.create_task(issue_velocity_update(plan, entry))
+                poll_motion_feedback()
+                poll_pose()
                 if stop_operation is not None and stop_operation.done() and not stopped:
                     if update_operation is not None:
                         await asyncio.shield(update_operation)
@@ -4011,10 +4069,10 @@ class _Scan:
                     diagnostic.value["budget_hit"] = "total"
                     break
                 try:
-                    frame = await asyncio.wait_for(
+                    frame = await await_motion_observation(asyncio.wait_for(
                         self.camera.frame(timeout_s=min(3.0, remaining)),
                         timeout=remaining,
-                    )
+                    ), poll_completed=False)
                 except TimeoutError:
                     diagnostic.value["budget_hit"] = "total"
                     break
@@ -4022,79 +4080,21 @@ class _Scan:
                 now = time.monotonic()
                 if now >= observation_deadline:
                     diagnostic.value["budget_hit"] = "total"
-                if operation.done() and not stopped and stop_operation is None:
-                    if target is not None and now - pose_time >= 0.15:
-                        self.last_pose = await self._absolute_readback()
-                        pose_time = now
-                        diagnostic.value["arrival_delta_device_units"] = {
-                            axis: self.last_pose[axis] - value
-                            if _finite(self.last_pose.get(axis)) is not None
-                            else None
-                            for axis, value in target.items()
-                        }
-                        at_target = all(
-                            _finite(self.last_pose.get(axis)) is not None
-                            and abs(self.last_pose[axis] - value) <= DEVICE_ARRIVAL_TOLERANCE
-                            for axis, value in target.items()
-                        )
-                        diagnostic.value["coarse_device_arrival"] = at_target
-                        pose_matches = pose_matches + 1 if at_target else 0
-                        if at_target:
-                            diagnostic.value.setdefault(
-                                "first_target_readback_seconds", now - start
-                            )
-                    # Absolute-position reports can lead the physical mechanism.
-                    # Only finite pulses stop on their command duration; absolute
-                    # travel waits for observed motion followed by settling.
-                    receipt = diagnostic.value.get("command_receipt", {})
-                    pulse_deadline = (
-                        diagnostic.value.get("command_accepted_seconds", 0)
-                        + max(0.0, receipt["pulse_remaining_seconds"])
-                        if "pulse_remaining_seconds" in receipt else duration
-                    )
-                    stop_due = target is None and duration > 0 and now >= (
-                        velocity_deadline if velocity_deadline is not None else start + pulse_deadline)
-                    if stop_due:
-                        start_stop("pulse_deadline")
-                # Continuous/preset moves settle from video. Repeated native
-                # position sessions can block that observer past its gap limit;
-                # their final position is read once the visual window passes.
-                if stopped and target is not None and now - pose_time >= 0.25:
-                    self.last_pose = await self._absolute_readback()
-                    pose_time = now
                 self._check(budget=not self.returning)
-                observation = asyncio.create_task(asyncio.to_thread(
+                if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
+                    # Start bounded localization before stability work ages the frame.
+                    # This is a movement-window image, not arrival evidence.
+                    offer_motion_frame(frame)
+                last_result = await await_motion_observation(asyncio.to_thread(
                     self._observation, detector, frame, self.last_pose if stopped and target is not None else None
                 ))
-                try:
-                    # Learned recovery can take longer than a user's retarget.
-                    # Keep cancellation responsive while the CPU work runs;
-                    # neither cancelling its Future nor using its old result
-                    # would stop that worker safely.
-                    while not observation.done():
-                        await asyncio.wait({observation}, timeout=0.025)
-                        self._check(budget=not self.returning)
-                    last_result = observation.result()
-                except BaseException:
-                    start_stop("observation_interrupted")
-                    # Stop may execute now, but another physical operation must
-                    # wait until this observer has drained and cleanup completes.
-                    await asyncio.shield(asyncio.gather(observation, return_exceptions=True))
-                    raise
-                await asyncio.to_thread(
+                await await_motion_observation(asyncio.to_thread(
                     diagnostic.frame, frame, last_result, wait_seconds=now - wait_start, pose=self.last_pose
-                )
+                ), poll_completed=False)
                 if last_result.get("has_motion_transition"):
                     diagnostic.value.setdefault(
                         "first_motion_transition_seconds", time.monotonic() - start
                     )
-                if frame_observer is not None and diagnostic.value.get("command_outcome") == "accepted":
-                    # Offer only; the consumer owns bounded asynchronous work.
-                    # This is a movement-window image, not arrival evidence.
-                    try:
-                        frame_observer(frame)
-                    except Exception:
-                        diagnostic.value["frame_observer_failed"] = True
                 diagnostic.value["stop_command_accepted"] = stopped
                 frames.append(frame)
                 buffer_bytes += frame["image"].nbytes
@@ -4173,9 +4173,7 @@ class _Scan:
                             if key in last_result
                         }
                         diagnostic.value["endpoint_recovery_timing"] = "early"
-                        self.last_pose = await self._movement_readback(
-                            target=target, diagnostic=diagnostic
-                        )
+                        self.last_pose = await terminal_readback()
                         if not await self._commit_endpoint_frame(
                             late_capture["frame"],
                             diagnostic,
@@ -4215,7 +4213,7 @@ class _Scan:
                     async def read_endpoint_pose():
                         endpoint_started = time.monotonic()
                         try:
-                            return await self._movement_readback(target=target, diagnostic=diagnostic)
+                            return await terminal_readback()
                         finally:
                             diagnostic.value["endpoint_readback_seconds"] = time.monotonic() - endpoint_started
 
@@ -4329,7 +4327,14 @@ class _Scan:
                 and terminal_scene.get("transport_window_verified") is True
                 and causal_terminal_frame
                 and frames
-                and "first_motion_transition_seconds" not in diagnostic.value
+                and (
+                    "first_motion_transition_seconds" not in diagnostic.value
+                    # A subpixel transition still requires independent no-effect evidence below.
+                    or (
+                        last_result.get("stable") is True
+                        and diagnostic.value.get("endpoint_commit", {}).get("reason") == "commit_window_unavailable"
+                    )
+                )
             ):
                 frame = frames[-1]
                 matching = await asyncio.to_thread(
@@ -4370,7 +4375,8 @@ class _Scan:
                     and (
                         matching.get("displacement", math.inf)
                         <= UNCONFIRMED_NO_EFFECT_PIXELS
-                        or native_no_effect is not None
+                        or (native_no_effect is not None
+                            and "first_motion_transition_seconds" not in diagnostic.value)
                     )
                 ):
                     if not stopped:
@@ -4378,9 +4384,7 @@ class _Scan:
                         if not await asyncio.shield(stop_operation):
                             raise PanoramaCaptureError("stop_unconfirmed")
                         stopped = True
-                    self.last_pose = terminal_pose or await self._movement_readback(
-                        target=target, diagnostic=diagnostic
-                    )
+                    self.last_pose = terminal_pose or await terminal_readback()
                     if 0 <= time.monotonic() - frame["received_monotonic"] <= 1.0:
                         self.physical_state = "stopped"
                         diagnostic.value.update(
@@ -4417,9 +4421,7 @@ class _Scan:
                     for key in _AttemptDiagnostic._RESULT_KEYS
                     if key in last_result
                 }
-                self.last_pose = await self._movement_readback(
-                    target=target, diagnostic=diagnostic
-                )
+                self.last_pose = await terminal_readback()
                 if await self._commit_endpoint_frame(
                     late_capture["frame"],
                     diagnostic,
@@ -4455,13 +4457,17 @@ class _Scan:
             if not operation.done():
                 operation.cancel()
             await asyncio.gather(operation, return_exceptions=True)
-            if stop_operation is not None:
-                # Do not abandon or duplicate an in-flight Stop on timeout,
-                # cancellation or observer failure. The executor bounds it.
-                stopped = await asyncio.shield(stop_operation)
-                diagnostic.value["stop_command_accepted"] = stopped
-            elif not stopped:
-                await request_stop("attempt_cleanup")
+            try:
+                if stop_operation is not None:
+                    # Do not abandon or duplicate an in-flight Stop on timeout,
+                    # cancellation or observer failure. The executor bounds it.
+                    stopped = await asyncio.shield(stop_operation)
+                    diagnostic.value["stop_command_accepted"] = stopped
+                elif not stopped:
+                    await request_stop("attempt_cleanup")
+            finally:
+                if pose_operation is not None:
+                    await asyncio.shield(asyncio.gather(pose_operation, return_exceptions=True))
             diagnostic.value["physical_state"] = self.physical_state
             diagnostic.value["last_pose"] = {
                 key: _finite(self.last_pose.get(key))
@@ -4489,6 +4495,19 @@ class _Scan:
                     # Optional inspection must not mask the movement failure;
                     # Stop and command cleanup have already completed above.
                     diagnostic.value["terminal_scene_status"] = "unavailable"
+            # Bind the finished attempt, including uncertain commands, without retaining images.
+            self.last_movement_observation = copy.deepcopy({
+                **{key: diagnostic.value[key] for key in (
+                    "command_receipt", "command_outcome", "command_failure_code", "stop_receipt",
+                    "stop_command_accepted", "physical_state", "outcome", "requested_velocity", "correction_precondition",
+                ) if key in diagnostic.value},
+                "precondition_reference": {key: expected_frame.get(key) for key in (
+                    "capture_instance", "generation", "sequence",
+                )} if expected_frame is not None else None,
+                "baseline": {key: baseline.get(key) for key in (
+                    "capture_instance", "generation", "sequence", "received_monotonic",
+                )},
+            })
             if self.returning:
                 self._last_return_replay = diagnostic
             replay_started = time.monotonic()
@@ -5592,6 +5611,7 @@ class _Scan:
         duration: float,
         *,
         speed: float = DEFAULT_CONTINUOUS_PULSE_SPEED,
+        preserve_probe_replay: bool = False,
         expected_frame: dict | None = None,
         intent_type: str = "seek_pulse",
         intent_step: int | None = None,
@@ -5691,6 +5711,7 @@ class _Scan:
             return await self._move(
                 lambda: self.camera.move_relative(**delta),
                 allow_stationary=True,
+                **({"preserve_probe_replay": True} if preserve_probe_replay else {}),
                 **({"frame_observer": frame_observer} if frame_observer else {}),
                 **({"observation_guard": observation_guard} if observation_guard else {}),
                 **({"motion_stop_requested": motion_stop_requested} if motion_stop_requested else {}),
@@ -5721,6 +5742,7 @@ class _Scan:
             lambda: self.camera.move_velocity(**velocity, timeout_s=duration),
             duration=duration,
             allow_stationary=True,
+            **({"preserve_probe_replay": True} if preserve_probe_replay else {}),
             requested_velocity=velocity,
             **({"maximum_following_speed": maximum_following_speed} if maximum_following_speed is not None else {}),
             **({"motion_velocity_update": motion_velocity_update} if motion_velocity_update else {}),
@@ -9173,8 +9195,8 @@ class _Scan:
                 axis, matching, self.saved_return, capture.get("pose", {}), kind="persisted_pilot"
             )
 
-    async def _validate_return(self, reference: np.ndarray, frame: dict, *, maximum_error_pixels: float = 3) -> dict:
-        comparison = dict(await asyncio.to_thread(_match, reference, frame["image"]))
+    async def _validate_return(self, reference: np.ndarray, frame: dict, *, maximum_error_pixels: float = MAXIMUM_RETURN_DISPLACEMENT_PIXELS) -> dict:
+        comparison = dict(await _return_match(self, reference, frame["image"]))
         for key in ("overlap", "displacement", "shift_x", "shift_y"):
             if key in comparison and _finite(comparison[key]) is None:
                 comparison[key] = None
@@ -9182,15 +9204,7 @@ class _Scan:
                 comparison.setdefault("code", "visual_response_unavailable")
         comparison["maximum_error_pixels"] = maximum_error_pixels
         _write_json(self.directory / "return-validation.json", comparison)
-        overlap = _finite(comparison.get("overlap"))
-        displacement = _finite(comparison.get("displacement"))
-        if (
-            comparison.get("verified") is True
-            and overlap is not None
-            and overlap >= 0.85
-            and displacement is not None
-            and displacement <= maximum_error_pixels
-        ):
+        if _return_confirmed(comparison, maximum_error_pixels):
             await asyncio.to_thread(
                 _write_image, self.directory / "return-final.jpg", frame["image"]
             )
@@ -9200,7 +9214,8 @@ class _Scan:
                 self.checkpoint["restored_return_epoch"] = epoch_value
         return comparison
 
-    async def _restore(self, *, maximum_error_pixels: float = 3) -> None:
+    async def _restore(self, *, maximum_error_pixels: float = MAXIMUM_RETURN_DISPLACEMENT_PIXELS,
+                       direction_provider: Callable[[str, dict, dict], Awaitable[int | None]] | None = None) -> None:
         from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
         if type(maximum_error_pixels) not in (int, float) or not 0 < maximum_error_pixels <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             raise PanoramaCaptureError("invalid_target")
@@ -9224,23 +9239,33 @@ class _Scan:
             relative_finish_available = self.capabilities.get("relative_supported") is True
             initial_comparison = None
             if self.last_frame is not None:
-                initial_comparison = await asyncio.to_thread(
-                    _match, reference, self.last_frame["image"]
-                )
-                initial_overlap = _finite(initial_comparison.get("overlap"))
-                initial_displacement = _finite(initial_comparison.get("displacement"))
-                if (
-                    initial_comparison.get("verified") is True
-                    and initial_overlap is not None
-                    and initial_overlap >= 0.85
-                    and initial_displacement is not None
-                    and initial_displacement <= maximum_error_pixels
-                ):
+                initial_comparison = await _return_match(self, reference, self.last_frame["image"])
+                if _return_confirmed(initial_comparison, maximum_error_pixels):
                     await self._confirm_stop()
                     if self.physical_state == "stopped":
                         await self._validate_return(reference, self.last_frame, maximum_error_pixels=maximum_error_pixels)
                     if self.physical_state == "restored":
                         return
+            if self.checkpoint.get("return_correction_state") == "rejected":
+                from .panorama_navigation import correct_reference, observed_return_requalification
+
+                await self._confirm_stop()
+                if self.physical_state != "stopped":
+                    raise PanoramaCaptureError("stop_unconfirmed")
+                initial_comparison = await self._validate_return(reference, self.last_frame,
+                    maximum_error_pixels=maximum_error_pixels)
+                if self.physical_state == "restored":
+                    return
+                if observed_return_requalification(self, initial_comparison) is None:
+                    return_issue = {"code": "return_framing_unconfirmed", "reason": "return_correction_previously_rejected"}
+                    return
+                # Keep the observed residual: another native recall would invalidate this local evidence.
+                result = await correct_reference(self, reference, {"frame": self.last_frame},
+                    maximum_error_pixels=maximum_error_pixels, direction_provider=direction_provider)
+                await self._validate_return(reference, result["frame"], maximum_error_pixels=maximum_error_pixels)
+                if self.physical_state != "restored":
+                    return_issue = {"code": "return_framing_unconfirmed"}
+                return
             target = (
                 {axis: self.saved_return[axis] for axis in ("pan", "tilt")}
                 if self.saved_return.get("kind") == "absolute"
@@ -9365,9 +9390,7 @@ class _Scan:
                         raise
                     result = {"frame": self.last_frame, "pose": self.last_pose}
                 else:
-                    finish_comparison = await asyncio.to_thread(
-                        _match, reference, result["frame"]["image"]
-                    )
+                    finish_comparison = await _return_match(self, reference, result["frame"]["image"])
                     coarse.update(
                         state="observed",
                         after_match_verified=finish_comparison.get("verified") is True,
@@ -9454,9 +9477,18 @@ class _Scan:
             }
             await self._persist()
             if visual_return:
-                from .panorama_navigation import correct_reference
+                from .panorama_navigation import _ExpiredQualifiedFrame, correct_reference
 
-                result = await correct_reference(self, reference, result, maximum_error_pixels=maximum_error_pixels)
+                for observation_attempt in range(3):
+                    try:
+                        result = await correct_reference(self, reference, result, maximum_error_pixels=maximum_error_pixels,
+                            **({"direction_provider": direction_provider} if direction_provider is not None else {}))
+                        break
+                    except _ExpiredQualifiedFrame:
+                        if observation_attempt == 2 or self.physical_state != "stopped":
+                            raise
+                        # Recompute comparison and direction together; the persisted movement budget is unchanged.
+                        result = {"frame": await self.refresh_stopped_frame(), "pose": self.last_pose}
             absolute_trace_value = self.checkpoint.get("absolute_return_corrections", [])
             absolute_trace = absolute_trace_value if isinstance(absolute_trace_value, list) else []
             self.checkpoint["absolute_return_corrections"] = absolute_trace
@@ -9604,9 +9636,7 @@ class _Scan:
                         observed_overlap=_finite(matching.get("overlap")),
                         observed_displacement=_finite(matching.get("displacement")),
                     )
-                    after = await asyncio.to_thread(
-                        _match, reference, probe["frame"]["image"]
-                    )
+                    after = await _return_match(self, reference, probe["frame"]["image"])
                     entry.update(
                         after_match_verified=after.get("verified") is True,
                         after_code=(after.get("code") if isinstance(after.get("code"), str) else None),
@@ -9670,9 +9700,7 @@ class _Scan:
                     self.checkpoint["absolute_return_correction_state"] = "failed"
                     await self._persist()
                     raise
-                after = await asyncio.to_thread(
-                    _match, reference, result["frame"]["image"]
-                )
+                after = await _return_match(self, reference, result["frame"]["image"])
                 entry.update(
                     state="observed",
                     after_match_verified=after.get("verified") is True,

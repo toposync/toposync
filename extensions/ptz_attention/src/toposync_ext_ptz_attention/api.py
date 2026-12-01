@@ -5,11 +5,11 @@ import json
 import logging
 import math
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from toposync.runtime.auth import AuthContext, AuthPrincipal, AuthRuntime
 
@@ -34,6 +34,11 @@ class _StrictBody(BaseModel):
 
 class ProfileCommand(_StrictBody):
     profile_id: str
+
+
+class SuspensionCommand(_StrictBody):
+    action: Literal["pause", "hold", "resume"]
+    revision: int = Field(strict=True, ge=0)
 
 
 def create_router(
@@ -141,7 +146,9 @@ def create_router(
                     label = getattr(element, "name", "") or f"{camera['name']} ({getattr(position, 'x', '')}, {getattr(position, 'z', '')})"
                     mapping = {"composition_id": composition.id, "composition_name": getattr(composition, "name", ""),
                                "element_id": element.id, "element_name": label, "source_id": source_id,
-                               "ready": False, "reason": "active_mapping_required"}
+                               "ready": False, "reason": "active_mapping_required",
+                               "applies": props.get("panorama_mapping") is not None,
+                               "attention_qualified": False}
                     if source_id and controller.has_service("cameras.panorama.get_active"):
                         try:
                             active = await controller.services.call("cameras.panorama.get_active", camera_id=camera_id,
@@ -149,7 +156,9 @@ def create_router(
                             job = active.get("job")
                             mapping.update(ready=bool(job), reason=active.get("reason") or "")
                             if job:
-                                mapping.update(job_id=job["id"], revision=job["revision"])
+                                mapping.update(job_id=job["id"], revision=job["revision"],
+                                    attention_qualified=(active.get("applies") is True
+                                        and (job.get("attention") or {}).get("qualified") is True))
                         except Exception:
                             mapping["reason"] = "panorama_unavailable"
                     camera["panorama_mappings"].append(mapping)
@@ -205,7 +214,8 @@ def create_router(
                 "configure": _can_auth(request, action="core:camera:configure"),
                 "control": _can_auth(request, action="core:camera:control"),
             },
-            "services": controller.service_status(),
+            "services": {**controller.service_status(),
+                "cameras.panorama.get_active": controller.has_service("cameras.panorama.get_active")},
         }
 
     @router.get("/profiles")
@@ -447,6 +457,35 @@ def create_router(
             "decisions": [item.public_payload() for item in records],
             "next_cursor": next_cursor,
         }
+
+    async def suspension_state(request: Request, camera_id: str) -> dict[str, Any]:
+        state = await controller.services.call("cameras.control.automation_suspension", camera_id=camera_id)
+        snapshot = await controller.services.call("cameras.control.snapshot", ptz_device_id=state["ptz_device_id"],
+                                                 refresh_physical=False, include_readiness=False)
+        profiles = [p for p in store.list_profiles() if p.ptz_device_id == snapshot["ptz_device_id"]]
+        statuses = controller.status(ptz_device_id=snapshot["ptz_device_id"])
+        fault = next((item.fault for item in statuses if item.fault and item.state == "FAULT"), "")
+        return {**state, "blocked_reason": state.get("blocked_reason") or fault,
+                "configured": any(effective_mode(p) in {"live_preset", "live_panorama"} for p in profiles),
+                "maintenance_paused": any(p.mode == "paused" for p in profiles),
+                "manual_moving": bool(state.get("manual_in_progress") or (snapshot.get("active_lease") and snapshot["active_lease"].get("owner_kind") == "manual")),
+                "can_control": _can_auth(request, action="core:camera:control", camera_id=camera_id),
+                "server_time": time.time()}
+
+    @router.get("/cameras/{camera_id}/suspension")
+    async def get_suspension(request: Request, camera_id: str):
+        _require_auth(request, action="core:camera:read", camera_id=camera_id)
+        return await suspension_state(request, camera_id)
+
+    @router.post("/cameras/{camera_id}/suspension")
+    async def change_suspension(request: Request, camera_id: str, body: SuspensionCommand):
+        _require_auth(request, action="core:camera:control", camera_id=camera_id)
+        try:
+            await controller.services.call("cameras.control.automation_suspension", camera_id=camera_id,
+                                           action=body.action, revision=body.revision)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return await suspension_state(request, camera_id)
 
     @router.post("/pause")
     async def pause(request: Request, body: ProfileCommand) -> dict[str, Any]:

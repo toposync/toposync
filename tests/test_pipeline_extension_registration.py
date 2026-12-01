@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import pytest
 
 from toposync.app import create_app
+from toposync.runtime.pipelines.execution import SourceOperatorRuntime
 from toposync.extensions.manifest import ExtensionManifest
 from toposync.runtime.pipelines import SourceOperatorRuntime
 import toposync.extensions.manager as ext_manager_mod
@@ -57,6 +58,7 @@ class _PipelineExtension:
                     "description": "Synthetic frame-rate field from the extension contract.",
                 }
             ],
+            telemetry_metrics=[{"id": "example.external", "label": "External score"}],
             owner="com.test.pipeline_ext",
             runtime_factory=lambda *_: _CameraSourceRuntime(),
         )
@@ -89,6 +91,7 @@ def test_extension_operator_registration_and_graph_validation(
         operator_ids = {str(item.get("id") or "") for item in operators}
         assert "test.camera_source" in operator_ids
         hinted_operator = next(item for item in operators if item.get("id") == "test.camera_source")
+        assert hinted_operator["telemetry_metrics"][0]["id"] == "example.external"
         assert hinted_operator["expression_hints"] == [
             {
                 "kind": "payload_path",

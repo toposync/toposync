@@ -1,7 +1,7 @@
 """Private, persisted panoramic photographs belonging to one camera source.
 
 This resource intentionally does not activate composition geometry. Device effects
-are confined to the injected scanner; reconstruction uses a disposable process.
+use the scanner and point-preparation service; reconstruction uses a disposable process.
 """
 
 from __future__ import annotations
@@ -48,6 +48,8 @@ _FILE_TYPES = {
 }
 _JOB_PUBLIC = {
     "quick_approach",
+    "recognize_presets",
+    "preset_recognition",
     "operation",
     "capture_goal",
     "id",
@@ -343,8 +345,6 @@ _ISSUE_MESSAGES = {
     "camera_discovery_failed": "Não foi possível identificar os recursos disponíveis desta câmera.",
     "camera_configuration_changed": "A configuração da câmera mudou durante a captura.",
     "source_binding_unverified": "Não foi possível confirmar que esta transmissão pertence à câmera selecionada.",
-    "direct_source_binding_unverified": "Não foi possível confirmar uma conexão alternativa para esta mesma transmissão.",
-    "direct_source_unavailable": "A conexão alternativa com esta transmissão não está disponível.",
     "motion_automation_unqualified": "Confirme que o rastreamento, a patrulha e o retorno automático estão desligados antes de confirmar o controle exclusivo nas configurações da câmera.",
     "external_automation_active": "Uma automação da câmera está ativa. Interrompa essa automação antes de gerar a panorâmica.",
     "control_unavailable": "Não foi possível obter o controle da câmera para esta captura.",
@@ -387,6 +387,7 @@ class CreateSourcePanorama(_Input):
     idempotency_key: str = Field(min_length=8, max_length=160, pattern=r"^[a-zA-Z0-9_.:-]+$")
     operation: Literal["capture", "capture_static", "verify_control"] = "capture"
     verification_check_limit: int | None = Field(default=None, ge=1, le=12, strict=True)
+    recognize_presets: bool = Field(default=True, strict=True)
 
     @model_validator(mode="after")
     def verification_only(self) -> CreateSourcePanorama:
@@ -1160,6 +1161,7 @@ class SourcePanoramaService:
         self.tasks: dict[str, asyncio.Task[Any]] = {}
         self.cameras: dict[str, Any] = {}
         self.cancelled: set[str] = set()
+        self._admitting: set[str] = set()
         self.lock = asyncio.Lock()
         self.acquisition = asyncio.Semaphore(1)
         self.processing = asyncio.Semaphore(1)
@@ -1173,6 +1175,14 @@ class SourcePanoramaService:
             ):
                 continue
             if job.get("status") in _ACTIVE:
+                recognition = job.get("preset_recognition")
+                if isinstance(recognition, dict) and recognition.get("status") in {"starting", "running"}:
+                    recognition.update(status="interrupted", reason="process_interrupted")
+                    job.update(status=job.pop("_recognition_panorama_status", "partial"),
+                               phase="complete", physical_state="unknown", can_resume=False)
+                    self._save(job)
+                    self.jobs[job["id"]] = job
+                    continue
                 if (job.get("quick_approach") or {}).get("status") == "preparing":
                     job["quick_approach"].update(status="interrupted", reason="process_interrupted", physical_state="unknown")
                 processing_interrupted = (
@@ -1231,7 +1241,8 @@ class SourcePanoramaService:
     @staticmethod
     def _regional_outcomes(job: dict[str, Any]) -> dict[str, str]:
         checkpoint = job.get("_checkpoint") or {}
-        acquiring = job.get("status") in {"preparing", "exploring", "capturing"}
+        acquiring = (job.get("status") in {"preparing", "exploring", "capturing"}
+                     and job.get("phase") not in {"recognizing_presets", "stopping_recognition"})
         return_attempted = job.get("_return_attempted") or any(
             isinstance(issue, dict) and issue.get("code") in {"return_failed", "return_framing_unconfirmed"}
             for issue in job.get("issues", [])
@@ -1257,6 +1268,23 @@ class SourcePanoramaService:
 
     def _public_job(self, job: dict[str, Any]) -> dict[str, Any]:
         output = _safe({key: value for key, value in job.items() if key in _JOB_PUBLIC})
+        recognition = output.get("preset_recognition")
+        if isinstance(recognition, dict) and recognition.get("idempotency_key"):
+            recognition.pop("idempotency_key", None)
+            points = getattr(self.app.state, "camera_panorama_points", None)
+            try:
+                current = self._recognition_job(job)
+                if current is not None:
+                    recognition.update(job_id=current["id"], status=current["status"], progress=points.job_public(current),
+                                       progress_available=True)
+                    if (job.get("phase") in {"recognizing_presets", "stopping_recognition"}
+                            or (job.get("status") not in _ACTIVE
+                                and current.get("updated_at", 0) > job.get("updated_at", 0))):
+                        output["physical_state"] = current["physical_state"]
+                else:
+                    recognition["progress_available"] = False
+            except Exception:
+                recognition["progress_available"] = False
         if isinstance(job.get("return_closure"), dict):
             output["return_closure"] = {key: value for key, value in job["return_closure"].items()
                                         if key != "references"}
@@ -1821,9 +1849,21 @@ class SourcePanoramaService:
                 continue
             checkpoint = job.get("_checkpoint")
             if isinstance(checkpoint, dict):
+                cursor = checkpoint.get("continuous_cursor")
+                reference = cursor.get("reference_destination") if isinstance(cursor, dict) else None
+                if not job.get("return_closure") and (checkpoint.get("return") or checkpoint.get("pending_returns") or reference):
+                    # Replacing a capture releases destinations, not the evidence of its unconfirmed return.
+                    job["return_closure"] = {
+                        "decision": "superseded_by_capture", "decided_at": now,
+                        "successor_id": successor_id,
+                        "physical_state_at_closure": job.get("physical_state"),
+                        "return_verified": checkpoint.get("restored_return_epoch") is not None,
+                        "references": copy.deepcopy({**{key: checkpoint.get(key) for key in
+                            ("return", "pending_returns", "initial_path")}, "reference_destination": reference}),
+                        "resources_released": True,
+                    }
                 checkpoint["return"] = None
                 checkpoint["pending_returns"] = []
-                cursor = checkpoint.get("continuous_cursor")
                 if isinstance(cursor, dict):
                     cursor.pop("reference_destination", None)
             job.update(
@@ -2154,6 +2194,15 @@ class SourcePanoramaService:
     def _admit(
         self, camera_id: str, *, excluding: str | None = None, reserve_storage: bool = True
     ) -> None:
+        points = getattr(self.app.state, "camera_panorama_points", None)
+        if points is not None:
+            try:
+                points.ensure_camera_available(camera_id)
+            except Exception as error:
+                code = getattr(error, "code", None)
+                raise _error(code if isinstance(code, str) and re.fullmatch(r"[a-z_]{3,80}", code)
+                             else "point_preparation_unavailable",
+                             "Conclua ou recupere a preparação de pontos desta câmera antes de iniciar outra operação.") from None
         jobs = [
             job for job in self.jobs.values() if job["status"] in _ACTIVE and job["id"] != excluding
         ]
@@ -2169,6 +2218,19 @@ class SourcePanoramaService:
             )
         if reserve_storage:
             self._reserve(excluding=excluding)
+
+    def camera_busy(self, camera_id: str, *, except_recognition: bool = False) -> bool:
+        return camera_id in self._admitting or any(job["camera_id"] == camera_id and job["status"] in _ACTIVE
+                   and not (except_recognition and job["phase"] in {"recognizing_presets", "stopping_recognition"})
+                   for job in self.jobs.values())
+
+    @asynccontextmanager
+    async def _camera_admission(self, camera_id: str):
+        self._admitting.add(camera_id)
+        try:
+            yield
+        finally:
+            self._admitting.discard(camera_id)
 
     def _check_existing_storage(self, job: dict[str, Any]) -> None:
         if self._bytes(self._job_directory(job)) > self.max_job_bytes:
@@ -2205,7 +2267,7 @@ class SourcePanoramaService:
         settings, camera, source = await self._context(camera_id, source_id, request)
         if not camera.get("enabled", True) or source.get("kind") != "video":
             raise _error("video_source_required", "Escolha uma transmissão de vídeo habilitada.", 422)
-        async with self.lock:
+        async with self.lock, self._camera_admission(camera_id):
             if self.closed:
                 raise _error("service_stopping", "O serviço está sendo encerrado.", 503)
             for job in self.jobs.values():
@@ -2215,7 +2277,8 @@ class SourcePanoramaService:
                     body.idempotency_key,
                 ):
                     if (job.get("operation", "capture") != body.operation
-                            or job.get("_verification_check_limit") != body.verification_check_limit):
+                            or job.get("_verification_check_limit") != body.verification_check_limit
+                            or job.get("recognize_presets", False) != body.recognize_presets):
                         raise _error("idempotency_conflict", "Esta solicitação já iniciou outra operação.")
                     return {"job": self._public_job(job)}
             if body.operation != "capture_static" and (camera.get("control", {}).get("type") != "onvif" or not camera_source_has_ptz(source)):
@@ -2239,6 +2302,9 @@ class SourcePanoramaService:
                 "status": "queued",
                 "phase": "queued",
                 "operation": body.operation,
+                "recognize_presets": body.recognize_presets,
+                "preset_recognition": {"status": "pending" if body.operation == "capture" and body.recognize_presets
+                                       else "deferred" if body.operation == "capture" else "not_applicable"},
                 "_verification_check_limit": body.verification_check_limit,
                 "captures_accepted": 0,
                 "physical_state": "not_applicable" if body.operation == "capture_static" else "unknown",
@@ -2664,6 +2730,97 @@ class SourcePanoramaService:
         artifact = await self._publish(job, {"complete": True}, result, output, artifact_id)
         job.update(status="ready", phase="complete", artifact_id=artifact["id"], can_resume=False)
 
+    def _recognition_job(self, job: dict[str, Any]) -> dict[str, Any] | None:
+        recognition = job.get("preset_recognition") or {}
+        points = getattr(self.app.state, "camera_panorama_points", None)
+        if points is None:
+            return None
+        if recognition.get("job_id"):
+            return points.get_job(job["camera_id"], recognition["job_id"])
+        if recognition.get("idempotency_key"):
+            return points.find_job(job["camera_id"], recognition["idempotency_key"])
+        return None
+
+    async def _stop_preset_recognition(self, job: dict[str, Any]) -> None:
+        recognition = job.get("preset_recognition") or {}
+        try:
+            current = self._recognition_job(job)
+            if current is None:
+                return
+            points = self.app.state.camera_panorama_points
+            await points.stop_job(job["camera_id"], current["id"])
+            current = points.get_job(job["camera_id"], current["id"])
+            recognition.update(job_id=current["id"], status=current["status"], progress=points.job_public(current))
+            job["physical_state"] = current["physical_state"]
+        except Exception:
+            recognition.update(status="recovery_required", reason="recognition_stop_unconfirmed")
+            job["physical_state"] = "stop_unconfirmed"
+        self._save(job)
+
+    async def _recognize_presets(self, job: dict[str, Any], artifact: dict[str, Any], *, process_only: bool) -> None:
+        recognition = {"status": "deferred", "artifact_id": artifact["id"], "artifact_revision": artifact["revision"]}
+        job["preset_recognition"] = recognition
+        if not job.get("recognize_presets") or process_only:
+            recognition["reason"] = "processing_only" if process_only else "user_deferred"
+            return
+        if job.get("physical_state") != "restored":
+            recognition["reason"] = "capture_return_unconfirmed"
+            return
+        if not _artifact_quality_approved(artifact) or artifact.get("projection") == "image_plane":
+            recognition["reason"] = "geometry_unqualified"
+            return
+        points = getattr(self.app.state, "camera_panorama_points", None)
+        panorama = getattr(self.app.state, "camera_panorama", None)
+        if points is None or panorama is None:
+            recognition.update(status="unavailable", reason="point_service_unavailable")
+            return
+        previous_status = job["status"]
+        job["_recognition_panorama_status"] = previous_status
+        job["_capture_return_state"] = job["physical_state"]
+        recognition.update(status="starting", started_at=time.time(),
+                           idempotency_key=f"source-panorama:{job['id']}:{artifact['id']}:recognize")
+        job.update(status="preparing", phase="recognizing_presets", can_resume=False)
+        self._save(job)
+        try:
+            _, camera, source = await self._context(job["camera_id"], job["source_id"])
+            binding, _ = panorama._source_artifact(camera, source, artifact["id"], artifact["revision"], require_active=False)
+            if job["id"] in self.cancelled:
+                raise asyncio.CancelledError
+            response = await points.start_recognition(job["camera_id"], source, binding,
+                                                      idempotency_key=recognition["idempotency_key"],
+                                                      cancelled=lambda: self.closed or job["id"] in self.cancelled)
+            current = response.get("job")
+            if current is None:
+                recognition.update(status="skipped", reason=response.get("reason", "no_presets"))
+                return
+            current = points.get_job(job["camera_id"], current["id"])
+            recognition.update(status="running", job_id=current["id"], progress=points.job_public(current))
+            self._save(job)
+            if job["id"] in self.cancelled:
+                await self._stop_preset_recognition(job)
+            else:
+                await points.wait_job(job["camera_id"], current["id"])
+            current = points.get_job(job["camera_id"], current["id"])
+            recognition.update(status=current["status"], progress=points.job_public(current))
+            job["physical_state"] = current["physical_state"]
+        except asyncio.CancelledError:
+            await self._stop_preset_recognition(job)
+            recognition.setdefault("reason", "process_interrupted")
+            if recognition["status"] not in {"recovery_required", "completed", "partial"}:
+                recognition["status"] = "interrupted"
+            raise
+        except Exception as error:
+            await self._stop_preset_recognition(job)
+            detail = getattr(error, "detail", None)
+            code = detail.get("code") if isinstance(detail, dict) else getattr(error, "code", None)
+            recognition.update(status="recovery_required" if recognition["status"] == "recovery_required" else
+                               "interrupted" if self.closed or job["id"] in self.cancelled else "failed",
+                               reason=code if isinstance(code, str) and re.fullmatch(r"[a-z_]{3,80}", code)
+                               else "preset_recognition_failed")
+        finally:
+            recognition["finished_at"] = time.time()
+            job.update(status=previous_status, phase="complete", can_resume=False)
+
     async def _run(
         self, job: dict[str, Any], *, return_only: bool = False, process_only: bool = False
     ) -> None:
@@ -2775,8 +2932,12 @@ class SourcePanoramaService:
                     artifact_id=artifact["id"],
                     can_resume=artifact["status"] == "partial" and self._can_resume(job),
                 )
+            await self._recognize_presets(job, artifact, process_only=process_only)
         except asyncio.CancelledError:
             if self.tasks.get(job["id"]) is not own_task:
+                return
+            if job.get("_recognition_panorama_status") is not None:
+                job.update(status=job["_recognition_panorama_status"], phase="complete", can_resume=False)
                 return
             processing_interrupted = process_only or job["phase"] in {
                 "queued_processing",
@@ -2823,6 +2984,7 @@ class SourcePanoramaService:
             )
         finally:
             if self.tasks.get(job["id"]) is own_task:
+                job.pop("_recognition_panorama_status", None)
                 self.cancelled.discard(job["id"])
                 self.tasks.pop(job["id"], None)
                 try:
@@ -3125,6 +3287,7 @@ class SourcePanoramaService:
 
     async def stop(self, request: Request, job_id: str) -> dict[str, Any]:
         job = self._job(job_id)
+        recognizing = job.get("phase") in {"recognizing_presets", "stopping_recognition"}
         processing_only = bool(job.get("_processing_only")) or (
             job["status"] == "processing" and job_id not in self.cameras
         ) or job.get("operation") == "capture_static"
@@ -3136,9 +3299,13 @@ class SourcePanoramaService:
         was_waiting = job["phase"] in {"queued", "queued_processing"}
         self.cancelled.add(job_id)
         job.update(
-            status="stopping", phase="stopping_processing" if processing_only else "stopping"
+            status="stopping", phase="stopping_recognition" if recognizing else
+            "stopping_processing" if processing_only else "stopping"
         )
         self._save(job)
+        if recognizing:
+            await self._stop_preset_recognition(job)
+            return {"job": self._public_job(job)}
         adapter = self.cameras.get(job_id)
         if adapter is None and was_waiting and job_id in self.tasks:
             # A queued request has no physical owner. Finish its cancellation now,
@@ -3233,7 +3400,7 @@ class SourcePanoramaService:
     async def cleanup_job(self, request: Request, job_id: str, *, abandon_return: bool = False) -> dict[str, Any]:
         job = self._job(job_id)
         self._authorize(request, job["camera_id"], control=True, write=True)
-        async with self.lock:
+        async with self.lock, self._camera_admission(job["camera_id"]):
             if self.closed:
                 raise _error("service_stopping", "O serviço está sendo encerrado.", 503)
             if job["status"] in _ACTIVE or job_id in self.tasks:
@@ -3347,7 +3514,8 @@ class SourcePanoramaService:
             }
 
     async def save_crop(
-        self, request: Request, camera_id: str, source_id: str, body: SavePanoramaCrop
+        self, request: Request, camera_id: str, source_id: str, body: SavePanoramaCrop,
+        *, expected_pointer: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._authorize(request, camera_id, write=True)
         _, camera, source = await self._context(camera_id, source_id, request)
@@ -3357,6 +3525,11 @@ class SourcePanoramaService:
         if artifact.get("projection") == "image_plane" and body.crop.u_start + body.crop.u_width > 1 + 1e-9:
             raise _error("invalid_crop", "A área útil deve permanecer dentro da imagem.", 422)
         expected = self._pointer(source)
+        if expected_pointer is not None and expected != expected_pointer:
+            raise _error(
+                "panorama_revision_conflict",
+                "A panorâmica foi alterada em outra tela. Atualize para continuar.",
+            )
         selected = next(
             (
                 key
@@ -3392,6 +3565,8 @@ class SourcePanoramaService:
         pending = list(self.tasks.values())
         for job_id in list(self.tasks):
             self.cancelled.add(job_id)
+            if self.jobs[job_id].get("phase") in {"recognizing_presets", "stopping_recognition"}:
+                await self._stop_preset_recognition(self.jobs[job_id])
             adapter = self.cameras.get(job_id)
             if adapter is not None:
                 try:

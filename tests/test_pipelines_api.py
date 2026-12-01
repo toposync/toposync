@@ -772,10 +772,9 @@ def test_pipeline_activation_checks_ai_configuration_and_preserves_disabled_draf
     with _create_client(tmp_path, monkeypatch) as client:
         client.portal.call(client.app.state.pipelines_orchestrator.stop)
         register_ai_pipeline_operators(client.app.state.pipeline_operator_registry)
-        configured = client.patch("/api/settings/extensions/com.toposync.ai", json={
+        client.portal.call(client.app.state.config_store.patch_extension_settings, "com.toposync.ai", {
             "profiles": [{"id": "selected", "model": "fixture-model", "enabled": scenario != "disabled"}],
         })
-        assert configured.status_code == 200, configured.text
         pipeline = {
             "name": "ai_preflight", "enabled": False,
             "graph": _v2_graph("ai_preflight", nodes=[
@@ -841,9 +840,9 @@ def test_pipeline_publish_video_host_mismatch_returns_400(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with _create_client(tmp_path, monkeypatch) as client:
-        patch_res = client.patch(
-            "/api/settings/extensions/com.toposync.streaming",
-            json={
+        client.portal.call(
+            client.app.state.config_store.patch_extension_settings, "com.toposync.streaming",
+            {
                 "transmissions": [
                     {
                         "id": "tx_edge",
@@ -855,7 +854,6 @@ def test_pipeline_publish_video_host_mismatch_returns_400(
                 ]
             },
         )
-        assert patch_res.status_code == 200
 
         payload = {
             "name": "pipeline_with_publish_video",

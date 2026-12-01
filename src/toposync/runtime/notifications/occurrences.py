@@ -29,6 +29,16 @@ class Scope(BaseModel):
         return sorted(set(values))
 
 
+class ExternalRecordingReference(BaseModel):
+    """An external recording locator scoped by its containing evidence, without a URL."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
+    provider: Identifier
+    connection_id: Identifier
+    resource_id: Identifier
+    timestamp: Timestamp
+    time_basis: Literal["source_publication", "physical_capture"]
+
+
 class Contribution(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
     message_id: Identifier
@@ -60,6 +70,7 @@ class Contribution(BaseModel):
     gap: bool = False
     reason: str = Field(default="observed", min_length=1, max_length=256, strict=True)
     replay: bool = False
+    recording_references: list[ExternalRecordingReference] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def source_scope(self):
@@ -196,7 +207,7 @@ class OccurrenceStore:
     @staticmethod
     def _remember(connection, identifier: str, message: BaseModel) -> bool:
         key = _digest([identifier, message.message_id])
-        digest = _digest(message.model_dump(mode="json", exclude={"replay", "title", "camera_name", "source_name"}))
+        digest = _digest(message.model_dump(mode="json", exclude={"replay", "title", "camera_name", "source_name", "recording_references"}))
         previous = connection.execute("SELECT digest FROM occurrence_message WHERE id = ?", (key,)).fetchone()
         if previous:
             if previous["digest"] != digest:
@@ -286,12 +297,15 @@ class OccurrenceStore:
                 "capture_instance", "capture_generation", "frame_sequence", "position",
                 "coordinate_reference", "mapping_revision", "position_error_metres", "association_reason", "gap")}
             sample = json.loads(_json(sample))
+            if contribution.recording_references:
+                sample["recording_references"] = [reference.model_dump(mode="json")
+                                                  for reference in contribution.recording_references]
             sample.update({key: getattr(contribution, key) for key in ("camera_name", "source_name")
                            if getattr(contribution, key) is not None})
             previous = document["evidence"].get(contribution.evidence_id)
             if previous is not None:
-                # Labels may change; a retained capture keeps its original display metadata.
-                if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name"}):
+                # Repeated captures keep their first labels and external recording locators.
+                if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name", "recording_references"}):
                     raise OccurrenceConflict("occurrence_evidence_changed")
                 sample = previous
             if previous is None and len(document["evidence"]) >= self.maximum_evidence:

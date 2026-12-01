@@ -12,6 +12,32 @@ boxes and legacy preferred destinations are rejected. Resolving through
 `cameras.panorama.resolve_target` is read-only and returns a normalized ray bound
 to source, composition, element, job and revision.
 
+With following disabled, a panorama command retains the spatial region admitted
+for the occurrence. Its provider checks continuing interest and command identity;
+new observations do not move that destination. Native prepared references can
+shorten the approach, while the shared navigator refines only the final target.
+The admitted image describes a region, not current subject visibility. A closed
+interest may continue only through its configured hold; expiration stops the
+operation and requires a verified stopped control state before ordinary return.
+New confirmed occurrences at equal priority can preempt under `newest_confirmed`
+without waiting for minimum focus. A new frame never renews occurrence recency.
+
+Loss timing distinguishes `border`, `interior` and `unknown`. Tracking closure
+carries `event_end` with the same event identity and elapsed absence. Border loss
+means the last extent touched the outer three percent of the original source;
+it does not certify that the subject exited. Classification requires a newer
+capture from the same source/decoder epoch and the same verified stationary
+camera motion epoch. Camera motion, missing geometry and a crop-only boundary
+remain unknown. Interior loss does not assert occlusion.
+
+The stationary-event operator preserves this closure provenance; its own evidence
+timeout reports unknown loss and the elapsed absence. Attention deducts that
+elapsed time and delivery delay from the configured hold. Repeated closure cannot
+renew it. Heartbeat expiry similarly consumes the elapsed wait, while profile
+minimum/maximum focus and control limits still apply. The request panel exposes
+all three times. Unset values inherit the selected profile; explicit values apply
+to that operator. Direct operators default to 3/12/8 seconds respectively.
+
 The operator also preserves a subject's image box as `framing_observation` when
 its source, capture and image transformation are known. Ground coordinates remain
 the region/routing anchor. Status and decision details expose `observed_framing` with
@@ -21,6 +47,40 @@ clears the current observation. Contact with a crop boundary remains visible eve
 when the recovered box is inside the original image. This observation does not
 certify arrival, subject completeness or association with another lens. A single
 subject box is not used as evidence for a world-space group envelope.
+
+For spatial relations, `target_member_role` optionally selects one participant by
+the role configured in `required_categories` (for example `person`). The relation
+producer preserves the matched participants in `subject.members`, including their
+own capture, image transformation and visual pose; stored annotations remain
+compact. The request retains the relation's identity, policy and lifecycle, but
+uses the selected participant's ground anchor for admission and its body extent
+for framing. Unknown, ambiguous, inactive or unqualified participants do not fall
+back to the pair center. An image-space relation alone is insufficient for this
+mapped request. An older member's valid pose can describe that older observation;
+it cannot refresh its age or seed image flow with the group's newer pixels.
+Identical framed republications are ignored without extending presence or sampled
+continuity. A changed target attributed to the same capture is still rejected.
+Leaving the role empty preserves existing event targeting. This selection does
+not certify physical tracking.
+
+To continue the same participant after the relation ends, feed both the relation
+and the original mapped individual events (before `core.stationary_event`) through
+`core.merge_streams` into this request, with `target_member_role` selected and the
+profile's `follow_view_updates` enabled. Individual observations cannot start an
+interest. They update only an admitted participant with the same event identifier,
+source, capture epoch, pipeline and request node; visual freshness, region and
+framing checks still apply. Lost identities are not joined by proximity.
+
+Closing the relation records `qualification_closed`; it never marks the person
+stationary again. The existing close hold/grace becomes a fixed continuation
+window, capped by `max_focus_seconds` from admission. Repeated closes, fresh frames
+and reacquisition cannot renew it. Participant attention is capped from admission
+even if the relation has not closed or acquisition has not completed. A missing observation still stops following
+through the existing stopped-grace path. A participant CLOSE ends continuation;
+late updates cannot reopen it. Expiry also applies while acquiring and in the
+navigator's target provider. Ordinary preemption and protected recovery remain
+unchanged. Storage stays connected to the relation, so walking updates do not
+manufacture new stationary-event images.
 
 For `group_event`, an observed union is available only when every declared member
 is active and represented once, the world envelope count agrees, and all boxes
@@ -150,6 +210,11 @@ view change. Reuse never substitutes for fresh arrival evidence, extends its own
 expiry, or survives a process restart. Uncertain stop or navigation failures
 discard it; observation expiry does not qualify a new response.
 
+If a navigator reports observation expiry after a newer qualified observation
+has arrived, confirmed Stop permits that observation to re-enter candidate
+confirmation. It is not a verified arrival. Freshness, admission lifetime and
+movement limits still apply; expired or invalid observations remain in grace.
+
 Software tests do not qualify hardware. Live attention requires an exact private
 qualification record for the mapping revision, source identity, composition,
 source artifact and geometry, with independently verified arrival and return.
@@ -203,6 +268,12 @@ records do not establish camera exposure time or independently certify tracking.
 
 ### Bounded campaigns
 
+Pausing a live excursion stops and releases control but does not certify a
+return home. The existing recovery requirement is persisted before closing the
+session and prevents resume until an explicit return is verified. A previous
+successful return cannot cover a subsequent excursion. Pausing at an already
+verified home position or in shadow mode creates no new recovery requirement.
+
 Profiles may set `campaign_ends_at` to a finite positive Unix timestamp, also
 editable as a local date and time in the policy form. Omitting it retains the
 existing continuous profile behavior. The end time is persisted; a monotonic
@@ -237,3 +308,11 @@ uses the configured operation budget, not a claim that hardware can meet it;
 the hard limit wins if return is still pending. Qualification of device-side motion timeout
 and real Stop/return is still required: process loss or an event-loop stall cannot
 be covered by an in-process watchdog alone.
+
+## Equal-priority occurrences
+
+New profiles prefer the newest confirmed equal-priority interest (`equal_priority_policy=newest_confirmed`). An existing explicit `keep_current` choice remains unchanged. The `newest_confirmed` policy prefers the most recently admitted distinct occurrence, using the controller's monotonic clock. Updates, view changes and reacquisition of the same retained event key do not make that occurrence newer. Confirmation may restart independently after a view change or reacquisition.
+
+A newer equal-priority occurrence takes over after candidate confirmation without waiting for minimum focus. Confirmation is also required when replacing a closed interest in the same view. Higher numeric priority still wins under the existing preemption rules. Same-view coalescing avoids an unnecessary movement; live handoffs retain Stop, ownership, freshness and movement-budget checks. During panorama movement, cancellation invalidates the old command immediately. New occurrences remain admissible while its mandatory Stop completes; only the current eligible winner is dispatched after verified ownership and stability. An uncertain Stop blocks dispatch, and a late old result cannot restore arrival. The policy also applies during grace; it does not classify a loss as occlusion or extend the validity of a stale target.
+
+Recency is local admission order, not a camera timestamp or proof of physical arrival. New frame updates cannot continually steal focus; already-confirmed candidates are preferred over unconfirmed arrivals within the highest priority. Storage limits and event pruning still apply. Physical tracking and framing require their own acceptance evidence.

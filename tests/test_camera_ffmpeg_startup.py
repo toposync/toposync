@@ -76,7 +76,7 @@ def test_ffmpeg_stop_interrupts_reopen_wait_without_starting_another_process(
         ("http://localhost/fixture.mjpg", False),
     ],
 )
-def test_ffmpeg_startup_options_are_input_scoped_for_network_sources(
+def test_ffmpeg_startup_options_are_input_scoped_and_protocol_specific(
     monkeypatch: pytest.MonkeyPatch, source: str, is_rtsp: bool
 ) -> None:
     commands: list[list[str]] = []
@@ -112,7 +112,7 @@ def test_ffmpeg_startup_options_are_input_scoped_for_network_sources(
         assert command[input_index + 1] == source
         options = {"-analyzeduration": "100000", "-probesize": "32768", "-threads": "1"}
         for option, value in options.items():
-            if is_rtsp or source.startswith("http"):
+            if is_rtsp or source.startswith(("http://", "https://")):
                 assert command.count(option) == 1
                 index = command.index(option)
                 assert index < input_index
@@ -130,7 +130,12 @@ def test_ffmpeg_startup_options_are_input_scoped_for_network_sources(
             "-sn",
             "-dn",
             "-vf",
-            "fps=4.0",
+            "select='isnan(prev_selected_t)+isnan(t)+lt(t,prev_selected_t)"
+            "+gt(round(t*4.0),round(prev_selected_t*4.0))',settb=1/4.0,setpts=N",
+            "-enc_time_base",
+            "0.25",
+            "-fps_mode",
+            "passthrough",
             "-f",
             "image2pipe",
             "-vcodec",

@@ -108,7 +108,7 @@ def test_real_sensor_reconciles_without_motion_or_onvif_and_expires_after_input_
             pass
 
         def process(self, *args, **kwargs):
-            return SimpleNamespace(active=False, score=0., bboxes01=(), last_latency_ms=0., fps=10.)
+            return SimpleNamespace(active=False, score=0., bboxes01=(), bboxes_truncated=False, last_latency_ms=0., fps=10.)
 
     monkeypatch.setattr(camera_operators, "MotionDetector", NoMotion)
 

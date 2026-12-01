@@ -73,6 +73,65 @@ def _configure_camera(client: TestClient) -> None:
     )
 
 
+def test_preparation_inventory_preserves_onvif_coordinate_spaces(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from toposync_ext_cameras.onvif import OnvifPtzPreset
+
+    preset = OnvifPtzPreset(token="4", name="Saved point", pan=.2, tilt=-.3, zoom=.4,
+        pan_tilt_space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace",
+        zoom_space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace")
+
+    class FakeOnvifClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def get_ptz_presets(self, *args, **kwargs):
+            return [preset]
+
+    monkeypatch.setattr("toposync_ext_cameras.plugin.OnvifClient", FakeOnvifClient)
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+
+        async def scenario():
+            inventory = await client.app.state.services.call("cameras.ptz.list_presets",
+                camera_id="cam1", camera_source_id="zoom")
+            assert inventory == [asdict(preset)]
+
+        client.portal.call(scenario)
+
+
+@pytest.mark.parametrize("reported", [True, False])
+def test_status_preserves_reported_coordinate_spaces_through_service_and_http(tmp_path, monkeypatch, reported):
+    from toposync_ext_cameras.onvif import OnvifPtzStatus
+
+    pan_space = "urn:camera:pan-position" if reported else ""
+    zoom_space = "urn:camera:zoom-position" if reported else ""
+
+    class FakeOnvifClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def get_ptz_status(self, *args, **kwargs):
+            return OnvifPtzStatus(pan=.25, tilt=-.5, zoom=.1,
+                pan_tilt_space=pan_space, zoom_space=zoom_space)
+
+    monkeypatch.setattr("toposync_ext_cameras.plugin.OnvifClient", FakeOnvifClient)
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+
+        async def read():
+            return await client.app.state.services.call("cameras.ptz.get_status",
+                camera_id="cam1", camera_source_id="zoom")
+
+        service_status = client.portal.call(read)
+        response = client.get("/api/cameras/cameras/cam1/ptz/status", params={"source_id": "zoom"})
+        assert response.status_code == 200
+        for status in [service_status, response.json()["status"]]:
+            assert status["pan_tilt_space"] == pan_space
+            assert status["zoom_space"] == zoom_space
+            assert (status["pan"], status["tilt"], status["zoom"]) == (.25, -.5, .1)
+
+
 @pytest.mark.parametrize("phase", ["pending", "active"])
 @pytest.mark.parametrize("catalog_change", ["unchanged", "renamed", "removed", "unavailable"])
 def test_preset_catalog_invalidates_reused_return_reference(
@@ -342,6 +401,12 @@ def test_ptz_preset_http_retries_only_reconcile_ambiguous_mutations(
                     **common,
                 )
             assert identity_changed.value.status_code == 409
+            assert remove_calls.get("cancelled-remove", 0) == 0
+
+            with pytest.raises(HTTPException) as formerly_unnamed:
+                await services.call("cameras.ptz.remove_preset", preset_token="cancelled-remove",
+                                    expected_preset_name="", **common)
+            assert formerly_unnamed.value.status_code == 409
             assert remove_calls.get("cancelled-remove", 0) == 0
 
             try:

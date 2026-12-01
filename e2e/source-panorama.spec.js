@@ -25,6 +25,12 @@ async function state(request) {
   return response.json();
 }
 
+async function deferPresetRecognition(section) {
+  await expect(section.getByText("Getting the saved panorama…", { exact: true })).not.toBeVisible();
+  const recognition = section.getByRole("checkbox", { name: "Map existing presets after capturing the panorama (may move the camera)", exact: true });
+  if (await recognition.isVisible()) await recognition.uncheck();
+}
+
 async function openPanorama(page) {
   await page.goto("/settings");
   if (await page.locator(".settingsMobileNavigation select").isVisible()) {
@@ -36,23 +42,63 @@ async function openPanorama(page) {
   await expect(section).toBeVisible();
   await section.scrollIntoViewIfNeeded();
   await expect(section.getByText("Synthetic courtyard · Synthetic wide stream", { exact: true })).toBeVisible();
+  // Acquisition scenarios exercise their own return/cleanup invariants. Preset
+  // recognition has a separate physical workflow and is tested independently.
+  await deferPresetRecognition(section);
   return section;
 }
 
 async function generate(page, request, scenario = "ready") {
   await fixture(request, "scenario", { scenario });
   const section = await openPanorama(page);
-  await expect(section.locator("input, select, textarea")).toHaveCount(0);
-  await section.getByRole("button", { name: /^Generate (a new )?panorama$/ }).click();
+  await expect(section.locator('input:not([type="checkbox"]), select, textarea')).toHaveCount(0);
+  if ((await state(request)).active) {
+    await section.getByText("Update panorama and camera points", { exact: true }).click();
+    await section.getByText("Generate a new panorama…", { exact: true }).click();
+    await deferPresetRecognition(section);
+  }
+  await section.getByRole("button", { name: /^(Generate (a new )?panorama|Update panorama)$/ }).click();
   await expect.poll(async () => (await state(request)).job?.captures_accepted).toBeGreaterThan(0);
+  expect((await state(request)).job.recognize_presets).toBe(false);
   return section;
 }
 
 async function ready(page, request) {
   const section = await generate(page, request);
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await expect.poll(async () => (await state(request)).job.status).toBe("ready");
   return section;
+}
+
+function pointsEditorTrigger(section) {
+  return section.getByRole("button", { name: "Edit useful area and points", exact: true });
+}
+
+async function applyPointConfiguration(page, editor, { draftChanged = true } = {}) {
+  const writes = [];
+  const observe = request => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() !== "GET" && (pathname === `${resource}/points` || pathname.startsWith(`${resource}/points/`))) {
+      writes.push(`${request.method()} ${pathname.slice(resource.length)}`);
+    }
+  };
+  page.on("request", observe);
+  try {
+    const applied = page.waitForResponse(response => response.url().endsWith(`${resource}/points/apply`) && response.request().method() === "POST");
+    await editor.getByRole("button", { name: "Apply configuration", exact: true }).click();
+    const response = await applied;
+    expect(response.ok()).toBeTruthy();
+    const result = await response.json();
+    expect(result.application.status).toBe("applied");
+    expect(result.artifact.crop).toEqual(result.catalog.draft.crop);
+    expect(result.artifact.crop_revision).toBe(result.application.applied_crop_revision);
+    expect(writes).toEqual(draftChanged ? ["PUT /points", "POST /points/apply"] : ["POST /points/apply"]);
+    // Applying keeps the editor open. Closing is a separate, explicit action.
+    await expect(editor.getByRole("button", { name: "Apply configuration", exact: true })).toBeEnabled();
+    await editor.getByRole("button", { name: "Close editor", exact: true }).first().click();
+    await expect(page.getByTestId("panorama-crop-dialog")).toHaveCount(0);
+    return result.artifact;
+  } finally { page.off("request", observe); }
 }
 
 async function screenshot(page, name) {
@@ -115,7 +161,8 @@ for (const partial of [false, true]) test(`completed capture becomes the single 
     await expect(section.getByRole("button", { name: "Return to the starting view", exact: true })).toBeVisible();
     await expect(section.getByTestId("panorama-independent-outcomes")).not.toBeVisible();
   }
-  await expect(section.getByRole("button", { name: "Update panorama", exact: true })).toBeVisible();
+  await expect(section.getByText("Update panorama and camera points", { exact: true })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Update panorama", exact: true })).not.toBeVisible();
   await expect(section.getByRole("button", { name: "Current panorama", exact: true })).toHaveCount(0);
   await expect(section.getByRole("button", { name: "New panorama", exact: true })).toHaveCount(0);
   await expect(section.getByRole("list", { name: "Panorama progress", exact: true })).toHaveCount(0);
@@ -193,12 +240,13 @@ test("zero geometry fields, background job survives navigation, saved artifact p
   expect((await state(request)).job.id).toBe(initial.job.id);
   expect((await fixture(request)).events.filter(event => event.operation === "scan")).toHaveLength(1);
   await fixture(request, "release");
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
+  await section.getByText("Details", { exact: true }).click();
   await expect(section.getByText("The starting view was restored and checked.", { exact: true })).toBeVisible();
   const completed = await state(request);
   expect(completed.active.positioning_status).toBe("not_validated");
   await page.reload();
-  await expect(page.getByTestId("camera-source-panorama").getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(page.getByTestId("camera-source-panorama").locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   expect((await state(request)).active.id).toBe(completed.active.id);
   expect(errors).toEqual([]);
 });
@@ -206,7 +254,7 @@ test("zero geometry fields, background job survives navigation, saved artifact p
 test("360 crop by two corners and keyboard round-trips without camera effects", async ({ page, request }) => {
   const section = await ready(page, request);
   const effects = (await fixture(request)).events.length;
-  await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+  await pointsEditorTrigger(section).click();
   let editor = page.getByTestId("panorama-crop-editor");
   await editor.getByRole("button", { name: "Shift image to the right", exact: true }).click();
   const stage = editor.getByRole("group", { name: /^Useful area:/ });
@@ -218,20 +266,18 @@ test("360 crop by two corners and keyboard round-trips without camera effects", 
   await stage.press("ArrowRight");
   await editor.getByRole("button", { name: "Resize bottom edge", exact: true }).focus();
   await page.keyboard.press("ArrowUp");
-  const saved = page.waitForResponse(response => response.url().endsWith(`${resource}/crop`) && response.request().method() === "PATCH");
-  await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
-  expect((await saved).ok()).toBe(true);
-  await expect(section.getByRole("img", { name: "Selected useful area of the camera panorama", exact: true })).toBeVisible();
+  await applyPointConfiguration(page, editor);
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Selected useful area of the camera panorama"]')).toBeVisible();
   const first = (await state(request)).active;
   expect(first.crop.u_start).toBeCloseTo(.93, 2);
   expect(first.crop.u_width).toBeCloseTo(.35, 2);
   expect(first.crop.v_start).toBeCloseTo(.2, 2);
   expect(first.crop.v_height).toBeCloseTo(.595, 2);
   expect(first.crop.u_start + first.crop.u_width).toBeGreaterThan(1);
-  await section.getByRole("button", { name: "Edit useful area", exact: true }).click();
+  await pointsEditorTrigger(section).click();
   editor = page.getByTestId("panorama-crop-editor");
-  await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Selected useful area of the camera panorama", exact: true })).toBeVisible();
+  await applyPointConfiguration(page, editor, { draftChanged: false });
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Selected useful area of the camera panorama"]')).toBeVisible();
   expect((await state(request)).active.crop).toEqual(first.crop);
   expect((await fixture(request)).events).toHaveLength(effects);
   await section.getByTestId("panorama-diagnostics").locator("summary").first().click();
@@ -271,7 +317,7 @@ test("stopping acquisition never triggers an automatic return and resume reuses 
   await expect(section.getByRole("button", { name: "Return to the starting view", exact: true })).toBeVisible();
   await fixture(request, "scenario", { scenario: "ready" });
   await section.getByRole("button", { name: "Resume capture", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   expect((await state(request)).job.id).toBe(identifier);
   expect((await fixture(request)).events.filter(event => event.operation === "scan")).toHaveLength(2);
 });
@@ -289,12 +335,14 @@ test("new partial result preserves the current complete panorama", async ({ page
   await expect(section.getByText("3 photographs saved", { exact: true })).toBeVisible();
   await section.getByRole("button", { name: "New panorama", exact: true }).click();
   await expect(section.getByText("Partial panorama. Some areas are missing; the selection does not fill them in.", { exact: true })).toBeVisible();
+  await section.getByText("Details", { exact: true }).click();
   await expect(section.getByRole("link", { name: "Download original image", exact: true })).toBeVisible();
-  await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+  await section.getByText("Details", { exact: true }).click();
+  await pointsEditorTrigger(section).click();
   const editor = page.getByTestId("panorama-crop-editor");
   await editor.locator("summary").filter({ hasText: "Adjust selection without dragging" }).click();
   await editor.getByRole("button", { name: "Narrower", exact: true }).click();
-  await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
+  await applyPointConfiguration(page, editor);
   const uncropped = section.getByRole("button", { name: "Uncropped image", exact: true });
   await expect(uncropped).toBeVisible();
   await expect(section.getByRole("button", { name: "Full panorama", exact: true })).toHaveCount(0);
@@ -319,7 +367,7 @@ test("failed acquisition offers recovery and does not publish an artifact", asyn
   await screenshot(page, "04-acquisition-error-1440-day");
   await fixture(request, "scenario", { scenario: "ready" });
   await section.getByRole("button", { name: "Generate panorama", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
 });
 
 for (const [scenario, count, saved, help] of [
@@ -433,7 +481,7 @@ test("concurrent crop update preserves the draft until the user loads the saved 
   const section = await ready(page, request);
   const active = (await state(request)).active;
   const effects = (await fixture(request)).events.length;
-  await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+  await pointsEditorTrigger(section).click();
   let editor = page.getByTestId("panorama-crop-editor");
   await editor.locator("summary").filter({ hasText: "Adjust selection without dragging" }).click();
   await editor.getByRole("button", { name: "Narrower", exact: true }).click();
@@ -446,7 +494,8 @@ test("concurrent crop update preserves the draft until the user loads the saved 
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("button", { name: "Load saved selection", exact: true })).toBeVisible();
   await expect(editor.getByRole("group", { name: /^Useful area: 99%/ })).toBeVisible();
-  await expect(editor.getByRole("button", { name: "Save useful area", exact: true })).toBeDisabled();
+  await expect(editor.getByRole("button", { name: "Save draft", exact: true })).toBeDisabled();
+  await expect(editor.getByRole("button", { name: "Apply configuration", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Load saved selection", exact: true }).click();
   editor = page.getByTestId("panorama-crop-editor");
   await expect(editor.getByRole("group", { name: /^Useful area: 40%/ })).toBeVisible();
@@ -459,19 +508,20 @@ test("crop controls fit 375, 768 and 1440 in both themes with visible keyboard f
   for (const theme of ["day", "night"]) {
     await page.evaluate(value => localStorage.setItem("toposync.theme", `topo-${value}`), theme);
     let section = await openPanorama(page);
-    await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+    await pointsEditorTrigger(section).click();
     const editor = page.getByTestId("panorama-crop-editor");
     for (const width of [1440, 768, 375]) {
       await page.setViewportSize({ width, height: width === 375 ? 844 : 1000 });
       await editor.scrollIntoViewIfNeeded();
       await checkLayout(editor, width);
-      const button = editor.getByRole("button", { name: "Save useful area", exact: true });
+      const button = editor.getByRole("button", { name: "Save draft", exact: true });
       await button.focus();
       await expect(button).toBeFocused();
       const focusStyle = await button.evaluate(element => ({ outline: getComputedStyle(element).outlineStyle, shadow: getComputedStyle(element).boxShadow }));
       expect(focusStyle.outline !== "none" || focusStyle.shadow !== "none").toBe(true);
       await screenshot(page, `05-crop-${width}-${theme}`);
     }
+    await editor.getByRole("button", { name: "Close editor", exact: true }).first().click();
   }
 });
 
@@ -479,7 +529,7 @@ test("panorama supports doubled text and reduced motion without clipping control
   const section = await ready(page, request);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 375, height: 844 });
-  await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+  await pointsEditorTrigger(section).click();
   const editor = page.getByTestId("panorama-crop-editor");
   // Scale computed type sizes once, avoiding multiplicative inheritance.
   await editor.evaluate(element => {
@@ -492,14 +542,14 @@ test("panorama supports doubled text and reduced motion without clipping control
   expect(clipped).toEqual([]);
   await editor.scrollIntoViewIfNeeded();
   await screenshot(page, "06-text-200-percent-375-day");
-  await expect(editor.getByRole("button", { name: "Save useful area", exact: true })).toBeEnabled();
+  await expect(editor.getByRole("button", { name: "Save draft", exact: true })).toBeEnabled();
 });
 
 test("crop dialog retains keyboard focus and protects an unsaved selection on Escape", async ({ page, request }) => {
   const section = await ready(page, request);
   const effects = (await fixture(request)).events.length;
   await page.setViewportSize({ width: 375, height: 844 });
-  const trigger = section.getByRole("button", { name: "Select useful area", exact: true });
+  const trigger = pointsEditorTrigger(section);
   await trigger.click();
   const editor = page.getByTestId("panorama-crop-editor");
   const dialog = page.getByTestId("panorama-crop-dialog");
@@ -520,8 +570,8 @@ test("crop dialog retains keyboard focus and protects an unsaved selection on Es
   await editor.getByRole("button", { name: "Narrower", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
-  await expect(editor.getByText("Your selection has not been saved yet.", { exact: true })).toBeVisible();
-  await editor.getByRole("button", { name: "Close without saving", exact: true }).click();
+  await expect(editor.getByText("The useful area or points have unsaved changes.", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Discard edits", exact: true }).click();
   await expect(editor).not.toBeVisible();
   await expect(trigger).toBeFocused();
   expect((await state(request)).active.crop).toEqual({ u_start: 0, u_width: 1, v_start: 0, v_height: 1 });
@@ -547,9 +597,10 @@ test("settings deep link keeps acquisition and publication on the selected camer
   const section = page.getByTestId("camera-source-panorama");
   await expect(section).toBeVisible();
   await expect(section.getByText("Another synthetic camera · Synthetic tele stream", { exact: true })).toBeVisible();
-  await expect(section.locator("input, select, textarea")).toHaveCount(0);
+  await deferPresetRecognition(section);
+  await expect(section.locator('input:not([type="checkbox"]), select, textarea')).toHaveCount(0);
   await section.getByRole("button", { name: "Generate panorama", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   const response = await request.get(`${backend}${resource.replace("source-panorama-synthetic-camera", "source-panorama-other-camera").replace("synthetic-wide", "synthetic-tele")}`);
   expect(response.ok()).toBeTruthy();
   const selected = await response.json();
@@ -651,7 +702,7 @@ test("movement diagnostic renders 128 observations without inventing speed when 
   await expect.poll(() => plot.evaluate(element => element.scrollLeft)).toBe(0);
   await expect(diagnostic.getByText("Image speed is unavailable without valid media timing. Local observation time is not used to infer it.", { exact: true })).toBeVisible();
   await checkLayout(diagnostic, 375);
-  await expect(section.locator("input, select, textarea")).toHaveCount(0);
+  await expect(section.locator('input:not([type="checkbox"]), select, textarea')).toHaveCount(0);
   await plot.scrollIntoViewIfNeeded();
   await plot.focus();
   await screenshot(page, "telemetry-128-observations-375-day-plot");
@@ -669,16 +720,18 @@ test("movement diagnostic renders 128 observations without inventing speed when 
   await expect(section.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
   await fixture(request, "release");
   await expect.poll(async () => (await state(request)).job.status).toBe("ready");
-  await expect(section.getByText("Panorama ready", { exact: true })).toBeVisible();
+  await expect(section.getByText("Panorama updated.", { exact: true })).toBeVisible();
   await expect(diagnostic).toBeVisible();
   await fixture(request, "scenario", { scenario: "failed", telemetry: true });
-  await section.getByRole("button", { name: "Generate a new panorama", exact: true }).click();
+  await section.getByText("Update panorama and camera points", { exact: true }).click();
+  await section.getByText("Generate a new panorama…", { exact: true }).click();
+  await section.getByRole("button", { name: "Update panorama", exact: true }).click();
   await expect.poll(async () => (await state(request)).job.status).toBe("failed");
   await expect(section.getByText("The panorama could not be completed", { exact: true })).toBeVisible();
   await expect(diagnostic).toBeVisible();
   await expect(diagnostic.getByRole("heading", { name: "Last observed movement", exact: true })).toBeVisible();
   expect((await state(request)).job.telemetry.samples).toHaveLength(128);
-  await expect(section.locator("input, select, textarea")).toHaveCount(0);
+  await expect(section.locator('input:not([type="checkbox"]), select, textarea')).toHaveCount(0);
 });
 
 test("saved-image reconstruction can recover the same job without opening a camera", async ({ page, request }) => {
@@ -695,7 +748,7 @@ test("saved-image reconstruction can recover the same job without opening a came
   await expect(section.getByText("Uses saved photographs without moving the camera.", { exact: true })).toBeVisible();
   await fixture(request, "scenario", { scenario: "ready" });
   await section.getByRole("button", { name: "Rebuild panorama", exact: true }).click();
-  await expect(section.getByText("Panorama ready", { exact: true })).toBeVisible();
+  await expect(section.getByText("Panorama updated.", { exact: true })).toBeVisible();
   const recovered = await state(request);
   expect(recovered.job.id).toBe(failed.job.id);
   expect(recovered.job.physical_state).toBe(failed.job.physical_state);
@@ -709,7 +762,7 @@ test("saved-image reconstruction can recover the same job without opening a came
   expect(after.processing_events[1].outcome).toBe("ready");
   await screenshot(page, "reconstruct-saved-images-ready-1440-day");
   await page.reload();
-  await expect(page.getByTestId("camera-source-panorama").getByText("Panorama ready", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("camera-source-panorama").getByText("Panorama updated.", { exact: true })).toBeVisible();
   expect((await state(request)).active.id).toBe(recovered.active.id);
   expect((await fixture(request)).events).toEqual(before.events);
 });
@@ -808,8 +861,10 @@ test("panorama quality review remains visible through editing and saving the use
     await expect(section.getByTestId("panorama-quality-warning")).toHaveText(warning);
     await expect(section.getByTestId("panorama-job-quality-warning")).toHaveText(jobWarning);
     await expect(section.getByText(/Some areas are missing/)).toHaveCount(0);
-    await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+    await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
+    await section.getByText("Details", { exact: true }).click();
     await expect(section.getByRole("link", { name: "Download original image", exact: true })).toBeVisible();
+    await section.getByText("Details", { exact: true }).click();
     const before = await fixture(request);
     await section.getByRole("button", { name: "Select useful area", exact: true }).click();
     const editor = page.getByTestId("panorama-crop-editor");
@@ -820,10 +875,11 @@ test("panorama quality review remains visible through editing and saving the use
     }
     await editor.locator("summary").filter({ hasText: "Adjust selection without dragging" }).click();
     await editor.getByRole("button", { name: "Narrower", exact: true }).click();
-    await expect(editor.getByRole("button", { name: "Save useful area", exact: true })).toBeEnabled();
     await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
     await expect(section.getByTestId("panorama-quality-warning")).toBeVisible();
+    await section.getByText("Details", { exact: true }).click();
     await expect(section.getByRole("button", { name: "Download useful area", exact: true })).toBeEnabled();
+    await section.getByText("Details", { exact: true }).click();
     await expect(section.getByText("Panorama available for review", { exact: true })).toBeVisible();
     expect((await state(request)).candidate.crop.u_width).toBeCloseTo(.99);
     expect((await state(request)).candidate.quality).toEqual(captured.candidate.quality);
@@ -843,7 +899,9 @@ test("panorama quality review applies to the selected candidate and preserves th
   const initial = (await state(request)).active;
   await expect(section.getByTestId("panorama-quality-warning")).toHaveCount(0);
   await fixture(request, "scenario", { scenario: "ready", quality: "independent_alignment_error" });
-  await section.getByRole("button", { name: "Generate a new panorama", exact: true }).click();
+  await section.getByText("Update panorama and camera points", { exact: true }).click();
+  await section.getByText("Generate a new panorama…", { exact: true }).click();
+  await section.getByRole("button", { name: "Update panorama", exact: true }).click();
   await expect(section.getByText("Panorama available for review", { exact: true })).toBeVisible();
   const captured = await state(request);
   expect(captured.active.id).toBe(initial.id);
@@ -852,7 +910,7 @@ test("panorama quality review applies to the selected candidate and preserves th
   await expect(section.getByRole("button", { name: "Current panorama", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(section.getByTestId("panorama-quality-warning")).toHaveCount(0);
   await expect(section.getByTestId("panorama-job-quality-warning")).toHaveText("Some parts of the latest assembly did not align well. This result was kept for review.");
-  await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+  await pointsEditorTrigger(section).click();
   let editor = page.getByTestId("panorama-crop-editor");
   await expect(editor.getByTestId("panorama-crop-quality-warning")).toHaveCount(0);
   await editor.getByRole("button", { name: "Close editor", exact: true }).last().click();
@@ -874,7 +932,7 @@ test("panorama quality review applies to the selected candidate and preserves th
   await screenshot(page, "quality-candidate-cropped-1440-day");
   await section.getByRole("button", { name: "Current panorama", exact: true }).click();
   await expect(section.getByTestId("panorama-quality-warning")).toHaveCount(0);
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await screenshot(page, "quality-good-current-with-review-candidate-1440-day");
 });
 
@@ -950,7 +1008,6 @@ test("initial-region result shows six confirmed views without claiming total rea
   const source = await state(request);
   const artifact = {
     ...source.active,
-    id: "synthetic-initial-region",
     capture_goal: "initial_region",
     region_status: "ready",
     coverage: { ...source.active.coverage, acquisition_complete: false },
@@ -966,11 +1023,12 @@ test("initial-region result shows six confirmed views without claiming total rea
   };
   await page.route(`**${resource}`, route => route.fulfill({ json: { ...source, active: artifact, candidate: null, job } }));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(section.getByRole("status")).toHaveText("Initial region ready");
+  await section.getByTestId("panorama-limitations").locator("summary").click();
+  await section.getByText("Details", { exact: true }).click();
   await expect(section.getByText("6 photographs saved · 6 of 6 views confirmed", { exact: true })).toBeVisible();
   await expect(section.getByTestId("panorama-coverage-state")).toHaveText("Initial region · total reach undetermined");
   await expect(section.getByText("This image covers the initial region. It does not establish the camera’s full reach. Check whether the lower area you need is visible.", { exact: true })).toBeVisible();
-  await expect(section.getByRole("button", { name: "Select useful area", exact: true })).toBeEnabled();
+  await expect(pointsEditorTrigger(section)).toBeEnabled();
 });
 
 test("photographed bounds fit presentation while whole image and keyboard crop keep canonical coordinates", async ({ page, request }) => {
@@ -979,32 +1037,32 @@ test("photographed bounds fit presentation while whole image and keyboard crop k
   const evidence = await fixture(request);
   const bounds = { left: 320, top: 80, right: 960, bottom: 240 };
   const withBounds = artifact => ({ ...artifact, coverage: { ...artifact.coverage, bounds_pixels: bounds } });
-  let cropWrites = 0;
+  let configurationWrites = 0;
   await page.route(`**${resource}`, async route => {
     const response = await route.fetch();
     const source = await response.json();
     await route.fulfill({ response, json: { ...source, active: withBounds(source.active) } });
   });
-  await page.route(`**${resource}/crop`, async route => {
-    cropWrites += 1;
+  await page.route(`**${resource}/points/apply`, async route => {
+    configurationWrites += 1;
     const response = await route.fetch();
     const result = await response.json();
     await route.fulfill({ response, json: { ...result, artifact: withBounds(result.artifact) } });
   });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(section.getByRole("img", { name: "Photographed area of the camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Photographed area of the camera panorama"]')).toBeVisible();
   const picture = section.locator(".sourcePanoramaImage > img").first();
   await expect(picture).toHaveAttribute("style", /width: 200%;.*height: 200%;.*left: -50%;.*top: -50%/);
-  expect(cropWrites).toBe(0);
+  expect(configurationWrites).toBe(0);
   await section.getByRole("button", { name: "Uncropped image", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await expect(picture).toHaveAttribute("style", /width: 100%;.*height: 100%;/);
   await section.getByRole("button", { name: "Photographed area", exact: true }).click();
   await expect(picture).toHaveAttribute("style", /width: 200%;.*height: 200%;/);
   await section.getByText("Details", { exact: true }).click();
   await expect(section.getByRole("link", { name: "Download original image", exact: true })).toHaveAttribute("href", before.active.image_url);
   await section.getByText("Details", { exact: true }).click();
-  await section.getByRole("button", { name: "Select useful area", exact: true }).click();
+  await pointsEditorTrigger(section).click();
   let editor = page.getByTestId("panorama-crop-editor");
   const stage = editor.getByRole("group", { name: /^Useful area: 100% of image width and 100% of image height/ });
   await expect(stage).toBeVisible();
@@ -1013,17 +1071,17 @@ test("photographed bounds fit presentation while whole image and keyboard crop k
   await stage.press("ArrowRight");
   await editor.getByRole("button", { name: "Resize right edge", exact: true }).focus();
   await page.keyboard.press("ArrowLeft");
-  await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Selected useful area of the camera panorama", exact: true })).toBeVisible();
+  await applyPointConfiguration(page, editor);
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Selected useful area of the camera panorama"]')).toBeVisible();
   expect((await state(request)).active.crop).toEqual({ u_start: 0, u_width: 0.995, v_start: 0, v_height: 1 });
-  await expect(section.getByRole("button", { name: "Edit useful area", exact: true })).toBeFocused();
-  await section.getByRole("button", { name: "Edit useful area", exact: true }).click();
+  await expect(pointsEditorTrigger(section)).toBeFocused();
+  await pointsEditorTrigger(section).click();
   editor = page.getByTestId("panorama-crop-editor");
   await editor.getByRole("button", { name: "Use the whole image", exact: true }).click();
-  await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await applyPointConfiguration(page, editor);
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await expect(section.getByRole("button", { name: "Photographed area", exact: true })).toHaveCount(0);
-  expect(cropWrites).toBe(2);
+  expect(configurationWrites).toBe(2);
   const after = await state(request);
   expect(after.active.coverage).toEqual(before.active.coverage);
   expect(after.active.image_url).toBe(before.active.image_url);
@@ -1045,6 +1103,7 @@ test("completed regional acquisition awaiting review does not claim failed reloc
   await page.route(`**${resource}`, route => route.fulfill({ json: { ...source, job } }));
   const section = await openPanorama(page);
   await expect(section.getByTestId("panorama-resume-unavailable")).toHaveCount(0);
+  await expect(section.getByText("Panorama updated.", { exact: true })).toHaveCount(0);
   await expect(section).not.toContainText("0 of 6");
   await expect(section).toContainText("12");
   expect((await fixture(request)).events).toEqual(before.events);
@@ -1171,7 +1230,7 @@ for (const locale of ["en", "pt-BR"]) test(`camera settings hierarchy, technical
     await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-synthetic-camera&source_id=synthetic-wide");
     const panel = page.locator(".cameraSettingsPanel");
     const panorama = panel.getByTestId("camera-source-panorama");
-    await expect(panorama.getByRole("img")).toBeVisible();
+    await expect(panorama.locator(".sourcePanoramaImage")).toBeVisible();
     expect(await panorama.evaluate(element => Boolean(element.closest(".cameraSourceDetails")))).toBe(true);
     await expect(panel.getByText(/^(Analyze an audio sample|Analisar amostra de áudio)$/)).toHaveCount(0);
     await expect(panel.getByRole("button", { name: /^(Review mapping|Revisar mapeamento)$/ })).toHaveCount(0);
@@ -1179,7 +1238,8 @@ for (const locale of ["en", "pt-BR"]) test(`camera settings hierarchy, technical
     await technical.locator("summary").click();
     await expect(technical.getByText("synthetic-device", { exact: true })).toBeVisible();
     await expect(technical.getByText("Synthetic hardware", { exact: true })).toBeVisible();
-    await expect(technical.locator("input, a")).toHaveCount(0);
+    await expect(technical.locator("a")).toHaveCount(0);
+    await expect(technical.getByRole("textbox", { name: /^(Clock domain|Domínio de relógio)$/ })).toHaveValue("device:source-panorama-synthetic-camera");
     const recipe = panel.locator(".cameraPipelinePresetCard:not(:disabled)").first();
     const disabledRecipe = panel.locator(".cameraPipelinePresetCard:disabled").first();
     const row = panel.locator(".cameraMappingCompositionItem");
@@ -1295,7 +1355,7 @@ test("mapping context separates visual reference, active mapping and unqualified
 test("automatic approach status keeps the image usable and removes manual point preparation", async ({ page, request }) => {
   const section = await ready(page, request);
   await expect(section.getByTestId("panorama-approach-status")).toContainText("No qualified automatic approach");
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await expect(section.getByRole("button", { name: /Prepare.*point/i })).toHaveCount(0);
 });
 
@@ -1307,7 +1367,7 @@ for (const width of [1440, 390]) test(`fixed source captures a single image and 
   await expect(section.getByRole("button", { name: "Use current frame", exact: true })).toBeEnabled();
   await section.getByRole("button", { name: "Use current frame", exact: true }).click();
   await expect.poll(async () => (await state(request)).job?.status).toBe("ready");
-  await expect(section.getByRole("img", { name: "Saved camera panorama", exact: true })).toBeVisible();
+  await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
   await expect(section.getByRole("button", { name: /Generate.*panorama/ })).toHaveCount(0);
   await expect(section.getByRole("button", { name: /Live panorama|Inspect retired/ })).toHaveCount(0);
   const source = await state(request);

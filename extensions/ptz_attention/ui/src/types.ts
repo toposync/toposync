@@ -64,7 +64,7 @@ export type AttentionCameraCatalogItem = {
     has_ptz: boolean;
   }>;
   views: AttentionViewCatalogItem[];
-  panorama_mappings?: Array<{ composition_id: string; composition_name: string; element_id: string; element_name?: string; source_id: string; ready: boolean; reason: string }>;
+  panorama_mappings?: Array<{ composition_id: string; composition_name: string; element_id: string; element_name?: string; source_id: string; ready: boolean; reason: string; applies: boolean; attention_qualified: boolean }>;
 
 };
 
@@ -104,6 +104,7 @@ export type AttentionProfile = {
   follow_observation_timeout_seconds?: number;
   resume_mode?: AttentionResumableMode | null;
   campaign_ends_at?: number | null;
+  campaign_command_budget?: { maximum_commands: number; return_commands_reserved: number } | null;
   camera_id: string;
   source_id: string;
   ptz_device_id: string;
@@ -115,10 +116,13 @@ export type AttentionProfile = {
   home_view_id: string;
   eligible_view_ids: string[];
   event_policies: AttentionEventPolicy[];
+  equal_priority_policy?: "keep_current" | "newest_confirmed";
   candidate_confirm_seconds: number;
   min_focus_seconds: number;
   max_focus_seconds: number;
   close_grace_seconds: number;
+  border_grace_seconds: number;
+  interior_grace_seconds: number;
   cooldown_seconds: number;
   stale_timeout_seconds: number;
   settle_timeout_seconds: number;
@@ -155,6 +159,13 @@ export type AttentionValidationResponse = {
 };
 
 export type AttentionSession = {
+  campaign_command_budget?: {
+    profile_id: string;
+    campaign_ends_at: number;
+    maximum_commands: number;
+    return_commands_reserved: number;
+    consumed: number;
+  } | null;
   campaign_expired?: boolean;
   campaign_finishing?: boolean;
   follow_view_updates?: boolean;
@@ -231,7 +242,9 @@ export type AttentionRequestOperatorConfig = {
   source_id: string;
   composition_id: string;
   priority: number;
-  hold_after_close_seconds: number;
+  hold_after_close_seconds: number | null;
+  hold_after_border_seconds: number | null;
+  hold_after_interior_seconds: number | null;
   native_tracking_disabled_confirmed: boolean;
   event_type: string;
   event_type_field: string;
@@ -239,5 +252,6 @@ export type AttentionRequestOperatorConfig = {
   world_envelope_field: string;
   world_anchor_field: string;
   bbox01_field: string;
+  target_member_role?: string;
   preferred_view_id_field: string;
 };

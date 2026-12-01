@@ -162,7 +162,11 @@ def test_state_is_bounded_isolated_and_cleared_on_restart_order_close_shutdown()
         )
 
 
-def test_motion_gate_provenance_and_detector_projection_use_one_inference():
+@pytest.mark.parametrize("boxes", [
+    ((0.4, 0.3, 0.45, 0.5),),
+    ((0.03, 0.06, 0.06, 0.12), (0.85, 0.8, 0.88, 0.86)),
+])
+def test_motion_gate_provenance_and_detector_projection_use_one_inference(boxes):
     from toposync_ext_cameras.pipelines.operators import MotionGateRuntime
     from toposync_ext_vision.pipelines import DetectionObject, ModelRegistry, VisionDetectRuntime
     from toposync_ext_vision.registry import ModelManifest
@@ -183,16 +187,17 @@ def test_motion_gate_provenance_and_detector_projection_use_one_inference():
 
     async def scenario():
         gate = MotionGateRuntime(dict(emit_when_idle=True), PipelineRuntimeDependencies())
-        original = packet()
+        original = packet(boxes=boxes)
         emitted = (await gate.process_packet(original, Context()))[0]
         assert (
             emitted.payload["motion"]["image_geometry"]
             == original.artifacts["main"].metadata["image_geometry"]
         )
         assert emitted.payload["motion"]["capture_evidence"] == original.payload["capture_evidence"]
+        assert emitted.payload["motion"]["bboxes_truncated"] is False
         crop = runtime()
         await crop.process_packet(original, Context())
-        current = packet(10.2)
+        current = packet(10.2, boxes)
         rows, columns = np.indices((1080, 1920))
         pixels = np.stack([columns % 256, rows % 256, np.zeros_like(rows)], axis=-1).astype(
             np.uint8
@@ -352,3 +357,103 @@ def test_region_metadata_preserves_4k_packet_budget_and_full_frame_buffer():
         assert sum(a.data.nbytes for a in got.artifacts.values()) == size
 
     asyncio.run(scenario())
+
+
+def test_small_regions_survive_closed_global_gate():
+    crop = runtime()
+    crop._motion_region(packet(), "main", 1920, 1080)
+    current = packet(10.2)
+    current.payload["motion"].update(active=False, hold_active=False)
+    box, reason = crop._motion_region(current, "main", 1920, 1080)
+    assert reason == "motion"
+    assert box[0] <= 0.4 and box[2] >= 0.45
+    assert (box[2] - box[0]) * (box[3] - box[1]) < 0.25
+
+
+def test_distributed_regions_rotate_without_starvation_or_extra_inference():
+    async def scenario():
+        crop = runtime()
+        boxes = ((0.03, 0.06, 0.06, 0.12), (0.85, 0.1, 0.88, 0.16), (0.48, 0.85, 0.51, 0.91))
+        await crop.process_packet(packet(10, boxes), Context())
+        covered = set()
+        for i in range(1, 4):
+            # Input order changes; recently inspected regions must not starve another one.
+            current = packet(10 + i * 0.2, boxes[i:] + boxes[:i])
+            outputs = await crop.process_packet(current, Context())
+            assert len(outputs) == 1
+            output = outputs[0]
+            region = output.payload["image_region"]
+            assert region["reason"] == "motion"
+            assert region["area_ratio"] < 0.25
+            left, top, right, bottom = region["bbox_px"]
+            for j, (x1, y1, x2, y2) in enumerate(boxes):
+                if left <= x1 * 1920 and top <= y1 * 1080 and right >= x2 * 1920 and bottom >= y2 * 1080:
+                    covered.add(j)
+            assert output.artifacts is current.artifacts
+        assert covered == {0, 1, 2}
+        global_output = (await crop.process_packet(packet(11, boxes), Context()))[0]
+        assert global_output.payload["image_region"]["reason"] == "global_observation"
+        assert global_output.payload["image_region"]["area_ratio"] == 1
+        unsafe = packet(11.2, boxes)
+        unsafe.payload["pan_tilt_zoom_state"] = dict(geometry_safe=False)
+        assert (await crop.process_packet(unsafe, Context()))[0].payload["image_region"]["reason"] == "unverified_motion"
+
+    asyncio.run(scenario())
+
+
+def test_rotating_regions_reset_on_capture_change_and_expire_without_hold():
+    crop = runtime()
+    boxes = ((0.02, 0.03, 0.06, 0.09), (0.9, 0.82, 0.94, 0.88))
+    for timestamp in (10, 10.2, 10.4):
+        crop._motion_region(packet(timestamp, boxes), "main", 1920, 1080)
+    assert len(crop._motion_regions["camera"]["inspected"]) == 2
+    reset = packet(10.6, boxes, generation=2)
+    assert crop._motion_region(reset, "main", 1920, 1080)[1] == "global_observation"
+    assert not crop._motion_regions["camera"]["inspected"]
+    empty = packet(10.8, (), generation=2)
+    empty.payload["motion"]["hold_active"] = False
+    assert crop._motion_region(empty, "main", 1920, 1080)[1] == "no_recent_motion"
+
+
+def test_small_motion_pipeline_keeps_gate_closed_and_preserves_source_coordinates():
+    from toposync_ext_cameras.pipelines.operators import MotionGateRuntime
+
+    async def scenario():
+        gate = MotionGateRuntime(dict(emit_when_idle=True), PipelineRuntimeDependencies())
+        crop = runtime()
+        first = (await gate.process_packet(packet(10), Context()))[0]
+        await crop.process_packet(first, Context())
+        current = packet(10.2)
+        current.artifacts["main"].data[600:635, 1200:1230] = 255
+        gated = (await gate.process_packet(current, Context()))[0]
+        assert gated.metadata["motion_gate_open"] is False
+        output = (await crop.process_packet(gated, Context()))[0]
+        left, top, right, bottom = output.payload["image_region"]["bbox_px"]
+        assert left <= 1200 < 1230 <= right and top <= 600 < 635 <= bottom
+        assert output.payload["image_region"]["area_ratio"] < 0.25
+        assert output.artifacts is current.artifacts
+        assert output.payload["capture_evidence"] == current.payload["capture_evidence"]
+        assert output.metadata["motion_gate_open"] is False
+
+    asyncio.run(scenario())
+
+
+def test_exactly_six_complete_regions_are_not_treated_as_discarded_regions():
+    boxes = (
+        (0.02, 0.02, 0.04, 0.04), (0.9, 0.02, 0.92, 0.04),
+        (0.02, 0.9, 0.04, 0.92), (0.9, 0.9, 0.92, 0.92),
+        (0.48, 0.02, 0.5, 0.04), (0.48, 0.9, 0.5, 0.92),
+    )
+    crop = runtime()
+    first = packet(10, boxes)
+    first.payload["motion"]["bboxes_truncated"] = False
+    assert crop._motion_region(first, "main", 1920, 1080)[1] == "global_observation"
+    current = packet(10.2, boxes)
+    current.payload["motion"]["bboxes_truncated"] = False
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "motion"
+    current.payload["motion"]["bboxes_truncated"] = True
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "distributed_motion"
+    del current.payload["motion"]["bboxes_truncated"]
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "distributed_motion"
+    current.payload["motion"]["bboxes_truncated"] = "false"
+    assert crop._motion_region(current, "main", 1920, 1080)[1] == "invalid_motion"

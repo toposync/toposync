@@ -16,6 +16,24 @@ function load(file, imports = {}, expose = '') {
 }
 const { ptzAttentionTranslations } = load('translations.ts');
 const { ArrivalFramingNotice, ObservedFramingNotice } = load('settings/ArrivalFramingNotice.tsx');
+const { PhysicalStatusNotice } = load('settings/PhysicalStatusNotice.tsx');
+test('relation participant focus is optional, translated and preserved in the operator panel', () => {
+  const { PtzAttentionRequestPanel } = load('operators/PtzAttentionRequestPanel.tsx', {
+    '../api': {}, '../settings/PhysicalStatusNotice': { PhysicalStatusNotice },
+  }, '\nexport { PtzAttentionRequestPanel };');
+  for (const language of ['en', 'pt-BR']) {
+    const t = (key, args, fallback) => ptzAttentionTranslations[language][key] || fallback || key;
+    const renderPanel = (showAdvanced, config) => renderToStaticMarkup(React.createElement(PtzAttentionRequestPanel, {
+      api: {}, i18n: { useI18n: () => ({ t }) }, config: { profile_id: 'front', ...config },
+      showAdvanced, updateConfig: () => {},
+    }));
+    const label = t('ext.ptz_attention.operator.member_role');
+    assert.ok(!renderPanel(false, {}).includes(label));
+    assert.ok(renderPanel(true, {}).includes(label));
+    assert.ok(renderPanel(true, { target_member_role: 'observer' }).includes('value="observer"'));
+    assert.ok(renderPanel(true, {}).includes(t('ext.ptz_attention.operator.member_role_help')));
+  }
+});
 function render(details, language = 'pt-BR', action = 'focus_acquired') {
   const t = key => {
     assert.ok(key in ptzAttentionTranslations[language], key);
@@ -58,6 +76,7 @@ test('missing, old, invalid or inconsistent evidence does not become a framing s
 test('decision history actually renders the framing assessment beside arrival, not as present visibility', () => {
   const { DecisionReview, SessionCockpit } = load('settings/PtzAttentionSettingsPanel.tsx', {
     '../api': {}, './PtzAttentionWizard': {}, './ArrivalFramingNotice': { ArrivalFramingNotice, ObservedFramingNotice },
+    './PhysicalStatusNotice': { PhysicalStatusNotice },
   }, '\nexport { DecisionReview, SessionCockpit };');
   const t = (key, args, fallback) => ptzAttentionTranslations['pt-BR'][key] || fallback || key;
   const decision = {id: 'arrival', action: 'focus_acquired', created_at: 10, state: 'FOCUSED', details: {
@@ -78,6 +97,24 @@ test('decision history actually renders the framing assessment beside arrival, n
   assert.ok(session.includes('Presença atual do sujeito não confirmada'));
 });
 
+test('physical status distinguishes fault, pause and unavailable without claiming analysis is running', () => {
+  for (const language of ['pt-BR', 'en']) {
+    const translations = ptzAttentionTranslations[language];
+    const t = (key, args, fallback) => translations[key] || fallback;
+    const render = session => renderToStaticMarkup(React.createElement(PhysicalStatusNotice, { session, t }));
+    for (const [session, key] of [[null, 'unavailable'], [{paused: true}, 'paused'],
+      [{state: 'FAULT', paused: true, fault: 'process_restarted_position_unknown'}, 'blocked']]) {
+      const html = render(session);
+      assert.ok(html.includes(translations[`ext.ptz_attention.physical.${key}`]));
+      assert.ok(html.includes(translations['ext.ptz_attention.physical.analysis_independent']));
+      assert.ok(html.includes('role="status"'));
+    }
+    assert.ok(render({state: 'FAULT', fault: 'process_restarted_position_unknown'})
+      .includes(translations['ext.ptz_attention.reason.process_restarted_position_unknown']));
+    assert.equal(render({state: 'FOCUSED', paused: false, fault: ''}), '');
+  }
+});
+
 test('observed framing expires locally and requires explicit source and arrival qualification', () => {
   const t = key => ptzAttentionTranslations['pt-BR'][key];
   const value = {observed_after_arrival: true, publication_age_seconds: .2,
@@ -90,4 +127,34 @@ test('observed framing expires locally and requires explicit source and arrival 
   }
   assert.ok(render({...value, publication_age_seconds: -1}, .1).includes('não confirmada'));
   assert.ok(render(null, 0).includes('não confirmada'));
+});
+
+
+test('priority policy renders translated stable defaults and saves only an explicit choice', () => {
+  const { PolicyStep } = load('settings/PtzAttentionWizard.tsx', {
+    './PanoramaAttentionFields': {}, './SubModal': {},
+  }, '\nexport { PolicyStep };');
+  for (const language of ['pt-BR', 'en']) {
+    const changes = [];
+    const t = (key, args, fallback) => ptzAttentionTranslations[language][key] || fallback || key;
+    const profile = { candidate_confirm_seconds: 1, min_focus_seconds: 3, max_focus_seconds: 120,
+      close_grace_seconds: 5, cooldown_seconds: 10, stale_timeout_seconds: 12,
+      settle_timeout_seconds: 8, lease_ttl_seconds: 15, max_movements_per_minute: 6,
+      minimum_target_confidence: 0 };
+    const props = { t, profile, onChange: value => changes.push(value) };
+    const markup = renderToStaticMarkup(React.createElement(PolicyStep, props));
+    assert.ok(markup.includes('value="keep_current" selected=""'), markup);
+    assert.ok(markup.includes(ptzAttentionTranslations[language]['ext.ptz_attention.wizard.policy.recency_help']));
+    const findSelect = node => {
+      if (!node || typeof node !== 'object') return null;
+      if (node.type === 'select') return node;
+      return React.Children.toArray(node.props?.children).map(findSelect).find(Boolean);
+    };
+    const select = findSelect(PolicyStep(props));
+    assert.ok(select);
+    select.props.onChange({ target: { value: 'newest_confirmed' } });
+    assert.equal(changes[0].equal_priority_policy, 'newest_confirmed');
+    assert.equal(changes[0].min_focus_seconds, 3);
+    assert.equal(changes.length, 1);
+  }
 });

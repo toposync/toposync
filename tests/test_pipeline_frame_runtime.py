@@ -296,6 +296,7 @@ def test_motion_gate_uses_hold_without_emitting_close(monkeypatch: pytest.Monkey
                 active=active,
                 score=1.0 if active else 0.0,
                 bboxes01=((0.1, 0.1, 0.2, 0.2),) if active else (),
+                bboxes_truncated=False,
                 last_latency_ms=1.2,
                 fps=60.0,
             )

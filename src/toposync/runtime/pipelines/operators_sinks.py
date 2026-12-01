@@ -46,6 +46,7 @@ from .storage import (
     normalize_layer_label,
 )
 from .telemetry import METRIC_STORE_IMAGE
+from .image_evidence import stored_image_evidence
 
 
 _SAFE_COMPONENT_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -683,6 +684,7 @@ class StoreImagesRuntime(TransformOperatorRuntime):
                         blob=blob,
                         frame_ts=ts,
                         limits=limits,
+                        image_evidence=stored_image_evidence(packet, artifact),
                         concurrency_key="core.store_images.storage",
                     )
                 except PipelineStorageLowDiskError as exc:

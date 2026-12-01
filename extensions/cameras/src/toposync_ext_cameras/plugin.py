@@ -580,6 +580,8 @@ class CameraPtzStatus(BaseModel):
     pan: float | None = None
     tilt: float | None = None
     zoom: float | None = None
+    pan_tilt_space: str = ""
+    zoom_space: str = ""
     move_status: str = ""
     error: str = ""
     utc_time: str = ""
@@ -602,6 +604,18 @@ class CameraPtzControlState(BaseModel):
     motion_epoch: int | None = Field(default=None, ge=0)
     last_command_kind: str = ""
     geometry_safe: bool = False
+
+
+def _public_ptz_control_state(snapshot: dict[str, Any]) -> CameraPtzControlState:
+    last_command = snapshot.get("last_command")
+    return CameraPtzControlState(
+        state=str(snapshot.get("state") or ""),
+        move_status=str(snapshot.get("move_status") or ""),
+        motion_state=str(snapshot.get("motion_state") or ""),
+        motion_epoch=snapshot.get("motion_epoch"),
+        last_command_kind=str(last_command.get("kind") or "") if isinstance(last_command, dict) else "",
+        geometry_safe=bool(snapshot.get("geometry_safe")),
+    )
 
 
 class CameraPtzCommandTelemetry(BaseModel):
@@ -2647,6 +2661,8 @@ class CamerasExtension(BaseExtension):
                     "pan": p.pan,
                     "tilt": p.tilt,
                     "zoom": p.zoom,
+                    "pan_tilt_space": p.pan_tilt_space,
+                    "zoom_space": p.zoom_space,
                 }
                 for p in presets
                 if str(p.token or "").strip()
@@ -2899,7 +2915,7 @@ class CamerasExtension(BaseExtension):
                     _clear_removed_ptz_preset(key, token)
                     return {"ok": True}
                 expected_name = str(expected_preset_name or "").strip()
-                if expected_name and str(matching[0].name or "").strip() != expected_name:
+                if expected_preset_name is not None and str(matching[0].name or "").strip() != expected_name:
                     raise HTTPException(status_code=409, detail="Preset identity changed")
                 if operation_key in onvif_ptz_remove_preset_ambiguous:
                     onvif_ptz_remove_preset_ambiguous[operation_key] = time.time()
@@ -3031,6 +3047,8 @@ class CamerasExtension(BaseExtension):
                 "pan": status.pan,
                 "tilt": status.tilt,
                 "zoom": status.zoom,
+                "pan_tilt_space": str(getattr(status, "pan_tilt_space", "") or ""),
+                "zoom_space": str(getattr(status, "zoom_space", "") or ""),
                 "move_status": move_status,
                 "error": error,
                 "utc_time": str(status.utc_time or "").strip(),
@@ -3553,6 +3571,7 @@ class CamerasExtension(BaseExtension):
         services.register("cameras.ptz.set_preset", _svc_ptz_set_preset)
         services.register("cameras.ptz.remove_preset", _svc_ptz_remove_preset)
         services.register("cameras.ptz.get_status", _svc_ptz_get_status)
+        services.register("cameras.control.automation_suspension", ptz_controller.automation_suspension)
         services.register("cameras.control.acquire", ptz_controller.acquire)
         services.register("cameras.control.renew", ptz_controller.renew)
         services.register("cameras.control.prepare_continuous_move", ptz_controller.prepare_continuous_move)
@@ -4783,18 +4802,7 @@ class CamerasExtension(BaseExtension):
                 except KeyError:
                     raw_control = None
                 if isinstance(raw_control, dict):
-                    control = CameraPtzControlState.model_validate(
-                        {
-                            "state": str(raw_control.get("state") or ""),
-                            "move_status": str(raw_control.get("move_status") or ""),
-                            "motion_state": str(raw_control.get("motion_state") or ""),
-                            "motion_epoch": raw_control.get("motion_epoch"),
-                            "last_command_kind": str(
-                                raw_control.get("last_command_kind") or ""
-                            ),
-                            "geometry_safe": bool(raw_control.get("geometry_safe")),
-                        }
-                    )
+                    control = _public_ptz_control_state(raw_control)
 
             return CameraPtzStatusResponse(
                 camera_id=cid,
@@ -4844,28 +4852,7 @@ class CamerasExtension(BaseExtension):
             return CameraPtzControlStateResponse(
                 camera_id=cid,
                 camera_source_id=str(source_id or "").strip() or None,
-                control=CameraPtzControlState.model_validate(
-                    {
-                        "state": str(raw_control.get("state") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "move_status": str(raw_control.get("move_status") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "motion_state": str(raw_control.get("motion_state") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "motion_epoch": raw_control.get("motion_epoch")
-                        if isinstance(raw_control, dict)
-                        else None,
-                        "last_command_kind": str(raw_control.get("last_command_kind") or "")
-                        if isinstance(raw_control, dict)
-                        else "",
-                        "geometry_safe": bool(raw_control.get("geometry_safe"))
-                        if isinstance(raw_control, dict)
-                        else False,
-                    }
-                ),
+                control=_public_ptz_control_state(raw_control if isinstance(raw_control, dict) else {}),
             )
 
         @app.post(

@@ -11,11 +11,62 @@ from toposync.runtime.pipelines.packet_contract import resolve_media_ts
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 from toposync.runtime.pipelines.spatial_history import SpatialHistory
 
+from .image_observation import observe_image
 from ...pipelines.schemas import VisionTrackConfig
 from ..contracts import normalize_bbox01
 
 _OBSERVATION_FIELDS = ("frame_ts", "ts", "media", "source", "capture_evidence", "mapping", "frame_tracks")
 
+
+
+def _loss_observation(packet: Packet, bbox: tuple) -> dict | None:
+    observed = observe_image(packet)
+    if observed is None:
+        return None
+    import numpy as np
+    from toposync.runtime.pipelines.image_geometry import source_pixels
+    geometry = observed["geometry"]
+    width, height = geometry["image_size"]
+    source_width, source_height = geometry["source_size"]
+    if min(width, height, source_width, source_height) <= 1:
+        return None
+    x1, y1, x2, y2 = bbox
+    corners = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]]) * [width - 1, height - 1]
+    image_border = min(x1, y1, 1 - x2, 1 - y2) <= .03
+    domains = [*geometry["valid_domains"], {"size": geometry["source_size"], "matrix": geometry["to_source"]}]
+    try:
+        for domain in domains:
+            matrix = np.asarray(domain["matrix"])
+            denominators = np.column_stack((corners, np.ones(4))) @ matrix[2]
+            if not (np.all(denominators > 1e-8) or np.all(denominators < -1e-8)):
+                return None
+            normalized = source_pixels(corners, matrix) / (np.asarray(domain["size"]) - 1)
+            if not np.isfinite(normalized).all() or np.any(normalized < -1e-6) or np.any(normalized > 1 + 1e-6):
+                return None
+            image_border |= bool(np.any(normalized <= .03) or np.any(normalized >= .97))
+    except ValueError:
+        return None
+    source_border = bool(np.any(normalized <= .03) or np.any(normalized >= .97))
+    return {"reference": observed["frame_reference"], "pose": deepcopy(packet.payload.get("pan_tilt_zoom_state")),
+        "cause": "border" if source_border else "unknown" if image_border else "interior"}
+
+
+def _loss_cause(observed: dict | None, packet: Packet) -> str:
+    from toposync.runtime.pipelines.inspection import frame_reference
+    current = frame_reference(packet)
+    pose = packet.payload.get("pan_tilt_zoom_state")
+    if observed is None or current is None or not isinstance(pose, dict):
+        return "unknown"
+    previous, old_pose = observed["reference"], observed["pose"]
+    if (not isinstance(old_pose, dict) or any(previous.get(key) != current.get(key)
+            for key in ("device_id", "source_id", "capture_instance", "generation"))
+            or current["sequence"] <= previous["sequence"]
+            or current.get("published_at") is None or current["published_at"] <= previous["published_at"]
+            or any(item.get("geometry_safe") is not True or item.get("motion_state") != "stable"
+                or type(item.get("motion_epoch")) is not int for item in (pose, old_pose))
+            or pose["motion_epoch"] != old_pose["motion_epoch"]):
+        return "unknown"
+    return observed["cause"]
 
 def _observation_scope(payload: dict[str, Any]) -> tuple[Any, ...]:
     source = payload.get("source")
@@ -150,6 +201,7 @@ class _EventState:
     last_emit_packet_ts: float | None = None
     last_object: dict[str, Any] = field(default_factory=dict)
     last_bbox01: tuple[float, float, float, float] | None = None
+    loss_observation: dict | None = None
     last_world_anchor: dict[str, float] | None = None
     spatial_history: SpatialHistory = field(default_factory=SpatialHistory)
 
@@ -470,6 +522,7 @@ class TrackEventAssembler:
             state.last_observation["mapping"] = mapping
         state.last_object = dict(object_data)
         state.last_bbox01 = track.bbox01
+        state.loss_observation = _loss_observation(packet, track.bbox01)
         state.last_world_anchor = dict(track.world_anchor) if track.world_anchor else None
         observation = {**packet.payload, "subject": self._subject_for_object(
             lifecycle=Lifecycle.UPDATE, object_data=object_data, state=state),
@@ -524,6 +577,7 @@ class TrackEventAssembler:
     ) -> dict[str, Any]:
         payload = dict(packet.payload)
         payload.pop("tracking_id", None)
+        payload.pop("event_end", None)
         vision_raw = payload.get("vision")
         vision = dict(vision_raw) if isinstance(vision_raw, dict) else {}
         vision["task"] = "tracking"
@@ -718,10 +772,12 @@ class TrackEventAssembler:
             )
             if age_seconds < close_after_seconds:
                 continue
-            outputs.extend(self._close_event(packet, state, reason="idle_timeout"))
+            outputs.extend(self._close_event(packet, state, reason="idle_timeout", absence_seconds=age_seconds,
+                absence_observed_at=packet.created_at if packet_ts is not None and state.last_seen_packet_ts is not None else None))
         return outputs
 
-    def _close_event(self, packet: Packet, state: _EventState, *, reason: str) -> list[Packet]:
+    def _close_event(self, packet: Packet, state: _EventState, *, reason: str, absence_seconds: float = 0.,
+                     absence_observed_at: float | None = None) -> list[Packet]:
         self._events_by_id.pop(state.event_id, None)
         for tracklet_id in state.tracklet_ids:
             key = self._tracklet_key(state.source_stream_id, tracklet_id)
@@ -733,7 +789,12 @@ class TrackEventAssembler:
         closed = self._build_event_packet(
             packet, lifecycle=Lifecycle.CLOSE, object_data=dict(state.last_object), state=state,
         )
+        if absence_observed_at is not None:
+            closed = replace(closed, created_at=absence_observed_at)
         closed.metadata["vision_track_end_reason"] = reason
+        closed.payload["event_end"] = {"event_id": state.event_id,
+            "cause": _loss_cause(state.loss_observation, packet) if reason == "idle_timeout" else "unknown",
+            "unobserved_seconds": absence_seconds}
         return [closed]
 
     def close_stream(self, packet: Packet) -> list[Packet]:

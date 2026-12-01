@@ -146,7 +146,8 @@ def test_direct_operator_binding_uses_its_camera_profile_id() -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_one() -> None:
+@pytest.mark.parametrize("with_relation", [False, True])
+async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_one(with_relation) -> None:
     profile = AttentionProfile.model_validate(
         profile_payload(
             id=operator_profile_id("front"),
@@ -170,9 +171,14 @@ async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_on
         lifecycle=Lifecycle.OPEN,
         payload={
             "event_id": "relation-one",
+            "camera_id": "front",
+            "spatial_relation_event": {"dwell_seconds": .5, "member_decisions": {"person": {"stationary_seconds": 2}}},
+            "stationary_event": {"reason": "source_reset", "stationary_seconds": 5.2, "confirmed": True},
             "world_envelope": {"center": {"x": 1.0, "z": 2.0}, "radius_meters": 1.0},
         },
     )
+    if not with_relation:
+        packet.payload.pop("spatial_relation_event")
 
     assert await runtime.process_packet(
         packet,
@@ -181,6 +187,14 @@ async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_on
     submitted = controller.submit_intent.await_args.args[0]
     assert submitted.event_type == "operator:events:attention"
     assert submitted.event_id == "relation-one"
+    assert submitted.event_evidence["stationary_event"]["reason"] == "source_reset"
+    assert submitted.event_evidence["observer_camera_id"] == "front"
+    if with_relation:
+        assert submitted.event_evidence["member_decisions"]["person"]["stationary_seconds"] == 2
+        packet.payload["spatial_relation_event"]["member_decisions"].clear()
+        assert submitted.event_evidence["member_decisions"]
+    packet.payload["stationary_event"].clear()
+    assert submitted.event_evidence["stationary_event"]["stationary_seconds"] == 5.2
     store.close()
 
 
@@ -1904,6 +1918,7 @@ def test_catalog_bootstraps_safe_cameras_views_and_graph_bindings() -> None:
     payload = TestClient(app).get("/api/ptz-attention/catalog").json()
 
     assert payload["partial_errors"] == []
+    assert payload["services"]["cameras.panorama.get_active"] is False
     camera = payload["cameras"][0]
     assert camera["actuator_id"] == "front"
     assert camera["control_source_id"] == "zoom"
@@ -2156,3 +2171,95 @@ async def test_plugin_late_setup_failure_rolls_back_open_resources(
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         store._conn.execute("SELECT 1")
     await run_extension_shutdown_callbacks(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["border", "interior", "unknown"])
+@pytest.mark.parametrize("override", [False, True])
+async def test_request_preserves_bound_loss_cause_and_optional_operator_timing(monkeypatch, cause, override):
+    from test_panorama_attention import environment, panorama_profile
+    clock, _, services, _, _, _, store, controller = environment(mode="shadow", qualified=True)
+    monkeypatch.setattr("toposync_ext_ptz_attention.pipelines.time.time", clock)
+    profile = panorama_profile(mode="shadow", min_focus_seconds=0, candidate_confirm_seconds=0,
+        border_grace_seconds=3, interior_grace_seconds=12, close_grace_seconds=8)
+    store.replace_profile(profile)
+    config = {"profile_id": profile.id, "event_type": "low"}
+    if override:
+        config.update(hold_after_border_seconds=4, hold_after_interior_seconds=20, hold_after_close_seconds=9)
+    runtime = PtzAttentionRequestRuntime(config,
+        PipelineRuntimeDependencies(services=services, config_store=MutableConfigStore([attention_pipeline("front")])), controller)
+    context = SimpleNamespace(pipeline_name="events", node_id="attention")
+    packet = Packet.create(stream_id="fixed", lifecycle=Lifecycle.OPEN,
+        payload={"event_id": "fixed", "world_anchor": {"x": .5, "z": 0}})
+    await runtime.process_packet(packet, context)
+    clock.advance(2)
+    await runtime.process_packet(Packet.create(stream_id="fixed", lifecycle=Lifecycle.CLOSE,
+        payload={"event_id": "fixed", "event_end": {"event_id": "fixed", "cause": cause, "unobserved_seconds": 2.}}), context)
+    state = controller._devices["front"]
+    tracked = state.events[state.active_key]
+    assert tracked.intent.close_cause == cause and tracked.intent.unobserved_seconds == 2.
+    expected = ({"border": 4, "interior": 20, "unknown": 9} if override else {"border": 3, "interior": 12, "unknown": 8})[cause]
+    assert state.grace_deadline_monotonic == clock() + expected - 2
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.parametrize("change", ["event", "cause", "cause_shape", "negative", "nan", "boolean", "open", "payload"])
+def test_request_does_not_inherit_loss_from_another_event_or_invalid_evidence(change):
+    from toposync_ext_ptz_attention.pipelines import _event_end
+    ending = {"event_id": "one", "cause": "border", "unobserved_seconds": 2.}
+    if change == "event":
+        ending["event_id"] = "member_of_another_relation"
+    elif change in {"cause", "cause_shape"}:
+        ending["cause"] = "occluded_confirmed" if change == "cause" else []
+    elif change in {"negative", "nan", "boolean"}:
+        ending["unobserved_seconds"] = {"negative": -1, "nan": float("nan"), "boolean": True}[change]
+    packet = Packet.create(stream_id="one", payload={"event_end": [] if change == "payload" else ending})
+    assert _event_end(packet, "one", "open" if change == "open" else "close") == {}
+
+
+@pytest.mark.parametrize("pointer,applies,qualified,expected", [
+    ({"source_id": "wide"}, True, True, True),
+    ({"source_id": "wide"}, True, False, False),
+    ({"source_id": "wide"}, True, None, False),
+    ({"source_id": "wide"}, True, "true", False),
+    ({"source_id": "wide"}, False, True, False),
+    ({}, True, True, False),
+    (None, True, True, False),
+])
+def test_catalog_exposes_panorama_attention_qualification(pointer, applies, qualified, expected):
+    services = ServiceRegistry()
+    services.register("cameras.catalog.list", AsyncMock(return_value={"cameras": [{
+        "id": "front", "name": "Front", "enabled": True,
+        "control": {"type": "onvif", "ptz_device_id": "front"},
+        "sources": [{"id": "wide", "name": "Wide", "kind": "video", "enabled": True, "has_ptz": True}],
+    }]}))
+    active = AsyncMock(return_value={"applies": applies, "job": {
+        "id": "panorama-job", "revision": 3, "attention": {"qualified": qualified},
+    }})
+    services.register("cameras.panorama.get_active", active)
+    config = AppConfig(compositions=[Composition(id="yard", name="Yard", elements=[
+        CompositionElement(id="camera-element", type="com.toposync.cameras.camera",
+            props={"camera_id": "front", "panorama_mapping": pointer}),
+    ])])
+    store = AttentionStore(None)
+    controller = PtzAttentionController(store=store, services=services)
+    app = FastAPI()
+    app.include_router(create_router(controller, store,
+        config_store=SimpleNamespace(get_config=AsyncMock(return_value=config))))
+    response = TestClient(app).get("/api/ptz-attention/catalog")
+    assert response.status_code == 200
+    assert response.json()["services"]["cameras.panorama.get_active"] is True
+    camera = response.json()["cameras"][0]
+    assert camera["views"] == []
+    mapping = camera["panorama_mappings"][0]
+    assert mapping["applies"] is (pointer is not None)
+    assert mapping["attention_qualified"] is expected
+    if pointer:
+        active.assert_awaited_once_with(camera_id="front", source_id="wide",
+            composition_id="yard", element_id="camera-element")
+        assert mapping["ready"] is True
+    else:
+        active.assert_not_awaited()
+        assert mapping["ready"] is False
+    store.close()

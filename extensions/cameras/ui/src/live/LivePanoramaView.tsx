@@ -1,21 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { resolveToposyncUrl } from '@toposync/plugin-api';
-import type { LiveViewFrame, NavigableViewportController, ToposyncHost } from '@toposync/plugin-api';
+import type { HostI18n, LiveViewFrame, NavigableViewportController, NavigableViewportState, ToposyncHost } from '@toposync/plugin-api';
 import { createPanoramaVideoRenderer, createSessionPanoramaBackground, stationaryPhotoPair, sameRegisteredView, frameStillSharesRegisteredView, type RegisteredPhotoObservation, type VideoGeometry } from './panoramaVideo';
+import { AutomationPauseControl } from './AutomationPauseControl';
 import { FloatingVideoPanel } from './FloatingVideoPanel';
-import { validPanoramaCrop } from '../settings/panoramaCrop';
+import { panoramaPreviewCrop } from '../settings/panoramaCrop';
 import type { CameraSourcePanoramaArtifact } from '../types';
-import { isExternalMotionEpoch, livePanoramaStyles } from './livePanorama';
+import { hasCompletedLiveResult, isExternalMotionEpoch, livePanoramaStyles } from './livePanorama';
+import { PanoramaPresetMarkers, type PanoramaPresetPoint } from './PanoramaPresetMarkers';
 const root = '/api/cameras/live-panorama';
 async function request(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const response = await fetch(resolveToposyncUrl(path), { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, signal, keepalive: method === 'DELETE' }).catch(error => {
         if (error instanceof TypeError)
-            throw new Error('Conexão interrompida. Verifique a rede e tente reconectar.');
+            throw new Error('connection_interrupted');
         throw error;
     });
     const result = await response.json();
     if (!response.ok)
-        throw new Error(result?.detail?.message ?? result?.detail?.code ?? `Falha de conexão (${response.status})`);
+        throw new Error(result?.detail?.code ?? result?.detail?.message ?? `HTTP ${response.status}`);
     return result;
 }
 function api(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
@@ -98,6 +100,7 @@ function useCatalog(): Catalog {
     useEffect(() => { void loadCatalog(); }, []);
     return value;
 }
+type ClickTarget = { x: number; y: number; marker: { x: number; y: number }; queuedAt: number; point_id?: string; point_revision?: number };
 type State = {
     can_control?: boolean;
     session_id: string;
@@ -111,29 +114,13 @@ type State = {
         sequence: number;
         verified: boolean;
         motion_epoch?: number;
+        purpose?: string;
+        state?: string;
     } | null;
 };
-const reasonLabel: Record<string, string> = { motion_automation_unqualified: 'Rastreamento e retorno automático precisam estar desativados e qualificados antes do apontamento.', external_automation_active: 'Uma automação da câmera está ativa. Apontamento suspenso.', source_panorama_changed: 'A referência mudou. Reabra a visualização antes de apontar.', panorama_frame_not_recent: 'A localização demorou além do limite de segurança. Aguardando uma nova imagem para alinhar e apontar.', panorama_visual_localization_failed: 'O vídeo atual não corresponde às referências com confiança suficiente. Apontamento indisponível.', panorama_visual_support_insufficient: 'Detalhes visuais insuficientes para localizar o vídeo.', panorama_visual_localization_ambiguous: 'Localização ambígua. Aguarde uma observação confiável.', panorama_source_geometry_changed: 'A geometria da fonte mudou. Reabra a visualização.', camera_control_permission_required: 'Sua permissão permite visualizar, mas não mover esta câmera.', stop_unconfirmed: 'Parada física não confirmada. Controle suspenso.', live_control_failed: 'Falha de controle. Verifique a câmera antes de tentar novamente.', visual_navigation_budget_exhausted: 'O limite de correções foi atingido sem confirmar a centralização.',
-    intention_expired: 'O destino expirou enquanto aguardava o controle. Escolha novamente o ponto desejado.',
-    control_lost: 'O controle da câmera mudou. O apontamento foi interrompido; aguarde a liberação antes de escolher outro destino.',
-    visual_target_unreachable: 'O ponto está fora da cobertura óptica qualificada. Escolha uma região coberta da panorâmica.',
-    visual_route_unavailable: 'Não há referências suficientes para alcançar esse ponto com segurança. Escolha uma região mais próxima.',
-    visual_native_reference_unconfirmed: 'O retorno ao ponto salvo não pôde ser confirmado pela imagem. Revise os pontos de aproximação nas configurações da panorâmica.',
-    visual_arrival_unconfirmed: 'A imagem não confirmou a centralização. Aguarde o alinhamento antes de escolher outro destino.',
-    visual_correction_diverged: 'A correção não aproximou a câmera do alvo como esperado. O apontamento foi interrompido.',
-    visual_control_resolution_unverified: 'Não foi possível qualificar a precisão do movimento desta câmera. O apontamento foi interrompido.',
-    visual_control_unavailable: 'Esta câmera não oferece um modo de movimento qualificado para apontar pela panorâmica.',
-    visual_response_unavailable: 'Não foi possível medir a resposta da câmera ao movimento. O apontamento foi interrompido.',
-    panorama_frame_unavailable: 'Não há uma imagem atual disponível para confirmar o apontamento. Aguarde a transmissão ou use Reconectar.',
-    return_optical_state_mismatch: 'O estado óptico mudou em relação ao ponto salvo. Revise os pontos de aproximação antes de tentar novamente.',
-    source_panorama_unavailable: 'A imagem salva não está disponível. Revise a panorâmica nas configurações da câmera.',
-    source_panorama_revision_conflict: 'A imagem salva mudou. Atualize a seleção antes de abrir.',
-    source_panorama_geometry_incompatible: 'A geometria salva não é compatível com a visualização ao vivo. Revise a panorâmica da câmera.',
-    return_preset_changed: 'O ponto salvo na câmera foi alterado. Prepare novamente a referência nas configurações da panorâmica.' };
-const phaseLabel: Record<string, string> = { localizing: 'Localizando', unlocalized: 'Alinhamento não confirmado', aligned: 'Localizando', moving: 'Movendo', stopping: 'Parando', stabilizing: 'Estabilizando', error: 'Controle indisponível' };
-function captureDate(value: unknown): string {
+function captureDate(value: unknown, locale: string): string {
     const date = new Date(typeof value === 'number' ? value * 1000 : String(value));
-    return Number.isFinite(date.getTime()) ? date.toLocaleString() : '';
+    return Number.isFinite(date.getTime()) ? date.toLocaleString(locale) : '';
 }
 /** Cheap per-presented-frame drift sample, independent of the pose estimator. */
 function signature(image: CanvasImageSource, canvas: HTMLCanvasElement): Uint8ClampedArray {
@@ -144,41 +131,44 @@ function signature(image: CanvasImageSource, canvas: HTMLCanvasElement): Uint8Cl
 export function LivePanoramaView({ host }: {
     host: ToposyncHost;
 }): React.ReactElement {
+    const { t } = host.i18n.useI18n();
     const { choices, selected, error } = useCatalog();
     const refreshReferences = useCallback(() => { void loadCatalog(true); }, []);
     const choice = choices.find(item => item.artifact.id === selected);
-    return <section className="livePanorama" aria-label="Panorâmica ao vivo">
+    return <section className="livePanorama" aria-label={t('ext.cameras.live_panorama.title')}>
     <style>{livePanoramaStyles}</style>
-    {error && <p className="livePanoramaEmpty" role="alert">{error}</p>}
-    {choice && !choice.reason ? <LiveSession key={`${choice.camera_id}:${choice.source_id}:${choice.artifact.id}:${choice.artifact.revision}:${choice.artifact.crop_revision}`} host={host} choice={choice} refreshReferences={refreshReferences}/> : <p className="livePanoramaEmpty">Escolha uma câmera com panorama compatível no seletor superior.</p>}
+    {error && <p className="livePanoramaEmpty" role="alert">{t(`ext.cameras.live_panorama.reason.${error}`, {}, error)}</p>}
+    {choice && !choice.reason ? <LiveSession key={`${choice.camera_id}:${choice.source_id}:${choice.artifact.id}:${choice.artifact.revision}:${choice.artifact.crop_revision}`} host={host} choice={choice} refreshReferences={refreshReferences}/> : <p className="livePanoramaEmpty">{t('ext.cameras.live_panorama.choose_compatible')}</p>}
   </section>;
 }
 
-export function LivePanoramaSelectorTrigger({ open }: { open: () => void }): React.ReactElement {
+export function LivePanoramaSelectorTrigger({ open, i18n }: { open: () => void; i18n: HostI18n }): React.ReactElement {
+    const { t } = i18n.useI18n();
     const { choices, selected, loading } = useCatalog();
     const choice = choices.find(item => item.artifact.id === selected);
-    const label = choice?.camera_name ?? (loading ? 'Carregando câmeras…' : 'Selecionar câmera');
-    return <button className="chipButton mainSelectorButton" type="button" aria-label={`Câmera: ${label}`} title={`Câmera: ${label}`} onClick={open}>
+    const label = choice?.camera_name ?? (loading ? t('ext.cameras.live_panorama.loading_cameras') : t('ext.cameras.live_panorama.select_camera'));
+    return <><button className="chipButton mainSelectorButton" type="button" aria-label={t('ext.cameras.live_panorama.camera_label', { name: label })} title={t('ext.cameras.live_panorama.camera_label', { name: label })} onClick={open}>
       <span className="mainSelectorButtonText">{label}</span>
-    </button>;
+    </button>{choice && <AutomationPauseControl key={choice.camera_id} cameraId={choice.camera_id} i18n={i18n} />}</>;
 }
 
-export function LivePanoramaSelectorContent({ close }: { close: () => void }): React.ReactElement {
+export function LivePanoramaSelectorContent({ close, i18n }: { close: () => void; i18n: HostI18n }): React.ReactElement {
+    const { t } = i18n.useI18n();
     const { choices, selected, loading, error } = useCatalog();
     const selectable = selectableChoices(choices);
     return <div className="choiceList">
-      {error ? <div className="errorText">{error}</div> : null}
-      {loading && choices.length === 0 ? <div className="choiceItem" aria-disabled="true"><div className="choiceTitle">Carregando…</div></div> : null}
-      {!loading && selectable.length === 0 ? <div className="choiceItem" aria-disabled="true"><div className="choiceTitle">Nenhuma câmera panorâmica disponível</div><div className="choiceDesc">Configure ou selecione um panorama compatível nas configurações da câmera.</div></div> : null}
+      {error ? <div className="errorText">{t(`ext.cameras.live_panorama.reason.${error}`, {}, error)}</div> : null}
+      {loading && choices.length === 0 ? <div className="choiceItem" aria-disabled="true"><div className="choiceTitle">{t('ext.cameras.live_panorama.loading')}</div></div> : null}
+      {!loading && selectable.length === 0 ? <div className="choiceItem" aria-disabled="true"><div className="choiceTitle">{t('ext.cameras.live_panorama.none_available')}</div><div className="choiceDesc">{t('ext.cameras.live_panorama.configure')}</div></div> : null}
       {choices.filter(item => item.reason).map(item => <div className="choiceItem" key={`${item.camera_id}:${item.source_id}:${item.artifact.id}`} aria-disabled="true">
         <div className="choiceTitle">{item.camera_name} · {item.source_name}</div>
-        <div className="choiceDesc">{reasonLabel[item.reason!] || 'Panorâmica indisponível. Revise a imagem nas configurações da câmera.'}</div>
+        <div className="choiceDesc">{t(`ext.cameras.live_panorama.reason.${item.reason}`, {}, t('ext.cameras.live_panorama.unavailable'))}</div>
       </div>)}
       {selectable.map(item => {
         const select = () => { chooseArtifact(item.artifact.id); close(); };
         return <div key={item.camera_id} className={["choiceItem", selected === item.artifact.id ? "isSelected" : ""].filter(Boolean).join(" ")} role="button" tabIndex={0} onClick={select} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') select(); }}>
           <div className="choiceTitle">{item.camera_name}</div>
-          <div className="choiceDesc">{item.source_name}{item.kind === 'candidate' ? ' · Panorama candidato' : ''}</div>
+          <div className="choiceDesc">{item.source_name}{item.kind === 'candidate' ? t('ext.cameras.live_panorama.candidate_suffix') : ''}</div>
         </div>;
       })}
     </div>;
@@ -188,8 +178,12 @@ function LiveSession({ host, choice, refreshReferences }: {
     choice: Choice;
     refreshReferences: () => void;
 }): React.ReactElement {
+    const { t, locale } = host.i18n.useI18n();
     const initialVisibility = typeof document === 'undefined' || document.visibilityState === 'visible';
     const [state, setState] = useState<State | null>(null), [error, setError] = useState(''), [aligned, setAligned] = useState(false), [connected, setConnected] = useState(false), [externalMoving, setExternalMoving] = useState(false), [visible, setVisible] = useState(initialVisibility), [telephotoMinimized, setTelephotoMinimized] = useState(false);
+    const [view, setView] = useState<NavigableViewportState | null>(null);
+    const [points, setPoints] = useState<PanoramaPresetPoint[]>([]);
+    const [pointsMessage, setPointsMessage] = useState('shortcuts_loading');
     const [marker, setMarker] = useState<{
         x: number;
         y: number;
@@ -211,12 +205,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         epoch: string;
         verifiedAt: number;
     } | null>(null);
-    const pendingTarget = useRef<{
-        x: number;
-        y: number;
-        marker: { x: number; y: number };
-        queuedAt: number;
-    } | null>(null);
+    const pendingTarget = useRef<ClickTarget | null>(null);
     const estimator = useRef(false), lastEstimate = useRef(0), lastFrame = useRef(0), epoch = useRef(''), externalMovingRef = useRef(false), visibleRef = useRef(initialVisibility), hiddenAt = useRef(0);
     const localizationMisses = useRef(0);
     const observationGeneration = useRef(0);
@@ -224,7 +213,7 @@ function LiveSession({ host, choice, refreshReferences }: {
     const [bounds] = useState(() => savedBounds());
     const { width, height } = choice.artifact;
     // A second canonical copy lets seam-crossing saved crops remain contiguous.
-    function savedBounds() { const c = choice.artifact.crop; return validPanoramaCrop(c) ? { x: c.u_start * choice.artifact.width, y: c.v_start * choice.artifact.height, width: c.u_width * choice.artifact.width, height: c.v_height * choice.artifact.height } : { x: 0, y: 0, width: choice.artifact.width, height: choice.artifact.height }; }
+    function savedBounds() { const c = panoramaPreviewCrop(choice.artifact); return { x: c.u_start * choice.artifact.width, y: c.v_start * choice.artifact.height, width: c.u_width * choice.artifact.width, height: c.v_height * choice.artifact.height }; }
     function clear() { photoGeneration.current += 1; photoCandidate.current = null; registration.current = null; renderer.current?.clear(); setAligned(false); }
     function accept(next: State) {
         if (!alive.current || next.session_id !== session.current || next.sequence < sequence.current)
@@ -235,7 +224,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         // still take precedence, as do reconciliation after uncertain requests.
         if (!next.blocked && next.moving && current?.session_id === next.session_id
             && current.sequence === next.sequence && !current.moving
-            && current.result?.verified && current.result.sequence === next.sequence)
+            && hasCompletedLiveResult(current.result, next.sequence))
             return;
         if (next.sequence > sequence.current) {
             // Another authorized controller can stop this session. Its newer
@@ -257,6 +246,8 @@ function LiveSession({ host, choice, refreshReferences }: {
         pendingTarget.current = null;
         stateRef.current = null;
         setState(null);
+        setPoints([]);
+        setPointsMessage('shortcuts_loading');
         setMarker(null);
         clear();
         let identifier = '';
@@ -292,13 +283,11 @@ function LiveSession({ host, choice, refreshReferences }: {
             if (performance.now() - lastFrame.current > 1500) {
                 setConnected(false);
                 clear();
-                if (stateRef.current?.moving && stateRef.current.phase !== 'stopping')
-                    stop();
             }
             if (pendingTarget.current && performance.now() - pendingTarget.current.queuedAt > 3000) {
                 pendingTarget.current = null;
                 setMarker(null);
-                setError('O destino expirou antes de o vídeo ser localizado. Clique novamente.');
+                setError('target_expired');
             }
         }, 250);
         return () => { disposed = true; alive.current = false; session.current = ''; pendingTarget.current = null; clearInterval(interval); controller.abort(); registration.current = null; renderer.current?.clear(); if (identifier)
@@ -321,7 +310,7 @@ function LiveSession({ host, choice, refreshReferences }: {
                 return;
             }
             if (hiddenAt.current && performance.now() - hiddenAt.current > 12000) {
-                setError('Retomando a sessão após pausa em segundo plano.');
+                setError('session_resuming');
                 setRestart(value => value + 1);
             }
             hiddenAt.current = 0;
@@ -349,8 +338,8 @@ function LiveSession({ host, choice, refreshReferences }: {
                 const external = moving && !stateRef.current?.moving;
                 const nextEpoch = result?.control?.motion_epoch;
                 const completed = stateRef.current?.result;
-                const completedEpoch = completed?.verified && completed.sequence === stateRef.current?.sequence
-                    ? completed.motion_epoch ?? null : null;
+                const completedEpoch = hasCompletedLiveResult(completed, stateRef.current?.sequence ?? -1)
+                    ? completed?.motion_epoch ?? null : null;
                 const epochChanged = isExternalMotionEpoch(motionEpoch, nextEpoch, completedEpoch);
                 if (typeof nextEpoch === 'number')
                     motionEpoch = nextEpoch;
@@ -370,7 +359,7 @@ function LiveSession({ host, choice, refreshReferences }: {
                     if (external) {
                         pendingTarget.current = null;
                         setMarker(null);
-                        setError('Movimento externo detectado. Aguardando estabilização para relocalizar.');
+                        setError('external_motion');
                     }
                 }
             }).catch(() => { /* Visual localization remains the fallback when PTZ status is unavailable. */ });
@@ -401,9 +390,9 @@ function LiveSession({ host, choice, refreshReferences }: {
             try {
                 if (backgroundCanvas.current)
                     background.current = createSessionPanoramaBackground(backgroundCanvas.current, image, width, height);
-            } catch { setBackgroundError('Atualização do fundo indisponível; referência original preservada.'); }
+            } catch { setBackgroundError('background_unavailable'); }
         };
-        image.onerror = () => setError('Máscara de cobertura indisponível.');
+        image.onerror = () => setError('coverage_unavailable');
         return () => { cancelled = true; renderer.current?.dispose(); renderer.current = null; background.current?.dispose(); background.current = null; photoCandidate.current = null; mask.current = null; };
     }, [choice.artifact.id]);
     const onFrame = useCallback((value: LiveViewFrame | null) => {
@@ -417,8 +406,6 @@ function LiveSession({ host, choice, refreshReferences }: {
         if (!value || value.sourceId !== choice.source_id || value.cameraId !== choice.camera_id) {
             frame.current = null;
             clear();
-            if (stateRef.current?.moving && stateRef.current.phase !== 'stopping')
-                stop();
             return;
         }
         frame.current = value;
@@ -432,8 +419,6 @@ function LiveSession({ host, choice, refreshReferences }: {
             epoch.current = value.epoch;
             localizationMisses.current = 0;
             clear();
-            if (stateRef.current?.moving && stateRef.current.phase !== 'stopping')
-                stop();
         }
         let currentSignature: Uint8ClampedArray;
         try {
@@ -441,7 +426,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         }
         catch {
             clear();
-            setError('Este transporte não permite ler os frames autenticados para localização.');
+            setError('frames_unreadable');
             return;
         }
         const observed = registration.current;
@@ -460,7 +445,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         }
         if (!value.opticalSourceSize || !value.contentRect) {
             clear();
-            setError('Geometria do transporte ainda não confirmada.');
+            setError('transport_unqualified');
             return;
         }
         // Retry two rejected observations with a new presented frame, without
@@ -526,7 +511,7 @@ function LiveSession({ host, choice, refreshReferences }: {
                             background.current.dispose();
                             background.current = null;
                             setBackgroundUpdatedAt(null);
-                            setBackgroundError('Atualização do fundo indisponível; referência original preservada.');
+                            setBackgroundError('background_unavailable');
                         }
                     }
                     photoCandidate.current = candidate;
@@ -556,47 +541,63 @@ function LiveSession({ host, choice, refreshReferences }: {
             setError(e.message);
         } }).finally(() => { photograph.width = photograph.height = 1; estimator.current = false; });
     }, [choice.camera_id, choice.source_id]);
+    useEffect(() => {
+        const identifier = state?.session_id;
+        if (!identifier || !visible) return;
+        const controller = new AbortController();
+        let pending = false;
+        const update = async () => {
+            if (pending) return;
+            pending = true;
+            try {
+                const result = await api(`/sessions/${identifier}/points`, 'GET', undefined, controller.signal);
+                if (controller.signal.aborted) return;
+                setPoints(result.points);
+                setPointsMessage(result.reason ? result.reason : result.points.length ? '' : 'shortcuts_empty');
+            } catch {
+                if (!controller.signal.aborted) {
+                    setPoints([]);
+                    setPointsMessage('shortcuts_unavailable');
+                }
+            } finally { pending = false; }
+        };
+        void update();
+        const pointsInterval = setInterval(update, 5000);
+        return () => { controller.abort(); clearInterval(pointsInterval); };
+    }, [state?.session_id, visible]);
     function click(point: {
         x: number;
         y: number;
-    }) {
+    }, preset?: PanoramaPresetPoint) {
         const current = stateRef.current;
         if (!current) {
-            setError('O controle ainda está iniciando.');
+            setError('control_starting');
             return;
         }
         if (current.can_control === false) {
-            setError(reasonLabel.camera_control_permission_required);
+            setError('camera_control_permission_required');
             return;
         }
         if (current.blocked) {
-            setError('O estado físico da câmera precisa ser requalificado antes de outro apontamento.');
-            return;
-        }
-        if (!connected) {
-            setError('Aguarde a transmissão atual antes de apontar a câmera.');
+            setError('physical_requalification');
             return;
         }
         const x = ((point.x / width) % 1 + 1) % 1, y = point.y / height;
         if (y < 0 || y > 1 || point.x < 0 || point.x > 2 * width) {
-            setError('O destino está fora do panorama navegável.');
+            setError('outside_panorama');
             return;
         }
         const coverage = mask.current;
         if (!coverage || coverage.data[(Math.min(height - 1, Math.floor(y * height)) * width + Math.min(width - 1, Math.floor(x * width))) * 4] === 0) {
-            setError('Ponto fora da cobertura capturada.');
+            setError('outside_coverage');
             return;
         }
-        const target = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now() };
+        const target: ClickTarget = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now(),
+            ...(preset ? { point_id: preset.id, point_revision: preset.revision } : {}) };
         setMarker(target.marker);
-        if (!aligned && !current.moving) {
-            pendingTarget.current = target;
-            setError('Destino aguardando uma localização atual do vídeo.');
-            return;
-        }
         dispatchIntent(target);
     }
-    function dispatchIntent(target: { x: number; y: number; marker: { x: number; y: number }; queuedAt: number }) {
+    function dispatchIntent(target: ClickTarget) {
         if (!session.current || !stateRef.current)
             return;
         pendingTarget.current = null;
@@ -607,12 +608,12 @@ function LiveSession({ host, choice, refreshReferences }: {
         const identifier = session.current;
         stateRef.current = { ...stateRef.current, moving: true, sequence: next, phase: 'moving' };
         setState(stateRef.current);
-        void api(`/sessions/${identifier}/intent`, 'POST', { sequence: next, x: target.x, y: target.y }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) {
+        void api(`/sessions/${identifier}/intent`, 'POST', { sequence: next, x: target.x, y: target.y, point_id: target.point_id, point_revision: target.point_revision }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) {
             // Polling may confirm arrival before the intent response fails.
             // A transport failure cannot undo that same intention's evidence.
             const current = stateRef.current;
             if (current?.session_id === identifier && current.sequence === next
-                && !current.moving && current.result?.verified && current.result.sequence === next)
+                && !current.moving && hasCompletedLiveResult(current.result, next))
                 return;
             stateRef.current = { ...stateRef.current!, moving: false, phase: 'error' };
             setState(stateRef.current);
@@ -623,40 +624,49 @@ function LiveSession({ host, choice, refreshReferences }: {
         stateRef.current = { ...stateRef.current, phase: 'stopping' };
         setState(stateRef.current);
     } const next = ++sequence.current, identifier = session.current; void api(`/sessions/${identifier}/stop`, 'POST', { sequence: next }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) setError(e.message); }); }
-    const label = !connected ? 'Aguardando vídeo atual' : externalMoving ? 'Câmera em movimento externo' : aligned ? 'Vídeo alinhado' : phaseLabel[state?.phase ?? 'localizing'] ?? 'Alinhamento não confirmado';
+    const phaseLabel = t(`ext.cameras.live_panorama.phase.${state?.phase ?? 'localizing'}`, {}, t('ext.cameras.live_panorama.phase.unlocalized'));
+    const label = state?.moving ? phaseLabel : externalMoving ? t('ext.cameras.live_panorama.external_moving')
+        : aligned ? t('ext.cameras.live_panorama.aligned')
+        : state?.result?.purpose === 'recall' && hasCompletedLiveResult(state.result, state.sequence)
+            ? t('ext.cameras.live_panorama.preset_recalled')
+            : !connected ? t('ext.cameras.live_panorama.waiting_video') : phaseLabel;
     const failedIntention = !!state?.error && state.sequence > 0 && !state.moving && !state.blocked;
     const message = error || (failedIntention && aligned
-        ? 'O último apontamento não foi concluído. O vídeo está localizado novamente; você pode escolher outro destino.'
+        ? 'previous_failed'
         : state?.error || '');
     return <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-    <host.ui.NavigableViewport label="Panorama navegável" contentKey={choice.artifact.id} contentSize={{ width: width * 2, height }} initialBounds={bounds} controllerRef={navigation} onContentClick={click} style={{ width: '100%', height: '100%', minHeight: 0, background: '#151920' }}>
-      <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt="Panorama capturado — referência histórica" style={{ position: 'absolute', width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
+    <host.ui.NavigableViewport label={t('ext.cameras.live_panorama.viewport')} contentKey={choice.artifact.id} contentSize={{ width: width * 2, height }} initialBounds={bounds} controllerRef={navigation} onViewChange={setView} onContentClick={point => click(point)} style={{ width: '100%', height: '100%', minHeight: 0, background: '#151920' }}>
+      <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt={t('ext.cameras.live_panorama.historical_panorama')} style={{ position: 'absolute', width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt="" style={{ position: 'absolute', left: width, width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
-      <canvas ref={backgroundCanvas} aria-label="Fotografias confirmadas nesta sessão — referência histórica" style={{ position: 'absolute', width: width * 2, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
+      <canvas ref={backgroundCanvas} aria-label={t('ext.cameras.live_panorama.session_photos')} style={{ position: 'absolute', width: width * 2, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <canvas ref={canvas} width={width * 2} height={height} style={{ position: 'absolute', width: width * 2, height, pointerEvents: 'none' }}/>
-      {marker && <div aria-label="Destino desejado" style={{ position: 'absolute', left: marker.x, top: marker.y, transform: 'translate(-50%,-50%)', width: 24, height: 24, border: '2px solid #f6c95d', borderRadius: '50%', pointerEvents: 'none', boxShadow: '0 0 0 1px black' }}/>}
+      {marker && <div aria-label={t('ext.cameras.live_panorama.destination')} style={{ position: 'absolute', left: marker.x, top: marker.y, transform: 'translate(-50%,-50%)', width: 24, height: 24, border: '2px solid #f6c95d', borderRadius: '50%', pointerEvents: 'none', boxShadow: '0 0 0 1px black' }}/>}
     </host.ui.NavigableViewport>
     <div className="livePanoramaControls">
-      <span className="livePanoramaStatus" role="status" data-aligned={aligned}>{label}{aligned && marker && state?.result?.verified && state.result.sequence === sequence.current ? ' · Centro confirmado' : ''}</span>
-      <button className="iconButton" type="button" onClick={() => navigation.current?.zoomBy(1.4)} aria-label="Ampliar visualização" title="Ampliar visualização"><i className="fa-solid fa-plus" aria-hidden="true" /></button>
-      <button className="iconButton" type="button" onClick={() => navigation.current?.zoomBy(1 / 1.4)} aria-label="Reduzir visualização" title="Reduzir visualização"><i className="fa-solid fa-minus" aria-hidden="true" /></button>
-      {state?.moving ? <button className="iconButton iconButtonDanger livePanoramaStop" type="button" onClick={stop} aria-label="Parar movimento" title="Parar movimento"><i className="fa-solid fa-stop" aria-hidden="true" /></button> : null}
+      <span className="livePanoramaStatus" role="status" data-aligned={aligned}>{label}{aligned && marker && state?.result?.verified && state.result.sequence === sequence.current ? t('ext.cameras.live_panorama.center_confirmed') : ''}</span>
+      <button className="iconButton" type="button" onClick={() => navigation.current?.zoomBy(1.4)} aria-label={t('ext.cameras.live_panorama.zoom_in')} title={t('ext.cameras.live_panorama.zoom_in')}><i className="fa-solid fa-plus" aria-hidden="true" /></button>
+      <button className="iconButton" type="button" onClick={() => navigation.current?.zoomBy(1 / 1.4)} aria-label={t('ext.cameras.live_panorama.zoom_out')} title={t('ext.cameras.live_panorama.zoom_out')}><i className="fa-solid fa-minus" aria-hidden="true" /></button>
+      {state?.moving ? <button className="iconButton iconButtonDanger livePanoramaStop" type="button" onClick={stop} aria-label={t('ext.cameras.live_panorama.stop')} title={t('ext.cameras.live_panorama.stop')}><i className="fa-solid fa-stop" aria-hidden="true" /></button> : null}
     </div>
-    <FloatingVideoPanel title={`Vídeo atual · ${label}`} hidden={aligned} initialLeft={16} initialWidth={360}>
+    <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.current_video', { state: label })} hidden={aligned} initialLeft={16} initialWidth={360}>
       {host.ui.LiveViewPlayer ? <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.source_id} active={visible} controls={false} context="ptz" onFrame={onFrame} style={{ height: '100%' }}/> : null}
     </FloatingVideoPanel>
-    {choice.secondary_sources?.length && host.ui.LiveViewPlayer ? <FloatingVideoPanel title={`Teleobjetiva · ${choice.secondary_sources[0].name}`} initialLeft={396} minimizable onMinimizedChange={setTelephotoMinimized}>
+    {choice.secondary_sources?.length && host.ui.LiveViewPlayer ? <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.telephoto', { name: choice.secondary_sources[0].name })} initialLeft={396} minimizable onMinimizedChange={setTelephotoMinimized}>
       <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.secondary_sources[0].id} active={visible && !telephotoMinimized} controls={false} context="pip" style={{ height: '100%' }}/>
     </FloatingVideoPanel> : null}
+    {view && <PanoramaPresetMarkers t={t} points={points} width={width} height={height} center={view.center.x}
+      navigation={navigation.current} disabled={!state || state.blocked === true || state.can_control === false}
+      onSelect={(point, position) => click(position, point)} onFocus={position => navigation.current?.centerOn(position)} />}
     <div className="livePanoramaFooter">
-      <span>Panorama capturado{choice.artifact.created_at ? ' em ' + captureDate(choice.artifact.created_at) : ''} · {choice.kind === 'candidate' ? 'Candidato selecionado' : 'Referência ativa'} · revisão {choice.artifact.revision}</span>
-      {backgroundError && <span>{backgroundError}</span>}
+      <span>{choice.artifact.created_at ? t('ext.cameras.live_panorama.captured_at', { date: captureDate(choice.artifact.created_at, locale) }) : t('ext.cameras.live_panorama.captured')} · {choice.kind === 'candidate' ? t('ext.cameras.live_panorama.candidate') : t('ext.cameras.live_panorama.active')} · {t('ext.cameras.live_panorama.revision', { revision: choice.artifact.revision })}</span>
+      {pointsMessage && <span>{t(`ext.cameras.live_panorama.reason.${pointsMessage}`, {}, pointsMessage)}</span>}
+      {backgroundError && <span>{t(`ext.cameras.live_panorama.reason.${backgroundError}`, {}, backgroundError)}</span>}
       {backgroundUpdatedAt && <>
-        <span title="Fotografias históricas da sessão; não são vídeo ao vivo nem alteram a calibração.">Fundo atualizado nesta sessão · {backgroundUpdatedAt.toLocaleTimeString()}</span>
-        <button className="chipButton" type="button" onClick={() => { background.current?.clear(); photoGeneration.current += 1; photoCandidate.current = null; lastPhotoAt.current = performance.now(); setBackgroundUpdatedAt(null); }}>Restaurar fundo original</button>
+        <span title={t('ext.cameras.live_panorama.historical_help')}>{t('ext.cameras.live_panorama.background_updated', { time: backgroundUpdatedAt.toLocaleTimeString(locale) })}</span>
+        <button className="chipButton" type="button" onClick={() => { background.current?.clear(); photoGeneration.current += 1; photoCandidate.current = null; lastPhotoAt.current = performance.now(); setBackgroundUpdatedAt(null); }}>{t('ext.cameras.live_panorama.restore_background')}</button>
       </>}
-      {message && <span className="livePanoramaAlert" role="alert">{reasonLabel[message] ?? message}</span>}
-      <button className="chipButton livePanoramaReconnect" type="button" onClick={() => { setError(''); setState(null); stateRef.current = null; setRestart(value => value + 1); refreshReferences(); }}>Reconectar</button>
+      {message && <span className="livePanoramaAlert" role="alert">{t(`ext.cameras.live_panorama.reason.${message}`, {}, message)}</span>}
+      <button className="chipButton livePanoramaReconnect" type="button" onClick={() => { setError(''); setState(null); stateRef.current = null; setRestart(value => value + 1); refreshReferences(); }}>{t('ext.cameras.live_panorama.reconnect')}</button>
     </div>
   </div>;
 }

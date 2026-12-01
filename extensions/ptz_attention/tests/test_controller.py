@@ -64,6 +64,7 @@ def profile(
                 "preferred_view_id": "driveway",
             },
         ],
+        "equal_priority_policy": "keep_current",
         "candidate_confirm_seconds": 0,
         "min_focus_seconds": 0,
         "close_grace_seconds": 0,
@@ -529,6 +530,9 @@ class LiveCamera:
 
 def live_services(camera: LiveCamera) -> ServiceRegistry:
     services = ServiceRegistry()
+    async def no_panorama(**kwargs):
+        return {"applies": False}
+    services.register("cameras.panorama.get_active", no_panorama)
     services.register("cameras.views.resolve_target", camera.resolve)
     services.register("cameras.control.acquire", camera.acquire)
     services.register("cameras.control.renew", camera.renew)
@@ -669,6 +673,62 @@ async def test_live_blocks_when_automation_exclusive_control_is_not_ready() -> N
     assert status.fault == "focus_move_failed"
     assert camera.acquires == 0
     assert camera.commands == []
+    failure = next(item for item in store.list_decisions()[0] if item.action == "fault")
+    assert failure.details["failure_stage"] == "acquire_control"
+    assert failure.details["cause_code"] == "exclusive control not confirmed"
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", ["fresh", "expired", "not_ready", "paused"])
+async def test_occupied_control_waits_without_fault_stop_or_stale_replay(release):
+    clock, camera = Clock(), LiveCamera()
+    camera.lease = {"ptz_device_id": "front", "lease_id": "someone_else", "fence": 99}
+    store = AttentionStore(None)
+    store.create_profile(profile(mode="live_preset", max_movements_per_minute=1))
+    controller = PtzAttentionController(store=store, services=live_services(camera), clock=clock)
+    await controller.submit_intent(intent("one", "low", "open", clock))
+    for _ in range(3):
+        clock.advance(1)
+        await controller.tick_once()
+    assert controller.status()[0].fault == ""
+    assert camera.acquires == 0 and not camera.commands and not camera.emergency_calls
+    assert len([item for item in store.list_decisions()[0] if item.reason == "control_occupied"]) == 1
+    assert not controller._devices["front"].movement_times
+    if release == "expired":
+        clock.advance(6)
+    elif release == "not_ready":
+        camera.automation_ready = False
+    elif release == "paused":
+        await controller.pause("front_attention")
+    camera.lease = None
+    clock.advance(1)
+    await controller.tick_once()
+    assert camera.acquires == (1 if release == "fresh" else 0)
+    assert controller.status()[0].state == {
+        "fresh": "ACQUIRING", "expired": "IDLE", "not_ready": "FAULT", "paused": "MANUAL_OVERRIDE"
+    }[release]
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message, deferred", [("PTZ control is busy", True), ("transport failed", False)])
+async def test_acquisition_race_does_not_turn_transport_errors_into_retries(message, deferred):
+    from toposync_ext_cameras.ptz_controller import PtzControlError
+    clock, camera = Clock(), LiveCamera()
+    services = live_services(camera)
+    async def acquire(**kwargs):
+        raise PtzControlError(message)
+    services.register("cameras.control.acquire", acquire)
+    store = AttentionStore(None)
+    store.create_profile(profile(mode="live_preset"))
+    controller = PtzAttentionController(store=store, services=services, clock=clock)
+    await controller.submit_intent(intent("one", "low", "open", clock))
+    assert controller.status()[0].state == ("CANDIDATE" if deferred else "FAULT")
+    assert not camera.commands and not camera.emergency_calls
+    assert not controller._devices["front"].movement_times
     await controller.shutdown()
     store.close()
 
@@ -708,10 +768,14 @@ async def test_pause_and_shutdown_stop_and_release_owned_live_control() -> None:
     await controller.tick_once()
     paused = await controller.pause("front_attention")
     assert paused.mode == "paused"
-    assert controller.status()[0].state == "MANUAL_OVERRIDE"
+    assert controller.status()[0].state == "FAULT"
     assert [item["command"]["kind"] for item in camera.commands] == ["goto_preset", "stop"]
     assert camera.releases == 1
 
+    with pytest.raises(RuntimeError, match="return_home_required"):
+        await controller.resume("front_attention")
+    assert await controller.return_home("front_attention")
+    await controller.tick_once()
     await controller.resume("front_attention")
     await controller.submit_intent(intent("two", "low", "open", clock))
     await controller.tick_once()
@@ -720,9 +784,10 @@ async def test_pause_and_shutdown_stop_and_release_owned_live_control() -> None:
         "goto_preset",
         "stop",
         "goto_preset",
+        "goto_preset",
         "stop",
     ]
-    assert camera.releases == 2
+    assert camera.releases == 3
     store.close()
 
 
@@ -789,7 +854,7 @@ async def test_stop_failure_uses_guarded_emergency_without_orphaning_lease() -> 
     paused = await controller.pause("front_attention")
 
     assert paused.mode == "paused"
-    assert controller.status()[0].state == "MANUAL_OVERRIDE"
+    assert controller.status()[0].state == "FAULT"
     assert controller.status()[0].lease_id == ""
     assert camera.lease is None
     assert camera.releases == 0
@@ -802,7 +867,38 @@ async def test_stop_failure_uses_guarded_emergency_without_orphaning_lease() -> 
             "expected_fence": 7,
         }
     ]
-    assert store.is_recovery_required("front") is False
+    assert store.is_recovery_required("front") is True
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("geometry_safe", [True, False])
+async def test_expired_lease_cleanup_requires_confirmed_unowned_stopped_camera(geometry_safe: bool) -> None:
+    clock = Clock()
+    camera = LiveCamera()
+    store = AttentionStore(None)
+    store.create_profile(profile(mode="live_preset"))
+    controller = PtzAttentionController(store=store, services=live_services(camera), clock=clock)
+    await controller.submit_intent(intent("one", "low", "open", clock))
+    await controller.tick_once()
+    camera.lease = None
+    camera.snapshot_state = "idle"
+    camera.geometry_safe = geometry_safe
+
+    if geometry_safe:
+        await controller.pause("front_attention")
+        assert controller.status()[0].lease_id == ""
+        assert store.is_recovery_required("front") is True
+        assert await controller.return_home("front_attention") is True
+        await controller.tick_once()
+        assert store.is_recovery_required("front") is False
+    else:
+        with pytest.raises(RuntimeError, match="pause_cleanup_failed"):
+            await controller.pause("front_attention")
+        assert controller.status()[0].lease_id == "lease-1"
+        assert store.is_recovery_required("front") is True
+    assert camera.emergency_transport_calls == 0
     await controller.shutdown()
     store.close()
 
@@ -1314,5 +1410,76 @@ async def test_delayed_evidence_keeps_only_its_remaining_lifetime() -> None:
     await controller.tick_once()
     assert controller.status()[0].state == "IDLE"
     assert [call["preferred_view_id"] for call in calls] == ["driveway", "home"]
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh_event", [False, True])
+async def test_camera_suspension_retains_detection_and_resumes_only_current_interest(fresh_event):
+    clock = Clock()
+    camera = LiveCamera()
+    services = live_services(camera)
+    suspension = {"mode": "active", "revision": 0}
+    services.register("cameras.control.automation_suspension", lambda **kwargs: dict(suspension))
+    store = AttentionStore(None)
+    store.create_profile(profile(mode="live_preset"))
+    controller = PtzAttentionController(store=store, services=services, clock=clock)
+    await controller.submit_intent(intent("old", "low", "open", clock))
+    suspension.update(mode="timed", revision=1)
+    await controller.tick_once()
+    assert controller.status()[0].state == "MANUAL_OVERRIDE"
+    clock.advance(10)
+    previous = len(camera.commands)
+    if fresh_event:
+        await controller.submit_intent(intent("new", "high", "open", clock))
+    assert len(camera.commands) == previous
+    suspension.update(mode="active", revision=2)
+    await controller.tick_once()
+    assert camera.commands[-1]["command"]["preset_token"] == ("preset-gate" if fresh_event else "preset-home")
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_camera_suspension_does_not_resume_maintenance_pause_or_fault():
+    clock = Clock()
+    camera = LiveCamera()
+    services = live_services(camera)
+    suspension = {"mode": "timed", "revision": 1}
+    services.register("cameras.control.automation_suspension", lambda **kwargs: dict(suspension))
+    store = AttentionStore(None)
+    store.create_profile(profile(mode="paused", resume_mode="live_preset"))
+    controller = PtzAttentionController(store=store, services=services, clock=clock)
+    await controller.tick_once()
+    suspension.update(mode="active", revision=2)
+    await controller.tick_once()
+    assert controller.status()[0].paused and not camera.commands
+    store.replace_profile(profile(mode="live_preset"))
+    runtime = controller._runtime_for(store.get_profile("front_attention"))
+    runtime.state, runtime.fault, runtime.automation_suspended = "FAULT", "stop_unconfirmed", True
+    await controller.tick_once()
+    assert runtime.state == "FAULT" and runtime.fault == "stop_unconfirmed" and not camera.commands
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_expired_manual_pause_after_restart_runs_required_home_recovery():
+    clock = Clock()
+    camera = LiveCamera()
+    services = live_services(camera)
+    services.register('cameras.control.automation_suspension', lambda **kwargs: {
+        'mode':'active', 'revision':3, 'reason':'manual_pause_ended'})
+    store = AttentionStore(None)
+    store.create_profile(profile(mode='live_preset'))
+    controller = PtzAttentionController(store=store, services=services, clock=clock)
+    runtime = controller._runtime_for(store.get_profile('front_attention'))
+    runtime.state, runtime.fault, runtime.recovery_required = 'FAULT', 'process_restarted_position_unknown', True
+    await controller.tick_once()
+    assert runtime.state == 'RETURNING' and runtime.recovery_required
+    assert camera.commands[-1]['command']['preset_token'] == 'preset-home'
+    await controller.tick_once()
+    assert runtime.state == 'IDLE' and not runtime.recovery_required
     await controller.shutdown()
     store.close()

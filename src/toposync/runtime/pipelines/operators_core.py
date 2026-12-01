@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -151,6 +151,7 @@ class _StationaryEventState:
     arrival_reset_at: float = float("-inf")
     observation_started_at: float | None = None
     decision: str = "awaiting_evidence"
+    decision_history: list[dict[str, Any]] = field(default_factory=list)
     confirmed: bool = False
     moving_since: float | None = None
     last_event_packet: Packet | None = None
@@ -1089,14 +1090,20 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         self._occurrence_epoch = uuid.uuid4().hex
         self._occurrence_sequence = 0
 
-    def _end_observation(self, state, reason):
+    def _end_observation(self, state, reason, source_packet=None):
         outputs = []
         if state.confirmed and state.last_event_packet is not None:
             last = state.last_event_packet
             payload = dict(last.payload)
             payload["stationary_event"] = {**payload["stationary_event"], "reason": reason}
+            event_id = str(payload.get("event_id") or last.stream_id)
+            ending = source_packet.payload.get("event_end") if source_packet is not None else None
+            payload["event_end"] = (dict(ending) if isinstance(ending, dict) and ending.get("event_id") == event_id else
+                {"event_id": event_id, "cause": "unknown", "unobserved_seconds":
+                    max(0., time.monotonic() - state.last_seen_monotonic) if reason in {"evidence_timeout", "evidence_gap"} else 0.})
             outputs.append(replace(
                 last, lifecycle=Lifecycle.CLOSE, payload=payload,
+                created_at=source_packet.created_at if source_packet is not None else time.time(),
                 packet_id=f"{last.packet_id}:stationary-close", parent_packet_id=last.packet_id,
             ))
         state.arrival_reset_at = max(state.arrival_reset_at, state.last_timestamp)
@@ -1110,11 +1117,11 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         self._reset_candidate(state)
         return outputs
 
-    def _expire_observations(self):
+    def _expire_observations(self, exclude=None):
         now = time.monotonic()
         outputs = []
-        for state in self._state_by_key.values():
-            if now - state.last_seen_monotonic > self._config.evidence_timeout_seconds:
+        for key, state in self._state_by_key.items():
+            if key != exclude and now - state.last_seen_monotonic > self._config.evidence_timeout_seconds:
                 outputs.extend(self._end_observation(state, "evidence_timeout"))
         return outputs
 
@@ -1143,6 +1150,7 @@ class StationaryEventRuntime(TransformOperatorRuntime):
             "distance_m": float(distance_m),
             "arrival_observed": bool(state.arrival_observed),
             "reason": str(reason or "").strip() or None,
+            "decision_history": [dict(item) for item in state.decision_history],
         }
         return replace(packet, payload=payload)
 
@@ -1154,13 +1162,37 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         state.previous_stationary_timestamp = None
 
     async def process_packet(self, packet: Packet, context) -> list[Packet]:
+        key = (str(packet.payload.get("source_stream_id") or packet.stream_id),
+               str(packet.payload.get("camera_id") or ""), _resolve_key(packet, self._config.key_field))
+        previous = self._state_by_key.get(key)
         outputs = await self._process_packet(packet, context)
+        state = self._state_by_key.get(key) or previous
+        reason = state.decision if state is not None else "unavailable"
+        if state is not None:
+            entry = {"reason": reason, "candidate_since": state.candidate_since,
+                     "capture_instance": state.capture[0] if state.capture else None,
+                     "generation": state.capture[1] if state.capture else None}
+            last = state.decision_history[-1] if state.decision_history else {}
+            if any(last.get(name) != value for name, value in entry.items()):
+                state.decision_history.append({**entry, "at": _resolve_packet_event_time(packet)})
+                del state.decision_history[:-8]
+        inspect = getattr(context, "inspect", None)
+        if callable(inspect) and getattr(context, "inspection_active", lambda: False)():
+            properties = {"required_seconds": self._config.min_stationary_seconds,
+                          "maximum_speed_mps": self._config.max_speed_mps,
+                          "required_samples": self._config.min_valid_samples}
+            speed = _resolve_number_field(packet, self._config.speed_field)
+            if speed is not None:
+                properties["speed_mps"] = speed
+            if state is not None:
+                properties.update(sample_count=state.sample_count, stationary_seconds=state.stationary_seconds)
+                if state.candidate_since is not None:
+                    properties["candidate_since"] = state.candidate_since
+            inspect("analyzed", packet, reason=reason, visuals=[{
+                "layer": "stationary", "kind": "points", "points": [],
+                "subject_id": str(key[2])[:128], "state": reason, "properties": properties}])
         observe = getattr(context, "observe_telemetry_numeric", None)
         if callable(observe):
-            key = (str(packet.payload.get("source_stream_id") or packet.stream_id),
-                   str(packet.payload.get("camera_id") or ""), _resolve_key(packet, self._config.key_field))
-            state = self._state_by_key.get(key)
-            reason = state.decision if state is not None else "unavailable"
             now = time.time()
             if now - self._last_decision_telemetry.get(reason, float("-inf")) >= 1:
                 observe(f"stationary.decision.{reason}", 1.0, now_s=now)
@@ -1168,11 +1200,11 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         return outputs
 
     async def _process_packet(self, packet: Packet, context) -> list[Packet]:
-        outputs = self._expire_observations()
         key = (
             str(packet.payload.get("source_stream_id") or packet.stream_id),
             str(packet.payload.get("camera_id") or ""), _resolve_key(packet, self._config.key_field),
         )
+        outputs = self._expire_observations(exclude=key if packet.lifecycle == Lifecycle.CLOSE else None)
         subject = packet.payload.get("subject")
         subject = subject if isinstance(subject, dict) else {}
         state = self._state_by_key.get(key)
@@ -1185,7 +1217,7 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                     return outputs
             self._closed_subjects.close(key, subject)
             self._state_by_key.pop(key, None)
-            return outputs + (self._end_observation(state, "source_closed") if state is not None else [])
+            return outputs + (self._end_observation(state, "source_closed", packet) if state is not None else [])
         if self._closed_subjects.capacity_reached or (
             state is None and len(self._state_by_key) >= self._config.maximum_subjects
         ):

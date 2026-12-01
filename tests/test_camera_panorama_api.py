@@ -1473,11 +1473,12 @@ def test_configuration_summary_reuses_active_validity_without_device_reads(envir
     assert before == (len(controller.commands), controller.snapshot_calls)
 
 
-def test_new_manual_approach_points_are_retired_before_any_motion(environment):
-    client, controller, _ = environment
+def test_obsolete_preparation_routes_are_not_registered(environment):
+    client, controller, service = environment
+    assert not any("native-reference" in route.path for route in service.app.routes)
     response = client.post(BASE + "/native-reference", json={"preparation_id": "b" * 32,
                            "source_id": "main", "artifact_id": "a" * 32, "revision": 1})
-    assert response.status_code == 410
+    assert response.status_code == 405
     assert controller.commands == [] and controller.snapshot_calls == 0
 
 

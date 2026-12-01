@@ -34,6 +34,17 @@ class _TelemetrySourceConfig(BaseModel):
     frames: int = Field(default=6, ge=1, le=512)
 
 
+def test_optional_metric_registration_preserves_existing_histogram():
+    store = PipelineTelemetryStore(metric_specs=[NumericMetricSpec(
+        metric_id="example.temperature", histogram_min=-20, histogram_max=100, histogram_bins=12,
+    )])
+    store.register_metric(NumericMetricSpec(metric_id="example.temperature"), if_missing=True)
+    store.observe_numeric("pipeline", "node", "example.temperature", 40, now_s=100)
+    snapshot = store.snapshot_numeric_metric("pipeline", "node", "example.temperature", now_s=100)
+    assert (snapshot["histogram_min"], snapshot["histogram_max"]) == (-20, 100)
+    assert len(snapshot["histogram_bins"]) == 12
+
+
 class _TelemetrySinkConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected: int = Field(default=6, ge=1, le=512)

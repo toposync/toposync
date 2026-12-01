@@ -11,6 +11,13 @@ from typing import Any, Awaitable, Callable
 from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
 
 
+def navigation_capture_fps(source_fps: Any) -> float:
+    """Keep PTZ session and movement consumers at the same source-dependent demand."""
+    if isinstance(source_fps, bool) or not isinstance(source_fps, (int, float)) or not math.isfinite(source_fps):
+        source_fps = 5.0
+    return max(12.0, min(60.0, float(source_fps)))
+
+
 @dataclass(frozen=True, slots=True)
 class CameraCaptureRequest:
     owner_id: str
@@ -291,6 +298,7 @@ class CameraCaptureService:
         if lease is None:
             return CameraCaptureFrame(lease_id=str(lease_id or "").strip())
 
+        reader = getattr(lease.grabber, "reader", None)
         read_sample = getattr(lease.grabber, "get_latest_sample", None)
         capture_evidence: dict[str, Any] = {}
         if callable(read_sample):
@@ -303,7 +311,7 @@ class CameraCaptureService:
         metrics = self._metrics_snapshot(lease.grabber)
         if frame_ts and not metrics.get("last_frame_ts"):
             metrics = {**metrics, "last_frame_ts": float(frame_ts)}
-        released = await self._maybe_reacquire(lease, metrics=metrics)
+        released = await self._maybe_reacquire(lease, metrics=metrics, reader=reader)
         if released:
             return CameraCaptureFrame(
                 lease_id=lease.lease_id,
@@ -586,7 +594,7 @@ class CameraCaptureService:
             "ingest_blocking_errors": list(source_health.get("ingest_blocking_errors") or []),
         }
 
-    async def _maybe_reacquire(self, lease: CameraCaptureLease, *, metrics: dict[str, Any]) -> bool:
+    async def _maybe_reacquire(self, lease: CameraCaptureLease, *, metrics: dict[str, Any], reader: Any = None) -> bool:
         now_mono = time.monotonic()
         state = self._open_states.setdefault(lease.lease_key, _OpenState())
         last_frame_ts = 0.0
@@ -600,7 +608,8 @@ class CameraCaptureService:
             return False
         # Decoder restarts clear their frame buffer. Preserve only the observed
         # timestamp so a brief gap is not measured from the lease's creation.
-        stale_since = state.last_observed_frame_ts or lease.acquired_at
+        stale_since = max(state.last_observed_frame_ts or lease.acquired_at,
+                          getattr(lease.grabber, "reader_created_at", 0.0))
         stale_for_s = max(0.0, time.time() - stale_since)
         if stale_for_s < self._reacquire_after_s:
             return False
@@ -630,6 +639,18 @@ class CameraCaptureService:
             metrics=metrics,
             last_error=str(metrics.get("last_error") or "").strip() or None,
         )
+        if reader is not None:
+            # Replace the observed failed reader once, preserving other consumers' handles.
+            try:
+                replacement = await self._hub.acquire(
+                    key=lease.hub_key, rtsp_url=str(getattr(lease.resolved, "rtsp_url", "")),
+                    target_fps=lease.grabber.target_fps, backend=lease.backend,
+                    replace_reader=reader,
+                )
+            except Exception as exc:
+                self._record_status(lease, status="stale", last_error=self._exception_detail(exc))
+            else:
+                await self._hub.release(key=lease.hub_key, grabber=replacement)
         await self.release(lease.lease_id)
         return True
 

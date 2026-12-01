@@ -17,6 +17,28 @@ from toposync_ext_cameras.processing.panorama_mapping import (
 )
 
 
+@pytest.mark.parametrize("batch_shape", [(7,), (2, 3)])
+@pytest.mark.parametrize("reflection", [False, True])
+def test_ray_alignment_batches_match_independent_scalar_solution(batch_shape, reflection):
+    source = np.random.default_rng(727).normal(size=(*batch_shape, 19, 3))
+    source /= np.linalg.norm(source, axis=-1, keepdims=True)
+    rotation = Rotation.from_euler("xyz", [.2, -.3, .1]).as_matrix()
+    destination = source @ rotation.T
+    if reflection:
+        destination[..., 0] *= -1
+    expected = []
+    for a, b in zip(source.reshape(-1, 19, 3), destination.reshape(-1, 19, 3), strict=True):
+        u, _, vt = np.linalg.svd(b.T @ a)
+        expected.append(u @ np.diag([1., 1., np.linalg.det(u @ vt)]) @ vt)
+    result = reconstruction.align_unit_rays(source, destination)
+    assert result.shape == (*batch_shape, 3, 3)
+    assert np.allclose(result, np.asarray(expected).reshape(result.shape), atol=1e-12, rtol=0)
+    assert np.allclose(np.linalg.det(result), 1., atol=1e-12, rtol=0)
+    assert np.allclose(result @ np.swapaxes(result, -1, -2), np.eye(3), atol=1e-12, rtol=0)
+    if not reflection:
+        assert np.allclose(result, rotation, atol=1e-12, rtol=0)
+
+
 def test_full_rotation_preserves_legacy_identity_and_roll_inverse() -> None:
     lens = {
         "width": 101,

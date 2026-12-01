@@ -12,20 +12,17 @@ import {
   type PipelineTelemetryAggregateNumeric,
   type PipelineTelemetryImageMarker,
   type PipelineTelemetryNumeric,
+  type PipelineOperatorDefinition,
 } from "../../../util/api";
 import { i18n } from "../../../util/i18n";
 import { FullscreenImageViewer, requestFullscreenImageViewer, type FullscreenImageViewerItem } from "../../FullscreenImageViewer";
 import { pipelinesReactSelectStyles } from "./constants";
 import type { InteractiveStep, SelectOption } from "./types";
 
-type MetricTarget = {
-  seriesKey: string;
-  nodeId: string;
-  metricId: string;
-  label: string;
-};
+import { buildTelemetryMetricTargets } from "./telemetryMetrics";
 
 type Props = {
+  operators: PipelineOperatorDefinition[];
   aggregate?: boolean;
   pipelineName: string | null;
   steps: InteractiveStep[];
@@ -43,6 +40,8 @@ type MetricSeries = {
   color: string;
   points: AggregatedPoint[];
   bucketSeconds: number;
+  minimum: number;
+  maximum: number;
 };
 
 type AggregatedPoint = {
@@ -142,7 +141,6 @@ function TelemetryMarkerImage({ src, alt }: { src: string; alt: string }): React
 const RANGE_SHORT_SECONDS = 2 * 60 * 60;
 const RANGE_DEFAULT_SECONDS = 24 * 60 * 60;
 const RANGE_LONG_SECONDS = 3 * 24 * 60 * 60;
-const AGGREGATE_METRIC_IDS = ["motion.score", "onvif.gate_open", "vision.confidence", "ai.condition_filter.confidence"];
 const MARKER_FETCH_LIMIT = 40_000;
 const TELEMETRY_REQUEST_DEBOUNCE_MS = 250;
 const MARKER_CLUSTER_DISTANCE = 9;
@@ -233,22 +231,8 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-function metricLabel(metricId: string, t: TranslateFn): string {
-  if (metricId === "motion.score") return t("core.ui.pipelines.telemetry.metric.motion_score", {}, "Motion score");
-  if (metricId === "onvif.gate_open") return t("core.ui.pipelines.telemetry.metric.onvif_gate_open", {}, "ONVIF condition");
-  if (metricId === "vision.confidence") return t("core.ui.pipelines.telemetry.metric.yolo_confidence", {}, "Vision confidence");
-  if (metricId === "ai.condition_filter.confidence") return t("core.ui.pipelines.telemetry.metric.ai_condition_confidence", {}, "AI filter confidence");
-  return metricId;
-}
-
 function metricAccentColor(index: number): string {
   return METRIC_SERIES_COLORS[((index % METRIC_SERIES_COLORS.length) + METRIC_SERIES_COLORS.length) % METRIC_SERIES_COLORS.length];
-}
-
-function buildMetricTargetLabel(target: { metricId: string; nodeId: string }, duplicateMetricIds: Set<string>, t: TranslateFn): string {
-  const base = metricLabel(target.metricId, t);
-  if (!duplicateMetricIds.has(target.metricId)) return base;
-  return `${base} · ${target.nodeId}`;
 }
 
 function markerEventCode(marker: PipelineTelemetryImageMarker): string {
@@ -439,12 +423,6 @@ function splitIntoSegments(points: AggregatedPoint[], bucketSeconds: number): Ag
   return out;
 }
 
-function segmentRangeFromZero(points: AggregatedPoint[]): { min: number; max: number } {
-  if (points.length <= 0) return { min: 0, max: 0 };
-  const max = Math.max(0, ...points.map((point) => point.max));
-  return { min: 0, max };
-}
-
 function findSegmentAtTs(segments: TimelineSegment[], ts: number): TimelineSegment | null {
   for (const segment of segments) {
     if (ts >= segment.startS && ts <= segment.endS) return segment;
@@ -547,6 +525,7 @@ function buildMarkerClusters(points: MarkerPoint[], options: { baseY: number }):
 }
 
 export function PipelineTelemetryOverviewCard({
+  operators,
   aggregate,
   pipelineName,
   steps,
@@ -674,61 +653,10 @@ export function PipelineTelemetryOverviewCard({
     setFullscreenImageIndex(index);
     setFullscreenImageOpen(true);
   }, []);
-  const metricTargets = useMemo(() => {
-    if (isAggregate) {
-      return AGGREGATE_METRIC_IDS.map((metricId) => ({
-        seriesKey: `aggregate:${metricId}`,
-        nodeId: "__aggregate__",
-        metricId,
-        label: metricLabel(metricId, t),
-      })) satisfies MetricTarget[];
-    }
-    if (!pipelineName) return [];
-    const unique = new Map<string, { nodeId: string; metricId: string }>();
-    for (const step of steps) {
-      if (
-        step.operatorId === "camera.motion_gate" ||
-        step.operatorId === "camera.motion_bgsub_adaptive" ||
-        step.operatorId === "camera.motion_sample_bg"
-      ) {
-        const item = { nodeId: step.nodeId, metricId: "motion.score" };
-        unique.set(`${item.metricId}:${item.nodeId}`, item);
-      }
-      if (step.operatorId === "camera.onvif_state_gate") {
-        const item = { nodeId: step.nodeId, metricId: "onvif.gate_open" };
-        unique.set(`${item.metricId}:${item.nodeId}`, item);
-      }
-      if (
-        step.operatorId === "vision.track" ||
-        step.operatorId === "vision.classify_image" ||
-        step.operatorId === "vision.detect" ||
-        step.operatorId === "vision.segment_instances"
-      ) {
-        const item = { nodeId: step.nodeId, metricId: "vision.confidence" };
-        unique.set(`${item.metricId}:${item.nodeId}`, item);
-      }
-      if (step.operatorId === "ai.condition_filter") {
-        const item = { nodeId: step.nodeId, metricId: "ai.condition_filter.confidence" };
-        unique.set(`${item.metricId}:${item.nodeId}`, item);
-      }
-    }
-    const baseTargets = Array.from(unique.values());
-    const countsByMetric = new Map<string, number>();
-    for (const item of baseTargets) {
-      countsByMetric.set(item.metricId, (countsByMetric.get(item.metricId) ?? 0) + 1);
-    }
-    const duplicateMetricIds = new Set(
-      Array.from(countsByMetric.entries())
-        .filter(([, count]) => count > 1)
-        .map(([metricId]) => metricId),
-    );
-    return baseTargets.map((item) => ({
-      seriesKey: `${item.metricId}:${item.nodeId}`,
-      nodeId: item.nodeId,
-      metricId: item.metricId,
-      label: buildMetricTargetLabel(item, duplicateMetricIds, t),
-    })) satisfies MetricTarget[];
-  }, [isAggregate, pipelineName, steps, t]);
+  const metricTargets = useMemo(
+    () => buildTelemetryMetricTargets(operators, steps, isAggregate, locale),
+    [operators, steps, isAggregate, locale],
+  );
 
   const metricTargetsKey = useMemo(
     () => metricTargets.map((item) => item.seriesKey).join("|"),
@@ -865,6 +793,8 @@ export function PipelineTelemetryOverviewCard({
             nodeId: target.nodeId,
             metricId: target.metricId,
             label: target.label,
+            minimum: target.minimum,
+            maximum: target.maximum,
             color: metricAccentColor(index),
             points,
             bucketSeconds,
@@ -992,7 +922,7 @@ export function PipelineTelemetryOverviewCard({
     const out = new Map<string, TimelineSegment[]>();
     for (const item of visibleSeries) {
       const segments = splitIntoSegments(item.points, item.bucketSeconds).map((points) => {
-        const range = segmentRangeFromZero(points);
+        const range = { min: item.minimum, max: item.maximum };
         return {
           points,
           startS: points[0]?.bucket_start_s ?? 0,
@@ -1024,7 +954,7 @@ export function PipelineTelemetryOverviewCard({
             const distance = Math.abs(Number(nearest.bucket_start_s) - ts);
             if (distance > metric.bucketSeconds * 0.9) continue;
           }
-          const value01 = clamp01(Number(nearest.avg));
+          const value01 = clamp01((Number(nearest.avg) - metric.minimum) / (metric.maximum - metric.minimum));
           foundMetricValue = true;
           combined = Math.max(combined, value01);
           if (value01 > bestMetricValue) {
@@ -1360,6 +1290,7 @@ export function PipelineTelemetryOverviewCard({
             <div className="pipelinesTelemetryLegend">
               {series.map((item) => {
                 const hidden = hiddenSeriesKeys.has(item.seriesKey);
+                const latest = item.points[item.points.length - 1];
                 return (
                   <button
                     key={`legend:${item.seriesKey}`}
@@ -1372,11 +1303,12 @@ export function PipelineTelemetryOverviewCard({
                       .filter(Boolean)
                       .join(" ")}
                     aria-pressed={!hidden}
-                    title={
+                    title={[
                       hidden
                         ? t("core.ui.pipelines.telemetry.overview.legend.show", {}, "Show this series")
-                        : t("core.ui.pipelines.telemetry.overview.legend.hide", {}, "Hide this series")
-                    }
+                        : t("core.ui.pipelines.telemetry.overview.legend.hide", {}, "Hide this series"),
+                      latest ? `${timeFormatter.format(new Date(latest.bucket_start_s * 1000))} · ${t("core.ui.pipelines.telemetry.total_min", {}, "Min")} ${decimalFormatter.format(latest.min)} · ${t("core.ui.pipelines.telemetry.total_max", {}, "Max")} ${decimalFormatter.format(latest.max)}` : "",
+                    ].filter(Boolean).join("\n")}
                     onClick={() => toggleSeriesHidden(item.seriesKey)}
                   >
                     <span
@@ -1384,6 +1316,9 @@ export function PipelineTelemetryOverviewCard({
                       style={hidden ? undefined : { backgroundColor: item.color }}
                     />
                     <span>{item.label}</span>
+                    {latest ? <span>
+                      · {t("core.ui.pipelines.telemetry.overview.latest_window_avg", {}, "Latest window average")} {decimalFormatter.format(latest.avg)}
+                    </span> : null}
                   </button>
                 );
               })}
@@ -1462,10 +1397,17 @@ export function PipelineTelemetryOverviewCard({
 	                        {segments.map((segment, segIndex) => {
 	                          const linePath = buildLinePath(segment.points, xScale, yScale, segment.min, segment.max);
 	                          const bandPath = buildBandPath(segment.points, xScale, yScale, segment.min, segment.max);
+	                          const single = segment.points.length === 1 ? segment.points[0] : null;
+	                          const pointY = (value: number) => yScale((value - segment.min) / Math.max(1e-9, segment.max - segment.min));
 	                          return (
 	                            <g key={`seg:${segIndex}`}>
 	                              {bandPath ? <path d={bandPath} fill={item.color} fillOpacity={0.16} stroke="none" /> : null}
 	                              <path d={linePath} fill="none" stroke={item.color} strokeWidth={2.2} />
+	                              {single ? <g>
+	                                <line x1={xScale(single.bucket_start_s)} x2={xScale(single.bucket_start_s)}
+	                                  y1={pointY(single.min)} y2={pointY(single.max)} stroke={item.color} strokeWidth={3} />
+	                                <circle cx={xScale(single.bucket_start_s)} cy={pointY(single.avg)} r={3} fill={item.color} />
+	                              </g> : null}
 	                            </g>
 	                          );
 	                        })}

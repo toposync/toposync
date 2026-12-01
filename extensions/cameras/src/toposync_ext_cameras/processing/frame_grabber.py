@@ -718,7 +718,15 @@ class FfmpegFrameGrabber:
             "-sn",
             "-dn",
             "-vf",
-            f"fps={self._target_fps}",
+            # Select received frames without filling timestamp gaps with old images.
+            "select='isnan(prev_selected_t)+isnan(t)+lt(t,prev_selected_t)"
+            f"+gt(round(t*{self._target_fps}),round(prev_selected_t*{self._target_fps}))',"
+            f"settb=1/{self._target_fps},setpts=N",
+            # JPEG output discards PTS; keep the encoder clock monotonic, not physical.
+            "-enc_time_base",
+            str(1.0 / self._target_fps),
+            "-fps_mode",
+            "passthrough",
             "-f",
             "image2pipe",
             "-vcodec",

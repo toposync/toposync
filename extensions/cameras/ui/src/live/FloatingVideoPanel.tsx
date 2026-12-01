@@ -1,6 +1,8 @@
+import type { HostI18n } from '@toposync/plugin-api';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 /** Session-local panel. Its coordinates never enter panorama or motor geometry. */
-export function FloatingVideoPanel({ title, children, hidden = false, initialLeft = 16, initialTop = 70, initialWidth = 320, minimizable = false, onMinimizedChange }: {
+export function FloatingVideoPanel({ t, title, children, hidden = false, initialLeft = 16, initialTop = 70, initialWidth = 320, minimizable = false, onMinimizedChange }: {
+    t: HostI18n["t"];
     title: string;
     children: React.ReactNode;
     hidden?: boolean;
@@ -34,14 +36,14 @@ export function FloatingVideoPanel({ title, children, hidden = false, initialLef
     function end() { gesture.current = null; }
     function toggleMinimized() { const next = !minimized; setMinimized(next); onMinimizedChange?.(next); }
     return <div ref={panel} className="livePanoramaFloatingPanel" data-viewport-control="" data-minimized={minimized} aria-label={title} aria-hidden={hidden} style={{ left: box.left, top: box.top, width: box.width, height: minimized ? 36 : box.width * 9 / 16 + 36, opacity: hidden ? 0 : 1, pointerEvents: hidden ? 'none' : 'auto' }}>
-    <div className="livePanoramaFloatingHeader" tabIndex={0} aria-label={`Mover ${title}`} onPointerDown={event => start(event)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onKeyDown={event => { const d = event.shiftKey ? 30 : 10; const delta = ({ ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] } as Record<string, number[]>)[event.key]; if (delta) {
+    <div className="livePanoramaFloatingHeader" tabIndex={0} aria-label={t('ext.cameras.live_panorama.panel_move', { title })} onPointerDown={event => start(event)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onKeyDown={event => { const d = event.shiftKey ? 30 : 10; const delta = ({ ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] } as Record<string, number[]>)[event.key]; if (delta) {
         event.preventDefault();
         setBox(constrain({ ...box, left: box.left + delta[0], top: box.top + delta[1] }));
     } }}>
-      <span className="livePanoramaFloatingTitle">{title}</span>{minimizable && <button className="iconButton livePanoramaPanelButton" type="button" aria-label={minimized ? 'Restaurar teleobjetiva' : 'Minimizar teleobjetiva'} title={minimized ? 'Restaurar teleobjetiva' : 'Minimizar teleobjetiva'} onClick={toggleMinimized}><i className={`fa-solid fa-${minimized ? 'window-maximize' : 'minus'}`} aria-hidden="true" /></button>}
+      <span className="livePanoramaFloatingTitle">{title}</span>{minimizable && <button className="iconButton livePanoramaPanelButton" type="button" aria-label={minimized ? t('ext.cameras.live_panorama.telephoto_restore') : t('ext.cameras.live_panorama.telephoto_minimize')} title={minimized ? t('ext.cameras.live_panorama.telephoto_restore') : t('ext.cameras.live_panorama.telephoto_minimize')} onClick={toggleMinimized}><i className={`fa-solid fa-${minimized ? 'window-maximize' : 'minus'}`} aria-hidden="true" /></button>}
     </div>
     <div className="livePanoramaFloatingBody" style={{ height: box.width * 9 / 16, visibility: minimized ? 'hidden' : 'visible' }}>{children}</div>
-    {!minimized && <div className="livePanoramaResizeHandle" role="slider" tabIndex={0} aria-label={`Redimensionar ${title}`} aria-valuenow={Math.round(box.width)} aria-valuemin={Math.min(220, maximumWidth())} aria-valuemax={maximumWidth()} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    {!minimized && <div className="livePanoramaResizeHandle" role="slider" tabIndex={0} aria-label={t('ext.cameras.live_panorama.panel_resize', { title })} aria-valuenow={Math.round(box.width)} aria-valuemin={Math.min(220, maximumWidth())} aria-valuemax={maximumWidth()} onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
         event.preventDefault();
         setBox(constrain({ ...box, width: box.width + (event.key === 'ArrowRight' ? 20 : -20) }));
     } }} onPointerDown={event => start(event, true)} onPointerMove={move} onPointerUp={end} onPointerCancel={end}/>}

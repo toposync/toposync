@@ -98,6 +98,56 @@ def observe_framing(packet, bbox, target: AttentionTarget | None) -> FramingObse
                         packet.payload.get("capture_evidence"), member_event_ids)
 
 
+def target_image_seed(packet, observation, *, now):
+    """Retain only pixels bound to the selected, current detector observation."""
+    if (observation is None or observation.panorama is None or observation.member_event_ids
+            or not 0 <= now-observation.published_at <= 1):
+        return None
+    reference = frame_reference(packet)
+    expected = observation.model_dump(mode="json")
+    if reference is None or any(reference.get(key) != expected[key] for key in
+            ("source_id", "capture_instance", "generation", "sequence", "published_at")):
+        return None
+    if reference.get("device_id") != observation.camera_id:
+        return None
+    name, image = resolve_image_artifact_for_data(packet, input_artifact_name=None)
+    artifact = packet.artifacts.get(name)
+    if artifact is None or len(getattr(image, "shape", ())) not in (2, 3):
+        return None
+    original = artifact.metadata.get("image_geometry")
+    if not isinstance(original, dict) or original.get("capture_evidence") != packet.payload.get("capture_evidence"):
+        return None
+    geometry = inspection_geometry(original, image.shape[1], image.shape[0], reference)
+    if geometry is None or geometry["source_size"] != [observation.source_width, observation.source_height]:
+        return None
+    import cv2
+    import numpy as np
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
+        return None
+    from toposync_ext_cameras.panorama_target_motion import TargetImageSeed
+    try:
+        mapping = packet.payload.get("mapping")
+        mapping = mapping if isinstance(mapping, dict) else {}
+        located = mapping.get("visual_localization")
+        located = located if isinstance(located, dict) else {}
+        panorama = expected["panorama"]
+        pose = None
+        if (mapping.get("status") == "mapped" and mapping.get("pose_evidence") == "visual_frame_rotation"
+                and mapping.get("calibrated_view_id") == panorama["job_id"]
+                and mapping.get("composition_id") == panorama["composition_id"]
+                and mapping.get("panorama_revision") == located.get("revision") == panorama["revision"]
+                and located.get("capture_evidence") == packet.payload.get("capture_evidence")
+                and located.get("source_id") == observation.source_id
+                and all(located.get(key) == panorama[key] for key in ("source_artifact_id", "geometry_digest"))):
+            pose = {key: located.get(key) for key in ("capture_evidence", "lens", "rotation_matrix",
+                "analysis_width", "validation_matches", "validation_p95_pixels", "inlier_fraction", "reference_id")}
+            pose["source_binding"] = {key: expected[key] for key in ("camera_id", "source_id")} | {
+                key: panorama[key] for key in ("source_artifact_id", "geometry_digest")}
+        return TargetImageSeed(image, geometry, expected, frame_geometry=pose)
+    except (ValueError, TypeError, KeyError, cv2.error):
+        return None
+
+
 def _observe_box(reference, geometry, bbox, mapping, capture, member_event_ids=()) -> FramingObservation | None:
     try:
         import numpy as np
@@ -145,6 +195,28 @@ def declared_group_members(packet) -> tuple[str, ...] | None:
         return ()
 
 
+def observe_member_framing(packet, member) -> FramingObservation | None:
+    """Use a member's capture and pose, never the group publication's newer pose."""
+    try:
+        if member.get("active") is not True:
+            return None
+        latest = frame_reference(packet)
+        source = member["image_observation"]
+        reference, capture = source["frame_reference"], member["capture_evidence"]
+        if (any(reference[key] != latest[key] for key in ("device_id", "source_id", "capture_instance", "generation"))
+                or any(reference[key] != capture[key] for key in ("capture_instance", "generation", "sequence", "published_at"))
+                or reference["sequence"] > latest["sequence"] or reference["published_at"] > latest["published_at"]):
+            return None
+        raw = source["geometry"]
+        geometry = inspection_geometry({**raw, "capture_evidence": capture}, *raw["image_size"], reference)
+        if geometry is None:
+            return None
+        observed = _observe_box(reference, geometry, member["bbox01"], member["mapping"], capture)
+        return observed if observed is not None and observed.panorama is not None else None
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
 def estimate_group_framing(packet, target: AttentionTarget | None) -> GroupFramingEstimate | None:
     """Reconstruct each member in its own image; never union pixels across frames."""
     if target is None or target.world_envelope is None:
@@ -157,30 +229,17 @@ def estimate_group_framing(packet, target: AttentionTarget | None) -> GroupFrami
                 or sorted(item["event_id"] for item in members) != sorted(expected)
                 or target.world_envelope.member_count != len(expected)):
             return None
-        latest = frame_reference(packet)
         observations, poses = {}, {}
         for member in members:
-            if member.get("active") is not True:
-                return None
-            source = member["image_observation"]
-            reference, capture = source["frame_reference"], member["capture_evidence"]
-            if (any(reference[key] != latest[key] for key in ("device_id", "source_id", "capture_instance", "generation"))
-                    or any(reference[key] != capture[key] for key in ("capture_instance", "generation", "sequence", "published_at"))
-                    or reference["sequence"] > latest["sequence"] or reference["published_at"] > latest["published_at"]):
-                return None
-            raw = source["geometry"]
-            geometry = inspection_geometry({**raw, "capture_evidence": capture}, *raw["image_size"], reference)
-            if geometry is None:
+            observed = observe_member_framing(packet, member)
+            if observed is None:
                 return None
             mapping = member["mapping"]
             pose = mapping["visual_localization"]
-            sequence = reference["sequence"]
+            sequence = observed.sequence
             if sequence in poses and poses[sequence] != pose:
                 return None
             poses[sequence] = pose
-            observed = _observe_box(reference, geometry, member["bbox01"], mapping, capture)
-            if observed is None or observed.panorama is None:
-                return None
             observations[member["event_id"]] = observed
         return GroupFramingEstimate(members=observations)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):

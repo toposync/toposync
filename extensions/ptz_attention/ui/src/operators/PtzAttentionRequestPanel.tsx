@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import type { HostApi, PipelineOperatorPanel } from "@toposync/plugin-api";
 
 import { fetchAttentionCatalog, fetchAttentionStatus, fetchAttentionProfiles } from "../api";
+import { PhysicalStatusNotice } from "../settings/PhysicalStatusNotice";
 import type {
   AttentionCameraCatalogItem,
   AttentionCatalogResponse,
@@ -20,7 +21,9 @@ const DEFAULT_CONFIG: AttentionRequestOperatorConfig = {
   source_id: "",
   composition_id: "",
   priority: 0,
-  hold_after_close_seconds: 8,
+  hold_after_close_seconds: null,
+  hold_after_border_seconds: null,
+  hold_after_interior_seconds: null,
   native_tracking_disabled_confirmed: false,
   event_type: "",
   event_type_field: "payload.event_type",
@@ -28,6 +31,7 @@ const DEFAULT_CONFIG: AttentionRequestOperatorConfig = {
   world_envelope_field: "payload.world_envelope",
   world_anchor_field: "payload.world_anchor",
   bbox01_field: "payload.subject.bbox01",
+  target_member_role: "",
   preferred_view_id_field: "payload.ptz_attention.preferred_view_id",
 };
 
@@ -74,42 +78,54 @@ function PtzAttentionRequestPanel({
 
   useEffect(() => {
     setPreview(null);
-    if (!current.preview_follow_views || !current.camera_id) return;
+    if (!current.profile_id && (!current.preview_follow_views || !current.camera_id)) return;
     const controller = new AbortController();
     let refreshing = false;
     const refresh = () => {
       if (refreshing || controller.signal.aborted) return;
       refreshing = true;
-      void fetchAttentionStatus(api, controller.signal).then((status) => {
-      if (!controller.signal.aborted) setPreview(status.devices.find((device) => device.ptz_device_id === current.camera_id && device.follow_view_updates === true) ?? null);
+      void Promise.all([fetchAttentionStatus(api, controller.signal),
+        current.profile_id ? fetchAttentionProfiles(api, controller.signal) : Promise.resolve(null),
+      ]).then(([status, saved]) => {
+        if (controller.signal.aborted) return;
+        if (saved) setProfiles(saved.profiles);
+        setPreview(status.devices.find((device) => current.profile_id
+          ? device.profile_id === current.profile_id
+          : device.ptz_device_id === current.camera_id && device.follow_view_updates === true) ?? null);
       }).catch(() => { if (!controller.signal.aborted) setPreview(null); })
         .finally(() => { refreshing = false; });
     };
     refresh();
     const timer = window.setInterval(refresh, 2500);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [api, current.camera_id, current.preview_follow_views]);
+  }, [api, current.profile_id, current.camera_id, current.preview_follow_views]);
 
   const selectedProfile = profiles.find((profile) => profile.id === current.profile_id);
   const selectedCamera = catalog?.cameras.find((camera) => camera.id === current.camera_id) ?? null;
   const sources = (selectedCamera?.sources ?? []).filter((source) => source.enabled && source.kind === "video" && source.has_ptz);
   const selectedSource = sources.find((source) => source.id === current.source_id) ?? null;
-  const compositions = Array.from(
-    new Map(
-      (selectedCamera?.views ?? [])
-        .filter((view) => view.pose_bound && view.quality === "ready" && viewSupportsSource(view, selectedCamera, selectedSource?.id ?? ""))
-        .map((view) => [view.composition_id, view]),
-    ).values(),
-  );
-  const hasMappedComposition = Boolean(current.composition_id && compositions.some((view) => view.composition_id === current.composition_id));
-  const blocked = !selectedCamera || !current.source_id || !hasMappedComposition || (!current.preview_follow_views && !current.native_tracking_disabled_confirmed);
+  const panoramaMappings = (selectedCamera?.panorama_mappings ?? []).filter(mapping => mapping.applies);
+  const compositions = Array.from(new Map([
+    ...(selectedCamera?.views ?? [])
+      .filter(view => view.pose_bound && view.quality === "ready" && viewSupportsSource(view, selectedCamera, selectedSource?.id ?? "")
+        && !panoramaMappings.some(mapping => mapping.composition_id === view.composition_id)),
+    ...panoramaMappings.filter(mapping => mapping.source_id === current.source_id),
+  ].map(item => [item.composition_id, item])).values());
+  const selectedMappings = panoramaMappings.filter(mapping => mapping.composition_id === current.composition_id);
+  const panoramaBlocked = selectedMappings.length > 0 && (selectedMappings.length !== 1
+    || selectedMappings[0].source_id !== current.source_id || !selectedMappings[0].ready
+    || !selectedMappings[0].attention_qualified);
+  const hasMappedComposition = Boolean(current.composition_id && compositions.some(view => view.composition_id === current.composition_id));
+  const servicesUnavailable = ["cameras.control.snapshot", "cameras.panorama.get_active"]
+    .some(name => catalog?.services?.[name] !== true);
+  const blocked = servicesUnavailable || !selectedCamera || !selectedSource || !hasMappedComposition || panoramaBlocked || (!current.preview_follow_views && !current.native_tracking_disabled_confirmed);
 
   return (
     <div className="pipelinesOperatorConfigCard ptzAttentionOperator">
       <div className="pipelinesStepHint">
         {current.preview_follow_views
           ? t("ext.ptz_attention.wizard.follow_preview_help")
-          : t("ext.ptz_attention.operator.summary", {}, "Moves one calibrated PTZ head to an active mapped event. A higher numeric priority may preempt a lower one; equal priority never interrupts focus.")}
+          : t("ext.ptz_attention.operator.summary", {}, "Focuses one calibrated PTZ camera on a fixed mapped region. Higher priorities interrupt; equal priorities follow the selected profile policy.")}
       </div>
       <label className="pipelinesLabel"><span>{t("ext.ptz_attention.panorama.profile")}</span>
         <select className="pipelinesSelect" value={current.profile_id} onChange={event => updateConfig({ profile_id: event.target.value,
@@ -126,6 +142,7 @@ function PtzAttentionRequestPanel({
         {selectedProfile.mode === "shadow"
           ? ` ${t("ext.ptz_attention.wizard.mode.shadow.desc")}` : ""}
       </div> : null}
+      {current.profile_id ? <PhysicalStatusNotice session={preview} t={t} /> : null}
       {!current.profile_id ? <details open={Boolean(current.camera_id)}><summary>{t("ext.ptz_attention.panorama.legacy_operator")}</summary>
       <label className="pipelinesCheckbox">
         <input type="checkbox" checked={Boolean(current.preview_follow_views)} onChange={(event) => updateConfig({ preview_follow_views: event.target.checked })} />
@@ -172,17 +189,14 @@ function PtzAttentionRequestPanel({
         </select>
       </label>
       <div className="pipelinesStepHint">
-        {current.preview_follow_views ? t("ext.ptz_attention.operator.preview_home") : t("ext.ptz_attention.operator.home", {}, "After the event, the camera returns to the first calibrated view in this composition.")}
+        {selectedMappings.length ? (!panoramaBlocked ? t("ext.ptz_attention.operator.panorama_home") : null) : current.preview_follow_views ? t("ext.ptz_attention.operator.preview_home") : t("ext.ptz_attention.operator.home")}
       </div>
       <div className="pipelinesFieldGrid">
         <label className="pipelinesLabel">
           <span>{t("ext.ptz_attention.operator.priority", {}, "Priority")}</span>
           <input className="pipelinesInput" type="number" value={current.priority} onChange={(event) => updateConfig({ priority: Number(event.target.value) || 0 })} />
         </label>
-        <label className="pipelinesLabel">
-          <span>{t("ext.ptz_attention.operator.hold", {}, "Hold after event (seconds)")}</span>
-          <input className="pipelinesInput" type="number" min="0" value={current.hold_after_close_seconds} onChange={(event) => updateConfig({ hold_after_close_seconds: Math.max(0, Number(event.target.value) || 0) })} />
-        </label>
+
       </div>
       {!current.preview_follow_views ? <label className="pipelinesCheckbox">
         <input
@@ -192,12 +206,28 @@ function PtzAttentionRequestPanel({
         />
         <span>{t("ext.ptz_attention.operator.native_tracking_ack", {}, "I confirm native auto-tracking, monitor point, and automatic return are disabled for this camera.")}</span>
       </label> : null}
-      {blocked ? <div className="pipelinesInlineError">{current.preview_follow_views ? t("ext.ptz_attention.operator.preview_setup") : t("ext.ptz_attention.operator.blocked", {}, "PTZ movement remains blocked until the camera, calibrated composition, and confirmation are complete.")}</div> : null}
+      {blocked ? <div className="pipelinesInlineError">{servicesUnavailable ? t("ext.ptz_attention.operator.services_unavailable") : panoramaBlocked ? t("ext.ptz_attention.operator.panorama_pending") : current.preview_follow_views ? t("ext.ptz_attention.operator.preview_setup") : t("ext.ptz_attention.operator.blocked", {}, "PTZ movement remains blocked until the camera, calibrated composition, and confirmation are complete.")}</div> : null}
       </details> : null}
+      <div className="ptzAttentionFields">
+        {(["border", "interior", "close"] as const).map(cause => {
+          const key = `hold_after_${cause}_seconds` as const;
+          return <label className="pipelinesLabel" key={key}>
+            <span>{t(`ext.ptz_attention.operator.hold_${cause}`)}</span>
+            <input className="pipelinesInput" type="number" min="0" max="3600" step="1"
+              value={current[key] ?? selectedProfile?.[`${cause}_grace_seconds`] ?? { border: 3, interior: 12, close: 8 }[cause]} onChange={event => updateConfig({ [key]: Math.min(3600, Math.max(0, Number(event.target.value) || 0)) })} />
+          </label>;
+        })}
+      </div>
+      <div className="pipelinesStepHint">{t("ext.ptz_attention.operator.hold_help")}</div>
+      {selectedProfile && [current.hold_after_border_seconds, current.hold_after_interior_seconds, current.hold_after_close_seconds].some(value => value != null)
+        ? <button type="button" className="chipButton" onClick={() => updateConfig({ hold_after_border_seconds: null, hold_after_interior_seconds: null, hold_after_close_seconds: null })}>
+          {t("ext.ptz_attention.operator.hold_inherit")}</button> : null}
       {error ? <div className="pipelinesInlineError">{error}</div> : null}
       {showAdvanced ? (
         <>
           <div className="sectionDivider" />
+          <PacketPathField label={t("ext.ptz_attention.operator.member_role")} value={current.target_member_role ?? ""} onChange={(target_member_role) => updateConfig({ target_member_role })} />
+          <div className="pipelinesStepHint">{t("ext.ptz_attention.operator.member_role_help")}</div>
           <PacketPathField label={t("ext.ptz_attention.operator.event_id_path", {}, "Event identifier path")} value={current.event_id_field} onChange={(event_id_field) => updateConfig({ event_id_field })} />
           <PacketPathField label={t("ext.ptz_attention.operator.event_type_path", {}, "Event type path")} value={current.event_type_field} onChange={(event_type_field) => updateConfig({ event_type_field })} />
           <PacketPathField label={t("ext.ptz_attention.operator.target.world_envelope", {}, "World envelope")} value={current.world_envelope_field} onChange={(world_envelope_field) => updateConfig({ world_envelope_field })} />

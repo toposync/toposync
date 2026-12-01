@@ -19,16 +19,14 @@ from typing import Any
 import cv2
 import numpy as np
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from PIL import Image
 
 from .panorama import _digest, _error
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
-from .panorama_navigation import (
-    MAXIMUM_LIVE_CENTER_ERROR_PIXELS, VisualNavigator, _arrival_stop_is_current,
-)
+from .panorama_navigation import VisualNavigator, _arrival_stop_is_current
 from .panorama_scan import ATTEMPT_SECONDS, _Scan, _Stopped
-from .processing.panorama_mapping import _rotation_basis, panorama_pixel_to_ray
+from .processing.panorama_mapping import _rotation_basis, panorama_pixel_to_ray, ray_to_panorama_pixel
 from .settings import iter_camera_devices, iter_camera_sources
 
 MAXIMUM_LIVE_NAVIGATION_COMMANDS = 16
@@ -79,6 +77,15 @@ class Intention(BaseModel):
     sequence: int = Field(strict=True, ge=1)
     x: float = Field(ge=0, le=1, allow_inf_nan=False)
     y: float = Field(ge=0, le=1, allow_inf_nan=False)
+    point_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    point_revision: int | None = Field(default=None, strict=True, ge=1)
+
+    @model_validator(mode="after")
+    def validate_point(self):
+        if (self.point_id is None) != (self.point_revision is None):
+            raise ValueError("Point identity and revision are required together")
+        return self
+
     # Callers with a smaller physical budget can reduce the existing bound;
     # an intention can never enlarge the product's command limit.
     maximum_commands: int = Field(default=MAXIMUM_LIVE_NAVIGATION_COMMANDS,
@@ -234,6 +241,24 @@ class LivePanoramaService:
         if self.watchdog is None or self.watchdog.done():
             self.watchdog = asyncio.create_task(self._watch(), name="live-panorama-expiration")
         return {**session.public(), "panorama": binding, "lens": localizer.lens}
+
+    async def points(self, session: Session) -> dict:
+        await self.current(session)
+        _, _, source = await self.sources._context(session.camera_id, session.source_id, session.request)
+        try:
+            references = self.panorama.native_references(session.camera_id, session.source_id, session.binding, source=source)
+        except HTTPException as error:
+            if isinstance(error.detail, dict) and error.detail.get("code") == "point_preparation_busy":
+                return {"points": [], "reason": "point_preparation_busy"}
+            raise
+        points = []
+        for reference in references:
+            if reference["destination"]["kind"] != "preset":
+                continue
+            u, v = ray_to_panorama_pixel(reference["ray"])
+            points.append({"id": reference["id"], "revision": reference["revision"],
+                           "name": reference.get("name"), "u": u, "v": v})
+        return {"points": points, "reason": None}
 
     def session(self, request: Request, identifier: str, *, control: bool = False) -> Session:
         session = self.sessions.get(identifier)
@@ -495,8 +520,6 @@ class LivePanoramaService:
         if mask[y, x] == 0 or session.localizer.target_reference(ray) is None:
             raise _error("visual_target_unreachable", "Ponto fora da cobertura óptica qualificada.")
         if not session.task or session.task.done():
-            if time.monotonic() - session.last_registration > 3:
-                raise _error("live_registration_required", "Aguarde a localização do vídeo atual.")
             if self.camera_owners.get(session.camera_id) not in (None, session.id):
                 raise _error("camera_busy", "Outra sessão controla esta câmera.")
             self.camera_owners[session.camera_id] = session.id
@@ -571,6 +594,19 @@ class LivePanoramaService:
         yield
 
     async def _operate(self, session: Session, intention: Intention, expires: float) -> None:
+        if time.monotonic() > expires:
+            raise _error("intention_expired", "O destino expirou antes de obter o controle.")
+        # Suspend before waiting for the reference held by an automatic navigation.
+        suspension = await self.panorama.services.call("cameras.control.automation_suspension",
+            camera_id=session.camera_id, action="manual")
+        try:
+            await self._operate_suspended(session, intention, expires, suspension)
+        finally:
+            # A qualified completion already advanced the revision; otherwise reconcile safely.
+            await self.panorama.services.call("cameras.control.automation_suspension",
+                camera_id=session.camera_id, action="finish", revision=suspension["revision"], stopped=False)
+
+    async def _operate_suspended(self, session: Session, intention: Intention, expires: float, suspension: dict) -> None:
         started = time.monotonic()
         hint = session.departure_hint
         if hint is not None and not 0 <= started - hint["observed_at"] <= 1.5:
@@ -702,7 +738,7 @@ class LivePanoramaService:
                     if not await scanner._stop():
                         raise PanoramaCaptureError("stop_unconfirmed")
                     timings["initial_stop_accepted"] = time.monotonic() - started
-                    if scanner.capabilities.get("velocity_supported"):
+                    if intention.point_id is None and scanner.capabilities.get("velocity_supported"):
                         # Read-only, lease-bound preparation overlaps observation;
                         # never postpone Stop or native travel to await it.
                         continuous_preparation = asyncio.create_task(camera.prepare_continuous_move())
@@ -712,9 +748,14 @@ class LivePanoramaService:
                 timings["initial_reference_observed"] = time.monotonic() - started
                 scanner._check()
                 ray = panorama_pixel_to_ray(intention.x, intention.y)
-                await navigator.prepare_stopped_view()
-                timings["initial_view_qualified"] = time.monotonic() - started
-                result = await navigator.aim(ray)
+                result = await self.panorama.approach_prepared_reference(session.request, session.camera_id,
+                    session.source_id, session.binding, camera, navigator, ray,
+                    point_id=intention.point_id, point_revision=intention.point_revision)
+                scanner._check()
+                if intention.point_id is None:
+                    await navigator.prepare_stopped_view()
+                    timings["initial_view_qualified"] = time.monotonic() - started
+                    result = await navigator.aim(ray)
                 timings["aim_complete"] = time.monotonic() - started
                 if not cancelled():
                     session.result = {"sequence": intention.sequence, **result}
@@ -805,6 +846,10 @@ class LivePanoramaService:
                             await camera.close()
                         timings["camera_released"] = time.monotonic() - started
                     timings["retarget_control_retained"] = keep_control
+                if suspension is not None:
+                    await self.panorama.services.call("cameras.control.automation_suspension",
+                        camera_id=session.camera_id, action="finish", revision=suspension["revision"],
+                        stopped=scanner.physical_state == "stopped")
                 timings["retarget_metadata_retained"] = not keep_control and self._retain_retarget_metadata(
                     session, camera, scanner.capabilities, metadata_prepared_at,
                     stopped=scanner.physical_state == "stopped", failed=failure is not None,
@@ -830,6 +875,8 @@ class LivePanoramaService:
                         error=getattr(failure, "code", None),
                         trace=navigator.trace,
                         observation_timings=scanner.checkpoint.get("navigation_observation_timings", []),
+                        native_selections=scanner.checkpoint.get("navigation_native_selections", []),
+                        response_invalidations=scanner.checkpoint.get("navigation_response_invalidations", []),
                         elapsed_seconds=timings,
                     ),
                 )
@@ -892,13 +939,24 @@ def register_live_panorama_routes(app: Any, panorama: Any, sources: Any) -> Live
                 session.phase = "stopping"
         return session.public()
 
+    @app.get(prefix + "/sessions/{identifier}/points")
+    async def points(request: Request, identifier: str):
+        return await service.points(service.session(request, identifier))
+
     @app.post(prefix + "/sessions/{identifier}/observe")
     async def observe(request: Request, identifier: str, body: Observation):
         return await service.observe(service.session(request, identifier), body)
 
     @app.post(prefix + "/sessions/{identifier}/intent")
     async def intent(request: Request, identifier: str, body: Intention):
-        return service.intend(service.session(request, identifier, control=True), body)
+        session = service.session(request, identifier, control=True)
+        await service.current(session)
+        if body.point_id is not None:
+            catalog = await service.points(session)
+            if not any(point["id"] == body.point_id and point["revision"] == body.point_revision
+                       for point in catalog["points"]):
+                raise _error("navigation_point_changed", "O ponto mudou ou precisa ser revalidado.")
+        return service.intend(session, body)
 
     @app.post(prefix + "/sessions/{identifier}/stop")
     async def stop(request: Request, identifier: str, body: Stop):

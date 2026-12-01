@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import shutil
 import sqlite3
@@ -212,6 +213,22 @@ class PipelineStorageManager:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_INIT_SQL)
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if "image_evidence" not in {row[1] for row in self._conn.execute("PRAGMA table_info(storage_object)")}:
+                    self._conn.execute("ALTER TABLE storage_object ADD COLUMN image_evidence TEXT")
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def image_evidence(self, rel_path: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT image_evidence FROM storage_object WHERE rel_path = ? AND status = 'active'",
+                (rel_path,),
+            ).fetchone()
+            return json.loads(row[0]) if row and row[0] else None
 
     def close(self) -> None:
         with self._lock:
@@ -234,7 +251,11 @@ class PipelineStorageManager:
         blob: bytes,
         frame_ts: float | None = None,
         limits: PipelineStorageLimits | None = None,
+        image_evidence: dict | None = None,
     ) -> PipelineStorageWriteResult:
+        evidence_json = json.dumps(image_evidence, allow_nan=False) if image_evidence is not None else None
+        if evidence_json is not None and len(evidence_json.encode()) > 32768:
+            raise ValueError("Image evidence exceeds storage limit")
         pipeline = _safe_component(pipeline_name, fallback="pipeline", max_len=80)
         node = _safe_component(node_id, fallback="node", max_len=64)
         artifact = normalize_artifact_name(artifact_name)
@@ -284,9 +305,9 @@ class PipelineStorageManager:
                 """
                 INSERT INTO storage_object (
                   id, pipeline_name, node_id, layer_key, layer_label, artifact_name,
-                  rel_path, mime_type, size_bytes, created_at, updated_at, frame_ts, status
+                  rel_path, mime_type, size_bytes, created_at, updated_at, frame_ts, status, image_evidence
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?)
                 """,
                 (
                     object_id,
@@ -300,6 +321,7 @@ class PipelineStorageManager:
                     now,
                     now,
                     ts,
+                    evidence_json,
                 ),
             )
             try:
@@ -635,7 +657,7 @@ class PipelineStorageManager:
                 self._conn.execute(
                     """
                     UPDATE storage_object
-                    SET status = 'deleted', updated_at = ?, delete_error = NULL
+                    SET status = 'deleted', updated_at = ?, delete_error = NULL, image_evidence = NULL
                     WHERE seq = ?
                     """,
                     (time.time(), seq),

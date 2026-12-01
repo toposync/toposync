@@ -191,3 +191,27 @@ test("storage handles warnings, errors, empty data and confirmed cleanup without
   await storage.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(storage).toContainText("Storage unavailable");
 });
+
+test("saving waits for the observation recipe to resolve on the selected server", async ({ page }) => {
+  fixture.pipeline.graph.nodes = fixture.pipeline.graph.nodes.slice(0, 1);
+  fixture.pipeline.graph.edges = [];
+  await openPipelineEditor(page);
+  let releaseCatalog;
+  const pending = new Promise(resolve => { releaseCatalog = resolve; });
+  await page.route("**/api/processing-servers/local/status", async route => {
+    await pending;
+    await route.fulfill({ json: { ok: true, status: { vision: { task_catalogs: {
+      detection: { items: [] }, pose: { items: [] },
+    } } } } });
+  });
+  try {
+    await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.locator(".pipelineTopologyPaletteList").getByRole("button", { name: /Observe pose and gestures/ }).click();
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    expect(fixture.saves).toHaveLength(0);
+  } finally {
+    releaseCatalog();
+  }
+  await expect(page.getByRole("button", { name: "Prepare models" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+});

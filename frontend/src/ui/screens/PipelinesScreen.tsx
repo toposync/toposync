@@ -254,6 +254,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
 
   const [draft, setDraft] = useState<Pipeline | null>(null);
   const [saving, setSaving] = useState(false);
+  const [preparingHumanMotion, setPreparingHumanMotion] = useState(false);
   const [conflictDraft, setConflictDraft] = useState<Pipeline | null>(null);
   const [graphText, setGraphText] = useState<string>("");
   const [pythonText, setPythonText] = useState<string>("");
@@ -898,7 +899,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   };
 
   const handleSave = async () => {
-    if (!draft || saving) return;
+    if (!draft || saving || preparingHumanMotion) return;
     if (isDraftReadOnly) {
       setError(t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here."));
       return;
@@ -1214,7 +1215,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     className="pillButton pillButtonPrimary"
                     type="button"
                     onClick={() => void handleSave()}
-                    disabled={isDraftReadOnly || saving}
+                    disabled={isDraftReadOnly || saving || preparingHumanMotion}
                     title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here.") : undefined}
                   >
                     <i className="fa-solid fa-floppy-disk" aria-hidden="true" />
@@ -1409,6 +1410,8 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   </div>
                   <div className="pipelinesEditorPanel">
                     <TopologyView
+                      preparingHumanMotion={preparingHumanMotion}
+                      setPreparingHumanMotion={setPreparingHumanMotion}
                       suggestHumanMotion={draft.name === cameraDraft?.name}
                       cameraCompositionId={draft.name === cameraDraft?.name ? cameraDraft?.composition : undefined}
                       pipelineName={draft.name}

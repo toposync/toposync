@@ -53,6 +53,8 @@ const NODE_HEIGHT = 112;
 const EDGE_INSERT_THRESHOLD = 72;
 
 type Props = {
+  preparingHumanMotion: boolean;
+  setPreparingHumanMotion: (value: boolean) => void;
   suggestHumanMotion?: boolean;
   cameraCompositionId?: string;
   pipelineName: string;
@@ -132,6 +134,8 @@ function TopologyInternalsUpdater({ nodes }: { nodes: TopologyNode[] }): null {
 }
 
 export function TopologyView({
+  preparingHumanMotion,
+  setPreparingHumanMotion,
   suggestHumanMotion,
   cameraCompositionId,
   pipelineName,
@@ -163,7 +167,6 @@ export function TopologyView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [estimateHands, setEstimateHands] = useState(false);
   const [spatialObservation, setSpatialObservation] = useState(false);
-  const [preparingHumanMotion, setPreparingHumanMotion] = useState(false);
   const [humanMotionNeedsModels, setHumanMotionNeedsModels] = useState(false);
   const catalogRequest = useRef<AbortController | null>(null);
   const [catalogRetryServer, setCatalogRetryServer] = useState<string | null>(null);
@@ -314,8 +317,12 @@ export function TopologyView({
     setHumanMotionNeedsModels(false);
     setCatalogRetryServer(null);
     setActionError(null);
-    return () => { catalogRequest.current?.abort(); catalogRequest.current = null; };
-  }, [processingServerId, pipelineName]);
+    return () => {
+      catalogRequest.current?.abort();
+      catalogRequest.current = null;
+      setPreparingHumanMotion(false);
+    };
+  }, [processingServerId, pipelineName, setPreparingHumanMotion]);
 
   const prepareHumanMotion = async () => {
     if (!canEdit || catalogRequest.current) return;

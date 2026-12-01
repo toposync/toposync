@@ -175,11 +175,19 @@ def visit_inventory(protocol: Protocol, splits: list[str]) -> list[dict]:
                     "max_visits_per_individual": max(labels.values(), default=0),
                 }
 
-            inventory.append({
+            row = {
                 "profile": profile.id, "species": profile.species, "split": split,
                 "all": {group: counts(labels) for group, labels in groups.items()},
                 "nominal": {group: counts(labels) for group, labels in nominal.items()},
-            })
+            }
+            if split == "holdout" and "development" in splits:
+                development_labels = {visit.identity_label for visit in visits if visit.split == "development"}
+                shared = groups["unknown"].keys() & development_labels
+                row["unknowns_also_in_development"] = {
+                    "individuals": len(shared),
+                    "holdout_visits": sum(groups["unknown"][label] for label in shared),
+                }
+            inventory.append(row)
     return inventory
 
 

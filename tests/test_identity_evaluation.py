@@ -434,3 +434,24 @@ def test_inventory_counts_individuals_across_repeat_visits_and_nominal_subset():
     assert development["all"]["unknown"] == {"visits": 2, "individuals": 1, "max_visits_per_individual": 2}
     assert development["nominal"]["unknown"] == {"visits": 1, "individuals": 1, "max_visits_per_individual": 1}
     assert development["all"]["known"]["visits"] == 1
+
+
+def test_inventory_reports_shared_unknowns_only_when_both_evaluation_splits_are_requested():
+    from scripts.identity.evaluate import visit_inventory
+
+    content = manifest()
+    _, distinct = visit_inventory(Protocol.model_validate(content), ["development", "holdout"])
+    assert distinct["unknowns_also_in_development"] == {"individuals": 0, "holdout_visits": 0}
+    # The same stranger makes two distinct holdout visits after appearing in development.
+    content["visits"][4]["identity_label"] = "unknown-development"
+    extra = {**content["visits"][4], "id": "extra", "session": "extra-session",
+             "photos": [{"path": "extra.jpg", "sha256": hashlib.sha256(b"extra").hexdigest()}]}
+    content["visits"].append(extra)
+    protocol = Protocol.model_validate(content)
+    for split in ("development", "holdout"):
+        row, = visit_inventory(protocol, [split])
+        assert "unknowns_also_in_development" not in row
+
+    holdout, development = visit_inventory(protocol, ["holdout", "development"])
+    assert "unknowns_also_in_development" not in development
+    assert holdout["unknowns_also_in_development"] == {"individuals": 1, "holdout_visits": 2}

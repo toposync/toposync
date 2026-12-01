@@ -392,6 +392,40 @@ def test_ai_region_result_supports_multiple_detections() -> None:
     assert region.bbox01 == pytest.approx([0.45, 0.25, 0.9, 0.9])
 
 
+@pytest.mark.parametrize(("runtime_type", "description_field", "service_id"), [
+    (AiSmartCropRuntime, "target_description", "ai.infer.locate_region"),
+    (AiConditionFilterRuntime, "condition_description", "ai.infer.evaluate_condition"),
+])
+@pytest.mark.parametrize("selected", ["main", "portrait"])
+def test_ai_inference_only_receives_selected_public_pixels(runtime_type, description_field, service_id, selected):
+    import numpy as np
+
+    services = _FakeServices()
+    config = {description_field: "fixture", "profile_id": "remote-test"}
+    if selected != "main":
+        config["input_artifact_name"] = selected
+    runtime = runtime_type(config, PipelineRuntimeDependencies(services=services))
+    public = np.zeros((32, 32, 3), dtype=np.uint8)
+    private = np.full_like(public, 233)
+    other = "main" if selected == "portrait" else "portrait"
+
+    def process(selected_is_private):
+        artifacts = {
+            key: Artifact(name=key, private=hidden, data=private if hidden else public)
+            for key, hidden in [(selected, selected_is_private), (other, not selected_is_private)]
+        }
+        packet = Packet.create(stream_id="privacy-check", artifacts=artifacts)
+        asyncio.run(runtime.process_packet(packet, None))
+
+    process(True)
+    assert services.calls == []
+    process(False)
+    (called_service, arguments), = services.calls
+    assert called_service == service_id
+    assert arguments["profile_id"] == "remote-test"
+    assert arguments["image"] is public
+
+
 def test_ai_smart_crop_uses_ai_bbox_and_updates_frame() -> None:
     async def scenario() -> Packet:
         import numpy as np

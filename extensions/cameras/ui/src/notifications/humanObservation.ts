@@ -273,8 +273,13 @@ function parseHumanObservation(notification: Notification, now: number, composit
     return result;
   }
   const supportSides = record(pointing.alignment).support_sides;
+  if (supportSides !== undefined && (!Array.isArray(supportSides) || !supportSides.length || supportSides.length > 2
+    || new Set(supportSides).size !== supportSides.length || supportSides.some(side => side !== "left" && side !== "right"))) {
+    result.pointing.reason = "pointing_geometry_unverified";
+    return result;
+  }
   const supportDeadlines = Array.isArray(supportSides)
-    ? supportSides.map((side: unknown) => (side === "left" || side === "right") ? result[side].expiresAt ?? published : published)
+    ? supportSides.map((side: "left" | "right") => result[side].expiresAt ?? published)
     : [finite(ground.valid_for_seconds) ? published + ground.valid_for_seconds * 1000 : published];
   const pointingDeadline = Math.min(expiresAt, result.body.expiresAt ?? published, ...supportDeadlines);
   const candidateValues = Array.isArray(pointing.candidates) ? pointing.candidates.map(record) : [];

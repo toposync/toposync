@@ -1051,3 +1051,22 @@ test("gesture and camera-bound preview remain readable when joint storage is off
   value.payload.data.vision.gestures.actor_subject_id = "another-actor";
   assert.equal(read(value, 1000000).state, "unavailable");
 });
+
+test("pointing expires with the feet used by the fit and rejects malformed support lists", () => {
+  const input = notification();
+  const { person_ground: ground, pointing } = input.payload.data.spatial;
+  ground.body_valid_for_seconds = 0.75;
+  ground.feet.left.valid_for_seconds = 0.1;
+  ground.feet.right.valid_for_seconds = 0.6;
+  pointing.alignment.support_sides = ["right"];
+  assert.equal(read(input, 1000200).pointing.selected, "wall-a");
+  pointing.alignment.support_sides = ["left", "right"];
+  assert.equal(read(input, 1000200).pointing.selected, null);
+  for (const malformed of [[], ["right", "right"], ["unknown"], "left"]) {
+    pointing.alignment.support_sides = malformed;
+    const observed = read(input, 1000050);
+    assert.equal(observed.pointing.reason, "pointing_geometry_unverified");
+    assert.equal(observed.pointing.selected, null);
+    assert.ok(observed.body.position);
+  }
+});

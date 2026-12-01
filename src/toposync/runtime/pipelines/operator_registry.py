@@ -251,6 +251,22 @@ def artifact_name_hint(
     )
 
 
+class OperatorTelemetryMetric(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,127}$")
+    label: str = Field(min_length=1, max_length=160)
+    labels: dict[str, str] = Field(default_factory=dict)
+    unit: str = Field(default="", max_length=32)
+    minimum: float = Field(default=0.0, allow_inf_nan=False)
+    maximum: float = Field(default=1.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> "OperatorTelemetryMetric":
+        if self.maximum <= self.minimum:
+            raise ValueError("Metric maximum must exceed minimum")
+        return self
+
+
 class OperatorDefinition(BaseModel):
     id: str
     description: str = ""
@@ -283,6 +299,7 @@ class OperatorDefinition(BaseModel):
     input_modalities: list[str] = Field(default_factory=list)
     output_modalities: list[str] = Field(default_factory=list)
     expression_hints: list[ExpressionHint] = Field(default_factory=list)
+    telemetry_metrics: list[OperatorTelemetryMetric] = Field(default_factory=list)
     ui: OperatorUiMetadata | None = None
 
     @field_validator("id")
@@ -338,6 +355,13 @@ class OperatorDefinition(BaseModel):
             out.append(item)
             seen.add(key)
         return out
+
+    @field_validator("telemetry_metrics")
+    @classmethod
+    def _validate_metric_ids(cls, values: list[OperatorTelemetryMetric]) -> list[OperatorTelemetryMetric]:
+        if len({item.id for item in values}) != len(values):
+            raise ValueError("Duplicate telemetry metric id")
+        return values
 
     @field_validator(
         "requires_payload_keys",
@@ -435,6 +459,7 @@ class OperatorRegistry:
         input_modalities: list[str] | None = None,
         output_modalities: list[str] | None = None,
         expression_hints: list[ExpressionHint | dict[str, Any]] | None = None,
+        telemetry_metrics: list[OperatorTelemetryMetric | dict[str, Any]] | None = None,
         ui: OperatorUiMetadata | dict[str, Any] | None = None,
         owner: str | None = None,
         runtime_factory: Callable[[dict[str, Any], Any], Any] | None = None,
@@ -545,8 +570,15 @@ class OperatorRegistry:
             input_modalities=list(input_modalities or []),
             output_modalities=list(output_modalities or []),
             expression_hints=parsed_expression_hints,
+            telemetry_metrics=list(telemetry_metrics or []),
             ui=parsed_ui,
         )
+
+        for metric in definition.telemetry_metrics:
+            for existing in self._items.values():
+                for previous in existing.definition.telemetry_metrics:
+                    if previous.id == metric.id and (previous.minimum, previous.maximum, previous.unit) != (metric.minimum, metric.maximum, metric.unit):
+                        raise OperatorRegistrationError(f"Conflicting telemetry metric definition: {metric.id}")
 
         self._items[definition.id] = RegisteredOperator(
             definition=definition,

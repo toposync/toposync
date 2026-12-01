@@ -5,11 +5,11 @@ import json
 import logging
 import math
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from toposync.runtime.auth import AuthContext, AuthPrincipal, AuthRuntime
 
@@ -34,6 +34,11 @@ class _StrictBody(BaseModel):
 
 class ProfileCommand(_StrictBody):
     profile_id: str
+
+
+class SuspensionCommand(_StrictBody):
+    action: Literal["pause", "hold", "resume"]
+    revision: int = Field(strict=True, ge=0)
 
 
 def create_router(
@@ -452,6 +457,35 @@ def create_router(
             "decisions": [item.public_payload() for item in records],
             "next_cursor": next_cursor,
         }
+
+    async def suspension_state(request: Request, camera_id: str) -> dict[str, Any]:
+        state = await controller.services.call("cameras.control.automation_suspension", camera_id=camera_id)
+        snapshot = await controller.services.call("cameras.control.snapshot", ptz_device_id=state["ptz_device_id"],
+                                                 refresh_physical=False, include_readiness=False)
+        profiles = [p for p in store.list_profiles() if p.ptz_device_id == snapshot["ptz_device_id"]]
+        statuses = controller.status(ptz_device_id=snapshot["ptz_device_id"])
+        fault = next((item.fault for item in statuses if item.fault and item.state == "FAULT"), "")
+        return {**state, "blocked_reason": state.get("blocked_reason") or fault,
+                "configured": any(effective_mode(p) in {"live_preset", "live_panorama"} for p in profiles),
+                "maintenance_paused": any(p.mode == "paused" for p in profiles),
+                "manual_moving": bool(state.get("manual_in_progress") or (snapshot.get("active_lease") and snapshot["active_lease"].get("owner_kind") == "manual")),
+                "can_control": _can_auth(request, action="core:camera:control", camera_id=camera_id),
+                "server_time": time.time()}
+
+    @router.get("/cameras/{camera_id}/suspension")
+    async def get_suspension(request: Request, camera_id: str):
+        _require_auth(request, action="core:camera:read", camera_id=camera_id)
+        return await suspension_state(request, camera_id)
+
+    @router.post("/cameras/{camera_id}/suspension")
+    async def change_suspension(request: Request, camera_id: str, body: SuspensionCommand):
+        _require_auth(request, action="core:camera:control", camera_id=camera_id)
+        try:
+            await controller.services.call("cameras.control.automation_suspension", camera_id=camera_id,
+                                           action=body.action, revision=body.revision)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return await suspension_state(request, camera_id)
 
     @router.post("/pause")
     async def pause(request: Request, body: ProfileCommand) -> dict[str, Any]:

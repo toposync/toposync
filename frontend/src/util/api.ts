@@ -788,6 +788,15 @@ export type PipelineOperatorUiMetadata = {
   aliases?: string[];
 };
 
+export type PipelineOperatorTelemetryMetric = {
+  id: string;
+  label: string;
+  labels?: Record<string, string>;
+  unit: string;
+  minimum: number;
+  maximum: number;
+};
+
 export type PipelineOperatorDefinition = {
   id: string;
   description: string;
@@ -814,6 +823,7 @@ export type PipelineOperatorDefinition = {
   default_input_policy?: Record<string, unknown>;
   default_output_policy?: Record<string, unknown>;
   expression_hints?: PipelineOperatorExpressionHint[];
+  telemetry_metrics?: PipelineOperatorTelemetryMetric[];
   ui?: PipelineOperatorUiMetadata | null;
 };
 

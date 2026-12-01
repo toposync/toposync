@@ -438,7 +438,7 @@ function edgePolicyQueue(policy: unknown): Record<string, unknown> {
   return isRecord(policy) && isRecord(policy.queue) ? policy.queue : {};
 }
 
-function edgeTrafficFor(
+export function edgeTrafficFor(
   source: PipelineOperatorDefinition | null,
   target: PipelineOperatorDefinition | null,
   targetPort: string,
@@ -451,6 +451,9 @@ function edgeTrafficFor(
     .find(Boolean);
   if (String(modality || "").startsWith("video")) {
     return { modality: "video.frame", semantic_class: "frame", continuous: true };
+  }
+  if (String(modality || "").startsWith("image")) {
+    return { modality: "image", semantic_class: "frame", continuous: false };
   }
   return { modality: "data.event", semantic_class: "event", continuous: false };
 }

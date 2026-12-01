@@ -271,6 +271,9 @@ class NotificationsRuntime:
     async def get(self, notification_id: str, *, read_filter: ReadFilter | None = None) -> dict[str, Any] | None:
         return await asyncio.to_thread(self.get_sync, notification_id, read_filter=read_filter)
 
+    async def get_occurrence(self, identifier: str, *, read_filter: ReadFilter) -> dict | None:
+        return await asyncio.to_thread(self.occurrences.get, identifier, read_filter=read_filter)
+
     async def event_visible(self, event: dict, *, read_filter: ReadFilter) -> bool:
         if event.get("op") == "invalidate":
             identifier = event.get("occurrence_id")

@@ -16,7 +16,7 @@ declare module "@cycjimmy/jsmpeg-player" {
     onSourceEstablished?: () => void;
     onSourceCompleted?: () => void;
     onStalled?: () => void;
-    onVideoDecode?: () => void;
+    onVideoDecode?: (decoder: { currentTime: number }) => void;
     onError?: (error: unknown) => void;
   };
 

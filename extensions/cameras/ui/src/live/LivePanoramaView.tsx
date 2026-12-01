@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore }
 import { resolveToposyncUrl } from '@toposync/plugin-api';
 import type { HostI18n, LiveViewFrame, NavigableViewportController, NavigableViewportState, ToposyncHost } from '@toposync/plugin-api';
 import { createPanoramaVideoRenderer, createSessionPanoramaBackground, stationaryPhotoPair, sameRegisteredView, frameStillSharesRegisteredView, type RegisteredPhotoObservation, type VideoGeometry } from './panoramaVideo';
+import { AutomationPauseControl } from './AutomationPauseControl';
 import { FloatingVideoPanel } from './FloatingVideoPanel';
 import { panoramaPreviewCrop } from '../settings/panoramaCrop';
 import type { CameraSourcePanoramaArtifact } from '../types';
@@ -146,9 +147,9 @@ export function LivePanoramaSelectorTrigger({ open, i18n }: { open: () => void; 
     const { choices, selected, loading } = useCatalog();
     const choice = choices.find(item => item.artifact.id === selected);
     const label = choice?.camera_name ?? (loading ? t('ext.cameras.live_panorama.loading_cameras') : t('ext.cameras.live_panorama.select_camera'));
-    return <button className="chipButton mainSelectorButton" type="button" aria-label={t('ext.cameras.live_panorama.camera_label', { name: label })} title={t('ext.cameras.live_panorama.camera_label', { name: label })} onClick={open}>
+    return <><button className="chipButton mainSelectorButton" type="button" aria-label={t('ext.cameras.live_panorama.camera_label', { name: label })} title={t('ext.cameras.live_panorama.camera_label', { name: label })} onClick={open}>
       <span className="mainSelectorButtonText">{label}</span>
-    </button>;
+    </button>{choice && <AutomationPauseControl key={choice.camera_id} cameraId={choice.camera_id} i18n={i18n} />}</>;
 }
 
 export function LivePanoramaSelectorContent({ close, i18n }: { close: () => void; i18n: HostI18n }): React.ReactElement {
@@ -282,8 +283,6 @@ function LiveSession({ host, choice, refreshReferences }: {
             if (performance.now() - lastFrame.current > 1500) {
                 setConnected(false);
                 clear();
-                if (stateRef.current?.moving && stateRef.current.phase !== 'stopping')
-                    stop();
             }
             if (pendingTarget.current && performance.now() - pendingTarget.current.queuedAt > 3000) {
                 pendingTarget.current = null;
@@ -407,8 +406,6 @@ function LiveSession({ host, choice, refreshReferences }: {
         if (!value || value.sourceId !== choice.source_id || value.cameraId !== choice.camera_id) {
             frame.current = null;
             clear();
-            if (stateRef.current?.moving && stateRef.current.phase !== 'stopping')
-                stop();
             return;
         }
         frame.current = value;
@@ -422,8 +419,6 @@ function LiveSession({ host, choice, refreshReferences }: {
             epoch.current = value.epoch;
             localizationMisses.current = 0;
             clear();
-            if (stateRef.current?.moving && stateRef.current.phase !== 'stopping')
-                stop();
         }
         let currentSignature: Uint8ClampedArray;
         try {
@@ -587,10 +582,6 @@ function LiveSession({ host, choice, refreshReferences }: {
             setError('physical_requalification');
             return;
         }
-        if (!connected) {
-            setError('stream_wait');
-            return;
-        }
         const x = ((point.x / width) % 1 + 1) % 1, y = point.y / height;
         if (y < 0 || y > 1 || point.x < 0 || point.x > 2 * width) {
             setError('outside_panorama');
@@ -604,11 +595,6 @@ function LiveSession({ host, choice, refreshReferences }: {
         const target: ClickTarget = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now(),
             ...(preset ? { point_id: preset.id, point_revision: preset.revision } : {}) };
         setMarker(target.marker);
-        if (!aligned && !current.moving) {
-            pendingTarget.current = target;
-            setError('target_waiting');
-            return;
-        }
         dispatchIntent(target);
     }
     function dispatchIntent(target: ClickTarget) {
@@ -638,7 +624,12 @@ function LiveSession({ host, choice, refreshReferences }: {
         stateRef.current = { ...stateRef.current, phase: 'stopping' };
         setState(stateRef.current);
     } const next = ++sequence.current, identifier = session.current; void api(`/sessions/${identifier}/stop`, 'POST', { sequence: next }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) setError(e.message); }); }
-    const label = !connected ? t('ext.cameras.live_panorama.waiting_video') : externalMoving ? t('ext.cameras.live_panorama.external_moving') : aligned ? t('ext.cameras.live_panorama.aligned') : t(`ext.cameras.live_panorama.phase.${state?.phase ?? 'localizing'}`, {}, t('ext.cameras.live_panorama.phase.unlocalized'));
+    const phaseLabel = t(`ext.cameras.live_panorama.phase.${state?.phase ?? 'localizing'}`, {}, t('ext.cameras.live_panorama.phase.unlocalized'));
+    const label = state?.moving ? phaseLabel : externalMoving ? t('ext.cameras.live_panorama.external_moving')
+        : aligned ? t('ext.cameras.live_panorama.aligned')
+        : state?.result?.purpose === 'recall' && hasCompletedLiveResult(state.result, state.sequence)
+            ? t('ext.cameras.live_panorama.preset_recalled')
+            : !connected ? t('ext.cameras.live_panorama.waiting_video') : phaseLabel;
     const failedIntention = !!state?.error && state.sequence > 0 && !state.moving && !state.blocked;
     const message = error || (failedIntention && aligned
         ? 'previous_failed'
@@ -664,7 +655,7 @@ function LiveSession({ host, choice, refreshReferences }: {
       <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.secondary_sources[0].id} active={visible && !telephotoMinimized} controls={false} context="pip" style={{ height: '100%' }}/>
     </FloatingVideoPanel> : null}
     {view && <PanoramaPresetMarkers t={t} points={points} width={width} height={height} center={view.center.x}
-      navigation={navigation.current} disabled={!connected || state?.blocked === true || state?.can_control === false}
+      navigation={navigation.current} disabled={!state || state.blocked === true || state.can_control === false}
       onSelect={(point, position) => click(position, point)} onFocus={position => navigation.current?.centerOn(position)} />}
     <div className="livePanoramaFooter">
       <span>{choice.artifact.created_at ? t('ext.cameras.live_panorama.captured_at', { date: captureDate(choice.artifact.created_at, locale) }) : t('ext.cameras.live_panorama.captured')} · {choice.kind === 'candidate' ? t('ext.cameras.live_panorama.candidate') : t('ext.cameras.live_panorama.active')} · {t('ext.cameras.live_panorama.revision', { revision: choice.artifact.revision })}</span>

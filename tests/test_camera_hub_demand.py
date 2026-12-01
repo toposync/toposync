@@ -265,7 +265,8 @@ def test_reader_finishing_native_open_after_timeout_is_closed():
     asyncio.run(scenario())
 
 
-def test_upgrade_canceled_during_old_reader_cleanup_does_not_leak_new_consumer():
+@pytest.mark.parametrize("replace_reader", [False, True])
+def test_upgrade_canceled_during_old_reader_cleanup_does_not_leak_new_consumer(replace_reader):
     async def scenario():
         readers = []
         stopping, finish = threading.Event(), threading.Event()
@@ -284,7 +285,11 @@ def test_upgrade_canceled_during_old_reader_cleanup_does_not_leak_new_consumer()
 
         hub = CameraHub(frame_grabber_factory=factory)
         analysis = await acquire(hub, 5)
-        acquiring = asyncio.create_task(acquire(hub, 25))
+        acquiring = asyncio.create_task(
+            hub.acquire(key="camera:front", rtsp_url="rtsp://example", target_fps=5,
+                        backend="ffmpeg", replace_reader=analysis.reader)
+            if replace_reader else acquire(hub, 25)
+        )
         try:
             assert await asyncio.to_thread(stopping.wait, 2)
             acquiring.cancel()
@@ -371,3 +376,43 @@ def test_attention_and_panorama_share_source_rate_without_observer(source_fps):
 def test_navigation_capture_demand_is_bounded_and_source_dependent(value, expected):
     from toposync_ext_cameras.capture_service import navigation_capture_fps
     assert navigation_capture_fps(value) == expected
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_shared_reader_recovery_preserves_consumers_and_deduplicates(fail):
+    async def scenario():
+        readers = []
+        class RecoveringReader(Reader):
+            def start(self):
+                if fail and len(readers) == 2:
+                    raise RuntimeError("replacement failed")
+                return self
+        def factory(*args, **kwargs):
+            reader = RecoveringReader(*args, **kwargs)
+            readers.append(reader)
+            return reader
+        hub = CameraHub(frame_grabber_factory=factory)
+        first = await acquire(hub, 4)
+        second = await acquire(hub, 4)
+        observed = first.reader
+        async def recover():
+            return await hub.acquire(key="camera:front", rtsp_url="rtsp://example",
+                                     target_fps=4, backend="ffmpeg", replace_reader=observed)
+        if fail:
+            with pytest.raises(RuntimeError, match="replacement failed"):
+                await recover()
+            assert first.reader is second.reader is observed
+            assert not observed.stopped
+            assert readers[1].stopped
+        else:
+            replacements = await asyncio.gather(recover(), recover())
+            assert len(readers) == 2
+            assert first.reader is second.reader is readers[1]
+            assert observed.stopped
+            for handle in replacements:
+                await hub.release(key="camera:front", grabber=handle)
+            assert not first.reader.stopped
+        await hub.release(key="camera:front", grabber=first)
+        await hub.release(key="camera:front", grabber=second)
+        assert all(r.stopped for r in readers)
+    asyncio.run(scenario())

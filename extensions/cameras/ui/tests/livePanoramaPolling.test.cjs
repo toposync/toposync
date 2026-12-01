@@ -83,7 +83,19 @@ test('slow or failed status never creates overlapping requests or blocks the fra
   h.tick(250); h.tick(500); h.tick(750);
   assert.equal(h.calls.length, 1);
   h.tick(2500, false);
-  assert.deepEqual(h.stops, [2500]);
+  assert.deepEqual(h.stops, []);
+  assert.ok(h.clears.length);
   await h.finish(0, true);
   h.tick(2750); assert.equal(h.calls.length, 2);
+});
+
+test('missing browser frames do not cancel server-observed navigation', () => {
+  const h = harness();
+  h.context.stateRef.current.moving = true;
+  h.context.sequence.current = 1;
+  h.tick(2500, false);
+  assert.deepEqual(h.stops, []);
+  h.context.sequence.current = 2;
+  h.tick(2750, false);
+  assert.deepEqual(h.stops, []);
 });

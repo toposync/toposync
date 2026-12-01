@@ -1049,12 +1049,12 @@ def select_direct_native_reference(localizer: Any, ray: Any, references: list[di
     return selected
 
 
-def select_native_reference(localizer: Any, located: dict, ray: Any, references: list[dict],
+def select_native_reference(localizer: Any, located: dict | None, ray: Any, references: list[dict],
                             *, diagnostics: dict | None = None) -> dict | None:
     """Choose useful native travel in panorama rays, never motor coordinates."""
     target = np.asarray(ray, dtype=float)
-    current = _rotation_basis(located["rotation_matrix"])[:, 2]
-    distance = float(np.arccos(np.clip(current @ target, -1, 1)))
+    current = _rotation_basis(located["rotation_matrix"])[:, 2] if located is not None else None
+    distance = float(np.arccos(np.clip(current @ target, -1, 1))) if current is not None else None
     diagnostic = diagnostics if diagnostics is not None else {}
     diagnostic.update(reason="no_advantageous_reference", current_distance_radians=distance,
                       candidates=len(references), insufficient_gain=0, unavailable_path=0, invalid_geometry=0)
@@ -1062,7 +1062,16 @@ def select_native_reference(localizer: Any, located: dict, ray: Any, references:
     if target_reference is None:
         diagnostic["reason"] = "target_reference_unavailable"
         return None
-    selected, best = None, distance
+    # One analysis pixel avoids subpixel recalls without imposing a travel ratio.
+    scale = min(float(localizer.lens["width"]), ANALYSIS_WIDTH) / float(localizer.lens["width"])
+    minimum_gain = float(np.arctan(1 / (min(localizer.lens["fx"], localizer.lens["fy"]) * scale)))
+    diagnostic["minimum_gain_radians"] = minimum_gain
+    if located is not None:
+        pixel = ray_to_image_pixel(target, localizer.lens, rotation_matrix=located["rotation_matrix"])
+        if pixel is not None and np.linalg.norm(np.asarray(pixel) - [localizer.lens["cx"], localizer.lens["cy"]]) * scale <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+            diagnostic["reason"] = "already_within_arrival_tolerance"
+            return None
+    selected, best = None, distance if distance is not None else float("inf")
     for record in references:
         try:
             centre = np.asarray(record["ray"], dtype=float)
@@ -1073,9 +1082,7 @@ def select_native_reference(localizer: Any, located: dict, ray: Any, references:
                 diagnostic["invalid_geometry"] += 1
                 continue
             remaining = float(np.arccos(np.clip(centre @ target, -1, 1)))
-            # The native point must remove most of the travel, with a useful
-            # angular gain. Nearby clicks retain proportional visual control.
-            if remaining >= min(best, distance * .5) or distance - remaining < np.radians(2):
+            if remaining >= best or (distance is not None and distance - remaining <= minimum_gain):
                 diagnostic["insufficient_gain"] += 1
                 continue
             anchor = localizer.target_reference(centre)
@@ -1530,6 +1537,9 @@ class VisualNavigator:
             raise PanoramaCaptureError("visual_navigation_budget_exhausted")
         if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
+        if self.scanner.last_frame and time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1:
+            self.scanner.last_frame = await self.scanner.refresh_stopped_frame()
+            self.scanner._check()
         if (not self.scanner.last_frame
                 or not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1):
             raise PanoramaCaptureError("panorama_frame_not_recent")
@@ -1572,6 +1582,20 @@ class VisualNavigator:
                 observation.cancel()
             await asyncio.gather(observation, return_exceptions=True)
         elapsed_seconds["stopped_frame_refreshed"] = time.monotonic() - started
+        if purpose == "recall":
+            # A manual preset recalls a native destination. Its observed stop
+            # does not certify image alignment or authorize a corrective pulse.
+            self.scanner._check()
+            if self.scanner.physical_state != "stopped":
+                raise PanoramaCaptureError("stop_unconfirmed")
+            if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
+                raise PanoramaCaptureError("panorama_frame_not_recent")
+            step.update(state="observed", verified=False, arrival_verified=False,
+                        localization_status="not_requested", refinement_commands=0,
+                        capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})))
+            await self.scanner._persist()
+            self.scanner._check()
+            return deepcopy(step)
         for attempt in range(2):
             self.scanner._check()
             located = await self.locate()
@@ -2347,11 +2371,12 @@ class VisualNavigator:
     def _probe_plan(self, target, located, axes, error, near):
         axis = max(axes, key=lambda name: abs(error[0 if name == "pan" else 1]))
         direction = self._probe_direction(axis, target, located)
-        amount = self.probe_durations.get(axis, DEFAULT_NAVIGATION_PROBE_SECONDS) * (direction if direction is not None else 1)
-        if not near and direction is not None and axis not in self.probe_durations:
+        probe_sign = direction if direction is not None else 1
+        amount = self.probe_durations.get(axis, DEFAULT_NAVIGATION_PROBE_SECONDS) * probe_sign
+        if not near and axis not in self.probe_durations:
             for sample in self.probe_starts:
                 try:
-                    if (sample["axis"] != axis or sample["direction"] != direction
+                    if (sample["axis"] != axis or sample["direction"] != probe_sign
                             or not 0 <= time.time() - sample["observed_at"] <= 86400
                             or not DEFAULT_NAVIGATION_PROBE_SECONDS < sample["duration_seconds"] <= .24):
                         continue
@@ -2360,8 +2385,8 @@ class VisualNavigator:
                            > np.radians(MAXIMUM_RESPONSE_VIEW_CHANGE_DEGREES)
                            for key in ("before_rotation", "after_rotation")):
                         continue
-                    # A known short probe still measures response afresh; it never supplies a gain or longer pulse capacity.
-                    amount = direction * sample["duration_seconds"]
+                    # Reuse duration in the already selected sign; one sample cannot choose direction or supply gain.
+                    amount = probe_sign * sample["duration_seconds"]
                     break
                 except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
                     continue
@@ -2436,6 +2461,22 @@ class VisualNavigator:
         )
         for component, name in enumerate(axes):
             limit = self.pulse_limits.get(name, MAXIMUM_NAVIGATION_PULSE_SECONDS)
+            direction = 1 if commands[component] > 0 else -1
+            observed = self.direction_responses.get((name, direction))
+            if observed is not None:
+                duration, delta = observed
+                if not np.isfinite(duration) or duration <= 0:
+                    raise PanoramaCaptureError("visual_response_unavailable")
+                response = np.asarray(delta) / (direction * duration)
+                command = correction_step(
+                    response.reshape(2, 1), error, maximum=limit,
+                    minimum=0.05 if self.scanner.capabilities.get("velocity_supported") and not fine_control else 0,
+                )[0]
+                # A measured direction must not silently borrow the opposite gain.
+                if command * direction <= 0:
+                    command = 0.0
+                matrix[:, component] = response
+                commands[component] = command
             commands[component] = np.clip(commands[component], -limit, limit)
         # Motor time is not image error. Prefer the axis whose measured
         # response leaves the smallest centre error; a slow minor axis
@@ -2447,6 +2488,7 @@ class VisualNavigator:
         axis, amount = axes[index], float(commands[index])
         if abs(amount) < 0.001:
             raise PanoramaCaptureError("visual_control_resolution_unverified")
+        self.response[axis] = matrix[:, index].copy()
         return axis, amount
 
     def _refine_target_prediction(self, motion, candidate, located, now, maximum_error_pixels):

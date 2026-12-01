@@ -3571,6 +3571,7 @@ class CamerasExtension(BaseExtension):
         services.register("cameras.ptz.set_preset", _svc_ptz_set_preset)
         services.register("cameras.ptz.remove_preset", _svc_ptz_remove_preset)
         services.register("cameras.ptz.get_status", _svc_ptz_get_status)
+        services.register("cameras.control.automation_suspension", ptz_controller.automation_suspension)
         services.register("cameras.control.acquire", ptz_controller.acquire)
         services.register("cameras.control.renew", ptz_controller.renew)
         services.register("cameras.control.prepare_continuous_move", ptz_controller.prepare_continuous_move)

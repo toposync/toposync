@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from toposync_ext_cameras.panorama import PanoramaService, QualifyAttention
 import toposync_ext_cameras.panorama as module
-from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+from toposync_ext_cameras.panorama_capture import PanoramaCaptureError, PresetOpticsRejected
 from test_camera_panorama_capture import environment
 
 
@@ -29,6 +29,36 @@ def qualify(job):
         "source_identity": job["_source_digest"], "composition_digest": job["_composition_digest"],
         "artifact_id": "artifact", "artifact_revision": 3, "geometry_digest": "geometry",
         "arrival_verified": True, "return_verified": True}
+
+
+def test_attention_operation_archive_survives_history_rotation_and_restart(tmp_path):
+    import hashlib
+    import json
+
+    service = object.__new__(PanoramaService)
+    service.root = tmp_path
+    job = bound_job()
+    for index in range(10):
+        command = f"command/{index}"
+        entry = {"command_id": command, "elapsed_ms": {"mapping_resolved": index}}
+        job["_attention_entry_history"] = [*job.get("_attention_entry_history", []), entry][-8:]
+        # A previous operation's result must not certify the new operation.
+        service._save(job)
+        path = tmp_path / "job" / "attention" / f"{hashlib.sha256(command.encode()).hexdigest()}.json"
+        assert json.loads(path.read_text()).get("result") is None
+        job["_attention_navigation_trace"] = {"command_id": command, "error_code": "attention_interest_expired",
+            "navigation_commands": [{"elapsed_ms": index * 10}]}
+        job["_attention_navigation_result"] = {"command_id": command, "stop_confirmed": True}
+        service._save(job)
+    restored = json.loads((tmp_path / "job" / "job.json").read_text())
+    assert len(restored["_attention_entry_history"]) == 8
+    archives = [json.loads(path.read_text()) for path in (tmp_path / "job" / "attention").glob("*.json")]
+    assert len(archives) == 10
+    assert {item["entry"]["command_id"] for item in archives} == {f"command/{i}" for i in range(10)}
+    for item in archives:
+        assert item["trace"]["command_id"] == item["result"]["command_id"] == item["entry"]["command_id"]
+        assert item["trace"]["error_code"] == "attention_interest_expired"
+        assert item["binding"]["revision"] == 2
 
 
 @pytest.mark.anyio
@@ -62,6 +92,7 @@ async def test_attention_stop_refreshes_native_status_without_promoting_unknown_
     "parallel_reference", "parallel_reference_failure", "metadata_cancelled",
     "metadata_expired", "metadata_control_failure", "metadata_stop_failure", "metadata_combined",
     "prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "cancel_initial_localization",
+    "preset_optics_rejected", "preset_optics_stop_unconfirmed", "preset_optics_after_dispatch",
     "continuous_preparation", "continuous_preparation_cancelled", "cancel_cleanup", "failed_cleanup", "external_cancel_cleanup",
     "response_direction_only", "response_direction_stop_failure", "response_direction_control_failure",
     "response_cancelled", "response_expired", "response_empty", "response_stop_failure", "response_control_failure",
@@ -186,7 +217,7 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
                 observation["observed_monotonic"] = time.monotonic() - 10
             navigator.response = {}
             navigator.observed_probe_directions.return_value = observations
-    if reuse in {"prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "local_preparation_native", "fixed_reference", "fixed_reference_expired"}:
+    if reuse in {"prepared_reference", "intermediate_reference", "dynamic_reference_ignored", "local_preparation_native", "fixed_reference", "fixed_reference_expired"} or reuse.startswith("preset_optics_"):
         reference = {"destination": {"kind": "preset", "token": "prepared"}}
         service.native_references = Mock(return_value=[reference])
         monkeypatch.setattr(panorama_navigation, "select_direct_native_reference", Mock(return_value=reference))
@@ -196,6 +227,21 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
             monkeypatch.setattr(panorama_navigation, "select_native_reference", Mock(return_value=reference))
         camera.bind_reference_destination = AsyncMock()
         navigator.approach_reference = AsyncMock()
+        if reuse.startswith("preset_optics_"):
+            scanner._check = Mock()
+            navigator.scanner = scanner
+
+            async def rejected_preset(*args, **kwargs):
+                scanner.physical_state = "unknown"
+                error_type = PanoramaCaptureError if reuse == "preset_optics_after_dispatch" else PresetOpticsRejected
+                raise error_type("return_optical_state_mismatch")
+
+            async def confirm_stop(**kwargs):
+                if reuse != "preset_optics_stop_unconfirmed":
+                    scanner.physical_state = "stopped"
+
+            navigator.approach_reference.side_effect = rejected_preset
+            scanner._confirm_stop.side_effect = confirm_stop
         if reuse == "local_preparation_native":
             # Real recall invalidation must participate in preparation, not an inert mock.
             scanner.camera = camera
@@ -393,6 +439,14 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         **({"response_preparation": {"axis": "pan", "direction": 1, "speed": .1,
             "duration_seconds": 1.2 if reuse == "local_preparation_long" else .6}}
            if reuse.startswith("local_preparation") else {}))
+    if reuse in {"preset_optics_stop_unconfirmed", "preset_optics_after_dispatch"}:
+        with pytest.raises(HTTPException) as failure:
+            await operation
+        assert failure.value.detail["code"] == (
+            "stop_unconfirmed" if reuse == "preset_optics_stop_unconfirmed" else "return_optical_state_mismatch"
+        )
+        navigator.aim.assert_not_awaited()
+        return
     if reuse == "target_history_expired":
         with pytest.raises(HTTPException) as failure:
             await operation
@@ -604,6 +658,9 @@ async def test_attention_arrival_uses_refreshed_endpoint_and_saves_only_one_imag
         assert not images
         return
     _, evidence = await operation
+    if reuse == "preset_optics_rejected":
+        navigator.aim.assert_awaited_once_with([0, 0, 1], maximum_error_pixels=11)
+        assert scanner.checkpoint["navigation_native_selections"][-1]["fallback"] == "visual_aim"
     if reuse == "return_boundary_jitter":
         assert navigator.aim.call_args.kwargs["maximum_error_pixels"] == 11
         assert evidence["measurement"]["center_error_pixels"] < 12
@@ -835,7 +892,8 @@ async def test_attention_service_uses_borrowed_lease_and_live_precision_without_
         assert result["destination"] == destination and result["motion_epoch"] == 4
         assert job["_attention_navigation_result"]["command_id"] == "command"
         options = service._visual_operation_with_pinned_reference.await_args.kwargs
-        expected = {"borrowed_control": {"lease_id": "attention", "fence": 7}, "maximum_error_pixels": 12}
+        expected = {"borrowed_control": {"lease_id": "attention", "fence": 7}, "maximum_error_pixels": 12,
+                    "attention_command_id": "command"}
         if change == "command_budget":
             expected["command_reservation"] = arguments["command_reservation"]
         assert options == expected

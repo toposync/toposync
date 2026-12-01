@@ -358,7 +358,11 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             preferred_view_id=preferred_view_id,
             event_at=float(packet.created_at or now),
             received_at=now,
-            event_evidence=packet.payload.get("spatial_relation_event") or {},
+            event_evidence={**(packet.payload["spatial_relation_event"]
+                if isinstance(packet.payload.get("spatial_relation_event"), dict) else {}),
+                **({"stationary_event": packet.payload["stationary_event"],
+                    "observer_camera_id": packet.payload.get("camera_id")}
+                   if isinstance(packet.payload.get("stationary_event"), dict) else {})},
             capture_evidence=(capture_evidence if profile.follow_view_updates
                               and isinstance(capture_evidence, dict) else None),
         )

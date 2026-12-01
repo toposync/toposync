@@ -155,8 +155,8 @@ def test_metadata_rediscovery_preserves_lease_capture_and_rejects_invalid_identi
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", [None, "position", "range", "unknown", "missing_record"])
-def test_optically_bound_preset_requires_same_reading_before_dispatch_and_after_arrival(change):
+@pytest.mark.parametrize("change", [None, "small_drift", "position", "range", "channel", "unknown", "missing_record"])
+def test_optically_bound_preset_checks_zoom_tolerance_before_dispatch_and_after_arrival(change):
     async def run():
         camera, _, _, services, _ = environment()
         await camera.acquire()
@@ -170,10 +170,18 @@ def test_optically_bound_preset_requires_same_reading_before_dispatch_and_after_
             await camera.return_to(saved)
             await camera.verify_return_optical_state(saved)
             before = sum(name == "cameras.control.submit" for name, _ in services.calls)
+            if change == "small_drift":
+                camera._return_optical_state.return_value = {**optical, "position": 4615}
+                await camera.return_to(saved)
+                await camera.verify_return_optical_state(saved)
+                assert sum(name == "cameras.control.submit" for name, _ in services.calls) == before + 1
+                return
             if change == "position":
-                camera._return_optical_state.return_value = {**optical, "position": 4000}
+                camera._return_optical_state.return_value = {**optical, "position": 4616}
             elif change == "range":
                 camera._return_optical_state.return_value = {**optical, "maximum": 7000}
+            elif change == "channel":
+                camera._return_optical_state.return_value = {**optical, "channel": 1}
             elif change == "unknown":
                 camera._return_optical_state.side_effect = PanoramaCaptureError("return_optical_state_unavailable")
             elif change == "missing_record":

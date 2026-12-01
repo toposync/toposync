@@ -5,8 +5,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
+from fastapi import Request
 
 from toposync.app import create_app
+from toposync.extensions import authorize_request, request_auth_context
 import toposync.extensions.manager as ext_manager_mod
 
 
@@ -35,6 +37,42 @@ def _setup_owner(client: TestClient) -> dict:
     )
     assert res.status_code == 200
     return res.json()
+
+
+def test_public_extension_authorization_uses_host_identity_and_scoped_grants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _create_client(tmp_path, monkeypatch)
+
+    @client.app.get("/api/example/cameras/{camera_id}")
+    async def example(request: Request, camera_id: str) -> dict:
+        authorize_request(request, action="core:camera:read",
+                          resource_type="core:camera", resource_selector=camera_id)
+        return {"camera_id": camera_id, "user_id": request_auth_context(request).principal.user_id}
+
+    with client:
+        _setup_owner(client)
+        assert client.get("/api/example/cameras/back").status_code == 200
+        response = client.post("/api/access/users", json={
+            "username": "viewer", "display_name": "Viewer", "role": "member",
+            "password": "password123",
+        })
+        assert response.status_code == 200
+        user_id = response.json()["id"]
+        response = client.post(f"/api/access/users/{user_id}/grants", json={
+            "action": "core:camera:read", "resource_type": "core:camera",
+            "include": ["front"], "exclude": [],
+        })
+        assert response.status_code == 200
+        client.cookies.clear()
+        assert client.get("/api/example/cameras/front").status_code == 401
+        assert client.post("/api/auth/login", json={
+            "username": "viewer", "password": "password123", "device_label": "pytest",
+        }).status_code == 200
+        assert client.get("/api/example/cameras/front").json() == {
+            "camera_id": "front", "user_id": user_id,
+        }
+        assert client.get("/api/example/cameras/back").status_code == 403
 
 
 def test_auth_requires_setup_blocks_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

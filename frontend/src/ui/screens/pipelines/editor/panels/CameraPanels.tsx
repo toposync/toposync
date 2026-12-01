@@ -2833,9 +2833,10 @@ export function ArtifactPrivacyConfigCard({
     <div className="pipelinesOperatorConfigCard">
       <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.artifact_privacy.hint")}</div>
 
-      <label className="pipelinesLabel">
+      <div className="pipelinesLabel">
         <span>{t("core.ui.pipelines.panels.artifact_privacy.expression")}</span>
         <FilterExpressionEditor
+          ariaLabel={t("core.ui.pipelines.panels.artifact_privacy.expression")}
           value={expression}
           artifactSuggestions={artifactSuggestions}
           payloadPathSuggestions={upstreamContext.payloadPathSuggestions}
@@ -2844,7 +2845,7 @@ export function ArtifactPrivacyConfigCard({
             onUpdateConfig((prev) => ({ ...prev, expression: nextValue }));
           }}
         />
-      </label>
+      </div>
       <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.artifact_privacy.expression_hint")}</div>
 
       <label className="pipelinesLabel">

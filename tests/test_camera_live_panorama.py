@@ -384,7 +384,7 @@ async def test_serial_retarget_keeps_control_capture_and_reference_until_cleanup
         if session.sequence == 2 and change == 'permission':
             raise HTTPException(403)
 
-    service.panorama = SimpleNamespace(root=tmp_path / 'panorama', services=None,
+    service.panorama = SimpleNamespace(root=tmp_path / 'panorama', services=SimpleNamespace(call=AsyncMock(return_value={"revision": 1})),
         reference_coordinator=coordinator, camera_factory=factory, approach_prepared_reference=AsyncMock(return_value=None),
         _atomic=lambda path, record: records.append(record))
     service.sources = SimpleNamespace(_authorize=authorize)
@@ -454,6 +454,21 @@ async def test_serial_retarget_keeps_control_capture_and_reference_until_cleanup
         assert events.count('metadata-renewal') == 1
         if change != 'metadata_failure':
             assert records[0]['elapsed_seconds']['retarget_metadata_renewed']
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("preset", [False, True])
+async def test_navigation_uses_server_observation_without_browser_registration(preset):
+    service, session = setup()
+    session.last_registration = 0
+    service._operate = AsyncMock()
+    intention = Intention(sequence=1, x=.5, y=.5,
+                          point_id="b" * 32 if preset else None,
+                          point_revision=1 if preset else None)
+    service.intend(session, intention)
+    await session.task
+    assert service._operate.await_args.args[1] == intention
+    assert not service.camera_owners
 
 
 @pytest.mark.anyio
@@ -540,12 +555,9 @@ async def test_control_failure_drops_pending_without_retry():
     assert entered == [1] and session.pending is None and session.phase == "error"
 
 
-def test_no_movement_without_current_registration_or_coverage_or_exclusivity():
+def test_no_movement_without_coverage_or_exclusivity():
     service, session = setup()
     session.last_registration = 0
-    with pytest.raises(HTTPException):
-        service.intend(session, Intention(sequence=1, x=0.5, y=0.5))
-    session.last_registration = time.monotonic()
     session.localizer.coverage_mask[:] = 0
     with pytest.raises(HTTPException):
         service.intend(session, Intention(sequence=1, x=0.5, y=0.5))
@@ -774,7 +786,7 @@ async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epo
 
     service.panorama = SimpleNamespace(
         root=tmp_path / "panorama",
-        services=None,
+        services=SimpleNamespace(call=AsyncMock(return_value={"revision": 1})),
         reference_coordinator=SimpleNamespace(hold=hold),
         camera_factory=lambda **kwargs: Camera(),
         approach_prepared_reference=approach,
@@ -804,9 +816,8 @@ async def test_final_stop_fences_pending_result_and_binds_its_own_controller_epo
         "acquire",
         "initial-stop",
         "fresh-observation",
-        *([] if point else ["prepare-view"]),
         "native-approach",
-        *([] if point else ["aim"]),
+        *([] if point else ["prepare-view", "aim"]),
         *([] if reused else ["confirm-stop"]),
         *(['final-epoch'] if (confirmed_stop or reused) and not superseded else []),
         "close",
@@ -884,7 +895,7 @@ async def test_unknown_or_active_native_automation_never_acquires_or_moves(
 
     service.panorama = SimpleNamespace(
         root=tmp_path / "panorama",
-        services=None,
+        services=SimpleNamespace(call=AsyncMock(return_value={"revision": 1})),
         reference_coordinator=SimpleNamespace(hold=hold),
         camera_factory=lambda **kwargs: Camera(),
         _atomic=lambda *args: None,
@@ -964,7 +975,7 @@ async def test_background_discovery_never_takes_control_and_closing_drains_it(tm
             drained.set()
 
     camera = SimpleNamespace(discover=discover, acquire=AsyncMock(), close=AsyncMock())
-    service.panorama = SimpleNamespace(root=tmp_path / "panorama", services=None, camera_factory=lambda **kwargs: camera)
+    service.panorama = SimpleNamespace(root=tmp_path / "panorama", services=SimpleNamespace(call=AsyncMock(return_value={"revision": 1})), camera_factory=lambda **kwargs: camera)
     await service._start_preparation(session)
     task = session.preparation
     await service._start_preparation(session)
@@ -1002,7 +1013,7 @@ async def test_active_observation_renews_expired_discovery_without_competing_wit
             session.task = asyncio.get_running_loop().create_future()
 
     old.close.side_effect = close
-    service.panorama = SimpleNamespace(root=tmp_path / "panorama", services=None, camera_factory=create)
+    service.panorama = SimpleNamespace(root=tmp_path / "panorama", services=SimpleNamespace(call=AsyncMock(return_value={"revision": 1})), camera_factory=create)
     session.prepared_camera = old
     session.preparation = asyncio.create_task(asyncio.sleep(0, result={}))
     await session.preparation
@@ -1045,7 +1056,7 @@ async def test_reopening_an_artifact_removed_from_selection_requires_new_catalog
 
 
 @pytest.mark.anyio
-async def test_slow_recognition_cannot_grant_pointing_authority(monkeypatch):
+async def test_slow_browser_recognition_cannot_publish_geometry_or_departure_hint(monkeypatch):
     import base64
     import cv2
     import toposync_ext_cameras.live_panorama as module
@@ -1069,8 +1080,7 @@ async def test_slow_recognition_cannot_grant_pointing_authority(monkeypatch):
         sequence=1, epoch="decoder", media_time=0.1, width=128, height=96, image=encoded))
     assert result["status"] == "unlocalized" and result["reason"] == "panorama_frame_not_recent"
     assert "geometry" not in result and session.last_registration == 0
-    with pytest.raises(HTTPException):
-        service.intend(session, Intention(sequence=1, x=0.5, y=0.5))
+    assert session.departure_hint is None
 
 
 @pytest.mark.parametrize("fields", [{"point_id": "b" * 32}, {"point_revision": 1},
@@ -1097,3 +1107,20 @@ async def test_live_points_expose_only_native_centres_and_no_device_credentials(
     service.panorama.native_references.assert_called_once_with(session.camera_id, session.source_id, session.binding, source=source)
     service.panorama.native_references.side_effect = HTTPException(409, {"code": "point_preparation_busy"})
     assert await service.points(session) == {"points": [], "reason": "point_preparation_busy"}
+
+
+@pytest.mark.anyio
+async def test_manual_suspension_precedes_waiting_for_automatic_reference_and_cleans_failure():
+    service, session = setup()
+    order = []
+    async def control(name, **kwargs):
+        order.append(kwargs['action'])
+        return {'revision': 2}
+    async def operation(*args):
+        order.append('wait_reference')
+        raise RuntimeError('reference unavailable')
+    service.panorama = SimpleNamespace(services=SimpleNamespace(call=control))
+    service._operate_suspended = operation
+    with pytest.raises(RuntimeError, match='reference unavailable'):
+        await service._operate(session, Intention(sequence=1, x=.5, y=.5), time.monotonic()+10)
+    assert order == ['manual', 'wait_reference', 'finish']

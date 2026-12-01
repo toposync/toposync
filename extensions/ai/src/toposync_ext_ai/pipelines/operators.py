@@ -214,6 +214,7 @@ def register_ai_pipeline_operators(registry: OperatorRegistry) -> None:
     if registry.get("ai.condition_filter") is None:
         registry.register_operator(
             operator_id="ai.condition_filter",
+            telemetry_metrics=[{"id": "ai.condition_filter.confidence", "label": "AI filter confidence", "labels": {"pt-BR": "Confiança do filtro por IA"}}],
             description=(
                 "AI visual condition filter. Evaluates a text condition against the frame and emits only "
                 "matching packets, attaching boolean/confidence metadata. Occurrence mode emits "

@@ -2276,3 +2276,137 @@ def test_continuous_fallback_policy_is_explicit_and_typed():
     assert 'allow_relative_fallback' not in _normalize_command({'kind': 'continuous_move', 'pan': 0.1})
     with pytest.raises(PtzControlError, match='boolean'):
         _normalize_command({'kind': 'continuous_move', 'allow_relative_fallback': 'false'})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_automation_suspension_fences_both_existing_and_new_automation(tmp_path):
+    controller, transport, clock = _controller(tmp_path)
+    lease = await controller.acquire(camera_id="wide", owner_kind="automation", owner_id="pipeline")
+    suspension = await controller.automation_suspension(camera_id="wide", action="manual")
+    with pytest.raises(PtzControlError, match="automation_suspended"):
+        await controller.submit(lease_id=lease["lease_id"], fence=lease["fence"], command_id="blocked",
+                                command={"kind": "goto_preset", "preset_token": "1"})
+    with pytest.raises(PtzControlError, match="automation_suspended"):
+        await controller.acquire(camera_id="zoom", owner_kind="automation", owner_id="second-pipeline")
+    await controller.submit(lease_id=lease["lease_id"], fence=lease["fence"], command_id="stop",
+                            command={"kind": "stop"})
+    await controller.release(lease_id=lease["lease_id"], fence=lease["fence"])
+    finished = await controller.automation_suspension(camera_id="wide", action="finish",
+                                                     revision=suspension["revision"], stopped=True)
+    assert finished["resume_at"] == clock.now + 120
+    other = await controller.acquire(camera_id="other", owner_kind="automation", owner_id="other")
+    assert other["camera_id"] == "other"
+    await controller.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_suspension_latest_intention_and_hold_survive_old_completion(tmp_path):
+    controller, _, clock = _controller(tmp_path)
+    first = await controller.automation_suspension(camera_id="wide", action="manual")
+    latest = await controller.automation_suspension(camera_id="wide", action="manual")
+    stale = await controller.automation_suspension(camera_id="wide", action="finish", revision=first["revision"], stopped=True)
+    assert stale == latest and stale["resume_at"] is None
+    with pytest.raises(PtzControlError, match="manual_movement_active"):
+        await controller.automation_suspension(camera_id="wide", action="resume", revision=latest["revision"])
+    latest = await controller.automation_suspension(camera_id="wide", action="finish", revision=latest["revision"], stopped=True)
+    held = await controller.automation_suspension(camera_id="wide", action="hold", revision=latest["revision"])
+    manual = await controller.automation_suspension(camera_id="wide", action="manual")
+    finished = await controller.automation_suspension(camera_id="wide", action="finish", revision=manual["revision"], stopped=True)
+    assert finished["mode"] == "held" and finished["resume_at"] is None
+    with pytest.raises(PtzControlError, match="suspension_changed"):
+        await controller.automation_suspension(camera_id="wide", action="resume", revision=held["revision"])
+    await controller.shutdown()
+    restored, _, _ = _controller(tmp_path, clock=clock)
+    assert (await restored.automation_suspension(camera_id="wide"))["mode"] == "held"
+    await restored.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_suspension_expiry_requires_fresh_stopped_camera(tmp_path):
+    controller, transport, clock = _controller(tmp_path)
+    first = await controller.automation_suspension(camera_id="wide", action="manual")
+    done = await controller.automation_suspension(camera_id="wide", action="finish", revision=first["revision"], stopped=True)
+    clock.now += 121
+    transport.move_status = "MOVING"
+    state = await controller.automation_suspension(camera_id="wide")
+    assert state["mode"] == "timed" and state["blocked_reason"] == "stop_unconfirmed"
+    transport.move_status = "IDLE"
+    clock.now += 1
+    await controller.automation_suspension(camera_id="wide")
+    clock.now += 1
+    state = await controller.automation_suspension(camera_id="wide")
+    assert state["mode"] == "active" and state["revision"] > done["revision"]
+    await controller.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_manual_suspension_restart_reconciles_before_starting_countdown(tmp_path):
+    controller, _, clock = _controller(tmp_path)
+    await controller.automation_suspension(camera_id="wide", action="manual")
+    await controller.shutdown()
+    restored, _, _ = _controller(tmp_path, clock=clock)
+    first = await restored.automation_suspension(camera_id="wide")
+    assert first["mode"] == "manual" and first["resume_at"] is None
+    clock.now += 1
+    state = await restored.automation_suspension(camera_id="wide")
+    assert state["mode"] == "timed" and state["resume_at"] == clock.now + 120
+    await restored.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_suspension_observation_preserves_optical_source_and_monotonic_duration(tmp_path):
+    clock, monotonic = _Clock(), _Clock()
+    controller, transport, _ = _controller(tmp_path, clock=clock, monotonic_clock=monotonic)
+    lease = await controller.acquire(camera_id="wide", source_id="optical-wide", owner_kind="manual", owner_id="user")
+    suspension = await controller.automation_suspension(camera_id="wide", action="manual")
+    await controller.submit(lease_id=lease["lease_id"], fence=lease["fence"], command_id="stop", command={"kind":"stop"})
+    await controller.release(lease_id=lease["lease_id"], fence=lease["fence"])
+    await controller.automation_suspension(camera_id="wide", action="finish", revision=suspension["revision"], stopped=True)
+    clock.now += 3600
+    monotonic.now += 10
+    state = await controller.automation_suspension(camera_id="wide")
+    assert state["resume_at"] - clock.now == 110
+    assert controller._devices["shared-head"].last_camera_source_id == "optical-wide"
+    assert transport.status_calls == 0
+    await controller.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_resume_waits_for_stop_evidence_in_one_request(tmp_path, monkeypatch):
+    controller, transport, clock = _controller(tmp_path)
+    state = await controller.automation_suspension(camera_id="wide", action="manual")
+    state = await controller.automation_suspension(camera_id="wide", action="finish", revision=state["revision"], stopped=True)
+    async def advance(seconds):
+        clock.now += seconds
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    resumed = await controller.automation_suspension(camera_id="wide", action="resume", revision=state["revision"])
+    assert resumed["mode"] == "active" and clock.now >= 1001
+    assert transport.status_calls >= 2
+    await controller.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_resume_request_remains_pending_until_stop_then_resumes_without_new_click(tmp_path, monkeypatch):
+    controller, transport, clock = _controller(tmp_path)
+    state = await controller.automation_suspension(camera_id="wide", action="manual")
+    state = await controller.automation_suspension(camera_id="wide", action="finish", revision=state["revision"], stopped=True)
+    transport.move_status = 'MOVING'
+    async def advance(seconds):
+        clock.now += seconds
+    monkeypatch.setattr(asyncio, 'sleep', advance)
+    pending = await controller.automation_suspension(camera_id='wide', action='resume', revision=state['revision'])
+    assert pending['mode'] == 'timed' and pending['reason'] == 'resume_requested'
+    transport.move_status = 'IDLE'
+    clock.now += 1
+    await controller.automation_suspension(camera_id='wide')
+    clock.now += 1
+    result = await controller.automation_suspension(camera_id='wide')
+    assert result['mode'] == 'active'
+    await controller.shutdown()

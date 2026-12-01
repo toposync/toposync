@@ -33,7 +33,12 @@ from pydantic import BaseModel, Field
 
 from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager
-from toposync.runtime.auth import AuthContext, AuthRuntime
+from toposync.runtime.auth import (
+    AuthContext,
+    AuthRuntime,
+    authorize_request as _require,
+    request_auth_context as _auth_context,
+)
 from toposync.runtime.device_store import DeviceStore
 from toposync.runtime.geographic import GeographicRateLimit, GeographicSearch, GeographicSearchRequest, map_configuration
 from toposync.runtime.notifications.time_query import resolve_history_time
@@ -1338,6 +1343,11 @@ async def _lifespan(app: FastAPI):
     pipeline_compiler = PipelineGraphCompiler(operator_registry)
     config_store = ConfigStore(paths=UserDataPaths.resolve())
     await config_store.load()
+    services.register("extensions.settings.get", config_store.get_extension_settings)
+    services.register("extensions.settings.update", config_store.update_extension_settings)
+    services.register(
+        "extensions.settings.register_patch_filter", config_store.register_extension_settings_patch_filter
+    )
     auth = AuthRuntime(data_dir=config_store.paths.data_dir)
     logger.info(
         "Using data dir=%s config=%s files=%s",
@@ -1350,6 +1360,7 @@ async def _lifespan(app: FastAPI):
     await notifications.expire_occurrences()
     await asyncio.to_thread(notifications.occurrences.recover)
     services.register("notifications.upsert", notifications.upsert)
+    services.register("occurrences.get", notifications.get_occurrence)
     services.register("occurrences.record", notifications.record_occurrence)
     services.register("occurrences.capture", notifications.capture_occurrence)
     services.register("occurrences.register_recorder", notifications.register_occurrence_recorder)
@@ -1715,32 +1726,6 @@ def create_app() -> FastAPI:
         if isinstance(compilation, GraphCompileError) and compilation.validation_errors:
             content["validation_errors"] = compilation.validation_errors
         return JSONResponse(status_code=400, content=content)
-
-    def _auth_context(request: Request) -> AuthContext:
-        context = getattr(request.state, "auth_context", None)
-        if isinstance(context, AuthContext):
-            return context
-        auth: AuthRuntime = request.app.state.auth
-        return AuthContext(
-            principal=None,
-            mode=auth.mode,
-            requires_setup=auth.requires_setup(),
-        )
-
-    def _require(
-        request: Request,
-        *,
-        action: str,
-        resource_type: str | None = None,
-        resource_selector: str = "*",
-    ) -> None:
-        auth: AuthRuntime = request.app.state.auth
-        auth.authorize(
-            context=_auth_context(request),
-            action=action,
-            resource_type=resource_type,
-            resource_selector=resource_selector,
-        )
 
     def _inspection_owner(request: Request) -> str:
         _require(request, action="core:pipelines:read")
@@ -2602,11 +2587,18 @@ def create_app() -> FastAPI:
             error=None if result.ok else result.stderr or result.stdout or "pip uninstall failed",
         )
 
+    def public_settings(request: Request, settings: AppSettings) -> AppSettings:
+        manager = request.app.state.extensions
+        return settings.model_copy(update={"extensions": {
+            identifier: value for identifier, value in settings.extensions.items()
+            if not manager.settings_are_private(identifier)
+        }})
+
     @app.get("/api/settings", response_model=AppSettings)
     async def get_settings(request: Request) -> AppSettings:
         _require(request, action="core:settings:read")
         config_store: ConfigStore = request.app.state.config_store
-        return await config_store.get_settings()
+        return public_settings(request, await config_store.get_settings())
 
     @app.patch("/api/settings/timezone", response_model=InstallationTimezone)
     async def set_installation_timezone(request: Request, value: InstallationTimezone) -> InstallationTimezone:
@@ -2617,8 +2609,13 @@ def create_app() -> FastAPI:
     async def put_settings(request: Request, settings: AppSettings) -> AppSettings:
         _require(request, action="core:settings:write")
         config_store: ConfigStore = request.app.state.config_store
+        manager = request.app.state.extensions
+        if any(manager.settings_are_private(identifier) for identifier in settings.extensions):
+            raise HTTPException(status_code=403, detail="Use the extension's configuration routes")
         current_settings = await config_store.get_settings()
         for extension_id in sorted(set(current_settings.extensions) | set(settings.extensions)):
+            if manager.settings_are_private(extension_id):
+                continue
             current_extension_settings = current_settings.extensions.get(extension_id, {})
             proposed_extension_settings = settings.extensions.get(extension_id, {})
             if current_extension_settings == proposed_extension_settings:
@@ -2629,11 +2626,11 @@ def create_app() -> FastAPI:
                 current_settings=current_extension_settings,
                 proposed_settings=proposed_extension_settings,
             )
-        saved = await config_store.replace_settings(settings)
+        saved = await config_store.replace_settings(settings, preserve_extension_settings=manager.settings_are_private)
         storage_manager = getattr(request.app.state, "pipeline_storage_manager", None)
         if isinstance(storage_manager, PipelineStorageManager):
             storage_manager.configure(storage_settings_from_core_settings(saved))
-        return saved
+        return public_settings(request, saved)
 
     @app.patch("/api/settings/extensions/{extension_id}", response_model=ExtensionSettingsResponse)
     async def patch_extension_settings(
@@ -2648,6 +2645,8 @@ def create_app() -> FastAPI:
             resource_selector=extension_id,
         )
         config_store: ConfigStore = request.app.state.config_store
+        if request.app.state.extensions.settings_are_private(extension_id):
+            raise HTTPException(status_code=403, detail="Use the extension's configuration routes")
         current_application_settings = await config_store.get_settings()
         current_extension_settings = dict(
             current_application_settings.extensions.get(extension_id, {})

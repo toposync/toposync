@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Literal
 import numpy as np
 
 from .capture_service import CameraCaptureRequest, navigation_capture_fps
+from .onvif.client import NORMALIZED_ZOOM_POSITION_SPACE
 from .onvif.reolink_cgi import ReolinkCgiClient
 from .ptz_controller import PtzControlError, PtzFailureCode, PtzFailureStage
 from .settings import (
@@ -56,6 +57,10 @@ class PanoramaCaptureError(RuntimeError):
                 self.ptz_failure_stage = PtzFailureStage.SERVICE_BOUNDARY.value
 
 
+class PresetOpticsRejected(PanoramaCaptureError):
+    """The preset was rejected before its movement could be dispatched."""
+
+
 def require_motion_automation(automation: dict[str, bool | None], camera: dict[str, Any]) -> None:
     if any(value is True for value in automation.values()):
         raise PanoramaCaptureError("external_automation_active")
@@ -72,6 +77,31 @@ def _finite(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _return_optics_match(saved: Any, observed: dict[str, Any]) -> bool:
+    if not isinstance(saved, dict):
+        return False
+    if ({key: value for key, value in saved.items() if key != "position"}
+            != {key: value for key, value in observed.items() if key != "position"}):
+        return False
+    expected = _finite(saved.get("position"))
+    actual = _finite(observed.get("position"))
+    if expected is None or actual is None:
+        return False
+    if observed.get("source") == "Reolink.GetZoomFocus":
+        minimum = _finite(observed.get("minimum"))
+        maximum = _finite(observed.get("maximum"))
+        if (minimum is None or maximum is None or not minimum < maximum
+                or not minimum <= expected <= maximum or not minimum <= actual <= maximum):
+            return False
+        # Native positions have no common unit across heads. Allow 1% of
+        # this device's range for repeatability, never a different range or channel.
+        return abs(actual - expected) <= (maximum - minimum) * 0.01
+    if (observed.get("source") == "ONVIF.GetStatus"
+            and observed.get("space") == NORMALIZED_ZOOM_POSITION_SPACE):
+        return 0 <= expected <= 1 and 0 <= actual <= 1 and abs(actual - expected) <= 1e-3
+    return actual == expected
 
 
 _MANAGED_RETURN_PRESET_NAME = re.compile(
@@ -1070,7 +1100,7 @@ class PanoramaCamera:
             return
         await self._guard()
         await self._verify_return_binding(saved)
-        if await self._return_optical_state() != saved["optical_state"]:
+        if not _return_optics_match(saved["optical_state"], await self._return_optical_state()):
             raise PanoramaCaptureError("return_optical_state_mismatch")
 
     async def return_to(self, saved: dict[str, Any]) -> dict[str, Any]:
@@ -1095,6 +1125,10 @@ class PanoramaCamera:
                 checks.append(asyncio.create_task(self.verify_return_optical_state(saved)))
             try:
                 await asyncio.gather(*checks)
+            except PanoramaCaptureError as error:
+                if error.code in {"return_optical_state_mismatch", "return_optical_state_unavailable"}:
+                    raise PresetOpticsRejected(error.code) from None
+                raise
             finally:
                 for check in checks:
                     if not check.done():

@@ -611,3 +611,49 @@ def test_static_panorama_uses_shared_decoder_and_releases_its_lease(tmp_path, mo
         assert active is None if decoder_failure else active["width"] == 32
         assert len(hub.acquire_calls) == len(hub.release_calls) == 1
         assert not service._leases
+
+
+@pytest.mark.parametrize("fail_replacement", [False, True])
+def test_capture_service_recovers_shared_reader_without_stale_consumer_restart(monkeypatch, fail_replacement):
+    from toposync_ext_cameras.processing.camera_hub import CameraHub
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    readers = []
+    class Reader(_Grabber):
+        def __init__(self, _url, *, target_fps, backend):
+            super().__init__(frame_ts=clock[0])
+            self.target_fps = target_fps
+            self.stopped = False
+            readers.append(self)
+        def start(self):
+            if fail_replacement and len(readers) == 2:
+                raise RuntimeError("replacement failed")
+            return self
+        def stop(self):
+            self.stopped = True
+        def metrics_snapshot(self):
+            return _Metrics(backend="ffmpeg", last_frame_ts=self.frame_ts)
+    async def scenario():
+        hub = CameraHub(frame_grabber_factory=Reader)
+        service = _service(hub=hub)
+        def request(owner):
+            return CameraCaptureRequest(owner_id=owner, camera_id="front", source_id="main", backend="ffmpeg")
+        first = await service.open(request("first"), PipelineRuntimeDependencies())
+        second = await service.open(request("second"), PipelineRuntimeDependencies())
+        assert len(readers) == 1
+        clock[0] += 60
+        frame = await service.get_latest(first.lease_id)
+        assert frame.released
+        if fail_replacement:
+            assert second.grabber.reader is readers[0]
+            assert readers[1].stopped
+            assert not readers[0].stopped
+        else:
+            assert second.grabber.reader is readers[1]
+            assert readers[0].stopped
+            current = await service.get_latest(second.lease_id)
+            assert current.fresh and not current.released
+            assert len(readers) == 2
+        await service.release(second.lease_id)
+        assert all(r.stopped for r in readers)
+    asyncio.run(scenario())

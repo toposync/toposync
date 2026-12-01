@@ -58,7 +58,7 @@ def test_target_displacement_uses_valid_same_position_geometry(case, scale):
     assert result < 2 < np.percentile(np.linalg.norm(displacement, axis=1), 95)
 
 
-@pytest.mark.parametrize("case", ["useful", "nearby", "behind", "minor_gain", "nan", "wrong_rotation", "unsupported"])
+@pytest.mark.parametrize("case", ["useful", "lost_view", "nearby", "behind", "minor_gain", "nan", "wrong_rotation", "unsupported"])
 def test_native_selection_shortens_geometry_without_motor_units(case):
     def rotation(degrees):
         angle = np.radians(degrees)
@@ -79,11 +79,11 @@ def test_native_selection_shortens_geometry_without_motor_units(case):
         target_reference=lambda ray: None if case == "unsupported" else {"id": "reference"},
     )
     diagnostic = {}
-    selected = select_native_reference(localizer, {"rotation_matrix": rotation(0)}, target, [record], diagnostics=diagnostic)
-    assert (selected is record) == (case == "useful")
-    assert diagnostic["reason"] == ("useful_native_approach" if case == "useful" else
+    selected = select_native_reference(localizer, None if case == "lost_view" else {"rotation_matrix": rotation(0)}, target, [record], diagnostics=diagnostic)
+    assert (selected is record) == (case in {"useful", "lost_view", "minor_gain"})
+    assert diagnostic["reason"] == ("useful_native_approach" if case in {"useful", "lost_view", "minor_gain"} else
         "target_reference_unavailable" if case == "unsupported" else "no_advantageous_reference")
-    if case in {"nearby", "behind", "minor_gain"}:
+    if case in {"nearby", "behind"}:
         assert diagnostic["insufficient_gain"] == 1
     if case in {"nan", "wrong_rotation"}:
         assert diagnostic["invalid_geometry"] == 1
@@ -175,7 +175,7 @@ def test_native_observation_keeps_session_guard_during_endpoint_recovery(transit
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("failure", [None, "budget", "campaign_budget", "old_frame", "moving", "optical_policy",
+@pytest.mark.parametrize("failure", [None, "budget", "campaign_budget", "old_frame", "aged_metadata", "moving", "optical_policy",
                                      "wrong_reference", "nan", "optics", "cancel", "unstable", "expired_once", "expired_always",
                                      "missed_transition", "missed_transition_stop", "missed_transition_localization",
                                      "missed_transition_optics", "missed_transition_frame", "missed_transition_cancel",
@@ -238,13 +238,18 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
             scanner._reference_window = AsyncMock(return_value=frame)
         destination = {"kind": destination_kind, "preserve_zoom": failure != "optical_policy",
                        "pan": .2, "tilt": .3}
-        if failure == "old_frame":
+        if failure in {"old_frame", "aged_metadata"}:
             frame["received_monotonic"] -= 2
+        if failure == "aged_metadata":
+            async def refresh():
+                frame["received_monotonic"] = time.monotonic()
+                return frame
+            scanner.refresh_stopped_frame.side_effect = refresh
         if failure == "moving":
             scanner.physical_state = "moving"
         if failure in {"optics", "missed_transition_optics"}:
             camera.verify_return_optical_state.side_effect = PanoramaCaptureError("return_optical_state_mismatch")
-        if failure and failure not in {"expired_once", "missed_transition"}:
+        if failure and failure not in {"expired_once", "missed_transition", "aged_metadata"}:
             with pytest.raises(asyncio.CancelledError if failure in {"cancel", "missed_transition_cancel"} else PanoramaCaptureError):
                 await navigator.approach_reference(destination, [0, 0, 1])
         else:
@@ -267,7 +272,7 @@ def test_native_approach_shares_budget_and_requires_observed_reference(failure, 
         if not rejected_before_dispatch:
             assert not navigator.response and not navigator.response_rotations
             assert not navigator.direction_response_samples
-        if failure and failure not in {"expired_once", "missed_transition"} and not rejected_before_dispatch:
+        if failure and failure not in {"expired_once", "missed_transition", "aged_metadata"} and not rejected_before_dispatch:
             assert navigator.trace[-1]["state"] == ("failed" if failure == "wrong_reference" else "pending")
         if failure == "wrong_reference":
             assert navigator.trace[-1]["native_measurement"]["center_error_pixels"] == 13
@@ -401,6 +406,14 @@ def test_native_intermediate_keeps_observed_offset_without_refining_its_centre(p
         assert result["state"] == "observed"
         assert result["purpose"] == purpose
         assert result["verified"] == result["arrival_verified"] == (purpose == "destination")
+        if purpose == "recall":
+            assert result["localization_status"] == "not_requested"
+            assert "measurement" not in result and result["refinement_commands"] == 0
+            navigator.locate.assert_not_awaited()
+            navigator._target_measurement.assert_not_awaited()
+            navigator.aim.assert_not_awaited()
+            camera.return_to.assert_awaited_once_with(destination)
+            return
         assert result["native_measurement"]["center_error_pixels"] == error
         assert result["native_rotation_matrix"] == np.eye(3).tolist()
         assert (located["rotation_matrix"] != result["native_rotation_matrix"]) is refined
@@ -5314,3 +5327,47 @@ def test_repeated_qualified_localization_renews_only_the_same_stopped_epoch(monk
     elif change in {'stale_before', 'stale_after', 'refresh_failure', 'cancelled', 'cancelled_before_control', 'cancelled_after_control'}:
         assert calls == [1]
     assert navigator.commands == int(change == 'command')
+
+@pytest.mark.parametrize('target_degrees,preset_degrees,expected', [
+    (3, 1.8, True), (3, .8, True), (3, .01, False), (3, -1, False), (.2, .19, False),
+])
+def test_native_selection_prefers_closer_preset_without_large_gain_threshold(target_degrees, preset_degrees, expected):
+    def rotation(degrees):
+        angle = np.radians(degrees)
+        return np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]])
+    localizer = SimpleNamespace(lens={'width': 960, 'height': 540, 'fx': 1000, 'fy': 1000,
+        'cx': 479.5, 'cy': 269.5, 'distortion': []}, target_reference=lambda ray: {'id': 'reference'})
+    record = {'ray': _rotation_basis(rotation(preset_degrees))[:, 2].tolist(), 'rotation_matrix': rotation(preset_degrees).tolist()}
+    target = _rotation_basis(rotation(target_degrees))[:, 2]
+    selected = select_native_reference(localizer, {'rotation_matrix': rotation(0)}, target, [record])
+    assert (selected is record) == expected
+    if expected:
+        worse = {'ray': _rotation_basis(rotation(-2))[:, 2].tolist(), 'rotation_matrix': rotation(-2).tolist()}
+        assert select_native_reference(localizer, {'rotation_matrix': rotation(0)}, target, [record, worse]) is record
+        assert select_native_reference(localizer, {'rotation_matrix': rotation(0)}, target, [worse, record]) is record
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_correction_plan_uses_gain_measured_in_requested_direction(direction):
+    navigator = VisualNavigator.__new__(VisualNavigator)
+    navigator.scanner = SimpleNamespace(capabilities={"velocity_supported": True})
+    navigator.pulse_limits = {"pan": 1.2}
+    navigator.response = {"pan": np.array([-.75, 0.])}
+    navigator.direction_responses = {("pan", direction): (.12, np.array([-.15, 0.]) * direction * .12)}
+    error = np.array([.11 * direction, .0])
+    axis, amount = navigator._correction_plan(["pan"], error, False)
+    expected = correction_step(np.array([[-.15], [0.]]), error, maximum=1.2, minimum=.05)[0]
+    assert axis == "pan"
+    assert amount == pytest.approx(expected)
+    assert amount * direction > 0
+    assert navigator.response["pan"] == pytest.approx([-.15, 0.])
+
+
+def test_correction_plan_rejects_direction_with_inconsistent_sign():
+    navigator = VisualNavigator.__new__(VisualNavigator)
+    navigator.scanner = SimpleNamespace(capabilities={"velocity_supported": True})
+    navigator.pulse_limits = {"pan": 1.2}
+    navigator.response = {"pan": np.array([-.75, 0.])}
+    navigator.direction_responses = {("pan", 1): (.12, np.array([.03, 0.]))}
+    with pytest.raises(PanoramaCaptureError, match="visual_control_resolution_unverified"):
+        navigator._correction_plan(["pan"], np.array([.11, 0.]), False)

@@ -1,5 +1,29 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Navegação independente do vídeo do navegador — 07/11/2026
+
+O vídeo apresentado no navegador orienta a sobreposição, mas não é pré-requisito
+para enviar um destino. O executor captura e observa a câmera sob seu próprio
+controle. Perda ou troca do transporte de reprodução não cancela essa observação;
+cancelamento explícito, troca de alvo, perda de posse e parada incerta continuam
+valendo. Uma localização anterior do navegador não autoriza pulsos mecânicos.
+
+O atalho de preset encerra com chamada nativa e parada observada, sem exigir
+localização visual nem fazer refinamento. Esse resultado não certifica alinhamento
+ou centralização. O clique livre continua exigindo geometria fresca para corrigir;
+quando a partida não pode ser localizada, uma referência nativa preparada pode
+recuperar a vista, antes de nova localização e ajuste. Ambiguidade visual não é
+convertida em autorização. Metadados demorados exigem renovar a observação parada,
+sem estender o prazo de validade da imagem anterior.
+
+A reprodução alternativa JSMpeg entrega seus quadros decodificados ao consumidor
+com identidade própria. A API anuncia a resolução efetiva desse transporte,
+calculada pelo mesmo redimensionamento do produtor; resolução divergente não
+qualifica o recorte óptico. A validação física noturna da Frente inclui presets,
+troca de destino e clique livre com refinamento. Chuva e reconhecimento insuficiente
+continuam limitando a sobreposição e a precisão visual; não representam aprovação
+de todos os pontos nem de cobertura panorâmica.
+
 ## Consumidores de pontos e interesse fixo — validação de software
 
 A panorâmica ao vivo e a atenção consomem o catálogo canônico de pontos preparados.
@@ -1977,3 +2001,30 @@ resposta reutilizável de operações anteriores; a candidata iniciou após rein
 Os ensaios físicos adicionais de preempção foram suspensos conforme o critério
 de parada do lote. Permanecem pendentes o aceite integral de retorno/preempção
 e a demonstração de economia em ocorrências naturais com sondagem.
+
+## Pausa de movimentos automáticos na panorâmica — 07/11/2026
+
+- A barra da câmera mostra o estado da automação e permite pausa temporária, retomada antecipada e pausa sem prazo. Abertura, zoom e arraste da panorâmica não suspendem movimentos.
+- Intenções manuais válidas suspendem movimentos automáticos no controlador do dispositivo; após parada confirmada inicia-se prazo de 120 segundos. Novos destinos renovam o prazo e conclusões antigas não alteram a suspensão atual.
+- Detecção permanece ativa. A retomada considera interesse ainda válido ou retorna ao repouso, respeitando falhas, manutenção e recuperação física pendente.
+- Suspensão e revisão persistem no servidor; contagem em execução usa relógio monotônico. O estado é compartilhado entre fontes do mesmo dispositivo e abas, com rejeição de ações desatualizadas.
+- Validação física e limites do ensaio ficam no registro externo da tarefa; testes virtuais não certificam chegada física sob chuva ou perda de localização.
+
+## Confiabilidade da atenção por eventos — 07/11/2026
+
+- Diagnósticos da navegação passam a ser arquivados por comando, com vínculo à referência, tempos de entrada, sondagem, aproximação e verificação disponíveis no traço existente. A rotação das oito operações recentes não elimina esses arquivos. Resultado anterior não certifica comando novo.
+- Ocupação por outro controlador adia a aquisição, sem disputar controle, consumir cota de movimentos ou entrar em falha permanente. Ao liberar, somente eventos ainda atuais são elegíveis. Falhas de transporte, parada e recuperação não recebem essa retomada automática.
+- O consumidor conserva a causa e os tempos da confirmação de parada. Perda explícita de observação na própria câmera durante aquisição de um destino fixo pode preservar interesse regional até o limite de estabilização; após chegada comprovada aplica-se a espera configurada. Isso não comprova presença do objeto nem reúne identificadores distintos. Saída pelas bordas, movimento observado e encerramento de origem ambíguo mantêm o comportamento anterior.
+- Etapa, tipo e código disponível da falha acompanham os registros de aquisição, retorno e chegada. Exceções sem código permanecem identificadas como desconhecidas.
+- Verificação virtual: 1.957 testes aprovados, incluindo disputa, expiração, preempção, pausa, prazo limitado e persistência além da rotação. O perfil continua pausado e o pipeline desativado. Esta alteração não foi carregada no servidor nem validada fisicamente; ganho de tempo e continuidade em ocorrências naturais permanecem pendentes.
+
+## Sondagem curta e retomada da atenção — 08/11/2026
+
+- Uma duração curta previamente medida pode ser reutilizada no sentido já escolhido pelo navegador, inclusive o sentido padrão quando não há votos suficientes para orientar a sondagem. O registro não escolhe sentido, não fornece ganho nem amplia capacidade; permanecem as restrições de idade, região, proximidade e duração.
+- O retorno inicial excedeu o prazo total de navegação durante identificação vertical. A recuperação posterior confirmou o repouso e a parada; os trajetos e estados iniciais são diferentes, portanto não constituem comparação de desempenho.
+- Correção carregada, atenção e pipeline da campanha retomados com as regras anteriores. A relação experimental pessoa–carro foi compilada e validada em replay; sua aplicação e a mudança do prazo total continuam pendentes de confirmação específica.
+- Passaram 1.068 testes direcionados e sete cenários de replay dos operadores. Ganho de tempo em sondagens, detecção natural da relação e cobertura integral permanecem sem comprovação. Evidências e estado corrente estão no diretório externo da campanha `ensaio-diurno-20261108/recuperacao-e-relacoes`.
+
+### 10/11/2026 — escolha da aproximação nativa
+
+A seleção compartilhada passa a preferir a referência nativa qualificada mais próxima do alvo sem exigir redução de 50% ou ganho de 2 graus. Mantém margem angular equivalente a um pixel de análise e evita recall quando a posição atual já está dentro da tolerância final. Parada, validade da referência e comprovação visual da chegada permanecem obrigatórias. Validação: 1226 testes de navegação/referências/atenção passaram; retorno físico observado com parada confirmada. O ganho de tempo em aproximações pequenas permanece em avaliação; isso não certifica cobertura da panorâmica.

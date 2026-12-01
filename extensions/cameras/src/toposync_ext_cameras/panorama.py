@@ -406,6 +406,19 @@ class PanoramaService:
     def _save(self, job: dict[str, Any]) -> None:
         job["updated_at"] = time.time()
         self._atomic(self.root / job["id"] / "job.json", job)
+        entries = job.get("_attention_entry_history") or []
+        if entries and entries[-1].get("command_id"):
+            entry = entries[-1]
+            command_id = entry["command_id"]
+            operation = {"entry": entry, "updated_at": job["updated_at"], "binding": {
+                key: job.get(key) for key in ("id", "revision", "camera_id", "source_id", "composition_id", "element_id")}}
+            for key, source in (("trace", "_attention_navigation_trace"), ("result", "_attention_navigation_result")):
+                value = job.get(source) or {}
+                if value.get("command_id") == command_id:
+                    operation[key] = value
+            # The eight-item UI history is not the audit trail; command ids are not paths.
+            filename = hashlib.sha256(command_id.encode()).hexdigest() + ".json"
+            self._atomic(self.root / job["id"] / "attention" / filename, operation)
 
     async def _public(
         self, job: dict[str, Any], *, pointer: dict[str, Any] | None = None
@@ -1604,6 +1617,7 @@ class PanoramaService:
     async def _visual_operation_with_pinned_reference(
         self, request: Request, job: dict[str, Any], target: dict[str, Any] | None,
         *, borrowed_control: dict | None = None, maximum_error_pixels: float = 12,
+        attention_command_id: str | None = None,
         qualification_home: dict[str, Any] | None = None,
         maximum_commands: int | None = None,
         command_reservation: Callable[[], dict | None] | None = None,
@@ -1617,7 +1631,7 @@ class PanoramaService:
         verify_return_only: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         from .panorama_scan import _Scan, _Stopped, _write_image, _return_match, _return_confirmed
-        from .panorama_capture import PanoramaCaptureError
+        from .panorama_capture import PanoramaCaptureError, PresetOpticsRejected
         from .panorama_navigation import VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current
         from .panorama_target_motion import TargetMotion
 
@@ -1906,7 +1920,17 @@ class PanoramaService:
                 else:
                     # A live target must remain on the continuously refreshed path.
                     if borrowed_control is not None and target_provider is None:
-                        await approach_native_reference(target["ray"])
+                        try:
+                            await approach_native_reference(target["ray"])
+                        except PresetOpticsRejected as error:
+                            await scanner._confirm_stop(reuse_accepted=True)
+                            scanner._check()
+                            if scanner.physical_state != "stopped":
+                                raise PanoramaCaptureError("stop_unconfirmed") from None
+                            scanner.checkpoint["navigation_native_selections"][-1].update(
+                                reason="preset_optics_rejected", fallback="visual_aim",
+                                rejection=error.code,
+                            )
                     # Leave one analysis pixel for the independent post-Stop measurement of stationary targets.
                     planning_error_pixels = (maximum_error_pixels if target_provider is not None else
                         min(maximum_error_pixels, max(3., maximum_error_pixels - 1.)))
@@ -2111,7 +2135,7 @@ class PanoramaService:
                         job["_attention_navigation_trace"] = {key: scanner.checkpoint.get(key, [])
                             for key in ("navigation_commands", "navigation_observation_timings", "navigation_target_observations", "navigation_motion_observations", "navigation_prediction_attempts", "navigation_response_reuse",
                                         "navigation_response_retention", "navigation_native_selections", "navigation_response_invalidations")}
-                        job["_attention_navigation_trace"].update(preparation=preparation,
+                        job["_attention_navigation_trace"].update(preparation=preparation, command_id=attention_command_id,
                             diagnostics=copy.deepcopy(scanner.checkpoint.get("diagnostics", {})),
                             final_arrival_observation=copy.deepcopy(scanner.checkpoint.get("final_arrival_observation")),
                             target_replans=scanner.checkpoint.get("navigation_target_replans", 0),
@@ -2942,6 +2966,7 @@ class PanoramaService:
 
             _, evidence = await self._visual_operation_with_pinned_reference(None, job, {"ray": ray},
                 borrowed_control={"lease_id": lease_id, "fence": fence}, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
+                attention_command_id=command_id,
                 **({"target_provider": current_ray, "target_observation_provider": current_observation} if follows_observation else {}),
                 **({"target_guard": guard_target} if target_provider is not None and not follows_observation else {}),
                 **({"following_observer": following_progress} if progress_observer is not None else {}),
@@ -3000,7 +3025,16 @@ class PanoramaService:
         else:
             if not references:
                 return None
-            departure = await navigator.locate()
+            departure_failure = None
+            try:
+                departure = await navigator.locate()
+            except PanoramaCaptureError as error:
+                if error.code not in {"panorama_frame_not_recent", "panorama_visual_localization_failed",
+                                      "panorama_visual_support_insufficient"}:
+                    raise
+                # A prepared native destination can recover a lost view; only
+                # fresh localization after that move may authorize refinement.
+                departure, departure_failure = None, error
             reference = select_direct_native_reference(navigator.localizer, ray, references, departure)
             reference_ray, purpose = ray, "destination"
             selection["reason"] = "qualified_native_destination"
@@ -3008,6 +3042,8 @@ class PanoramaService:
                 selection["reason"] = "no_advantageous_reference"
                 reference = select_native_reference(navigator.localizer, departure, ray, references, diagnostics=selection)
                 if reference is None:
+                    if departure_failure is not None:
+                        raise departure_failure
                     return None
                 reference_ray, purpose = reference["ray"], "approach"
         selection.update(point_id=reference.get("id"), purpose=purpose)

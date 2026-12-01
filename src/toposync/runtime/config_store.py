@@ -718,7 +718,13 @@ class ConfigStore:
         cfg = await self.get_config()
         return cfg.settings
 
-    async def replace_settings(self, settings: AppSettings) -> AppSettings:
+    async def get_extension_settings(self, extension_id: str) -> dict[str, Any]:
+        settings = await self.get_settings()
+        return copy.deepcopy(settings.extensions.get(extension_id, {}))
+
+    async def replace_settings(
+        self, settings: AppSettings, *, preserve_extension_settings: Callable[[str], bool] | None = None,
+    ) -> AppSettings:
         await self.load()
         async with self._lock:
             cfg = self._config or _default_config()
@@ -727,7 +733,11 @@ class ConfigStore:
                     extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
                 )
                 for extension_id, proposed in settings.extensions.items()
+                if preserve_extension_settings is None or not preserve_extension_settings(extension_id)
             }
+            if preserve_extension_settings is not None:
+                extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
+                                   if preserve_extension_settings(extension_id)})
             core = {key: value for key, value in settings.core.items() if key != "automatic"}
             if "automatic" in cfg.settings.core:
                 core["automatic"] = cfg.settings.core["automatic"]

@@ -842,17 +842,38 @@ class IdentityStore:
     def occurrence_summary(self, occurrence_id: str, *, authorize_cameras: Callable[[set[str]], None]) -> dict | None:
         """Read the name and its camera permissions from the same SQLite snapshot."""
         with self._transaction(immediate=False) as connection:
-            decision = self.decision(occurrence_id)
-            if decision is None:
-                return None
-            row = connection.execute("SELECT camera_id,closed FROM occurrence WHERE id=?", (occurrence_id,)).fetchone()
-            authorize_cameras({row["camera_id"]})
-            name = None
-            if decision.identity_id:
-                authorize_cameras(self.camera_ids(identity_id=decision.identity_id))
-                identity = self._identity(connection, decision.identity_id)
-                name = self._open(identity["name"])
-            return {"name": name, "closed": bool(row["closed"])}
+            item = self._summary_member(connection, occurrence_id, authorize_cameras)
+            return {"name": item["name"], "closed": item["closed"]} if item else None
+
+    def _summary_member(self, connection, occurrence_id, authorize_cameras):
+        decision = self.decision(occurrence_id)
+        if decision is None:
+            return None
+        row = connection.execute("SELECT camera_id,species,closed FROM occurrence WHERE id=?", (occurrence_id,)).fetchone()
+        authorize_cameras({row["camera_id"]})
+        name = None
+        if decision.identity_id:
+            authorize_cameras(self.camera_ids(identity_id=decision.identity_id))
+            name = self._open(self._identity(connection, decision.identity_id)["name"])
+        return {"name": name, "closed": bool(row["closed"]), "camera_id": row["camera_id"], "species": row["species"], "status": decision.status}
+
+    def group_summary(self, members: dict[str, str], camera_id: str, *, authorize_cameras: Callable[[set[str]], None]) -> dict | None:
+        names = []
+        remaining: dict[str, int] = {}
+        closed = True
+        with self._transaction(immediate=False) as connection:
+            for occurrence_id, species in members.items():
+                item = self._summary_member(connection, occurrence_id, authorize_cameras)
+                if item is None or item["species"] != species or item["camera_id"] != camera_id:
+                    return None
+                closed = closed and item["closed"]
+                if item["name"]:
+                    names.append(item["name"])
+                elif item["status"] in {"suggested", "unknown"}:
+                    remaining[species] = remaining.get(species, 0) + 1
+                else:
+                    return None
+        return {"names": names, "remaining": remaining, "closed": closed}
 
     def occurrence_details(self, occurrence_id: str) -> dict | None:
         with self._lock:

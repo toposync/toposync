@@ -186,6 +186,12 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
     for index in range(105):
         gallery.observe(sample(f"secret-{index}", "secret"), policy)
     gallery.close()
+    grouped, _ = client.app.state.notifications.store.upsert(type="event", title="Public group", payload={
+        "access_scope": {"complete": True, "camera_ids": ["public"], "area_ids": []},
+        "data": {"camera_id": "public", "subject": {"type": "group_event", "members": [
+            {"recognition_occurrence_id": "public-visit", "category": "person"}]}}})
+    group_path = f"/api/vision/identities/notifications/{grouped.id}/group-summary"
+    assert client.get(group_path).json()["names"] == ["Private identity"]
     user = client.post(
         "/api/access/users",
         json={
@@ -213,6 +219,9 @@ def test_restricted_user_cannot_correlate_identity_across_private_camera(client)
         ).status_code
         == 200
     )
+    concealed = client.get(group_path)
+    assert concealed.status_code == 404
+    assert "Private identity" not in concealed.text
     assert client.get("/api/vision/identities").json()["identities"] == []
     assert client.get("/api/vision/identities").json()["permissions"] == {
         "curate": False,
@@ -696,6 +705,34 @@ def _history_fixture(client):
         store.upsert(type="event", title="Pessoa grupo inválido", payload={"data": {
             "camera_id": "camera", "subject": {"type": "group_event", "members": members}}})
     return gallery, identity, single, group
+
+
+def test_group_summary_checks_every_member_and_returns_only_card_data(client):
+    from test_identity_store import evidence, policy
+
+    gallery, _, _, _ = _history_fixture(client)
+    try:
+        gallery.observe(evidence("stranger", vector=[0, 1] + [0] * 14), policy())
+        gallery.close_occurrence("stranger")
+        gallery.close_occurrence("enrollment")
+    finally:
+        gallery.close()
+    member = {"recognition_occurrence_id": "enrollment", "category": "person"}
+    stranger = {**member, "recognition_occurrence_id": "stranger"}
+    def url(members, camera="camera", **subject_fields):
+        record, _ = client.app.state.notifications.store.upsert(type="event", title="Group", payload={
+            "data": {"camera_id": camera, "subject": {"type": "group_event", "members": members, **subject_fields}}})
+        return f"/api/vision/identities/notifications/{record.id}/group-summary"
+    path = url([member, member, stranger])
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.json() == {"closed": True, "names": ["Ana"], "remaining": {"person": 1}}
+    assert response.headers["cache-control"] == "private, no-store"
+    for invalid in [url([member], "other"), url([member, {**stranger, "category": "dog"}]),
+                    url([member, {"category": "person"}]), url([member], category_summary={"member_count": 3})]:
+        assert client.get(invalid).status_code == 404
+    client.post("/api/auth/logout")
+    assert client.get(path).status_code == 401
 
 
 def test_identity_notification_retrieval_scopes_before_limit_and_optional_ai_fallback(client):

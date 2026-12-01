@@ -33,6 +33,10 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   await editor.getByRole("radio", { name: "Nina" }).check();
   await expect(save).toBeEnabled();
   await editor.getByRole("searchbox").fill("outra gata");
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(editor.getByRole("searchbox")).toHaveValue("outra gata");
   await expect(editor.getByRole("radio", { name: "Nina" })).toHaveCount(0);
   await expect(save).toBeDisabled();
   let submissions = 0;
@@ -76,7 +80,8 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   expect(values.reference_observation_ids).toEqual(["first"]);
   await expect(editor.getByRole("alert")).toBeVisible();
   await editor.getByRole("button", { name: "Cancelar" }).click();
-  await gallery.getByRole("checkbox", { name: "Selecionar as 2 fotos exibidas do grupo 1", exact: true }).check();
+  await expect(gallery.getByRole("button", { name: "Identificar ou mover seleção" })).toBeFocused();
+  await expect(gallery.getByRole("checkbox", { name: "Selecionar as 2 fotos exibidas do grupo 1", exact: true })).toBeChecked();
   const refresh = gallery.getByRole("button", { name: "Atualizar", exact: true });
   await refresh.click();
   await expect(refresh).toBeEnabled();
@@ -290,4 +295,31 @@ test("photo comparison follows the selected profile and only the retained draft 
   await expect(figures).toHaveCount(0);
   await expect(form.getByRole("textbox", { name: "Nome", exact: true })).toBeVisible();
   expect(requests).toBe(0);
+});
+
+test("gallery masks previous access while a restored page is revalidated", async ({ page, isMobile }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  let revoked = false;
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/vision/identities", async route => {
+    if (revoked) {
+      await pending;
+      return route.fulfill({ status: 403, json: { detail: "revoked" } });
+    }
+    return route.fulfill({ json: { revision: 1, permissions: { curate: true, history: true },
+      identities: [{ id: "private", name: "Nome reservado", species: "cat", references: 0, occurrences: 1 }] } });
+  });
+  const gallery = await openGallery(page, isMobile);
+  await expect(gallery.getByText("Nome reservado")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await expect(page.getByText("Nome reservado")).toHaveCount(0);
+  revoked = true;
+  const request = page.waitForRequest(r => new URL(r.url()).pathname.endsWith("/vision/identities"));
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await request;
+  await expect(page.getByText("Nome reservado")).toHaveCount(0);
+  release();
+  await expect(gallery.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("Nome reservado")).toHaveCount(0);
 });

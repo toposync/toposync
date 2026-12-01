@@ -502,6 +502,50 @@ def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
         ]
         return page
 
+    @router.get("/notifications/{notification_id}/group-summary")
+    def group_summary(request: Request, response: Response, notification_id: Identifier):
+        from toposync.runtime.notifications.access import NotificationAccess
+
+        _authorize(request)
+        access = NotificationAccess(request)
+        access.principal()
+        record = request.app.state.notifications.store.get(notification_id, read_filter=access)
+        missing = HTTPException(404, "Group summary unavailable", headers={"Cache-Control": "private, no-store"})
+        if record is None:
+            raise missing
+        payload = record.payload
+        data = payload.get("data")
+        subject = data.get("subject", payload.get("subject")) if isinstance(data, dict) else payload.get("subject")
+        rows = subject.get("members") if isinstance(subject, dict) and subject.get("type") == "group_event" else None
+        if not isinstance(rows, list) or not 0 < len(rows) <= 128:
+            raise missing
+        declared = subject.get("category_summary")
+        if declared is not None and (not isinstance(declared, dict) or declared.get("member_count") != len(rows)):
+            raise missing
+        members = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise missing
+            key, species = row.get("recognition_occurrence_id"), row.get("category")
+            if not isinstance(key, str) or not 0 < len(key) <= 512 or species not in ("person", "cat", "dog"):
+                raise missing
+            if members.setdefault(key, species) != species:
+                raise missing
+        camera_id = data.get("camera_id", payload.get("camera_id")) if isinstance(data, dict) else payload.get("camera_id")
+        if not isinstance(camera_id, str) or not camera_id:
+            raise missing
+        try:
+            summary = store().group_summary(members, camera_id, authorize_cameras=lambda cameras: _authorize(request, cameras=cameras))
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise missing from exc
+            raise
+        current = request.app.state.notifications.store.get(notification_id, read_filter=access)
+        if summary is None or current is None or current.updated_at != record.updated_at:
+            raise missing
+        response.headers["Cache-Control"] = "private, no-store"
+        return summary
+
     @router.get("/occurrences/{occurrence_id}/summary")
     def occurrence_summary(request: Request, response: Response, occurrence_id: str):
         _authorize(request)

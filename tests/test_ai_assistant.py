@@ -94,7 +94,10 @@ def test_assistant_validates_existing_operator_and_reference_changes():
         validate_proposal(before, {"graph": {**graph, "nodes": [{**graph["nodes"][0], "config": {"frames": "invalid"}}]}}, compiler)
 
 
-def test_local_history_text_uses_direct_transport(monkeypatch):
+def test_local_history_text_uses_direct_transport(monkeypatch, tmp_path):
+    import ssl
+    from pathlib import Path
+    import certifi
     import httpx
     from toposync_ext_ai.providers import OllamaProvider
     from toposync_ext_ai.settings import AiProfileConfig, AiProviderConfig
@@ -111,8 +114,17 @@ def test_local_history_text_uses_direct_transport(monkeypatch):
 
     original = httpx.AsyncClient
 
+    bundle = Path(certifi.where()).read_text()
+    start = bundle.index("-----BEGIN CERTIFICATE-----")
+    end = bundle.index("-----END CERTIFICATE-----", start) + len("-----END CERTIFICATE-----")
+    authority = tmp_path / "authority.pem"
+    authority.write_text(bundle[start:end] + "\n")
+    monkeypatch.setenv("SSL_CERT_FILE", str(authority))
+    expected = ssl.create_default_context(cafile=str(authority)).get_ca_certs(binary_form=True)
+
     def direct_client(**options):
         assert options.get("trust_env") is False
+        assert options["verify"].get_ca_certs(binary_form=True) == expected
         return original(**options, transport=httpx.MockTransport(respond))
 
     monkeypatch.setattr(httpx, "AsyncClient", direct_client)

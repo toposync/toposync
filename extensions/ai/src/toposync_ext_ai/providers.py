@@ -586,6 +586,9 @@ class OllamaProvider:
         base_url = self._provider.host.rstrip("/")
         timeout = httpx.Timeout(float(self._profile.timeout_seconds), connect=5.0)
         options = {"transport": BoundedVisualTransport()} if response_schema is not None else {}
+        if not trust_env:
+            # Direct connections still use the administrator's certificate authorities.
+            options["verify"] = httpx.create_ssl_context()
         async with httpx.AsyncClient(timeout=timeout, trust_env=trust_env, **options) as client:
             version_response = await client.get(f"{base_url}/api/version")
             version_response.raise_for_status()

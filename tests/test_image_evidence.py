@@ -126,3 +126,11 @@ def test_attention_retains_pair_evidence_within_existing_limit():
     preserved = AttentionIntent._bounded_event_evidence(evidence)
     assert preserved["matched_members"] == evidence["matched_members"]
     assert preserved["distance_quality"] == "unknown"
+
+
+def test_unannotated_image_preserves_source_without_claiming_geometry():
+    packet = Packet.create(stream_id="stream", payload={"camera_id": "a", "camera_source_id": "b"})
+    artifact = Artifact("main", object())
+    evidence = stored_image_evidence(packet, artifact)
+    assert evidence == {"annotations": [], "image_size": None, "origin": {"camera_id": "a", "source_id": "b"}}
+    assert stored_image_evidence(packet, replace(artifact, private=True)) is None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 import uuid
@@ -437,6 +438,25 @@ class VisionDetectRuntime(TransformOperatorRuntime):
                 manifest=manifest,
                 selected_artifact_name=artifact_name,
             )
+            # Trusted observers see only the analyzed input, never skipped or private frames.
+            services = self._dependencies.services
+            if services and not packet.artifacts[artifact_name].private and not inference_packet.artifacts[artifact_name].private:
+                for observer in services.list_ids("vision.analysis.observer."):
+                    try:
+                        await services.call(
+                            observer, frame=frame, artifact_name=artifact_name,
+                            camera_id=packet.payload.get("camera_id"),
+                            source_id=packet.payload.get("camera_source_id"),
+                            frame_ts=packet.payload.get("frame_ts"),
+                            geometry=inference_packet.artifacts[artifact_name].metadata.get("image_geometry"),
+                            region_limited=self._parsed.use_image_region,
+                            geometry_safe=packet.metadata.get("ptz_geometry_safe", True),
+                            detection_count=len(detections),
+                        )
+                    except Exception:
+                        logging.getLogger(__name__).warning("Analysis observer failed: %s", observer)
+                if self._shutting_down:
+                    return []
         else:
             inspect = getattr(context, "inspect", None)
             if callable(inspect):

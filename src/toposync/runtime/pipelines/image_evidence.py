@@ -7,7 +7,16 @@ from .image_geometry import geometry_matrix, source_pixels
 
 
 def stored_image_evidence(packet, artifact) -> dict | None:
+    if artifact.private:
+        return None
+    camera = packet.payload.get("camera_id")
+    source = packet.payload.get("camera_source_id")
+    origin = None
+    if all(isinstance(value, str) and 0 < len(value) <= 256 for value in (camera, source)):
+        origin = {"camera_id": camera, "source_id": source}
     raw = packet.payload.get("image_evidence")
+    if raw is None and origin:
+        raw = {"annotations": []}
     if not isinstance(raw, dict):
         return None
     try:
@@ -73,4 +82,7 @@ def stored_image_evidence(packet, artifact) -> dict | None:
             item["overlay_status"] = "matched"
         except (ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError):
             continue
+    result.pop("origin", None)
+    if origin:
+        result["origin"] = origin
     return deepcopy(result)

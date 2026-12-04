@@ -193,6 +193,8 @@ export type NotificationDetailPanel = {
 };
 
 export type SettingsPanel = {
+  /** Optional independent settings, saved by the extension outside the activity draft. */
+  renderAutomaticSettings?: () => import("react").ReactNode;
   id: string;
   managesOwnPersistence?: boolean;
   pipelineAssistant?: boolean;

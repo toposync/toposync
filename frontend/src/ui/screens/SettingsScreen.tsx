@@ -572,7 +572,15 @@ export function SettingsScreen({
     const automaticEntry: SettingsEntry = {
       kind: "core", id: AUTOMATIC_PANEL_ID, icon: "wand-magic-sparkles",
       title: automaticText(locale, "title"), desc: automaticText(locale, "description"),
-      render: () => <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />,
+      render: () => <>
+        {orderedPanels.filter(panel => panel.renderAutomaticSettings).map(panel => (
+          <details key={panel.id}>
+            <summary>{resolveLocalizedString(panel.name)}</summary>
+            {panel.renderAutomaticSettings?.()}
+          </details>
+        ))}
+        <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />
+      </>,
     };
     return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, viewEntry, ...otherExtEntries, extensionsEntry];
   }, [

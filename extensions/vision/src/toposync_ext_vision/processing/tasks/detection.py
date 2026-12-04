@@ -452,6 +452,8 @@ class VisionDetectRuntime(TransformOperatorRuntime):
                             region_limited=self._parsed.use_image_region,
                             geometry_safe=packet.metadata.get("ptz_geometry_safe", True),
                             detection_count=len(detections),
+                            **({"objects": tuple((item.label, tuple(item.bbox01)) for item in detections)}
+                               if observer.startswith("vision.analysis.observer.objects.") else {}),
                         )
                     except Exception:
                         logging.getLogger(__name__).warning("Analysis observer failed: %s", observer)

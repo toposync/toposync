@@ -804,6 +804,8 @@ def test_analysis_observer_excludes_skipped_and_private_frames():
     async def scenario():
         calls = []
         services = ServiceRegistry()
+        detailed = []
+        services.register("vision.analysis.observer.objects.test", lambda **result: detailed.append(result))
         services.register("vision.analysis.observer.test", lambda **result: calls.append(result))
 
         class Backend:
@@ -822,5 +824,7 @@ def test_analysis_observer_excludes_skipped_and_private_frames():
                 "main": Artifact("main", object(), private=private, mime_type="image/raw")})
             await runtime.process_packet(packet, _Context())
         assert [call["detection_count"] for call in calls] == [0]
+        assert "objects" not in calls[0]
+        assert [call["objects"] for call in detailed] == [()]
 
     asyncio.run(scenario())

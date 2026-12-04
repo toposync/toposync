@@ -134,3 +134,14 @@ def test_unannotated_image_preserves_source_without_claiming_geometry():
     evidence = stored_image_evidence(packet, artifact)
     assert evidence == {"annotations": [], "image_size": None, "origin": {"camera_id": "a", "source_id": "b"}}
     assert stored_image_evidence(packet, replace(artifact, private=True)) is None
+
+
+def test_crop_origin_requires_matching_public_parent():
+    packet, parent = evidence_packet()
+    capture = parent.metadata["image_geometry"]["capture_evidence"]
+    packet = replace(packet, payload={"camera_id":"a","camera_source_id":"b","capture_evidence":capture},
+                     artifacts={"main": parent})
+    crop = Artifact("part", np.zeros((50,50,3)), metadata={"source_artifact_name":"main","bbox01":[0,0,.5,.5]})
+    assert stored_image_evidence(packet,crop)["source_crop"]["sequence"] == 1
+    assert "source_crop" not in stored_image_evidence(packet,replace(crop,data=parent.data))
+    assert "source_crop" not in stored_image_evidence(replace(packet,artifacts={"main":replace(parent,private=True)}),crop)

@@ -6,6 +6,53 @@ import json
 from .image_geometry import geometry_matrix, source_pixels
 
 
+def _source_crop(packet, artifact):
+    """Only describe unscaled crops from a known, untransformed source."""
+    meta = artifact.metadata
+    name = meta.get("source_artifact_name")
+    parent = packet.artifacts.get(name) if isinstance(name, str) else None
+    if parent is None or parent is artifact or parent.private:
+        return None
+    box = meta.get("bbox01")
+    if (
+        not isinstance(box, list)
+        or len(box) != 4
+        or not all(type(v) in (int, float) and 0 <= v <= 1 for v in box)
+    ):
+        return None
+    geometry = parent.metadata.get("image_geometry") or {}
+    evidence = packet.payload.get("capture_evidence")
+    shape = getattr(parent.data, "shape", ())
+    if (
+        len(shape) < 2
+        or not isinstance(evidence, dict)
+        or geometry.get("capture_evidence") != evidence
+        or geometry.get("source_size") != [shape[1], shape[0]]
+        or geometry.get("image_size") != geometry["source_size"]
+        or geometry.get("valid_domains")
+        or geometry.get("to_source") != [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    ):
+        return None
+    height, width = round((box[3] - box[1]) * shape[0]), round((box[2] - box[0]) * shape[1])
+    if min(width, height) <= 0 or tuple(getattr(artifact.data, "shape", ())[:2]) != (height, width):
+        return None
+    instance = evidence.get("capture_instance")
+    if (
+        not isinstance(instance, str)
+        or not 0 < len(instance) <= 256
+        or any(
+            type(evidence.get(k)) is not int or evidence[k] < 0 for k in ("generation", "sequence")
+        )
+    ):
+        return None
+    return {
+        "bbox01": box,
+        "capture_instance": instance,
+        "generation": evidence["generation"],
+        "sequence": evidence["sequence"],
+    }
+
+
 def stored_image_evidence(packet, artifact) -> dict | None:
     if artifact.private:
         return None
@@ -82,7 +129,10 @@ def stored_image_evidence(packet, artifact) -> dict | None:
             item["overlay_status"] = "matched"
         except (ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError):
             continue
+    result.pop("source_crop", None)
     result.pop("origin", None)
     if origin:
         result["origin"] = origin
+        if crop := _source_crop(packet, artifact):
+            result["source_crop"] = crop
     return deepcopy(result)

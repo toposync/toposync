@@ -522,6 +522,18 @@ class DebugStdoutRuntime(TransformOperatorRuntime):
             await _write_bytes(path, blob, overwrite=False)
             written.append({"source": source, "path": str(path)})
 
+        services = getattr(self._dependencies, "services", None)
+        if services:
+            for observer in services.list_ids("pipeline.images.written."):
+                try:
+                    await services.call(
+                        observer, camera_id=camera_id, source_id=packet.payload.get("camera_source_id"),
+                        timestamp=ts_ms / 1000, pipeline=pipeline_name, node=node_id,
+                        images=tuple((item["source"], item["path"]) for item in written if "path" in item),
+                    )
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning("Image observer failed: %s", observer)
         return written
 
     async def _ensure_root_dir(self) -> Path:

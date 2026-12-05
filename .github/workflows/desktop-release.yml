@@ -77,6 +77,15 @@ jobs:
           & $python -I -B desktop/tests/roundtrip.py
           if ($LASTEXITCODE) { exit 1 }
           & $python -I -B desktop/tests/instance.py
+          if ($LASTEXITCODE) { exit 1 }
+          if ($env:CHANNEL -eq "Preview") {
+            $stable = Join-Path $env:RUNNER_TEMP 'stable'
+            python desktop/install/build.py windows $stable
+            if ($LASTEXITCODE) { exit 1 }
+            python desktop/install/finish.py $stable
+            if ($LASTEXITCODE) { exit 1 }
+            & $python -I -B desktop/tests/channels.py "$stable\python\python.exe"
+          }
           exit $LASTEXITCODE
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxkbcommon-x11-0

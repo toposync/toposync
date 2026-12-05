@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
 )
 
-VERSION = "0.1.0"
+from .identity import CHANNEL, HOST, PORT, SUMMARY, TITLE, PREVIEW
 
 
 def tr(en, pt):
@@ -30,18 +30,20 @@ def tr(en, pt):
 
 def profile():
     if sys.platform == "win32":
-        return Path(os.environ["LOCALAPPDATA"]) / "Toposync/Desktop"
+        return Path(os.environ["LOCALAPPDATA"]) / f"Toposync/{CHANNEL}"
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Toposync/Desktop"
+        return Path.home() / f"Library/Application Support/Toposync/{CHANNEL}"
     base = Path(os.environ.get("XDG_DATA_HOME", ""))
-    return (base if base.is_absolute() else Path.home() / ".local/share") / "toposync/desktop"
+    return (
+        base if base.is_absolute() else Path.home() / ".local/share"
+    ) / f"toposync/{CHANNEL.lower()}"
 
 
 def ready(port):
     for path in ("/api/health", "/"):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.3)
         try:
-            connection.request("GET", path)
+            connection.request("GET", path, headers={"Host": f"{HOST}:{port}"})
             response = connection.getresponse()
             if response.status != 200 or not response.read(1):
                 return False
@@ -56,14 +58,14 @@ class Controller(QWidget):
     def __init__(self, root):
         super().__init__()
         self.root = root
-        self.port = 8000
+        self.port = PORT
         try:
             saved = int((root / "port").read_text())
             if 1024 <= saved <= 65535:
                 self.port = saved
         except (ValueError, OSError):
             pass
-        self.setWindowTitle("Toposync")
+        self.setWindowTitle(TITLE)
         self.icon = QIcon(str(Path(__file__).with_name("icon.png")))
         self.setWindowIcon(self.icon)
         layout = QVBoxLayout(self)
@@ -76,6 +78,7 @@ class Controller(QWidget):
         self.head.setEnabled(False)
         for label, action in [
             (tr("Open Toposync", "Abrir Toposync"), self.open),
+            (tr("About", "Sobre"), self.about),
             (tr("Copy diagnostics", "Copiar diagnóstico"), self.report),
             (tr("Quit Toposync", "Encerrar Toposync"), self.stop),
         ]:
@@ -108,8 +111,8 @@ class Controller(QWidget):
         self.phase = name
         self.ticks = 0
         self.status.setText(message)
-        self.head.setText(message.split(".")[0])
-        self.tray.setToolTip("Toposync · " + message)
+        self.head.setText(TITLE + " · " + message.split(".")[0])
+        self.tray.setToolTip(TITLE + " · " + message)
 
     def start(self):
         self.marker = False
@@ -172,7 +175,7 @@ class Controller(QWidget):
 
     def open(self):
         if self.phase == "active" and self.process.state() == QProcess.Running:
-            url = f"http://127.0.0.1:{self.port}/"
+            url = f"http://{HOST}:{self.port}/"
             if not QDesktopServices.openUrl(QUrl(url)):
                 QInputDialog.getText(
                     self, "Toposync", tr("Copy address", "Copie o endereço"), text=url
@@ -212,6 +215,11 @@ class Controller(QWidget):
             return
         self.code = code
         message = {
+            25: tr("Invalid local address.", "Endereço local inválido."),
+            26: tr(
+                "Check backup space and installed version.",
+                "Confira o espaço para backup e a versão instalada.",
+            ),
             21: tr("Profile busy.", "Perfil em uso."),
             22: tr("Port unavailable.", "Porta indisponível."),
         }.get(code, tr("Server stopped.", "Servidor parado."))
@@ -230,8 +238,17 @@ class Controller(QWidget):
         if error == QProcess.FailedToStart:
             self.finished(24)
 
+    def about(self):
+        details = SUMMARY
+        if PREVIEW:
+            details += "\n" + tr(
+                "Streaming and AI start disabled. Enable in Settings.",
+                "Streaming e IA começam desativados. Ative em Configurações.",
+            )
+        QMessageBox.information(self, TITLE, details)
+
     def report(self):
-        summary = f"Toposync Desktop {VERSION} / 0.11.0\n{sys.platform} {platform.machine()}\n{self.phase} ({self.code})"
+        summary = f"{SUMMARY}\n{sys.platform} {platform.machine()}\n{self.phase} ({self.code})"
         if (
             QMessageBox.question(self, "Toposync", summary + "\n" + tr("Copy?", "Copiar?"))
             == QMessageBox.Yes

@@ -31,6 +31,7 @@ async function run() {
   let browser,child,childExit;
   try {
     await checkWorker();
+    async function start() {
     child=spawn(process.argv[2],["-I","-B","-m","toposync_desktop.server_child",root,"38993"],{env,stdio:["pipe","pipe","inherit"]});
     childExit=once(child,"exit");
     const lines=require("node:readline").createInterface({input:child.stdout});
@@ -39,8 +40,10 @@ async function run() {
       if(line==="DESKTOP_READY"){ready=true;break;}
     }
     assert(ready);
+    }
+    await start();
     browser=await chromium.launch({channel:"chrome"});
-    const page=await browser.newPage({baseURL:"http://127.0.0.1:38993"});
+    const page=await browser.newPage({baseURL:process.argv[3]==="preview" ? "http://localhost:38993":"http://127.0.0.1:38993"});
     await page.addInitScript(()=>localStorage.setItem("toposync.locale","en"));
     await page.goto("/");
     await page.locator('input[type=password]').first().waitFor();
@@ -50,6 +53,31 @@ async function run() {
     for(const label of [/^Wall\b/,/^3D model\b/,/^Camera\b/])
       await page.getByRole("button",{name:label}).first().waitFor();
     await checkWorker();
+    await page.getByRole("button",{name:/^Rectangular room/}).first().click();
+    await page.waitForTimeout(1000); await page.mouse.move(570,300); await page.mouse.down();
+    await page.mouse.move(810,480,{steps:12});
+    await page.mouse.up(); await page.mouse.click(810,480);
+    await page.getByRole("button",{name:"Close",exact:true}).last().click();
+    const composition = async () => (await page.request.get("/api/composition")).json();
+    let saved;
+    for(let i=0;i<50;i++){
+      saved=await composition();
+      if(saved.elements.filter(e=>e.type.endsWith(".wall")).length===4) break;
+      await page.waitForTimeout(100);
+    }
+    assert.equal(saved.elements.filter(e=>e.type.endsWith(".wall")).length,4);
+    await page.getByRole("button",{name:"Back",exact:true}).click();
+    await page.locator("canvas").first().waitFor();
+    child.stdin.end();
+    assert.equal((await childExit)[0],0);
+    await start();
+    await page.reload();
+    await page.getByRole("button",{name:"Edit",exact:true}).waitFor();
+    assert.deepEqual((await composition()).elements,saved.elements);
+    if(process.env.DESKTOP_SCREENSHOT) {
+      await page.waitForTimeout(1000);
+      await page.screenshot({path:process.env.DESKTOP_SCREENSHOT});
+    }
     child.stdin.end();
     assert.equal((await childExit)[0],0);
     await checkWorker();

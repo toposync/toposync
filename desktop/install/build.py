@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-platform, destination = sys.argv[1:]
+platform, destination, *common = sys.argv[1:]
 dest = Path(destination).resolve()
 dest.mkdir()
 url, digest = json.loads((here / "python.json").read_text())[platform]
@@ -29,6 +29,12 @@ site = (
 target = dict(
     windows="x86_64-pc-windows-msvc", linux="x86_64-manylinux_2_39", mac="aarch64-apple-darwin"
 )[platform]
+if common:
+    from native import install
+
+    (site / "toposync_desktop").mkdir(parents=True)
+    install(Path(common[0]).resolve(), platform, target, dest, site)
+    sys.exit()
 subprocess.run(
     [
         "uv",

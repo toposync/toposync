@@ -25,13 +25,16 @@ def until(test):
     print(round(time.monotonic() - start, 2), flush=True)
 
 
+from toposync_desktop.identity import HOST, PREVIEW
+
+
 def request(path, body=None):
     c = http.client.HTTPConnection("127.0.0.1", w.port, timeout=10)
     c.request(
         "GET" if body is None else "POST",
         path,
         json.dumps(body) if body else None,
-        {"Content-Type": "application/json"},
+        {"Host": f"{HOST}:{w.port}", "Content-Type": "application/json"},
     )
     r = c.getresponse()
     data = r.read()
@@ -58,6 +61,11 @@ with (
         until(lambda: w.phase != "starting")
         assert w.phase == "active", w.code
         assert w.isVisible() != w.tray.isSystemTrayAvailable()
+        if PREVIEW:
+            c = http.client.HTTPConnection("127.0.0.1", w.port)
+            c.request("GET", "/api/health")
+            assert c.getresponse().status == 403
+            c.close()
         status, data = request("/api/auth/status")
         assert status == 200 and data["requires_setup"] == initial
         account = dict(username="tester", password="Pilot-Password-219!", display_name="Tester")

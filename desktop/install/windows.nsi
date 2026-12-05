@@ -1,13 +1,17 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
-Name "Toposync Desktop"
+!include "${PAYLOAD}/channel.nsh"
+!if "${CHANNEL}" != "${EXPECTED_CHANNEL}"
+!error "Desktop channel mismatch"
+!endif
+Name "Toposync ${CHANNEL}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 SetCompressor /SOLID zlib
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ToposyncDesktop"
-!define ROOT "$LOCALAPPDATA\Programs\ToposyncDesktop"
-!define LINK "$SMPROGRAMS\Toposync Desktop.lnk"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Toposync${CHANNEL}"
+!define ROOT "$LOCALAPPDATA\Programs\Toposync${CHANNEL}"
+!define LINK "$SMPROGRAMS\Toposync ${CHANNEL}.lnk"
 !define MUI_ICON "${PAYLOAD}\icon.ico"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -18,8 +22,8 @@ SetCompressor /SOLID zlib
 !macro guard
   SetShellVarContext current
   StrCpy $INSTDIR "${ROOT}"
-  IfFileExists "$LOCALAPPDATA\Toposync\Desktop\controller.lock" 0 +3
-    MessageBox MB_OK "Encerre o Toposync Desktop. / Quit Toposync Desktop."
+  IfFileExists "$LOCALAPPDATA\Toposync\${CHANNEL}\controller.lock" 0 +3
+    MessageBox MB_OK "Encerre o Toposync ${CHANNEL}. / Quit Toposync ${CHANNEL}."
     Abort
 !macroend
 
@@ -44,8 +48,8 @@ Section
   IfErrors fail
   System::Call 'kernel32::MoveFileExW(w "${LINK}.new.lnk", w "${LINK}", i 1) i.r1'
   StrCmp $1 0 fail
-  WriteRegStr HKCU "${KEY}" "DisplayName" "Toposync Desktop"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "Toposync ${CHANNEL}"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$0\icon.ico"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Remove.exe"'
   IfSilent done

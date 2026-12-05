@@ -7,17 +7,18 @@ import shlex
 import shutil
 import sys
 from toposync_desktop.app import profile
+from toposync_desktop.identity import CHANNEL, TITLE, VERSION
 from toposync_desktop.server_child import lock
 
 stage = Path(__file__).resolve().parent
-base = Path.home() / ".local/opt/toposync-desktop"
+base = Path.home() / f".local/opt/toposync-{CHANNEL.lower()}"
 if stage.parent != base.resolve():
     raise SystemExit("Invalid installation path")
 mac = sys.platform == "darwin"
 entry = (
-    Path.home() / "Applications/Toposync Desktop.app"
+    Path.home() / f"Applications/{TITLE}.app"
     if mac
-    else profile().parents[1] / "applications/toposync-desktop.desktop"
+    else profile().parents[1] / f"applications/toposync-{CHANNEL.lower()}.desktop"
 )
 current = base / "current"
 profile().mkdir(parents=True, exist_ok=True)
@@ -57,11 +58,11 @@ if mac:
         plistlib.dumps(
             dict(
                 CFBundleExecutable="Toposync",
-                CFBundleIdentifier="com.toposync.desktop",
-                CFBundleName="Toposync Desktop",
+                CFBundleIdentifier=f"com.toposync.{CHANNEL.lower()}",
+                CFBundleName=TITLE,
                 CFBundlePackageType="APPL",
                 CFBundleIconFile="icon.icns",
-                CFBundleVersion="0.1.0",
+                CFBundleVersion=VERSION,
                 LSUIElement=True,
             )
         )
@@ -70,7 +71,7 @@ else:
     if any(c in str(base) for c in '\n\r"$%\\`'):
         raise SystemExit("Unsupported home directory")
     (stage / entry.name).write_text(
-        f'[Desktop Entry]\nType=Application\nName=Toposync Desktop\nExec="{current}/start"\nIcon={current}/python/lib/python3.12/site-packages/toposync_desktop/icon.png\nTerminal=false\nCategories=Utility;\n'
+        f'[Desktop Entry]\nType=Application\nName={TITLE}\nExec="{current}/start"\nIcon={current}/python/lib/python3.12/site-packages/toposync_desktop/icon.png\nTerminal=false\nCategories=Utility;\n'
     )
 entry.parent.mkdir(parents=True, exist_ok=True)
 if not (entry.is_symlink() and entry.readlink() == current / entry.name):

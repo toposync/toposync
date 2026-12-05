@@ -1,5 +1,7 @@
 """Private subprocess. EOF on the inherited pipe means the controller is gone."""
 
+from contextlib import ExitStack
+from .identity import PREVIEW
 import asyncio
 import os
 from pathlib import Path
@@ -29,7 +31,7 @@ def main():
     os.environ.update(TOPOSYNC_AUTH_MODE="enforced", TOPOSYNC_DATA_DIR=str(root / "data"))
     os.chdir(root)
     os.umask(0o077)
-    with (root / "server.lock").open("a+b") as guard, socket.socket() as sock:
+    with (root / "server.lock").open("a+b") as guard, socket.socket() as sock, ExitStack() as stack:
         try:
             lock(guard)
         except OSError:
@@ -41,6 +43,22 @@ def main():
         )
         try:
             sock.bind(("127.0.0.1", port))
+            sockets = [sock]
+            if PREVIEW:
+                addresses = {
+                    x[4][0] for x in socket.getaddrinfo("localhost", port, type=socket.SOCK_STREAM)
+                }
+                if not addresses or addresses - {"127.0.0.1", "::1"}:
+                    return 25
+                if socket.has_ipv6:
+                    ipv6 = stack.enter_context(socket.socket(socket.AF_INET6))
+                    ipv6.setsockopt(
+                        socket.SOL_SOCKET,
+                        socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR,
+                        1,
+                    )
+                    ipv6.bind(("::1", port))
+                    sockets.append(ipv6)
         except OSError:
             return 22
         # Reserve a private descriptor. Native libraries may inspect stdin while
@@ -57,9 +75,22 @@ def main():
                 if self.started:
                     print("DESKTOP_READY", flush=True)
 
+        factory = "toposync.app:create_app"
+        if PREVIEW:
+            from .preview import prepare, LocalOrigin
+
+            try:
+                prepare(root)
+            except (OSError, ValueError):
+                return 26
+            from toposync.app import create_app
+
+            def factory():
+                return LocalOrigin(create_app(), port)
+
         server = DesktopServer(
             Config(
-                "toposync.app:create_app",
+                factory,
                 factory=True,
                 host="127.0.0.1",
                 port=port,
@@ -77,7 +108,7 @@ def main():
                 loop.call_soon_threadsafe(setattr, server, "should_exit", True)
 
             threading.Thread(target=watch, daemon=True).start()
-            await server.serve(sockets=[sock])
+            await server.serve(sockets=sockets)
 
         asyncio.run(run())
         return 0 if server.started else 23

@@ -11,6 +11,12 @@ with tarfile.open(archive, "w:gz", compresslevel=2) as payload:
     payload.add(source, arcname=".")
     payload.add(here / "setup.py", arcname="setup.py")
 header = (here / "unix.sh").read_text()
+if (Path(source) / "preview.nsh").exists():
+    header = (
+        header.replace("toposync-desktop", "toposync-preview")
+        .replace("Toposync Desktop", "Toposync Preview")
+        .replace("0.1.0.", "preview.")
+    )
 with archive.open("rb") as payload, open(output, "wb") as installer:
     digest = hashlib.file_digest(payload, "sha256").hexdigest()
     installer.write(

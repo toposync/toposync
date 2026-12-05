@@ -1,0 +1,59 @@
+name: Desktop candidates
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, platform: windows}
+          - {os: macos-15, platform: mac}
+          - {os: ubuntu-24.04, platform: linux}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install uv==0.7.9 pillow==11.3.0
+          python desktop/install/build.py ${{ matrix.platform }} "$RUNNER_TEMP/payload"
+          python desktop/install/finish.py "$RUNNER_TEMP/payload"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis -y
+          $exe = "$env:RUNNER_TEMP\Toposync-Setup.exe"
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DPAYLOAD=$env:RUNNER_TEMP\payload" "/DOUTPUT=$exe" desktop/install/windows.nsi
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Start-Process $exe /S -PassThru -Wait).ExitCode) { exit 1 }
+          $python = (Get-ChildItem "$env:LOCALAPPDATA\Programs\ToposyncDesktop\*\python\python.exe").FullName
+          & $python -I -B desktop/tests/roundtrip.py
+          if ($LASTEXITCODE) { exit 1 }
+          & $python -I -B desktop/tests/instance.py
+          exit $LASTEXITCODE
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxkbcommon-x11-0
+      - if: runner.os != 'Windows'
+        run: |
+          installer="$RUNNER_TEMP/Toposync-${{ matrix.platform }}.sh"
+          python desktop/install/pack.py ${{ matrix.platform }} "$RUNNER_TEMP/payload" "$installer"
+          sh "$installer" --no-open
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" ~/.local/opt/toposync-desktop/current/python/bin/python3 -I -B desktop/tests/roundtrip.py
+          "${prefix[@]}" ~/.local/opt/toposync-desktop/current/python/bin/python3 -I -B desktop/tests/instance.py
+          ~/.local/opt/toposync-desktop/current/remove
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internal-unsigned-${{ matrix.platform }}
+          path: ${{ runner.temp }}/Toposync-*
+          if-no-files-found: error

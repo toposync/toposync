@@ -9,7 +9,7 @@ on:
       version:
         description: "Toposync version to publish from this ref"
         required: true
-        default: "0.11.0"
+        default: "0.12.0"
 
 permissions:
   contents: read

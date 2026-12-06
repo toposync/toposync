@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.12.0 - 2026-12-06
+
+### Added
+
+- Camera observations for poses, gestures and pointing targets, with navigation and panorama tools.
+- Identity albums, visit curation and activity evidence that preserves image crop and camera provenance.
+- Installation recovery, authenticated playback and more flexible extension settings for automatic activities.
+
+### Changed
+
+- Align the core, first-party extensions, bundles and both Home Assistant add-ons at 0.12.0.
+- Preserve processing-server configuration during reconnects and improve installation checks for pose and hand models.
+
+### Upgrade Notes
+
+- Back up the data directory before updating. Upgrade external Toposync instances and dedicated processing servers separately from the Home Assistant add-ons.
+- Container image promotion requires validation on an authorized CUDA runner. Check the registry before switching an existing Docker deployment to a new tag.
+
 ## 0.11.0 - 2026-10-24
 
 ### Added

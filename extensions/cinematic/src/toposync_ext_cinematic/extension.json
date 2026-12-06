@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "com.toposync.cinematic",
   "name": "Cinematic",
-  "version": "0.12.0.dev0",
+  "version": "0.12.0",
   "description": "Toposync extension for event-directed camera transmission.",
   "api_prefixes": ["/api/cinematic"],
   "frontend": {

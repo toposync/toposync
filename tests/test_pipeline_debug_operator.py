@@ -13,7 +13,11 @@ from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
 
 def test_core_debug_prints_to_stdout_and_dumps_images(tmp_path: Path, capsys) -> None:
     async def scenario() -> None:
-        deps = PipelineRuntimeDependencies()
+        from toposync.runtime.services import ServiceRegistry
+        services = ServiceRegistry()
+        batches = []
+        services.register("pipeline.images.written.test", lambda **batch: batches.append(batch))
+        deps = PipelineRuntimeDependencies(services=services)
         runtime = DebugStdoutRuntime(
             {
                 "enabled": True,
@@ -48,6 +52,9 @@ def test_core_debug_prints_to_stdout_and_dumps_images(tmp_path: Path, capsys) ->
 
         out = await runtime.process_packet(packet, _Ctx())
         assert out == [packet]
+        assert batches[0]["camera_id"] == "camera-main"
+        assert len(batches[0]["images"]) == 2
+        assert all(Path(path).is_file() for _, path in batches[0]["images"])
 
     asyncio.run(scenario())
 

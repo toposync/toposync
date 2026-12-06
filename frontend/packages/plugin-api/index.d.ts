@@ -195,6 +195,8 @@ export type NotificationDetailPanel = {
 export type SettingsPanel = {
   /** Expose this self-persisting panel as a collection on the main screen. */
   standalone?: boolean;
+  /** Optional independent settings, saved by the extension outside the activity draft. */
+  renderAutomaticSettings?: () => import("react").ReactNode;
   id: string;
   managesOwnPersistence?: boolean;
   pipelineAssistant?: boolean;

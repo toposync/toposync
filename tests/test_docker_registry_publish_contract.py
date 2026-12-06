@@ -118,11 +118,11 @@ def test_compose_defaults_pull_public_ghcr_images() -> None:
     compose = _read("docker-compose.yml")
     compose_cuda = _read("docker-compose.cuda.yml")
     local_build = _read("docker-compose.local-build.yml")
-    app_version = re.search(r"ARG TOPOSYNC_VERSION=([^\n]+)", _read("Dockerfile.registry")).group(1)
+    public_version = _published_image_version()
 
-    assert f"image: ${{TOPOSYNC_IMAGE:-ghcr.io/toposync/toposync:{app_version}}}" in compose
+    assert f"image: ${{TOPOSYNC_IMAGE:-ghcr.io/toposync/toposync:{public_version}}}" in compose
     assert (
-        f"image: ${{TOPOSYNC_CUDA_IMAGE:-ghcr.io/toposync/toposync:{app_version}-cuda}}"
+        f"image: ${{TOPOSYNC_CUDA_IMAGE:-ghcr.io/toposync/toposync:{public_version}-cuda}}"
         in compose_cuda
     )
     assert "image: ${TOPOSYNC_LOCAL_IMAGE:-toposync:local}" in local_build
@@ -158,24 +158,33 @@ def test_docker_publish_workflow_uses_ghcr_tags_and_attestations() -> None:
     assert "gcloud" not in workflow.lower()
 
 
-def test_registry_public_version_defaults_remain_consistent() -> None:
-    # Uma revisão de desenvolvimento não muda silenciosamente a versão pública documentada.
+def _published_image_version() -> str:
+    match = re.search(
+        r'^DEFAULT_IMAGE = "ghcr\.io/toposync/toposync:(\d+\.\d+\.\d+)"$',
+        _read("scripts/check_docker_registry_image.py"),
+        re.M,
+    )
+    assert match is not None
+    return match.group(1)
+
+
+def test_registry_candidate_version_matches_release_inputs() -> None:
     app_version = re.search(r"ARG TOPOSYNC_VERSION=([^\n]+)", _read("Dockerfile.registry")).group(1)
     assert re.fullmatch(r"\d+\.\d+\.\d+", app_version)
     app_project_version = _project_version("packages/toposync/pyproject.toml")
     if ".dev" not in app_project_version:
         assert app_project_version == app_version
     assert _project_version("extensions/streaming/pyproject.toml") == app_project_version
+    assert f"ARG TOPOSYNC_EXT_STREAMING_VERSION={app_version}" in _read("Dockerfile.registry")
+    assert f'default: "{app_version}"' in _read(".github/workflows/docker-publish.yml")
 
+
+def test_registry_public_version_defaults_remain_consistent() -> None:
+    # Adopt promoted tags only after the registry confirms them.
+    app_version = _published_image_version()
+    candidate = re.search(r"ARG TOPOSYNC_VERSION=([^\n]+)", _read("Dockerfile.registry")).group(1)
+    assert tuple(map(int, app_version.split("."))) <= tuple(map(int, candidate.split(".")))
     expectations = {
-        "Dockerfile.registry": [
-            f"ARG TOPOSYNC_VERSION={app_version}",
-            f"ARG TOPOSYNC_EXT_STREAMING_VERSION={app_version}",
-        ],
-        ".github/workflows/docker-publish.yml": [f'default: "{app_version}"'],
-        "scripts/check_docker_registry_image.py": [
-            f'DEFAULT_IMAGE = "ghcr.io/toposync/toposync:{app_version}"'
-        ],
         "docs-site/docs/installation/docker-cpu.mdx": [f"ghcr.io/toposync/toposync:{app_version}"],
         "docs-site/docs/installation/docker-cuda.mdx": [
             f"ghcr.io/toposync/toposync:{app_version}-cuda"

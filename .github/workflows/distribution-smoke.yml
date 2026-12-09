@@ -16,6 +16,11 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
       - run: uv run --locked pytest -q tests/test_streaming_on_demand_writer_bridge.py tests/test_streaming_chaos.py tests/test_streaming_engine_recovery.py tests/test_streaming_mediamtx_binary.py tests/test_streaming_go2rtc_binary.py tests/test_vision_local_build_rfdetr.py
 
   distribution-smoke:

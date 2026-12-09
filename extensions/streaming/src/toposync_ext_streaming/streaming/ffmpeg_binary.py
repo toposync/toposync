@@ -48,7 +48,7 @@ def ffmpeg_available() -> bool:
     """Check prerequisites without extracting a bundled executable on a read request."""
     try:
         platform = detect_ffmpeg_platform()
-    except ValueError:
+    except RuntimeError:
         return shutil.which("ffmpeg") is not None
     try:
         override = _resolve_ffmpeg_override_path(platform=platform)

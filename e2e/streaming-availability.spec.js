@@ -110,3 +110,26 @@ test("one grid action recovers a stopped engine, including a failed first start"
   await expect(page.locator(".streamSetupNotice")).toHaveCount(0);
   expect(starts).toBe(2);
 });
+
+test("a configured camera presents fresh frames on both grid visits", async ({ page }) => {
+  const url = process.env.TOPOSYNC_TEST_CAMERA_GRID_URL;
+  test.skip(!url, "Requires an isolated installation with one synthetic camera.");
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("toposync.locale", "en");
+    localStorage.setItem("toposync.render_mode.v1", "streams");
+  });
+  for (let visit = 1; visit <= 2; visit++) {
+    const started = Date.now();
+    await page.goto(url);
+    const tile = page.locator(".streamsPlayerFrame").first();
+    await expect(tile).toBeVisible();
+    await expect.poll(() => tile.locator("video").evaluate(video =>
+      video.videoWidth > 0 && video.getVideoPlaybackQuality().totalVideoFrames >= 2
+    ), { timeout: 35_000 }).toBe(true);
+    await expect(tile.locator(".streamsTileOverlayMeta")).not.toHaveText(/^offline$/i);
+    test.info().annotations.push({ type: "decoded", description: `Visit ${visit}, ${Date.now() - started} ms` });
+    await page.goto("about:blank");
+    if (visit === 1) await page.waitForTimeout(15_000);
+  }
+});

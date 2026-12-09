@@ -3656,6 +3656,8 @@ export function StreamTilePlayer({
     webrtcOutputId,
   ]);
 
+  const warmingOfflineSource = runtimeHealth?.summary_status === "warming" && runtimeHealth.status === "offline"
+    && !runtimeHealth.demand_idle && !runtimeHealth.event_gated_idle;
   const playbackStatusLabel = useMemo(() => {
     const onlineLabel = t("core.ui.streams.status.online", {}, "online");
     const waitingLabel = t("core.ui.streams.status.waiting", {}, "waiting");
@@ -3681,6 +3683,7 @@ export function StreamTilePlayer({
           ? t("core.ui.streams.transport.hls", {}, "HLS")
           : onlineLabel;
 
+    if (warmingOfflineSource && status !== "error" && status !== "unsupported") return runtimeSummaryStatusLabel("warming", t);
     const healthLabel = runtimeStatusLabel(runtimeHealth?.status, t, Boolean(runtimeHealth?.event_gated_idle), Boolean(runtimeHealth?.demand_idle));
     if (status === "playing") {
       return healthLabel ?? (transport === "none" ? onlineLabel : transportLabel);
@@ -3691,16 +3694,16 @@ export function StreamTilePlayer({
       { status: statusLabel, transport: transportLabel },
       `${statusLabel} (${transportLabel})`,
     );
-  }, [runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status, t, transport]);
+  }, [warmingOfflineSource, runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status, t, transport]);
 
   const playbackDotStatus = useMemo<TilePlaybackStatus>(() => {
     if (status === "error" || status === "unsupported") return "error";
-    if (runtimeHealth?.demand_idle) return "loading";
+    if (warmingOfflineSource || runtimeHealth?.demand_idle) return "loading";
     if (runtimeHealth?.event_gated_idle) return "loading";
     if (runtimeHealth?.status === "stale" || runtimeHealth?.status === "offline") return "error";
     if (runtimeHealth?.status === "degraded") return "loading";
     return status;
-  }, [runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status]);
+  }, [warmingOfflineSource, runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status]);
 
   const toggleFullscreen = async () => {
     const el = frameRef.current;

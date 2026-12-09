@@ -41,5 +41,8 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
+      - name: Verify camera preset recovery after gateway errors
+        run: node --test extensions/cameras/ui/tests/detectionModelPreset.test.cjs
+
       - name: Run distribution smoke test
         run: python scripts/test_distribution_install.py

@@ -3681,6 +3681,26 @@ def _runtime_health_summary(
             technical_status=classification,
         )
 
+    # A demand-driven camera can retain the timestamp of its previous session.
+    # An expired timestamp alone is expected until the new capture produces video.
+    if (
+        health.awaiting_first_frame
+        and classification in {"source_stale", "source_pipeline_stale"}
+        and (
+            source_health is None
+            or (
+                not source_health.ingest_blocking_errors
+                and not source_health.last_error
+                and source_health.status not in {"unauthorized", "error"}
+            )
+        )
+    ):
+        return _runtime_summary_payload(
+            status="warming",
+            message="Waiting for the first frame.",
+            technical_status=classification,
+        )
+
     if _source_health_requires_action(source_health):
         return _runtime_summary_payload(
             status="action_required",
@@ -4072,6 +4092,13 @@ async def _build_runtime_health(
             if isinstance(item, dict) and str(item.get("output_id") or "").strip()
         }
         demand_active = bool(demand_snapshot.get("demand_active") or demand_snapshot.get("demand_signal"))
+        demand_age = demand_snapshot.get("active_demand_age_seconds")
+        frame_age = selected.last_incoming_frame_age_seconds
+        awaiting_first_frame = (
+            demand_driven and demand_active and isinstance(demand_age, (float, int))
+            and 0 <= demand_age < 12.0
+            and (frame_age is None or frame_age > demand_age)
+        )
         demand_idle = bool(demand_driven and not demand_active and selection_status in {"offline", "stale"})
         health_selection_status = "offline" if demand_idle else selection_status
         event_gated_idle = bool(event_gated and not demand_idle and health_selection_status in {"offline", "stale"})
@@ -4156,6 +4183,7 @@ async def _build_runtime_health(
                     selection_status=health_selection_status,
                     output_statuses=output_statuses,
                 ),
+                awaiting_first_frame=awaiting_first_frame,
                 active_writer_id=selected.active_writer_id,
                 selected_writer_id=selected.selected_writer_id,
                 selected_frame_age_seconds=selected.selected_frame_age_seconds,

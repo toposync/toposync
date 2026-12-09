@@ -132,6 +132,7 @@ class StreamWriterBridge:
         self._cached_viewer_count_by_path: dict[str, int] = {}
         self._last_viewer_load_monotonic = 0.0
         self._bypass_mode_by_publisher: dict[str, str] = {}
+        self._demand_started_by_publisher: dict[str, float] = {}
         self._primed_demand_until_by_publisher: dict[str, float] = {}
         # Synthetic demand derived from MediaMTX logs for external RTSP clients that get 404 when there is no
         # publisher yet. Keep a short window to allow client retries to succeed.
@@ -167,6 +168,7 @@ class StreamWriterBridge:
         self._cached_viewer_count_by_path.clear()
         self._last_viewer_load_monotonic = 0.0
         self._bypass_mode_by_publisher.clear()
+        self._demand_started_by_publisher.clear()
         self._primed_demand_until_by_publisher.clear()
         self._no_stream_hint_until_by_path.clear()
         self._mediamtx_log_path = None
@@ -252,6 +254,8 @@ class StreamWriterBridge:
                 continue
             publisher_id = _publisher_id_for_target(target)
             previous_until = float(self._primed_demand_until_by_publisher.get(publisher_id, 0.0))
+            if previous_until <= now_monotonic:
+                self._demand_started_by_publisher[publisher_id] = now_monotonic
             if until_monotonic > previous_until:
                 self._primed_demand_until_by_publisher[publisher_id] = until_monotonic
             primed_publishers.add(publisher_id)
@@ -285,6 +289,7 @@ class StreamWriterBridge:
 
         outputs: list[dict[str, Any]] = []
         viewer_count_total = 0
+        oldest_demand_age: float | None = None
         primed = False
         hint_active = False
         matched_outputs = 0
@@ -305,6 +310,9 @@ class StreamWriterBridge:
             hint_until = float(self._no_stream_hint_until_by_path.get(target.publish_path, 0.0))
             output_primed = primed_until > now_monotonic
             output_hint = hint_until > now_monotonic
+            if output_primed:
+                age = now_monotonic - self._demand_started_by_publisher[publisher_id]
+                oldest_demand_age = max(oldest_demand_age or 0.0, age)
             primed = primed or output_primed
             hint_active = hint_active or output_hint
             outputs.append(
@@ -342,6 +350,7 @@ class StreamWriterBridge:
             "reason": reason,
             "viewer_count_total": viewer_count_total,
             "primed": primed,
+            "active_demand_age_seconds": oldest_demand_age,
             "hint_active": hint_active,
             "matched_outputs": matched_outputs,
             "outputs": outputs,
@@ -606,6 +615,7 @@ class StreamWriterBridge:
             until_monotonic = float(self._primed_demand_until_by_publisher.get(publisher_id, 0.0))
             if publisher_id not in desired_publisher_ids or until_monotonic <= now_monotonic:
                 self._primed_demand_until_by_publisher.pop(publisher_id, None)
+                self._demand_started_by_publisher.pop(publisher_id, None)
 
         for path_slug in list(self._no_stream_hint_until_by_path.keys()):
             until_monotonic = float(self._no_stream_hint_until_by_path.get(path_slug, 0.0))

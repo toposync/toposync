@@ -11,6 +11,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from . import MEDIAMTX_VERSION
+from .binary_cache import runtime_cache_root
 from .platform import MediaMTXPlatform
 
 
@@ -20,15 +21,10 @@ ENV_ENGINE_CACHE_DIR: Final[str] = "TOPOSYNC_STREAMING_ENGINE_CACHE_DIR"
 ENV_ENGINE_DOWNLOAD_BASE_URL: Final[str] = "TOPOSYNC_STREAMING_ENGINE_DOWNLOAD_BASE_URL"
 
 
-def _runtime_root_dir() -> Path:
-    override = str(os.getenv(ENV_ENGINE_CACHE_DIR) or "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    return (Path.home() / ".toposync" / "runtime").resolve()
-
-
-def _install_dir(*, platform: MediaMTXPlatform, version: str) -> Path:
-    return _runtime_root_dir() / "streaming" / "mediamtx" / str(version or MEDIAMTX_VERSION) / platform.key
+def _install_dir(*, platform: MediaMTXPlatform, version: str, install: bool = False) -> Path:
+    relative = Path("streaming", "mediamtx", str(version or MEDIAMTX_VERSION), platform.key)
+    root = runtime_cache_root(ENV_ENGINE_CACHE_DIR, relative / platform.exe_name, install=install)
+    return root / relative
 
 
 def expected_mediamtx_binary_path(*, platform: MediaMTXPlatform, version: str = MEDIAMTX_VERSION) -> Path:
@@ -88,12 +84,15 @@ def extract_mediamtx_binary(
     if override is not None:
         return override
 
-    runtime_dir = _install_dir(platform=platform, version=version)
+    runtime_dir = _install_dir(platform=platform, version=version, install=True)
     target = runtime_dir / platform.exe_name
     if target.is_file():
         return target
 
-    runtime_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError as error:
+        raise PermissionError("Check write access to mediamtx cache (TOPOSYNC_STREAMING_ENGINE_CACHE_DIR)") from error
     asset_name = _resolve_release_asset_name(platform=platform, version=version)
     checksums_url, asset_url = _resolve_release_urls(version=version, asset_name=asset_name)
     expected_sha256 = _fetch_expected_sha256(checksums_url=checksums_url, asset_name=asset_name)

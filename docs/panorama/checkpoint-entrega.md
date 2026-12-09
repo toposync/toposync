@@ -1,5 +1,13 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Vínculo de controle em fontes RTSP retransmitidas — 09/12/2026
+
+A fonte RTSP pode conservar o endereço do retransmissor e usar o perfil ONVIF
+da câmera que produz aquela imagem. Em uma câmera com vários perfis de movimento,
+a pré-verificação pede o vínculo antes de criar a captura. Uma falha ao listar
+presets tem diagnóstico próprio. A confirmação do retorno continua sendo uma
+etapa posterior da aquisição.
+
 ## Navegação independente do vídeo do navegador — 07/11/2026
 
 O vídeo apresentado no navegador orienta a sobreposição, mas não é pré-requisito

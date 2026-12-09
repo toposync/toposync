@@ -416,6 +416,9 @@ function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfil
     const next = token ? byToken.get(token) : null;
     if (!next) return source;
     usedTokens.add(token);
+    if (source.origin.type === "rtsp") {
+      return { ...source, origin: { ...source.origin, profile_name: next.origin.profile_name, has_ptz: next.origin.has_ptz } };
+    }
     return {
       ...source,
       name: source.name || next.name,
@@ -435,6 +438,55 @@ function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfil
   }
   const hasDefault = merged.some((source) => source.enabled && source.kind === "video" && source.is_default);
   return merged.map((source, index) => ({ ...source, is_default: hasDefault ? source.is_default : index === 0 }));
+}
+
+function RelayProfileSelector({ camera, source, t, onChange }: {
+  camera: CameraConfig;
+  source: CameraSourceConfig;
+  t: TranslateFn;
+  onChange: (profile: OnvifProfileInfo | null) => void;
+}): React.ReactElement {
+  const [profiles, setProfiles] = useState<OnvifProfileInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const selected = source.origin.profile_token || "";
+
+  async function loadProfiles() {
+    if (!camera.onvif?.xaddr) return;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const result = await inspectOnvif({
+        xaddr: camera.onvif.xaddr, username: camera.onvif.username || "",
+        password: camera.onvif.password || "", timeout_ms: 5000,
+      });
+      setProfiles(result.profiles);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <div className="field">
+    <label className="label">
+      {t("ext.cameras.settings.sources.relay_profile")}
+      <select className="input" value={selected} onChange={(event) => {
+        onChange(profiles.find((profile) => profile.token === event.target.value) || null);
+      }}>
+        <option value="">{t("ext.cameras.settings.sources.onvif_profile_unset")}</option>
+        {selected && !profiles.some((profile) => profile.token === selected) && <option value={selected}>{selected}</option>}
+        {profiles.map((profile) => <option key={profile.token} value={profile.token}>
+          {profile.name || profile.token}{profile.name && profile.name !== profile.token ? ` (${profile.token})` : ""}
+          {profile.width && profile.height ? ` · ${profile.width}×${profile.height}` : ""}
+        </option>)}
+      </select>
+    </label>
+    <button className="chipButton" type="button" disabled={loading} onClick={() => void loadProfiles()}>
+      {t(loading ? "ext.cameras.settings.onvif_discovering" : "ext.cameras.settings.sources.list_profiles")}
+    </button>
+    {failed && <div className="errorText">{t("ext.cameras.settings.sources.profile_lookup_failed")}</div>}
+  </div>;
 }
 
 function CamerasSettingsPanelContent({
@@ -1583,6 +1635,15 @@ function CamerasSettingsPanelContent({
                               </div>
                             )}
                           </div>
+                          {activeSource.origin.type === "rtsp" && activeCamera.onvif?.xaddr && (
+                            <RelayProfileSelector key={JSON.stringify([activeCamera.id, activeCamera.onvif.xaddr, activeSource.id])}
+                              camera={activeCamera} source={activeSource} t={t}
+                              onChange={(profile) => updateSource(activeCamera.id, activeSource.id, (source) => ({
+                                ...source, origin: { ...source.origin, profile_token: profile?.token || null,
+                                  profile_name: profile?.name || null, has_ptz: Boolean(profile?.has_ptz) },
+                              }))}
+                            />
+                          )}
                           {activeSource.origin.type === "rtsp" ? (
                             <div className="rowWrap">
                               <div className="field" style={{ flex: 1, minWidth: 180 }}>

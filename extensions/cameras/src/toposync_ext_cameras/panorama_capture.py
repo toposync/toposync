@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Literal
 
 import numpy as np
 
+from .ptz_availability import PtzAvailabilityError
 from .capture_service import CameraCaptureRequest, navigation_capture_fps
 from .onvif.client import NORMALIZED_ZOOM_POSITION_SPACE
 from .onvif.reolink_cgi import ReolinkCgiClient
@@ -345,6 +346,8 @@ class PanoramaCamera:
             return capabilities
         except PanoramaCaptureError:
             raise
+        except PtzAvailabilityError as error:
+            raise PanoramaCaptureError(error.issue_code) from None
         except Exception:
             raise PanoramaCaptureError("camera_discovery_failed") from None
 
@@ -812,6 +815,8 @@ class PanoramaCamera:
         # Service errors can contain authenticated URLs. Expose only known codes.
         if isinstance(error, PanoramaCaptureError):
             return error
+        if isinstance(error, PtzAvailabilityError):
+            return PanoramaCaptureError(error.issue_code)
         status = getattr(error, "status_code", None)
         detail = str(getattr(error, "detail", error)).lower()
         if status in {401, 403} or any(value in detail for value in ("notauthorized", "not authorized", "unauthorized", "failedauthentication")):
@@ -834,11 +839,11 @@ class PanoramaCamera:
                 camera_source_id=self.source_id,
             )
         except Exception as error:
-            raise self._return_error(error, "return_preset_unverified") from None
+            raise self._return_error(error, "preset_inventory_unavailable") from None
         if not isinstance(inventory, list) or any(
             not isinstance(item, dict) or not str(item.get("token") or "") for item in inventory
         ):
-            raise PanoramaCaptureError("return_preset_unverified")
+            raise PanoramaCaptureError("preset_inventory_unavailable")
         tokens = [str(item["token"]) for item in inventory]
         if len(tokens) != len(set(tokens)):
             raise PanoramaCaptureError("return_preset_ambiguous")

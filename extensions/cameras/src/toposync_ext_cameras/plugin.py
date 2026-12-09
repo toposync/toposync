@@ -89,6 +89,7 @@ from .pipelines.postprocess import (  # noqa: PLC2701
 from .processing.visual_calibration import propagate_visual_calibration
 from .panorama import register_panorama_routes
 from .panorama_capture import PanoramaCamera
+from .ptz_availability import PtzAvailabilityError
 from .panorama_reference import PanoramaReferenceCoordinator
 from .source_panorama import register_source_panorama_routes
 from .panorama_region import COVERAGE_REGION_POLICY as REGION_POLICY
@@ -2366,9 +2367,10 @@ class CamerasExtension(BaseExtension):
                         ptz_xaddr = str(cap_ptz or "").strip()
 
                 if not ptz_xaddr:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=502,
                         detail="ONVIF did not report a PTZ service address (ptz_xaddr)",
+                        issue_code="movement_not_available",
                     )
 
                 if not profile_token:
@@ -2388,8 +2390,9 @@ class CamerasExtension(BaseExtension):
                     ]
                     if len(candidates) != 1:
                         source_label = source_id or "<default>"
-                        raise HTTPException(
+                        raise PtzAvailabilityError(
                             status_code=409,
+                            issue_code="ptz_profile_required" if candidates else "movement_not_available",
                             detail=(
                                 f"Camera source '{source_label}' has no explicit ONVIF profile "
                                 f"binding and discovery found {len(candidates)} PTZ candidates; "
@@ -2447,9 +2450,10 @@ class CamerasExtension(BaseExtension):
                     if not context.ptz_xaddr:
                         context.ptz_xaddr = str(ptz_xaddr or "").strip()
                 if not context.ptz_xaddr:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=502,
                         detail="ONVIF did not report a PTZ service address (ptz_xaddr)",
+                        issue_code="movement_not_available",
                     )
                 if context.profile_token:
                     return
@@ -2472,8 +2476,9 @@ class CamerasExtension(BaseExtension):
                     if bool(item.has_ptz) and str(item.token or "").strip()
                 ]
                 if len(candidates) != 1:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=409,
+                        issue_code="ptz_profile_required" if candidates else "movement_not_available",
                         detail=(
                             "Camera source has no explicit ONVIF profile binding and discovery "
                             f"found {len(candidates)} PTZ candidates; PTZ control is unavailable"

@@ -136,3 +136,25 @@ def test_extract_mediamtx_binary_accepts_engine_path_dir(monkeypatch, tmp_path: 
 
     path = extract_mediamtx_binary(data_dir=tmp_path, platform=platform, version="v1.16.2")
     assert path == fake
+
+
+def test_service_cache_is_private_and_reused_without_home(tmp_path, monkeypatch):
+    import pytest
+    from toposync_ext_streaming.streaming import binary_cache
+    if os.name == "nt":
+        pytest.skip("Tests the POSIX service account fallback")
+
+    def unavailable_home():
+        raise RuntimeError("Home directory unavailable")
+
+    monkeypatch.delenv("TOPOSYNC_STREAMING_ENGINE_CACHE_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", unavailable_home)
+    monkeypatch.setattr(binary_cache.tempfile, "gettempdir", lambda: str(tmp_path))
+    relative = Path("streaming/mediamtx/test/linux/mediamtx")
+    root = binary_cache.runtime_cache_root("TOPOSYNC_STREAMING_ENGINE_CACHE_DIR", relative)
+    assert not root.exists()
+    assert binary_cache.runtime_cache_root("TOPOSYNC_STREAMING_ENGINE_CACHE_DIR", relative, install=True) == root
+    assert root.stat().st_mode & 0o777 == 0o700
+    root.chmod(0o755)
+    with pytest.raises(PermissionError):
+        binary_cache.runtime_cache_root("TOPOSYNC_STREAMING_ENGINE_CACHE_DIR", relative)

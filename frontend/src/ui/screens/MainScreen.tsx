@@ -1668,7 +1668,7 @@ export function MainScreen({
           {(["space", "cameras", "panorama"] as const).map(group => {
             const views = orderedRenderViews.filter(view => (view.group ?? "space") === group);
             const builtins = group === "space" ? ["geographic", "3d", "2d", "vector2d"]
-              : group === "cameras" && streamingAvailability !== "loading" && streamingAvailability !== "unavailable" ? ["streams", "camera-live"] : [];
+              : group === "cameras" ? (streamingAvailability === "unavailable" ? ["streams"] : ["streams", "camera-live"]) : [];
             if (!views.length && !builtins.length) return null;
             return <React.Fragment key={group}>
               <h3 className="renderViewGroupTitle">{t(`core.map.${group === "panorama" ? "projection" : group === "cameras" ? "camera" : "space"}_group`)}</h3>

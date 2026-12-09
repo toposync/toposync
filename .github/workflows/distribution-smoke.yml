@@ -5,8 +5,19 @@ on:
   push:
     branches:
       - main
+      - development
 
 jobs:
+  camera-regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v4
+      - run: uv run --locked pytest -q tests/test_streaming_on_demand_writer_bridge.py tests/test_streaming_chaos.py tests/test_streaming_engine_recovery.py tests/test_streaming_mediamtx_binary.py tests/test_streaming_go2rtc_binary.py tests/test_vision_local_build_rfdetr.py
+
   distribution-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

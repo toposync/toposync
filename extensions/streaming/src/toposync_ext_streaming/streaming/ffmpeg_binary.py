@@ -44,6 +44,21 @@ def _resolve_ffmpeg_override_path(*, platform: MediaMTXPlatform) -> Path | None:
     return candidate
 
 
+def ffmpeg_available() -> bool:
+    """Check prerequisites without extracting a bundled executable on a read request."""
+    try:
+        platform = detect_ffmpeg_platform()
+    except ValueError:
+        return shutil.which("ffmpeg") is not None
+    try:
+        override = _resolve_ffmpeg_override_path(platform=platform)
+    except OSError:
+        return False
+    if override:
+        return os.access(override, os.X_OK)
+    return bool(shutil.which("ffmpeg") or find_packaged_ffmpeg_binary(platform))
+
+
 def packaged_ffmpeg_binary(platform: MediaMTXPlatform) -> resources.abc.Traversable:
     path = find_packaged_ffmpeg_binary(platform)
     if path is None:

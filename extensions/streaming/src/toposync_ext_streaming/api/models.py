@@ -1011,6 +1011,13 @@ class StreamingEngineUrls(BaseModel):
     webrtc_url: str
 
 
+class StreamingEngineReadiness(BaseModel):
+    enabled: bool
+    running: bool
+    can_start: bool
+    ffmpeg_available: bool
+
+
 class StreamingEngineStatusResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

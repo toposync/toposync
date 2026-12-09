@@ -1,3 +1,4 @@
+import { StreamingSetupNotice } from "./StreamingSetupNotice";
 import { StreamingAvailabilityBoundary } from "./StreamingAvailability";
 import { playbackEndpointIdentity } from './playbackEndpointIdentity';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -4334,6 +4335,7 @@ function AvailableStreamsDashboard({
 
   return (
     <div className={["viewportRoot", "streamsRoot", embedded ? "isEmbedded" : ""].filter(Boolean).join(" ")}>
+      {!embedded && <StreamingSetupNotice />}
       {error ? (
         <div className="main2dCenterHint">
           <div className="card">

@@ -9147,3 +9147,18 @@ a[aria-disabled="true"] {
 .collectionPage>*{max-width:78rem;margin-inline:auto}
 .collectionHeader{display:flex;align-items:center;gap:12px;padding:16px 0}
 .collectionHeader h1{font-size:clamp(1.4rem,3vw,2.25rem);line-height:1.15;margin:0}
+
+.streamSetupNotice {
+  position: absolute;
+  z-index: 3;
+  top: 3.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .75rem 1rem;
+}

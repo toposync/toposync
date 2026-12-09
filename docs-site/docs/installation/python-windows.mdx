@@ -55,6 +55,8 @@ Install Toposync:
 uv pip install --upgrade --refresh toposync
 ```
 
+For a local camera grid with CPU detection, install both bundles together in the same environment: `uv pip install --upgrade toposync toposync-streaming`. Use matching versions when pinning. A GPU environment uses its selected [runtime bundle](runtime-variants.mdx) alongside streaming. Open Camera Grid and choose **Enable streaming**. Make FFmpeg available to the account running the video server.
+
 If you need to reproduce a specific published version, replace `X.Y.Z` with the version you want:
 
 ```powershell

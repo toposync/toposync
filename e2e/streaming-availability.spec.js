@@ -82,3 +82,31 @@ for (const catalogStatus of [200, 403]) {
     await expect(page.getByText(/stream access revoked/)).toBeVisible();
   });
 }
+
+test("one grid action recovers a stopped engine, including a failed first start", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("toposync.locale", "en");
+    localStorage.setItem("toposync.render_mode.v1", "streams");
+  });
+  await page.route("**/api/extensions", route => route.fulfill({ json: [
+    { id: "com.toposync.streaming", api_prefixes: ["/api/streams"] },
+  ] }));
+  await page.route("**/api/streams/live-views", route => route.fulfill({ json: [] }));
+  let starts = 0;
+  await page.route("**/api/streams/engine/readiness", route => route.fulfill({
+    json: { enabled: starts > 0, running: starts >= 2, can_start: true, ffmpeg_available: true },
+  }));
+  await page.route("**/api/streams/engine/start", route => {
+    expect(route.request().method()).toBe("POST");
+    starts++;
+    return starts === 1
+      ? route.fulfill({ status: 500, json: { detail: "Streaming engine permission denied" } })
+      : route.fulfill({ json: { running: true } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Enable streaming" }).click();
+  await expect(page.getByRole("alert")).toContainText("service account");
+  await page.getByRole("button", { name: "Retry startup" }).click();
+  await expect(page.locator(".streamSetupNotice")).toHaveCount(0);
+  expect(starts).toBe(2);
+});

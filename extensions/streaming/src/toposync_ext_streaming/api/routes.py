@@ -35,6 +35,7 @@ from toposync.runtime.pipelines.templates import camera_names_by_id, safe_pipeli
 from toposync.runtime.services import ServiceRegistry
 
 from ..streaming.engine_manager import MediaMtxEngineManager, MediaMtxPortResolutionError
+from ..streaming.ffmpeg_binary import ffmpeg_available
 from ..streaming.go2rtc_binary import extract_go2rtc_binary, find_installed_go2rtc_binary
 from ..streaming.go2rtc_manager import Go2RtcSidecarManager, Go2RtcSidecarStatus
 from ..streaming.http_client import request_json, request_raw
@@ -81,6 +82,7 @@ from .models import (
     CameraPtzPreset,
     CameraPtzStatus,
     StreamingCameraLiveContext,
+    StreamingEngineReadiness,
     StreamingEngineStatusResponse,
     StreamingExtensionSettings,
     StreamingHealthResponse,
@@ -3684,7 +3686,7 @@ def _runtime_health_summary(
     # A demand-driven camera can retain the timestamp of its previous session.
     # An expired timestamp alone is expected until the new capture produces video.
     if (
-        health.awaiting_first_frame
+        health.enabled and health.awaiting_first_frame
         and classification in {"source_stale", "source_pipeline_stale"}
         and (
             source_health is None
@@ -6127,6 +6129,23 @@ def create_streaming_router() -> APIRouter:
         saved, _warnings = await _reconcile_streaming_publications(request=request)
         return saved
 
+    @router.get("/engine/readiness", response_model=StreamingEngineReadiness)
+    async def engine_readiness(request: Request) -> StreamingEngineReadiness:
+        _require_auth(request, action="core:settings:read")
+        store = _config_store(request)
+        settings = await _load_settings(store)
+        status = await _engine_manager(request).get_status()
+        try:
+            _require_auth(request, action="core:extension:settings:write",
+                          resource_type="core:extension", resource_selector=EXTENSION_ID)
+            can_start = True
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            can_start = False
+        return StreamingEngineReadiness(enabled=settings.engine.enabled, running=status.running,
+                                        can_start=can_start, ffmpeg_available=ffmpeg_available())
+
     @router.get("/engine/status", response_model=StreamingEngineStatusResponse)
     async def engine_status(request: Request) -> StreamingEngineStatusResponse:
         _require_auth(request, action="core:settings:read")
@@ -6284,13 +6303,11 @@ def create_streaming_router() -> APIRouter:
                 path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
             )
         except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
+            raise HTTPException(status_code=409, detail="Streaming engine port unavailable") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=500, detail="Streaming engine permission denied") from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to start streaming engine: {exc}"
-            ) from exc
+            raise HTTPException(status_code=500, detail="Streaming engine startup failed") from exc
         return await engine_status(request)
 
     @router.post("/engine/stop", response_model=StreamingEngineStatusResponse)

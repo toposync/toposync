@@ -8,6 +8,7 @@ on:
       - extensions/vision/src/toposync_ext_vision/registry/local_build.py
       - scripts/check_windows_detection_model.py
       - scripts/install_windows_processing_server.ps1
+      - scripts/build-extension-ui.mjs
 
 concurrency:
   group: windows-model-${{ github.ref }}

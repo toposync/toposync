@@ -38,7 +38,7 @@ def prepare_with_service(root: Path) -> Path:
         catalog = request("/status")["vision"]["task_catalogs"]["detection"]["items"]
         medium = next(item for item in catalog if item["model_id"] == "rfdetr_det_medium")
         job = medium.get("install_job") or {}
-        if job.get("status") in {"failed", "cancelled"}:
+        if job.get("status") in {"failed", "canceled"}:
             raise RuntimeError("The service failed to prepare RF-DETR Medium")
         if medium["artifact_exists"]:
             model = Path(medium["artifact_path"]).resolve()

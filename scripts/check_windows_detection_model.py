@@ -37,10 +37,14 @@ def prepare_with_service(root: Path) -> Path:
     for _ in range(180):
         catalog = request("/status")["vision"]["task_catalogs"]["detection"]["items"]
         medium = next(item for item in catalog if item["model_id"] == "rfdetr_det_medium")
-        if medium.get("artifact_exists") and medium.get("artifact_set_complete"):
-            model = next((root / "data").rglob("*.inference_model.onnx"), None)
-            if model:
-                return model
+        job = medium.get("install_job") or {}
+        if job.get("status") in {"failed", "cancelled"}:
+            raise RuntimeError("The service failed to prepare RF-DETR Medium")
+        if medium["artifact_exists"]:
+            model = Path(medium["artifact_path"]).resolve()
+            if not model.is_relative_to(root.resolve()) or not model.is_file():
+                raise ValueError("Unexpected installed model location")
+            return model
         time.sleep(8)
     raise TimeoutError("The processing service did not prepare RF-DETR Medium")
 

@@ -26,3 +26,22 @@ jobs:
         env:
           PYTHONPATH: extensions/vision/src
         run: python scripts/check_windows_detection_model.py
+
+      - uses: astral-sh/setup-uv@v4
+      - name: Install the processing service and upgrade Vision to the candidate wheel
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:ProgramData "Toposync\Qualification"
+          $password = [guid]::NewGuid().ToString()
+          echo "::add-mask::$password"
+          ./scripts/install_windows_processing_server.ps1 -Bundle cpu -Version 0.12.0 -PreferLocalPackages $false -StartService $false -InstallRoot $root -HostAddress 127.0.0.1 -AdvertiseHost 127.0.0.1 -ProcessingPassword $password *> $null
+          $python = Join-Path $root ".venv\Scripts\python.exe"
+          uv build --wheel extensions/vision --out-dir "$env:RUNNER_TEMP/vision-wheel"
+          if ($LASTEXITCODE) { throw "Vision wheel build failed" }
+          $wheel = (Get-ChildItem "$env:RUNNER_TEMP/vision-wheel/*.whl").FullName
+          uv pip install --no-deps --python $python $wheel
+          if ($LASTEXITCODE) { throw "Vision wheel install failed" }
+          Start-Service ToposyncProcessingServer
+          $env:TOPOSYNC_TEST_WORKER_PASSWORD = $password
+          & $python scripts/check_windows_detection_model.py --service-root $root
+          if ($LASTEXITCODE) { throw "Service did not prepare and execute the detector" }

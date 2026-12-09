@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -303,6 +304,17 @@ _RFDETR_BUILD_TOOL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("c_compiler", ("cc", "gcc", "clang")),
     ("cxx_compiler", ("c++", "g++", "clang++")),
 )
+
+
+def _windows_rfdetr_wheels(python_executable: str) -> bool:
+    # The qualified CPython 3.12 x64 recipe has wheels for the full export stack.
+    return (
+        sysconfig.get_platform() == "win-amd64"
+        and sys.implementation.name == "cpython"
+        and sys.version_info[:2] == (3, 12)
+        and os.path.realpath(python_executable) == os.path.realpath(sys.executable)
+        and _rfdetr_pip_spec() == _DEFAULT_RFDETR_PIP_SPEC
+    )
 
 
 def _missing_rfdetr_build_tools() -> list[str]:
@@ -621,7 +633,7 @@ def probe_local_builder(
         if version_tuple < (3, 10, 0):
             result["reason"] = "python_version_unsupported"
             return result
-        if _builder_family(manifest) == "rfdetr":
+        if _builder_family(manifest) == "rfdetr" and not _windows_rfdetr_wheels(host_python_path):
             missing_tools = _missing_rfdetr_build_tools()
             result["missing_tools"] = missing_tools
             if missing_tools:
@@ -821,8 +833,9 @@ def _ensure_host_python_env(
     )
     inventory_path = env_dir.parent / f"{env_dir.name}.requirements.txt"
     requirements = ["-r", str(inventory_path)] if inventory_path.is_file() else [_rfdetr_pip_spec()]
+    binary_options = ["--only-binary=:all:"] if _windows_rfdetr_wheels(python_executable) else []
     _run_logged_command(
-        [str(venv_python), "-m", "pip", "install", *requirements],
+        [str(venv_python), "-m", "pip", "install", *binary_options, *requirements],
         cwd=None,
         log_path=log_path,
         cancel_check=cancel_check,

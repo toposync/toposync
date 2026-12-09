@@ -130,3 +130,13 @@ def test_rfdetr_local_builder_probe_blocks_when_compilers_are_missing(
     assert probe["supported"] is False
     assert probe["reason"] == "rfdetr_build_tool_missing"
     assert probe["missing_tools"] == ["c_compiler", "cxx_compiler"]
+
+
+def test_windows_wheel_recipe_is_limited_to_qualified_interpreter(monkeypatch):
+    monkeypatch.setattr(local_build_mod.sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.setattr(sys, "version_info", (3, 12, 9))
+    monkeypatch.delenv("TOPOSYNC_VISION_RFDETR_PIP_SPEC", raising=False)
+    assert local_build_mod._windows_rfdetr_wheels(sys.executable)
+    assert not local_build_mod._windows_rfdetr_wheels("/different/python")
+    monkeypatch.setenv("TOPOSYNC_VISION_RFDETR_PIP_SPEC", "custom-rfdetr")
+    assert not local_build_mod._windows_rfdetr_wheels(sys.executable)

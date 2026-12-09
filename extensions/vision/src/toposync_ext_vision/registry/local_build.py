@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from packaging.tags import sys_tags
+
 from .manifests import ModelManifest
 
 
@@ -304,6 +306,33 @@ _RFDETR_BUILD_TOOL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("c_compiler", ("cc", "gcc", "clang")),
     ("cxx_compiler", ("c++", "g++", "clang++")),
 )
+
+
+# RF-DETR exports on CPU. PyPI's generic Linux torch wheel also installs CUDA.
+_RFDETR_CPU_WHEELS = {
+    "manylinux_2_28_aarch64": (
+        ("torch", "2.14.1", "2af649994b36dffc627175c3f306d9e513a309b58d4619ac7107577613336454"),
+        ("torchvision", "0.29.1", "3058f855e65089330ec987b8cac1ccf5e7a26cd475f8cab20597b5577ddc8767"),
+    ),
+    "manylinux_2_28_x86_64": (
+        ("torch", "2.14.1", "5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f"),
+        ("torchvision", "0.29.1", "ef220d4b21878c58947851beb7337382897159105f012f0c9c07bf7e84174d7e"),
+    ),
+}
+
+
+def _fresh_rfdetr_requirements(python_executable: str) -> list[str]:
+    requirements = [_rfdetr_pip_spec()]
+    if (requirements[0] != _DEFAULT_RFDETR_PIP_SPEC or sys.platform != "linux"
+            or os.path.realpath(python_executable) != os.path.realpath(sys.executable)):
+        return requirements
+    for tag in sys_tags():
+        if tag.interpreter == tag.abi == "cp312" and tag.platform in _RFDETR_CPU_WHEELS:
+            for name, version, checksum in _RFDETR_CPU_WHEELS[tag.platform]:
+                filename = f"{name}-{version}%2Bcpu-{tag}.whl"
+                requirements.append(f"{name} @ https://download.pytorch.org/whl/cpu/{filename}#sha256={checksum}")
+            break
+    return requirements
 
 
 def _windows_rfdetr_wheels(python_executable: str) -> bool:
@@ -832,7 +861,7 @@ def _ensure_host_python_env(
         on_progress=on_progress,
     )
     inventory_path = env_dir.parent / f"{env_dir.name}.requirements.txt"
-    requirements = ["-r", str(inventory_path)] if inventory_path.is_file() else [_rfdetr_pip_spec()]
+    requirements = ["-r", str(inventory_path)] if inventory_path.is_file() else _fresh_rfdetr_requirements(python_executable)
     binary_options = ["--only-binary=:all:"] if _windows_rfdetr_wheels(python_executable) else []
     _run_logged_command(
         [str(venv_python), "-m", "pip", "install", *binary_options, *requirements],

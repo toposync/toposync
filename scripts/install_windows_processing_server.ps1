@@ -836,22 +836,19 @@ public sealed class ToposyncProcessingWindowsService : ServiceBase
 '@
 
     Set-Content -Path $WrapperSourcePath -Value $source -Encoding UTF8
-    if (Test-Path $WrapperExePath) {
-        Remove-Item -Force $WrapperExePath
+    # The service runs on .NET Framework under both Windows PowerShell and PowerShell 7.
+    $framework = Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319"
+    $compiler = Join-Path $framework "csc.exe"
+    if (-not (Test-Path $compiler)) {
+        throw "The .NET Framework 4.x compiler is required to install the Windows service."
     }
-
+    $candidate = "$WrapperExePath.new.exe"
     try {
-        Add-Type `
-            -TypeDefinition $source `
-            -ReferencedAssemblies "System.ServiceProcess.dll" `
-            -OutputAssembly $WrapperExePath `
-            -OutputType WindowsApplication
-    } catch {
-        throw "Failed to compile the Toposync Windows service wrapper: $($_.Exception.Message)"
-    }
-
-    if (-not (Test-Path $WrapperExePath)) {
-        throw "Service wrapper executable was not created at $WrapperExePath"
+        & $compiler /nologo /target:winexe /platform:anycpu "/reference:$framework\System.ServiceProcess.dll" "/out:$candidate" $WrapperSourcePath
+        Assert-LastExitCode "Compiling the Toposync Windows service wrapper"
+        Move-Item -Force -LiteralPath $candidate -Destination $WrapperExePath
+    } finally {
+        if (Test-Path $candidate) { Remove-Item -Force -LiteralPath $candidate }
     }
 }
 

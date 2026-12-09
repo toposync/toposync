@@ -9,6 +9,10 @@ on:
       - scripts/check_windows_detection_model.py
       - scripts/install_windows_processing_server.ps1
 
+concurrency:
+  group: windows-model-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

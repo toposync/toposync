@@ -109,6 +109,14 @@ def _assert_binary(container_id: str, binary_name: str, *, required: bool = True
         raise RuntimeError(f"Container is missing required binary: {binary_name}")
 
 
+def _assert_camera_preset_builder(base_url: str) -> None:
+    response = _read_json(f"{base_url}/api/processing-servers/local/status", timeout=30)
+    catalog = response["status"]["vision"]["task_catalogs"]["detection"]["items"]
+    model = next(item for item in catalog if item["model_id"] == "rfdetr_det_medium")
+    if not model["local_build_supported"]:
+        raise RuntimeError(f"RF-DETR Medium preparation unavailable: {model['local_build_reason']}")
+
+
 def _assert_python_distribution(container_id: str, distribution_name: str) -> None:
     script = (
         "import importlib.metadata as metadata; "
@@ -152,6 +160,7 @@ def _run_container(args: argparse.Namespace) -> None:
             _wait_for_health(base_url, timeout_s=args.timeout)
             _assert_frontend(base_url)
             _assert_extensions(base_url)
+            _assert_camera_preset_builder(base_url)
             for binary_name in args.required_binary:
                 _assert_binary(container_id, binary_name)
             if args.variant == "cuda":

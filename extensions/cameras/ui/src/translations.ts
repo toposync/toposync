@@ -877,7 +877,7 @@ export const camerasTranslations = {
     "ext.cameras.pipeline_preset.model.reason.python_runtime_missing": "a compatible Python runtime was not found",
     "ext.cameras.pipeline_preset.model.reason.python_version_unsupported": "Python 3.10 or newer is required",
     "ext.cameras.pipeline_preset.model.reason.rfdetr_build_tool_missing":
-      "the RF-DETR build toolchain is missing from this processing server",
+      "install the missing CMake or C/C++ tools on the selected processing server, then refresh the model list",
     "ext.cameras.pipeline_preset.model.reason.insufficient_disk_space": "there is not enough free disk space",
     "ext.cameras.pipeline_preset.model.reason.catalog_missing": "the model is not listed by this server",
     "ext.cameras.element.name": "Camera",
@@ -1869,7 +1869,7 @@ export const camerasTranslations = {
     "ext.cameras.pipeline_preset.model.reason.python_runtime_missing": "não foi encontrado um Python compatível",
     "ext.cameras.pipeline_preset.model.reason.python_version_unsupported": "Python 3.10 ou mais recente é necessário",
     "ext.cameras.pipeline_preset.model.reason.rfdetr_build_tool_missing":
-      "faltam ferramentas de build do RF-DETR neste servidor de processamento",
+      "instale as ferramentas de CMake ou de compilação C/C++ que faltam no servidor selecionado e atualize a lista de modelos",
     "ext.cameras.pipeline_preset.model.reason.insufficient_disk_space": "não há espaço livre em disco suficiente",
     "ext.cameras.pipeline_preset.model.reason.catalog_missing": "o modelo não foi listado por este servidor",
     "ext.cameras.element.name": "Câmera",

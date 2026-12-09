@@ -9,7 +9,6 @@ import {
   fetchCamerasIndex,
   fetchCameraSnapshotDetails,
   fetchCameraSourceHealth,
-  fetchProcessingServerStatus,
   fetchProcessingServers,
   fetchRtspSnapshot,
   fetchStreamPublications,
@@ -50,6 +49,7 @@ import type {
 } from "../types";
 import { CameraPipelinePresetModal } from "./CameraPipelinePresetModal";
 import { CameraObservationPresetModal } from "./CameraObservationPresetModal";
+import { useDetectionModelStatus } from "./useDetectionModelStatus";
 import { VisionModelConsentModal } from "./VisionModelConsentModal";
 import {
   DEFAULT_DETECTION_MODEL_ID,
@@ -485,9 +485,6 @@ function CamerasSettingsPanelContent({
     reviewButton.current?.scrollIntoView({ block: "center" });
   }, [createdPipeline]);
   const [pipelineNotice, setPipelineNotice] = useState<string | null>(null);
-  const [presetModelStatusPayload, setPresetModelStatusPayload] = useState<unknown>(null);
-  const [presetModelStatusLoading, setPresetModelStatusLoading] = useState(false);
-  const [presetModelStatusError, setPresetModelStatusError] = useState<string | null>(null);
   const [presetModelConsentOpen, setPresetModelConsentOpen] = useState(false);
   const [presetModelConsentChecked, setPresetModelConsentChecked] = useState(false);
   const [presetModelInstallSubmitting, setPresetModelInstallSubmitting] = useState(false);
@@ -655,6 +652,8 @@ function CamerasSettingsPanelContent({
     [cameraContexts],
   );
   const hasMappedComposition = mappedCompositions.length > 0;
+  const { payload: presetModelStatusPayload, error: presetModelStatusError, loading: presetModelStatusLoading, refresh: refreshPresetModels } =
+    useDetectionModelStatus(activeCameraPersisted ? "local" : null);
   const presetDetectionModels = useMemo(() => readDetectionModelCatalog(presetModelStatusPayload), [presetModelStatusPayload]);
   const presetDefaultDetectionModel =
     findDetectionModel(presetDetectionModels, DEFAULT_DETECTION_MODEL_ID) ?? presetDetectionModels[0] ?? null;
@@ -680,9 +679,6 @@ function CamerasSettingsPanelContent({
       setCameraPipelines(null);
       setCameraPipelinesLoading(false);
       setCameraPipelinesError(null);
-      setPresetModelStatusPayload(null);
-      setPresetModelStatusLoading(false);
-      setPresetModelStatusError(null);
       setPresetModelInstallError(null);
       return undefined;
     }
@@ -749,38 +745,6 @@ function CamerasSettingsPanelContent({
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [activeCamera?.id, activeCameraPersisted]);
-
-  async function loadPresetModelStatus(showLoading: boolean, signal?: AbortSignal): Promise<void> {
-    if (!activeCameraPersisted) return;
-    if (showLoading) setPresetModelStatusLoading(true);
-    setPresetModelStatusError(null);
-    try {
-      const payload = await fetchProcessingServerStatus("local", signal);
-      setPresetModelStatusPayload(payload);
-    } catch (error) {
-      if (signal?.aborted) return;
-      setPresetModelStatusError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (!signal?.aborted && showLoading) setPresetModelStatusLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!activeCameraPersisted) return;
-    const controller = new AbortController();
-    void loadPresetModelStatus(true, controller.signal);
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCameraPersisted]);
-
-  useEffect(() => {
-    if (!activeCameraPersisted || !presetDefaultModelPreparing) return;
-    const timer = window.setInterval(() => {
-      void loadPresetModelStatus(false);
-    }, 1500);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCameraPersisted, presetDefaultDetectionModel?.modelId, presetDefaultDetectionModel?.installJob?.status, presetDefaultModelPreparing]);
 
   const publicationBySourceKey = useMemo(() => {
     const byKey = new Map<string, StreamPublication>();
@@ -855,7 +819,7 @@ function CamerasSettingsPanelContent({
       });
       setPresetModelConsentOpen(false);
       setPresetModelConsentChecked(false);
-      await loadPresetModelStatus(false);
+      refreshPresetModels();
     } catch (error) {
       setPresetModelInstallError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -2014,7 +1978,7 @@ function CamerasSettingsPanelContent({
                           {presetDefaultDetectionModel?.installJob?.error ? (
                             <div className="errorText">{presetDefaultDetectionModel.installJob.error}</div>
                           ) : null}
-                          {!presetDefaultModelReady && !canPrepareDetectionModel(presetDefaultDetectionModel) && !presetDefaultModelPreparing ? (
+                          {presetDefaultModelStatusHasPayload && !presetDefaultModelReady && !canPrepareDetectionModel(presetDefaultDetectionModel) && !presetDefaultModelPreparing ? (
                             <div className="settingsStatusMuted">
                               {t(
                                 "ext.cameras.pipeline_preset.model.manual_next_step",
@@ -2043,7 +2007,7 @@ function CamerasSettingsPanelContent({
                                 className="chipButton"
                                 type="button"
                                 disabled={presetModelStatusLoading}
-                                onClick={() => void loadPresetModelStatus(true)}
+                                onClick={refreshPresetModels}
                               >
                                 {t("ext.cameras.pipeline_preset.model.refresh", {}, "Atualizar modelos")}
                               </button>

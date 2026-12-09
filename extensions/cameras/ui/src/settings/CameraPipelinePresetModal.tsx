@@ -4,7 +4,6 @@ import type { HostI18n } from "@toposync/plugin-api";
 
 import {
   createCameraPipelinePreset,
-  fetchProcessingServerStatus,
   installProcessingServerVisionModel,
 } from "../api/camerasApi";
 import type {
@@ -17,6 +16,7 @@ import type {
 } from "../types";
 import { CameraOnvifRecipeOptimization } from "./CameraOnvifRecipeOptimization";
 import { SubModal } from "../ui/SubModal";
+import { useDetectionModelStatus } from "./useDetectionModelStatus";
 import { VisionModelConsentModal } from "./VisionModelConsentModal";
 import {
   DEFAULT_DETECTION_MODEL_ID,
@@ -192,9 +192,6 @@ export function CameraPipelinePresetModal({
   const [nativeTrackingDisabledConfirmed, setNativeTrackingDisabledConfirmed] = useState(false);
   const [processingServerId, setProcessingServerId] = useState("local");
   const [modelId, setModelId] = useState(DEFAULT_DETECTION_MODEL_ID);
-  const [modelStatusPayload, setModelStatusPayload] = useState<unknown>(null);
-  const [modelStatusLoading, setModelStatusLoading] = useState(false);
-  const [modelStatusError, setModelStatusError] = useState<string | null>(null);
   const [modelDetailsOpen, setModelDetailsOpen] = useState(false);
   const [modelConsentOpen, setModelConsentOpen] = useState(false);
   const [modelConsentChecked, setModelConsentChecked] = useState(false);
@@ -229,9 +226,6 @@ export function CameraPipelinePresetModal({
     setNativeTrackingDisabledConfirmed(false);
     setProcessingServerId("local");
     setModelId(DEFAULT_DETECTION_MODEL_ID);
-    setModelStatusPayload(null);
-    setModelStatusLoading(false);
-    setModelStatusError(null);
     setModelDetailsOpen(false);
     setModelConsentOpen(false);
     setModelConsentChecked(false);
@@ -242,38 +236,11 @@ export function CameraPipelinePresetModal({
   }, [activeSourceId, camera, mappedCompositions, open, preset, videoSources]);
 
   const normalizedProcessingServerId = normalizeServerId(processingServerId);
+  const { payload: modelStatusPayload, error: modelStatusError, loading: modelStatusLoading, refresh: refreshModels } =
+    useDetectionModelStatus(open ? normalizedProcessingServerId : null);
   const detectionModels = useMemo(() => readDetectionModelCatalog(modelStatusPayload), [modelStatusPayload]);
   const selectedModel = findDetectionModel(detectionModels, modelId) ?? detectionModels[0] ?? null;
   const selectedModelReady = isDetectionModelReady(selectedModel);
-
-  async function loadModelStatus(showLoading: boolean): Promise<void> {
-    if (!open) return;
-    if (showLoading) setModelStatusLoading(true);
-    setModelStatusError(null);
-    try {
-      const payload = await fetchProcessingServerStatus(normalizedProcessingServerId);
-      setModelStatusPayload(payload);
-    } catch (err) {
-      setModelStatusError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (showLoading) setModelStatusLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!open) return;
-    void loadModelStatus(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, normalizedProcessingServerId]);
-
-  useEffect(() => {
-    if (!open || !isActiveDetectionModelInstall(selectedModel)) return;
-    const timer = window.setInterval(() => {
-      void loadModelStatus(false);
-    }, 1500);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, normalizedProcessingServerId, selectedModel?.modelId, selectedModel?.installJob?.status]);
 
   function updateSource(nextSourceId: string): void {
     const nextSource = videoSources.find((source) => source.id === nextSourceId) ?? null;
@@ -344,7 +311,7 @@ export function CameraPipelinePresetModal({
       });
       setModelConsentOpen(false);
       setModelConsentChecked(false);
-      await loadModelStatus(false);
+      refreshModels();
     } catch (err) {
       setModelInstallError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -499,7 +466,13 @@ export function CameraPipelinePresetModal({
         </div>
           <div className="field">
             <label className="label" htmlFor={`${formId}-processing-server`}>{t("ext.cameras.pipeline_preset.processing_server", {}, "Processing server")}</label>
-            <select id={`${formId}-processing-server`} className="input" value={processingServerId} onChange={(event) => setProcessingServerId(event.target.value)} disabled={creating}>
+            <select id={`${formId}-processing-server`} className="input" value={processingServerId} onChange={(event) => {
+              setProcessingServerId(event.target.value);
+              setModelId(DEFAULT_DETECTION_MODEL_ID);
+              setModelConsentOpen(false);
+              setModelConsentChecked(false);
+              setModelInstallError(null);
+            }} disabled={creating}>
               <option value="local">{t("ext.cameras.settings.ingest.host.local", {}, "Main environment")}</option>
               {processingServers
                 .filter((server) => normalizeServerId(server.id) !== "local")
@@ -530,7 +503,7 @@ export function CameraPipelinePresetModal({
             >
               {detectionModels.map((item) => (
                 <option key={item.modelId} value={item.modelId}>
-                  {modelOptionLabel(item, t)}
+                  {modelStatusHasPayload ? modelOptionLabel(item, t) : item.displayName}
                 </option>
               ))}
             </select>
@@ -548,7 +521,7 @@ export function CameraPipelinePresetModal({
                   : t("ext.cameras.pipeline_preset.model.details_show", {}, "Show model details")
               }
               onClick={() => setModelDetailsOpen((value) => !value)}
-              disabled={creating}
+              disabled={creating || !modelStatusHasPayload}
             >
               <i className="fa-solid fa-circle-info" aria-hidden="true" />
             </button>
@@ -593,7 +566,7 @@ export function CameraPipelinePresetModal({
                   )}
                 </div>
               ) : null}
-              {!selectedModelReady && selectedModel && !canPrepareDetectionModel(selectedModel) && !isActiveDetectionModelInstall(selectedModel) ? (
+              {modelStatusHasPayload && !selectedModelReady && selectedModel && !canPrepareDetectionModel(selectedModel) && !isActiveDetectionModelInstall(selectedModel) ? (
                 <div className="settingsStatusMuted">
                   {t(
                     "ext.cameras.pipeline_preset.model.manual_next_step",
@@ -618,14 +591,14 @@ export function CameraPipelinePresetModal({
                   </button>
                 ) : null}
                 {!modelStatusWaiting ? (
-                  <button className="chipButton" type="button" disabled={modelStatusLoading || creating} onClick={() => void loadModelStatus(true)}>
+                  <button className="chipButton" type="button" disabled={modelStatusLoading || creating} onClick={refreshModels}>
                     {t("ext.cameras.pipeline_preset.model.refresh", {}, "Refresh models")}
                   </button>
                 ) : null}
               </div>
             </div>
           ) : null}
-          {modelDetailsOpen ? (
+          {modelDetailsOpen && modelStatusHasPayload ? (
             <div className="cameraPipelineModelDetails">
               <div className="settingsList" role="list">
                 <div className="settingsListItem" role="listitem">
@@ -653,13 +626,12 @@ export function CameraPipelinePresetModal({
                   <span className="settingsListMeta">{modelPreparationLabel(selectedModel, t)}</span>
                 </div>
               </div>
-              {!showModelReadinessNotice && modelStatusError ? <div className="errorText">{modelStatusError}</div> : null}
               {!showModelReadinessNotice && selectedModel?.installJob?.error ? (
                 <div className="errorText">{selectedModel.installJob.error}</div>
               ) : null}
               {!showModelReadinessNotice ? (
                 <div className="rowWrap">
-                  <button className="chipButton" type="button" disabled={modelStatusLoading || creating} onClick={() => void loadModelStatus(true)}>
+                  <button className="chipButton" type="button" disabled={modelStatusLoading || creating} onClick={refreshModels}>
                     {t("ext.cameras.pipeline_preset.model.refresh", {}, "Refresh models")}
                   </button>
                 </div>

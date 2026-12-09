@@ -101,7 +101,14 @@ export async function fetchProcessingServers(signal?: AbortSignal): Promise<Proc
 }
 
 export async function fetchProcessingServerStatus(serverId: string, signal?: AbortSignal): Promise<unknown> {
-  return requestJson<unknown>(`/api/processing-servers/${encodeURIComponent(serverId)}/status`, { signal });
+  const payload = await requestJson<{ ok: boolean; error?: string; status?: unknown }>(
+    `/api/processing-servers/${encodeURIComponent(serverId)}/status`, { signal },
+  );
+  if (!payload?.ok) throw new Error(payload?.error || "Processing server unavailable");
+  const vision = readRecord(readRecord(payload.status).vision);
+  const catalogs = readRecord(vision.task_catalogs ?? vision.taskCatalogs);
+  if (!Array.isArray(readRecord(catalogs.detection).items)) throw new Error("Detection model catalog unavailable");
+  return payload;
 }
 
 export async function installProcessingServerVisionModel(

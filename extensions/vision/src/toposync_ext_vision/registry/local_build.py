@@ -506,12 +506,16 @@ def update_local_build_provenance(provenance_path: str | Path, patch: dict[str, 
 
 
 def _python_version_text(python_executable: str) -> str:
+    if sys.executable and not getattr(sys, "frozen", False):
+        if os.path.realpath(python_executable) == os.path.realpath(sys.executable):
+            return ".".join(map(str, sys.version_info[:3]))
     try:
         completed = subprocess.run(
             [python_executable, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"],
             capture_output=True,
             text=True,
             check=False,
+            timeout=5,
         )
     except Exception:
         return ""
@@ -521,7 +525,10 @@ def _python_version_text(python_executable: str) -> str:
 
 
 def _python_version_tuple(python_executable: str) -> tuple[int, int, int] | None:
-    text = _python_version_text(python_executable)
+    return _parse_python_version(_python_version_text(python_executable))
+
+
+def _parse_python_version(text: str) -> tuple[int, int, int] | None:
     parts = text.split(".")
     if len(parts) < 2:
         return None
@@ -607,11 +614,11 @@ def probe_local_builder(
         return result
     if backend == "host_python":
         result["container_runtime"] = f"Python {python_version}" if python_version else "Python"
-        if not host_python_path:
+        version_tuple = _parse_python_version(python_version)
+        if version_tuple is None:
             result["reason"] = "python_runtime_missing"
             return result
-        version_tuple = _python_version_tuple(host_python_path)
-        if version_tuple is None or version_tuple < (3, 10, 0):
+        if version_tuple < (3, 10, 0):
             result["reason"] = "python_version_unsupported"
             return result
         if _builder_family(manifest) == "rfdetr":

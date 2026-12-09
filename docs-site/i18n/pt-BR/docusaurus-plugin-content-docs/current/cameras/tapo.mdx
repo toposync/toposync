@@ -1,0 +1,58 @@
+---
+title: Adicionar uma câmera Tapo
+description: Crie a conta local da câmera Tapo, descubra os perfis por ONVIF e escolha o fluxo para o painel.
+sidebar_position: 1.1
+---
+
+Este exemplo usa uma Tapo com alimentação contínua e suporte a ONVIF e RTSP.
+Confira a compatibilidade do modelo, especialmente se ele funciona a bateria.
+
+## Prepare o acesso no aplicativo Tapo
+
+1. No aplicativo Tapo, abra a imagem ao vivo da câmera que deseja adicionar. Toque no ícone hexagonal no canto superior direito.
+
+   ![Ícone de configurações no canto superior direito](/img/cameras/tapo/live-settings.png)
+
+2. Abra **Device Info** (Informações do dispositivo), anote o **IP Address** e volte. Você usará esse endereço local no Toposync.
+
+   ![Botão Device Info](/img/cameras/tapo/device-info.png)
+
+3. Role a tela de configurações da câmera e toque em **Advanced Settings** (Configurações avançadas).
+
+   ![Opção Advanced Settings](/img/cameras/tapo/advanced-menu.png)
+
+4. Toque em **Camera Account** (Conta da câmera). O indicador **On** significa que já existe uma conta local habilitada.
+
+   ![Camera Account e Network Settings](/img/cameras/tapo/advanced-settings.png)
+
+5. No primeiro acesso, ative **Camera Account**, siga as instruções para criar um usuário e uma senha e guarde-os para o Toposync. Essa conta é específica da câmera e tem credenciais próprias, separadas do login no aplicativo Tapo.
+
+   ![Conta habilitada e botão Account Information](/img/cameras/tapo/camera-account.png)
+
+6. Se a conta já está ativa e você conhece as credenciais, pode seguir para o Toposync. Para consultar ou alterar a conta, toque em **Account Information**. Em **Verify Your Account**, digite a senha atual da câmera. Se a esqueceu, use **Forgot Password?** no aplicativo.
+
+   ![Mensagem de verificação da senha atual](/img/cameras/tapo/verify-account.png)
+
+### Outra forma de consultar o endereço
+
+Nesta versão do aplicativo, você também pode consultar **Advanced Settings → Network Settings → IP Address**. O indicador **Off** nessa tela se refere a **Static IP**. Pode deixá-lo desligado e usar o endereço atribuído pelo roteador.
+
+![Static IP desligado e rótulo IP Address](/img/cameras/tapo/network-address.png)
+
+## Conecte e teste no Toposync
+
+Comece pelo ONVIF. Além de descobrir o vídeo, ele pode fornecer eventos da câmera para iniciar a análise de pessoas assim que chega um sinal compatível. Em modelos motorizados, também pode oferecer movimento e posições salvas.
+
+1. No Toposync, abra **Configurações → Câmeras → Procurar na rede** e adicione a câmera encontrada. Se precisar informar o endereço ONVIF, use o formato `http://camera.example:2020/onvif/device_service`, substituindo `camera.example` pelo endereço local.
+2. Preencha as credenciais da conta da câmera e selecione **Descobrir streams**. Quando houver dois perfis da mesma lente, use o de menor resolução como `sub` para o painel e o de maior resolução como `main` para tela cheia.
+3. Salve a configuração, habilite **Transmitir esta fonte** na fonte que deseja ver e abra o painel. Passe diante da câmera e siga a [primeira validação](../first-steps/add-your-first-camera.mdx#first-validation) para conferir se o Toposync também recebe eventos.
+
+Se a câmera aparece, mas o vídeo está indisponível, confira se **Privacy Mode** está pausando a transmissão. Para testar eventos, habilite a detecção desejada em **Detection** no aplicativo. Se o modelo expuser PTZ e presets por ONVIF, teste um movimento curto e o retorno a uma posição salva pela imagem ao vivo.
+
+### Se precisar informar o vídeo por RTSP
+
+Para uma Tapo de lente única compatível, a fonte principal costuma ser
+`rtsp://camera.example:554/stream1` e a secundária, `rtsp://camera.example:554/stream2`.
+Use **Adicionar RTSP** e informe o usuário e a senha nos campos da fonte.
+Nos modelos de duas lentes, confira no manual o caminho de cada lente.
+[Guia de ONVIF e RTSP da Tapo](https://www.tapo.com/en/faq/34/)

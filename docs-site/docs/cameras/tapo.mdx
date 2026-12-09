@@ -1,0 +1,59 @@
+---
+title: Add a Tapo camera
+description: Create the Tapo camera account, discover ONVIF profiles, and choose the stream for the dashboard.
+sidebar_position: 1.1
+---
+
+This example uses a continuously powered Tapo camera with ONVIF and RTSP
+support. Check support for your model, especially if it runs on batteries.
+
+## Prepare local access in the Tapo app
+
+1. In the Tapo app, open the live view of the camera you want to add. Tap the hexagonal settings icon in the upper right.
+
+   ![Settings icon in the upper right](/img/cameras/tapo/live-settings.png)
+
+2. Open **Device Info**, note the **IP Address**, then go back. You will use this local address in Toposync.
+
+   ![Device Info button](/img/cameras/tapo/device-info.png)
+
+3. Scroll down the camera settings and tap **Advanced Settings**.
+
+   ![Advanced Settings menu item](/img/cameras/tapo/advanced-menu.png)
+
+4. Tap **Camera Account**. If it shows **On**, a local account is already enabled.
+
+   ![Camera Account and Network Settings](/img/cameras/tapo/advanced-settings.png)
+
+5. On first use, turn on **Camera Account**, follow the prompts to create a username and password, and keep them for Toposync. This account belongs to the camera and has credentials separate from your Tapo app login.
+
+   ![Enabled Camera Account switch and Account Information button](/img/cameras/tapo/camera-account.png)
+
+6. If the account is active and you know its credentials, continue to Toposync. To review or change the account, tap **Account Information**. At **Verify Your Account**, enter the current camera password. If you have forgotten it, use **Forgot Password?** in the app.
+
+   ![Prompt for the current camera password](/img/cameras/tapo/verify-account.png)
+
+Another place to find the address
+
+In this version of the app you can also find the address under **Advanced Settings → Network Settings → IP Address**. **Off** here refers to **Static IP**. You can leave it off and use the address assigned by your router.
+
+![Static IP off and the IP Address field](/img/cameras/tapo/network-address.png)
+
+## Connect and test in Toposync
+
+Start with ONVIF. Along with discovering video, it can deliver camera events that start people analysis when a compatible signal arrives. Motorized models may also expose movement controls and saved positions.
+
+1. In Toposync, open **Settings → Cameras → Scan network** and add the camera from the results. If you need to enter the ONVIF address yourself, use the format `http://camera.example:2020/onvif/device_service`, replacing `camera.example` with the local address.
+2. Enter the camera account credentials and select **Discover streams**. If you see two profiles for the same lens, use the lower resolution as `sub` for the dashboard and the higher resolution as `main` for fullscreen.
+3. Save the configuration, enable **Transmit this source** on the source you want to view, and open the dashboard. Walk in front of the camera and follow the [first validation](../first-steps/add-your-first-camera.mdx#first-validation) to check whether Toposync also receives events.
+
+If the camera appears but video is unavailable, check whether **Privacy Mode** is pausing streaming. To test events, enable the desired detection under **Detection** in the app. If the model exposes PTZ and presets over ONVIF, try a short movement and recall a saved position while watching the live view.
+
+### If you need to enter the RTSP stream yourself
+
+On a compatible single-lens Tapo, the main stream is usually
+`rtsp://camera.example:554/stream1` and the secondary stream is
+`rtsp://camera.example:554/stream2`. Select **Add RTSP** and enter the
+username and password in the source fields. For dual-lens models, check the
+path for each lens in the manual.
+[Tapo ONVIF and RTSP guide](https://www.tapo.com/en/faq/34/)

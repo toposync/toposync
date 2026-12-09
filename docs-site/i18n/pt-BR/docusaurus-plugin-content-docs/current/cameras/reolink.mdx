@@ -1,0 +1,60 @@
+---
+title: Adicionar uma câmera Reolink
+description: Habilite ONVIF e RTSP na Reolink, conecte a câmera ao Toposync e confira qual imagem cada perfil fornece.
+sidebar_position: 1.2
+---
+
+Este exemplo usa uma **Reolink Video Doorbell WiFi (D340W)** com endereço próprio na rede local. Confira no
+manual do modelo se ele oferece ONVIF e RTSP diretamente, especialmente nas
+versões a bateria.
+
+## Configure a campainha no aplicativo Reolink
+
+1. Na imagem ao vivo do aplicativo Reolink, toque na engrenagem no canto superior direito, ao lado dos três pontos.
+
+   ![Engrenagem da câmera](/img/cameras/reolink/settings.png)
+
+2. Role as configurações e abra **Device Info** (Informações do dispositivo).
+
+   ![Opção Device Info](/img/cameras/reolink/device-info.png)
+
+3. Confira **Model** e **Item No.**. Nessa mesma tela, anote o valor de **IP Address** para usar no Toposync.
+
+   ![Modelo e código da campainha](/img/cameras/reolink/model.png)
+
+4. Volte às configurações da câmera e abra **More Features** (Mais recursos). Aqui ficam os dois menus de rede.
+
+   ![Opções de informações e configurações avançadas de rede](/img/cameras/reolink/network-menu.png)
+
+5. Se ainda precisar do endereço, abra **Network Information** e consulte **IP Address**. Pode manter **DHCP** selecionado para usar o endereço atribuído pelo roteador. Volte a **More Features**.
+
+   ![DHCP selecionado e campo IP Address](/img/cameras/reolink/network-information.png)
+
+6. Abra **Advanced Network Settings → Server Settings** (Configurações avançadas de rede → Configurações do servidor).
+
+   ![Entrada para Server Settings](/img/cameras/reolink/server-settings.png)
+
+7. Role para baixo até **RTSP**. A primeira porta exibida, em **Basic Service**, é usada pelo serviço próprio da Reolink.
+
+   ![Primeira seção da lista de serviços](/img/cameras/reolink/basic-service.png)
+
+8. Ative **RTSP** primeiro e depois **ONVIF**, dentro do mesmo bloco. Anote a porta de cada serviço. Neste exemplo, o vídeo usa RTSP na porta **554** e a descoberta dos perfis e a consulta de eventos usam ONVIF na porta **8000**.
+
+   ![RTSP e ONVIF ativos, com as respectivas portas](/img/cameras/reolink/protocols.png)
+
+No computador, o caminho no **Reolink Client** é **Device Settings → Network → Advanced → Server Settings**. [Configuração de portas da Reolink](https://support.reolink.com/articles/900000621783-How-to-Configure-Reolink-Ports-Settings/)
+
+## Conecte e teste no Toposync
+
+1. No Toposync, abra **Configurações → Câmeras → Procurar na rede** e adicione a câmera encontrada. Se a busca vier vazia, use **Adicionar ONVIF**. Um exemplo de endereço é `http://camera.example:8000/onvif/device_service`. Substitua o nome e a porta pelos da câmera.
+2. Informe o usuário e a senha locais do dispositivo e selecione **Descobrir streams**. Salve a configuração, selecione uma fonte e use **Snapshot** para conferir a imagem. Em uma câmera de duas lentes, confira se a imagem é a grande-angular ou a aproximada antes de nomear a fonte.
+3. Comece com uma fonte, marque **Transmitir esta fonte** e confira a imagem no painel. Na campainha fixa, abra **Informações técnicas → Recursos ONVIF → Observar eventos por 60 segundos** e passe diante da lente. Confira se o estado de movimento muda. Se quiser usar o botão da campainha, pressione-o em um teste separado e confira se o dispositivo publica um evento distinto via ONVIF. Em um modelo motorizado, teste também um movimento curto e o retorno a um preset, se disponível. [Como verificar os eventos e controles](../first-steps/add-your-first-camera.mdx#first-validation)
+
+### Se precisar informar o vídeo por RTSP
+
+Em uma câmera independente de canal único, experimente
+`rtsp://camera.example:554/Preview_01_sub` para o painel ou
+`rtsp://camera.example:554/Preview_01_main` para a imagem principal. Use
+**Adicionar RTSP** e preencha as credenciais nos campos da fonte. Se o caminho
+variar no seu modelo, use o endereço devolvido pela descoberta ONVIF.
+[Formatos de endereço RTSP da Reolink](https://support.reolink.com/articles/900000630706-Introduction-to-RTSP/)

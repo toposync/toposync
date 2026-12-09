@@ -1,0 +1,60 @@
+---
+title: Add a Reolink camera
+description: Enable ONVIF and RTSP on a Reolink device, connect it to Toposync, and check the view each profile supplies.
+sidebar_position: 1.2
+---
+
+This example uses a **Reolink Video Doorbell WiFi (D340W)** with its own address on the local network.
+Check the model's manual for direct ONVIF and RTSP support, especially for
+battery-powered versions.
+
+## Set up the doorbell in the Reolink app
+
+1. In the Reolink app, open the live view and tap the gear next to the three dots at the top right.
+
+   ![Camera settings gear](/img/cameras/reolink/settings.png)
+
+2. Scroll down the camera settings and open **Device Info**.
+
+   ![Device Info menu item](/img/cameras/reolink/device-info.png)
+
+3. Check **Model** and **Item No.**. On the same screen, note the **IP Address** for Toposync.
+
+   ![Doorbell model and item number](/img/cameras/reolink/model.png)
+
+4. Go back to camera settings and open **More Features**. The two network menus are grouped here.
+
+   ![Network information and advanced settings menu items](/img/cameras/reolink/network-menu.png)
+
+5. If you still need the address, open **Network Information** and read **IP Address**. You can keep **DHCP** selected to use the address assigned by your router. Return to **More Features**.
+
+   ![DHCP selected and IP Address field](/img/cameras/reolink/network-information.png)
+
+6. Open **Advanced Network Settings → Server Settings**.
+
+   ![Server Settings menu item](/img/cameras/reolink/server-settings.png)
+
+7. Scroll down to **RTSP**. The first port on the page, under **Basic Service**, belongs to Reolink’s own service.
+
+   ![First section in the service list](/img/cameras/reolink/basic-service.png)
+
+8. Turn on **RTSP** first, then enable **ONVIF** inside the same panel. Note each service port. In this example, video uses RTSP on **554**, while profile discovery and event queries use ONVIF on **8000**.
+
+   ![Enabled RTSP and ONVIF switches with their ports](/img/cameras/reolink/protocols.png)
+
+On a computer, open the **Reolink Client** and go to **Device Settings → Network → Advanced → Server Settings**. [Reolink port settings](https://support.reolink.com/articles/900000621783-How-to-Configure-Reolink-Ports-Settings/)
+
+## Connect and test in Toposync
+
+1. In Toposync, open **Settings → Cameras → Scan network** and add the camera from the results. If the scan comes back empty, add an ONVIF camera. An example service address is `http://camera.example:8000/onvif/device_service`. Replace the host and port with the camera's values.
+2. Enter the device's local username and password and select **Discover streams**. Save the configuration, select a source, and use **Snapshot** to check its image. On a dual-lens model, check whether the image is the wide-angle or close-up view before naming the source.
+3. Start with one source, enable **Transmit this source**, and check the dashboard image. On the fixed doorbell, open **Technical information → ONVIF resources → Observe events for 60 seconds** and walk past the lens. Look for a change in motion state. To test the doorbell button, press it separately and check whether the device publishes a distinct ONVIF event. On a motorized model, also try a short movement and recall a preset if available. [Check camera events and controls](../first-steps/add-your-first-camera.mdx#first-validation)
+
+### If you need to enter the RTSP stream yourself
+
+On a standalone single-channel camera, try
+`rtsp://camera.example:554/Preview_01_sub` for the dashboard or
+`rtsp://camera.example:554/Preview_01_main` for the main view. Select **Add
+RTSP** and enter the credentials in the source fields. If the path differs on
+your model, use the address returned by ONVIF discovery.
+[Reolink RTSP address formats](https://support.reolink.com/articles/900000630706-Introduction-to-RTSP/)

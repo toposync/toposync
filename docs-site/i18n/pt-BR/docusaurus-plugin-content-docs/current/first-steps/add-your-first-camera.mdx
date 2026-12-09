@@ -20,30 +20,39 @@ Se você ainda não tem uma câmera real pronta, use
 uma fonte RTSP sintética que exercita o mesmo fluxo de câmera manual e
 transmissão ao vivo sem adicionar comportamento de teste ao produto.
 
-## Antes de começar {/* #before-you-start */}
+## Prepare a câmera {/* #before-you-start */}
 
-Tenha estas informações disponíveis quando possível:
+Para os menus do fabricante, siga o exemplo da [Tapo](../cameras/tapo.mdx) ou
+da [Reolink](../cameras/reolink.mdx). Para outra marca, procure estes itens
+nas configurações do dispositivo ou no manual do seu modelo:
 
-- nome da câmera;
-- endereço IP ou hostname;
-- URL RTSP, se você já souber;
-- usuário e senha ONVIF, se a câmera suportar ONVIF;
-- se a câmera suporta PTZ;
-- onde a câmera está instalada fisicamente.
+- Em **Rede**, **Integrações** ou **Acesso de terceiros**, procure **ONVIF** e **RTSP**. Habilite os serviços disponíveis e anote o endereço local da câmera e a porta de cada serviço.
+- Procure **Usuários**, **Conta da câmera** ou **Usuário ONVIF**. Use uma conta local com acesso ao vídeo e aos recursos que pretende testar.
+- Em **Detecção**, ative o evento que deseja receber, como movimento. Confira se a detecção está ativa no horário do teste.
 
-Use uma rede contida e evite expor credenciais de câmeras publicamente.
+Use esses serviços na rede local, sem abrir portas no roteador para a internet.
 
-## Descoberta ou configuração manual {/* #discovery-or-manual-setup */}
+Prefira começar pelo ONVIF. Ele permite descobrir os fluxos de vídeo e, conforme
+o modelo, receber detecções da própria câmera. Uma detecção compatível pode
+acionar a análise de pessoas assim que o sinal chega e poupar processamento
+entre eventos. Em câmeras motorizadas, o ONVIF também pode oferecer controles
+de movimento e zoom (PTZ) e retorno a posições salvas (presets).
 
-O Toposync pode trabalhar com câmeras adicionadas manualmente e, quando
-suportado pela câmera e pela rede, descoberta ONVIF.
+## Adicione a câmera no Toposync {/* #discovery-or-manual-setup */}
 
-Use descoberta quando funcionar, mas não dependa dela para toda câmera. Alguns
-dispositivos, VLANs, redes Wi-Fi, roteadores ou configurações de câmera podem
-bloquear descoberta mesmo quando a câmera em si funciona.
+1. Abra **Configurações → Câmeras → Procurar na rede**. Se a câmera aparecer, adicione-a pelas sugestões.
+2. Se ela não aparecer, escolha **Adicionar ONVIF** e preencha **Endereço ONVIF** com o endereço do serviço indicado pelo fabricante. A busca pode falhar entre redes mesmo quando o acesso direto funciona.
+3. Informe o usuário e a senha locais, selecione **Descobrir streams** e salve a configuração. Escolha um dos perfis de vídeo retornados para o primeiro teste.
 
-Se a descoberta não encontrar a câmera, adicione manualmente com as informações
-que você já tem.
+Se o modelo oferece apenas RTSP, escolha **Adicionar manual → Adicionar RTSP**.
+Preencha o endereço do fluxo e as credenciais nos campos da fonte. Se a câmera
+já está no **Frigate** e ele já retransmite esse vídeo, você também pode usar
+o endereço RTSP existente, por exemplo `rtsp://frigate.example:8554/entrada`.
+Substitua o servidor e o nome do fluxo pelos da sua instalação. Esse endereço
+fornece vídeo. Para eventos, PTZ e presets, configure também a conexão ONVIF
+com a câmera, se disponível. Para usar uma detecção com o vídeo retransmitido, o Toposync
+precisa confirmar a qual perfil da câmera esse vídeo corresponde.
+[Retransmissão RTSP no Frigate](https://docs.frigate.video/configuration/restream/)
 
 ## Primeira validação {/* #first-validation */}
 
@@ -56,11 +65,17 @@ Antes de criar pipelines, confirme o básico:
 5. **Transmitir esta fonte** está habilitado para as fontes que você quer ver.
 6. A live view aparece como ao vivo, aquecendo ou com um problema acionável
    claro.
-7. Controles PTZ funcionam apenas se a câmera suporta PTZ e as credenciais
-   permitem.
-8. A câmera está posicionada perto do local real na composição.
+7. A câmera está posicionada perto do local real na composição.
 
-Não ajuste configurações avançadas até esse primeiro ciclo funcionar.
+Se configurou ONVIF, abra **Informações técnicas → Recursos ONVIF → Observar
+eventos por 60 segundos**. Passe pelo campo de visão e veja se o estado de
+movimento muda. Para usar esse sinal na receita de detecção de pessoas, confira
+se ele aparece entre os sinais compatíveis da fonte selecionada.
+[Recursos ONVIF e eventos da câmera](../cameras/onvif-resources.mdx)
+
+Se o modelo tiver PTZ, faça um movimento curto e confirme pela imagem. Se ele
+oferecer presets via ONVIF, selecione uma posição já salva e confira se a
+câmera volta ao enquadramento esperado.
 
 ## Publique a fonte para transmissão ao vivo {/* #publish-the-source-for-live-viewing */}
 

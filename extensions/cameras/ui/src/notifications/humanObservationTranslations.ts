@@ -2,6 +2,9 @@ import type { TranslationBundle } from "@toposync/plugin-api";
 
 export const humanObservationTranslations: TranslationBundle = {
   en: {
+    "ext.cameras.human.now": "Now",
+    "ext.cameras.human.last": "Last confirmed gesture",
+    "ext.cameras.human.confirmed": "Confirmed gestures",
     "ext.cameras.human.episodes": "Last confirmed episodes by gesture and side",
     "ext.cameras.human.palm_sampling_gap": "Too much time between hand observations to confirm a palm wave.",
     "ext.cameras.human.episode_duration": "Duration: {{seconds}} s",
@@ -111,6 +114,9 @@ export const humanObservationTranslations: TranslationBundle = {
     "ext.cameras.human.clock": "Freshness uses source publication time (maximum 750 ms), not verified exposure time. Updates never renew the same capture.",
   },
   "pt-BR": {
+    "ext.cameras.human.now": "Agora",
+    "ext.cameras.human.last": "Último gesto confirmado",
+    "ext.cameras.human.confirmed": "Gestos confirmados",
     "ext.cameras.human.episodes": "Últimos episódios confirmados por gesto e lado",
     "ext.cameras.human.palm_sampling_gap": "O intervalo entre as observações da mão foi longo demais para confirmar um aceno pela palma.",
     "ext.cameras.human.episode_duration": "Duração: {{seconds}} s",

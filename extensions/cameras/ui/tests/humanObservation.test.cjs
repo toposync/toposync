@@ -834,7 +834,7 @@ test("renderer keeps the list noninteractive and exposes selected details withou
   const renderer = createHumanObservationRenderer({ i18n });
   assert.equal(renderer.type, type);
   const summary = renderToStaticMarkup(renderer.render(pairedNotification()));
-  assert.match(summary, /No physical action is authorized/);
+  assert.ok(summary.includes(locales.en["ext.cameras.human.title"]));
   assert.doesNotMatch(summary, /<img|<details|<button|role="status"/);
   const html = renderToStaticMarkup(renderer.renderDetails(notification()));
   assert.match(html, /Synchronized image unavailable/);
@@ -1119,4 +1119,39 @@ test("historical gesture shows elapsed duration and live palm sampling has its o
     assert.ok(html.includes(t("ext.cameras.human.palm_sampling_gap")));
     assert.doesNotMatch(html, /17961449/);
   }
+});
+
+function gestureRenderer(runtime) {
+  const messages = runtime.load("humanObservationTranslations").humanObservationTranslations.en;
+  const t = (key, params) => (messages[key] ?? key).replace("{{seconds}}", params?.seconds ?? "");
+  return runtime.load("HumanObservationRenderer").createHumanObservationRenderer({
+    i18n: { useI18n: () => ({ t, locale: "en" }), t },
+  });
+}
+
+test("the list distinguishes people and sides and drops live labels on expiration or closure", () => {
+  const runtime = loadModules(), renderer = gestureRenderer(runtime);
+  const first = notification(), second = JSON.parse(JSON.stringify(first).replaceAll("person-1", "person-2"));
+  second.id = "notification-2";
+  const row = input => renderToStaticMarkup(renderer.render(input));
+  for (const [input, side, names] of [[first, "left", ["hand_raised", "wave"]], [second, "right", ["hand_raised"]]]) {
+    input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+    input.payload.data.vision.gestures.active = names.map(name => ({ name, side, evidence: "heuristic_2d", evidence_current: true }));
+  }
+  assert.match(row(first), /person-1 · Now · Wave · Left side, Hand raised · Left side/);
+  assert.match(row(second), /person-2 · Now · Hand raised · Right side/);
+  assert.doesNotMatch(row(first), /<img|<button/);
+  const denied = structuredClone(first);
+  denied.payload.access_scope.camera_ids = ["camera-2"];
+  assert.doesNotMatch(row(denied), /person-1|Wave|Now/);
+  second.payload.data.vision.gestures.candidates = second.payload.data.vision.gestures.active;
+  second.payload.data.vision.gestures.active = [];
+  assert.doesNotMatch(row(second), /Now/);
+  runtime.clock.now += 1100;
+  assert.doesNotMatch(row(first), /Now/);
+  second.payload.lifecycle = "close";
+  assert.doesNotMatch(row(second), /Now/);
+  runtime.clock.now -= 1100;
+  second.payload.lifecycle = "update";
+  assert.doesNotMatch(row(second), /Now/);
 });

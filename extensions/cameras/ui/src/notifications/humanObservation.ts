@@ -73,6 +73,14 @@ function empty(state: HumanObservation["state"], reason: string): HumanObservati
     pose2D: [], pointing: { status: "unavailable", reason, selected: null, mapRevision: null, candidates: [], ray: null } };
 }
 
+export function permitsGestureText(notification: Notification, actor: string, camera: string, stream?: string) {
+  const payload = record(notification.payload), data = record(payload.data), scope = record(payload.access_scope);
+  return notification.type === HUMAN_OBSERVATION_TYPE && !!actor && !!camera && !!(stream ?? text(data.source_stream_id))
+    && scope.complete === true && Array.isArray(scope.camera_ids) && scope.camera_ids.includes(camera)
+    && [payload.subject_id, record(payload.subject).id, record(data.subject).id].every(id => id == null || id === actor)
+    && (data.camera_id == null || data.camera_id === camera) && (stream === undefined || data.source_stream_id == null || data.source_stream_id === stream);
+}
+
 /** Historical text is isolated from live geometry and capture timers. */
 export function readHumanGestureHistory(notification: Notification) {
   if (notification.type !== HUMAN_OBSERVATION_TYPE) return [];
@@ -80,10 +88,7 @@ export function readHumanGestureHistory(notification: Notification) {
   const saved = record(data.historical_evidence), history = record(record(record(saved.vision).gestures).episode_history);
   const actor = text(history.actor_subject_id), camera = text(history.camera_id), stream = text(history.source_stream_id);
   if (!actor || !camera || !stream || !Array.isArray(history.episodes) || history.episodes.length > 7) return [];
-  const scope = record(payload.access_scope);
-  if (scope.complete !== true || !Array.isArray(scope.camera_ids) || !scope.camera_ids.includes(camera)) return [];
-  if ([payload.subject_id, record(payload.subject).id, record(data.subject).id].some(id => id != null && id !== actor)
-    || (data.camera_id != null && data.camera_id !== camera) || (data.source_stream_id != null && data.source_stream_id !== stream)) return [];
+  if (!permitsGestureText(notification, actor, camera, stream)) return [];
   return history.episodes.flatMap(raw => {
     const episode = record(raw), name = text(episode.name), side = text(episode.side);
     if (!["hand_raised", "wave", "both_hands_raised", "pointing_candidate"].includes(name)

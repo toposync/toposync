@@ -122,3 +122,14 @@ test("human motion preset selects installed supported models only on the request
   const preferred = { ...pose, modelId: "mediapipe_pose_33" };
   assert.equal(select({ ...input, pose: [pose, preferred] }).pose, preferred.modelId);
 });
+
+
+test("palm waves require both exact artifacts from their own task catalogs", () => {
+  const palm = { ...available, modelId: "mediapipe_palm_detection" };
+  const hand = { ...available, modelId: "mediapipe_hand_21" };
+  const ready = (p, h) => context.exports.selectPalmModels(task => task === "palm_detection" ? p : h).every(x => x.ready);
+  assert.ok(ready([palm], [hand]));
+  for (const other of [undefined, [], [palm], [{ ...hand, availabilityReason: "fallback" }],
+    [{ ...hand, availability: "incompatible" }], [{ ...hand, artifactExists: false }],
+    [{ ...hand, installJob: { status: "canceling" } }], [{ ...hand, installJob: { status: "verifying" } }]]) assert.equal(ready([palm], other), false);
+});

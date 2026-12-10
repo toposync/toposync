@@ -23,7 +23,7 @@ import type { InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } fr
 import { textConfigValue } from "../../utils";
 import { PipelinesNumberInput } from "../PipelinesNumberInput";
 import { buildFilterExpressionUpstreamContext } from "./filterExpressionContext";
-import { resolveVisionCatalogSelection } from "./visionCatalogSelection";
+import { isVisionModelPreparationActive, resolveVisionCatalogSelection, selectPalmModels } from "./visionCatalogSelection";
 
 type UpdateConfig = (updater: (config: Record<string, unknown>) => Record<string, unknown>) => void;
 
@@ -43,7 +43,7 @@ type Props = {
   onOpenProcessingServers?: () => void;
 };
 
-type VisionModelCatalogItem = {
+export type VisionModelCatalogItem = {
   modelId: string;
   displayName: string;
   artifactPath: string;
@@ -160,6 +160,10 @@ function parseInstallJob(raw: unknown): VisionModelInstallJob | null {
   };
 }
 
+export function installPoseArtifact(serverId: string, item: VisionModelCatalogItem) {
+  return installProcessingServerVisionModel(serverId, item.modelId, { force: canRepairPoseArtifact(item) });
+}
+
 function canRepairPoseArtifact(item: VisionModelCatalogItem): boolean {
   return item.availability === "incompatible" && item.artifactExists && item.compatibleProviderIds.length > 0;
 }
@@ -266,6 +270,30 @@ export function readTaskCatalog(
     profile: String(catalog.profile || "").trim(),
     items,
   };
+}
+
+export function readPalmModels(status: Record<string, unknown> | undefined) {
+  return selectPalmModels(task => readTaskCatalog(status, task)?.items);
+}
+
+export function PalmModelControls({ models, busy, onInstall }: {
+  models: ReturnType<typeof readPalmModels>; busy: boolean; onInstall: (item: VisionModelCatalogItem) => void;
+}) {
+  const { t } = i18n.useI18n();
+  return <>{models.map(({ modelId, item, ready, installing }) => {
+    const installable = item?.installSupported && !item.acquisition.explicitConsentRequired
+      && (item.availability !== "incompatible" || canRepairPoseArtifact(item));
+    return <div className="pipelinesProvisionActions" key={modelId}>
+      {ready && item ? <span>{item.displayName} · {t("core.ui.processing_servers.custom_catalog.availability.available")}</span>
+        : item && installable ? <button type="button" className="pillButton" disabled={busy || installing}
+          onClick={() => onInstall(item)}>{installing ? item.displayName + " · " + t("core.ui.pipelines.panels.yolo.installing_model")
+            : t(canRepairPoseArtifact(item) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: item.displayName })}</button>
+        : <span>{item?.displayName ?? modelId} · {item ? t("core.ui.pipelines.panels.pose.unavailable", { reason: item.availabilityReason })
+          : t("core.ui.pipelines.human_motion.unlisted")}</span>}
+      {installing && item?.installJob && <VisionPreparationProgress job={item.installJob} />}
+      {item?.installJob?.error && <span role="alert">{item.installJob.error}</span>}
+    </div>;
+  })}</>;
 }
 
 function fallbackCatalogItem(
@@ -1317,19 +1345,13 @@ export function VisionConfigCard({
   }, [serverStatus, task]);
 
   const showHandModels = isPose && config.estimate_hands === true;
-  const handModels = useMemo(() => {
-    if (!showHandModels || !serverStatus?.ok) return [];
-    return (["palm_detection", "hand_landmarks"] as const).flatMap(handTask =>
-      readTaskCatalog(serverStatus.status, handTask)?.items.filter(item =>
-        item.modelId === (handTask === "palm_detection" ? "mediapipe_palm_detection" : "mediapipe_hand_21")) ?? []);
-  }, [showHandModels, serverStatus]);
+  const handModels = useMemo(() => readPalmModels(showHandModels && serverStatus?.ok ? serverStatus.status : undefined),
+    [showHandModels, serverStatus]);
 
   useEffect(() => {
     if (isTracking) return undefined;
-    const hasActiveInstall = [...(taskCatalog?.items || []), ...handModels].some((item) => {
-      const status = String(item.installJob?.status || "").trim();
-      return ["queued", "downloading", "verifying", "installing"].includes(status);
-    });
+    const hasActiveInstall = handModels.some(model => model.installing)
+      || taskCatalog?.items.some(item => isVisionModelPreparationActive(item.installJob?.status));
     if (!hasActiveInstall) return undefined;
     const timer = window.setInterval(() => {
       void reloadCatalog();
@@ -1819,7 +1841,7 @@ export function VisionConfigCard({
     setLocalBuildError(null);
     setLocalBuildSuccess(null);
     try {
-      await installProcessingServerVisionModel(resolvedProcessingServerId, item.modelId, { force: canRepairPoseArtifact(item) });
+      await installPoseArtifact(resolvedProcessingServerId, item);
       if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== modelId) return;
       setLocalBuildSuccess(t("core.ui.pipelines.panels.pose.install_started", { model: item.displayName, serverId: resolvedProcessingServerId }));
       await reloadCatalog();
@@ -2359,24 +2381,8 @@ export function VisionConfigCard({
                 onUpdateConfig(previous => ({ ...previous, estimate_hands: checked }));
               }} />
           </label>
-          {showHandModels && handModels.map(item => {
-            const installing = ["queued", "downloading", "verifying", "installing"].includes(item.installJob?.status ?? "");
-            return <div className="pipelinesProvisionActions" key={item.modelId}>
-              {item.availability === "available" ? (
-                <span>{item.displayName} · {t("core.ui.processing_servers.custom_catalog.availability.available")}</span>
-              ) : item.installSupported && !item.acquisition.explicitConsentRequired && (item.availability !== "incompatible" || canRepairPoseArtifact(item)) ? (
-                <button type="button" className="pillButton" disabled={!!localBuildLoadingModelId || installing || catalogLoading || manualInstallBusy}
-                  onClick={() => void installPoseModel(item)}>
-                  {installing ? item.displayName + " · " + t("core.ui.pipelines.panels.yolo.installing_model")
-                    : t(canRepairPoseArtifact(item) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: item.displayName })}
-                </button>
-              ) : <span>{item.displayName} · {t("core.ui.pipelines.panels.pose.unavailable", { reason: item.availabilityReason })}</span>}
-              {item.installJob?.error && <span role="alert">{item.installJob.error}</span>}
-            </div>;
-          })}
-          {showHandModels && !catalogLoading && handModels.length < 2 && (
-            <div role="status">{t("core.ui.pipelines.panels.pose.hand_catalog_missing", { serverId: resolvedProcessingServerId })}</div>
-          )}
+          {showHandModels && serverStatus?.ok && <PalmModelControls models={handModels} busy={!!localBuildLoadingModelId || catalogLoading || manualInstallBusy}
+            onInstall={installPoseModel} />}
         </>
       ) : null}
 

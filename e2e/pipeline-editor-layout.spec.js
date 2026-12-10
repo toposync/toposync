@@ -4,7 +4,7 @@ const { installPipelineEditorFixture, openPipelineEditor } = require("./fixtures
 let fixture;
 test.beforeEach(async ({ page }) => {
   fixture = await installPipelineEditorFixture(page);
-  await page.addInitScript(() => localStorage.setItem("toposync.locale", "en"));
+  await page.addInitScript(() => { if (!localStorage.getItem("toposync.locale")) localStorage.setItem("toposync.locale", "en"); });
 });
 test.afterEach(() => expect(fixture.unexpected).toEqual([]));
 
@@ -217,25 +217,40 @@ test("saving waits for the observation recipe to resolve on the selected server"
 });
 
 
+async function installGestureRecipeFixture(page, handOverrides = {}) {
+  const operators = ["camera.source", "vision.detect", "vision.pose_estimate", "vision.track", "vision.gesture_recognize", "camera.person_ground_estimate", "camera.pointing_target", "core.notify"];
+  await page.route("**/api/pipelines/operators", route => route.fulfill({ json: {
+    operators: operators.map(id => ({ id, description: id, defaults: {}, config_schema: {}, capabilities: [],
+      inputs: id === "camera.source" ? [] : [{ name: "in", type: "frame" }],
+      outputs: [{ name: "out", type: "frame" }], share_strategy: "never" })),
+  } }));
+  const ready = { availability: "available", artifact_exists: true };
+  const hand = { ...ready, model_id: "mediapipe_hand_21", display_name: "Hand 21", install_supported: true,
+    compatible_provider_ids: ["cpu"], ...handOverrides };
+  const installs = [];
+  await page.route("**/api/processing-servers/local/vision/models/mediapipe_hand_21/install", async route => {
+    installs.push(route.request().postDataJSON());
+    Object.assign(hand, ready);
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/processing-servers/local/status", route => route.fulfill({ json: {
+    ok: true, status: { vision: { task_catalogs: {
+      detection: { items: [{ ...ready, model_id: "detector", classes: { source: "coco80" } }] },
+      pose: { items: [{ ...ready, model_id: "mediapipe_pose_33" }] },
+      palm_detection: { items: [{ ...ready, model_id: "mediapipe_palm_detection" }] },
+      hand_landmarks: { items: [hand] },
+    } } },
+  } }));
+  return installs;
+}
+
 for (const existing of [false, true]) {
   test("palm wave recipe " + (existing ? "preserves a slower source and explains its limit" : "sets a new source to 12 fps"), async ({ page }) => {
     const source = fixture.pipeline.graph.nodes[0];
     source.config.fps = 4;
     fixture.pipeline.graph.nodes = existing ? [source] : [];
     fixture.pipeline.graph.edges = [];
-    const operators = ["camera.source", "vision.detect", "vision.pose_estimate", "vision.track", "vision.gesture_recognize", "core.notify"];
-    await page.route("**/api/pipelines/operators", route => route.fulfill({ json: {
-      operators: operators.map(id => ({ id, description: id, defaults: {}, config_schema: {}, capabilities: [],
-        inputs: id === "camera.source" ? [] : [{ name: "in", type: "frame" }],
-        outputs: [{ name: "out", type: "frame" }], share_strategy: "never" })),
-    } }));
-    const ready = { availability: "available", artifact_exists: true };
-    await page.route("**/api/processing-servers/local/status", route => route.fulfill({ json: {
-      ok: true, status: { vision: { task_catalogs: {
-        detection: { items: [{ ...ready, model_id: "detector", classes: { source: "coco80" } }] },
-        pose: { items: [{ ...ready, model_id: "mediapipe_pose_33" }] },
-      } } },
-    } }));
+    await installGestureRecipeFixture(page);
     await openPipelineEditor(page);
     await page.getByRole("button", { name: "Add node", exact: true }).click();
     await page.getByLabel("Estimate hands for wave recognition").check();
@@ -248,3 +263,118 @@ for (const existing of [false, true]) {
     expect(nodes.find(node => node.operator === "vision.pose_estimate").config.estimate_hands).toBe(true);
   });
 }
+
+for (const scenario of ["body", "install", "repair"]) {
+  test("incomplete palm catalog requires an explicit choice: " + scenario, async ({ page }, info) => {
+    fixture.pipeline.graph.nodes = [];
+    fixture.pipeline.graph.edges = [];
+    const installs = await installGestureRecipeFixture(page, {
+      availability: scenario === "repair" ? "incompatible" : "manifest_only", artifact_exists: scenario === "repair",
+    });
+    await openPipelineEditor(page);
+    await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.getByLabel("Estimate hands for wave recognition").check();
+    await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
+    await expect(page.getByText("Body pose is ready. Palm waves require two models.", { exact: false }).first()).toBeVisible();
+    expect(fixture.saves).toEqual([]);
+    expect(installs).toEqual([]);
+    if (scenario === "repair") await page.screenshot({ path: info.outputPath("preparo-maos.png") });
+    if (scenario === "body") {
+      await page.getByRole("button", { name: "Continue with body pose only" }).click();
+    } else {
+      await page.getByRole("button", { name: /install.*Hand 21/i }).click();
+      await expect.poll(() => installs).toEqual([{ force: scenario === "repair" }]);
+      await page.getByRole("button", { name: "Check models and apply" }).click();
+    }
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => fixture.saves.length).toBe(1);
+    const node = fixture.saves[0].graph.nodes.find(n => n.operator === "vision.pose_estimate");
+    expect(node.config.estimate_hands).toBe(scenario !== "body");
+    await openPipelineEditor(page);
+    await expect(page.locator("#pipeline-processing-server")).toHaveValue("local");
+    await expect(page.locator(".pipelineTopologyNode")).toHaveCount(fixture.saves[0].graph.nodes.length);
+  });
+}
+
+for (const locale of ["en", "pt-BR"]) {
+  for (const width of [390, 1280]) {
+    test("gesture recipe labels and keyboard at " + width + " in " + locale, async ({ page }, info) => {
+      fixture.pipeline.graph.nodes = [];
+      fixture.pipeline.graph.edges = [];
+      await installGestureRecipeFixture(page);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 880 });
+      await openPipelineEditor(page);
+      await page.evaluate(locale => localStorage.setItem("toposync.locale", locale), locale);
+      await page.reload();
+      await page.getByRole("button", { name: locale === "en" ? "Add node" : "Adicionar nó", exact: true }).click();
+      const recipe = page.getByRole("group", { name: locale === "en" ? "Observe pose and gestures" : "Observar pose e gestos" });
+      const hands = recipe.getByRole("checkbox").first();
+      await recipe.locator("label").first().click();
+      await expect(hands).toBeChecked();
+      await hands.focus();
+      await page.keyboard.press("Space");
+      await expect(hands).not.toBeChecked();
+      await page.keyboard.press("Tab");
+      await expect(recipe.getByRole("checkbox").last()).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(recipe.getByRole("button")).toBeFocused();
+      await expect(recipe.locator("button span")).toBeVisible();
+      expect(await recipe.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await page.screenshot({ path: info.outputPath("receita-" + locale + "-" + width + ".png") });
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: locale === "en" ? "Save" : "Salvar", exact: true }).click();
+      await expect.poll(() => fixture.saves.length).toBe(1);
+    });
+  }
+}
+
+test("a failed catalog can be retried without losing the body-only choice", async ({ page }) => {
+  fixture.pipeline.graph.nodes = [];
+  fixture.pipeline.graph.edges = [];
+  await installGestureRecipeFixture(page, { availability: "manifest_only", artifact_exists: false });
+  await openPipelineEditor(page);
+  await page.getByRole("button", { name: "Add node", exact: true }).click();
+  await page.getByLabel("Estimate hands for wave recognition").check();
+  await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
+  const url = "**/api/processing-servers/local/status";
+  const offline = route => route.fulfill({ json: { ok: false, error: "offline" } });
+  await page.route(url, offline);
+  await page.getByRole("button", { name: "Continue with body pose only" }).click();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /install.*Hand 21/i })).toHaveCount(0);
+  await page.unroute(url, offline);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => fixture.saves.length).toBe(1);
+  expect(fixture.saves[0].graph.nodes.find(n => n.operator === "vision.pose_estimate").config.estimate_hands).toBe(false);
+});
+
+test("changing servers discards a late recipe catalog", async ({ page }) => {
+  fixture.pipeline.graph.nodes = [];
+  fixture.pipeline.graph.edges = [];
+  await installGestureRecipeFixture(page);
+  await page.route("**/api/processing-servers", route => route.fulfill({ json: { servers: [{ id: "local" }, { id: "remote" }] } }));
+  await page.route("**/api/processing-servers/remote/status", route => route.fulfill({ json: { ok: true, status: {} } }));
+  await openPipelineEditor(page);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let received;
+  const started = new Promise(resolve => { received = resolve; });
+  await page.route("**/api/processing-servers/local/status", async route => {
+    received();
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
+    await started;
+    await page.locator("#pipeline-processing-server").selectOption("remote");
+  } finally {
+    release();
+  }
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => fixture.saves.length).toBe(1);
+  expect(fixture.saves[0].processing_server_id).toBe("remote");
+  expect(fixture.saves[0].graph.nodes).toEqual([]);
+});

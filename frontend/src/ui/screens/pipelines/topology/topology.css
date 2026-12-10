@@ -144,7 +144,7 @@
   border-color: rgba(20, 184, 166, 0.48);
 }
 
-.pipelineTopologyPalette input,
+.pipelineTopologyPalette > input,
 .pipelineTopologyEditGrid input,
 .pipelineTopologyEditGrid select,
 .pipelineTopologyJsonInput {
@@ -157,7 +157,7 @@
   font: inherit;
 }
 
-.pipelineTopologyPalette input {
+.pipelineTopologyPalette > input {
   min-height: 38px;
   padding: 0 10px;
 }
@@ -695,7 +695,7 @@
   .pipelineTopologyPalette,
   .pipelineTopologyPaletteClose,
   .pipelineTopologyPaletteList button,
-  .pipelineTopologyPalette input,
+  .pipelineTopologyPalette > input,
   .pipelineTopologyEditGrid input,
   .pipelineTopologyEditGrid select,
   .pipelineTopologyJsonInput,
@@ -794,3 +794,9 @@
     display: none;
   }
 }
+
+.pipelineHumanRecipe { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--border); }
+.pipelineHumanRecipe label { display: flex; align-items: baseline; gap: 6px; }
+.pipelineHumanRecipe input { flex: none; }
+.pipelineTopologyPaletteList .pipelineHumanRecipe button { cursor: pointer; }
+.pipelineTopologyPaletteList .pipelineHumanRecipe button span { white-space: normal; overflow: visible; }

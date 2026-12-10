@@ -21,7 +21,7 @@ import { getComposition, getProcessingServerStatus } from "../../../../util/api"
 import { i18n } from "../../../../util/i18n";
 import { isRecord, buildGraphFromInteractiveSteps, buildInteractiveStepsFromGraph, createInteractiveStep, prettyOperatorDescription, prettyOperatorName } from "../utils";
 import { PIPELINE_OPERATOR_RECIPES, type PipelineOperatorRecipeStep } from "../constants";
-import { readTaskCatalog } from "../editor/panels/VisionPanels";
+import { readTaskCatalog, readPalmModels, PalmModelControls, installPoseArtifact, type VisionModelCatalogItem } from "../editor/panels/VisionPanels";
 import { selectHumanMotionModels } from "../editor/panels/visionCatalogSelection";
 import type { SelectOption, TelemetryFieldInspectorRequest } from "../types";
 import { useCameraContexts } from "../editor/useCameraContexts";
@@ -168,13 +168,12 @@ export function TopologyView({
   const [estimateHands, setEstimateHands] = useState(false);
   const [spatialObservation, setSpatialObservation] = useState(false);
   const [humanMotionNeedsModels, setHumanMotionNeedsModels] = useState(false);
+  const [installingPalm, setInstallingPalm] = useState(false);
   const catalogRequest = useRef<AbortController | null>(null);
-  const [catalogRetryServer, setCatalogRetryServer] = useState<string | null>(null);
+  const [catalogRetry, setCatalogRetry] = useState<{ server: string; hands: boolean } | null>(null);
   const normalizeSearch = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   const showHumanRecipe = normalizeSearch([t("core.ui.pipelines.recipe_name.vision.observe_human_motion"),
     t("core.ui.pipelines.human_motion.search_terms")].join(" ")).includes(normalizeSearch(operatorQuery));
-  const presetContext = useRef({ graph, processingServerId, editable });
-  presetContext.current = { graph, processingServerId, editable };
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<TopologyNode, TopologyEdge> | null>(null);
   const [canvasNodes, setCanvasNodes] = useState<TopologyNode[]>([]);
   const [pendingFocusNodeId, setPendingFocusNodeId] = useState<string | null>(null);
@@ -211,6 +210,11 @@ export function TopologyView({
   }, [cameraSelectOptions]);
   const { activeCameraContexts, activeCameraContextsError, cameraAreaOptions } = useCameraContexts(interactiveCameraId);
   const canEdit = Boolean(editable && built.ok && onChangeGraph);
+  const presetContext = useMemo(() => ({ graph, processingServerId, editable: canEdit }),
+    [graph, processingServerId, canEdit, pipelineName]);
+  const [palmSetup, setPalmSetup] = useState<{ context: typeof presetContext; models: ReturnType<typeof readPalmModels> } | null>(null);
+  const latestPresetContext = useRef(presetContext);
+  latestPresetContext.current = presetContext;
   const operatorOptions = useMemo(
     () => Object.values(operatorsById).sort((left, right) => operatorSortKey(left).localeCompare(operatorSortKey(right))),
     [operatorsById],
@@ -312,10 +316,12 @@ export function TopologyView({
 
   useEffect(() => {
     setPreparingHumanMotion(false);
+    setPalmSetup(null);
+    setInstallingPalm(false);
     setSpatialObservation(false);
     setEstimateHands(false);
     setHumanMotionNeedsModels(false);
-    setCatalogRetryServer(null);
+    setCatalogRetry(null);
     setActionError(null);
     return () => {
       catalogRequest.current?.abort();
@@ -324,29 +330,30 @@ export function TopologyView({
     };
   }, [processingServerId, pipelineName, setPreparingHumanMotion]);
 
-  const prepareHumanMotion = async () => {
+  const prepareHumanMotion = async (hands = estimateHands) => {
     if (!canEdit || catalogRequest.current) return;
-    const snapshot = presetContext.current;
+    const snapshot = presetContext;
     const parsed = buildInteractiveStepsFromGraph(snapshot.graph, operatorsById);
     if (parsed.warning || parsed.steps.length > 1 || (parsed.steps.length === 1 && parsed.steps[0].operatorId !== "camera.source")) {
       setActionError(t("core.ui.pipelines.human_motion.new_flow"));
       return;
     }
     const request = new AbortController();
+    const isCurrent = () => !request.signal.aborted && latestPresetContext.current === snapshot;
     catalogRequest.current = request;
-    setCatalogRetryServer(null);
+    setCatalogRetry(null);
     setPreparingHumanMotion(true);
     setHumanMotionNeedsModels(false);
     setPaletteOpen(false);
+    setPalmSetup(null);
     setActionError(t("core.ui.pipelines.human_motion.checking"));
     try {
       const response = await getProcessingServerStatus(snapshot.processingServerId, { signal: request.signal });
-      const current = presetContext.current;
-      if (request.signal.aborted || !current.editable || current.graph !== snapshot.graph || current.processingServerId !== snapshot.processingServerId) return;
+      if (!isCurrent()) return;
       const detection = readTaskCatalog(response.status, "detection"), pose = readTaskCatalog(response.status, "pose");
       if (!response.ok || !detection || !pose) throw new Error("Catalog unavailable");
       const models = selectHumanMotionModels({
-        serverId: current.processingServerId, responseServerId: snapshot.processingServerId, responseOk: response.ok,
+        serverId: snapshot.processingServerId, responseServerId: snapshot.processingServerId, responseOk: response.ok,
         detection: detection.items, pose: spatialObservation ? pose.items.filter(item => item.modelId === "mediapipe_pose_33") : pose.items,
       });
       if (!models) {
@@ -358,6 +365,14 @@ export function TopologyView({
         setActionError(t("core.ui.pipelines.human_motion." + reason, { server: processingServerId, model: invalid?.displayName ?? "" }));
         return;
       }
+      if (hands) {
+        const models = readPalmModels(response.status);
+        if (!models.every(item => item.ready)) {
+          setPalmSetup({ context: snapshot, models });
+          setActionError(t("core.ui.pipelines.human_motion.palm_required"));
+          return;
+        }
+      }
       const recipe = PIPELINE_OPERATOR_RECIPES.find(item => item.id === "recipe.vision.observe_human_motion")!;
       const steps = [...parsed.steps];
       const used = new Set(steps.map(step => step.nodeId));
@@ -367,7 +382,7 @@ export function TopologyView({
           let composition: string | undefined;
           try { composition = cameraCompositionId || (await getComposition()).id; }
           catch { /* Report a composition-specific error below. */ }
-          if (request.signal.aborted || presetContext.current.graph !== snapshot.graph || !presetContext.current.editable) return;
+          if (!isCurrent()) return;
           if (!composition) { setActionError(t("core.ui.pipelines.human_motion.composition_required")); return; }
           recipeSteps.push({ operatorId: "camera.person_ground_estimate", defaultsOverride: {
             complete_hidden_feet: true, mapping: { composition_id: composition, ptz_state_fetch: { enabled: false } },
@@ -386,11 +401,11 @@ export function TopologyView({
           return;
         }
         const config: Record<string, unknown> = { ...operator.defaults, ...item.defaultsOverride };
-        if (item.operatorId === "camera.source" && estimateHands) config.fps = 12;
+        if (item.operatorId === "camera.source" && hands) config.fps = 12;
         if (item.operatorId === "vision.detect") config.model_id = models.detection;
         if (item.operatorId === "vision.pose_estimate") {
           config.model_id = models.pose;
-          config.estimate_hands = estimateHands;
+          config.estimate_hands = hands;
         }
         if (item.operatorId === "core.notify") {
           config.title = t(recipe.labelKey);
@@ -416,20 +431,68 @@ export function TopologyView({
         }
       }
       commitGraphResult({ ok: true, graph: result.graph, nodeId: steps[0].nodeId });
-      if (estimateHands && parsed.steps.length) {
+      if (hands && parsed.steps.length) {
         const fps = JSON.parse(parsed.steps[0].configText).fps ?? operatorsById["camera.source"]?.defaults?.fps;
         if (typeof fps === "number" && fps < 5) setActionError(t("core.ui.pipelines.human_motion.palm_cadence"));
       }
       setPaletteOpen(false);
     } catch {
-      if (request.signal.aborted || presetContext.current.processingServerId !== snapshot.processingServerId || presetContext.current.graph !== snapshot.graph || !presetContext.current.editable) return;
-      setCatalogRetryServer(snapshot.processingServerId);
+      if (!isCurrent()) return;
+      setCatalogRetry({ server: snapshot.processingServerId, hands });
       setActionError(t("core.ui.pipelines.human_motion.catalog_failed", { server: processingServerId }));
     } finally {
       if (catalogRequest.current === request) {
         catalogRequest.current = null;
         setPreparingHumanMotion(false);
       }
+    }
+  };
+
+  useEffect(() => { setInstallingPalm(false); }, [presetContext]);
+
+  const visiblePalmSetup = palmSetup?.context === presetContext ? palmSetup : null;
+  useEffect(() => {
+    if (palmSetup && !visiblePalmSetup) {
+      setPalmSetup(null);
+      setActionError(null);
+    }
+  }, [palmSetup, visiblePalmSetup]);
+  useEffect(() => {
+    if (!visiblePalmSetup?.models.some(model => model.installing)) return;
+    const server = visiblePalmSetup.context.processingServerId;
+    const request = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await getProcessingServerStatus(server, { signal: request.signal });
+        if (request.signal.aborted || latestPresetContext.current !== visiblePalmSetup.context) return;
+        if (!response.ok) throw new Error();
+        setPalmSetup({ context: visiblePalmSetup.context, models: readPalmModels(response.status) });
+      } catch {
+        if (!request.signal.aborted && latestPresetContext.current === visiblePalmSetup.context) {
+          setPalmSetup(null);
+          setCatalogRetry({ server, hands: true });
+          setActionError(t("core.ui.pipelines.human_motion.catalog_failed", { server }));
+        }
+      }
+    }, 1500);
+    return () => { window.clearTimeout(timer); request.abort(); };
+  }, [visiblePalmSetup, t]);
+
+  const installPalm = async (item: VisionModelCatalogItem) => {
+    if (!visiblePalmSetup || installingPalm) return;
+    const server = visiblePalmSetup.context.processingServerId;
+    const current = () => latestPresetContext.current === presetContext;
+    setInstallingPalm(true);
+    try {
+      await installPoseArtifact(server, item);
+      if (!current()) return;
+      const status = await getProcessingServerStatus(server);
+      if (!status.ok) throw new Error(t("core.ui.pipelines.human_motion.catalog_failed", { server }));
+      if (current()) setPalmSetup({ context: presetContext, models: readPalmModels(status.status) });
+    } catch (error) {
+      if (current()) setActionError(String(error instanceof Error ? error.message : error));
+    } finally {
+      if (current()) setInstallingPalm(false);
     }
   };
 
@@ -808,15 +871,16 @@ export function TopologyView({
                 onChange={(event) => setOperatorQuery(event.target.value)}
               />
               <div className="pipelineTopologyPaletteList">
-                {showHumanRecipe && <label><input type="checkbox" checked={estimateHands}
-                  onChange={event => setEstimateHands(event.target.checked)} />{t("core.ui.pipelines.panels.pose.estimate_hands")}</label>}
-                {showHumanRecipe && operatorsById["camera.person_ground_estimate"] && operatorsById["camera.pointing_target"] &&
+                {showHumanRecipe && <fieldset className="pipelineHumanRecipe" aria-label={t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}>
+                  <label><input type="checkbox" checked={estimateHands}
+                  onChange={event => setEstimateHands(event.target.checked)} />{t("core.ui.pipelines.panels.pose.estimate_hands")}</label>
+                {operatorsById["camera.person_ground_estimate"] && operatorsById["camera.pointing_target"] &&
                   <label><input type="checkbox" checked={spatialObservation} onChange={event => setSpatialObservation(event.target.checked)} />
                     {t("core.ui.pipelines.human_motion.include_map")}</label>}
-                {showHumanRecipe ? <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
+                <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
                   <strong>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</strong>
                   <span>{t(preparingHumanMotion ? "core.ui.pipelines.human_motion.checking" : "core.ui.pipelines.recipe_description.vision.observe_human_motion")}</span>
-                </button> : null}
+                </button></fieldset>}
                 {filteredOperatorOptions.map((operator) => {
                   const label = prettyOperatorName(operator.id) || operator.id;
                   const description = prettyOperatorDescription(operator) || operator.id;
@@ -845,8 +909,16 @@ export function TopologyView({
           ) : null}
           {actionError || validationError ? (
             <div className="pipelineTopologyActionError" role="status">{actionError || validationError}
-              {catalogRetryServer === processingServerId && actionError === t("core.ui.pipelines.human_motion.catalog_failed", { server: processingServerId })
-                && <button type="button" className="pillButton" onClick={() => void prepareHumanMotion()}>{t("core.ui.pipelines.human_motion.retry")}</button>}
+              {visiblePalmSetup && <>
+                <PalmModelControls models={visiblePalmSetup.models} busy={installingPalm}
+                  onInstall={item => void installPalm(item)} />
+                <button type="button" className="pillButton" disabled={installingPalm} onClick={() => void prepareHumanMotion(true)}>
+                  {t("core.ui.pipelines.human_motion.check_apply")}</button>
+                <button type="button" className="pillButton" disabled={installingPalm} onClick={() => void prepareHumanMotion(false)}>
+                  {t("core.ui.pipelines.human_motion.body_only")}</button>
+              </>}
+              {catalogRetry?.server === processingServerId && actionError === t("core.ui.pipelines.human_motion.catalog_failed", { server: processingServerId })
+                && <button type="button" className="pillButton" onClick={() => void prepareHumanMotion(catalogRetry.hands)}>{t("core.ui.pipelines.human_motion.retry")}</button>}
               {humanMotionNeedsModels && onOpenProcessingServers ? <button type="button" className="pillButton" onClick={onOpenProcessingServers}>{t("core.ui.pipelines.human_motion.prepare_models")}</button> : null}
             </div>
           ) : null}

@@ -249,3 +249,19 @@ def test_text_embedding_rechecks_access_after_model_preparation(restricted_histo
         assert result['notifications'] == []
         assert inputs == [['gato']]
     client.portal.call(scenario)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_occurrence_reader_cannot_start_hand_model_install(restricted_history, monkeypatch, force):
+    client, _, _ = restricted_history
+    services = client.app.state.services
+    original = services.call
+
+    async def checked_call(name, **kwargs):
+        assert name != "vision.model_install.start"
+        return await original(name, **kwargs)
+
+    monkeypatch.setattr(services, "call", checked_call)
+    response = client.post("/api/processing-servers/local/vision/models/mediapipe_hand_21/install",
+                           json={"force": force})
+    assert response.status_code == 403

@@ -796,3 +796,35 @@ def test_detection_projects_footpoint_and_retains_its_capture_identity():
     assert detected.metadata['source_anchor']['uv'] == pytest.approx([.8, .8])
     assert detected.metadata['source_anchor']['capture_evidence'] == evidence
     assert runtime._serialize_contract_detection(detected)['metadata']['source_anchor'] == detected.metadata['source_anchor']
+
+
+def test_analysis_observer_excludes_skipped_and_private_frames():
+    from toposync.runtime.services import ServiceRegistry
+
+    async def scenario():
+        calls = []
+        services = ServiceRegistry()
+        detailed = []
+        services.register("vision.analysis.observer.objects.test", lambda **result: detailed.append(result))
+        services.register("vision.analysis.observer.test", lambda **result: calls.append(result))
+
+        class Backend:
+            backend_id = "fake"
+
+            def detect(self, frame, **kwargs):
+                return []
+
+        runtime = VisionDetectRuntime(
+            {"model_id": "fake.detector", "inference_interval_seconds": 60},
+            PipelineRuntimeDependencies(services=services, vision_model_registry=_build_registry(),
+                                        detector_backend_factory=lambda manifest: Backend()),
+        )
+        for private in (False, False, True):
+            packet = Packet.create(stream_id=str(private), artifacts={
+                "main": Artifact("main", object(), private=private, mime_type="image/raw")})
+            await runtime.process_packet(packet, _Context())
+        assert [call["detection_count"] for call in calls] == [0]
+        assert "objects" not in calls[0]
+        assert [call["objects"] for call in detailed] == [()]
+
+    asyncio.run(scenario())

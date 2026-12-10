@@ -196,6 +196,8 @@ export type SettingsPanel = {
   /** Expose this self-persisting panel as a collection on the main screen. */
   standalone?: boolean;
   emptyCompositionAction?: "camera";
+  /** Optional independent settings, saved by the extension outside the activity draft. */
+  renderAutomaticSettings?: () => import("react").ReactNode;
   id: string;
   managesOwnPersistence?: boolean;
   pipelineAssistant?: boolean;
@@ -705,6 +707,8 @@ export type RenderViewToolbarSelector = {
 };
 
 export type RenderViewDefinition = {
+  /** Set false when the view can operate on an empty composition. */
+  requiresCompositionElements?: boolean;
   group?: "space" | "cameras" | "panorama";
   /** Preconditions only: an available view still validates its sources when opened. */
   availability?: (context: { elements: CompositionElement[] }) => {

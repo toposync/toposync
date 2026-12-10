@@ -937,3 +937,27 @@ def test_timeout_retains_only_finished_episodes_of_same_occurrence(new_occurrenc
         assert "episode_history" not in result
     else:
         assert result["episode_history"]["episodes"][0]["ended_at"] == .2
+
+
+@pytest.mark.parametrize("reference, expected", [
+    ({"kind": "host_observation"}, {"kind": "host_observation"}),
+    ({"kind": "video_position", "recording_id": "clip-a"}, {"kind": "video_position", "recording_id": "clip-a"}),
+    ({"kind": "video_position"}, None),
+    ({"kind": "unknown"}, None),
+])
+def test_episode_carries_only_declared_clock_and_starts_at_candidate(reference, expected):
+    operator = runtime(output_mode="annotate")
+    for timestamp in (100, 100.1, 100.21):
+        source = packet(timestamp, "raised")
+        source.payload["media"] = {"ts": timestamp, "time_reference": reference}
+        result = annotation(operator, source)
+    episode, = result["episode_history"]["episodes"]
+    assert episode["started_at"] == 100
+    assert episode["ended_at"] is None
+    assert episode.get("time_reference") == expected
+    source = packet(3, "raised")
+    source.payload["media"] = {"ts": 3, "time_reference": {"kind": "video_position", "recording_id": "clip-b"}}
+    result = annotation(operator, source)
+    assert not result["active"]
+    closed, = result["episode_history"]["episodes"]
+    assert closed["ended_at"] == 100.21

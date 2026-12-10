@@ -81,7 +81,15 @@ process.stdout.write(JSON.stringify({good,bad}));
 
 
 @pytest.mark.parametrize("record_joints", [False, True])
-def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(tmp_path, record_joints):
+@pytest.mark.parametrize("reference, origin, expected_clock", [
+    ({"kind": "video_position", "recording_id": "fixture"}, 8, "video_position"),
+    ({"kind": "host_observation"}, 1_790_000_000, "host_observation"),
+    (None, 8, None),
+    ({"kind": "video_position"}, 8, None),
+])
+def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(
+    tmp_path, record_joints, reference, origin, expected_clock,
+):
     from toposync.runtime.notifications.runtime import NotificationsRuntime
     from test_vision_gestures import packet, runtime
 
@@ -102,13 +110,17 @@ def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(tmp_
             "dedupe_by_occurrence": True, "include_payload_paths": paths, "historical_evidence_paths": ["vision.gestures.episode_history"],
             "update_interval_seconds": 0}, PipelineRuntimeDependencies(notifications_upsert=upsert))
         gesture = runtime(output_mode="annotate")
-        for instant, kind, lifecycle in [(0, "raised", Lifecycle.OPEN), (.1, "raised", Lifecycle.UPDATE),
-                                         (.2, "raised", Lifecycle.UPDATE), (.3, "raised", Lifecycle.UPDATE),
-                                         (.4, "point", Lifecycle.UPDATE), (.5, "point", Lifecycle.UPDATE),
-                                         (.6, "point", Lifecycle.UPDATE), (.7, "point", Lifecycle.UPDATE),
-                                         (.8, "point", Lifecycle.CLOSE)]:
+        frames = [(step / 5, "raised", Lifecycle.UPDATE if step else Lifecycle.OPEN) for step in range(11)]
+        frames.append((2.1, "raised", Lifecycle.UPDATE))
+        frames.extend((30 + step / 5, "point", Lifecycle.UPDATE) for step in range(11))
+        frames.append((32.1, "point", Lifecycle.CLOSE))
+        for offset, kind, lifecycle in frames:
+            instant = origin + offset
             source = packet(instant, kind, lifecycle=lifecycle)
-            if instant == .3:
+            source.payload["media"] = {"ts": instant}
+            if reference is not None:
+                source.payload["media"]["time_reference"] = reference
+            if offset == 2.1:
                 source.payload["capture_evidence"]["published_at"] -= 10
             source.payload["vision"]["poses"][0]["coordinate_storage_probe"] = "joint-probe-18493"
             for annotated in await gesture.process_packet(source, None):
@@ -119,18 +131,22 @@ def test_gesture_episode_survives_sqlite_reopen_with_explicit_joint_storage(tmp_
         assert saved["payload"]["lifecycle"] == "close"
         summary = saved["payload"]["data"]["historical_evidence"]["vision"]["gestures"]["episode_history"]
         assert summary["actor_subject_id"] == "person:1"
-        assert any(item["name"] == "pointing_candidate" and item["ended_at"] == .7
+        assert all(ep.get("time_reference") == (reference if expected_clock else None)
+                   for ep in summary["episodes"])
+        assert sorted(ep["confirmation_order"] for ep in summary["episodes"]) == [1, 2]
+        assert any(item["name"] == "pointing_candidate" and item["started_at"] == origin + 30 and item["ended_at"] == origin + 32
                    for item in summary["episodes"])
         assert any(item["name"] == "hand_raised" and item["side"] == "left"
-                   and item["started_at"] == 0 and item["ended_at"] == .2 for item in summary["episodes"])
+                   and item["started_at"] == origin and item["ended_at"] == origin + 2 for item in summary["episodes"])
         rendered = read_notification(saved, """
 const history = context.exports.readHumanGestureHistory(notification);
 notification.payload.access_scope.camera_ids = ['other-camera'];
 const foreign = context.exports.readHumanGestureHistory(notification);
 process.stdout.write(JSON.stringify({history,foreign}));
 """)
-        assert any(item["name"] == "hand_raised" and item["actor"] == "person:1" and item["ended"] == .2
+        assert any(item["name"] == "hand_raised" and item["actor"] == "person:1" and item["ended"] == origin + 2
                    for item in rendered["history"])
+        assert all(item["clock"] == expected_clock for item in rendered["history"])
         assert rendered["foreign"] == []
         files = list((tmp_path / "notifications").glob("notifications.sqlite3*"))
         assert files and any(b"joint-probe-18493" in file.read_bytes() for file in files) == record_joints

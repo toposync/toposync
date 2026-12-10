@@ -95,7 +95,15 @@ export function readHumanGestureHistory(notification: Notification) {
       || !(name === "both_hands_raised" ? side === "both" : ["left", "right"].includes(side))
       || !text(episode.event_id) || !finite(episode.started_at)
       || !(episode.ended_at === null || (finite(episode.ended_at) && episode.ended_at >= episode.started_at))) return [];
-    return [{ actor, name, side, id: text(episode.event_id), started: episode.started_at, ended: episode.ended_at as number | null }];
+    const reference = record(episode.time_reference), end = episode.ended_at as number | null;
+    const clock = reference.kind === "host_observation" && episode.started_at > 0 && (end ?? episode.started_at) < 253402300800
+      ? "host_observation" : reference.kind === "video_position" && text(reference.recording_id).length > 0
+        && text(reference.recording_id).length <= 128 && episode.started_at >= 0 && Number.isSafeInteger(Math.floor((end ?? episode.started_at) * 1000))
+        ? "video_position" : null;
+    return [{ actor, name, side, id: text(episode.event_id), started: episode.started_at, ended: end,
+      clock, recording: clock === "video_position" ? text(reference.recording_id) : null,
+      order: Number.isSafeInteger(episode.confirmation_order) && Number(episode.confirmation_order) > 0
+        ? Number(episode.confirmation_order) : null }];
   });
 }
 

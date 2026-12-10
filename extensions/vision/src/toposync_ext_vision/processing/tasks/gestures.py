@@ -72,6 +72,19 @@ def _length(vector):
     return math.hypot(*vector)
 
 
+def _episode_clock(media, timestamp):
+    """Only the producer can identify what its media timestamp measures."""
+    if _number(media.get("ts")) != timestamp or timestamp is None or timestamp < 0:
+        return None
+    reference = _mapping(media.get("time_reference"))
+    if reference.get("kind") == "host_observation" and 0 < timestamp < 253402300800:
+        return {"kind": "host_observation"}
+    recording = reference.get("recording_id")
+    if reference.get("kind") == "video_position" and isinstance(recording, str) and recording.strip() and len(recording) <= 128 and timestamp <= 9_007_199_254_740:
+        return {"kind": "video_position", "recording_id": recording}
+    return None
+
+
 class _WristSample(NamedTuple):
     timestamp: float
     lateral: float
@@ -129,6 +142,7 @@ class _Actor:
     last_frame_id: str
     capture: _CaptureSample
     packet: Packet
+    time_reference: dict[str, str] | None = None
     gestures: dict[str, _Gesture] = field(default_factory=dict)
     episodes: dict[str, dict] = field(default_factory=dict)
     interrupted_gestures: set[str] = field(default_factory=set)
@@ -720,8 +734,13 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                     gesture.event_id = f"gesture:{uuid.uuid4().hex}"
                     if self._config.output_mode == "annotate":
                         label, _, side = name.partition(":")
-                        actor.episodes[name] = {"name": label, "side": side or "both",
-                            "event_id": gesture.event_id, "started_at": gesture.started_at, "ended_at": None}
+                        order = max((item["confirmation_order"] for item in actor.episodes.values()), default=0) + 1
+                        actor.episodes[name] = {
+                            "name": label, "side": side or "both", "event_id": gesture.event_id,
+                            "started_at": gesture.started_at, "ended_at": None, "confirmation_order": order,
+                        }
+                        if actor.time_reference:
+                            actor.episodes[name]["time_reference"] = actor.time_reference
                     if self._config.output_mode == "events":
                         outputs.append(
                             self._event(
@@ -816,6 +835,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             timestamp = _number(packet.payload.get("frame_ts"))
         if timestamp is None:
             timestamp = _number(vision.get("pose_media_ts"))
+        clock = _episode_clock(_mapping(packet.payload.get("media")), timestamp)
         fingerprint = self._fingerprint(packet)
         frame_id = str(vision.get("pose_frame_packet_id") or packet.packet_id)
         reason = ""
@@ -860,6 +880,9 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             # Close on the old media clock; the first new frame can start its own dwell.
             outputs.extend(self._retire(previous, transition, annotation_lifecycle=None))
             actor = None
+        elif actor and clock != actor.time_reference:
+            outputs.extend(self._retire(actor, "time_reference_changed", annotation_lifecycle=None))
+            actor = None
         elif actor and (timestamp <= actor.last_timestamp or frame_id == actor.last_frame_id):
             reason = "out_of_order_frame"
         elif actor and (
@@ -891,6 +914,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 actor.episodes = summary.episodes
             self._actors[key] = actor
         actor.last_timestamp, actor.last_seen, actor.last_frame_id = timestamp, now, frame_id
+        actor.time_reference = clock
         actor.capture = capture
         actor.fingerprint = fingerprint
         actor.packet = self._snapshot(packet)

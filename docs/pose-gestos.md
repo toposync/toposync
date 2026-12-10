@@ -294,3 +294,11 @@ A opção **Estimar mãos para reconhecer acenos** (`estimate_hands`) vem deslig
 Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`. Se um arquivo falhar na validação, a pose corporal continua disponível com `vision.hand_status=models_invalid`. Reinstale o modelo pelo editor. O pipeline volta a estimar mãos ao receber um quadro com pessoa após o reparo. O estado `empty` indica que aquele quadro terminou sem uma mão associada.
 
 As mãos associadas aparecem em `vision.poses[].hands`, com lado corporal e 21 marcos em coordenadas normalizadas da imagem original. A associação exige um único punho compatível na cena. O operador de gestos pode confirmar um aceno por inversões sucessivas da orientação de uma palma aberta. Ele aplica o tempo mínimo configurado e usa o mesmo evento por pessoa e lado que o reconhecimento pelo braço.
+
+Ao montar a receita, o editor verifica os dois modelos no servidor escolhido. Quando um deles exige preparo, é possível instalá-lo ou repará-lo ali, verificar novamente e aplicar a receita. **Continuar somente com pose corporal** mantém o reconhecimento por braço. Para uma fonte nova com estimativa de mãos, a receita pede 12 quadros por segundo. Fontes existentes conservam a cadência configurada.
+
+### Ocorrências e relógio dos episódios
+
+Na lista, **Agora** identifica um gesto confirmado com evidência vigente da pessoa naquela câmera. Após a expiração, o cartão pode mostrar o último gesto confirmado da ocorrência. No detalhe, cada episódio mostra sua duração e, quando a fonte identifica o relógio, seu início e fim.
+
+A fonte pode declarar em `media.time_reference` que `media.ts` é o horário Unix observado no servidor (`kind: host_observation`) ou uma posição em segundos desde o início de uma gravação identificada (`kind: video_position`, com `recording_id`). O horário do servidor corresponde à observação local do quadro. A extensão conserva a referência em `vision.gestures.episode_history.episodes[]`. Episódios legados continuam legíveis pela duração.

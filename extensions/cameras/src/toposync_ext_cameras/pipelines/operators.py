@@ -2043,6 +2043,9 @@ class CameraSourceRuntime(SourceOperatorRuntime):
         capture_metrics = dict(capture_frame.metrics)
         from toposync.runtime.pipelines.image_geometry import image_geometry
 
+        media = build_media_descriptor(modality="video", ts=float(frame_ts), width=width, height=height)
+        if getattr(capture_frame, "host_observation_time", False):
+            media["time_reference"] = {"kind": "host_observation"}
         frame_artifacts = {
             MAIN_ARTIFACT_NAME: Artifact(
                 name=MAIN_ARTIFACT_NAME,
@@ -2072,12 +2075,7 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                     transport=self._transport or "rtsp",
                     clock_domain=self._clock_domain or "",
                 ),
-                "media": build_media_descriptor(
-                    modality="video",
-                    ts=float(frame_ts),
-                    width=width,
-                    height=height,
-                ),
+                "media": media,
                 "frame_ts": float(frame_ts),
                 "camera_id": self._camera_id or None,
                 "camera_name": self._camera_name or None,

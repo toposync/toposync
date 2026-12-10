@@ -1155,3 +1155,32 @@ test("the list distinguishes people and sides and drops live labels on expiratio
   second.payload.lifecycle = "update";
   assert.doesNotMatch(row(second), /Now/);
 });
+
+test("episodes 30 seconds apart keep their source positions, duration, and authorized fallback", () => {
+  const runtime = loadModules(), renderer = gestureRenderer(runtime), input = notification();
+  input.payload.lifecycle = "close";
+  input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+  const episodes = ["wave", "hand_raised"].map((name, index) => ({
+    name, side: "left", event_id: name, started_at: 8 + index * 30, ended_at: 10 + index * 30,
+    time_reference: { kind: "video_position", recording_id: "test-clip" },
+  }));
+  input.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "person-1", camera_id: "camera-1", source_stream_id: "source-1", episodes,
+  } } } };
+  const detail = () => renderToStaticMarkup(renderer.renderDetails(input));
+  const row = () => renderToStaticMarkup(renderer.render(input));
+  assert.match(detail(), /0:08\.000.*0:10\.000/);
+  assert.match(detail(), /0:38\.000.*0:40\.000/);
+  assert.match(row(), /Last confirmed gesture · Hand raised/);
+  episodes[0].time_reference = { kind: "host_observation" };
+  assert.match(detail(), /Host observation time/);
+  assert.match(row(), /Confirmed gestures/);
+  episodes[0].confirmation_order = 2;
+  episodes[1].confirmation_order = 1;
+  assert.match(row(), /Last confirmed gesture · Wave/);
+  episodes[1].time_reference = { kind: "video_position" };
+  episodes[1].ended_at = null;
+  assert.doesNotMatch(detail(), /Video position/);
+  input.payload.access_scope.camera_ids = ["other"];
+  assert.doesNotMatch(row() + detail(), /test-clip|Host observation time|person-1/);
+});

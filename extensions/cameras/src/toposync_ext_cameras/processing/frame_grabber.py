@@ -183,6 +183,7 @@ class CaptureFrameSample:
     captured_monotonic: float = 0.0
     physical_capture_verified: bool = False
     capture_instance: str = ""
+    host_observation_time: bool = False
 
     def evidence(self) -> dict[str, Any]:
         """Identify this decoded sample without claiming a physical exposure time."""
@@ -252,6 +253,7 @@ class _LatestFrameBuffer:
                 captured_monotonic=float(captured_monotonic),
                 physical_capture_verified=bool(physical_capture_verified),
                 capture_instance=self._capture_instance,
+                host_observation_time=True,
             )
 
     def clear(self) -> None:

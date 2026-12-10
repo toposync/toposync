@@ -44,6 +44,16 @@ function useObservation(notification: Notification, session?: ReturnType<typeof 
   return model;
 }
 
+function episodeTime(seconds: number, clock: string, locale: string) {
+  if (clock === "video_position") {
+    const whole = Math.floor(seconds);
+    return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0") + "." + String(Math.floor(seconds * 1000) % 1000).padStart(3, "0");
+  }
+  return new Intl.DateTimeFormat(locale, {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+  }).format(seconds * 1000);
+}
+
 export function HumanObservationDetails({ notification, i18n, session }: ObservationProps) {
   const { t, locale } = i18n.useI18n();
   const model = useObservation(notification, session);
@@ -72,7 +82,8 @@ export function HumanObservationDetails({ notification, i18n, session }: Observa
       {history.length > 0 && <section><strong>{t("ext.cameras.human.episodes")}</strong>
         <ul>{history.map(item => <li key={item.id}>{item.actor} · {t("ext.cameras.human.gesture_name_" + item.name)}
           {" · "}{t("ext.cameras.human.gesture_side_" + item.side)}
-          {" · "}{item.ended === null
+          {item.clock && <> · {t("ext.cameras.human.time_" + item.clock)} {item.recording && <>{item.recording} · </>}{episodeTime(item.started, item.clock, locale)}
+            {item.ended !== null && <> – {episodeTime(item.ended, item.clock, locale)}</>}</>} · {item.ended === null
             ? t("ext.cameras.human.end_unknown")
             : t("ext.cameras.human.episode_duration", { seconds: (item.ended - item.started).toLocaleString(locale, { maximumFractionDigits: 2 }) })}</li>)}</ul>
       </section>}
@@ -159,7 +170,11 @@ function HumanObservationSummary({ notification, i18n, session }: ObservationPro
     }
   }
   if (history.length) {
-    const items = history;
+    const comparable = history[0].clock && history.every(item =>
+      item.clock === history[0].clock && item.recording === history[0].recording);
+    const ranks = history.map(item => comparable ? item.started : item.order);
+    const latest = ranks.every((rank): rank is number => rank !== null) ? Math.max(...ranks) : null;
+    const items = latest === null ? history : history.filter((_, index) => ranks[index] === latest);
     return <span>{t("ext.cameras.human.actor")} {items[0].actor} · {t(items.length === 1 ? "ext.cameras.human.last" : "ext.cameras.human.confirmed")} · {labels(items)}</span>;
   }
   return <span>{t("ext.cameras.human.title")}</span>;

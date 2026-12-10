@@ -86,7 +86,9 @@ def main():
             from toposync.app import create_app
 
             def factory():
-                return LocalOrigin(create_app(), port)
+                app = create_app()
+                app.state.desktop_channel = "preview"
+                return LocalOrigin(app, port)
 
         server = DesktopServer(
             Config(

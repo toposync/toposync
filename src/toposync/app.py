@@ -1044,6 +1044,7 @@ class AuthUserPublic(BaseModel):
 
 
 class AuthStatusResponse(BaseModel):
+    desktop_channel: Literal["preview"] | None = None
     mode: str
     requires_setup: bool
     authenticated: bool
@@ -1955,6 +1956,7 @@ def create_app() -> FastAPI:
         ):
             user = AuthUserPublic.model_validate(auth.serialize_ingress_principal(principal))
         return AuthStatusResponse(
+            desktop_channel=getattr(request.app.state, "desktop_channel", None),
             mode=auth.mode,
             requires_setup=context.requires_setup,
             authenticated=principal is not None,

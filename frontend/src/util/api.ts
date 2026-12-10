@@ -134,6 +134,7 @@ export type AuthUser = {
 };
 
 export type AuthStatus = {
+  desktop_channel?: "preview" | null;
   mode: "enforced" | "bypass" | string;
   requires_setup: boolean;
   authenticated: boolean;

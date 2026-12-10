@@ -46,6 +46,9 @@ with tempfile.TemporaryDirectory() as temporary, httpx.Client(trust_env=False) a
             children.append(proc)
             assert proc.stdout.readline().strip() == b"DESKTOP_READY"
             url = f"http://{host}:{port}"
+            status = browser.get(url + "/api/auth/status").json()
+            assert status["requires_setup"]
+            assert status.get("desktop_channel") == ("preview" if name == "preview" else None)
             response = browser.post(
                 url + "/api/auth/setup",
                 json=dict(username=name, display_name=name, password=secrets.token_hex(18)),

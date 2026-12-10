@@ -451,6 +451,11 @@ export function TopologyView({
   useEffect(() => { setInstallingPalm(false); }, [presetContext]);
 
   const visiblePalmSetup = palmSetup?.context === presetContext ? palmSetup : null;
+  const palmStatus = useRef<HTMLDivElement>(null);
+  const setupContext = visiblePalmSetup?.context;
+  useEffect(() => {
+    if (setupContext) palmStatus.current?.focus();
+  }, [setupContext]);
   useEffect(() => {
     if (palmSetup && !visiblePalmSetup) {
       setPalmSetup(null);
@@ -908,7 +913,7 @@ export function TopologyView({
             </div>
           ) : null}
           {actionError || validationError ? (
-            <div className="pipelineTopologyActionError" role="status">{actionError || validationError}
+            <div className="pipelineTopologyActionError" role="status" ref={palmStatus} tabIndex={visiblePalmSetup ? -1 : undefined}>{actionError || validationError}
               {visiblePalmSetup && <>
                 <PalmModelControls models={visiblePalmSetup.models} busy={installingPalm}
                   onInstall={item => void installPalm(item)} />

@@ -278,6 +278,9 @@ for (const scenario of ["body", "install", "repair"]) {
     await expect(page.getByText("Body pose is ready. Palm waves require two models.", { exact: false }).first()).toBeVisible();
     expect(fixture.saves).toEqual([]);
     expect(installs).toEqual([]);
+    const status = page.locator(".pipelineTopologyActionError");
+    await expect(status).toBeFocused();
+    await expect(status).toBeInViewport();
     if (scenario === "repair") await page.screenshot({ path: info.outputPath("preparo-maos.png") });
     if (scenario === "body") {
       await page.getByRole("button", { name: "Continue with body pose only" }).click();

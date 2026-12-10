@@ -1,0 +1,38 @@
+---
+title: Toposync Desktop em teste
+---
+
+O piloto local usa o processador e uma conta pessoal em computador de usuário único. O Desktop 0.1.0 inclui o Toposync 0.11.0. Não inicia com o sistema nem instala o serviço de processamento remoto. O perfil começa vazio.
+
+Os instaladores ainda são internos. Aguarde um convite com a versão verificada. Se o sistema bloquear a instalação, pare e informe a mensagem. Reserve 3 GB livres e mantenha as proteções ativas.
+
+| Sistema | Instalação | Como reabrir |
+|---|---|---|
+| Windows 11 x64 | Abra `Toposync-Setup.exe` | Menu Iniciar ou ícone perto do relógio, inclusive na seta de ícones ocultos |
+| macOS Apple Silicon | Na pasta do arquivo, execute `sh Toposync-mac.sh` | Aplicativos da sua conta ou barra de menus |
+| Ubuntu Desktop 24.04 x64 | Na pasta do arquivo, execute `sh Toposync-linux.sh` | Menu de aplicativos, bandeja ou janela de controle |
+
+## Seu primeiro cômodo
+
+1. Crie sua conta local no navegador e [crie uma composição](../first-steps/create-your-first-composition.mdx).
+2. [Desenhe quatro paredes](../first-steps/add-walls-and-areas.mdx), salve e veja o cômodo em 3D.
+3. Feche a aba. Abra o Toposync pelo ícone e confira se o cômodo continua lá.
+4. Para parar o servidor, escolha **Encerrar Toposync**.
+
+Se a porta estiver ocupada, clique em **Abrir Toposync** para escolher outra. Use perfis separados do navegador para instalações locais diferentes. Para relatar dificuldades, revise **Copiar diagnóstico** e [descreva o problema](https://github.com/toposync/toposync/issues/new) sem senhas ou imagens pessoais.
+
+## Atualizar ou remover
+
+Encerre o Desktop antes de executar o novo instalador. Para remover, use Aplicativos instalados no Windows ou execute `~/.local/opt/toposync-desktop/current/remove` no Mac ou Linux. As versões anteriores ocupam espaço até a remoção. Seus dados continuam em `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` ou `~/.local/share/toposync/desktop/data` (respeitando `XDG_DATA_HOME`).
+
+## Toposync Preview
+
+A prévia interna da development instala em paralelo. No Windows abra `Toposync-Preview.exe`. No Mac execute `sh Toposync-Preview-mac.sh` e no Ubuntu, `sh Toposync-Preview-linux.sh`. Reserve pelo menos 4 GB livres, além do espaço para seus dados e cópias de segurança.
+
+Procure **Toposync Preview** ou o ícone com ponto laranja. **Sobre** mostra a revisão. Use o endereço aberto pelo aplicativo, normalmente `http://localhost:8010`. Crie outra conta. A prévia começa vazia, sem importar câmeras, senhas nem fluxos. Use apenas em computador pessoal de usuário único.
+
+São onze extensões públicas. Streaming e IA começam desativados. Ative apenas o que precisar nas configurações de extensões. Verifique a rede e as credenciais antes de transmitir ou conectar um provedor. Modelos e provedores externos podem exigir downloads, contas ou pagamento. A prévia usa CPU.
+
+Encerre a prévia antes de atualizar. Na primeira abertura de uma revisão nova, ela copia os dados existentes para uma pasta `backup-*` junto de `data`. Mantenha essa pasta privada. Para voltar a uma revisão anterior, com a prévia encerrada, preserve o perfil atual e restaure juntos `data` e `revision` de uma cópia concluída da revisão desejada. Não misture os perfis.
+
+Remova **Toposync Preview** em Aplicativos instalados ou execute `~/.local/opt/toposync-preview/current/remove`. Os dados permanecem em `%LOCALAPPDATA%\Toposync\Preview`, `~/Library/Application Support/Toposync/Preview` ou `~/.local/share/toposync/preview` (respeitando `XDG_DATA_HOME`).

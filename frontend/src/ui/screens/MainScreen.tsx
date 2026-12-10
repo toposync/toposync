@@ -88,8 +88,11 @@ type Props = {
   api: HostApi;
   updateElement: (elementId: string, patch: CompositionElementPatch) => void;
   geographicView: React.MutableRefObject<GeographicView | null>;
-  onEditComposition: (initialAction?: string, elementId?: string) => void;
   collectionButtons?: React.ReactNode;
+  canEditComposition: boolean;
+  roomToolId?: string;
+  onAddCamera?: () => void;
+  onEditComposition: (initialAction?: string, elementId?: string, toolId?: string) => void;
   onOpenPipelines: () => void;
   onOpenSettings: () => void;
   onActivateComposition: (compositionId: string) => Promise<Composition>;
@@ -427,6 +430,7 @@ export function MainScreen({
   api,
   updateElement,
   geographicView,
+  canEditComposition, roomToolId, onAddCamera,
   onEditComposition,
   collectionButtons,
   onOpenPipelines,
@@ -1654,7 +1658,10 @@ export function MainScreen({
         <div className="emptyHint">
           <div className="card">
             <div className="cardTitle">{t("core.ui.empty_title")}</div>
-            <div className="cardBody">{t("core.ui.empty_desc")}</div>
+            {(canEditComposition || onAddCamera) && <div className="toolbarActions">
+              {canEditComposition && <button className="primaryButton" type="button" onClick={() => onEditComposition(undefined, undefined, roomToolId)}>{t(roomToolId ? "core.ui.empty.room" : "core.actions.edit")}</button>}
+              {onAddCamera && <button className="chipButton" type="button" onClick={onAddCamera}>{t("core.ui.empty.camera")}</button>}
+            </div>}
           </div>
         </div>
       ) : null}

@@ -1,0 +1,38 @@
+---
+title: Toposync Desktop pilot
+---
+
+Desktop 0.1.0 includes Toposync 0.11.0 for local CPU use on a personal single-user computer. It starts with an empty profile, without automatic startup or a remote processing service.
+
+These builds are internal. Wait for an invitation with a verified build. Reserve 3 GB of free space. If your system blocks installation, stop and report the message. Keep system protections enabled.
+
+| System | Install | Reopen |
+|---|---|---|
+| Windows 11 x64 | Open `Toposync-Setup.exe` | Start menu or notification area, including hidden icons |
+| macOS Apple Silicon | Run `sh Toposync-mac.sh` in the download folder | User Applications folder or menu bar |
+| Ubuntu Desktop 24.04 x64 | Run `sh Toposync-linux.sh` in the download folder | Application menu, tray or control window |
+
+## Your first room
+
+1. Set up a local account in the browser and [create a composition](../first-steps/create-your-first-composition.mdx).
+2. [Draw four walls](../first-steps/add-walls-and-areas.mdx), save and view your room in 3D.
+3. Close the tab. Reopen from the icon and check that your room is still there.
+4. Select **Quit Toposync** to stop the server.
+
+If the port is busy, select **Open Toposync** to choose another. Use separate browser profiles for different local installations. Preview **Copy diagnostics** and [report problems](https://github.com/toposync/toposync/issues/new) without passwords or personal images.
+
+## Update or remove
+
+Quit before running the new installer. Remove through Installed Apps on Windows or run `~/.local/opt/toposync-desktop/current/remove` on Mac or Linux. Previous versions occupy space until removal. Data stays in `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` or `~/.local/share/toposync/desktop/data` (respecting `XDG_DATA_HOME`).
+
+## Toposync Preview
+
+The internal development preview installs alongside Desktop. Open `Toposync-Preview.exe` on Windows. Run `sh Toposync-Preview-mac.sh` on Mac or `sh Toposync-Preview-linux.sh` on Ubuntu. Reserve 4 GB plus space for data and backups.
+
+Look for **Toposync Preview** or the orange dot on its icon. **About** shows the revision. Use the URL opened by the app, usually `http://localhost:8010`. Set up a separate account on your single-user computer. Cameras, credentials and flows are not imported.
+
+All eleven public extensions are included. Streaming and AI start disabled. Enable them in extension settings when needed. Check network access and credentials before streaming or connecting a provider. External models and providers may require downloads, accounts or payment. The preview uses CPU.
+
+Quit before updating. On first opening a new revision, existing data is copied to a private `backup-*` folder next to `data`. To roll back, quit, preserve the current profile and restore both `data` and `revision` from a completed backup matching the desired version. Keep profiles separate.
+
+Remove **Toposync Preview** through Installed Apps or run `~/.local/opt/toposync-preview/current/remove`. Profiles remain under `%LOCALAPPDATA%\Toposync\Preview`, `~/Library/Application Support/Toposync/Preview` or `~/.local/share/toposync/preview` (respecting `XDG_DATA_HOME`).

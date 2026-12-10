@@ -1043,7 +1043,14 @@ class AuthUserPublic(BaseModel):
     updated_at: float = 0.0
 
 
+class EditorAccess(BaseModel):
+    composition: bool
+    settings_panels: list[str]
+
+
 class AuthStatusResponse(BaseModel):
+    editor_access: EditorAccess | None = None
+    desktop_channel: Literal["preview"] | None = None
     mode: str
     requires_setup: bool
     authenticated: bool
@@ -1954,7 +1961,29 @@ def create_app() -> FastAPI:
             and auth.mode in {"ingress", "hybrid"}
         ):
             user = AuthUserPublic.model_validate(auth.serialize_ingress_principal(principal))
+        def allowed(action: str, **resource: str) -> bool:
+            try:
+                auth.authorize(context=context, action=action, **resource)
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
+                return False
+            return True
+
+        editor_access = None
+        if principal is not None:
+            editor_access = EditorAccess(
+                composition=allowed("core:compositions:write"),
+                settings_panels=[
+                    item["id"] for item in request.app.state.extensions.public_extensions()
+                    if allowed("core:settings:read") and allowed(
+                        "core:extension:settings:write", resource_type="core:extension", resource_selector=item["id"]
+                    )
+                ],
+            )
         return AuthStatusResponse(
+            editor_access=editor_access,
+            desktop_channel=getattr(request.app.state, "desktop_channel", None),
             mode=auth.mode,
             requires_setup=context.requires_setup,
             authenticated=principal is not None,

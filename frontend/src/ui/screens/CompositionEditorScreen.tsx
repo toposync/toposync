@@ -28,6 +28,7 @@ import { drawMeasurementLine2D, MEASUREMENT_LINE_ELEMENT_TYPE_ID } from "../edit
 type Props = {
   initialEditingElementId?: string | null;
   initialEditingAction?: string;
+  initialToolId?: string;
   activeNotification: Notification | null;
   notificationRenderers: NotificationRenderer[];
   compositionName: string;
@@ -222,6 +223,7 @@ function finiteOrder(value: number | undefined, fallback: number): number {
 
 export function CompositionEditorScreen({
   initialEditingElementId,
+  initialToolId,
   initialEditingAction,
   compositionName,
   activeNotification,
@@ -259,7 +261,7 @@ export function CompositionEditorScreen({
   const [editingElementId, setEditingElementId] = useState<string | null>(initialEditingElementId ?? null);
   const [editingInitialAction, setEditingInitialAction] = useState(initialEditingAction);
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
-  const [selectedToolId, setSelectedToolId] = useState<string>(CORE_TOOL_NAVIGATE_ID);
+  const [selectedToolId, setSelectedToolId] = useState<string>(initialToolId ?? CORE_TOOL_NAVIGATE_ID);
   const [isControlsOpen, setIsControlsOpen] = useState(() => typeof window === "undefined" || !window.matchMedia("(max-width: 800px)").matches);
   const controlsToggle = useRef<HTMLButtonElement>(null);
   const controlsPanel = useRef<HTMLDivElement>(null);

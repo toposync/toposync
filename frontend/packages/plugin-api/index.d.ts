@@ -195,6 +195,7 @@ export type NotificationDetailPanel = {
 export type SettingsPanel = {
   /** Expose this self-persisting panel as a collection on the main screen. */
   standalone?: boolean;
+  emptyCompositionAction?: "camera";
   id: string;
   managesOwnPersistence?: boolean;
   pipelineAssistant?: boolean;
@@ -730,6 +731,7 @@ export type EditorToolGroup = {
 };
 
 export type EditorTool = {
+  emptyCompositionAction?: "room";
   id: string;
   name: LocalizedString;
   description?: LocalizedString;

@@ -150,7 +150,7 @@ export function AuthGate(): React.ReactElement {
   }
 
   if (status.mode === "bypass" || status.authenticated) {
-    return <App authUser={status.user} authMode={status.mode} onLogout={handleLogout} />;
+    return <App authUser={status.user} authMode={status.mode} editorAccess={status.editor_access} onLogout={handleLogout} />;
   }
 
   return (

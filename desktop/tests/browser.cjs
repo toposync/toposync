@@ -47,13 +47,26 @@ async function run() {
     await page.addInitScript(()=>localStorage.setItem("toposync.locale","en"));
     await page.goto("/");
     await page.locator('input[type=password]').first().waitFor();
-    assert((await page.request.post("/api/auth/setup",{data:{username:"tester",display_name:"Tester",password}})).ok());
-    await page.reload();
-    await page.getByRole("button",{name:"Edit",exact:true}).click();
+    await page.getByText("Create local account", {exact:true}).waitFor();
+    if (process.argv[3] === "preview") await page.getByText("This account gives you access to Toposync Preview on this computer.").waitFor();
+    await page.locator("#setupUsername").fill("tester");
+    await page.locator("#setupPassword").fill(password);
+    await page.locator("#setupConfirm").fill(password + "x");
+    await page.getByRole("button", {name:"Create account"}).click();
+    assert((await (await page.request.get("/api/auth/status")).json()).requires_setup);
+    assert.equal(await page.locator("#setupPassword").inputValue(), password);
+    await page.locator("#setupConfirm").fill(password);
+    await page.getByRole("button", {name:"Create account"}).click();
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole("button", {name:"Add camera",exact:true}).click();
+    await page.waitForURL(/settings.*panel=/);
+    await page.goBack();
+    await page.setViewportSize({width:1280,height:720});
+    await page.getByRole("button",{name:"Create my first room",exact:true}).click();
     for(const label of [/^Wall\b/,/^3D model\b/,/^Camera\b/])
       await page.getByRole("button",{name:label}).first().waitFor();
     await checkWorker();
-    await page.getByRole("button",{name:/^Rectangular room/}).first().click();
+
     await page.waitForTimeout(1000); await page.mouse.move(570,300); await page.mouse.down();
     await page.mouse.move(810,480,{steps:12});
     await page.mouse.up(); await page.mouse.click(810,480);

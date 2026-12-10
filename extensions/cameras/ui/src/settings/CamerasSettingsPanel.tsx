@@ -70,6 +70,7 @@ type TranslateFn = ReturnType<HostI18n["useI18n"]>["t"];
 export function createCamerasSettingsPanel(ui: HostUi): SettingsPanel {
   return {
     id: CAMERAS_EXTENSION_ID,
+    emptyCompositionAction: "camera",
     icon: "video",
     name: { key: "ext.cameras.settings.name", fallback: "Cameras" },
     description: { key: "ext.cameras.settings.desc" },

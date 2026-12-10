@@ -681,6 +681,7 @@ function createAreaRectangleTool(
   options: { withWalls: boolean },
 ): EditorTool {
   return {
+    emptyCompositionAction: options.withWalls ? "room" : undefined,
     id: options.withWalls
       ? AREA_SQUARE_WITH_WALLS_TOOL_ID
       : AREA_SQUARE_TOOL_ID,

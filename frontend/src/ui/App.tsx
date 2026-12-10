@@ -350,6 +350,7 @@ function mergeElement(el: CompositionElement, patch: CompositionElementPatch): C
 type AppProps = {
   authUser: AuthUser | null;
   authMode: string;
+  editorAccess?: import("../util/api").AuthStatus["editor_access"];
   onLogout: () => Promise<void>;
 };
 
@@ -431,12 +432,13 @@ function upsertNotificationInState(
   };
 }
 
-export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElement {
+export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): React.ReactElement {
   const pathname = usePathname();
   const [screen, setScreen] = useState<Screen>("main");
   const geographicView = useRef<GeographicView | null>(null);
   const editorReturnPath = useRef<string | null>(null);
   const [editorReturnElementId, setEditorReturnElementId] = useState<string | null>(null);
+  const [editorInitialToolId, setEditorInitialToolId] = useState<string>();
   const [editorInitialAction, setEditorInitialAction] = useState<string | undefined>(undefined);
   const [elementTypesById, setElementTypesById] = useState<Record<string, ElementType>>({});
   const [historyRequest, setHistoryRequest] = useState<{ selection: { id: string; value: string }; returnToNotification?: string } | null>(null);
@@ -1837,6 +1839,9 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/")) lastNonSettingsPathRef.current = normalizedPathname;
   }, [normalizedPathname, screen]);
 
+  const roomTool = Object.values(editorToolsById).find(tool => tool.emptyCompositionAction === "room");
+  const cameraPanel = Object.values(settingsPanelsById).find(panel => panel.emptyCompositionAction === "camera");
+  const canConfigure = authMode === "bypass" || authUser?.role === "owner" || authUser?.role === "admin";
   const openSettings = useCallback(() => navigate("/settings"), []);
   const openPipelinesSettings = useCallback(() => navigate("/settings/pipelines"), []);
   const openProcessingServersSettings = useCallback(() => navigate("/settings/processing-servers"), []);
@@ -1844,6 +1849,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
   const openCompositionEditorFromSettings = useCallback((elementId?: string, initialAction?: string) => {
     editorReturnPath.current = normalizedPathname;
     setEditorReturnElementId(elementId ?? null);
+    setEditorInitialToolId(undefined);
     setEditorInitialAction(initialAction);
     replace("/");
     setScreen("editor");
@@ -1999,7 +2005,10 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           api={host.api}
           updateElement={updateElement}
           geographicView={geographicView}
-          onEditComposition={(initialAction, elementId) => { editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
+          canEditComposition={editorAccess?.composition ?? canConfigure}
+          roomToolId={roomTool?.id}
+          onAddCamera={cameraPanel && (editorAccess?.settings_panels.includes(cameraPanel.id) ?? canConfigure) ? () => navigate("/settings?panel=" + encodeURIComponent(cameraPanel.id)) : undefined}
+          onEditComposition={(initialAction, elementId, toolId) => { setEditorInitialToolId(toolId); editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
           onOpenPipelines={openPipelinesSettings}
           onOpenSettings={openSettings}
           onRefreshCompositions={refreshCompositions}
@@ -2012,6 +2021,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
       ) : screen === "editor" ? (
         <CompositionEditorScreen
           initialEditingElementId={editorReturnElementId}
+          initialToolId={editorInitialToolId}
           initialEditingAction={editorInitialAction}
           activeNotification={activeNotification}
           notificationRenderers={notificationRenderers}

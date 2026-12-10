@@ -134,6 +134,7 @@ export type AuthUser = {
 };
 
 export type AuthStatus = {
+  editor_access?: { composition: boolean; settings_panels: string[] } | null;
   desktop_channel?: "preview" | null;
   mode: "enforced" | "bypass" | string;
   requires_setup: boolean;

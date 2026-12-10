@@ -1880,7 +1880,8 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         <main className="collectionPage">
           <header className="collectionHeader">
             <button type="button" className="iconButton" aria-label={i18n.t("core.actions.back")} onClick={() => {
-              if (getPreviousPathname() === collectionReturn.current) window.history.back();
+              const entry = collection && collectionSessions.get(collection.id)?.get("activeHistoryEntry");
+              if ((entry && window.history.state?.collectionEntry === entry) || getPreviousPathname() === collectionReturn.current) window.history.back();
               else replace(collectionReturn.current);
             }}><Icon name="chevron-left" /></button>
             {collection && <h1>{resolveLocalizedString(collection.name)}</h1>}

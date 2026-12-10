@@ -56,11 +56,15 @@ function useIdentityAccess() {
 const occurrencePollingIntervalMs = 2000;
 const occurrencePollingWindowMs = 60_000;
 
+function temporaryReadFailure(cause: unknown) {
+  const status = (cause as { status?: number })?.status;
+  return status === undefined || status === 0 || status >= 500;
+}
 function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0, accessVersion: number | null = 0) {
   const revision = useRevision(true);
   const [validated, setValidated] = useState(0);
   const earlyRetryPath = useRef<string | null>(null);
-  const [state, setState] = useState<{ data?: T; path?: string; loading: boolean; waiting?: boolean; error: boolean }>({ loading: true, error: false });
+  const [state, setState] = useState<{ data?: T; path?: string; loading: boolean; waiting?: boolean; temporary?: boolean; error: boolean }>({ loading: true, error: false });
   useEffect(() => {
     if (accessVersion === null) return;
     if (path === null) { setState({ loading: false, error: false }); return; }
@@ -91,7 +95,7 @@ function useLoad<T>(path: string | null, refreshKey = "", occurrenceDeadline = 0
           if (early) earlyRetryPath.current = path;
           const interval = early ? 250 : occurrencePollingIntervalMs;
           timer = setTimeout(() => { void load(); }, Math.min(interval, remaining));
-        } else setState({ path, loading: false, error: true });
+        } else setState({ path, loading: false, error: true, temporary: temporaryReadFailure(cause) });
       }
     };
     void load();
@@ -104,10 +108,10 @@ function occurrenceDeadline(notification: Notification): number {
   return Number.isFinite(timestamp) ? timestamp + occurrencePollingWindowMs : 0;
 }
 type PhotoPage = { observations: Observation[]; revision: number; next_cursor: string | null };
-function usePhotos(path: string | null, accessVersion: number | null = 0) {
+function usePhotos(path: string | null, accessVersion: number | null = 0, retry = 0) {
   const revision = useRevision();
   const [validated, setValidated] = useState(0);
-  const [state, setState] = useState<{ data?: PhotoPage; path?: string; loading: boolean; error: boolean }>({ loading: false, error: false });
+  const [state, setState] = useState<{ data?: PhotoPage; path?: string; loading: boolean; temporary?: boolean; error: boolean }>({ loading: false, error: false });
   const pageWindow = useRef({ path, count: 1 });
   const operation = useRef<AbortController>();
   const locked = useRef(false);
@@ -134,9 +138,9 @@ function usePhotos(path: string | null, accessVersion: number | null = 0) {
         setState({ data, path, loading: false, error: false });
       }
     };
-    void reload().catch(() => { if (!controller.signal.aborted) setState({ path, loading: false, error: true }); });
+    void reload().catch(cause => { if (!controller.signal.aborted) setState({ path, loading: false, error: true, temporary: temporaryReadFailure(cause) }); });
     return () => operation.current?.abort();
-  }, [path, revision, accessVersion]);
+  }, [path, revision, accessVersion, retry]);
   const more = async () => {
     const cursor = state.data?.next_cursor;
     if (!path || !cursor || state.loading || locked.current) return;
@@ -155,7 +159,7 @@ function usePhotos(path: string | null, accessVersion: number | null = 0) {
         // Revoked access must clear cached photos/cursors before a later retry.
         setState((previous) => status === 401 || status === 403
           ? { path, loading: false, error: true }
-          : { ...previous, loading: false, error: true });
+          : { ...previous, loading: false, error: true, temporary: temporaryReadFailure(cause) });
       }
     }
     finally { if (operation.current === controller) locked.current = false; }
@@ -188,6 +192,7 @@ function useMutation() {
       if (status === 401 || status === 403) changed();
       const text = String(cause);
       if (status === 409 && text.includes("suggestion changed;")) setError("suggestionWithdrawn");
+      else if (path === "/curation" && temporaryReadFailure(cause)) setError("checkSaved");
       else setError(status === 409 || text.includes("revision") || text.includes("changed") ? "conflict" : "error");
       return false;
     } finally { locked.current = false; setBusy(false); }
@@ -251,8 +256,8 @@ function GalleryPhotoButton({ observation, index, t, onInspect, onAvailability }
     {retry && <span>{t("retryPhoto", { index })}</span>}
   </button>;
 }
-function ReferencePhoto({ observation, index, approved, selected, onSelect, onInspect, t }: {
-  observation: Observation; index: number; approved: boolean; selected: boolean; onSelect: (selected: boolean) => void; onInspect: (button: HTMLButtonElement) => void; t: Translate;
+function ReferencePhoto({ observation, index, approved, selected, onSelect, onInspect, purpose, onAvailability, t }: {
+  observation: Observation; index: number; approved: boolean; selected: boolean; purpose?: string; onAvailability: (id: string, available: boolean) => void; onSelect: (selected: boolean) => void; onInspect: (button: HTMLButtonElement) => void; t: Translate;
 }) {
   const [loaded, setLoaded] = useState<boolean | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -266,16 +271,19 @@ function ReferencePhoto({ observation, index, approved, selected, onSelect, onIn
     }
     returnFocus.current = false;
   }, [loaded]);
-  const label = t(approved ? "approvedPhoto" : "usePhoto", { index });
+  React.useEffect(() => () => onAvailability(observation.id, false), [observation.id, onAvailability]);
+  const label = !approved && purpose ? purpose : t(approved ? "approvedPhoto" : "usePhoto", { index });
   return <div className="identityReferencePhoto">
     <label tabIndex={-1}>
       <Photo key={attempt} observation={observation} t={t} onAvailability={(available) => {
         returnFocus.current = available && retry.current === document.activeElement;
         setLoaded(available);
+        onAvailability(observation.id, available);
         if (!available && selected) onSelect(false);
       }} />
       <span><input ref={checkbox} type="checkbox" aria-label={label} disabled={approved || !loaded} checked={approved || selected} onChange={(event) => onSelect(event.target.checked)} />{label}</span>
     </label>
+    {loaded === false && <p className="identityMuted">{t("referenceUnavailable")}</p>}
     {loaded && <button type="button" className="chipButton" onClick={event => onInspect(event.currentTarget)}>{t("viewPhotoNumber", { index })}</button>}
     {(loaded === false || (attempt > 0 && loaded === null)) && <button ref={retry} type="button" className="chipButton" aria-disabled={loaded === null}
       onClick={() => { if (loaded === false) { setLoaded(null); setAttempt(value => value + 1); } }}>{t("retryPhoto", { index })}</button>}
@@ -397,7 +405,7 @@ type EditorResume = {
   mode: string; identity: string; query: string; name: string; referenceIds: string[]; revision: number;
   scope: string;
 };
-function Editor({ species, observations, identities, revision, t, onClose, initialIdentity = "", resume, reviewed, candidateLabels, selectPhotos = false, startEmpty = false }: { resume?: React.MutableRefObject<EditorResume | null>; selectPhotos?: boolean; startEmpty?: boolean; candidateLabels?: Map<string, string>; reviewed?: ReviewedSelection; species: Species; observations: Observation[]; identities: Identity[]; revision: number; t: Translate; onClose: (saved?: boolean) => void; initialIdentity?: string }) {
+function Editor({ species, observations, identities, revision, t, onClose, initialIdentity = "", resume, reviewed, candidateLabels, selectPhotos = false, startEmpty = false }: { resume?: React.MutableRefObject<EditorResume | null>; selectPhotos?: boolean; startEmpty?: boolean; candidateLabels?: Map<string, string>; reviewed?: ReviewedSelection; species: Species; observations: Observation[]; identities: Identity[]; revision: number; t: Translate; onClose: (saved?: boolean, references?: number) => void; initialIdentity?: string }) {
   const available = identities.filter((item) => item.species === species);
   const labels = profileLabels(available, t);
   for (const [id, label] of candidateLabels ?? []) labels.set(id, label);
@@ -424,22 +432,27 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   const eligible = selected.filter(item => item.eligible && item.has_image !== false);
   const inspected = eligible.find(item => item.id === inspectedId);
   const referenceSummary = useRef<HTMLElement>(null);
-  const [referencesOpen, setReferencesOpen] = useState(false);
+  const [referencesOpen, setReferencesOpen] = useState(Boolean(savedDraft?.referenceIds.length));
+  const [availableReferences, setAvailableReferences] = useState<string[]>([]);
   const previewFocused = useRef(false);
   const { observationIds } = reviewedSelection(revision, observations);
   const [draft] = useState<ReviewedSelection>(() => reviewed ?? { revision, observationIds });
   React.useLayoutEffect(() => {
     if (resume) resume.current = { mode, identity, query, name, referenceIds, revision: draft.revision, scope };
   }, [resume, mode, identity, query, name, referenceIds, draft.revision, scope]);
+  const trackReference = React.useCallback((id: string, available: boolean) => {
+    setAvailableReferences(previous => previous.includes(id) === available ? previous
+      : available ? [...previous, id] : previous.filter(item => item !== id));
+  }, []);
   const confirmingSuggestion = mode === "existing" && identity === draft.suggestedIdentity;
   const suggestionWithdrawn = confirmingSuggestion && !candidateLabels?.has(identity);
   const stale = suggestionWithdrawn || referenceIds.some(id => !eligible.some(item => item.id === id))
     || revision !== draft.revision || observationIds.length !== draft.observationIds.length
     || observationIds.some((id, index) => id !== draft.observationIds[index]);
-  const canSave = !stale && selected.length > 0 && (mode === "new" ? Boolean(name.trim()) : matching.some((item) => item.id === identity));
+  const canSave = !stale && referenceIds.every(id => availableReferences.includes(id)) && selected.length > 0 && (mode === "new" ? Boolean(name.trim()) : matching.some((item) => item.id === identity));
   const { busy, error, run } = useMutation();
   const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { title.current?.focus(); }, []);
+  React.useLayoutEffect(() => { title.current?.focus(); }, []);
   React.useLayoutEffect(() => {
     if (!inspectedId || inspected) return;
     setInspectedId(null);
@@ -450,7 +463,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
   }, [inspectedId, inspected]);
   return <form className="identityForm" onSubmit={(event) => {
     event.preventDefault();
-    if (!canSave || busy) return;
+    if (!canSave || busy || error === "checkSaved") return;
     void run("/curation", {
       action: "identify", expected_revision: draft.revision,
       values: {
@@ -460,7 +473,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
         ...(mode === "new" ? { name: name.trim() } : { identity_id: identity }),
         reference_observation_ids: referenceIds,
       },
-    }).then(saved => { if (saved) onClose(true); });
+    }).then(saved => { if (saved) onClose(true, referenceIds.length); });
   }}>
     <h3 tabIndex={-1} ref={title}>{t("who")}</h3><p className="identityMuted">{t(selected.some(item => item.has_image === false) ? "selectedRecords" : "selection", { count: selected.length })}</p>
     <fieldset disabled={busy}>
@@ -508,7 +521,7 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
         label={labels.get(identity)} observations={selected} photoNumber={photoNumber} t={t} fallback={title} />
       <label><input type="radio" name={modeName} checked={mode === "new"} onChange={() => { setMode("new"); setReferenceIds([]); }} />{t("create")}</label>
       {mode === "new" && <label className="identityField">{t("name")}<input maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" /></label>}
-      {eligible.length > 0 && <details className="identityGroupDetails" open={referencesOpen} onToggle={event => setReferencesOpen(event.currentTarget.open)}>
+      {eligible.length > 0 && <details className="identityGroupDetails" key={mode} open={mode === "new" || referencesOpen} onToggle={event => setReferencesOpen(event.currentTarget.open)}>
         <summary ref={referenceSummary}>{t("reference")}{referenceIds.length > 0 && ` (${referenceIds.length})`}</summary>
         <p className="identityMuted">{t("referenceHelp")}</p>
         {inspected && <div onFocus={() => { previewFocused.current = true; }}
@@ -519,12 +532,14 @@ function Editor({ species, observations, identities, revision, t, onClose, initi
           }} />
         </div>}
         <div className="identityGrid">{eligible.map(item => <ReferencePhoto key={item.id} observation={item} index={photoNumber(item)}
+          onAvailability={trackReference} purpose={mode === "new" && eligible.length === 1 ? t(name.trim() ? "teachNamedPhoto" : "teachPhoto", { name: name.trim() }) : undefined}
           approved={mode === "existing" && item.reference && item.identity_id === identity} selected={referenceIds.includes(item.id)} t={t}
           onInspect={button => { inspectButton.current = button; setInspectedId(item.id); }}
           onSelect={(selected) => setReferenceIds(ids => selected ? [...ids, item.id] : ids.filter(id => id !== item.id))} />)}</div>
       </details>}
-      {stale ? <ErrorMessage t={t} message={suggestionWithdrawn ? "suggestionWithdrawn" : "conflict"} onRetry={() => { onClose(); changed(); }} /> : error && <ErrorMessage t={t} message={error} />}
-      <div className="identityActions"><button className="chipButton" type="button" onClick={() => onClose()}>{t("cancel")}</button><button className="primaryButton" type="submit" disabled={!canSave}>{t(busy ? "saving" : "save")}</button></div>
+      {selected.some(item => !item.eligible || item.has_image === false) && <p className="identityMuted">{t("referenceUnavailable")}</p>}
+      {stale ? <ErrorMessage t={t} message={suggestionWithdrawn ? "suggestionWithdrawn" : "conflict"} onRetry={() => { onClose(); changed(); }} /> : error && <ErrorMessage t={t} message={error} onRetry={() => { if (error === "checkSaved") onClose(); changed(); }} />}
+      <div className="identityActions"><button className="chipButton" type="button" onClick={() => onClose()}>{t("cancel")}</button><button className="primaryButton" type="submit" disabled={!canSave || error === "checkSaved"}>{t(busy ? "saving" : "save")}</button></div>
     </fieldset>
   </form>;
 }
@@ -623,6 +638,13 @@ function IndividualIdentity({ notification, i18n, ui }: { notification: Notifica
   const visit = useLoad<Occurrence>(key ? `/occurrences/${encodeURIComponent(key)}` : null, notification.updatedAt ?? "", occurrenceDeadline(notification), access);
   return <VisitDetails notification={notification} t={t} ui={ui} visit={visit} access={access} />;
 }
+// A new editing session must obtain its own authorized gallery before accepting input.
+function VisitEditor({ access, ...props }: Omit<React.ComponentProps<typeof Editor>, "identities"> & { access: number | null }) {
+  const gallery = useLoad<GalleryData>("", "", 0, access);
+  if (gallery.error) return <ErrorMessage t={props.t} />;
+  if (!gallery.data) return <p role="status">{props.t("loading")}</p>;
+  return <div hidden={access === null || gallery.checkingAccess}><Editor {...props} identities={gallery.data.identities} /></div>;
+}
 function VisitDetails({ notification, t, ui, visit, access }: {
   notification: Notification; t: Translate; ui?: HostUi; visit: ReturnType<typeof useLoad<Occurrence>>; access: number | null;
 }) {
@@ -638,7 +660,6 @@ function VisitDetails({ notification, t, ui, visit, access }: {
       requestAnimationFrame(() => (photoButton.current ?? button.current)?.focus());
     }
   }, [inspecting, visit.data]);
-  const gallery = useLoad<GalleryData>(editing ? "" : null, "", 0, access);
   const button = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const { busy, error, run, reload } = useMutation();
@@ -647,9 +668,17 @@ function VisitDetails({ notification, t, ui, visit, access }: {
     chosenCandidate.current = candidate;
     setEditing({ ...reviewedSelection(visit.data.revision, visit.data.observations), suggestedIdentity: candidate || undefined });
   };
-  const close = (saved = false) => {
+  const [savedReferences, setSavedReferences] = useState<number>();
+  const returnFocus = useRef<"action" | "choice">();
+  React.useLayoutEffect(() => {
+    if (editing || !returnFocus.current) return;
+    const destination = returnFocus.current === "choice" ? choiceButton.current ?? button.current : button.current;
+    if (destination) { destination.focus(); returnFocus.current = undefined; }
+  });
+  const close = (saved = false, references?: number) => {
+    if (saved) setSavedReferences(references);
+    returnFocus.current = saved ? "action" : "choice";
     setEditing(null);
-    requestAnimationFrame(() => (saved ? button.current : choiceButton.current || button.current)?.focus());
   };
   const current = visit.data?.identities.find((item) => item.id === visit.data?.decision.identity_id);
   const [photosOpen, setPhotosOpen] = useState(false);
@@ -662,7 +691,7 @@ function VisitDetails({ notification, t, ui, visit, access }: {
   const visitPhotos = detail.observations.filter(item => item.has_image === true);
   const photo = visitPhotos[0] ?? visitPhoto(detail);
   const inspectedPhoto = detail.observations.find(item => item.id === inspecting && item.has_image !== false);
-  const checkingAccess = visit.checkingAccess || gallery.checkingAccess || photos.checkingAccess;
+  const checkingAccess = visit.checkingAccess || photos.checkingAccess;
   const writable = detail.editable;
   const candidates = detail.decision.candidate_ids.flatMap(id => detail.identities.filter(item => item.id === id));
   const labels = profileLabels(candidates, t, "namesakeSuggestion");
@@ -681,15 +710,16 @@ function VisitDetails({ notification, t, ui, visit, access }: {
       {visitPhotos.length > 1 && <span>{t("visitPhotoCount", { count: visitPhotos.length })}</span>}
     </button>}<div><h3>{current?.name || t(heading)}</h3>{current && <p className="identityMuted">{t(["confirmed", "confirmed_photos"].includes(detail.decision.reason) ? "identifiedBadge" : "automaticAssociation")}</p>}{detail.decision.reason === "calibration_required" && <p className="identityMuted">{t("calibration_required")}</p>}</div></div>
     {inspectedPhoto && <PhotoInspector observation={inspectedPhoto} navigation={{ photos: visitPhotos, select: setInspecting }} t={t} onClose={() => { setInspecting(null); requestAnimationFrame(() => photoButton.current?.focus()); }} />}
+    {savedReferences !== undefined && !editing && <p role="status">{t(savedReferences ? "identifiedWithReference" : "identifiedOnly", { count: savedReferences })}</p>}
     {error && <ErrorMessage t={t} message={error} retryButton={retryButton} onRetry={() => {
       reload();
       requestAnimationFrame(() => button.current?.focus());
     }} />}
     {!writable && detail.observations.length > 0 && <p className="identityMuted">{t("readOnly")}</p>}
-    {editing && writable ? gallery.error ? <ErrorMessage t={t} /> : !gallery.data ? <p role="status">{t("loading")}</p> : <Editor
+    {editing && writable ? <VisitEditor access={access}
       reviewed={editing} selectPhotos={editing.observationIds.length > 1}
       startEmpty={editing.observationIds.length > 1 && ["identity_conflict", "partially_reviewed", "multiple_identities"].includes(detail.decision.reason)}
-      candidateLabels={labels} species={detail.species} observations={detail.observations} identities={gallery.data.identities}
+      candidateLabels={labels} species={detail.species} observations={detail.observations}
       revision={detail.revision} t={t} onClose={close} initialIdentity={chosenCandidate.current || current?.id} /> : <>
       {candidates.length > 0 && <div className="identitySuggestions">
         <p className="identityMuted">{t("suggestions")}</p>
@@ -727,7 +757,8 @@ function VisitDetails({ notification, t, ui, visit, access }: {
   </section>;
 }
 const albumPageSize = 18;
-type AlbumReturn = { profileLimit: number; profile: string; search: string; species: string; filtersOpen: boolean };
+type ProfileEntry = { key: string; profile: string; top: number };
+type AlbumReturn = { navigation?: ProfileEntry; profileLimit: number; profile: string; search: string; species: string; filtersOpen: boolean };
 
 export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; session?: Map<string, unknown> }) {
   const [returning] = useState(() => session?.get("return") as AlbumReturn | undefined);
@@ -778,9 +809,13 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
   const access = useIdentityAccess();
   const moveButton = useRef<HTMLButtonElement>(null);
   const focusMove = useRef(false);
-  const gallery = useLoad<GalleryData>("", "", 0, access);
+  const [retry, setRetry] = useState(0);
+  const [notice, setNotice] = useState("");
+  const viewer = useRef<string | null>();
+  const restoring = useRef(false);
+  const gallery = useLoad<GalleryData>("", String(retry), 0, access);
   const photoPath = profile ? `/observations?identity_id=${encodeURIComponent(profile)}` : review ? `/observations?unassigned=true${species ? `&species=${species}` : ""}` : null;
-  const photos = usePhotos(photoPath, access);
+  const photos = usePhotos(photoPath, access, retry);
   const history = useLoad<{ operations: Operation[]; revision: number }>(showHistory && gallery.data?.permissions.history ? "/history" : null, "", 0, access);
   const { busy, error, run } = useMutation();
   const current = gallery.data?.identities.find((item) => item.id === profile);
@@ -808,10 +843,10 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
   };
   const chosen = observations.filter((item) => selected.includes(item.id));
   useEffect(() => {
-    if (photos.loading || photos.checkingAccess || access === null) return;
+    if (photos.loading || photos.error || photos.checkingAccess || access === null || !photos.data) return;
     const visible = new Set((photos.data?.observations || []).map((item) => item.id));
     setSelected((previous) => { const retained = previous.filter((id) => visible.has(id)); return retained.length === previous.length ? previous : retained; });
-  }, [photos.data, photos.loading, photos.checkingAccess, access]);
+  }, [photos.data, photos.error, photos.loading, photos.checkingAccess, access]);
   const [loadedPhotos, setLoadedPhotos] = useState<Set<string>>(() => new Set());
   const trackPhoto = React.useCallback((id: string, loaded: boolean) => {
     setLoadedPhotos(previous => {
@@ -823,6 +858,7 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
     });
   }, []);
   const selectedSpecies = chosen[0]?.species;
+  const mixedSpecies = chosen.some(item => item.species !== selectedSpecies);
   const identities = (gallery.data?.identities || []).filter((item) => (!species || item.species === species) && item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   const labels = profileLabels(gallery.data?.identities ?? [], t, "albumNamesake");
   const album = gallery.data?.album;
@@ -856,6 +892,33 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
     }
   };
   const reset = () => { editorResume.current = null; setSelected([]); setEditing(false); setAction(""); setTarget(""); };
+  // The history entry contains only an opaque key. Private return data lives in this component.
+  const navigation = useRef<ProfileEntry | undefined>(returning?.navigation);
+  const navigateProfile = (id: string) => {
+    const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    navigation.current = { key, profile: id, top: albumGrid.current?.closest("main")?.scrollTop ?? 0 };
+    window.history.pushState({ ...window.history.state, collectionEntry: key }, "");
+    lastProfile.current = id;
+    setProfile(id); setReview(false); reset(); setNotice(""); pendingFocus.current = true;
+  };
+  React.useLayoutEffect(() => {
+    const key = navigation.current?.key;
+    if (key && profile && window.history.state?.collectionEntry === key) session?.set("activeHistoryEntry", key);
+    return () => { if (session?.get("activeHistoryEntry") === key) session?.delete("activeHistoryEntry"); };
+  }, [profile, session]);
+  const leaveProfile = () => {
+    if (navigation.current && window.history.state?.collectionEntry === navigation.current.key) window.history.back();
+    else { setProfile(null); reset(); pendingFocus.current = true; }
+  };
+  useEffect(() => {
+    const pop = () => {
+      if (!navigation.current) return;
+      setProfile(window.history.state?.collectionEntry === navigation.current.key ? navigation.current.profile : null);
+      reset(); setNotice(""); pendingFocus.current = true;
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
   const resetAfterSave = () => { pendingFocus.current = true; reset(); };
   useEffect(() => {
     // Loading temporarily unmounts these controls; focus only their settled render.
@@ -863,21 +926,38 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
     const returningCard = Array.from(albumGrid.current?.querySelectorAll<HTMLButtonElement>("[data-profile]") ?? [])
       .find(card => card.dataset.profile === lastProfile.current);
     const destination = profile ? profileHeading.current : returningCard ?? filterButton.current;
-    if (destination) { destination.focus(); pendingFocus.current = false; }
+    if (destination) {
+      const container = albumGrid.current?.closest("main");
+      if (!profile && returningCard && navigation.current && container) {
+        container.scrollTop = navigation.current.top;
+        destination.focus({ preventScroll: true });
+      } else if (action === "rename") {
+        actionHeading.current?.closest("form")?.querySelector("input")?.focus();
+      } else destination.focus();
+      pendingFocus.current = false;
+    }
   });
   useEffect(() => { if (action) actionHeading.current?.focus(); }, [action]);
-  useEffect(() => {
-    if (gallery.error || photos.error || (gallery.data && !gallery.checkingAccess && !writable)) {
-      editorResume.current = null;
-      setAction(""); setName(""); setTarget(""); setEditing(false); setInspecting(null);
+  React.useLayoutEffect(() => {
+    const data = gallery.checkingAccess ? undefined : gallery.data;
+    const switched = data && viewer.current !== undefined && viewer.current !== (data.viewer_scope ?? null);
+    const discard = switched || (gallery.error && (!gallery.temporary || !viewer.current))
+      || (photos.error && (!photos.temporary || !viewer.current));
+    if (discard || (data && !data.permissions.curate)) {
+      reset(); setName(""); setInspecting(null); setSelected([]); setNotice("");
+      if (switched || gallery.error || (photos.error && !photos.temporary)) {
+        navigation.current = undefined; lastProfile.current = null; setProfile(null); setSearch("");
+        session?.delete("return"); setLoadedPhotos(new Set());
+      }
     }
-    if (gallery.error) { lastProfile.current = null; setSearch(""); setSelected([]); setProfile(null); }
+    if (gallery.error || photos.error) restoring.current = !discard;
+    if (data && !gallery.loading && !photos.loading && !gallery.error && !photos.error) restoring.current = false;
+    if (data) viewer.current = data.viewer_scope ?? null;
     if (access === null && gallery.data) pendingFocus.current = true;
-    if (action && gallery.data && !gallery.checkingAccess && actionRevision.current !== gallery.data.revision) {
-      setAction(""); setName(""); setTarget("");
+    if (action && data && actionRevision.current !== data.revision) {
+      reset(); setName(""); setNotice(t("draftChanged"));
     }
-
-  }, [access, gallery.error, photos.error, gallery.data, gallery.checkingAccess, writable, action]);
+  }, [access, gallery.error, gallery.temporary, photos.error, photos.temporary, gallery.data, gallery.loading, photos.loading, gallery.checkingAccess, action, session]);
   useEffect(() => {
     if (focusMove.current && moveButton.current) {
       focusMove.current = false; moveButton.current.focus();
@@ -895,22 +975,23 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
     if (saved) { resetAfterSave(); if (action !== "rename") setProfile(null); }
   };
   const refreshPending = gallery.loading || photos.loading || busy;
-  if (access === null || gallery.checkingAccess || photos.checkingAccess || history.checkingAccess ||
+  if (access === null || (restoring.current && (gallery.loading || photos.loading) && !gallery.error && !photos.error) || gallery.checkingAccess || photos.checkingAccess || history.checkingAccess ||
       (photoPath !== null && photos.path !== photoPath)) return <p role="status">{t("loading")}</p>;
   return <section className="identityGallery identityAlbum" aria-label={t("title")}><style>{styles}</style>
     {error && <ErrorMessage t={t} message={error} />}
+    {notice && !gallery.error && !photos.error && <p role="status">{notice}</p>}
     <div className="identityAlbumTools">
       {!profile && <button ref={filterButton} type="button" className="chipButton" aria-expanded={filtersOpen}
         onClick={() => { setFiltersOpen(!filtersOpen); if (!filtersOpen) requestAnimationFrame(() => gallerySearch.current?.focus()); }}>
         {t("albumFilter")}
       </button>}
       <button type="button" className="chipButton identityAlbumRefresh" title={t("retry")} aria-label={t("retry")}
-        aria-disabled={refreshPending} onClick={() => { if (!refreshPending) changed(); }}>
+        aria-disabled={refreshPending} onClick={() => { if (!refreshPending) setRetry(value => value + 1); }}>
         <span aria-hidden="true">↻</span>
       </button>
     </div>
-    {gallery.error || photos.error ? <ErrorMessage t={t} onRetry={() => { pendingFocus.current = true; changed(); }} /> : (gallery.loading && !gallery.data) || (photos.loading && !photos.data) ? <p role="status">{t("loading")}</p> : <>
-      {current ? <div className="identityToolbar identityProfileHeader"><button className="chipButton" type="button" onClick={() => { setProfile(null); resetAfterSave(); }}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar identityAlbumFilters">{filtersOpen && <div className="identityAlbumSearch"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => { setSearch(event.target.value); setProfileLimit(albumPageSize); }} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); setProfileLimit(albumPageSize); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label></div>}{album && !review && <label className="identityAlbumOrder"><select aria-label={t("albumSort")} value={order} disabled={refreshPending} onChange={event => {
+    {gallery.error || photos.error ? <ErrorMessage t={t} onRetry={() => { pendingFocus.current = true; setRetry(value => value + 1); }} /> : (gallery.loading && !gallery.data) || (photos.loading && !photos.data) ? <p role="status">{t("loading")}</p> : <>
+      {current ? <div className="identityToolbar identityProfileHeader"><button className="chipButton" type="button" onClick={leaveProfile}>{t("back")}</button>{current.representative_id && <Photo observation={{ id: current.representative_id }} portrait t={t} />}<h3 ref={profileHeading} tabIndex={-1} className="identityName">{current.name}</h3><span className="identityMuted">{t("references", { count: current.references })}</span></div> : <div className="identityToolbar identityAlbumFilters">{filtersOpen && <div className="identityAlbumSearch"><input ref={gallerySearch} aria-label={t("search")} placeholder={t("search")} value={search} onChange={(event) => { setSearch(event.target.value); setProfileLimit(albumPageSize); }} /><label><select aria-label={t("all")} value={species} onChange={(event) => { setSpecies(event.target.value); setProfileLimit(albumPageSize); reset(); }}><option value="">{t("all")}</option>{(["person", "cat", "dog"] as Species[]).map((item) => <option key={item} value={item}>{t(item)}</option>)}</select></label></div>}{album && !review && <label className="identityAlbumOrder"><select aria-label={t("albumSort")} value={order} disabled={refreshPending} onChange={event => {
         const next = event.target.value as AlbumOrder;
         if (album.personal) void run("/preferences/order", { order: next }, "PUT");
         else { session?.set("order", next); setSessionOrder(next); }
@@ -919,7 +1000,7 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
         <div key={item.id} className="identityAlbumTile">
           <button type="button" className="identityAlbumCover" data-profile={item.id}
             aria-label={`${labels.get(item.id)} · ${t(item.species)}`}
-            onClick={() => { lastProfile.current = item.id; setProfile(item.id); setReview(false); resetAfterSave(); }}>
+            onClick={() => navigateProfile(item.id)}>
             {item.representative_id
               ? <Photo key={item.representative_id} observation={{ id: item.representative_id }} t={t} />
               : <span aria-hidden="true" className="identityInitial">{Array.from(item.name)[0]}</span>}
@@ -935,7 +1016,7 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
       {!profile && !review && !identities.length && <p className="identityMuted">{t(gallery.data?.identities.length ? "noSearchResults" : "albumEmpty")}</p>}
       {!writable && <p className="identityMuted">{t("readOnly")}</p>}
       {current && ui?.openNotificationHistory && <button type="button" className="chipButton" onClick={() => {
-        session?.set("return", { profileLimit, profile: current.id, search, species, filtersOpen } satisfies AlbumReturn);
+        session?.set("return", { navigation: navigation.current, profileLimit, profile: current.id, search, species, filtersOpen } satisfies AlbumReturn);
         ui.openNotificationHistory!({ id: "com.toposync.vision.identities", value: `recognized:${current.id}` });
       }}>{t("viewEvents")}</button>}
       {current && writable && <details key={current.id} className="identityProfileActions"><summary>{t("albumEdit")}</summary><div className="identityActions">
@@ -1016,8 +1097,19 @@ export function Gallery({ i18n, ui, session }: { i18n: HostI18n; ui?: HostUi; se
         <button type="button" className="chipButton" disabled={busy || chosen.some((item) => !item.editable || !item.eligible || !item.confirmed || (!item.reference && (item.has_image === false || !loadedPhotos.has(item.id)))) || chosen.every((item) => item.reference)} onClick={() => { void run("/curation", { action: "reference", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.map((item) => item.id), enabled: true } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("addReferences")}</button>
         <button type="button" className="chipButton" disabled={busy || !chosen.some((item) => item.reference) || chosen.some((item) => item.reference && !item.editable)} onClick={() => { void run("/curation", { action: "reference", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.filter((item) => item.reference).map((item) => item.id), enabled: false } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("removeReferences")}</button>
       </div>}
-      {writable && chosen.every((item) => item.editable) && chosen.length > 0 && !editing && <div className="identityActions"><button type="button" className="chipButton" disabled={busy} onClick={() => { void run("/curation", { action: "unassign", expected_revision: gallery.data!.revision, values: { observation_ids: chosen.map((item) => item.id) } }).then((saved) => { if (saved) resetAfterSave(); }); }}>{t("removeAssociation")}</button><button type="button" className="chipButton" ref={moveButton} disabled={!selectedSpecies || chosen.some((item) => item.species !== selectedSpecies)} onClick={() => { editorResume.current = null; setEditing(true); setAction(""); }}>{t("move")}</button></div>}
-      {editing && writable && chosen.every((item) => item.editable) && selectedSpecies && <Editor resume={editorResume} species={selectedSpecies} observations={chosen} identities={gallery.data!.identities} revision={gallery.data!.revision} t={t} onClose={saved => { if (saved) resetAfterSave(); else { focusMove.current = true; setEditing(false); } }} />}</>}
+      {writable && chosen.length > 0 && chosen.every(item => item.editable) && !editing && <div className="identityActions">
+        <button type="button" className="chipButton" ref={moveButton} disabled={busy || mixedSpecies} onClick={() => {
+          editorResume.current = null; setEditing(true); setAction("");
+        }}>{t(review ? "identifySelection" : "move")}</button>
+        {mixedSpecies && <p className="identityMuted">{t("chooseOneSpecies")}</p>}
+        {current && chosen.every(item => item.identity_id === current.id) && <button type="button" className="chipButton" disabled={busy}
+          onClick={async () => {
+            const saved = await run("/curation", { action: "unassign", expected_revision: gallery.data!.revision,
+              values: { observation_ids: chosen.map(item => item.id) } });
+            if (saved) resetAfterSave();
+          }}>{t("removeAssociation")}</button>}
+      </div>}
+      {editing && writable && chosen.every((item) => item.editable) && selectedSpecies && <Editor resume={editorResume} species={selectedSpecies} observations={chosen} identities={gallery.data!.identities} revision={gallery.data!.revision} t={t} onClose={(saved, count) => { if (saved) { setNotice(t(count ? "identifiedWithReference" : "identifiedOnly", { count })); resetAfterSave(); } else { focusMove.current = true; setEditing(false); } }} />}</>}
     </>}
     {gallery.data?.permissions.history && <Retention t={t} />}
     {gallery.data?.permissions.history && <details open={showHistory} onToggle={(event) => setShowHistory(event.currentTarget.open)}><summary ref={historyHeading}>{t("history")}</summary>{showHistory && (history.error ? <ErrorMessage t={t} /> : history.loading ? <p>{t("loading")}</p> : history.data?.operations.length ? history.data.operations.map((item) => <div className="identityHistory" key={item.id}><span>{t(({ assign: "identify", unassign: "removeAssociation", reference: "referenceBadge", reject: "reject" } as Record<string, string>)[item.action] || item.action)} · {new Date(item.created_at * 1000).toLocaleString(i18n.getLocale())}</span><button className="chipButton" type="button" disabled={busy || Boolean(item.undone) || item.id !== history.data?.operations.find((operation) => !operation.undone)?.id} onClick={() => { void run(`/history/${item.id}/undo`, { expected_revision: history.data!.revision }).then((saved) => { if (saved) historyHeading.current?.focus(); }); }}>{t(item.undone ? "undone" : "undo")}</button></div>) : <p>{t("noHistory")}</p>)}</details>}

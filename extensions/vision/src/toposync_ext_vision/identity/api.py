@@ -463,6 +463,7 @@ def create_identity_router(get_store: Callable[[], IdentityStore]) -> APIRouter:
             result.append({**item, "favorite": item["id"] in favorites})
         return {
             "identities": result,
+            "viewer_scope": hashlib.sha256(account.encode()).hexdigest() if account else None,
             "album": {"order": order, "personal": account is not None},
             "revision": gallery.revision,
             "permissions": {

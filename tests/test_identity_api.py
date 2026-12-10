@@ -115,6 +115,8 @@ def test_album_preferences_are_personal_idempotent_and_independent_of_curation(c
     client.post("/api/auth/logout")
     assert client.post("/api/auth/login", json={"username": "other-owner", "password": "password123"}).status_code == 200
     other = client.get(path).json()
+    assert album["viewer_scope"] and other["viewer_scope"] != album["viewer_scope"]
+    assert client.get(path).json()["viewer_scope"] == other["viewer_scope"]
     assert other["identities"][0]["favorite"] is False
     assert other["album"]["order"] == "name"
     client.post("/api/auth/logout")
@@ -134,6 +136,8 @@ def test_album_ingress_preferences_require_stable_trusted_id(tmp_path, monkeypat
         assert client.put(path + "/preferences/order", headers=first, json={"order": "favorites_first"}).status_code == 200
         assert client.get(path, headers=first).json()["album"] == {"order": "favorites_first", "personal": True}
         assert client.get(path, headers=second).json()["album"] == {"order": "name", "personal": True}
+        assert client.get(path, headers=transient).json()["viewer_scope"] is None
+        assert client.get(path, headers=first).json()["viewer_scope"] != client.get(path, headers=second).json()["viewer_scope"]
         assert client.get(path, headers=transient).json()["album"]["personal"] is False
         assert client.put(path + "/preferences/order", headers=transient, json={"order": "name"}).status_code == 403
 

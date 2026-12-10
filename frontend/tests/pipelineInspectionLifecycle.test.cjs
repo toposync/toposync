@@ -14,6 +14,7 @@ function harness({ publication = false } = {}) {
   let cursor = 0, dirty = true, tree, nextTimer = 0;
   const schedule = (callback, delay, interval = false) => { timers.set(++nextTimer, {callback, delay, interval}); return nextTimer; };
   const hooks = {...React,
+    useCallback(callback) { return callback; },
     useState(initial) {
       const index = cursor++;
       if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial;
@@ -53,6 +54,7 @@ function harness({ publication = false } = {}) {
       if (name === '@toposync/plugin-api') return {resolveToposyncUrl: value => value};
       if (name.endsWith('/Icon')) return {Icon: 'icon'};
       if (name === './inspectionRead') return readContext.exports;
+      if (name === './InspectionStageImage') return {InspectionStageImage: 'stage-image'};
       if (name === './PairedInspectionVideo') return {PairedInspectionVideo: 'paired-video'};
       if (['./inspectionSources', './inspectionSharing', './pairedInspection'].includes(name)) return {};
       if (name.endsWith('.css')) return {};

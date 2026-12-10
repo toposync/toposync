@@ -31,3 +31,5 @@
 .pipelineInspectionVisual { font-size: .85rem; }
 .pipelineInspectionPanel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
 @media (max-width: 640px) { .pipelineInspectionGrid { grid-template-columns: minmax(0, 1fr); } }
+
+.pipelineInspectionStage { container-type: size; width: 100%; aspect-ratio: 16 / 9; display: grid; place-items: center; background: #10151e; }

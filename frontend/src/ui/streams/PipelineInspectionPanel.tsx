@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { InspectionSnapshot } from "@toposync/plugin-api";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
 import { listPipelines, openPipelineInspection, getPipelineInspection, closePipelineInspection, type Pipeline } from "../../util/api";
 import { i18n } from "../../util/i18n";
 import { Icon } from "../Icon";
@@ -9,7 +8,7 @@ import { PairedInspectionVideo } from "./PairedInspectionVideo";
 import { inspectionRead } from "./inspectionRead";
 import { inspectionSources } from "./inspectionSources";
 import { sharedInspectionExecutions, type InspectionExecution } from "./inspectionSharing";
-import { readInspectionResponse } from "./pairedInspection";
+import { InspectionStageImage } from "./InspectionStageImage";
 import "./pipelineInspection.css";
 
 export function PipelineInspectionPanel({ transmissionId, playerElement, onPairedChange, enabled = true, initialPipeline }: {
@@ -126,8 +125,8 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const [loadedImage, setLoadedImage] = useState("");
-  const [image, setImage] = useState("");
+  const [accessLost, setAccessLost] = useState(false);
+  const denyAccess = useCallback(() => setAccessLost(true), []);
   const [frozen, setFrozen] = useState(false);
   const [frozenAt, setFrozenAt] = useState(0);
   const [boxes, setBoxes] = useState(true);
@@ -158,8 +157,8 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
     return () => window.clearInterval(timer);
   }, [onscreen]);
   useEffect(() => {
-    setSnapshot(null); setLoadedImage(""); setLoading(false); setError(false); setFrozen(false);
-    if (!onscreen) return;
+    setSnapshot(null); setLoading(false); setError(false); setFrozen(false);
+    if (!onscreen || accessLost) return;
     let canceled = false, session = "", released = false, timer = 0, after = 0;
     const controller = new AbortController();
     const release = () => {
@@ -180,28 +179,16 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
         if (!publication || viewedStage) timer = window.setTimeout(poll, 400);
       } catch {
         release();
-        if (!canceled) { setSnapshot(null); setLoadedImage(""); setError(true); setLoading(false); }
+        if (!canceled) { setSnapshot(null); setError(true); setLoading(false); }
       }
     }
     void poll();
     return () => { canceled = true; controller.abort(); window.clearTimeout(timer); release(); };
-  }, [onscreen, pipeline.name, publication?.id, viewedStage]);
-  const current = snapshot?.nodes.find(node => (viewedStage ? node.node_id === viewedStage : !selectedNodes || selectedNodes.has(node.node_id)) && node.image_available && node.expires_at !== null && node.expires_at * 1000 > now);
-  const imageUrl = (!publication || viewedStage) && current && snapshot ? resolveToposyncUrl(`/api/pipeline-inspection/${encodeURIComponent(snapshot.session)}/images/${encodeURIComponent(current.node_id)}/${current.image_sequence}`) : "";
-  useEffect(() => {
-    setImage(""); setLoadedImage("");
-    if (!imageUrl) return;
-    const controller = new AbortController();
-    let url = "";
-    void inspectionRead(async signal => {
-      const response = await fetch(imageUrl, { signal, credentials: "same-origin", cache: "no-store" });
-      if (!response.ok) throw new Error("inspection_image_unavailable");
-      return readInspectionResponse(response);
-    }, controller.signal).then(bytes => {
-      if (!controller.signal.aborted) { url = URL.createObjectURL(new Blob([new Uint8Array(bytes).buffer], { type: "image/jpeg" })); setImage(url); }
-    }).catch(() => {});
-    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [imageUrl]);
+  }, [onscreen, pipeline.name, publication?.id, viewedStage, accessLost]);
+  const candidates = snapshot?.nodes.filter(node => viewedStage ? node.node_id === viewedStage : !selectedNodes || selectedNodes.has(node.node_id)) ?? [];
+  const detectors = candidates.filter(node => node.operator === "vision.detect" || node.detections.length > 0);
+  const stages = detectors.length ? detectors : candidates;
+  const stage = stages.find(node => node.image_available && Number(node.expires_at) * 1000 > now) || stages[0];
   const sources = [...new Set(snapshot?.nodes.flatMap(node => node.frame ? [`${node.frame.device_id || ""} / ${node.frame.source_id}`] : []))];
   const nodeLabel = (id: string) => {
     const node = snapshot?.nodes.find(value => value.node_id === id);
@@ -214,7 +201,7 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
     <p className="pipelineInspectionLimit">{t(publication ? "inspection.paired_video" : "inspection.frame")}</p>
     {sources.length ? <p>{t("inspection.sources")}: {sources.join(" · ")}</p> : null}
     {!inPlayer && publication && !viewedStage ? <div className="pipelineInspectionPreview" ref={preview} /> : null}
-    {!onscreen ? <p>{t("inspection.suspended")}</p> : error ? <p role="alert">{t("inspection.failed")}</p> : loading ? <p role="status">{t("inspection.loading")}</p> : !snapshot ? <p>{t("inspection.waiting")}</p> : null}
+    {!onscreen ? <p>{t("inspection.suspended")}</p> : accessLost ? <p role="alert">{t("inspection.access_lost")}</p> : error ? <p role="alert">{t("inspection.failed")}</p> : loading ? <p role="status">{t("inspection.loading")}</p> : !snapshot ? <p>{t("inspection.waiting")}</p> : null}
       {snapshot && <details className="pipelineInspectionLayers"><summary>{t("inspection.layers")}</summary><div className="pipelineInspectionControls">
         <label className="formChoice"><input type="checkbox" checked={boxes} onChange={event => setBoxes(event.target.checked)} />{t("inspection.boxes")}</label>
         {["pose", "tracks", "trails", "masks", "faces", "identity", "embedding", "groups", "gestures", "mapping", "zones", "motion", "activity"].map(layer => <label className="formChoice" key={layer}><input type="checkbox" checked={layers.has(layer)} onChange={event => {
@@ -229,14 +216,8 @@ function InspectionFlow({ pipeline, transmissionId, playerElement, onPairedChang
           <h3>{t("inspection.frame")}</h3>
           <p>{viewedStage ? `${nodeLabel(viewedStage)} · ${viewedStage}` : t("inspection.raw")}</p>
           {viewedStage ? <button className="chipButton" type="button" onClick={() => setViewedStage(null)}>{t("inspection.return_overview")}</button> : null}
-          {image && current ? <div className="pipelineInspectionImage" style={{ aspectRatio: `${current.geometry?.width || 1} / ${current.geometry?.height || 1}` }}>
-            <img src={image} alt={t("inspection.frame")} onLoad={() => setLoadedImage(image)} onError={() => setLoadedImage("")} />
-            {loadedImage === image ? <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
-              {boxes && current.detections.map((detection, index) => <rect key={index} x={detection.box[0]} y={detection.box[1]} width={detection.box[2] - detection.box[0]} height={detection.box[3] - detection.box[1]} />)}
-            </svg> : <p>{t("inspection.expired")}</p>}
-          </div> : <p>{t(viewedStage ? "inspection.stage_image_unavailable" : "inspection.expired")}</p>}
-          {boxes && current && loadedImage === image ? <ul>{current.detections.map((detection, index) => <li key={index}>{detection.label} · {t("inspection.score")}: {detection.score.toFixed(3)}</li>)}</ul> : null}
-          {current?.frame ? <details><summary>{current.node_id}</summary><pre>{JSON.stringify({ frame: current.frame, geometry: current.geometry, model: current.model_id, revision: snapshot?.revision }, null, 2)}</pre></details> : null}
+          {onscreen && !accessLost && !error && <InspectionStageImage key={JSON.stringify([snapshot?.session, stage?.node_id, viewedStage])}
+            session={snapshot?.session ?? ""} node={stage} revision={snapshot?.revision ?? ""} now={now} boxes={boxes} onAccessLost={denyAccess} />}
         </section>}
         <details className="pipelineInspectionDetails"><summary>{t("inspection.operators")}</summary>
           {snapshot?.nodes.map(node => {

@@ -2,12 +2,11 @@
 
 import os
 from pathlib import Path
-import plistlib
 import shlex
 import shutil
 import sys
 from toposync_desktop.app import profile
-from toposync_desktop.identity import CHANNEL, TITLE, VERSION
+from toposync_desktop.identity import CHANNEL, TITLE
 from toposync_desktop.server_child import lock
 
 stage = Path(__file__).resolve().parent
@@ -48,26 +47,7 @@ python = shlex.quote(str(stage / "python/bin/python3"))
 command = python + " -I -B -m toposync_desktop.app"
 script(stage / "start", command)
 script(stage / "remove", python + " -I -B " + shlex.quote(str(stage / "setup.py")) + " --remove")
-if mac:
-    contents = stage / entry.name / "Contents"
-    (contents / "MacOS").mkdir(parents=True)
-    (contents / "Resources").mkdir()
-    shutil.copy(stage / "icon.icns", contents / "Resources")
-    script(contents / "MacOS/Toposync", command)
-    (contents / "Info.plist").write_bytes(
-        plistlib.dumps(
-            dict(
-                CFBundleExecutable="Toposync",
-                CFBundleIdentifier=f"com.toposync.{CHANNEL.lower()}",
-                CFBundleName=TITLE,
-                CFBundlePackageType="APPL",
-                CFBundleIconFile="icon.icns",
-                CFBundleVersion=VERSION,
-                LSUIElement=True,
-            )
-        )
-    )
-else:
+if not mac:
     if any(c in str(base) for c in '\n\r"$%\\`'):
         raise SystemExit("Unsupported home directory")
     (stage / entry.name).write_text(
@@ -79,4 +59,4 @@ if not (entry.is_symlink() and entry.readlink() == current / entry.name):
 (stage / ".toposync-version").touch()
 (stage / "switch").symlink_to(stage)
 os.replace(stage / "switch", current)
-print("Toposync Desktop:", entry)
+print(f"{TITLE}: {entry}")

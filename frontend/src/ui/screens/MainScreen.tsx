@@ -1650,7 +1650,7 @@ export function MainScreen({
         )}
       </div>
 
-      {!isLiveCameraRenderMode(renderMode) && renderMode !== "geographic" && !viewportLoadingMessage && elements.length === 0 ? (
+      {!isLiveCameraRenderMode(renderMode) && renderMode !== "geographic" && !viewportLoadingMessage && activeRenderView?.requiresCompositionElements !== false && elements.length === 0 ? (
         <div className="emptyHint">
           <div className="card">
             <div className="cardTitle">{t("core.ui.empty_title")}</div>

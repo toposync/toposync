@@ -706,6 +706,8 @@ export type RenderViewToolbarSelector = {
 };
 
 export type RenderViewDefinition = {
+  /** Set false when the view can operate on an empty composition. */
+  requiresCompositionElements?: boolean;
   group?: "space" | "cameras" | "panorama";
   /** Preconditions only: an available view still validates its sources when opened. */
   availability?: (context: { elements: CompositionElement[] }) => {

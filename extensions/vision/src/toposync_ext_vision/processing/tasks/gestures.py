@@ -664,6 +664,11 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 continue
             if sampling_gap and side_evidence is not None:
                 side_evidence[side]["palm_sampling_gap"] = True
+            # Keep the latest observation for gap detection and enough time in the
+            # bounded history for long gestures, even when the input is high-rate.
+            if (len(history) >= 2 and history[-1][0] - history[-2][0]
+                    < self._config.wave_window_seconds / (history.maxlen - 2)):
+                history.pop()
             history.append((timestamp, angles[0]))
             while timestamp - history[0][0] > self._config.wave_window_seconds:
                 history.popleft()

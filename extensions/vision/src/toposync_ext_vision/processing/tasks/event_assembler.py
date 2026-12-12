@@ -593,6 +593,11 @@ class TrackEventAssembler:
                     and pose.get("tracking_id") == object_data.get("tracking_id")
                     and pose.get("source_stream_id") == state.source_stream_id
                     and pose.get("camera_id") == object_data.get("camera_id")
+                    and pose.get("actor_subject_id") in (None, state.event_id)
+                    and (
+                        not isinstance(pose.get("metadata"), dict)
+                        or pose["metadata"].get("actor_subject_id") in (None, state.event_id)
+                    )
                 ]
                 if lifecycle != Lifecycle.CLOSE and isinstance(raw_poses, list)
                 else []

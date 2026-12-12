@@ -7,6 +7,13 @@ import numpy as np
 from toposync.runtime.pipelines.image_geometry import inspection_geometry, source_pixels
 
 
+def superseded_capture(evidence, instance, generation, published_at) -> bool:
+    """Generations are ordered only within one decoder, independent of clock steps."""
+    if evidence["capture_instance"] == instance:
+        return evidence["generation"] < generation
+    return evidence["published_at"] <= published_at
+
+
 def pose_frame_error(packet, timestamp: float) -> str | None:
     """Tracking emits a child packet while keeping the source frame's pose."""
     vision = packet.payload.get("vision") or {}

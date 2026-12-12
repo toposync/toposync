@@ -25,6 +25,7 @@ from ..processing.pose_evidence import (
     foot_mask_conflicts,
     has_pixel_contrast as _has_pixel_contrast,
     pose_frame_error,
+    superseded_capture,
 )
 from .postprocess import CameraMappingConfig, CameraMappingRuntime
 
@@ -519,7 +520,9 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             previous.capture_instance != capture["capture_instance"]
             or previous.capture_generation != capture["generation"]
         ):
-            if capture["published_at"] <= previous.capture_published_at:
+            if superseded_capture(
+                capture, previous.capture_instance, previous.capture_generation, previous.capture_published_at
+            ):
                 return unavailable("superseded_capture_epoch")
             self.history.pop(key, None)
             previous = None

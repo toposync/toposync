@@ -14,7 +14,7 @@ from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts, resolve_source_id
 from toposync.runtime.pipelines.runtime import Lifecycle
 from ..processing.metric_camera import MetricCamera, validate_pose_image_axes as _check_image_axes
-from ..processing.pose_evidence import pose_frame_error
+from ..processing.pose_evidence import pose_frame_error, superseded_capture
 from ..processing.person_pointing import aligned_pointing_ray, select_target
 from ..processing.composition_revision import composition_revision
 
@@ -133,6 +133,36 @@ class PointingTargetRuntime(TransformOperatorRuntime):
         if self.closed_subjects.capacity_reached:
             self.timestamps.clear()
 
+    def _release_samples(self, key, packet):
+        subject, source, view = key
+        closing = packet.lifecycle == Lifecycle.CLOSE
+        # An actor ends across views. A stream close can omit the source
+        # descriptor entirely, or name a specific source or view.
+        if subject[2]:
+            scoped = [k for k in self.timestamps if k[0] == subject]
+        else:
+            scoped = [
+                k for k in self.timestamps
+                if k[0][:2] == subject[:2]
+                and (not source or k[1] == source) and (not view or k[2] == view)
+            ]
+        evidence = packet.payload.get("capture_evidence")
+        selected = [
+            k for k in scoped
+            if not closing or capture_accepts_close(evidence, *self.timestamps[k].epoch)
+        ]
+        if scoped and not selected:
+            return False
+        for k in selected:
+            del self.timestamps[k]
+        if closing and subject[2]:
+            self._remember_closed_subject(subject, packet.payload["subject"])
+        elif closing:
+            active = {k[0] for k in self.timestamps}
+            for ended in {k[0] for k in selected} - active:
+                self._remember_closed_subject(ended)
+        return True
+
     async def shutdown(self):
         self.timestamps.clear()
         self.closed_subjects.clear()
@@ -152,9 +182,9 @@ class PointingTargetRuntime(TransformOperatorRuntime):
         source = payload.get("source") or {}
         source_stream = payload.get("source_stream_id") or packet.stream_id
         camera_id = payload.get("camera_id")
-        key = (source_stream, camera_id, resolve_source_id(packet), source.get("view_id"), actor)
-        closed_key = (source_stream, camera_id, actor)
-        subject_closed = self.closed_subjects.observe(closed_key, payload.get("subject") or {}, retain=False)
+        subject_key = (source_stream, camera_id, actor)
+        key = (subject_key, resolve_source_id(packet), source.get("view_id"))
+        subject_closed = self.closed_subjects.observe(subject_key, payload.get("subject") or {}, retain=False)
         spatial = dict(payload.get("spatial") or {})
         result = {
             "schema_version": 1,
@@ -171,33 +201,14 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             "source_id": resolve_source_id(packet),
             "camera_id": camera_id,
         }
-        def accepts_close(sample):
-            return capture_accepts_close(payload.get("capture_evidence"), *sample.epoch)
 
         try:
-            if packet.lifecycle == Lifecycle.CLOSE and key in self.timestamps and not accepts_close(self.timestamps[key]):
-                return []
-            if self.config.enabled and actor and packet.lifecycle == Lifecycle.CLOSE and subject_closed:
-                raise ValueError("subject_closed")
             if packet.lifecycle == Lifecycle.CLOSE or not self.config.enabled:
-                if actor:
-                    if packet.lifecycle == Lifecycle.CLOSE and not subject_closed:
-                        self._remember_closed_subject(closed_key, payload.get("subject") or {})
-                    self.timestamps.pop(key, None)
-                    self.closed_subjects.forget_active(closed_key)
-                else:
-                    scoped = [item for item in self.timestamps if item[:4] == key[:4]]
-                    closing = packet.lifecycle == Lifecycle.CLOSE
-                    selected = [item for item in scoped if not closing or accepts_close(self.timestamps[item])]
-                    if scoped and not selected:
-                        return []
-                    for existing in selected:
-                        if closing:
-                            self._remember_closed_subject((existing[0], existing[1], existing[4]))
-                        self.timestamps.pop(existing, None)
-                raise ValueError(
-                    "subject_closed" if packet.lifecycle == Lifecycle.CLOSE else "disabled"
-                )
+                if self.config.enabled and actor and subject_closed:
+                    raise ValueError("subject_closed")
+                if not self._release_samples(key, packet):
+                    return []
+                raise ValueError("subject_closed" if packet.lifecycle == Lifecycle.CLOSE else "disabled")
             if self.closed_subjects.capacity_reached:
                 raise ValueError("closed_subject_capacity_reached")
             if subject_closed:
@@ -218,18 +229,28 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             evidence = payload["capture_evidence"]
             epoch = (evidence.get("capture_instance"), evidence.get("generation"))
             previous = self.timestamps.get(key)
-            if previous:
-                if epoch == previous.epoch and (
-                    timestamp <= previous.timestamp or evidence["sequence"] <= previous.sequence
-                ):
-                    raise ValueError("non_increasing_timestamp")
-                if epoch != previous.epoch and evidence["published_at"] <= previous.published_at:
+            if previous and previous.epoch == epoch and (
+                timestamp <= previous.timestamp or evidence["sequence"] <= previous.sequence
+            ):
+                raise ValueError("non_increasing_timestamp")
+            # Ordering is per view. Capture restarts and target continuity
+            # apply to the whole subject, even when it returns to a prior view.
+            related = [k for k in self.timestamps if k[0] == subject_key]
+            for scope in related:
+                prior = self.timestamps[scope]
+                if superseded_capture(evidence, *prior.epoch, prior.published_at):
                     raise ValueError("superseded_capture_epoch")
+            for scope in related:
+                if self.timestamps[scope].epoch != epoch:
+                    del self.timestamps[scope]
+                elif scope != key:
+                    self.timestamps[scope].target = None
             if key not in self.timestamps and len(self.timestamps) >= 256:
                 oldest = next(iter(self.timestamps))
                 self.timestamps.pop(oldest)
-                self.closed_subjects.forget_active((oldest[0], oldest[1], oldest[4]))
-            if self.closed_subjects.observe(closed_key, payload.get("subject") or {}):
+                if not any(k[0] == oldest[0] for k in self.timestamps):
+                    self.closed_subjects.forget_active(oldest[0])
+            if self.closed_subjects.observe(subject_key, payload.get("subject") or {}):
                 raise ValueError("closed_subject_capacity_reached")
             self.timestamps[key] = sample = _PointingSample(
                 timestamp,
@@ -331,7 +352,7 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             )
         except (ValueError, TypeError, KeyError, ArithmeticError, np.linalg.LinAlgError) as error:
             result.update(status="unavailable", reason=str(error))
-        self.closed_subjects.retain_active((key[0], key[1], key[4]) for key in self.timestamps)
+        self.closed_subjects.retain_active(k[0] for k in self.timestamps)
         spatial["pointing"] = result
         return [replace(packet, payload={**payload, "spatial": spatial})]
 

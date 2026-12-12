@@ -477,6 +477,25 @@ def test_auto_arm_only_resolves_ambiguity_with_gesture_from_pose_frame(
     asyncio.run(scenario())
 
 
+def gesture_sample(template, sequence, timestamp, event):
+    frame = f"frame-{sequence}"
+    sample = replace(deepcopy(template), packet_id=frame)
+    evidence = sample.payload["capture_evidence"]
+    evidence.update(sequence=sequence, published_at=time.time())
+    sample.artifacts["frame"].metadata["image_geometry"] = image_geometry(30, 20, evidence)
+    sample.payload["media"]["ts"] = timestamp
+    ground = sample.payload["spatial"]["person_ground"]
+    ground.update(timestamp=timestamp, frame_packet_id=frame)
+    for foot in ground["feet"].values():
+        foot["image_evidence_timestamp"] = timestamp
+    sample.payload["spatial"]["camera"]["frame_packet_id"] = frame
+    vision = sample.payload["vision"]
+    vision.update(pose_media_ts=timestamp, pose_frame_packet_id=frame)
+    if event:
+        vision["gestures"] = pointing_gesture(timestamp, "other" if event == "foreign-frame" else frame, event)
+    return sample
+
+
 def test_gesture_target_requires_continuous_same_episode_and_frame_lineage(tmp_path):
     async def scenario():
         runtime, template = await pointing_fixture(tmp_path, {"arm": "gesture"})
@@ -491,26 +510,85 @@ def test_gesture_target_requires_continuous_same_episode_and_frame_lineage(tmp_p
             (2.1, None, "pointing_gesture_required"),
             (2.2, "b", "target_dwell_pending"),
         ], start=1):
-            frame = f"frame-{sequence}"
-            sample = replace(deepcopy(template), packet_id=frame)
-            evidence = sample.payload["capture_evidence"]
-            evidence.update(sequence=sequence, published_at=time.time())
-            sample.artifacts["frame"].metadata["image_geometry"] = image_geometry(30, 20, evidence)
-            sample.payload["media"]["ts"] = timestamp
-            ground = sample.payload["spatial"]["person_ground"]
-            ground.update(timestamp=timestamp, frame_packet_id=frame)
-            for foot in ground["feet"].values():
-                foot["image_evidence_timestamp"] = timestamp
-            sample.payload["spatial"]["camera"]["frame_packet_id"] = frame
-            vision = sample.payload["vision"]
-            vision.update(pose_media_ts=timestamp, pose_frame_packet_id=frame)
-            if event:
-                vision["gestures"] = pointing_gesture(timestamp, "other" if event == "foreign-frame" else frame, event)
+            sample = gesture_sample(template, sequence, timestamp, event)
             decision = (await runtime.process_packet(sample, None))[0].payload["spatial"]["pointing"]
             assert decision["reason"] == expected
             assert decision["selected_entity_id"] == ("target" if timestamp == 1.5 else None)
         await runtime.shutdown()
         assert not runtime.timestamps
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("field", ["view_id", "source_id"])
+def test_returning_to_view_restarts_pointing_dwell(tmp_path, field):
+    async def scenario():
+        runtime, template = await pointing_fixture(tmp_path, {"arm": "gesture"})
+        decisions = []
+        for sequence, ts in enumerate([1.0, 1.15, 1.30, 1.45, 1.60], start=1):
+            sample = gesture_sample(template, sequence, ts, "one")
+            if sequence == 2:
+                sample.payload["source"][field] = "different"
+            result, = await runtime.process_packet(sample, None)
+            decisions.append(result.payload["spatial"]["pointing"]["selected_entity_id"])
+        assert decisions == [None, None, None, None, "target"]
+        await runtime.process_packet(replace(sample, lifecycle=Lifecycle.CLOSE), None)
+        assert not runtime.timestamps
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("clock_step", [0, 0.4])
+def test_new_capture_on_different_view_supersedes_old_pointing_state(tmp_path, clock_step, monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+
+    async def scenario():
+        runtime, old = await pointing_fixture(tmp_path, {})
+        await runtime.process_packet(old, None)
+        new = gesture_sample(old, 2, 1.15, "one")
+        new.payload["source"]["view_id"] = "different"
+        new.payload["capture_evidence"]["generation"] = 2
+        new.payload["capture_evidence"]["published_at"] -= clock_step
+        new.artifacts["frame"].metadata["image_geometry"] = image_geometry(
+            30, 20, new.payload["capture_evidence"]
+        )
+        changed, = await runtime.process_packet(new, None)
+        assert changed.payload["spatial"]["pointing"]["reason"] == "metric_camera_source_scope_mismatch"
+        assert await runtime.process_packet(replace(old, lifecycle=Lifecycle.CLOSE), None) == []
+        stale, = await runtime.process_packet(old, None)
+        assert stale.payload["spatial"]["pointing"]["reason"] == "superseded_capture_epoch"
+        terminal, = await runtime.process_packet(replace(new, lifecycle=Lifecycle.CLOSE), None)
+        assert terminal.payload["spatial"]["pointing"]["reason"] == "subject_closed"
+        assert not runtime.timestamps
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source_wide", [False, True])
+@pytest.mark.parametrize("late", [False, True])
+def test_close_without_view_releases_only_matching_capture(tmp_path, source_wide, late):
+    async def scenario():
+        runtime, sample = await pointing_fixture(tmp_path, {})
+        await runtime.process_packet(sample, None)
+        closing = replace(deepcopy(sample), lifecycle=Lifecycle.CLOSE, artifacts={})
+        closing.payload.pop("source")
+        if source_wide:
+            closing.payload.pop("subject")
+        if late:
+            closing.payload["capture_evidence"]["generation"] = 0
+        else:
+            closing.payload.pop("capture_evidence")
+        outputs = await runtime.process_packet(closing, None)
+        if late:
+            assert outputs == []
+            assert len(runtime.timestamps) == 1
+            assert not runtime.closed_subjects
+        else:
+            assert outputs[0].payload["spatial"]["pointing"]["reason"] == "subject_closed"
+            assert not runtime.timestamps
+        await runtime.shutdown()
 
     asyncio.run(scenario())
 
@@ -846,6 +924,10 @@ def test_runtime_preserves_subject_world_and_invalidates_time_map_and_close(
         source_closed.payload["subject"] = {}
         await runtime.process_packet(replace(source_closed, lifecycle=Lifecycle.CLOSE), None)
         assert len(runtime.timestamps) == 4
+        # A close limited to the other source must not terminate this actor here.
+        continued = gesture_sample(packet, 2, 1.1, None)
+        output, = await runtime.process_packet(continued, None)
+        assert output.payload["spatial"]["pointing"]["selected_entity_id"] == "new"
         await runtime.shutdown()
         edited_camera = placed_camera.model_copy(deep=True)
         edited_camera.props["calibrated_views"][0]["projection_model"]["lens"]["fx"] += 0.01

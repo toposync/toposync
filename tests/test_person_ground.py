@@ -955,15 +955,21 @@ def test_duplicate_sample_cannot_build_history_and_decoder_restart_clears_suppor
     asyncio.run(scenario())
 
 
-def test_superseded_capture_generation_cannot_resurrect_foot_history(monkeypatch):
-    # All captures are fresh (<750 ms), but generation 1 was published before
-    # the generation 2 sample already consumed. Media time may reset on restart.
+@pytest.mark.parametrize(("instance", "generation", "published_at"), [
+    ("fixture-decoder", 2, 999.9),
+    ("fixture-decoder", 2, 999.3),
+    ("new-decoder", 1, 999.9),
+])
+def test_superseded_capture_generation_cannot_resurrect_foot_history(
+    monkeypatch, instance, generation, published_at
+):
+    # A decoder increments its generation even if its publication clock steps back.
     monkeypatch.setattr(time, "time", lambda: 1000.0)
 
-    def sample(timestamp, generation, sequence, published_at, *, hidden=()):
+    def sample(timestamp, generation, sequence, published_at, *, decoder="fixture-decoder", hidden=()):
         incoming = packet(timestamp, hidden=hidden)
         incoming.payload["capture_evidence"].update(
-            generation=generation, sequence=sequence, published_at=published_at
+            capture_instance=decoder, generation=generation, sequence=sequence, published_at=published_at
         )
         incoming.artifacts["frame"].metadata["image_geometry"]["capture_evidence"] = (
             incoming.payload["capture_evidence"].copy()
@@ -976,7 +982,8 @@ def test_superseded_capture_generation_cannot_resurrect_foot_history(monkeypatch
             PipelineRuntimeDependencies(),
         )
         try:
-            current = (await runtime.process_packet(sample(0.0, 2, 1, 999.9), None))[0]
+            first = sample(0.0, generation, 1, published_at, decoder=instance)
+            current, = await runtime.process_packet(first, None)
             assert current.payload["spatial"]["person_ground"]["status"] == "estimated"
             history_key = next(iter(runtime.history))
             current_history = runtime.history[history_key]

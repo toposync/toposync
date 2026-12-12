@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { HostI18n, Notification, NotificationRenderer, ToposyncHost } from "@toposync/plugin-api";
-import { createHumanObservationReader, HUMAN_OBSERVATION_TYPE, permitsGestureText, readHumanGestureHistory } from "./humanObservation";
+import { createHumanObservationReader, HUMAN_OBSERVATION_TYPE, permitsHumanObservation } from "./humanObservation";
 import type { HumanAnchor } from "./humanObservation";
 import { createHumanObservation2D, createHumanObservation3D } from "./humanObservationOverlays";
 import { HumanObservationPreview } from "./HumanObservationPreview";
@@ -33,7 +33,7 @@ type ObservationProps = {
 function useObservation(notification: Notification, session?: ReturnType<typeof createHumanObservationReader>) {
   const read = useMemo(() => session ?? createHumanObservationReader(), [notification.id, session]);
   const [, refresh] = useState(0);
-  const model = read(notification, Date.now());
+  const model = read.withHistory(notification, Date.now());
   useEffect(() => {
     if (model.state !== "current" || model.nextChangeAt === null) return;
     const deadline = model.nextChangeAt;
@@ -59,7 +59,7 @@ function episodeTime(seconds: number, clock: string, locale: string) {
 export function HumanObservationDetails({ notification, i18n, session }: ObservationProps) {
   const { t, locale } = i18n.useI18n();
   const model = useObservation(notification, session);
-  const history = readHumanGestureHistory(notification);
+  const { history } = model;
   const pointing = model.pointing;
   const ray = pointing.ray;
   // Older observations used no_supported_target even when they retained one possible entity.
@@ -89,7 +89,7 @@ export function HumanObservationDetails({ notification, i18n, session }: Observa
             ? t("ext.cameras.human.end_unknown")
             : t("ext.cameras.human.episode_duration", { seconds: (item.ended - item.started).toLocaleString(locale, { maximumFractionDigits: 2 }) })}</li>)}</ul>
       </section>}
-      <p>{t(`ext.cameras.human.gesture_status_${model.gestureEvidence.status}`)}</p>
+      {(model.state === "current" || !history.length) && <p>{t(`ext.cameras.human.gesture_status_${model.gestureEvidence.status}`)}</p>}
       {Object.values(model.gestureEvidence.side_evidence ?? {}).some(side => side.palmSamplingGap) &&
         <p>{t("ext.cameras.human.palm_sampling_gap")}</p>}
       {model.gestures.length ? <ul>{model.gestures.map((gesture, index) => <li key={`${gesture.name}-${gesture.side}-${index}`}>
@@ -140,7 +140,7 @@ export function HumanObservationDetails({ notification, i18n, session }: Observa
           <dt>{t("ext.cameras.human.timestamp")}</dt><dd>{model.timestamp ?? "—"}</dd>
         </dl>
         <p className="cardMeta">{t("ext.cameras.human.clock")}</p>
-        {model.gestureEvidence.reason ? <p className="cardMeta"><code>{model.gestureEvidence.reason}</code></p> : null}
+        {model.gestureEvidence.reason && model.gestureEvidence.reason !== model.reason ? <p className="cardMeta"><code>{model.gestureEvidence.reason}</code></p> : null}
         {model.gestureEvidence.side_evidence ? <>
           <ul>{(["left", "right"] as const).map((side) => {
             const evidence = model.gestureEvidence.side_evidence![side];
@@ -159,23 +159,24 @@ export function HumanObservationDetails({ notification, i18n, session }: Observa
 function HumanObservationSummary({ notification, i18n, session }: ObservationProps) {
   const { t } = i18n.useI18n();
   const model = useObservation(notification, session);
-  const history = readHumanGestureHistory(notification);
+  const { history } = model;
   const names = ["wave", "both_hands_raised", "hand_raised", "pointing_candidate"];
   const labels = (items: { name: string; side: string }[]) => items
     .sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name) || a.side.localeCompare(b.side))
     .map(item => t("ext.cameras.human.gesture_name_" + item.name) + " · " + t("ext.cameras.human.gesture_side_" + item.side)).join(", ");
   if (model.state === "current" && model.actor && model.camera && model.scopeKey) {
-    if (permitsGestureText(notification, model.actor, model.camera)) {
+    if (permitsHumanObservation(notification, model.actor, model.camera)) {
       const active = model.gestures.filter(item => !item.candidate && names.includes(item.name) && ["left", "right", "both"].includes(item.side));
       if (active.length) return <span>{t("ext.cameras.human.actor")} {model.actor} · {t("ext.cameras.human.now")} · {labels(active)}</span>;
     }
   }
   if (history.length) {
-    const comparable = history[0].clock && history.every(item =>
+    // A hand movement can start before another gesture and be confirmed later.
+    const useStartTime = history.some(item => item.order === null) && history[0].clock && history.every(item =>
       item.clock === history[0].clock && item.recording === history[0].recording);
-    const ranks = history.map(item => comparable ? item.started : item.order);
+    const ranks = history.map(item => useStartTime ? item.started : item.order);
     const latest = ranks.every((rank): rank is number => rank !== null) ? Math.max(...ranks) : null;
-    const items = latest === null ? history : history.filter((_, index) => ranks[index] === latest);
+    const items = latest === null ? [...history] : history.filter((_, index) => ranks[index] === latest);
     return <span>{t("ext.cameras.human.actor")} {items[0].actor} · {t(items.length === 1 ? "ext.cameras.human.last" : "ext.cameras.human.confirmed")} · {labels(items)}</span>;
   }
   return <span>{t("ext.cameras.human.title")}</span>;

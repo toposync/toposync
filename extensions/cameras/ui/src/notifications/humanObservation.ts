@@ -75,7 +75,7 @@ function empty(state: HumanObservation["state"], reason: string): HumanObservati
     pose2D: [], pointing: { status: "unavailable", reason, selected: null, mapRevision: null, candidates: [], ray: null } };
 }
 
-export function permitsGestureText(notification: Notification, actor: string, camera: string, stream?: string) {
+export function permitsHumanObservation(notification: Notification, actor: string, camera: string, stream?: string) {
   const payload = record(notification.payload), data = record(payload.data), scope = record(payload.access_scope);
   return notification.type === HUMAN_OBSERVATION_TYPE && !!actor && !!camera && !!(stream ?? text(data.source_stream_id))
     && scope.complete === true && Array.isArray(scope.camera_ids) && scope.camera_ids.includes(camera)
@@ -84,14 +84,17 @@ export function permitsGestureText(notification: Notification, actor: string, ca
 }
 
 /** Historical text is isolated from live geometry and capture timers. */
-export function readHumanGestureHistory(notification: Notification) {
-  if (notification.type !== HUMAN_OBSERVATION_TYPE) return [];
+function gestureSnapshot(notification: Notification) {
   const payload = record(notification.payload), data = record(payload.data);
-  const saved = record(data.historical_evidence), history = record(record(record(saved.vision).gestures).episode_history);
+  const saved = record(data.historical_evidence);
+  const rawHistory = record(record(saved.vision).gestures).episode_history;
+  // Before the first confirmation, only the frame can prove whose history this is.
+  const history = rawHistory === undefined ? {
+    actor_subject_id: record(data.subject).id, camera_id: data.camera_id, source_stream_id: data.source_stream_id, episodes: [],
+  } : record(rawHistory);
   const actor = text(history.actor_subject_id), camera = text(history.camera_id), stream = text(history.source_stream_id);
-  if (!actor || !camera || !stream || !Array.isArray(history.episodes) || history.episodes.length > 7) return [];
-  if (!permitsGestureText(notification, actor, camera, stream)) return [];
-  return history.episodes.flatMap(raw => {
+  if (!Array.isArray(history.episodes) || history.episodes.length > 7 || !permitsHumanObservation(notification, actor, camera, stream)) return null;
+  const episodes = history.episodes.flatMap(raw => {
     const episode = record(raw), name = text(episode.name), side = text(episode.side);
     if (!["hand_raised", "wave", "both_hands_raised", "pointing_candidate"].includes(name)
       || !(name === "both_hands_raised" ? side === "both" : ["left", "right"].includes(side))
@@ -107,6 +110,11 @@ export function readHumanGestureHistory(notification: Notification) {
       order: Number.isSafeInteger(episode.confirmation_order) && Number(episode.confirmation_order) > 0
         ? Number(episode.confirmation_order) : null }];
   });
+  return { scopeKey: JSON.stringify([actor, camera, stream]), episodes };
+}
+
+export function readHumanGestureHistory(notification: Notification) {
+  return gestureSnapshot(notification)?.episodes ?? [];
 }
 
 function gestureSideEvidence(raw: unknown): GestureSideEvidence {
@@ -161,15 +169,22 @@ function anchor(raw: unknown, body: boolean, timestamp: number): HumanAnchor {
   return result;
 }
 
+function isClosed(payload: RecordValue) {
+  return payload.lifecycle === "close" || payload.status === "closed"
+    || record(payload.subject).lifecycle === "close" || record(record(payload.data).subject).lifecycle === "close";
+}
+
 /** now is explicit in milliseconds for deterministic expiry tests. No update/receive timestamps are used. */
 function parseHumanObservation(notification: Notification, now: number, compositionId?: string): HumanObservation {
   if (notification.type !== HUMAN_OBSERVATION_TYPE || !finite(now)) return empty("unavailable", "invalid_payload");
   const payload = record(notification.payload);
   // CLOSE wins before reading data, including stale or malformed geometry.
-  if (payload.lifecycle === "close" || payload.status === "closed") return empty("closed", "subject_closed");
+  if (isClosed(payload)) return empty("closed", "subject_closed");
   const data = record(payload.data), subject = record(data.subject), outerSubject = record(payload.subject);
-  if (subject.lifecycle === "close" || outerSubject.lifecycle === "close") return empty("closed", "subject_closed");
   const actor = text(subject.id), cameraId = text(data.camera_id), stream = text(data.source_stream_id);
+  if (payload.access_scope !== undefined && !permitsHumanObservation(notification, actor, cameraId, stream)) {
+    return empty("unavailable", "observation_scope_changed");
+  }
   const vision = record(data.vision), spatial = record(data.spatial), camera = record(spatial.camera);
   const ground = record(spatial.person_ground), pointing = record(spatial.pointing), gestures = record(vision.gestures);
   const capture = record(data.capture_evidence), timestamp = vision.pose_media_ts, packet = text(vision.pose_frame_packet_id);
@@ -385,19 +400,19 @@ export function createHumanObservationReader(compositionId?: string) {
   let latestInstance = "", latestGeneration = -1, latestSequence = -1, latestPublished = -Infinity;
   let maximumNow = -Infinity;
   const deadlines = new Map<string, { capture: number; anchors: AnchorDeadlines }>();
-  return (notification: Notification, now: number): HumanObservation => {
+  const read = (notification: Notification, now: number): HumanObservation => {
     if (!finite(now)) return empty("unavailable", "invalid_clock");
     if (notificationId !== null && notificationId !== notification.id) return empty("unavailable", "notification_identity_changed");
     maximumNow = Math.max(maximumNow, now);
+    notificationId = notification.id;
     if (closed) return empty("closed", "subject_closed");
     const result = parseHumanObservation(notification, maximumNow, compositionId);
     if (result.state === "closed") { closed = true; return result; }
-    notificationId = notification.id;
     if (scope !== null && result.scopeKey !== null && scope !== result.scopeKey) return empty("unavailable", "observation_scope_changed");
     if (metricScope !== null && result.metricScopeKey !== null && metricScope !== result.metricScopeKey) return empty("unavailable", "observation_scope_changed");
     if (result.scopeKey) scope = result.scopeKey;
     if (result.metricScopeKey) metricScope = result.metricScopeKey;
-    if (result.state === "current" && result.timestamp !== null && result.captureKey && result.expiresAt !== null) {
+    if ((result.state === "current" || result.state === "expired") && result.timestamp !== null && result.captureKey && result.expiresAt !== null) {
       const [instance, generation, sequence] = JSON.parse(result.captureKey) as [string, number, number];
       const published = result.expiresAt - HUMAN_OBSERVATION_MAX_AGE_MS;
       if (result.captureKey !== latestCapture) {
@@ -429,4 +444,28 @@ export function createHumanObservationReader(compositionId?: string) {
     }
     return result;
   };
+  let history: ReturnType<typeof readHumanGestureHistory> = [];
+  const lastOrder = (items: typeof history) => Math.max(0, ...items.map(item => item.order ?? 0));
+  read.withHistory = (notification: Notification, now: number) => {
+    const model = read(notification, now);
+    const snapshot = gestureSnapshot(notification);
+    if (notification.id !== notificationId || (snapshot && scope && scope !== snapshot.scopeKey)) return { ...model, history: [] };
+    if (!snapshot) {
+      history = [];
+      return { ...model, history };
+    }
+    // Only accepted frames advance the history. A terminal update can also
+    // carry the final episode, even when it no longer contains a camera frame.
+    const incoming = snapshot.episodes;
+    const terminal = isClosed(record(notification.payload)) && incoming.length > 0
+      && lastOrder(incoming) >= lastOrder(history)
+      && !incoming.some(item => item.ended === null && history.some(old =>
+        old.id === item.id && old.clock === item.clock && old.recording === item.recording && old.ended !== null));
+    if (model.state === "current" || model.state === "expired" || terminal || (!closed && !latestCapture && !history.length)) {
+      scope ??= snapshot.scopeKey;
+      history = incoming;
+    }
+    return { ...model, history };
+  };
+  return read;
 }

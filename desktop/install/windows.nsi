@@ -13,6 +13,7 @@ SetCompressor /SOLID zlib
 !define ROOT "$LOCALAPPDATA\Programs\Toposync${CHANNEL}"
 !define LINK "$SMPROGRAMS\Toposync ${CHANNEL}.lnk"
 !define MUI_ICON "${PAYLOAD}\icon.ico"
+!define MUI_UNICON "${PAYLOAD}\icon.ico"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES

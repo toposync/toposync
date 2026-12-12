@@ -7,7 +7,7 @@ import platform
 import sys
 from pathlib import Path
 from PySide6.QtCore import QLocale, QLockFile, QProcess, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from .identity import CHANNEL, HOST, PORT, SUMMARY, TITLE, PREVIEW
+from .icons import TrayIcon, window_icon
 
 
 def tr(en, pt):
@@ -66,8 +67,7 @@ class Controller(QWidget):
         except (ValueError, OSError):
             pass
         self.setWindowTitle(TITLE)
-        self.icon = QIcon(str(Path(__file__).with_name("icon.png")))
-        self.setWindowIcon(self.icon)
+        self.setWindowIcon(window_icon())
         layout = QVBoxLayout(self)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -86,7 +86,7 @@ class Controller(QWidget):
             button.clicked.connect(action)
             layout.addWidget(button)
             self.menu.addAction(label).triggered.connect(action)
-        self.tray = QSystemTrayIcon(self.icon, self)
+        self.tray = TrayIcon(self)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(
             lambda reason: (
@@ -266,6 +266,7 @@ class Controller(QWidget):
 def main():
     os.umask(0o077)
     app = QApplication(sys.argv[:1])
+    app.setWindowIcon(window_icon())
     app.setQuitOnLastWindowClosed(False)
     root = profile().resolve()
     try:

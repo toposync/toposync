@@ -192,7 +192,33 @@ export type NotificationDetailPanel = {
   renderSummary?: (notification: Notification) => import("react").ReactNode;
 };
 
+/** Context for a panel opened from a guided area setup. All identifiers refer to saved resources. */
+export type FirstStepsContext = {
+  areaName: string;
+  cameraId?: string;
+  sourceId?: string;
+  onVideoConfirmed: (cameraId: string, sourceId: string) => void;
+};
+
+export type FirstStepsProvider = {
+  hasDevices: (settings: Record<string, unknown>) => boolean;
+  areaTool: string;
+  areaType: string;
+  placementTool: string;
+  placementType: string;
+  mappingAction: string;
+  placement: (settings: Record<string, unknown>, cameraId: string, sourceId: string) =>
+    { name: string; props: Record<string, unknown> } | null;
+  matches: (element: CompositionElement, cameraId: string) => boolean;
+  mappingSource: (element: CompositionElement) => string | undefined;
+};
+
 export type SettingsPanel = {
+  firstSteps?: FirstStepsProvider;
+  renderAutomaticPreparation?: (props: {
+    issue: {code: string; severity: "error" | "warning"; operator: string; processing_server_id: string; model_id?: string};
+    onRefresh: () => void;
+  }) => import("react").ReactNode;
   /** Optional independent settings, saved by the extension outside the activity draft. */
   renderAutomaticSettings?: () => import("react").ReactNode;
   id: string;
@@ -206,6 +232,13 @@ export type SettingsPanel = {
     api: HostApi;
     settings: Record<string, unknown>;
     updateSettings: (patch: Record<string, unknown>) => void;
+    /** Confirmed version, separate from the panel's editable draft. */
+    savedSettings?: Record<string, unknown>;
+    saveRevision?: number;
+    saving?: boolean;
+    dirty?: boolean;
+    saveSettings?: () => Promise<void>;
+    firstSteps?: FirstStepsContext;
   }) => import("react").ReactNode;
 };
 
@@ -353,6 +386,7 @@ export type ElementType = {
     compositionId?: string;
     /** Transient action selected by the extension when opening this editor. */
     initialAction?: string;
+    onMappingConfirmed?: () => void | Promise<void>;
     element: CompositionElement;
     elements: CompositionElement[];
     elementTypesById: Record<string, ElementType>;

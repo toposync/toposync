@@ -183,6 +183,45 @@ strings; exceptions or malformed results fail closed and settings are not persis
 The contract remains active for an installed extension even when its runtime is
 disabled, preventing protected settings from being staged for a later reactivation.
 
+Routes can import `authorize_request` and `request_auth_context` from
+`toposync.extensions`. These use the same identity, role and resource-grant rules
+as core routes; do not reimplement authentication in an extension. For example:
+
+```py
+authorize_request(request, action="core:camera:read",
+                  resource_type="core:camera", resource_selector=camera_id)
+```
+
+Trusted backend extensions can reuse the configuration store through services:
+
+- `extensions.settings.get(extension_id=...)` returns an isolated settings dictionary.
+- `extensions.settings.update(extension_id=..., updater=...)` atomically applies a
+  synchronous callback to isolated current settings. Return the new dictionary;
+  raise to reject without persistence. Do not perform I/O inside the callback.
+- `extensions.settings.register_patch_filter(extension_id=..., callback=...)`
+  registers a synchronous `(current, proposed) -> dict` filter for generic client
+  PATCH/PUT writes, including protecting runtime-managed settings from stale drafts.
+
+These are in-process backend services, not authorization boundaries. Custom routes
+must authorize their caller and validate domain resources before updating. Internal
+atomic updates intentionally bypass client patch filters and the generic settings
+route authorization hook. Reuse the extension's validation in its custom update
+callback and patch filter; never store a second configuration file to avoid the host
+store. Do not return secrets from a settings-read route.
+
+Extensions with credentials or settings managed through their own authorized routes
+must declare `"private_settings": true` in their manifest. The generic settings GET
+and PUT responses omit that entire block; generic PATCH and explicit PUT writes to
+it return 403. A public GET → PUT round trip preserves its latest stored value under
+the storage lock, including concurrent updates. Trusted settings services remain
+available to the extension, which owns redaction, validation and authorization in
+its routes. Do not send the private block through `patchExtensionSettings`.
+
+The declaration is read before activation, so disabled or incompatible extensions
+remain protected. Settings for an undiscovered or removed extension are also hidden
+and preserved until its contract is available again. Existing discovered extensions
+default to public settings; this flag does not redact their individual secret fields.
+
 ## Manifest {/* #manifest */}
 
 Every extension must ship `extension.json` inside the Python package.
@@ -212,6 +251,7 @@ Fields:
 - `version`: extension runtime version;
 - `requires_core_version`: optional PEP 440 specifier checked against `toposync-core`;
 - `requires_extensions`: optional list of required extension ids, with optional version specifiers;
+- `private_settings`: whether settings are accessible only through extension-owned routes (default `false`);
 - `frontend`: optional Module Federation remote description.
 
 Compatibility is enforced before `setup()`. If the core version or required extension versions do not match, the extension is skipped instead of partially loaded. Required extensions are set up before their dependents; shutdown callbacks registered during `setup()` consequently run in reverse dependency order.
@@ -288,6 +328,25 @@ new container.ModuleFederationPlugin({
 The exact shared dependency policy still needs third-party validation. First-party extensions use the monorepo helper `createSharedDeps()`, but external packages should not rely on that helper unless they intentionally build inside this repository.
 
 ## Pipeline operators {/* #pipeline-operators */}
+
+An `activity_observation` producer can attach up to eight `recording_references`
+validated by `ExternalRecordingReference` in `toposync.runtime.notifications.occurrences`.
+Each reference contains `provider`, `connection_id`, `resource_id`, Unix `timestamp`
+and `time_basis` (`source_publication` or `physical_capture`). Camera, source and
+authorization scope belong to the containing evidence. Do not attach URLs, tokens
+or credentials, and do not treat a media timestamp as a Unix clock. A reference
+does not assert that video exists. Existing evidence cannot change its references;
+later remapping must not rewrite historical destinations. The first saved references
+win for that evidence: retries, updates and closes cannot replace or backfill them,
+even if an external binding has changed. Other evidence identity conflicts still fail.
+
+To resolve a link from retained history, extensions can use the trusted backend
+service `occurrences.get(identifier=..., read_filter=NotificationAccess(request))`.
+Reuse `NotificationAccess` from `toposync.runtime.notifications.access` so current
+session, source grants, retention and deletion apply before exposing a reference.
+An expired/deleted occurrence returns only an identifier/status tombstone; do not
+resolve a link from it. Never accept a browser-provided reference as proof of access
+to saved evidence.
 
 Extensions can register domain-specific pipeline operators during backend setup.
 
@@ -402,3 +461,37 @@ Before Toposync can call third-party extensions fully supported, the next steps 
 - define a clearer compatibility policy for `requires_core_version` and plugin API versions;
 - improve extension management UX for installing, upgrading, disabling, and diagnosing external extensions;
 - add security guidance for API routes, credentials, filesystem access, and bundled assets.
+
+
+## Operator telemetry {/* #operator-telemetry */}
+
+Operators can declare numeric series with `telemetry_metrics` when registering.
+The host discovers these series for the pipeline and aggregate timelines; it does
+not need to recognize the operator identifier.
+
+```py
+registry.register_operator(
+    operator_id="example.score",
+    telemetry_metrics=[{
+        "id": "example.score",
+        "label": "Example score",
+        "labels": {"pt-BR": "Índice de exemplo"},
+        "unit": "",
+        "minimum": 0.0,
+        "maximum": 1.0,
+    }],
+    # Supply the operator's normal configuration and runtime factory.
+)
+```
+
+Publish samples with `context.observe_telemetry_numeric("example.score", value,
+now_s=evidence_timestamp)`. Record a sample before filtering a packet if the
+measurement should remain visible when no media is forwarded. Missing evaluation
+is not zero. Image markers are separate; numeric telemetry does not require saving
+an image. Numeric samples are aggregated into time buckets, retaining extrema.
+
+Identifiers must be unique within an operator. Operators sharing a metric identifier
+must declare the same range and unit. The declared range also controls rendering,
+so a threshold and a score with the same range remain visually comparable.
+Existing configured histogram specifications are retained; new metrics use their
+declared bounds. Labels can be localized by locale, with `label` as the fallback.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -62,12 +63,30 @@ def test_rfdetr_local_builder_probe_accepts_available_toolchain(
         return f"/usr/bin/{candidate}"
 
     monkeypatch.setattr(local_build_mod.shutil, "which", _which)
+    monkeypatch.delenv("TOPOSYNC_VISION_LOCAL_BUILDER_PYTHON", raising=False)
+    def unexpected_subprocess(*args, **kwargs):
+        pytest.fail("Unexpected Python subprocess")
+
+    monkeypatch.setattr(local_build_mod.subprocess, "run", unexpected_subprocess)
 
     probe = local_build_mod.probe_local_builder(manifest, data_dir=tmp_path)
 
     assert probe["supported"] is True
+    assert probe["python_version"] == ".".join(map(str, sys.version_info[:3]))
     assert probe["reason"] == "ok"
     assert probe["missing_tools"] == []
+
+
+@pytest.mark.parametrize(
+    ("version", "reason"),
+    [("", "python_runtime_missing"), ("3.9.18", "python_version_unsupported")],
+)
+def test_rfdetr_reports_only_confirmed_old_python_as_unsupported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: str, reason: str
+) -> None:
+    manifest = build_default_model_registry().resolve_detector_manifest("rfdetr_det_medium")
+    monkeypatch.setattr(local_build_mod, "_python_version_text", lambda executable: version)
+    assert local_build_mod.probe_local_builder(manifest, data_dir=tmp_path)["reason"] == reason
 
 
 def test_rfdetr_local_builder_probe_blocks_when_cmake_is_missing(

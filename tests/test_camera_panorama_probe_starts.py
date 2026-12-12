@@ -43,3 +43,25 @@ def test_short_probe_start_preserves_fresh_observation_and_capacity(monkeypatch,
         ["tilt"], [0., .2], fault == "near")
     assert abs(amount) == (.24 if fault is None else .12)
     assert prediction is None and navigator.response == {} and navigator.pulse_capacity == {}
+
+
+@pytest.mark.parametrize("changed", [None, "opposite", "near", "expired", "view", "already_probed"])
+def test_known_duration_does_not_require_or_invent_a_direction_vote(monkeypatch, changed):
+    import toposync_ext_cameras.panorama_navigation as module
+    monkeypatch.setattr(module.time, "time", lambda: 100000.)
+    navigator = VisualNavigator(SimpleNamespace(), SimpleNamespace())
+    navigator._probe_direction = lambda *args: None
+    navigator.probe_starts = [{"axis": "tilt", "direction": 1,
+        "duration_seconds": .24, "observed_at": 99999.,
+        "before_rotation": np.eye(3).tolist(), "after_rotation": np.eye(3).tolist()}]
+    sample = navigator.probe_starts[0]
+    if changed == "opposite": sample["direction"] = -1
+    if changed == "expired": sample["observed_at"] = 0
+    if changed == "view": sample["after_rotation"] = cv2.Rodrigues(np.array([.5, 0., 0.]))[0].tolist()
+    if changed == "already_probed": navigator.probe_durations["tilt"] = .48
+    target = _rotation_basis(np.eye(3)) @ np.array([0., .2, 1.])
+    _, amount, direction, prediction = navigator._probe_plan(target,
+        {"rotation_matrix": np.eye(3).tolist()}, ["tilt"], [0., .2], changed == "near")
+    assert amount == (.24 if changed is None else .48 if changed == "already_probed" else .12)
+    assert direction is None and prediction is None
+    assert navigator.response == {} and navigator.pulse_capacity == {}

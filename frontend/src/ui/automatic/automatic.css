@@ -1,0 +1,46 @@
+.automaticScreen {
+  max-width: 58rem;
+  line-height: var(--line-height-normal);
+  overflow-wrap: anywhere;
+}
+
+.automaticScreen .automaticSummary,
+.automaticScreen .automaticGuide,
+.automaticScreen .automaticIssue {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.automaticScreen .automaticGuide {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.automaticScreen .automaticIssue {
+  border-inline-start: 3px solid var(--color-border-strong);
+  padding-inline-start: var(--space-3);
+}
+
+.automaticScreen :is(.automaticSummary, .automaticIssue) > p {
+  margin: 0;
+}
+
+.automaticScreen details > summary {
+  cursor: pointer;
+  padding-block: var(--space-2);
+}
+
+.automaticScreen :is(input, select, button, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.automaticScreen h3 {
+  scroll-margin-block-start: var(--space-3);
+}
+
+.automaticScreen code {
+  white-space: pre-wrap;
+}

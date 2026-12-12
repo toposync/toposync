@@ -29,6 +29,31 @@ def event(clock, name="one", kind="low", lifecycle="open", x=.5):
 
 
 @pytest.mark.asyncio
+async def test_navigation_fault_persists_original_code_without_recovering_automatically():
+    from fastapi import HTTPException
+    clock, camera, services, _, _, _, store, controller = environment(mode="live_panorama", qualified=True)
+    async def failed(**request):
+        raise HTTPException(409, detail={"code": "stop_unconfirmed"})
+    services.register("cameras.panorama.navigate_attention", failed)
+    await controller.submit_intent(event(clock))
+    await asyncio.sleep(0)
+    await controller.tick_once()
+    decision = next(item for item in store.list_decisions()[0] if item.action == "fault")
+    assert decision.reason == "panorama_arrival_unconfirmed"
+    assert decision.details["cause_code"] == "stop_unconfirmed"
+    assert decision.details["failure_stage"] == "verify_arrival"
+    assert decision.details["cause_type"] == "HTTPException"
+    assert store.is_recovery_required("front")
+    acquires = camera.acquires
+    clock.advance(120)
+    await controller.submit_intent(event(clock, "new", "high"))
+    await controller.tick_once()
+    assert controller.status()[0].state == "FAULT" and camera.acquires == acquires
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["live_panorama", "shadow", "paused"])
 @pytest.mark.parametrize("finish", ["shutdown", "pause"])
 async def test_passive_preparation_is_idle_bounded_and_cancelled(mode, finish):

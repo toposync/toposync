@@ -52,7 +52,7 @@ from ..streaming.ingest_auth import (
     REDACTED_PASSWORD,
     redact_ingest_secret,
 )
-from ..streaming.jsmpeg_manager import JsmpegSessionManager
+from ..streaming.jsmpeg_manager import JsmpegSessionManager, normalize_jsmpeg_dimensions
 from ..streaming.mediamtx_api_client import MediaMtxApiClient
 from ..streaming.mediamtx_config import MediaMTXPathAuth, normalize_path_slug
 from ..streaming.mediamtx_binary import extract_mediamtx_binary, find_installed_mediamtx_binary
@@ -2126,6 +2126,16 @@ def _signed_proxy_output_url(
         ttl_seconds=ttl_seconds,
     )
     proxy_url = _mse_proxy_url if transport == "mse" else _jsmpeg_proxy_url
+    if transport == "jsmpeg":
+        dimensions = normalize_jsmpeg_dimensions(
+            output_width=output.resolution.width if output.resolution else None,
+            output_height=output.resolution.height if output.resolution else None,
+            max_width=settings.engine.jsmpeg.max_width,
+            max_height=settings.engine.jsmpeg.max_height,
+        )
+        # The canvas decoder receives the constrained raster, not the HLS resolution.
+        output = TransmissionOutput.model_validate({**output.model_dump(mode="python"),
+            "resolution": {"width": dimensions.width, "height": dimensions.height}})
     return _transmission_output_url(
         output=output,
         protocol=transport,
@@ -3655,6 +3665,26 @@ def _runtime_health_summary(
             technical_status=classification,
         )
 
+    # A demand-driven camera can retain the timestamp of its previous session.
+    # An expired timestamp alone is expected until the new capture produces video.
+    if (
+        health.awaiting_first_frame
+        and classification in {"source_stale", "source_pipeline_stale"}
+        and (
+            source_health is None
+            or (
+                not source_health.ingest_blocking_errors
+                and not source_health.last_error
+                and source_health.status not in {"unauthorized", "error"}
+            )
+        )
+    ):
+        return _runtime_summary_payload(
+            status="warming",
+            message="Waiting for the first frame.",
+            technical_status=classification,
+        )
+
     if _source_health_requires_action(source_health):
         return _runtime_summary_payload(
             status="action_required",
@@ -4046,6 +4076,13 @@ async def _build_runtime_health(
             if isinstance(item, dict) and str(item.get("output_id") or "").strip()
         }
         demand_active = bool(demand_snapshot.get("demand_active") or demand_snapshot.get("demand_signal"))
+        demand_age = demand_snapshot.get("active_demand_age_seconds")
+        frame_age = selected.last_incoming_frame_age_seconds
+        awaiting_first_frame = (
+            demand_driven and demand_active and isinstance(demand_age, (float, int))
+            and 0 <= demand_age < 12.0
+            and (frame_age is None or frame_age > demand_age)
+        )
         demand_idle = bool(demand_driven and not demand_active and selection_status in {"offline", "stale"})
         health_selection_status = "offline" if demand_idle else selection_status
         event_gated_idle = bool(event_gated and not demand_idle and health_selection_status in {"offline", "stale"})
@@ -4130,6 +4167,7 @@ async def _build_runtime_health(
                     selection_status=health_selection_status,
                     output_statuses=output_statuses,
                 ),
+                awaiting_first_frame=awaiting_first_frame,
                 active_writer_id=selected.active_writer_id,
                 selected_writer_id=selected.selected_writer_id,
                 selected_frame_age_seconds=selected.selected_frame_age_seconds,

@@ -17,6 +17,25 @@ from toposync_ext_streaming.streaming.jsmpeg_manager import (
 from toposync_ext_streaming.streaming.runtime_state import TransmissionRuntimeState
 
 
+@pytest.mark.parametrize("transport", ["jsmpeg", "mse"])
+def test_proxy_metadata_matches_actual_decoder_raster(monkeypatch, transport):
+    from toposync_ext_streaming.api import routes
+    from toposync_ext_streaming.api.models import StreamingExtensionSettings, TransmissionOutput
+    monkeypatch.setattr(routes, "_issue_media_token", lambda **kwargs: ("token", 30, 20))
+    monkeypatch.setattr(routes, "_config_store", lambda request: None)
+    monkeypatch.setattr(routes, "_jsmpeg_proxy_url", lambda *args, **kwargs: "/jsmpeg")
+    monkeypatch.setattr(routes, "_mse_proxy_url", lambda *args, **kwargs: "/mse")
+    settings = StreamingExtensionSettings(engine={"jsmpeg": {"max_width": 854, "max_height": 480}})
+    output = TransmissionOutput(id="main", protocol="hls", resolution={"width": 1920, "height": 1080})
+    result = routes._signed_proxy_output_url(request=None, settings=settings, transmission=None,
+        output=output, engine_path="main", transport=transport, ttl_seconds=30,
+        source_dimensions=(3840, 2160))
+    assert (result.resolution.width, result.resolution.height) == ((852, 480) if transport == "jsmpeg" else (1920, 1080))
+    from toposync_ext_streaming.streaming.resize import contain_content_rect
+    assert result.content_rect.model_dump() == contain_content_rect(3840, 2160, result.resolution.width, result.resolution.height)
+    assert output.resolution.width == 1920
+
+
 def test_jsmpeg_dimensions_are_even_and_contained() -> None:
     dimensions = normalize_jsmpeg_dimensions(
         output_width=1920,

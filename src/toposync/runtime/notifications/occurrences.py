@@ -29,6 +29,16 @@ class Scope(BaseModel):
         return sorted(set(values))
 
 
+class ExternalRecordingReference(BaseModel):
+    """An external recording locator scoped by its containing evidence, without a URL."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
+    provider: Identifier
+    connection_id: Identifier
+    resource_id: Identifier
+    timestamp: Timestamp
+    time_basis: Literal["source_publication", "physical_capture"]
+
+
 class Contribution(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
     message_id: Identifier
@@ -60,6 +70,7 @@ class Contribution(BaseModel):
     gap: bool = False
     reason: str = Field(default="observed", min_length=1, max_length=256, strict=True)
     replay: bool = False
+    recording_references: list[ExternalRecordingReference] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def source_scope(self):
@@ -196,7 +207,7 @@ class OccurrenceStore:
     @staticmethod
     def _remember(connection, identifier: str, message: BaseModel) -> bool:
         key = _digest([identifier, message.message_id])
-        digest = _digest(message.model_dump(mode="json", exclude={"replay", "title", "camera_name", "source_name"}))
+        digest = _digest(message.model_dump(mode="json", exclude={"replay", "title", "camera_name", "source_name", "recording_references"}))
         previous = connection.execute("SELECT digest FROM occurrence_message WHERE id = ?", (key,)).fetchone()
         if previous:
             if previous["digest"] != digest:
@@ -221,8 +232,10 @@ class OccurrenceStore:
             (document["id"], document["revision"], kind, now, evidence_id))
 
     def record(self, contribution: Contribution, *, retention_seconds: float,
-               request_notice: bool = False, now: float | None = None,
+               request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
                admit_live_update: bool = False) -> OccurrenceChange:
+        if show_in_app and request_notice:
+            raise ValueError("An in-app notification cannot request a simulated delivery")
         contribution = Contribution.model_validate(contribution)
         now = time.time() if now is None else now
         # Use the same finite timestamp contract for caller-supplied test clocks and retention.
@@ -258,6 +271,8 @@ class OccurrenceStore:
                 if admitted:
                     document["admitted_at"] = document["started_at"] = contribution.observed_at
                     document["coverage"]["gaps"] = True
+                if show_in_app and not contribution.replay:
+                    document["show_in_app"] = True
                 if request_notice and not contribution.replay:
                     requested_delivery = _digest([identifier, "simulated_notice"])
                     connection.execute("INSERT INTO occurrence_delivery VALUES (?, ?, 'requested', ?, NULL, NULL)",
@@ -286,12 +301,15 @@ class OccurrenceStore:
                 "capture_instance", "capture_generation", "frame_sequence", "position",
                 "coordinate_reference", "mapping_revision", "position_error_metres", "association_reason", "gap")}
             sample = json.loads(_json(sample))
+            if contribution.recording_references:
+                sample["recording_references"] = [reference.model_dump(mode="json")
+                                                  for reference in contribution.recording_references]
             sample.update({key: getattr(contribution, key) for key in ("camera_name", "source_name")
                            if getattr(contribution, key) is not None})
             previous = document["evidence"].get(contribution.evidence_id)
             if previous is not None:
-                # Labels may change; a retained capture keeps its original display metadata.
-                if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name"}):
+                # Repeated captures keep their first labels and external recording locators.
+                if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name", "recording_references"}):
                     raise OccurrenceConflict("occurrence_evidence_changed")
                 sample = previous
             if previous is None and len(document["evidence"]) >= self.maximum_evidence:
@@ -413,8 +431,10 @@ class OccurrenceStore:
 
     @staticmethod
     def _projection(connection, document):
+        visible = document.get("show_in_app") is True or connection.execute(
+            "SELECT 1 FROM occurrence_delivery WHERE occurrence_id = ?", (document["id"],)).fetchone() is not None
         return {"source": "occurrences", "occurrence_id": document["id"],
-            "priority": "medium" if connection.execute("SELECT 1 FROM occurrence_delivery WHERE occurrence_id = ?", (document["id"],)).fetchone() else "silent",
+            "priority": "medium" if visible else "silent",
             "occurrence_revision": document["revision"], "access_scope": document["access_scope"],
             "status": "closed" if document["status"] == "CLOSE" else "interrupted" if document.get("observation_state") == "interrupted" else "open",
             "lifecycle": document["status"].lower(), "event": {
@@ -433,12 +453,19 @@ class OccurrenceStore:
                 payload=self._projection(connection, document), dedupe_key="occurrence:" + identifier, now=now)
 
     def list(self, *, read_filter: ReadFilter, limit: int = 50, before: str | None = None,
+             objective_id: str | None = None, order: Literal["newest", "oldest"] = "newest",
+             in_app_only: bool = False,
              camera_id: str | None = None, area_id: str | None = None, participant_id: str | None = None,
              created_after: float | None = None, created_before: float | None = None,
              observed_after: float | None = None, observed_before: float | None = None,
              clock_domain: str | None = None,
              now: float | None = None) -> tuple[list[dict], str | None]:
         now = TypeAdapter(Timestamp).validate_python(time.time() if now is None else now)
+        if order not in ("newest", "oldest"):
+            raise ValueError("Invalid occurrence order")
+        oldest = order == "oldest"
+        if oldest and (objective_id is None or created_after is None or limit != 1 or before is not None):
+            raise ValueError("Oldest requires objective_id, created_after, limit=1 and no cursor")
         for value in (created_after, created_before, observed_after, observed_before):
             if value is not None:
                 TypeAdapter(Timestamp).validate_python(value)
@@ -450,8 +477,14 @@ class OccurrenceStore:
             if observed_after is not None and observed_before is not None and observed_before <= observed_after:
                 raise ValueError("Observed interval must have positive duration")
         limit = max(1, min(limit, 250))
-        where = ["notification_visible(document_json)", "status NOT IN ('deleted', 'expired')", "expires_at > ?"]
+        where = ["status NOT IN ('deleted', 'expired')", "expires_at > ?"]
         arguments = [now]
+        if objective_id is not None:
+            TypeAdapter(Identifier).validate_python(objective_id)
+            where.append("objective_id = ?")
+            arguments.append(objective_id)
+        if in_app_only:
+            where.append("json_type(document_json, '$.show_in_app') = 'true'")
         for field, operator, value in (("created_at", ">=", created_after), ("created_at", "<", created_before)):
             if value is not None:
                 where.append(f"{field} {operator} ?")
@@ -478,10 +511,33 @@ class OccurrenceStore:
                 raise OccurrenceConflict("occurrence_cursor_unavailable")
             where.append("(created_at < ? OR (created_at = ? AND id < ?))")
             arguments.extend([previous["created_at"], previous["created_at"], before])
+        where.append("notification_visible(document_json)")
+        # Keep the first eligible occurrence even while publication is pending.
+        # A projection has its own source authorization and lifetime.
+        select = """
+            SELECT json_remove(document_json, '$.members', '$.evidence', '$.enrichments') AS document_json,
+                CASE WHEN json_type(document_json, '$.show_in_app') = 'true' THEN (
+                    SELECT n.id FROM notification n
+                    WHERE n.dedupe_key = 'occurrence:' || occurrence.id
+                      AND n.type = 'occurrences.activity' AND n.priority_bucket = 'medium'
+                      AND CASE WHEN json_valid(n.payload_json) THEN
+                          json_extract(n.payload_json, '$.source') = 'occurrences'
+                          AND json_extract(n.payload_json, '$.occurrence_id') = occurrence.id
+                          AND json_type(n.payload_json, '$.data.occurrence.show_in_app') = 'true'
+                      ELSE 0 END
+                      AND notification_visible(n.payload_json)
+                ) END AS in_app_notification_id
+            FROM occurrence WHERE """
+        ordering = " ORDER BY created_at ASC, id ASC" if oldest else " ORDER BY created_at DESC, id DESC"
         rows = self.notifications._run_read(lambda connection: connection.execute(
-            "SELECT json_remove(document_json, '$.members', '$.evidence', '$.enrichments') AS document_json FROM occurrence WHERE " + " AND ".join(where) +
-            " ORDER BY created_at DESC, id DESC LIMIT ?", [*arguments, limit + 1]).fetchall(), read_filter=read_filter)
-        documents = [json.loads(row["document_json"]) for row in rows]
+            select + " AND ".join(where) + ordering + " LIMIT ?",
+            [*arguments, limit if oldest else limit + 1]).fetchall(), read_filter=read_filter)
+        documents = []
+        for row in rows:
+            document = json.loads(row["document_json"])
+            if document.get("show_in_app") is True:
+                document["in_app_notification_id"] = row["in_app_notification_id"]
+            documents.append(document)
         return documents[:limit], documents[limit - 1]["id"] if len(documents) > limit else None
 
     def revisions(self, identifier: str) -> list[dict]:

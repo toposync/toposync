@@ -79,76 +79,32 @@ Não use as variáveis antigas de build de streaming neste guia. Elas pertenciam
 ao fluxo anterior de imagem local e não fazem parte do caminho normal com
 Compose.
 
-## Inicie o streaming {/* #start-streaming */}
+## Inicie a transmissão {/* #start-streaming */}
 
-No Toposync:
-
-1. Abra **Configurações**.
-2. Abra **Transmissões**.
-3. Abra a aba **Avançado**.
-4. Clique em **Iniciar** em **Engine (MediaMTX)**.
-5. Aguarde até o status da engine indicar que está rodando.
+Para testar a transmissão ao vivo, você pode iniciar o serviço compartilhado quando a tela da câmera oferecer **Ativar vídeo e testar**. Se ele já estiver ligado, mantenha-o assim. A conexão direta verifica uma foto e dispensa o serviço compartilhado.
 
 ## Adicione a fonte RTSP {/* #add-the-rtsp-source */}
 
-No Toposync:
+1. No guia ou em **Configurações → Câmeras**, selecione **Já tenho o endereço do vídeo**.
+2. Dê um nome à câmera, por exemplo `Câmera RTSP de teste`.
+3. Cole o endereço impresso pelo script no primeiro campo **Endereço do vídeo RTSP**. O formulário já vem com uma fonte para esse vídeo.
+4. Salve a câmera e [confira a imagem](add-your-first-camera.mdx#first-validation).
 
-1. Abra **Configurações**.
-2. Abra **Câmeras**.
-3. Selecione **Adicionar manual**.
-4. Nomeie a câmera, por exemplo `Câmera RTSP sintética`.
-5. Adicione uma fonte RTSP.
-6. Cole a URL RTSP impressa pelo script.
-7. Defina o papel da fonte como **Principal**.
-8. Rode **Probe**.
-9. Rode **Snapshot**.
-10. Confirme que **Transmitir esta fonte** está habilitado. Novas fontes de vídeo já vêm com essa opção ativa.
-11. Salve a câmera.
+Você deve ver a imagem da rua. Nos detalhes da fonte, o exemplo usa vídeo H.264 em `1280x720`.
 
-A fonte deve aparecer no probe como vídeo H.264 em `1280x720`. O snapshot deve
-mostrar a imagem de rua usada como placeholder.
+## Verifique as publicações se faltar vídeo {/* #generate-live-publications */}
 
-## Gere as publicações ao vivo {/* #generate-live-publications */}
-
-No Toposync:
-
-1. Abra **Configurações**.
-2. Abra **Transmissões**.
-3. Abra a aba **Ao vivo**.
-4. Se nenhuma publicação ao vivo aparecer, clique em **Reconciliar transmissões**.
-5. Confirme que a câmera sintética aparece na lista de publicações ao vivo.
+Se a câmera não apareceu depois de salvar e testar o vídeo ao vivo, abra **Configurações → Transmissões → Ao vivo**. Se você pretendia publicar o vídeo e a lista estiver vazia, escolha **Reconciliar transmissões** e procure a câmera de teste.
 
 ## Confirme a transmissão ao vivo {/* #confirm-live-viewing */}
 
-Abra o menu de modo de renderização e escolha **Câmeras ao vivo**.
-
-Resultado esperado:
-
-- o card da câmera aparece;
-- o estado passa por aquecimento se necessário;
-- o card chega a **Live**;
-- o vídeo toca no navegador.
-
-Um aquecimento curto é normal. Se o card ficar stale ou indicar que nenhum
-pipeline alimenta a transmissão, volte para **Configurações** > **Transmissões**,
-confirme que a engine está rodando e clique em **Reconciliar transmissões** na
-aba **Ao vivo**.
+Escolha **Grade de câmeras** no menu de visualização e procure a câmera pelo nome. Para ver apenas uma, abra **Câmera ao vivo**. Aguarde alguns segundos até o vídeo começar. Se a imagem continuar indisponível, confira em **Configurações → Transmissões** se o serviço de vídeo está ligado.
 
 ## O que este teste prova {/* #what-this-test-proves */}
 
-O caminho com imagem estática prova o ciclo de transporte da câmera:
+Ao ver a imagem de exemplo da rua no navegador, você confirma que o Toposync conseguiu acessar o endereço RTSP e disponibilizar o vídeo. Use essa imagem parada para conferir o [mapeamento](../cameras/camera-mapping.mdx#first-area) e a projeção na Visão 360.
 
-- o Toposync consegue alcançar a URL RTSP a partir do runtime;
-- probe e snapshot funcionam;
-- a fonte pode ser publicada para transmissão ao vivo;
-- o playback no navegador funciona;
-- depois do mapeamento, calibração e projeção na Visão 360 podem ser conferidas
-  contra um frame estável.
-
-Ele não prova detecção real de pessoa, tracking, notificações ou pins. Uma
-imagem parada pode nunca passar por um pipeline com gate de movimento, e ela não
-prova que o modelo de detecção está preparado no servidor de processamento
-selecionado.
+A imagem estática, por si só, não comprova a detecção de pessoas, o acompanhamento de uma passagem ou a entrega de um aviso. Se a análise depender de movimento, uma imagem parada pode nunca iniciá-la. Confira também se o detector está pronto no computador que fará a análise.
 
 Use vídeo em loop, webcam ou câmera real quando precisar de movimento e detecção
 baseada em modelo. Para validação de produto ou lab de mapping -> tracking ->
@@ -246,14 +202,4 @@ Linux, use exposição de rede com o IP LAN do host.
 
 ## Migre para uma câmera real {/* #move-to-a-real-camera */}
 
-Depois que esse ciclo funcionar, substitua a URL sintética pela URL RTSP real da
-câmera, NVR, Frigate ou go2rtc.
-
-Mantenha a mesma ordem de validação:
-
-1. Probe.
-2. Snapshot.
-3. Confirmar que **Transmitir esta fonte** está habilitado.
-4. Reconciliar as publicações ao vivo.
-5. Confirmar **Câmeras ao vivo**.
-6. Adicionar mapeamento e pipelines apenas depois que a transmissão estiver estável.
+[Adicione sua câmera real](add-your-first-camera.mdx) e confira o vídeo principal. Se você já usa um gravador de vídeo em rede, Frigate ou go2rtc, pode informar o endereço RTSP existente. [Mapeie a nova imagem](../cameras/camera-mapping.mdx#first-area) com pontos do lugar real antes de testar os [avisos](first-notification.mdx).

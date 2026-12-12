@@ -1,8 +1,8 @@
 """Finite visits around one observed reference, using the existing scanner.
 
-No alternative trajectory is inferred from a failed correspondence. The saved
-destination only approximates the reference; the next visit needs either the
-original anchor or a newly persisted, connected stopped view of that reference.
+No alternative trajectory is inferred from a failed correspondence. Each
+visit must localize against its known anchor or a newly persisted, connected
+stopped view of that anchor.
 All motion uses the scanner's shared ledger.
 """
 
@@ -78,29 +78,42 @@ def _certain_stop(scanner: Any) -> bool:
             and all(c.get("state") == "observed" for c in commands))
 
 
-async def _center(scanner: Any, visit: dict) -> dict:
-    """At most one saved-destination recall per visit; no blind retry."""
+async def _localize_visit(scanner: Any, visit: dict, seed: dict | None) -> dict:
+    """One recall at most. Reuse the first side only when its endpoint is known."""
     if not _certain_stop(scanner):
         raise PanoramaCaptureError("stop_observation_unconfirmed")
     scanner._check()
     cursor = scanner.checkpoint["continuous_cursor"]
     region = cursor["region"]
     reference = next(p for p in scanner.captures if p["id"] == region["reference_id"])
-    anchor = {"capture_id": reference["id"], "path": reference["path"], "row": 0}
+    target = None
+    if (seed and visit["name"] == "side_extension"
+            and (scanner.saved_return or {}).get("kind") == "absolute"):
+        candidate = seed["anchor"]
+        target = scanner._anchor_absolute_target({"anchor": {
+            "capture_id": candidate["id"], "path": candidate["path"], "row": 0,
+        }}, row=0)
+        if target is not None:
+            reference = candidate
+    reference_id = reference["id"]
+    anchor = {"capture_id": reference_id, "path": reference["path"], "row": 0}
     localization = {"anchor": anchor}
     scanner.last_frame = await scanner._reference_window(timeout=3.0)
     if not await scanner._current_anchor(localization, row=0):
         if not scanner.saved_return or visit.get("recovery"):
             raise PanoramaCaptureError("relocalization_required")
-        visit["recovery"] = {"state": "planned", "destination": copy.deepcopy(scanner.saved_return)}
+        destination = {"kind": "absolute", **target} if target is not None else scanner.saved_return
+        visit["recovery"] = {"state": "planned", "destination": copy.deepcopy(destination)}
         await scanner._persist()
-        destination = scanner.saved_return
-        result = await scanner._move(
-            lambda: scanner.camera.return_to(destination),
-            target={axis: destination[axis] for axis in ("pan", "tilt")}
-            if destination.get("kind") == "absolute" else None,
-            allow_stationary=True, expected_frame=scanner.last_frame,
-        )
+        if target is not None:
+            result = await scanner._absolute(target, allow_stationary=True, expected_frame=scanner.last_frame)
+        else:
+            result = await scanner._move(
+                lambda: scanner.camera.return_to(destination),
+                target={axis: destination[axis] for axis in ("pan", "tilt")}
+                if destination.get("kind") == "absolute" else None,
+                allow_stationary=True, expected_frame=scanner.last_frame,
+            )
         attempts = scanner.checkpoint.get("diagnostics", {}).get("attempts", [])
         recall_diagnostic = copy.deepcopy(attempts[-1]) if attempts and attempts[-1].get("kind") == "movement" else {}
         visit["recovery"]["state"] = "observed"
@@ -158,7 +171,7 @@ async def _center(scanner: Any, visit: dict) -> dict:
             scanner._check()
             localization["anchor_observation"] = {
                 **localization["anchor_observation"], "kind": "connected_reference",
-                "reference_id": region["reference_id"], "connection": link,
+                "reference_id": reference_id, "connection": link,
             }
             # Do not count recall error as new coverage on either side. The
             # following visit must first pay back the entire observed offset.
@@ -168,6 +181,12 @@ async def _center(scanner: Any, visit: dict) -> dict:
             visit["recovery"]["state"] = "connected"
         else:
             visit["recovery"]["state"] = "localized"
+    if target is not None and seed:
+        # Only carry over measured progress after independently observing the
+        # same anchor. A connected landing has already debited its full offset.
+        visit["progress"] += seed["progress"]
+        visit["seed_capture_id"] = reference_id
+        visit["observed_region"] = seed["side"]
     cursor.update(anchor=anchor, row=0, resume_anchor_verified=True)
     cursor["anchor_observation"] = localization["anchor_observation"]
     visit["localization"] = copy.deepcopy(localization["anchor_observation"])
@@ -176,6 +195,18 @@ async def _center(scanner: Any, visit: dict) -> dict:
     cursor["transition"] = {"state": "relocalized", "outcome": "stopped_graph_relocalized"}
     await scanner._persist()
     return reference
+
+
+def _supported_duration(proposed: float, previous: float, link: dict, axis: str) -> float:
+    """Keep the region target, but honor the scanner's weak-support brake."""
+    from .panorama_scan import _next_continuous_seek_duration
+
+    index = 0 if axis == "pan" else 1
+    bounded, reason = _next_continuous_seek_duration(
+        previous, image_extent=link["analysis_size"][index],
+        image_shift=abs(link["shift_x" if index == 0 else "shift_y"]), connection=link,
+    )
+    return min(proposed, bounded) if reason in {"declining_visual_support", "low_visual_support"} else proposed
 
 
 async def acquire(scanner: Any) -> None:
@@ -217,6 +248,7 @@ async def acquire(scanner: Any) -> None:
               ("opposite", "pan", 1, policy["horizontal_extent"]),
               ("side_extension", "pan", -1, policy["horizontal_extent"])]
     blocked = set()
+    seed = None
     for name, axis, direction, target in visits:
         key = f"{axis}:{direction}"
         if key in blocked:
@@ -227,10 +259,16 @@ async def acquire(scanner: Any) -> None:
         region["visits"].append(visit)
         region["phase"] = name
         await scanner._persist()
-        anchor = await _center(scanner, visit)
+        anchor = await _localize_visit(scanner, visit, seed)
+        localization = visit.get("localization") or {}
+        if localization.get("kind") == "connected_reference":
+            # A recall may land on a different view. A long pulse learned during
+            # a previous visit must not carry over through a weak connection.
+            prior = region["durations"][key]
+            region["durations"][key] = _supported_duration(prior, prior, localization["connection"], axis)
         anchor_image = scanner._private_image(anchor["path"])
         visit["state"] = "acquiring"
-        sign = None
+        sign = {"left": 1, "right": -1}.get(visit.get("observed_region"))
         while visit["progress"] < target:
             scanner._check()
             if not _certain_stop(scanner):
@@ -299,7 +337,8 @@ async def acquire(scanner: Any) -> None:
             anchor = scanner.captures[-1]
             anchor_image = scanner._private_image(anchor["path"])
             factor = max(0.5, min(1.5, (1 - GRID_TARGET_OVERLAP) / max(0.02, 1 - link["overlap"])))
-            region["durations"][key] = max(0.12, min(2.0, duration * factor))
+            proposed = max(0.12, min(2.0, duration * factor))
+            region["durations"][key] = _supported_duration(proposed, duration, link, axis)
             if not advancing:
                 # Stable redundancy is not unlimited permission to move.
                 visit["no_effects"] += 1
@@ -310,6 +349,8 @@ async def acquire(scanner: Any) -> None:
             await scanner._persist()
         if visit["state"] != "blocked":
             visit["state"] = "acquired"
+            if name == "side_seed" and sign is not None:
+                seed = {"anchor": anchor, "progress": visit["progress"], "side": visit["observed_region"]}
         else:
             scanner.issues.append({"code": visit["reason"], "visit": name, "scope": "local"})
         await scanner._persist()

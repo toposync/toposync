@@ -266,6 +266,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.image_viewer.next": "Next image",
     "core.ui.image_viewer.counter": "{{current}} / {{total}}",
     "core.ui.notifications.details.meta.type": "Type",
+    "core.ui.notifications.details.meta.subject_id": "Subject ID",
+    "core.ui.notifications.details.meta.subject_type": "Subject type",
     "core.ui.notifications.details.meta.priority": "Priority",
     "core.ui.notifications.details.meta.status": "Status",
     "core.ui.notifications.details.meta.lifecycle": "Lifecycle",
@@ -309,8 +311,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.automatic.add_in_area": "Add activity in this area",
     "core.ui.settings.sections.view": "View",
     "core.ui.settings.sections.view_desc": "Theme, walls, interactivity and graphics.",
-    "core.ui.settings.sections.compositions": "Compositions",
-    "core.ui.settings.sections.compositions_desc": "Create, select and edit compositions.",
+    "core.ui.settings.sections.compositions": "Spaces",
+    "core.ui.settings.sections.compositions_desc": "Create, select and edit floor plans.",
     "core.ui.settings.sections.core": "Core",
     "core.ui.settings.sections.core_desc": "Language and general preferences.",
     "core.ui.settings.sections.extensions": "Extensions",
@@ -320,8 +322,11 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.settings.sidebar.system": "System",
     "core.ui.settings.sidebar.admin": "Admin",
     "core.ui.settings.no_extensions": "No extension settings yet.",
-    "core.ui.settings.backend_offline_title": "Backend offline",
-    "core.ui.settings.backend_offline_desc": "Settings changes won't be persisted until the backend is running.",
+    "core.ui.settings.backend_offline_title": "Connection lost",
+    "core.ui.settings.backend_offline_desc": "Reconnect to Toposync to save your changes.",
+    "core.ui.settings.render_views": "Views",
+    "core.ui.render_modal.option_loading.title": "Loading view",
+    "core.ui.render_modal.option_unavailable": "This view is unavailable.",
     "core.ui.settings.language": "Language",
     "core.ui.notifications.filter.timezone_required": "Set the installation time zone in Settings → Base to search relative dates.",
     "core.ui.notifications.filter.time_range": "Notifications created from {{start}} to {{end}}, end excluded ({{timezone}}).",
@@ -469,16 +474,53 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.error": "Error",
     "core.ui.element_types_empty": "No extensions have registered elements yet.",
     "core.ui.layers_empty": "No elements added yet.",
-    "core.ui.auth.loading_state": "Loading authentication state…",
-    "core.ui.auth.backend_unreachable": "Failed to reach backend authentication.",
-    "core.ui.auth.missing_status": "Missing auth status.",
-    "core.ui.auth.setup.title": "Create local owner account",
+    "core.ui.auth.error.username_length": "Use at least 3 characters for your username.",
+    "core.ui.auth.error.password_length": "Use at least 8 characters for your password.",
+    "core.ui.auth.error.credentials": "Check your username and password and try again.",
+    "core.ui.auth.error.configured": "An account has already been created. Reload the page to sign in.",
+    "core.ui.auth.error.setup": "Couldn’t create your account. Check your details and try again.",
+    "core.ui.auth.error.login": "Couldn’t sign in. Check your connection and try again.",
+    "core.ui.settings.timezone_error": "Couldn’t save the time zone. Please try again.",
+    "core.ui.first_steps.title": "Your first notification",
+    "core.ui.first_steps.intro": "Mark a place on the floor plan, connect a camera and test a notification when someone enters the area.",
+    "core.ui.first_steps.resume_hint": "You can resume later in Settings › Spaces.",
+    "core.ui.first_steps.extensions": "Check that the structure and camera extensions are enabled.",
+    "core.ui.first_steps.start": "Set up my first notification",
+    "core.ui.first_steps.resume": "Continue setup",
+    "core.ui.first_steps.dismiss": "Not now",
+    "core.ui.first_steps.check_video": "Check that this is the active main video.",
+    "core.ui.first_steps.check_mapping": "Check the main video mapping before continuing.",
+    "core.ui.first_steps.camera_dot": "The dot marks the camera.",
+    "core.ui.first_steps.section": "First steps",
+    "core.ui.first_steps.floor_hint": "Start with the active floor plan or open another one below.",
+    "core.ui.first_steps.save_failed": "Could not confirm your changes. Check the connection and try again.",
+    "core.ui.first_steps.area": "Mark an area",
+    "core.ui.first_steps.position": "Place your camera",
+    "core.ui.first_steps.draw": "Select two opposite corners of the area to monitor.",
+    "core.ui.first_steps.place": "Mark the position of {{camera}} relative to {{area}}.",
+    "core.ui.first_steps.existing": "Or use an existing area",
+    "core.ui.first_steps.choose": "Choose an area",
+    "core.ui.first_steps.finish_area": "Finish area",
+    "core.ui.first_steps.prepare": "Prepare camera image",
+    "core.ui.first_steps.reposition": "Change position",
+    "core.ui.first_steps.continue": "Continue",
+    "core.ui.first_steps.question": "What is this place called?",
+    "core.ui.first_steps.name": "Area name",
+    "core.ui.first_steps.example": "Garage",
+    "core.ui.first_steps.next": "Next, connect the camera that shows this place.",
+    "core.ui.first_steps.connect": "Save area and connect camera",
+    "core.ui.first_steps.adjust": "Adjust on plan",
+    "core.ui.auth.loading_state": "Checking your account…",
+    "core.ui.auth.backend_unreachable": "Couldn’t reach Toposync. Check your connection and try again.",
+    "core.ui.auth.missing_status": "Couldn’t check your account. Please try again.",
+    "core.ui.auth.setup.title": "Create your Toposync account",
+    "core.ui.auth.setup.help": "You’ll manage this installation. Choose your sign-in details here. We’ll ask for the camera password later if needed.",
     "core.ui.auth.login.title": "Sign in to Toposync",
     "core.ui.auth.field.username": "Username",
     "core.ui.auth.field.display_name": "Display name",
     "core.ui.auth.field.password": "Password",
     "core.ui.auth.field.confirm_password": "Confirm password",
-    "core.ui.auth.action.create_owner": "Create owner",
+    "core.ui.auth.action.create_owner": "Create my account",
     "core.ui.auth.action.creating": "Creating…",
     "core.ui.auth.action.sign_in": "Sign in",
     "core.ui.auth.action.signing_in": "Signing in…",
@@ -731,6 +773,24 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.streams.summary.message.action_required": "Action needed.",
     "core.ui.streams.health.event_gated_idle": "No event currently. Waiting for motion/detection...",
     "core.ui.streams.health.event_gated_idle_label": "Waiting event",
+    "core.ui.streams.health.live_label": "Live",
+    "core.ui.streams.health.stale_label": "Image frozen",
+    "core.ui.streams.health.offline_label": "Offline",
+    "core.ui.streams.health.degraded_label": "Unstable video",
+    "core.ui.streams.health.last_live_suffix": " Last live image at {{time}}.",
+    "core.ui.streams.health.stale": "Video stopped updating.{{suffix}} Reconnecting…",
+    "core.ui.streams.health.offline": "No video connection. Waiting for new images…",
+    "core.ui.streams.health.degraded": "Unstable video. The last image is {{age}} old.",
+    "core.ui.streams.errors.hls_liveness_stale": "The HLS video stopped updating.",
+    "core.ui.streams.errors.hls_signed_url_renewing": "The secure video link expired. Renewing…",
+    "core.ui.streams.errors.mse_first_frame_timeout": "Timed out waiting for the first video frame via MSE.",
+    "core.ui.streams.errors.webrtc_first_frame_timeout": "Timed out waiting for the first video frame via WebRTC.",
+    "core.ui.streams.transport.effective_auto_mse": "Auto → MSE",
+    "core.ui.streams.variant.automatic_source": "Auto · {{label}}",
+    "core.ui.streams.variant.main": "Main",
+    "core.ui.streams.variant.sub": "Low resolution",
+    "core.ui.streams.advanced.yes": "Yes",
+    "core.ui.streams.advanced.no": "No",
     "core.ui.streams.health.demand_idle": "Waiting for a viewer to start capture.",
     "core.ui.streams.health.demand_idle_label": "Waiting viewer",
     "core.ui.streams.health.camera_last_frame_suffix": " Last camera frame: {{time}}.",
@@ -867,6 +927,7 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.telemetry.overview.range.long": "Long (3 days)",
     "core.ui.pipelines.telemetry.overview.last_updated": "Last updated: {{time}}",
     "core.ui.pipelines.telemetry.overview.images": "Stored images",
+    "core.ui.pipelines.telemetry.overview.latest_window_avg": "Latest window average",
     "core.ui.pipelines.telemetry.overview.images_cluster_count": "{{count}} stored images",
     "core.ui.pipelines.telemetry.overview.images_cluster_more": "+{{count}} more. Click to pin and browse the full cluster.",
     "core.ui.pipelines.telemetry.overview.cluster.prev": "Previous cluster",
@@ -3043,6 +3104,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.image_viewer.next": "Próxima imagem",
     "core.ui.image_viewer.counter": "{{current}} / {{total}}",
     "core.ui.notifications.details.meta.type": "Tipo",
+    "core.ui.notifications.details.meta.subject_id": "Identificador do item detectado",
+    "core.ui.notifications.details.meta.subject_type": "Tipo de item detectado",
     "core.ui.notifications.details.meta.priority": "Prioridade",
     "core.ui.notifications.details.meta.status": "Status",
     "core.ui.notifications.details.meta.lifecycle": "Lifecycle",
@@ -3086,8 +3149,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.automatic.add_in_area": "Adicionar atividade nesta área",
     "core.ui.settings.sections.view": "Visualização",
     "core.ui.settings.sections.view_desc": "Tema, paredes, interatividade e gráficos.",
-    "core.ui.settings.sections.compositions": "Composições",
-    "core.ui.settings.sections.compositions_desc": "Crie, selecione e edite composições.",
+    "core.ui.settings.sections.compositions": "Espaços",
+    "core.ui.settings.sections.compositions_desc": "Crie, selecione e edite plantas.",
     "core.ui.settings.sections.core": "Base",
     "core.ui.settings.sections.core_desc": "Idioma e preferências gerais.",
     "core.ui.settings.sections.extensions": "Extensões",
@@ -3097,8 +3160,11 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.settings.sidebar.system": "Sistema",
     "core.ui.settings.sidebar.admin": "Administração",
     "core.ui.settings.no_extensions": "Nenhuma extensão adicionou configurações ainda.",
-    "core.ui.settings.backend_offline_title": "Backend indisponível",
-    "core.ui.settings.backend_offline_desc": "As alterações não serão persistidas até o backend estar rodando.",
+    "core.ui.settings.backend_offline_title": "Sem conexão",
+    "core.ui.settings.backend_offline_desc": "Reconecte-se ao Toposync para salvar as alterações.",
+    "core.ui.settings.render_views": "Visualizações",
+    "core.ui.render_modal.option_loading.title": "Carregando visualização",
+    "core.ui.render_modal.option_unavailable": "Esta visualização está indisponível.",
     "core.ui.settings.language": "Idioma",
     "core.ui.notifications.filter.timezone_required": "Defina o fuso da instalação em Configurações → Base para buscar datas relativas.",
     "core.ui.notifications.filter.time_range": "Notificações criadas de {{start}} até {{end}}, sem incluir o término ({{timezone}}).",
@@ -3109,7 +3175,7 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.settings.language.pt": "Português (Brasil)",
     "core.ui.settings.language.pt_desc": "Interface em português.",
     "core.ui.settings.language.en": "English",
-    "core.ui.settings.language.en_desc": "Interface in English.",
+    "core.ui.settings.language.en_desc": "Interface em inglês.",
     "core.ui.settings.theme": "Tema",
     "core.ui.settings.theme.topo_day": "Topo Day",
     "core.ui.settings.theme.topo_day_desc": "Fundo paper com superfícies frost discretas.",
@@ -3246,16 +3312,53 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.error": "Erro",
     "core.ui.element_types_empty": "Nenhuma extensão registrou elementos ainda.",
     "core.ui.layers_empty": "Nenhum elemento adicionado ainda.",
-    "core.ui.auth.loading_state": "Carregando estado da autenticação…",
-    "core.ui.auth.backend_unreachable": "Não foi possível acessar a autenticação do backend.",
-    "core.ui.auth.missing_status": "Status de autenticação indisponível.",
-    "core.ui.auth.setup.title": "Criar conta local de owner",
+    "core.ui.auth.error.username_length": "Use pelo menos 3 caracteres no nome de usuário.",
+    "core.ui.auth.error.password_length": "Use pelo menos 8 caracteres na senha.",
+    "core.ui.auth.error.credentials": "Confira o usuário e a senha e tente novamente.",
+    "core.ui.auth.error.configured": "Já existe uma conta. Recarregue a página para entrar.",
+    "core.ui.auth.error.setup": "Não conseguimos criar sua conta. Confira os dados e tente novamente.",
+    "core.ui.auth.error.login": "Não conseguimos entrar. Confira a conexão e tente novamente.",
+    "core.ui.settings.timezone_error": "Não conseguimos salvar o fuso horário. Tente novamente.",
+    "core.ui.first_steps.title": "Seu primeiro aviso",
+    "core.ui.first_steps.intro": "Marque um lugar na planta, conecte uma câmera e teste um aviso quando alguém entrar na área.",
+    "core.ui.first_steps.resume_hint": "Você pode interromper e continuar em Configurações › Espaços.",
+    "core.ui.first_steps.extensions": "Confira se as extensões de estrutura e câmeras estão ativas.",
+    "core.ui.first_steps.start": "Configurar meu primeiro aviso",
+    "core.ui.first_steps.resume": "Continuar configuração",
+    "core.ui.first_steps.dismiss": "Agora não",
+    "core.ui.first_steps.check_video": "Confira se o vídeo escolhido é o principal e está ativo.",
+    "core.ui.first_steps.check_mapping": "Confira o mapa do vídeo principal antes de continuar.",
+    "core.ui.first_steps.camera_dot": "O ponto indica a câmera.",
+    "core.ui.first_steps.section": "Primeiros passos",
+    "core.ui.first_steps.floor_hint": "Comece pela planta ativa ou abra outra na lista abaixo.",
+    "core.ui.first_steps.save_failed": "Não conseguimos confirmar as alterações. Confira a conexão e tente novamente.",
+    "core.ui.first_steps.area": "Marque uma área",
+    "core.ui.first_steps.position": "Posicione a câmera",
+    "core.ui.first_steps.draw": "Toque em dois cantos opostos da área que quer observar.",
+    "core.ui.first_steps.place": "Marque onde {{camera}} está instalada em relação a {{area}}.",
+    "core.ui.first_steps.existing": "Ou use uma área existente",
+    "core.ui.first_steps.choose": "Escolha uma área",
+    "core.ui.first_steps.finish_area": "Concluir área",
+    "core.ui.first_steps.prepare": "Preparar imagem da câmera",
+    "core.ui.first_steps.reposition": "Mudar posição",
+    "core.ui.first_steps.continue": "Continuar",
+    "core.ui.first_steps.question": "Qual é o nome deste lugar?",
+    "core.ui.first_steps.name": "Nome da área",
+    "core.ui.first_steps.example": "Garagem",
+    "core.ui.first_steps.next": "Depois vamos conectar a câmera que mostra esse lugar.",
+    "core.ui.first_steps.connect": "Salvar área e conectar câmera",
+    "core.ui.first_steps.adjust": "Ajustar na planta",
+    "core.ui.auth.loading_state": "Verificando sua conta…",
+    "core.ui.auth.backend_unreachable": "Não foi possível conectar ao Toposync. Confira a conexão e tente novamente.",
+    "core.ui.auth.missing_status": "Não conseguimos verificar sua conta. Tente novamente.",
+    "core.ui.auth.setup.title": "Crie sua conta no Toposync",
+    "core.ui.auth.setup.help": "Você vai administrar esta instalação. Escolha seu usuário e sua senha para entrar aqui. Se a câmera precisar de senha, vamos pedi-la mais adiante.",
     "core.ui.auth.login.title": "Entrar no Toposync",
     "core.ui.auth.field.username": "Usuário",
     "core.ui.auth.field.display_name": "Nome",
     "core.ui.auth.field.password": "Senha",
     "core.ui.auth.field.confirm_password": "Confirmar senha",
-    "core.ui.auth.action.create_owner": "Criar owner",
+    "core.ui.auth.action.create_owner": "Criar minha conta",
     "core.ui.auth.action.creating": "Criando…",
     "core.ui.auth.action.sign_in": "Entrar",
     "core.ui.auth.action.signing_in": "Entrando…",
@@ -3263,8 +3366,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.auth.session.title": "Sessão",
     "core.ui.auth.session.current_user_fallback": "Usuário atual",
     "core.ui.auth.confirm_sign_out_title": "Sair da sessão?",
-    "core.ui.auth.role.owner": "Owner",
-    "core.ui.auth.role.admin": "Admin",
+    "core.ui.auth.role.owner": "Proprietário",
+    "core.ui.auth.role.admin": "Administrador",
     "core.ui.auth.role.member": "Membro",
     "core.ui.auth.role.guest": "Visitante",
     "core.ui.auth.role.service": "Conta de serviço",
@@ -3508,6 +3611,24 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.streams.summary.message.action_required": "Ação necessária.",
     "core.ui.streams.health.event_gated_idle": "Nenhum evento agora. Aguardando movimento/detecção...",
     "core.ui.streams.health.event_gated_idle_label": "Aguardando evento",
+    "core.ui.streams.health.live_label": "Ao vivo",
+    "core.ui.streams.health.stale_label": "Imagem travada",
+    "core.ui.streams.health.offline_label": "Sem conexão",
+    "core.ui.streams.health.degraded_label": "Vídeo instável",
+    "core.ui.streams.health.last_live_suffix": " Última imagem ao vivo às {{time}}.",
+    "core.ui.streams.health.stale": "O vídeo parou de atualizar.{{suffix}} Reconectando…",
+    "core.ui.streams.health.offline": "Sem conexão com o vídeo. Aguardando novas imagens…",
+    "core.ui.streams.health.degraded": "Vídeo instável. A última imagem chegou há {{age}}.",
+    "core.ui.streams.errors.hls_liveness_stale": "O vídeo HLS parou de atualizar.",
+    "core.ui.streams.errors.hls_signed_url_renewing": "O link seguro do vídeo expirou. Renovando…",
+    "core.ui.streams.errors.mse_first_frame_timeout": "O tempo de espera pela primeira imagem via MSE terminou.",
+    "core.ui.streams.errors.webrtc_first_frame_timeout": "O tempo de espera pela primeira imagem via WebRTC terminou.",
+    "core.ui.streams.transport.effective_auto_mse": "Automático → MSE",
+    "core.ui.streams.variant.automatic_source": "Automático · {{label}}",
+    "core.ui.streams.variant.main": "Principal",
+    "core.ui.streams.variant.sub": "Baixa resolução",
+    "core.ui.streams.advanced.yes": "Sim",
+    "core.ui.streams.advanced.no": "Não",
     "core.ui.streams.health.demand_idle": "Aguardando visualizador para iniciar a captura.",
     "core.ui.streams.health.demand_idle_label": "Aguardando visualizador",
     "core.ui.streams.health.camera_last_frame_suffix": " Último frame da câmera: {{time}}.",
@@ -3648,6 +3769,7 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.telemetry.overview.range.long": "Longo (3 dias)",
     "core.ui.pipelines.telemetry.overview.last_updated": "Última atualização: {{time}}",
     "core.ui.pipelines.telemetry.overview.images": "Imagens salvas",
+    "core.ui.pipelines.telemetry.overview.latest_window_avg": "Média da última janela",
     "core.ui.pipelines.telemetry.overview.images_cluster_count": "{{count}} imagens salvas",
     "core.ui.pipelines.telemetry.overview.images_cluster_more": "+{{count}} a mais. Clique para fixar e navegar no cluster completo.",
     "core.ui.pipelines.telemetry.overview.cluster.prev": "Cluster anterior",
@@ -5612,7 +5734,20 @@ const translationsByLocale: Record<Locale, Translations> = {
 };
 
 let locale: Locale = resolveInitialLocale();
+let snapshot: ReturnType<I18nApi["useI18n"]> | undefined;
 const listeners = new Set<() => void>();
+updateDocumentLanguage();
+
+function updateDocumentLanguage(): void {
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.lang = locale;
+  }
+}
+
+function getSnapshot(): ReturnType<I18nApi["useI18n"]> {
+  // A new translator also refreshes memoized labels that depend on `t`.
+  return snapshot ??= { locale, t: (...args) => i18n.t(...args), setLocale: i18n.setLocale };
+}
 
 function isLocale(value: unknown): value is Locale {
   return value === "en" || value === "pt-BR";
@@ -5645,6 +5780,7 @@ function resolveInitialLocale(): Locale {
 }
 
 function notify(): void {
+  snapshot = undefined;
   for (const l of listeners) l();
 }
 
@@ -5661,8 +5797,9 @@ export const i18n: I18nApi = {
     return locale;
   },
   setLocale(next: Locale): void {
-    if (next === locale) return;
+    if (!isLocale(next) || next === locale) return;
     locale = next;
+    updateDocumentLanguage();
     safeSetStorage(STORAGE_KEY, next);
     notify();
   },
@@ -5675,8 +5812,12 @@ export const i18n: I18nApi = {
     for (const [locKey, resources] of Object.entries(bundle)) {
       if (!isLocale(locKey)) continue;
       if (!resources) continue;
-      Object.assign(translationsByLocale[locKey], resources);
-      changed = true;
+      const dictionary = translationsByLocale[locKey];
+      for (const [key, value] of Object.entries(resources)) {
+        if (dictionary[key] === value) continue;
+        dictionary[key] = value;
+        if (locKey === locale || (locKey === "en" && translationsByLocale[locale][key] === undefined)) changed = true;
+      }
     }
     if (changed) notify();
   },
@@ -5686,8 +5827,7 @@ export const i18n: I18nApi = {
     return Object.keys(params).length ? interpolate(base, params) : base;
   },
   useI18n(): { locale: Locale; t: I18nApi["t"]; setLocale: I18nApi["setLocale"] } {
-    const current = useSyncExternalStore<Locale>(i18n.subscribe, i18n.getLocale, i18n.getLocale);
-    return { locale: current, t: i18n.t, setLocale: i18n.setLocale };
+    return useSyncExternalStore(i18n.subscribe, getSnapshot, getSnapshot);
   },
 };
 

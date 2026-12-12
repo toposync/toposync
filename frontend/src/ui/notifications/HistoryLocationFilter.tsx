@@ -34,9 +34,10 @@ export function HistoryLocationFilter({ filter, setFilter, locations }: {
   locations: ReturnType<typeof useHistoryLocationOptions>;
 }) {
   const { options, failed, refresh } = locations;
-  const t = (key: string) => i18n.t(`core.ui.notifications.location.${key}`);
+  const { locale, t: translate } = i18n.useI18n();
+  const t = (key: string) => translate(`core.ui.notifications.location.${key}`);
   const selected = Boolean(filter.dataFilter?.camera_id || filter.dataFilter?.area_id);
-  return <details className="notificationsFilterSection" open={selected || undefined}>
+  return <details lang={locale} className="notificationsFilterSection" open={selected || undefined}>
     <summary>{t(selected ? "selected" : "title")}</summary>
     {["camera_id", "area_id"].map((key, index) => {
         const value = filter.dataFilter?.[key] ?? "";

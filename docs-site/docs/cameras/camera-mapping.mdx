@@ -8,22 +8,41 @@ sidebar_position: 3
 
 # Camera mapping {/* #camera-mapping */}
 
-Camera mapping connects the camera image to the real composition. In Toposync,
-this product concept is **Spatial Camera Mapping**: the camera view, camera
-position, mapped areas, and image points line up inside the same home model.
+Mapping tells Toposync where a point in the camera picture falls on your floor plan. For example, it helps distinguish someone in the garage from someone on the sidewalk. The same mapping can also project video onto the plan in 360 View.
 
-It lets Toposync understand where the camera is installed, what area it sees,
-and how image points relate to the world.
+## Map your first area {/* #first-area */}
 
-Mapping is also what makes 360 View possible: mapped live video can be projected
-over the composition.
+Use the [camera you placed on the plan](../first-steps/add-your-first-camera.mdx#place-the-camera-in-the-composition). The guide opens the picture settings. To get back to the mapping later, choose **Map in composition** on that camera. Check that you're using the video you tested.
+
+1. **Choose the picture.** For a fixed camera, choose **Use current frame**. For a motorized camera, [check the movement settings below](#unexpected-movement) before choosing **Generate panorama**. A single still from a movable camera can show the saved view on the plan. Locating people in its live video also requires a wider reference and a check of the current view.
+2. **Match four places on the floor.** Mark the base of the gate in the picture and then the same spot on the plan. Do the same for three more places spread out across the floor. Use fixed features such as a drain or corners where walls meet the floor. Avoid shadows, parked cars and points all in a line.
+3. **Check another spot.** Finish adjusting the pairs and use the preview to point at a different spot on the floor. Does it land in the right place on the plan? If it lands on the sidewalk instead of inside the gate, adjust the pairs and check again. You can do this without saving a fifth pair.
+4. When the preview looks right, choose **Use this mapping**. From the guide, choose **Set up a notification for this area**. Follow [your first notification](../first-steps/first-notification.mdx) to test both sides of the boundary.
+
+Changing the angle or zoom of a fixed camera means you'll need a new picture and mapping. Even a completed panorama can show only the initial region. Check that the floor you want to observe is visible, especially near the bottom of the picture. Only the part in the current video can be observed at that moment.
+
+## When the camera moves by itself {/* #unexpected-movement */}
+
+Before a motorized camera (PTZ) starts scanning, turn off **automatic tracking**, **patrol** and **automatic return** in the camera's own app. Only Toposync should move it during capture.
+
+- If the button says **Confirm and create**, check the movements listed on the screen in the camera app. Only confirm once they are off. This confirmation applies to this attempt.
+- If an automatic movement is active, turn it off in the camera app and choose **Check again**. An active movement blocks scanning even if you previously confirmed that the camera was ready.
+- If Toposync can't verify control or a return position, it may only offer **Use current frame**. An unknown setting alone doesn't prove tracking is active.
+
+The **Tracking and automatic camera movements are disabled** checkbox in camera settings records a confirmation for this camera. It doesn't switch those features off. Leave it unchecked until you have verified the settings on the camera.
+
+During a panorama, Toposync changes direction to take several pictures and may try to return to the starting view. You can leave the optional step of mapping saved positions for later.
+
+:::warning[Did the camera start following someone?]
+If it follows a person, turns away unexpectedly or returns too early, choose **Stop capture and check** or **Stop**, whichever appears. Another automatic movement may still be enabled. Leaving the page does not stop the camera. Wait for confirmation that it has stopped. If you can't confirm that, check the live image in the camera's app before trying again. Stopping and returning to the starting view are separate actions.
+:::
 
 
 ## Single-frame reference
 
 Every enabled video source can use **Use current frame** in its panorama settings, including sources without ONVIF or movement control. Toposync saves a fresh decoded frame, its identity and a full coverage mask. Select the useful area, then use the same composition mapping editor with at least four floor correspondences. Image coordinates remain relative to the full frame; a static crop cannot wrap across an edge.
 
-Sources with movement control also offer panorama acquisition over a larger region. Using the current frame remains an explicit alternative; a failed scan never changes capture mode automatically. Static references have no pointing or live panorama actions.
+A camera with movement control can also capture a wider panorama. If a scan ends early, check whether Toposync saved only the first photo. If offered, **Use saved photo** retrieves that picture without moving the camera. Check the current live view separately if the return was not confirmed. A static reference has no pointing or live panorama actions.
 
 The static mapping applies to the captured framing. Moving, zooming or physically repositioning the camera requires a new reference and mapping. Live detections from a fixed source use the planar transform with their frame identity and source geometry. A static reference from a source marked as movable can be mapped and projected as a saved image, but live detection projection requires an expanded reference with visual framing verification. No camera pose or lens parameters are inferred from the still image.
 
@@ -73,7 +92,7 @@ First place the camera element near its real position in the composition. The
 placement does not need to solve projection by itself. It should make the camera
 easy to find and explain what it sees.
 
-After placement, calibrate the view from a current camera snapshot.
+After placement, select **Map in composition** to check the reference image and start matching points.
 
 ## Legacy ground correspondence model {/* #ground-correspondence-mapping */}
 
@@ -116,8 +135,7 @@ different lens needs its own calibration.
 ## Prepare navigation points {/* #navigation-points */}
 
 In **Settings → Cameras**, choose the camera and video source. Generate a panorama
-or open the saved one. **Map existing presets after capturing the panorama (may move the camera)**
-adds a physical preparation step after reconstruction; you can defer it.
+or open the saved one. If you see **Map existing presets after capturing the panorama (may move the camera)**, you can leave it off. Visiting the saved positions moves the camera and can wait until later.
 Located presets appear as markers on the image. Presets without a confirmed
 location remain in the list, with their result or reason.
 
@@ -137,7 +155,7 @@ using verified points in the covered region without discarding that panorama.
    Names are optional, and local names do not rename presets on the camera.
 2. Use **Save draft** to keep your edits without moving the camera.
    **Apply configuration** saves the useful area without starting preparation.
-3. Choose **Prepare points** when you want Toposync to move to the pending
+3. Choose the action showing how many points to prepare, such as **Prepare 2 points**, when you want Toposync to move to the pending
    destinations, check their images and save the requested positions.
    Follow the current point, phase and individual results; you can leave the
    screen and return while this server-side work continues.
@@ -182,15 +200,16 @@ pixel. Even an absolute move may need visual refinement. Cameras with limited
 movement controls may need more time during preparation.
 
 Under **Update panorama and camera points**, **Read camera presets** only updates
-the inventory. **Move camera and map presets** visits existing destinations to
+the inventory. The action showing a count, such as **Move camera and map 2 presets**, visits existing destinations to
 locate them. Importing presets does not overwrite or delete them. If a read
 fails, the last inventory remains visible as outdated. Changes to the source,
 optics or panorama can require revalidation before a point is used again.
 
 ## Prepare a panorama and review existing mapping {/* #panorama-mapping */}
 
-Open **Settings → Cameras**, choose the camera and stream, then select
-**Generate panorama**. No lens, angle or scan fields are required. Toposync
+Open **Settings → Cameras**, choose the camera and video source and [check movement settings](#unexpected-movement). Choose **Generate panorama** if available. If the camera only offers a photo, check the explanation on screen. You don't need to fill in any lens, angle or scan fields.
+
+During a scan, Toposync
 discovers the available controls, explores both horizontal directions and the
 available vertical bands, observes when the image settles, and assembles
 overlapping photographs automatically. It checks presentation orientation from

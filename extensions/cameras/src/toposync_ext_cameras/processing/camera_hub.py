@@ -21,6 +21,14 @@ class _HubGrabberProxy:
         self.requested_fps = requested_fps
 
     @property
+    def reader(self):
+        return self._entry.grabber
+
+    @property
+    def reader_created_at(self):
+        return self._entry.created_at
+
+    @property
     def target_fps(self) -> float:
         return float(self._entry.target_fps)
 
@@ -102,6 +110,7 @@ class CameraHub:
         rtsp_url: str,
         target_fps: float,
         backend: str,
+        replace_reader: Any | None = None,
     ) -> Any:
         hub_key = str(key or "").strip()
         if not hub_key:
@@ -112,17 +121,21 @@ class CameraHub:
             start_event: asyncio.Event | None = None
             should_start = False
             should_upgrade = False
+            should_replace = False
 
             async with self._lock:
                 entry = self._entries.get(hub_key)
                 if entry is not None:
-                    if requested_fps <= entry.target_fps:
+                    should_replace = replace_reader is not None and entry.grabber is replace_reader
+                    if requested_fps <= entry.target_fps and not should_replace:
                         return entry.acquire(requested_fps)
                     start_event = self._upgrading.get(hub_key)
                     if start_event is None:
                         start_event = asyncio.Event()
                         self._upgrading[hub_key] = start_event
                         should_upgrade = True
+                        if should_replace:
+                            requested_fps = max(requested_fps, entry.target_fps)
 
                 if entry is None:
                     start_event = self._starting.get(hub_key)
@@ -191,9 +204,10 @@ class CameraHub:
                     )
                     self._entries[hub_key] = entry
                     return entry.acquire(requested_fps)
-                if should_upgrade and requested_fps > entry.target_fps:
+                if should_upgrade and (requested_fps > entry.target_fps or should_replace):
                     old_grabber = entry.grabber
                     entry.grabber = started
+                    entry.created_at = time.time()
                     entry.target_fps = requested_fps
                     entry.rtsp_url = str(rtsp_url)
                     entry.backend = str(backend)
@@ -254,6 +268,7 @@ class CameraHub:
                     elif max(handle.requested_fps for handle in entry.consumers) == requested_fps:
                         old_grabber = entry.grabber
                         entry.grabber = started
+                        entry.created_at = time.time()
                         entry.target_fps = requested_fps
                         candidate = None
             except BaseException as exc:

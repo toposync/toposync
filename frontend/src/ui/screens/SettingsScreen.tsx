@@ -1,3 +1,4 @@
+import type { GuidedSettings } from "../firstSteps";
 import { useCompositionPositions } from "../geographic/useCompositionPositions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
@@ -40,6 +41,9 @@ type Props = {
   renderViewSettings: Record<string, Record<string, unknown>>;
   onPatchRenderViewSettings: (viewId: string, patch: Record<string, unknown>) => void;
   panels: SettingsPanel[];
+  guide?: GuidedSettings;
+  guideError?: string;
+  onStarted?: () => void;
   themes: ThemeDefinition[];
   themeId: string;
   onSetThemeId: (themeId: string) => void;
@@ -132,6 +136,9 @@ export function SettingsScreen({
   renderViewSettings,
   onPatchRenderViewSettings,
   panels,
+  guide,
+  guideError,
+  onStarted,
   themes,
   themeId,
   onSetThemeId,
@@ -165,8 +172,9 @@ export function SettingsScreen({
   const [dirtyExtensions, setDirtyExtensions] = useState<Record<string, boolean>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveRevisions, setSaveRevisions] = useState<Record<string, number>>({});
   const [timezoneSaving, setTimezoneSaving] = useState(false);
-  const [timezoneError, setTimezoneError] = useState<string | null>(null);
+  const [timezoneError, setTimezoneError] = useState(false);
   const installationTimezone = typeof settings.core?.timezone === "string" ? settings.core.timezone : "";
   const timezoneOptions = useMemo(() => {
     const supported = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
@@ -437,7 +445,7 @@ export function SettingsScreen({
           {renderViewsWithSettings.length > 0 ? (
             <>
               <div className="sectionDivider" />
-              <div className="modalSectionTitle">{t("core.ui.settings.render_views", undefined, "Renderizações")}</div>
+              <div className="modalSectionTitle">{t("core.ui.settings.render_views")}</div>
               {renderViewsWithSettings.map((view) => {
                 const renderSettings = view.renderSettings;
                 if (!renderSettings) return null;
@@ -465,7 +473,7 @@ export function SettingsScreen({
       kind: "core",
       id: COMPOSITIONS_PANEL_ID,
       icon: "layer-group",
-      title: locale === "pt-BR" ? "Espaços" : "Spaces",
+      title: t("core.ui.settings.sections.compositions"),
       desc: t("core.ui.settings.sections.compositions_desc"),
       render: () => renderCompositionsPanel(),
     };
@@ -493,9 +501,9 @@ export function SettingsScreen({
               onChange={async (event) => {
                 const value = event.currentTarget.value || null;
                 setTimezoneSaving(true);
-                setTimezoneError(null);
+                setTimezoneError(false);
                 try { await onSetInstallationTimezone(value); }
-                catch (error) { setTimezoneError(error instanceof Error ? error.message : String(error)); }
+                catch { setTimezoneError(true); }
                 finally { setTimezoneSaving(false); }
               }}>
               <option value="">{t("core.ui.settings.timezone_unset")}</option>
@@ -503,7 +511,7 @@ export function SettingsScreen({
             </select>
           </label>
           <p className="hint" role="status">{timezoneSaving ? t("core.ui.settings.timezone_saving") : t("core.ui.settings.timezone_help")}</p>
-          {timezoneError ? <p role="alert">{timezoneError}</p> : null}
+          {timezoneError ? <p role="alert">{t("core.ui.settings.timezone_error")}</p> : null}
 
           <div className="modalSectionTitle">{t("core.ui.settings.language")}</div>
           <div className="choiceList">
@@ -519,13 +527,17 @@ export function SettingsScreen({
                   key={opt.id}
                   className={["choiceItem", selected ? "isSelected" : ""].join(" ")}
                   role="button"
+                  aria-pressed={selected}
                   tabIndex={0}
                   onClick={() => setLocale(opt.id)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") setLocale(opt.id);
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setLocale(opt.id);
+                    }
                   }}
                 >
-                  <div className="choiceTitle">{opt.title}</div>
+                  <div className="choiceTitle" lang={opt.id}>{opt.title}</div>
                   <div className="choiceDesc">{opt.desc}</div>
                 </div>
               );
@@ -539,7 +551,7 @@ export function SettingsScreen({
             <div className="cardTitle">
               {authUser?.display_name || authUser?.username || t("core.ui.auth.session.current_user_fallback")}
             </div>
-            {authUser ? <div className="cardBody">{authUser.username} · {authUser.role}</div> : null}
+            {authUser ? <div className="cardBody">{authUser.username} · {t(`core.ui.auth.role.${authUser.role}`, {}, authUser.role)}</div> : null}
             <div className="cardFooter">
               <button className="chipButton" type="button" onClick={() => requestExit("logout")}>
                 {t("core.actions.sign_out")}
@@ -573,19 +585,24 @@ export function SettingsScreen({
       kind: "core", id: AUTOMATIC_PANEL_ID, icon: "wand-magic-sparkles",
       title: automaticText(locale, "title"), desc: automaticText(locale, "description"),
       render: () => <>
+        <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty}
+          areaPreview={guide?.areaPreview} onStarted={onStarted}
+          renderAutomaticPreparation={props => orderedPanels.map(panel => panel.renderAutomaticPreparation
+            ? <React.Fragment key={panel.id}>{panel.renderAutomaticPreparation(props)}</React.Fragment> : null)} />
         {orderedPanels.filter(panel => panel.renderAutomaticSettings).map(panel => (
           <details key={panel.id}>
             <summary>{resolveLocalizedString(panel.name)}</summary>
             {panel.renderAutomaticSettings?.()}
           </details>
         ))}
-        <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />
       </>,
     };
     return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, viewEntry, ...otherExtEntries, extensionsEntry];
   }, [
     activeCompositionId,
     automaticDirty,
+    guide,
+    onStarted,
     backendAvailable,
     canDeleteComposition,
     compositionActionId,
@@ -728,6 +745,12 @@ export function SettingsScreen({
       i18n,
       api,
       settings: extSettings,
+      savedSettings: settings.extensions?.[panel.id],
+      saving,
+      dirty: Boolean(dirtyExtensions[panel.id]),
+      saveRevision: saveRevisions[panel.id] ?? 0,
+      saveSettings: () => saveAll(panel.id),
+      firstSteps: guide?.panelId === panel.id ? guide.context : undefined,
       updateSettings: (patch) => updateDraftExtensionSettings(panel.id, patch ?? {}),
     });
   }
@@ -743,8 +766,8 @@ export function SettingsScreen({
       setEditingCompositionId(null);
       setEditingCompositionName("");
       setConfirmDeleteCompositionId(null);
-    } catch (err) {
-      setCompositionError(err instanceof Error ? err.message : t("core.compositions.error.create"));
+    } catch {
+      setCompositionError("core.compositions.error.create");
     } finally {
       setCompositionActionId(null);
     }
@@ -757,8 +780,8 @@ export function SettingsScreen({
     try {
       await onActivateComposition(compositionId);
       setConfirmDeleteCompositionId(null);
-    } catch (err) {
-      setCompositionError(err instanceof Error ? err.message : t("core.compositions.error.activate"));
+    } catch {
+      setCompositionError("core.compositions.error.activate");
     } finally {
       setCompositionActionId(null);
     }
@@ -773,8 +796,8 @@ export function SettingsScreen({
       await onRenameComposition(compositionId, name);
       setEditingCompositionId(null);
       setEditingCompositionName("");
-    } catch (err) {
-      setCompositionError(err instanceof Error ? err.message : t("core.compositions.error.rename"));
+    } catch {
+      setCompositionError("core.compositions.error.rename");
     } finally {
       setCompositionActionId(null);
     }
@@ -789,8 +812,8 @@ export function SettingsScreen({
       setConfirmDeleteCompositionId(null);
       setEditingCompositionId(null);
       setEditingCompositionName("");
-    } catch (err) {
-      setCompositionError(err instanceof Error ? err.message : t("core.compositions.error.delete"));
+    } catch {
+      setCompositionError("core.compositions.error.delete");
     } finally {
       setCompositionActionId(null);
     }
@@ -808,8 +831,8 @@ export function SettingsScreen({
       onOpenCompositionEditor(pendingCompositionElementId.current, pendingCompositionInitialAction.current);
       pendingCompositionElementId.current = undefined;
       pendingCompositionInitialAction.current = undefined;
-    } catch (err) {
-      setCompositionError(err instanceof Error ? err.message : t("core.ui.settings.compositions.error.open_editor"));
+    } catch {
+      setCompositionError("core.ui.settings.compositions.error.open_editor");
       setCompositionActionId(null);
     }
   }
@@ -841,15 +864,17 @@ export function SettingsScreen({
     return () => window.removeEventListener("toposync:open-composition-editor", handleOpenCompositionEditor);
   });
 
-  async function saveAll(): Promise<void> {
+  async function saveAll(onlyPanel?: string): Promise<void> {
     if (!backendAvailable || saving || dirtyExtensionIds.length === 0) return;
     setSaving(true);
     setSaveError(null);
 
     for (const extensionId of dirtyExtensionIds) {
+      if (onlyPanel && onlyPanel !== extensionId) continue;
       const draft = draftExtensions[extensionId] ?? {};
       try {
         const next = await onPatchExtensionSettings(extensionId, draft);
+        setSaveRevisions(prev => ({ ...prev, [extensionId]: (prev[extensionId] ?? 0) + 1 }));
         setDraftExtensions((prev) => ({ ...prev, [extensionId]: next ?? {} }));
         setDirtyExtensions((prev) => ({ ...prev, [extensionId]: false }));
       } catch (err) {
@@ -987,6 +1012,13 @@ export function SettingsScreen({
 
     return (
       <div className="settingsPanel compositionsSettingsPanel">
+        {guide?.start && <div className="card">
+          <div className="cardTitle">{t("core.ui.first_steps.section")}</div>
+          <p className="cardBody">{t("core.ui.first_steps.floor_hint")}</p>
+          <button type="button" className="primaryButton" disabled={busy || saving || hasUnsavedChanges} onClick={guide.start}>
+            {t("core.ui.first_steps.start")}
+          </button>
+        </div>}
         {!backendAvailable ? (
           <div className="card">
             <div className="cardTitle">{t("core.ui.settings.backend_offline_title")}</div>
@@ -1035,7 +1067,7 @@ export function SettingsScreen({
 
         {compositionError ? (
           <div className="errorText" role="alert">
-            {compositionError}
+            {t(compositionError)}
           </div>
         ) : null}
 
@@ -1559,8 +1591,11 @@ export function SettingsScreen({
 
         <div className="settingsMain">
           <div className="settingsHeader">
-            <div className="settingsHeaderTitle">{activeEntry.title}</div>
-            {activeEntry.desc ? <div className="settingsHeaderDesc">{activeEntry.desc}</div> : null}
+            {activeEntry.id !== AUTOMATIC_PANEL_ID && <>
+              <div className="settingsHeaderTitle">{activeEntry.title}</div>
+              {activeEntry.desc && !(guide?.context && guide.panelId === activeEntry.id) ? <div className="settingsHeaderDesc">{activeEntry.desc}</div> : null}
+            </>}
+            {guideError && guide?.panelId === activeEntry.id && <div role="alert" className="errorText">{guideError}</div>}
             {saveError ? <div className="errorText">{saveError}</div> : null}
           </div>
 
@@ -1571,7 +1606,7 @@ export function SettingsScreen({
             ) : activeEntry.kind === "core" ? (
               activeEntry.render()
             ) : activeEntry.kind === "extension" ? (
-              <div>{renderExtensionPanel(activeEntry.panel)}</div>
+              <div key={guide?.context ? "guided-setup" : activeEntry.panel.id}>{renderExtensionPanel(activeEntry.panel)}</div>
             ) : null}
           </div>
 
@@ -1600,9 +1635,9 @@ export function SettingsScreen({
                   <button className="chipButton" type="button" disabled={saving} onClick={() => setConfirmDiscardOpen(true)}>
                     {t("core.ui.settings.discard_changes")}
                   </button>
-                  <button className="primaryButton" type="button" disabled={saving || !backendAvailable} onClick={() => void saveAll()}>
+                  {!(guide?.context && guide.panelId === activeEntry.id && dirtyExtensionIds.length === 1 && dirtyExtensions[activeEntry.id]) && <button className="primaryButton" type="button" disabled={saving || !backendAvailable} onClick={() => void saveAll()}>
                     {saving ? t("core.ui.settings.saving") : t("core.ui.settings.save_all_changes")}
-                  </button>
+                  </button>}
                 </>
               ) : (
                 <button className="chipButton" type="button" onClick={() => requestExit("close")}>

@@ -1,0 +1,61 @@
+---
+title: Adicionar uma câmera Tapo
+description: Crie a conta local da câmera Tapo, descubra os perfis por ONVIF e escolha o fluxo para o painel.
+sidebar_position: 1.1
+---
+
+Este exemplo usa uma **Tapo C530WS** com alimentação contínua e suporte a ONVIF e RTSP.
+Confira a compatibilidade do modelo, especialmente se ele funciona a bateria.
+
+## Prepare o acesso no aplicativo Tapo
+
+1. No aplicativo Tapo, abra a imagem ao vivo da câmera que deseja adicionar. Toque no ícone hexagonal no canto superior direito.
+
+   ![Ícone de configurações no canto superior direito](/img/cameras/tapo/pt-BR/live-settings.png)
+
+2. Abra **Informação do Dispositivo**, anote o valor de **Endereço de IP** e volte. Você usará esse endereço local no Toposync.
+
+   ![Botão Informação do Dispositivo](/img/cameras/tapo/pt-BR/device-info.png)
+
+   Na mesma tela, o campo **Modelo** identifica sua câmera.
+
+   ![Modelo Tapo C530WS na tela de informação do dispositivo](/img/cameras/tapo/pt-BR/model.png)
+
+3. Role a tela de configurações da câmera e toque em **Configurações Avançadas**.
+
+   ![Opção Configurações Avançadas](/img/cameras/tapo/pt-BR/advanced-menu.png)
+
+4. Toque em **Conta de Câmera**. O indicador **Ligado** significa que já existe uma conta local habilitada.
+
+   ![Conta de Câmera e Configurações de Rede](/img/cameras/tapo/pt-BR/advanced-settings.png)
+
+5. No primeiro acesso, ative **Conta de Câmera**, siga as instruções para criar um usuário e uma senha e guarde-os para o Toposync. Essa conta é específica da câmera e tem credenciais próprias, separadas do login no aplicativo Tapo.
+
+   ![Conta habilitada e botão Informação da Conta](/img/cameras/tapo/pt-BR/camera-account.png)
+
+6. Se a conta já está ativa e você conhece as credenciais, pode seguir para o Toposync. Para consultar ou alterar a conta, toque em **Informação da Conta**. Em **Verifique Sua Conta**, digite a senha atual da câmera. Se a esqueceu, use **Esqueceu a Senha?** no aplicativo.
+
+   ![Mensagem de verificação da senha atual](/img/cameras/tapo/pt-BR/verify-account.png)
+
+### Outra forma de consultar o endereço
+
+Nesta versão do aplicativo, você também pode consultar **Configurações Avançadas → Configurações de Rede → Endereço de IP**. O indicador **Desligado** nessa tela se refere a **IP Estático**. Pode deixá-lo desligado e usar o endereço atribuído pelo roteador.
+
+![IP Estático desligado e campo Endereço de IP](/img/cameras/tapo/pt-BR/network-address.png)
+
+## Conecte e teste no Toposync
+
+Comece pelo ONVIF. Além de descobrir o vídeo, ele pode fornecer eventos da câmera para iniciar a análise de pessoas assim que chega um sinal compatível. Em modelos motorizados, também pode oferecer movimento e posições salvas.
+
+1. No Toposync, abra **Configurações → Câmeras → Procurar câmeras na minha rede** e adicione a câmera encontrada. Se precisar informar o endereço ONVIF, use o formato `http://camera.example:2020/onvif/device_service`, substituindo `camera.example` pelo endereço local.
+2. Preencha as credenciais da conta da câmera e selecione **Buscar vídeos da câmera**. Quando houver dois perfis da mesma lente, use o de menor resolução como `sub` para o painel e o de maior resolução como `main` para tela cheia.
+3. Salve a câmera e [confira a imagem](../first-steps/add-your-first-camera.mdx#first-validation). Se a câmera aparecer, mas o vídeo estiver indisponível, confira se o **Modo de Privacidade** está pausando a transmissão.
+
+Para testar os eventos da própria câmera, habilite a detecção desejada em **Detecção** no aplicativo. Se a câmera for motorizada, [confira os movimentos automáticos](camera-mapping.mdx#unexpected-movement) antes de iniciar uma panorâmica.
+
+### Se precisar informar o vídeo por RTSP
+
+Para uma Tapo de lente única compatível, a fonte principal costuma ser
+`rtsp://camera.example:554/stream1` e a secundária, `rtsp://camera.example:554/stream2`.
+Escolha **Já tenho o endereço do vídeo** e preencha o endereço e os dados de acesso na primeira fonte de vídeo. Nos modelos de duas lentes, confira no manual o caminho de cada lente.
+[Guia de ONVIF e RTSP da Tapo](https://www.tapo.com/en/faq/34/)

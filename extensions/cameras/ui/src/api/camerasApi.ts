@@ -97,7 +97,16 @@ export async function fetchProcessingServers(signal?: AbortSignal): Promise<Proc
 }
 
 export async function fetchProcessingServerStatus(serverId: string, signal?: AbortSignal): Promise<unknown> {
-  return requestJson<unknown>(`/api/processing-servers/${encodeURIComponent(serverId)}/status`, { signal });
+  const payload = await requestJson<{ ok: boolean; error?: string; status?: unknown }>(
+    `/api/processing-servers/${encodeURIComponent(serverId)}/status`, { signal },
+  );
+  if (!payload?.ok) throw new Error(payload?.error || "Processing server unavailable");
+  const status = readRecord(payload.status);
+  if (typeof status.id === "string" && status.id !== serverId) throw new Error("Processing server mismatch");
+  const vision = readRecord(status.vision);
+  const catalogs = readRecord(vision.task_catalogs ?? vision.taskCatalogs);
+  if (!Array.isArray(readRecord(catalogs.detection).items)) throw new Error("Detection model catalog unavailable");
+  return payload;
 }
 
 export async function installProcessingServerVisionModel(
@@ -149,6 +158,26 @@ export async function updateCameraSourcePublication(
 
 export async function reconcileStreamPublications(signal?: AbortSignal): Promise<void> {
   await requestVoid("/api/streams/reconcile", { method: "POST", signal });
+}
+
+export type CameraLiveView = {
+  id: string;
+  camera_id?: string | null;
+  owner_kind?: string;
+  enabled?: boolean;
+  variants: { id: string; camera_source_id?: string | null; enabled?: boolean }[];
+};
+
+export function fetchCameraLiveViews(signal?: AbortSignal): Promise<CameraLiveView[]> {
+  return requestJson("/api/streams/live-views", { signal });
+}
+
+export function fetchVideoEngineStatus(signal?: AbortSignal): Promise<{ running: boolean; port_blocking_errors?: string[] }> {
+  return requestJson("/api/streams/engine/status", { signal });
+}
+
+export function startVideoEngine(signal?: AbortSignal): Promise<void> {
+  return requestVoid("/api/streams/engine/start", { method: "POST", signal });
 }
 
 export async function fetchRtspSnapshot(
@@ -493,9 +522,14 @@ export function finalizeCameraSourcePanoramaReplacement(cameraId: string, source
   return requestSourcePanorama(`${sourcePanoramaPath(cameraId, sourceId)}/finalize`, { method: "POST", signal, ...(selection ? { headers: { "content-type": "application/json" }, body: JSON.stringify(selection) } : {}) });
 }
 
-export async function createCameraSourcePanorama(cameraId: string, sourceId: string, idempotencyKey: string, operation: "capture" | "capture_static" = "capture", recognizePresets = true): Promise<import("../types").CameraSourcePanoramaJob> {
+export function prepareCameraSourcePanorama(cameraId: string, sourceId: string, signal?: AbortSignal) {
+  return requestSourcePanorama<import("../types").PanoramaPreparation>(sourcePanoramaPath(cameraId, sourceId) + "/prepare", { method: "POST", signal });
+}
+
+export async function createCameraSourcePanorama(cameraId: string, sourceId: string, idempotencyKey: string, operation: "capture" | "capture_static" = "capture", recognizePresets = true, plan?: import("../types").PanoramaPreparation): Promise<import("../types").CameraSourcePanoramaJob> {
   const result = await requestSourcePanorama<{ job: import("../types").CameraSourcePanoramaJob }>(`${sourcePanoramaPath(cameraId, sourceId)}/jobs`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey, operation, recognize_presets: recognizePresets }),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey, operation, recognize_presets: recognizePresets,
+      preparation: plan ? { version: 1, revision: plan.revision, confirmed_fields: plan.unknown_fields } : undefined }),
   });
   return result.job;
 }
@@ -505,7 +539,7 @@ export async function fetchCameraSourcePanoramaJob(jobId: string, signal?: Abort
   return result.job;
 }
 
-export async function operateCameraSourcePanorama(jobId: string, action: "stop" | "resume" | "return" | "reconstruct" | "cleanup"): Promise<import("../types").CameraSourcePanoramaJob> {
+export async function operateCameraSourcePanorama(jobId: string, action: "stop" | "resume" | "return" | "reconstruct" | "cleanup" | "save-initial"): Promise<import("../types").CameraSourcePanoramaJob> {
   const result = await requestSourcePanorama<{ job: import("../types").CameraSourcePanoramaJob }>(`/api/cameras/panorama-jobs/${encodeURIComponent(jobId)}/${action}`, { method: "POST" });
   return result.job;
 }

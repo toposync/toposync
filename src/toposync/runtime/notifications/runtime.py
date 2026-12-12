@@ -111,10 +111,10 @@ class NotificationsRuntime:
                 include_global=record.priority_bucket != "silent")
 
     async def record_occurrence(self, contribution: Contribution, *, retention_seconds: float,
-                                request_notice: bool = False, now: float | None = None,
+                                request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
                                 return_change: bool = False, admit_live_update: bool = False) -> dict | OccurrenceChange:
         change = await asyncio.to_thread(self.occurrences.record, contribution,
-            retention_seconds=retention_seconds, request_notice=request_notice, now=now,
+            retention_seconds=retention_seconds, request_notice=request_notice, show_in_app=show_in_app, now=now,
             admit_live_update=admit_live_update)
         if change.changed:
             await self._publish_occurrence(change.document["id"], now=now)
@@ -270,6 +270,9 @@ class NotificationsRuntime:
 
     async def get(self, notification_id: str, *, read_filter: ReadFilter | None = None) -> dict[str, Any] | None:
         return await asyncio.to_thread(self.get_sync, notification_id, read_filter=read_filter)
+
+    async def get_occurrence(self, identifier: str, *, read_filter: ReadFilter) -> dict | None:
+        return await asyncio.to_thread(self.occurrences.get, identifier, read_filter=read_filter)
 
     async def event_visible(self, event: dict, *, read_filter: ReadFilter) -> bool:
         if event.get("op") == "invalidate":

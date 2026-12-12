@@ -305,7 +305,123 @@ class PtzController:
         self._devices: dict[str, _DeviceRuntime] = {}
         self._camera_device_bindings: dict[str, str] = {}
         self._background_tasks: set[asyncio.Task[None]] = set()
+        self._suspension_deadlines: dict[str, float] = {}
+        self._automation_suspensions: dict[str, dict[str, Any]] = {}
         self._persisted_fences, self._persisted_command_ids = self._load_state()
+
+    def _suspension_locked(self, device: _DeviceRuntime) -> dict[str, Any]:
+        value = self._automation_suspensions.get(device.ptz_device_id, {})
+        result = {"ptz_device_id": device.ptz_device_id, "mode": "active", "revision": 0, "resume_at": None,
+                  "reason": "", "blocked_reason": "", "manual_in_progress": False, **value}
+        deadline = self._suspension_deadlines.get(device.ptz_device_id)
+        if result["resume_at"] is not None and deadline is not None:
+            result["resume_at"] = self._wall_time() + max(0, deadline - self._monotonic())
+        return result
+
+    def _change_suspension_locked(self, device: _DeviceRuntime, **changes: Any) -> dict[str, Any]:
+        value = self._suspension_locked(device)
+        value.update(changes, revision=value["revision"] + 1)
+        self._automation_suspensions[device.ptz_device_id] = value
+        if value["resume_at"] is None:
+            self._suspension_deadlines.pop(device.ptz_device_id, None)
+        else:
+            self._suspension_deadlines[device.ptz_device_id] = self._monotonic() + max(0, value["resume_at"] - self._wall_time())
+        self._persist_state_locked()
+        return dict(value)
+
+    async def automation_suspension(self, *, camera_id: str, action: str = "status",
+                                    revision: int | None = None, stopped: bool = False) -> dict[str, Any]:
+        if action not in {"status", "pause", "hold", "resume", "manual", "finish"}:
+            raise PtzControlError("invalid_suspension_action")
+        device_id = await self._device_id(_required_text(camera_id, "camera_id"))
+        async with self._lock:
+            device = self._device_locked(device_id)
+            needs_source = not device.last_camera_id
+        if needs_source:
+            source_id = await self._source_id(camera_id, "")
+            async with self._lock:
+                if not device.last_camera_id:
+                    device.last_camera_id, device.last_camera_source_id = camera_id, source_id
+        async with self._lock:
+            initial = self._suspension_locked(device)
+        if action == "status" and not initial["blocked_reason"] and (
+                initial["mode"] in {"active", "manual", "held"}
+                or initial["resume_at"] is not None and self._wall_time() < initial["resume_at"]):
+            return initial
+        # Reconciliation uses fresh physical evidence, also after a server restart.
+        if action in {"status", "resume"}:
+            snapshot = await self.snapshot(ptz_device_id=device_id, refresh_physical=True, include_readiness=False)
+            if action == "resume" and revision == initial["revision"]:
+                for _ in range(6):
+                    if snapshot["geometry_safe"] or snapshot["active_lease"] or snapshot["fault"]:
+                        break
+                    await asyncio.sleep(.25)
+                    snapshot = await self.snapshot(ptz_device_id=device_id, refresh_physical=True, include_readiness=False)
+        async with self._lock:
+            device = self._device_locked(device_id)
+            value = self._suspension_locked(device)
+            if action in {"pause", "hold", "resume"} and revision != value["revision"]:
+                raise PtzControlError("suspension_changed")
+            if action in {"pause", "hold", "resume"} and value["manual_in_progress"]:
+                raise PtzControlError("manual_movement_active")
+            if action == "finish":
+                if revision != value["revision"]:
+                    return value
+                return self._change_suspension_locked(device,
+                    mode="held" if value["mode"] == "held" else "timed",
+                    resume_at=None if value["mode"] == "held" or not stopped else self._wall_time() + 120,
+                    blocked_reason="" if stopped else "stop_unconfirmed", manual_in_progress=False)
+            if action == "manual":
+                return self._change_suspension_locked(device,
+                    mode="held" if value["mode"] == "held" else "manual",
+                    resume_at=None, reason="manual_navigation", blocked_reason="", manual_in_progress=True)
+            if action in {"pause", "hold"}:
+                lease = device.lease
+                if lease and lease.owner_kind == "manual" and action == "pause":
+                    raise PtzControlError("manual_movement_active")
+                value = self._change_suspension_locked(device,
+                    mode="held" if action == "hold" else "timed", resume_at=None,
+                    reason="user_pause", blocked_reason="stopping")
+                lease = device.lease
+                if lease and lease.owner_kind == "manual":
+                    if action == "hold":
+                        return self._change_suspension_locked(device, blocked_reason="")
+                    raise PtzControlError("manual_movement_active")
+            else:
+                if (value.get("blocked_reason") in {"restart_reconciliation", "stop_unconfirmed", "stopping"}
+                        and value.get("reason") != "resume_requested" and device.lease is None and device.geometry_safe):
+                    value = self._change_suspension_locked(device,
+                        mode="held" if value["mode"] == "held" else "timed",
+                        resume_at=None if value["mode"] == "held" else self._wall_time() + 120,
+                        blocked_reason="")
+                due = value["mode"] == "timed" and value["resume_at"] is not None and self._wall_time() >= value["resume_at"]
+                if action == "resume" and value["mode"] == "active":
+                    return value
+                if action == "resume" or due:
+                    if device.lease is not None or not device.geometry_safe:
+                        if action == "resume":
+                            if device.lease is not None and device.lease.owner_kind == "manual":
+                                raise PtzControlError("manual_movement_active")
+                            return self._change_suspension_locked(device, mode="timed", resume_at=self._wall_time(),
+                                reason="resume_requested", blocked_reason="stop_unconfirmed")
+                        return {**value, "blocked_reason": "stop_unconfirmed"}
+                    return self._change_suspension_locked(device, mode="active", resume_at=None,
+                                                          reason="manual_pause_ended", blocked_reason="")
+                return value
+        # The suspension is already visible before waiting for the old command to stop.
+        if lease is not None:
+            await self.emergency_stop(camera_id=camera_id, expected_lease_id=lease.lease_id,
+                                      expected_fence=lease.fence)
+        await self.snapshot(ptz_device_id=device_id, refresh_physical=True, include_readiness=False)
+        async with self._lock:
+            current = self._suspension_locked(device)
+            if current["revision"] != value["revision"]:
+                return current
+            if device.state in {"fault", "stopping"} or device.move_status != "IDLE":
+                return self._change_suspension_locked(device, blocked_reason="stop_unconfirmed")
+            return self._change_suspension_locked(device,
+                resume_at=self._wall_time() + 120 if current["mode"] == "timed" else None,
+                blocked_reason="")
 
     async def acquire(
         self,
@@ -339,6 +455,7 @@ class PtzController:
         ttl = _normalize_ttl(ttl_s)
         ptz_device_id = await self._device_id(cid)
         if kind == "automation":
+            await self.automation_suspension(camera_id=cid)
             if (
                 self._require_automation_tracking_confirmation
                 and not bool(automation_tracking_disabled_confirmed)
@@ -367,6 +484,8 @@ class PtzController:
                 raise PtzControlError(
                     f"PTZ device '{device.ptz_device_id}' is faulted; use emergency_stop"
                 )
+            if kind == "automation" and self._suspension_locked(device)["mode"] != "active":
+                raise PtzControlError("automation_suspended")
             current = device.lease
             if current is not None and current.owner_kind == kind and current.owner_id == owner:
                 if not _transport_bindings_match(
@@ -710,6 +829,8 @@ class PtzController:
                     raise PtzControlError(
                         f"PTZ device '{device.ptz_device_id}' is faulted; use a full stop or emergency_stop"
                     )
+                if lease.owner_kind == "automation" and normalized_command["kind"] != "stop" and self._suspension_locked(device)["mode"] != "active":
+                    raise PtzControlError("automation_suspended")
                 if normalized_command["kind"] != "stop" and dispatch_guard is not None:
                     check_dispatch()
                 self._record_command_intent_locked(
@@ -750,6 +871,8 @@ class PtzController:
                 }
                 if lease.transport_binding is not None:
                     execute_kwargs["transport_context"] = lease.transport_binding.context
+                if lease.owner_kind == "automation" and normalized_command["kind"] != "stop" and self._suspension_locked(device)["mode"] != "active":
+                    raise PtzControlError("automation_suspended")
                 if normalized_command["kind"] != "stop" and dispatch_guard is not None:
                     execute_kwargs["dispatch_guard"] = check_dispatch
                 execution_pending = True
@@ -1155,6 +1278,7 @@ class PtzController:
             "idle_observations": local_snapshot["idle_observations"],
             "geometry_safe": local_snapshot["geometry_safe"],
             "physical_updated_at": local_snapshot["physical_updated_at"],
+            "automation_suspension": self._suspension_locked(device),
             "automation_ready": automation_ready,
             "automation_ready_reason": automation_reason,
             "transport_binding_current": binding_current,
@@ -2246,6 +2370,21 @@ class PtzController:
             raise PtzControlError("PTZ controller state is unreadable") from exc
         if not isinstance(raw, dict):
             raise PtzControlError("PTZ controller state is invalid")
+        suspensions = raw.get("automation_suspensions", {})
+        if not isinstance(suspensions, dict):
+            raise PtzControlError("PTZ automation suspensions are invalid")
+        for key, value in suspensions.items():
+            if (not isinstance(value, dict) or value.get("mode") not in {"active", "timed", "held", "manual"}
+                    or type(value.get("revision")) is not int):
+                raise PtzControlError("PTZ automation suspension is invalid")
+            deadline = value.get("resume_at")
+            if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
+                raise PtzControlError("PTZ automation suspension deadline is invalid")
+            self._automation_suspensions[key] = dict(value)
+            if deadline is not None:
+                self._suspension_deadlines[key] = self._monotonic() + max(0, deadline - self._wall_time())
+            if value["mode"] == "manual" or value.get("manual_in_progress"):
+                self._automation_suspensions[key].update(blocked_reason="restart_reconciliation", manual_in_progress=False)
         source = raw.get("fences") if isinstance(raw, dict) else None
         if source is None:
             source = {}
@@ -2282,6 +2421,7 @@ class PtzController:
         temporary = self._state_path.with_name(f".{self._state_path.name}.{uuid.uuid4().hex}.tmp")
         payload = {
             "schema_version": 1,
+            "automation_suspensions": self._automation_suspensions,
             "updated_at": self._wall_time(),
             "fences": dict(sorted(self._persisted_fences.items())),
             "command_ids": self._persisted_command_ids,

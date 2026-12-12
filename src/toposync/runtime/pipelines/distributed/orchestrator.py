@@ -33,6 +33,7 @@ from ..observability import (
     PROJECTED_PACKET_EVENT_TYPE,
     apply_observability_batch,
 )
+from ..recommendations import PipelineActivationError
 from ..runtime import BoundedChannel, DropPolicy
 from ..shared_runtime import PipelineBundleRuntime, SharedRuntimeBuildError
 from .plan import build_distributed_graphs, required_transport_capabilities
@@ -133,6 +134,7 @@ class PipelinesOrchestrator:
         self._last_remote_sig: str = ""
         self._last_error: str | None = None
         self._activation_errors: dict[str, str] = {}
+        self._activation_issues: dict[str, list[dict[str, str]]] = {}
         self._activation_retry_requested = False
         self._last_activation_compositions: list[Composition] = []
         self._reconcile_lock = asyncio.Lock()
@@ -290,7 +292,7 @@ class PipelinesOrchestrator:
         async with self._reconcile_lock:
             await self._reconcile_plan()
 
-    async def _reconcile_plan(self) -> None:
+    async def _reconcile_plan(self, *, reviewed_activities: set[str] | None = None) -> None:
         config = await self._config_store.get_config()
         if self._automatic is not None:
             await self._automatic.prepare_config(config)
@@ -323,8 +325,21 @@ class PipelinesOrchestrator:
         if self._failed_local_plan == (desired_sig, settings_sig):
             return
 
+        # Retrying a reviewed activity after installing a dependency may leave
+        # the compiled graph unchanged. Do not restart other failed activities
+        # just because they share that dependency.
+        leases = self._automatic.leases if self._automatic is not None else {}
+        automatic_demands = {"demand_" + lease: activity for activity, lease in leases.items()}
+        retry, deferred = set(), set()
+        if reviewed_activities is not None:
+            for name in self._activation_issues.keys() & automatic_demands.keys():
+                if automatic_demands[name] in reviewed_activities:
+                    retry.add(name)
+                else:
+                    deferred.add(name)
         preflight_required = (
             desired_sig != self._last_sig
+            or bool(retry)
             or self._activation_retry_requested
             or (bool(self._activation_errors) and (
                 settings_sig != self._last_settings_sig
@@ -334,14 +349,25 @@ class PipelinesOrchestrator:
         if preflight_required:
             self._activation_retry_requested = False
             activation_errors: dict[str, str] = {}
+            activation_issues: dict[str, list[dict[str, str]]] = {}
             for pipeline in desired:
+                if pipeline.name in deferred:
+                    activation_errors[pipeline.name] = self._activation_errors[pipeline.name]
+                    activation_issues[pipeline.name] = self._activation_issues[pipeline.name]
+                    continue
                 try:
                     await self._config_store.validate_pipeline_activation(pipeline, config=config)
                 except Exception as exc:  # noqa: BLE001
-                    message = str(exc) if isinstance(exc, PipelineValidationError) else "Activation checks unavailable"
+                    if isinstance(exc, PipelineActivationError):
+                        activation_issues[pipeline.name] = exc.issues
+                    if pipeline.name in automatic_demands:
+                        message = "Pipeline cannot be enabled"
+                        detail = activation_issues.get(pipeline.name) or message
+                    else:
+                        message = str(exc) if isinstance(exc, PipelineValidationError) else "Activation checks unavailable"
+                        detail = message
                     activation_errors[pipeline.name] = message
-                    logger.warning("pipeline activation blocked name=%s: %s", pipeline.name, message)
-            self._activation_errors = activation_errors
+                    logger.warning("pipeline activation blocked name=%s: %s", pipeline.name, detail)
             if demands is not None:
                 for pipeline in pipelines:
                     if pipeline.name in activation_errors and pipeline.graph.get("meta", {}).get("result_consumer"):
@@ -351,6 +377,8 @@ class PipelinesOrchestrator:
                 # Reconcile the new snapshot before starting any of its predecessors.
                 self._activation_retry_requested = True
                 return
+            self._activation_errors = activation_errors
+            self._activation_issues = activation_issues
             self._last_activation_compositions = [item.model_copy(deep=True) for item in config.compositions]
         # Keep rejected configurations out of both origins and remote config sync.
         # Failed preflight is retried only after a relevant edit or explicit reload.

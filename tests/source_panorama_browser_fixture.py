@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from typing import Literal
 
 import cv2
 from fastapi import HTTPException
@@ -130,6 +131,9 @@ class ScenarioBody(BaseModel):
     scenario: str = "ready"
     telemetry: bool = False
     quality: str | None = None
+    guided: bool = True
+    automation: Literal["safe", "unknown", "active", "changed"] = "safe"
+    photo_only: bool = False
 
 
 class Fixture:
@@ -137,15 +141,23 @@ class Fixture:
         self.scenario = "ready"
         self.telemetry = False
         self.quality: str | None = None
+        self.guided = True
+        self.automation = "safe"
+        self.photo_only = False
         self.released = asyncio.Event()
         self.events: list[dict] = []
+        self.probe_events: list[dict] = []
+        self.jobs: dict = {}
         self.processing_events: list[dict] = []
         self.presets: dict[str, dict] = {}
 
     def camera_factory(self, **kwargs):
         fixture = self
         identifier = kwargs["job_id"]
-        self.events.append(
+        # Guided preparation uses a volatile probe id. The older contract can
+        # already reconcile saved positions before a job has been admitted.
+        events = self.probe_events if self.guided and identifier not in self.jobs else self.events
+        events.append(
             {
                 "operation": "open_camera",
                 "source_id": kwargs["source_id"],
@@ -160,6 +172,7 @@ class Fixture:
             source_identity = {
                 "camera_id": kwargs["camera_id"],
                 "source_id": kwargs["source_id"],
+                **({"device": {"manufacturer": "Synthetic"}} if fixture.guided else {}),
                 "profile_token": "synthetic-profile",
                 "width": 1280,
                 "height": 320,
@@ -170,8 +183,19 @@ class Fixture:
                 return {"stopped": True}
 
             async def discover(self):
-                fixture.events.append({"operation": "discover", "job_id": identifier})
-                return {"source_identity": self.source_identity}
+                events.append({"operation": "discover", "job_id": identifier})
+                if not fixture.guided:
+                    return {"source_identity": self.source_identity}
+                automation = {key: None if fixture.automation == "unknown" else False
+                              for key in ("auto_tracking", "automatic_return", "patrol")}
+                if fixture.automation == "active" or (fixture.automation == "changed" and identifier in fixture.jobs):
+                    automation["auto_tracking"] = True
+                return {
+                    "source_identity": self.source_identity,
+                    "motion_automation": automation,
+                    "axes": {"pan": True, "tilt": True}, "velocity_supported": True,
+                    "absolute_supported": True, "position": {"pan": 0, "tilt": 0},
+                }
 
             async def remove_managed_returns(self):
                 for token, destination in list(fixture.presets.items()):
@@ -198,11 +222,16 @@ class Fixture:
                 del fixture.presets[token]
 
             async def close(self):
-                fixture.events.append({"operation": "release", "job_id": identifier})
+                events.append({"operation": "release", "job_id": identifier})
 
         return Camera()
 
     async def scan(self, camera, output, *, checkpoint, progress, cancelled, return_only):
+        if hasattr(camera, "prepared_motion_guard"):
+            assert (output / "source.png").is_file()
+            assert camera.allow_temporary_return is False
+            camera.prepared_motion_guard(await camera.discover(), {})
+            camera.before_control_submit(False)
         self.events.append(
             {"operation": "return" if return_only else "scan", "resume": bool(checkpoint)}
         )
@@ -437,6 +466,7 @@ class Fixture:
                 "synthetic": True,
             },
             "quality": quality,
+            "source_ids": [capture["id"] for capture in captures],
             "model": model,
             "algorithm_version": model["algorithm_version"],
             "files": {
@@ -469,16 +499,27 @@ def make_app(data_dir: Path):
         async with original_lifespan(application):
             # Assert real plugin wiring. Only replace hardware/compute boundaries.
             service = application.state.camera_source_panorama
+            fixture.jobs = service.jobs
             # Keep existing legacy UI scenarios stable; new-region scenarios
             # supply their policy and six-view evidence separately.
             service.acquisition_policy = None
             service.camera_factory = fixture.camera_factory
             service.scan_runner = fixture.scan
             service.reconstruct_runner = fixture.reconstruct
+            get_source = service.get_source
+
+            async def source_response(*args, **kwargs):
+                result = await get_source(*args, **kwargs)
+                if not fixture.guided:
+                    result.pop("preparation_version", None)
+                return result
+
+            service.get_source = source_response
 
             async def capture_frame(camera_id, source_id, owner):
                 fixture.events.append({"event": "capture_static", "camera_id": camera_id, "source_id": source_id})
-                return {"image": photograph(), "capture_evidence": {"capture_instance": "browser-static", "generation": 1, "sequence": 1}}
+                return {"image": photograph(), "photo_only": fixture.photo_only,
+                        "capture_evidence": {"capture_instance": "browser-static", "generation": 1, "sequence": 1}}
 
             service.capture_frame = capture_frame
             yield
@@ -491,6 +532,8 @@ def make_app(data_dir: Path):
         return {
             "synthetic": True,
             "scenario": fixture.scenario,
+            "guided": fixture.guided,
+            "probe_events": fixture.probe_events,
             "events": fixture.events,
             "processing_events": fixture.processing_events,
             "presets": list(fixture.presets),
@@ -527,9 +570,17 @@ def make_app(data_dir: Path):
                 settings["devices"][0]["sources"][0]["origin"]["has_ptz"] = False
                 return settings
             await app.state.config_store.update_extension_settings(EXTENSION, fixed_source)
+        if body.automation == "unknown":
+            def unconfirmed(settings):
+                settings["devices"][0]["control"]["automation_exclusive_control_confirmed"] = False
+                return settings
+            await app.state.config_store.update_extension_settings(EXTENSION, unconfirmed)
         fixture.scenario = body.scenario
         fixture.telemetry = body.telemetry
         fixture.quality = body.quality
+        fixture.guided = body.guided
+        fixture.automation = body.automation
+        fixture.photo_only = body.photo_only
         fixture.released.clear()
         return {"synthetic": True, "scenario": fixture.scenario}
 
@@ -539,7 +590,7 @@ def make_app(data_dir: Path):
         return {"synthetic": True}
 
     @app.post("/api/__source_panorama_fixture/reset")
-    async def reset():
+    async def reset(body: ScenarioBody | None = None):
         service = app.state.camera_source_panorama
         if service.tasks:
             raise HTTPException(409, "Wait for synthetic jobs to finish")
@@ -549,12 +600,15 @@ def make_app(data_dir: Path):
                 shutil.rmtree(directory)
         service.jobs.clear()
         service.cancelled.clear()
+        service._preparations.clear()
         fixture.__init__()
+        fixture.jobs = service.jobs
         await app.state.config_store.update_extension_settings(
             EXTENSION,
             lambda _current: fixture_config()["settings"]["extensions"][EXTENSION],
         )
-        return {"synthetic": True, "reset": True}
+        await scenario(body or ScenarioBody())
+        return {"synthetic": True, "reset": True, "guided": fixture.guided}
 
     return app
 

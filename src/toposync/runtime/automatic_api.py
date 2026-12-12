@@ -1,5 +1,6 @@
 """Owner-managed intentions; runtime mutations share the existing reconciliation lock."""
 
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
@@ -55,13 +56,13 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             config = await controller.store.get_config()
             await controller.prepare_config(config)
             snapshot = controller.snapshot(
-                orchestrator._activation_errors, orchestrator._last_error
+                orchestrator._activation_errors, orchestrator._last_error,
+                activation_issues=orchestrator._activation_issues,
             )
             snapshot["catalog"] = await controller.catalog(config)
             snapshot["targets"] = await controller.targets(config)
             await controller.add_diagnostics(snapshot)
             snapshot["provider_errors"] = sorted(controller.provider_failures)
-            snapshot["activation_errors"] = dict(orchestrator._activation_errors)
             snapshot["manual_flows"] = dict(controller.demands.flow_status)
             return snapshot
 
@@ -177,6 +178,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
         orchestrator = request.app.state.pipelines_orchestrator
         async with orchestrator._reconcile_lock:
             try:
+                activation_started_at = time.time()
                 await controller.apply(
                     body.configuration, expected_revision=body.expected_revision, owner=actor,
                     reviewed_preparations=body.reviewed_preparations,
@@ -185,11 +187,12 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
                 raise HTTPException(409, str(error)) from error
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
-            await orchestrator._reconcile_plan()
+            await orchestrator._reconcile_plan(reviewed_activities=set(body.reviewed_preparations))
             snapshot = controller.snapshot(
-                orchestrator._activation_errors, orchestrator._last_error
+                orchestrator._activation_errors, orchestrator._last_error,
+                activation_issues=orchestrator._activation_issues,
             )
-            snapshot["activation_errors"] = dict(orchestrator._activation_errors)
+            snapshot["activation_started_at"] = activation_started_at
             return snapshot
 
     app.include_router(router)

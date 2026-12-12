@@ -35,7 +35,7 @@ from .runtime import (
 )
 from .runtime_info import build_graph_runtime_info
 from .stats import PipelineStatsStore
-from .telemetry import PipelineTelemetryStore, METRIC_MOTION_SCORE
+from .telemetry import PipelineTelemetryStore, METRIC_MOTION_SCORE, NumericMetricSpec
 from .inspection import PipelineInspectionStore, InspectionChannel
 
 
@@ -788,6 +788,12 @@ class PipelineRuntime:
             registered = self.registry.get(node.operator_id)
             if registered is None or registered.runtime_factory is None:
                 raise PipelineExecutionError(f"Operator '{node.operator_id}' requires an executable consumer binding")
+            if self.dependencies.pipeline_telemetry_store is not None:
+                for metric in registered.definition.telemetry_metrics:
+                    self.dependencies.pipeline_telemetry_store.register_metric(
+                        NumericMetricSpec(metric_id=metric.id, histogram_min=metric.minimum,
+                                          histogram_max=metric.maximum), if_missing=True,
+                    )
         self._runtime_by_node = {}
         self._context_by_node = {}
 

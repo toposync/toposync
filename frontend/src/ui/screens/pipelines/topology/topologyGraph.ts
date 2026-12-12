@@ -1,7 +1,7 @@
 import type { Connection, XYPosition } from "@xyflow/react";
 
 import type { PipelineOperatorDefinition } from "../../../../util/api";
-import { isRecord } from "../utils";
+import { edgeTrafficFor, isRecord } from "../utils";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -92,6 +92,7 @@ const EDGE_POLICY_SECTIONS = ["traffic", "queue", "backpressure", "lifecycle", "
 function defaultEdgePolicy(
   source: PipelineOperatorDefinition | null,
   target: PipelineOperatorDefinition | null,
+  targetPort: string,
 ): JsonRecord {
   const outputPolicy = cloneRecord(source?.default_output_policy);
   const inputPolicy = cloneRecord(target?.default_input_policy);
@@ -103,6 +104,11 @@ function defaultEdgePolicy(
       ...policySection(inputPolicy, section),
     };
     if (Object.keys(value).length > 0) policy[section] = value;
+  }
+
+  const traffic = policySection(policy, "traffic");
+  if (!text(traffic.modality)) {
+    policy.traffic = { ...edgeTrafficFor(source, target, targetPort), ...traffic };
   }
 
   return policy;
@@ -471,7 +477,7 @@ export function connectTopologyGraphEdge(
     uid: newEdgeUid,
     from: { node: sourceNodeId, port: sourcePort },
     to: { node: targetNodeId, port: targetPort },
-    ...defaultEdgePolicy(sourceDefinition, targetDefinition),
+    ...defaultEdgePolicy(sourceDefinition, targetDefinition, targetPort),
   };
   next.edges = [...edges, edge];
   return { ok: true, graph: next, edgeId: newEdgeUid };

@@ -58,7 +58,7 @@ export function CameraOnvifResourcesModal({ camera, open, onClose, t }: {
   }, [open, observing, camera.id]);
   const status = (value: boolean | null | undefined): string => value === true
     ? t("ext.cameras.onvif.announced") : value === false ? t("ext.cameras.onvif.unsupported") : t("ext.cameras.onvif.unknown");
-  return <SubModal open={open} title={`${t("ext.cameras.onvif.title")} · ${camera.name || camera.id}`} onClose={onClose}>
+  return <SubModal open={open} title={`${t("ext.cameras.onvif.title")} · ${camera.name || camera.id}`} onClose={onClose} closeLabel={t("core.actions.close")}>
     <div className="column" style={{ gap: 16, overflowWrap: "anywhere", minWidth: 0 }}>
       <p className="settingsDescription">{t("ext.cameras.onvif.help")}</p>
       <p className="settingsStatusMuted">{t(camera.control.type === "onvif" ? "ext.cameras.onvif.saved" : "ext.cameras.onvif.manual")}</p>

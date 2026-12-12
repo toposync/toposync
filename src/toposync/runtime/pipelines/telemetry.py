@@ -329,11 +329,12 @@ class PipelineTelemetryStore:
         payload = _decode_persisted_payload(data, max_decompressed_bytes=max_decompressed_bytes)
         _load_persisted_payload_into_store(self, payload)
 
-    def register_metric(self, spec: NumericMetricSpec) -> None:
+    def register_metric(self, spec: NumericMetricSpec, *, if_missing: bool = False) -> None:
         metric_id = str(spec.metric_id or "").strip().lower()
         if not metric_id:
             return
-        self._metric_specs[metric_id] = spec
+        if not if_missing or metric_id not in self._metric_specs:
+            self._metric_specs[metric_id] = spec
 
     def _default_spec_for_metric(self, metric_id: str) -> NumericMetricSpec:
         return NumericMetricSpec(

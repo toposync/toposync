@@ -9,7 +9,7 @@ export type ToposyncJsmpegPlayerOptions = {
   onSourceEstablished?: () => void;
   onSourceCompleted?: () => void;
   onStalled?: () => void;
-  onVideoDecode?: () => void;
+  onVideoDecode?: (decoder: { currentTime: number }) => void;
   onError?: (error: unknown) => void;
 };
 

@@ -23,6 +23,7 @@ import type {
   ViewSettings,
   WallHeightPreset,
 } from "@toposync/plugin-api";
+import { useFirstSteps } from "./firstSteps";
 import { resolveToposyncUrl } from "@toposync/plugin-api";
 
 import {
@@ -51,7 +52,8 @@ import {
   createAccessUser,
   startAccessUserPairing,
 } from "../util/api";
-import type { AppSettings, AuthUser, NotificationsCount } from "../util/api";
+import type { AppSettings, AuthUser, CompositionSummary, NotificationsCount } from "../util/api";
+import { compositionDisplayName } from "../util/compositionName";
 import { i18n, resolveLocalizedString } from "../util/i18n";
 import { resolveNotificationPeriod } from "../util/notificationPeriod";
 import { loadRemoteActivate } from "../util/moduleFederation";
@@ -303,7 +305,11 @@ function isOpenRealtimeNotification(notification: Notification | null | undefine
 }
 
 function defaultComposition(): Composition {
-  return { id: "ground", name: "Térreo", elements: [] };
+  return { id: "ground", name: "Térreo", meta: { default_name_key: "ground" }, elements: [] };
+}
+
+function compositionSummary({ id, name, meta }: Composition): CompositionSummary {
+  return { id, name, default_name_key: typeof meta?.default_name_key === "string" ? meta.default_name_key : null };
 }
 
 function extensionIdFromElementType(type: string): string | null {
@@ -431,6 +437,7 @@ function upsertNotificationInState(
 }
 
 export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElement {
+  const { locale } = i18n.useI18n();
   const pathname = usePathname();
   const [screen, setScreen] = useState<Screen>("main");
   const geographicView = useRef<GeographicView | null>(null);
@@ -502,7 +509,12 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
   const [composition, setComposition] = useState<Composition>(() => defaultComposition());
   const compositionRef = useRef<Composition>(composition);
   const persistedCompositionRef = useRef<Composition | null>(null);
-  const [compositions, setCompositions] = useState<Array<{ id: string; name: string }>>([]);
+  const [compositions, setCompositions] = useState<CompositionSummary[]>([]);
+  // Derive labels only for the views. Changing language must never schedule a composition save.
+  const compositionLabel = compositionDisplayName(composition, locale);
+  const compositionLabels = useMemo(() => compositions.map(item => ({
+    ...item, name: compositionDisplayName(item, locale),
+  })), [compositions, locale]);
   const [activeCompositionId, setActiveCompositionId] = useState<string>("ground");
   const [compositionLoaded, setCompositionLoaded] = useState(false);
   const [criticalExtensionsLoaded, setCriticalExtensionsLoaded] = useState(false);
@@ -892,21 +904,16 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         const [index, fromBackend] = await Promise.all([listCompositions(), getComposition()]);
         if (cancelled) return;
 
-        setCompositions(index.compositions);
-        setActiveCompositionId(index.active_composition_id);
+        const active = compositionSummary(fromBackend);
+        setCompositions(index.compositions.some(item => item.id === active.id)
+          ? index.compositions.map(item => item.id === active.id ? active : item)
+          : [...index.compositions, active]);
 
         compositionRef.current = fromBackend;
         // Loading a server snapshot is not an edit and must not schedule a write.
         persistedCompositionRef.current = fromBackend;
         setComposition(fromBackend);
         setActiveCompositionId(fromBackend.id);
-        setCompositions((prev) => {
-          const exists = prev.some((c) => c.id === fromBackend.id);
-          const next = exists
-            ? prev.map((c) => (c.id === fromBackend.id ? { id: fromBackend.id, name: fromBackend.name } : c))
-            : [...prev, { id: fromBackend.id, name: fromBackend.name }];
-          return next;
-        });
         setBackendAvailable(true);
         try {
           const loaded = await getSettings();
@@ -1132,7 +1139,8 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
       setHistorySource(null);
       setActiveNotificationId(null);
     };
-    const activityChanged = () => { clearHistory(); resync(); };
+    const notifyActivity = () => window.dispatchEvent(new Event("toposync:activity-update"));
+    const activityChanged = () => { clearHistory(); resync(); notifyActivity(); };
     window.addEventListener("toposync:activity-changed", activityChanged);
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const resync = (force = true) => {
@@ -1148,7 +1156,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         }
       }, 500);
     };
-    es.onopen = () => resync();
+    es.onopen = () => { resync(); notifyActivity(); };
     es.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(ev.data ?? "{}") as { op?: string; notification?: Notification };
@@ -1157,6 +1165,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         const notif = parsed.notification;
         if (!notif || typeof notif.id !== "string") return;
         upsertNotification(notif, op);
+        if (notif.type === "occurrences.activity") notifyActivity();
         resync(false);
 
         if (op === "insert") {
@@ -1303,6 +1312,18 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     };
   }, [activeNotificationId, activeNotificationIsOpenRealtime, backendAvailable, upsertNotification]);
 
+  // A delayed autosave must never overtake an explicit save before navigation.
+  const saveQueue = useRef(Promise.resolve());
+  const persistComposition = useCallback((snapshot: Composition) => {
+    const task = saveQueue.current.then(async () => {
+      if (snapshot === persistedCompositionRef.current) return;
+      await putComposition(snapshot);
+      if (compositionRef.current === snapshot) persistedCompositionRef.current = snapshot;
+    });
+    saveQueue.current = task.catch(() => {});
+    return task;
+  }, []);
+
   useEffect(() => {
     if (!compositionLoaded) return;
     if (!backendAvailable) return;
@@ -1311,23 +1332,23 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     // An edit invalidates that snapshot, including an undo back to the loaded value.
     persistedCompositionRef.current = null;
     const handle = window.setTimeout(() => {
-      void putComposition(composition).catch((err) => {
+      void persistComposition(composition).catch((err) => {
         console.error("Failed to save composition to backend", err);
       });
     }, SAVE_DEBOUNCE_MS);
 
     return () => window.clearTimeout(handle);
-  }, [backendAvailable, composition, compositionLoaded, compositionRevision]);
+  }, [backendAvailable, composition, compositionLoaded, compositionRevision, persistComposition]);
 
   const flushSave = useCallback(async (): Promise<void> => {
     if (!compositionLoaded) return;
     if (!backendAvailable) return;
     try {
-      await putComposition(composition);
+      await persistComposition(composition);
     } catch (err) {
       console.error("Failed to save composition to backend", err);
     }
-  }, [backendAvailable, composition, compositionLoaded]);
+  }, [backendAvailable, composition, compositionLoaded, persistComposition]);
 
   const recordHistoryBeforeChange = useCallback((snapshot: Composition) => {
     if (screenRef.current !== "editor") return;
@@ -1686,7 +1707,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
       const next = await createComposition(name);
       setComposition(next);
       setActiveCompositionId(next.id);
-      setCompositions((prev) => [...prev, { id: next.id, name: next.name }]);
+      setCompositions((prev) => [...prev, compositionSummary(next)]);
       return next;
     },
     [flushSave],
@@ -1694,8 +1715,17 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
 
   const renameExistingComposition = useCallback(async (compositionId: string, name: string): Promise<Composition> => {
     const updated = await renameComposition(compositionId, name);
-    setCompositions((prev) => prev.map((c) => (c.id === compositionId ? { id: c.id, name: updated.name } : c)));
-    setComposition((prev) => (prev.id === compositionId ? { ...prev, name: updated.name } : prev));
+    const summary = compositionSummary(updated);
+    setCompositions((prev) => prev.map((c) => (c.id === compositionId ? summary : c)));
+    setComposition((prev) => {
+      if (prev.id !== compositionId) return prev;
+      const meta = { ...prev.meta };
+      if (summary.default_name_key) meta.default_name_key = summary.default_name_key;
+      else delete meta.default_name_key;
+      const next = { ...prev, name: updated.name, meta };
+      if (persistedCompositionRef.current === prev) persistedCompositionRef.current = next;
+      return next;
+    });
     return updated;
   }, []);
 
@@ -1840,7 +1870,13 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     }
   }, [normalizedPathname]);
 
-  const closeSettings = useCallback(() => replace(lastNonSettingsPathRef.current || "/"), []);
+  const closeSettings = useCallback(() => {
+    if (new URLSearchParams(window.location.search).get("guided") === "1") {
+      editorReturnPath.current = null;
+      setScreen("main");
+    }
+    replace(lastNonSettingsPathRef.current || "/");
+  }, []);
 
   const closeSettingsChild = useCallback(() => {
     const prev = getPreviousPathname();
@@ -1850,6 +1886,34 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     }
     replace("/settings");
   }, []);
+
+  const guidePanel = Object.values(settingsPanelsById).find(panel => panel.firstSteps);
+  const guide = useFirstSteps({
+    userId: compositionLoaded && backendAvailable && (authMode === "bypass" || authUser?.role === "owner")
+      ? authUser?.id ?? "local" : undefined,
+    panel: guidePanel,
+    tools: Object.keys(editorToolsById),
+    settings: guidePanel ? settings.extensions?.[guidePanel.id] ?? {} : {},
+    compositionId: composition.id,
+    elements: composition.elements,
+    isNew: allExtensionsLoaded && compositions.length === 1 && composition.elements.length === 0 && !notificationsCount.total,
+    openEditor(elementId, action) {
+      editorReturnPath.current = null;
+      setEditorReturnElementId(elementId ?? null);
+      setEditorInitialAction(action);
+      replace("/");
+      setScreen("editor");
+    },
+    save: async () => {
+      const snapshot = compositionRef.current;
+      await persistComposition(snapshot);
+      if (snapshot !== compositionRef.current) throw new Error("composition_changed");
+    },
+    leaveEditor() {
+      editorReturnPath.current = null;
+      setScreen("main");
+    },
+  });
 
   return (
     <StreamingAvailabilityContext.Provider value={streamingAvailability}>
@@ -1883,6 +1947,9 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         />
       ) : normalizedPathname.startsWith("/settings") ? (
         <SettingsScreen
+          guide={guide.settings}
+          guideError={guide.error}
+          onStarted={guide.finish}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           backendAvailable={backendAvailable}
           api={host.api}
@@ -1908,7 +1975,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           onOpenPipelines={openPipelinesSettings}
           onOpenProcessingServers={openProcessingServersSettings}
           onOpenAccess={openAccessSettings}
-          compositions={compositions}
+          compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
           onActivateComposition={activateCompositionById}
           onCreateComposition={createNewComposition}
@@ -1922,9 +1989,10 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         />
       ) : screen === "main" ? (
         <MainScreen
-          compositionName={composition.name}
+          firstSteps={guide.main}
+          compositionName={compositionLabel}
           georeference={composition.meta?.georeference}
-          compositions={compositions}
+          compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
           compositionLoaded={compositionLoaded}
           criticalExtensionsLoaded={criticalExtensionsLoaded}
@@ -1973,6 +2041,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         />
       ) : screen === "editor" ? (
         <CompositionEditorScreen
+          guide={guide.editor?.stage === "mapping" && editorInitialAction !== guide.editor.provider.mappingAction ? undefined : guide.editor}
           initialEditingElementId={editorReturnElementId}
           initialEditingAction={editorInitialAction}
           activeNotification={activeNotification}
@@ -1990,8 +2059,8 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
             });
             setCompositionRevision(value => value + 1);
           }}
-          compositionName={composition.name}
-          compositions={compositions}
+          compositionName={compositionLabel}
+          compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
           elements={composition.elements}
           elementTypesById={elementTypesById}
@@ -2010,11 +2079,16 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
             setEditorReturnElementId(null);
             setEditorInitialAction(undefined);
             setScreen("main");
-            if (editorReturnPath.current) replace(editorReturnPath.current);
+            if (!guide.editor && editorReturnPath.current) replace(editorReturnPath.current);
+            guide.exit?.();
             editorReturnPath.current = null;
           }}
           onOpenSettings={openSettings}
-          onOpenAutomatic={targetId => navigate(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: targetId })}`)}
+          onOpenAutomatic={targetId => {
+            editorReturnPath.current = null;
+            setScreen("main");
+            navigate(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: targetId })}`);
+          }}
           onActivateComposition={activateCompositionById}
           onCreateComposition={createNewComposition}
           onRenameComposition={renameExistingComposition}

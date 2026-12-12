@@ -25,5 +25,6 @@ class ExtensionManifest(BaseModel):
     requires_core_version: str | None = None
     requires_extensions: list[str] = Field(default_factory=list)
     api_prefixes: list[str] = Field(default_factory=list)
+    private_settings: bool = False
 
     frontend: FrontendManifest | None = None

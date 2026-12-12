@@ -101,7 +101,7 @@ def test_navigation_blocks_pending_preparation_or_configuration(tmp_path, pendin
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("mode", ["direct", "approach", "current", "recall", "changed", "binding_failed", "preset_changed", "arrival_failed"])
+@pytest.mark.parametrize("mode", ["direct", "approach", "current", "recall", "changed", "binding_failed", "preset_changed", "arrival_failed", "lost_view", "ambiguous"])
 async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_recall(tmp_path, monkeypatch, mode):
     from copy import deepcopy
     from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
@@ -111,8 +111,8 @@ async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_rec
                  "destination": {"kind": "preset", "preserve_zoom": True}}
     service.native_references = Mock(side_effect=[deepcopy([reference]), [] if mode == "changed" else deepcopy([reference])])
     service.invalidate_native_reference = Mock()
-    direct = Mock(return_value=reference if mode not in {"approach", "current"} else None)
-    intermediate = Mock(return_value=reference if mode == "approach" else None)
+    direct = Mock(return_value=reference if mode not in {"approach", "current", "lost_view"} else None)
+    intermediate = Mock(return_value=reference if mode in {"approach", "lost_view"} else None)
     monkeypatch.setattr(navigation, "select_direct_native_reference", direct)
     monkeypatch.setattr(navigation, "select_native_reference", intermediate)
     camera = SimpleNamespace(bind_reference_destination=AsyncMock())
@@ -125,21 +125,26 @@ async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_rec
         camera.bind_reference_destination.side_effect = PanoramaCaptureError("return_preset_changed")
     if mode == "arrival_failed":
         navigator.approach_reference.side_effect = PanoramaCaptureError("visual_native_reference_unconfirmed")
+    if mode in {"lost_view", "ambiguous"}:
+        navigator.locate.side_effect = PanoramaCaptureError("panorama_frame_not_recent" if mode == "lost_view"
+                                                           else "panorama_visual_localization_ambiguous")
     operation = service.approach_prepared_reference(None, "camera", "main", binding, camera, navigator, [0, 0, 1],
         **({"point_id": body.preparation_id, "point_revision": 2} if mode == "recall" else {}))
-    if mode in {"changed", "binding_failed", "preset_changed", "arrival_failed"}:
+    if mode in {"changed", "binding_failed", "preset_changed", "arrival_failed", "ambiguous"}:
         with pytest.raises(HTTPException if mode == "changed" else PanoramaCaptureError):
             await operation
     else:
         result = await operation
         assert result == (None if mode == "current" else {"state": "observed"})
-    if mode in {"current", "changed", "binding_failed", "preset_changed"}:
+    if mode in {"current", "changed", "binding_failed", "preset_changed", "ambiguous"}:
         navigator.approach_reference.assert_not_awaited()
     else:
-        purpose = mode if mode in {"approach", "recall"} else "destination"
+        purpose = "approach" if mode == "lost_view" else mode if mode in {"approach", "recall"} else "destination"
         navigator.approach_reference.assert_awaited_once_with(reference["destination"],
             reference["ray"] if purpose != "destination" else [0, 0, 1], purpose=purpose)
     decision = navigator.scanner.checkpoint["navigation_native_selections"][-1]
+    if mode == "lost_view":
+        assert intermediate.call_args.args[1] is None
     assert decision["candidates"] == 1
     if mode == "current":
         assert decision["reason"] == "no_advantageous_reference"

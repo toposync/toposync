@@ -32,6 +32,10 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 Feche e abra o terminal se o comando `uv` ainda não aparecer no `PATH`.
 
+### Preparação dos modelos RF-DETR
+
+Para preparar o RF-DETR pelo preset de câmera, instale o CMake e compiladores C e C++ no servidor de processamento escolhido. No Debian ou Ubuntu, execute `sudo apt install cmake build-essential`. Se usar o Python fornecido pela distribuição, instale também `python3-venv`. No macOS, instale as ferramentas de linha de comando do Xcode (`xcode-select --install`) e o CMake. O serviço do Toposync precisa encontrar essas ferramentas no seu `PATH`.
+
 ## Instalação
 
 Crie uma pasta para o Toposync:

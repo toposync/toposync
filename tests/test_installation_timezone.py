@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from toposync.app import create_app
 import toposync.extensions.manager as manager
+from toposync.runtime.config_store import AppSettings
 
 
 def test_timezone_is_validated_persisted_and_preserves_other_settings(tmp_path, monkeypatch):
@@ -12,10 +13,11 @@ def test_timezone_is_validated_persisted_and_preserves_other_settings(tmp_path, 
     monkeypatch.setattr(manager, "_iter_entry_points", lambda _: [])
     with TestClient(create_app()) as client:
         original = {"core": {"unrelated": {"keep": 7}}, "extensions": {"fixture": {"keep": True}}}
-        assert client.put("/api/settings", json=original).status_code == 200
+        client.portal.call(client.app.state.config_store.replace_settings, AppSettings.model_validate(original))
         assert client.patch("/api/settings/timezone", json={"timezone": "America/Sao_Paulo"}).json() == {"timezone": "America/Sao_Paulo"}
         settings = client.get("/api/settings").json()
-        assert settings["extensions"] == original["extensions"]
+        assert settings["extensions"] == {}
+        assert client.portal.call(client.app.state.config_store.get_settings).extensions == original["extensions"]
         assert settings["core"]["unrelated"] == original["core"]["unrelated"]
         for value in ("Mars/Unknown", "", "../UTC", "a" * 129, True):
             assert client.patch("/api/settings/timezone", json={"timezone": value}).status_code == 422
@@ -34,4 +36,5 @@ def test_timezone_is_validated_persisted_and_preserves_other_settings(tmp_path, 
         cleared = client.get("/api/settings").json()
         assert cleared["core"]["timezone"] is None
         assert cleared["core"]["unrelated"] == original["core"]["unrelated"]
-        assert cleared["extensions"] == original["extensions"]
+        assert cleared["extensions"] == {}
+        assert client.portal.call(client.app.state.config_store.get_settings).extensions == original["extensions"]

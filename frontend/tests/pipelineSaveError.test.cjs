@@ -15,7 +15,7 @@ const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, 
 const handlers = {};
 let editorExpression;
 function visit(node) {
-  if (ts.isVariableDeclaration(node) && ["resolveGraphFromActiveMode", "validateResolvedGraph", "handleSave"].includes(node.name.getText(ast))) {
+  if (ts.isVariableDeclaration(node) && ["resolveGraphFromActiveMode", "validateResolvedGraph", "handleSave", "applyTopologyGraphChange", "pipelineStorageLimitBytes", "updatePipelineStorageLimitBytes"].includes(node.name.getText(ast))) {
     handlers[node.name.getText(ast)] = node.initializer.getText(ast);
   }
   if (ts.isConditionalExpression(node) && node.condition.getText(ast) === "isAggregateHome" && node.getText(ast).includes('className="pipelinesEditorInner"')) {
@@ -59,6 +59,7 @@ test("saving an interactive branching graph preserves every link and node field"
 function harness({ validationFailure = false, saveFailure = false, draftPresent = true } = {}) {
   const noop = () => {};
   const context = {
+    useCallback: (callback) => callback, useMemo: (callback) => callback(),
     React, Date, isAggregateHome: false, loading: false, error: null,
     draft: draftPresent ? { name: "unsaved-pose", enabled: true, processing_server_id: "local", graph: { nodes: [], edges: [] } } : null,
     selected: { enabled: true }, executionObservation: null,
@@ -93,7 +94,7 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
   context.saving = false;
   context.conflictDraft = null;
   context.AbortSignal = AbortSignal;
-  for (const field of ["saving", "conflictDraft", "error", "draft", "graphText", "topologyDirty", "topologyValidationLoading", "topologyValidationError", "topologyValidationSuccessAt", "recommendations", "recommendationsError"]) {
+  for (const field of ["mode", "saving", "conflictDraft", "error", "draft", "graphText", "topologyDirty", "topologyValidationLoading", "topologyValidationError", "topologyValidationSuccessAt", "recommendations", "recommendationsError"]) {
     context[`set${field[0].toUpperCase()}${field.slice(1)}`] = (value) => {
       context[field] = typeof value === "function" ? value(context[field]) : value;
     };
@@ -106,6 +107,48 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
   };
   return { context, render };
 }
+
+test("storage budget survives saving and reopening a graph with unsaved topology edits", async () => {
+  const { context } = harness();
+  const activeGraph = { ...structuredClone(graph), limits: { storage_max_bytes: 4 * 1024 ** 3, max_inflight: 7 } };
+  context.topologyGraph = activeGraph;
+  context.graphText = JSON.stringify(activeGraph);
+  context.topologyDirty = false;
+  context.updatePipelineStorageLimitBytes(12.5 * 1024 ** 3);
+  assert.equal(context.topologyDirty, true);
+  await context.handleSave();
+  const saved = context.putCalls[0].updated.graph;
+  assert.equal(saved.limits.storage_max_bytes, 12.5 * 1024 ** 3);
+  assert.equal(saved.limits.max_inflight, 7);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.nodes)), graph.nodes);
+  assert.equal(activeGraph.limits.storage_max_bytes, 4 * 1024 ** 3, "Editing must not mutate the source graph");
+  context.topologyGraph = JSON.parse(context.graphText);
+  vm.runInContext(compile(`pipelineStorageLimitBytes = ${handlers.pipelineStorageLimitBytes};`), context);
+  assert.equal(context.pipelineStorageLimitBytes, 12.5 * 1024 ** 3);
+});
+
+test("storage budget display and removal use the active graph and preserve other limits", async () => {
+  const { context } = harness();
+  context.draft.graph.limits = { storage_max_bytes: 4 * 1024 ** 3 };
+  context.topologyGraph = { ...structuredClone(graph), limits: { storage_max_bytes: 8 * 1024 ** 3, max_inflight: 7 } };
+  context.graphText = JSON.stringify(context.topologyGraph);
+  vm.runInContext(compile(`pipelineStorageLimitBytes = ${handlers.pipelineStorageLimitBytes};`), context);
+  assert.equal(context.pipelineStorageLimitBytes, 8 * 1024 ** 3);
+  context.updatePipelineStorageLimitBytes(null);
+  await context.handleSave();
+  assert.deepEqual(JSON.parse(JSON.stringify(context.putCalls[0].updated.graph.limits)), { max_inflight: 7 });
+});
+
+test("storage budget still saves for an interactive branching graph", async () => {
+  const { context } = harness();
+  context.mode = "interactive";
+  context.interactiveWarning = "Branching graph";
+  context.draft.graph = structuredClone(graph);
+  context.topologyGraph = context.draft.graph;
+  context.updatePipelineStorageLimitBytes(8 * 1024 ** 3);
+  await context.handleSave();
+  assert.equal(context.putCalls[0].updated.graph.limits.storage_max_bytes, 8 * 1024 ** 3);
+});
 
 function elements(root) {
   if (!root || typeof root !== "object") return [];

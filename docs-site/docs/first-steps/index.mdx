@@ -1,6 +1,6 @@
 ---
 title: First steps
-description: "Start using Toposync with practical first steps for compositions, cameras, Home Assistant, and simple pipelines."
+description: "Mark an area, connect one camera, and use Automatic to receive your first notification with a photo in Toposync."
 keywords: ["toposync", "local-first", "home automation", "first steps", "getting started", "Toposync"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,43 +8,26 @@ sidebar_position: 1
 
 # First steps {/* #first-steps */}
 
-This section is a practical path for using Toposync for the first time. It is intentionally simple: create a composition, add a visual base, draw the main structure, add one camera, then create the first basic pipeline.
+Try one simple task. Have Toposync show a notification with a photo when someone walks into the garage. You need one camera, a view of the floor and the camera's local sign-in details.
+
+On first launch, create the account you'll use to manage Toposync. Keep its password separate from the one you use to connect the camera. Choose **Set up my first notification** on the home screen.
 
 Toposync is still alpha software. Use contained networks, test devices, non-critical Home Assistant entities, and the safety guidance in the [Security Policy](https://github.com/toposync/toposync/blob/main/SECURITY.md) when evaluating the product.
 
 ## Recommended order {/* #recommended-order */}
 
-1. [Create your first composition](create-your-first-composition.mdx).
-2. Add a tracing image, such as a floor plan or robot vacuum map.
-3. [Add walls and areas](add-walls-and-areas.mdx).
-4. [Add a lightweight 3D model](add-a-3d-model.mdx), if it helps the spatial view.
-5. [Connect Home Assistant](connect-home-assistant.mdx), if you want entities and states in the composition.
-6. [Test without a real camera](test-without-real-camera.mdx), if you need a development RTSP source from an image, video, or webcam.
-7. [Add your first camera](add-your-first-camera.mdx).
-8. [Create your first pipelines](first-pipelines.mdx).
-9. Review [next steps](next-steps.mdx) when the first loop works.
+1. [Draw the area](create-your-first-composition.mdx). Use the empty floor plan that comes with Toposync. A rectangle named **Garage** is enough to start.
+2. [Add your camera](add-your-first-camera.mdx). Check that the picture changes as you move in front of it. Mark where the camera sits on the plan.
+3. [Match the picture to the plan](../cameras/camera-mapping.mdx#first-area). Mark four places on the floor in both views. Check a fifth location in the preview.
+4. [Set up your first notification](first-notification.mdx). In **Automatic**, choose people in the Garage, prepare detection if needed and decide whether to save photos.
+5. [Test the notification](first-notification.mdx#test-the-notification). Walk through the area, open the notification and find the same photo again in the activity history.
 
-## Start small {/* #start-small */}
+## Not now? {/* #start-small */}
 
-Do not start by importing everything you own. A good first test is:
+Choose **Not now** to dismiss the guide. To reopen it, go to **Settings → Spaces**. If you see **Continue setup** on the home screen, you can also pick up there. Reuse the area or camera you saved earlier. If your activity is already saved, open it in **Automatic**.
 
-- one composition;
-- one floor or area of the home;
-- one tracing image;
-- a few walls or areas;
-- one camera;
-- one simple pipeline.
+If you don't have a camera yet, [test with a sample video](test-without-real-camera.mdx). A still image can help you practise mapping. Use moving video to test someone crossing the boundary.
 
-After that works, add more rooms, cameras, entities, and flows gradually.
+## What to add later {/* #what-matters-first */}
 
-## What matters first {/* #what-matters-first */}
-
-The first goal is not visual perfection. The first goal is spatial meaning:
-
-- where each area is;
-- where a camera is;
-- what the camera can see;
-- which events belong to which area;
-- which Home Assistant entities are useful in that context.
-
-Once this is clear, the interface becomes easier to improve.
+Once the notification works, you can [add walls and areas](add-walls-and-areas.mdx), [place a 3D model](add-a-3d-model.mdx) or [connect Home Assistant](connect-home-assistant.mdx). For custom actions, explore [your first pipelines](first-pipelines.mdx) and [next steps](next-steps.mdx).

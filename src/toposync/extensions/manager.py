@@ -159,6 +159,11 @@ class ExtensionManager:
     def get(self, extension_id: str) -> LoadedExtension | None:
         return self._extensions.get(extension_id)
 
+    def settings_are_private(self, extension_id: str) -> bool:
+        # Keep retained settings private when their extension cannot be discovered.
+        loaded = self._settings_authorization_extensions.get(extension_id)
+        return loaded is None or loaded.manifest.private_settings
+
     def settings_authorization_requirements(
         self,
         extension_id: str,

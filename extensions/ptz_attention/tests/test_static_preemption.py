@@ -7,6 +7,77 @@ from test_panorama_attention import environment, event, panorama_profile, comple
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason, cause, observer, retained", [
+    ("source_reset", "unknown", "front", True),
+    ("evidence_gap", "unknown", "front", True),
+    ("evidence_timeout", "interior", "front", True),
+    ("unconfirmed", "unknown", "front", True),
+    ("moving", "unknown", "front", False),
+    ("source_closed", "unknown", "front", False),
+    ("source_reset", "border", "front", False),
+    ("source_reset", "unknown", "other", False),
+])
+async def test_fixed_interest_tolerates_only_explicit_own_camera_observation_loss(reason, cause, observer, retained):
+    clock, _, _, _, calls, _, store, controller = environment(mode="live_panorama", qualified=True, blocked=True)
+    current = panorama_profile(mode="live_panorama", same_head_observer_acknowledged=True,
+        close_grace_seconds=2, interior_grace_seconds=2, border_grace_seconds=2,
+        settle_timeout_seconds=30)
+    store.replace_profile(current)
+    await controller.submit_intent(event(clock))
+    await asyncio.sleep(0)
+    provider = calls[0]["target_provider"]
+    target = provider()
+    clock.advance(1)
+    closed = event(clock, lifecycle="close").model_copy(update={"close_cause": cause,
+        "event_evidence": {"observer_camera_id": observer, "stationary_event": {"reason": reason}}})
+    await controller.submit_intent(closed)
+    clock.advance(3)
+    if retained:
+        assert provider() == target
+        runtime = controller._devices["front"]
+        tracked = runtime.events[runtime.active_key]
+        assert not tracked.open, "Regional interest must not certify that the object is still present"
+        deadline = controller._fixed_interest_deadline(current, tracked)
+        assert deadline == runtime.settle_deadline
+        # Duplicate CLOSE does not restart the allowance.
+        await controller.submit_intent(closed.model_copy(update={"event_at": clock()}))
+        assert controller._fixed_interest_deadline(current, tracked) == deadline
+        await controller._complete_move(current, runtime, clock())
+        assert controller._fixed_interest_deadline(current, tracked) == clock() + 2
+        clock.advance(2.1)
+    with pytest.raises(RuntimeError, match="attention_interest_expired"):
+        provider()
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["priority", "pause", "timeout"])
+async def test_own_motion_observation_hold_never_blocks_preemption_or_timeout(interrupt):
+    clock, _, _, _, calls, cancelled, store, controller = environment(mode="live_panorama", qualified=True, blocked=True)
+    store.replace_profile(panorama_profile(mode="live_panorama", same_head_observer_acknowledged=True,
+        close_grace_seconds=2, settle_timeout_seconds=30))
+    await controller.submit_intent(event(clock))
+    await asyncio.sleep(0)
+    await controller.submit_intent(event(clock, lifecycle="close").model_copy(update={
+        "event_evidence": {"observer_camera_id": "front", "stationary_event": {"reason": "source_reset"}}}))
+    if interrupt == "priority":
+        await controller.submit_intent(event(clock, "higher", "high", x=-.5))
+        await complete_retarget(controller)
+        assert len(calls) == 2 and not calls[-1].get("returning")
+    elif interrupt == "pause":
+        await controller.pause("front_attention")
+    else:
+        clock.advance(31)
+        with pytest.raises(RuntimeError, match="attention_interest_expired"):
+            calls[0]["target_provider"]()
+        await controller.tick_once()
+    assert cancelled.is_set()
+    await controller.shutdown()
+    store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [None, "large", "nonfinite", "type"])
 async def test_decision_evidence_is_bounded_persisted_and_never_changes_admission(invalid):
     from toposync_ext_ptz_attention.models import AttentionIntent

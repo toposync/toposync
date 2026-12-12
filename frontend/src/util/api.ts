@@ -20,6 +20,7 @@ export type Composition = {
 export type CompositionSummary = {
   id: string;
   name: string;
+  default_name_key?: string | null;
 };
 
 export type CompositionsIndex = {
@@ -788,6 +789,15 @@ export type PipelineOperatorUiMetadata = {
   aliases?: string[];
 };
 
+export type PipelineOperatorTelemetryMetric = {
+  id: string;
+  label: string;
+  labels?: Record<string, string>;
+  unit: string;
+  minimum: number;
+  maximum: number;
+};
+
 export type PipelineOperatorDefinition = {
   id: string;
   description: string;
@@ -814,6 +824,7 @@ export type PipelineOperatorDefinition = {
   default_input_policy?: Record<string, unknown>;
   default_output_policy?: Record<string, unknown>;
   expression_hints?: PipelineOperatorExpressionHint[];
+  telemetry_metrics?: PipelineOperatorTelemetryMetric[];
   ui?: PipelineOperatorUiMetadata | null;
 };
 
@@ -1867,9 +1878,8 @@ export async function getNotification(
   notificationId: string,
   options: AbortableRequestOptions = {},
 ): Promise<Notification> {
-  const res = await fetch(`/api/notifications/${encodeURIComponent(notificationId)}`, { signal: options.signal });
-  if (!res.ok) throw new Error(`Failed to fetch notification ${notificationId}: ${res.status}`);
-  return res.json();
+  return requestJson(resolveToposyncUrl(`/api/notifications/${encodeURIComponent(notificationId)}`),
+    { signal: options.signal, cache: "no-store" }, "Notification unavailable");
 }
 
 export async function listProcessingServers(

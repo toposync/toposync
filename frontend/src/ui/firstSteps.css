@@ -1,0 +1,42 @@
+.screenRoot > .overlayLeft[hidden] { display: none; }
+.firstStepsWelcome {
+  position: absolute;
+  inset: 78px 16px 16px;
+  z-index: var(--z-viewport-overlay);
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  pointer-events: none;
+}
+.firstStepsWelcome > .card {
+  box-sizing: border-box;
+  width: min(100%, 460px);
+  padding: clamp(20px, 4vw, 34px);
+  background: var(--panelSolid);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+.firstStepsWelcome h1 { margin: 0; font-size: 1.6rem; line-height: 1.15; }
+.firstStepsWelcome p { margin: 12px 0; line-height: 1.5; }
+.firstStepsHint { font-size: .88rem; color: var(--muted); }
+.firstStepsBar.card {
+  box-sizing: border-box;
+  position: absolute;
+  z-index: var(--z-viewport-overlay);
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: min(calc(100% - 32px), 460px);
+  padding: 16px;
+  background: var(--panelSolid);
+  box-shadow: var(--shadow);
+}
+.firstStepsBar .cardBody, .firstStepsArea p { line-height: 1.45; margin-block: 6px; }
+:is(.firstStepsWelcome, .firstStepsBar, .firstStepsArea) .row { flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+:is(.firstStepsWelcome, .firstStepsBar, .firstStepsArea) button { min-height: 42px; white-space: normal; }
+.firstStepsPreview { display: flex; align-items: center; gap: 16px; margin: 10px 0; color: var(--muted); }
+.firstStepsPreview svg { flex: 0 0 100px; height: 78px; }
+@media (max-height: 520px) {
+  .firstStepsWelcome { align-items: start; }
+  .firstStepsBar.card { left: 10px; width: 40%; transform: none; max-height: 55%; overflow: auto; }
+}

@@ -520,8 +520,6 @@ class LivePanoramaService:
         if mask[y, x] == 0 or session.localizer.target_reference(ray) is None:
             raise _error("visual_target_unreachable", "Ponto fora da cobertura óptica qualificada.")
         if not session.task or session.task.done():
-            if time.monotonic() - session.last_registration > 3:
-                raise _error("live_registration_required", "Aguarde a localização do vídeo atual.")
             if self.camera_owners.get(session.camera_id) not in (None, session.id):
                 raise _error("camera_busy", "Outra sessão controla esta câmera.")
             self.camera_owners[session.camera_id] = session.id
@@ -596,6 +594,19 @@ class LivePanoramaService:
         yield
 
     async def _operate(self, session: Session, intention: Intention, expires: float) -> None:
+        if time.monotonic() > expires:
+            raise _error("intention_expired", "O destino expirou antes de obter o controle.")
+        # Suspend before waiting for the reference held by an automatic navigation.
+        suspension = await self.panorama.services.call("cameras.control.automation_suspension",
+            camera_id=session.camera_id, action="manual")
+        try:
+            await self._operate_suspended(session, intention, expires, suspension)
+        finally:
+            # A qualified completion already advanced the revision; otherwise reconcile safely.
+            await self.panorama.services.call("cameras.control.automation_suspension",
+                camera_id=session.camera_id, action="finish", revision=suspension["revision"], stopped=False)
+
+    async def _operate_suspended(self, session: Session, intention: Intention, expires: float, suspension: dict) -> None:
         started = time.monotonic()
         hint = session.departure_hint
         if hint is not None and not 0 <= started - hint["observed_at"] <= 1.5:
@@ -737,14 +748,13 @@ class LivePanoramaService:
                 timings["initial_reference_observed"] = time.monotonic() - started
                 scanner._check()
                 ray = panorama_pixel_to_ray(intention.x, intention.y)
-                if intention.point_id is None:
-                    await navigator.prepare_stopped_view()
-                    timings["initial_view_qualified"] = time.monotonic() - started
                 result = await self.panorama.approach_prepared_reference(session.request, session.camera_id,
                     session.source_id, session.binding, camera, navigator, ray,
                     point_id=intention.point_id, point_revision=intention.point_revision)
                 scanner._check()
                 if intention.point_id is None:
+                    await navigator.prepare_stopped_view()
+                    timings["initial_view_qualified"] = time.monotonic() - started
                     result = await navigator.aim(ray)
                 timings["aim_complete"] = time.monotonic() - started
                 if not cancelled():
@@ -836,6 +846,10 @@ class LivePanoramaService:
                             await camera.close()
                         timings["camera_released"] = time.monotonic() - started
                     timings["retarget_control_retained"] = keep_control
+                if suspension is not None:
+                    await self.panorama.services.call("cameras.control.automation_suspension",
+                        camera_id=session.camera_id, action="finish", revision=suspension["revision"],
+                        stopped=scanner.physical_state == "stopped")
                 timings["retarget_metadata_retained"] = not keep_control and self._retain_retarget_metadata(
                     session, camera, scanner.capabilities, metadata_prepared_at,
                     stopped=scanner.physical_state == "stopped", failed=failure is not None,
@@ -935,7 +949,14 @@ def register_live_panorama_routes(app: Any, panorama: Any, sources: Any) -> Live
 
     @app.post(prefix + "/sessions/{identifier}/intent")
     async def intent(request: Request, identifier: str, body: Intention):
-        return service.intend(service.session(request, identifier, control=True), body)
+        session = service.session(request, identifier, control=True)
+        await service.current(session)
+        if body.point_id is not None:
+            catalog = await service.points(session)
+            if not any(point["id"] == body.point_id and point["revision"] == body.point_revision
+                       for point in catalog["points"]):
+                raise _error("navigation_point_changed", "O ponto mudou ou precisa ser revalidado.")
+        return service.intend(session, body)
 
     @app.post(prefix + "/sessions/{identifier}/stop")
     async def stop(request: Request, identifier: str, body: Stop):

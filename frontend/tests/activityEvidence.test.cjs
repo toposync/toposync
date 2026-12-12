@@ -7,9 +7,9 @@ const ts = require('typescript');
 const calls = [];
 function load(relative, imports = {}) {
   const exports = {};
-  const context = { exports, require: name => imports[name], console };
+  const context = { exports, require: name => imports[name], console, URLSearchParams };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.resolve(__dirname, relative), 'utf8'),
-    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, context);
+    { fileName: relative, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, context);
   return exports;
 }
 const activity = load('../src/util/activity.ts', {
@@ -36,6 +36,39 @@ test('only the stable activity identifier can select private history', () => {
   }
   assert.equal(activity.activityIdentifier({...valid,type:'other'}), null);
 });
+test('first in-app notification is scoped to the objective and server activation time before pagination', async () => {
+  const signal = new AbortController().signal;
+  const cursor = 'b'.repeat(64);
+  await activity.listActivityNotices('objective #1', { since: 125.5 }, signal);
+  await activity.listActivityNotices('objective #1', { before: cursor }, signal);
+  const [first, history] = calls.slice(-2);
+  for (const [path, init] of [first, history]) {
+    assert.ok(path.startsWith('/test-ingress/api/activity?'));
+    const params = new URLSearchParams(path.split('?')[1]);
+    assert.equal(params.get('objective_id'), 'objective #1');
+    assert.equal(params.get('in_app_only'), 'true');
+    assert.equal(params.has('priority'), false);
+    assert.equal(init.cache, 'no-store');
+    assert.equal(init.signal, signal);
+  }
+  const oldest = new URLSearchParams(first[0].split('?')[1]);
+  assert.equal(oldest.get('created_after'), '125.5');
+  assert.equal(oldest.get('order'), 'oldest');
+  assert.equal(oldest.get('limit'), '1');
+  assert.equal(oldest.has('before'), false);
+  const newest = new URLSearchParams(history[0].split('?')[1]);
+  assert.equal(newest.get('before'), cursor);
+  assert.equal(newest.has('created_after'), false);
+  assert.equal(newest.has('order'), false);
+});
+test('a same-name activity, simulated receipt and older event cannot satisfy an in-app test', () => {
+  const item = { id: 'b'.repeat(64), title: 'Garagem', objective_id: 'one', show_in_app: true, created_at: 123.5 };
+  assert.equal(activity.matchesActivityNotice(item, 'one', 123.5), true);
+  for (const patch of [{objective_id: 'two'}, {show_in_app: false}, {show_in_app: undefined},
+    {created_at: 123.4}, {id: 'notification-1'}]) {
+    assert.equal(activity.matchesActivityNotice({...item, ...patch}, 'one', 123.5), false);
+  }
+});
 test('trajectory partitions participants and clocks without changing evidence', () => {
   const document = {evidence: {
     later:{participant_id:'a',clock_domain:'first',observed_at:12,gap:true},
@@ -53,12 +86,101 @@ test('privacy and conflict responses have distinct user states', () => {
   for (const [status, expected] of [[410,'expired'],[403,'unavailable'],[404,'unavailable'],[401,'unavailable'],[409,'changed'],[500,'failed']]) {
     assert.equal(activity.activityError({status}),expected);
   }
+  assert.equal(activity.activityError({ status: 410, message: 'deleted' }), 'deleted');
+  assert.equal(activity.activityError({ status: 410, message: 'expired' }), 'timeExpired');
+  assert.equal(activity.activityError({ status: 410, message: 'unrecognized server detail' }), 'expired');
+  assert.equal(activity.activityError({ status: 404, message: 'deleted' }), 'unavailable');
+});
+const {activityTranslations} = load('../src/ui/notifications/activityTranslations.ts');
+const labels = load('../src/ui/notifications/activityLabels.ts');
+const react = require('react');
+const empty = { en: {}, 'pt-BR': {} };
+const { i18n } = load('../src/util/i18n.ts', {
+  react,
+  './pipelineOperatorTranslations': { pipelineOperatorTranslations: empty },
+  '../ui/streams/inspectionTranslations': { inspectionTranslations: empty },
+  '../ui/notifications/activityTranslations': { activityTranslations },
 });
 test('activity text is complete in Portuguese and English', () => {
-  const {activityTranslations} = load('../src/ui/notifications/activityTranslations.ts');
   assert.deepEqual(Object.keys(activityTranslations.en).sort(), Object.keys(activityTranslations['pt-BR']).sort());
   assert.ok(Object.values(activityTranslations.en).every(value => value.trim()));
   assert.ok(Object.values(activityTranslations['pt-BR']).every(value => value.trim()));
+  const placeholders = value => (value.match(/{{[^}]+}}/g) || []).sort();
+  for (const [key, value] of Object.entries(activityTranslations.en)) {
+    assert.deepEqual(placeholders(value), placeholders(activityTranslations['pt-BR'][key]), key);
+  }
+});
+test('notification dates use the selected locale and observation durations use the correct units', () => {
+  const instant = Date.UTC(2026, 11, 12, 19, 2, 41) / 1000;
+  assert.equal(labels.activityDate('en', NaN), '—');
+  for (const locale of ['pt-BR', 'en']) {
+    i18n.setLocale(locale);
+    const pt = locale === 'pt-BR';
+    assert.equal(labels.activityDate(locale, instant), new Date(instant * 1000).toLocaleString(locale, {dateStyle:'medium',timeStyle:'medium'}));
+    assert.equal(labels.activityMeasure(i18n.t, locale, 0, 'day'), pt ? '0 dias' : '0 days');
+    assert.equal(labels.activityMeasure(i18n.t, locale, 1, 'day'), pt ? '1 dia' : '1 day');
+    assert.equal(labels.activityMeasure(i18n.t, locale, 1, 'second'), pt ? '1 segundo' : '1 second');
+    assert.equal(labels.activityMeasure(i18n.t, locale, 1.25, 'second'), pt ? '1,25 segundos' : '1.25 seconds');
+    assert.equal(labels.activityNumber(locale, 2, 2), pt ? '2,00' : '2.00');
+    assert.equal(labels.activityState(i18n.t, {status:'UPDATE',observation_state:'interrupted'}), pt ? 'Observação interrompida' : 'Observation interrupted');
+    assert.equal(labels.activityState(i18n.t, {status:'unexpected'}), pt ? 'Estado indisponível' : 'Status unavailable');
+  }
+});
+test('saved camera labels remain literal, even with placeholders and same-name sources on another camera', () => {
+  const entry = {camera_id:'cam-1', source_id:'source-1'};
+  const sources = [
+    {...entry, camera_id:'cam-2', camera_name:'Other camera', source_name:'Wide'},
+    {...entry, camera_name:'Portão', source_name:'Wide'},
+  ];
+  i18n.setLocale('pt-BR');
+  assert.equal(labels.activitySourceLabel(i18n.t, entry, sources), 'Câmera Portão · Vídeo Wide');
+  const saved = {...entry, camera_name:'Leste {{source}}', source_name:'$& · HD'};
+  assert.equal(labels.activitySourceLabel(i18n.t, saved, sources), 'Câmera Leste {{source}} · Vídeo $& · HD');
+  i18n.setLocale('en');
+  assert.equal(labels.activitySourceLabel(i18n.t, saved, sources), 'Camera Leste {{source}} · Video $& · HD');
+  assert.equal(labels.activitySourceLabel(i18n.t, entry, []), 'Unnamed video');
+});
+const { renderToStaticMarkup } = require('react-dom/server');
+const imports = { react, 'react/jsx-runtime':require('react/jsx-runtime'), '../../util/i18n':{ i18n }, './activityLabels':labels };
+test('switching languages updates notification instructions, accessible region and participant count without translating the place', () => {
+  const { AutomaticNotice } = load('../src/ui/notifications/AutomaticNotice.tsx', imports);
+  const { ActivitySummary } = load('../src/ui/notifications/ActivityView.tsx', imports);
+  const notice = react.createElement(AutomaticNotice, {
+    intent: {id:'one',requested:true}, activity:{state:'active'}, observing:true, startedAt:125, place:'Entrada {{place}} & Café',
+  });
+  const summary = react.createElement(ActivitySummary, {notification:{payload:{data:{occurrence:{
+    participants:{one:{}}, status:'CLOSE', observation_state:'interrupted',
+  }}}}});
+  for (const locale of ['pt-BR', 'en', 'pt-BR']) {
+    i18n.setLocale(locale);
+    const html = renderToStaticMarkup(notice);
+    const pt = locale === 'pt-BR';
+    assert.ok(html.includes('lang="' + locale + '"'));
+    assert.ok(html.includes('aria-label="' + (pt ? 'Avisos de ' : 'Notifications for ') + 'Entrada {{place}} &amp; Café"'));
+    assert.ok(html.includes((pt ? 'Entre na área ' : 'Walk through ') + 'Entrada {{place}} &amp; Café'));
+    assert.ok(html.includes((pt ? 'Ver avisos de ' : 'View notifications for ') + 'Entrada {{place}} &amp; Café'));
+    assert.ok(renderToStaticMarkup(summary).includes(pt ? '1 participante · Encerrada' : '1 participant · Closed'));
+  }
+});
+
+test('the selected camera, area and calendar dates survive a language change in history', () => {
+  const { HistoryLocationFilter } = load('../src/ui/notifications/HistoryLocationFilter.tsx', imports);
+  const { HistoryPeriodFilter } = load('../src/ui/notifications/HistoryPeriodFilter.tsx', {
+    ...imports, '../../util/notificationPeriod':load('../src/util/notificationPeriod.ts'),
+  });
+  const filter = { dataFilter:{camera_id:'cam',area_id:'area'}, period:{preset:'custom',start:'2026-12-01',end:'2026-12-12'} };
+  const locations = { options:[[{value:'cam',label:'Garagem & Pátio'}],[{value:'area',label:'Faixa {{local}}'}]],failed:[false,false] };
+  for (const locale of ['pt-BR','en']) {
+    i18n.setLocale(locale);
+    const places = renderToStaticMarkup(react.createElement(HistoryLocationFilter, {filter,locations}));
+    assert.ok(places.includes(locale === 'en' ? 'Camera and area' : 'Câmera e área'));
+    assert.ok(places.includes('value="cam" selected="">Garagem &amp; Pátio'));
+    assert.ok(places.includes('value="area" selected="">Faixa {{local}}'));
+    const period = renderToStaticMarkup(react.createElement(HistoryPeriodFilter, {filter}));
+    assert.ok(period.includes('value="2026-12-01"') && period.includes('value="2026-12-12"'));
+    assert.ok(period.includes('lang="' + locale + '"'));
+    assert.ok(period.includes(new Intl.DateTimeFormat(locale, {timeZoneName:'longGeneric'}).formatToParts().find(item => item.type === 'timeZoneName').value));
+  }
 });
 
 test('private evidence expiry clears the real activity view before event expiry without a retry loop', async () => {

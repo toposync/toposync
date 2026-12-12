@@ -454,7 +454,14 @@ async def _on_demand_prime_scenario() -> None:
     primed_outputs = await bridge.prime_transmission_demand("transmission_prime", ttl_s=900.0)
     assert primed_outputs == 1
 
-    await bridge._tick_once(200.1)
+    snapshot = await bridge.get_transmission_demand_snapshot("transmission_prime")
+    assert snapshot["active_demand_age_seconds"] == 0.0
+    clock["now"] += 15.0
+    await bridge.prime_transmission_demand("transmission_prime", ttl_s=5)
+    snapshot = await bridge.get_transmission_demand_snapshot("transmission_prime")
+    assert snapshot["active_demand_age_seconds"] == 15.0
+
+    await bridge._tick_once(215.1)
     assert publisher_manager.start_calls == ["transmission_prime:prime-path"]
 
     await bridge._tick_once(1001.0)

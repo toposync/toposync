@@ -21,6 +21,7 @@ from toposync.runtime.pipelines.inspection import frame_reference
 from toposync.runtime.pipelines.runtime import Packet
 from toposync_ext_cameras.panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
 from toposync_ext_cameras.capture_service import navigation_capture_fps
+from toposync_ext_cameras.ptz_controller import PtzControlError
 
 from .models import (
     AttentionIntent,
@@ -67,6 +68,23 @@ class _CampaignExpiredError(RuntimeError):
     pass
 
 
+class _ControlOccupiedError(RuntimeError):
+    pass
+
+
+class _AutomationNotReadyError(RuntimeError):
+    pass
+
+
+def _failure_details(error: Exception, stage: str) -> dict:
+    detail = getattr(error, "detail", None)
+    code = (detail.get("code") if isinstance(detail, dict) else getattr(error, "code", None))
+    if isinstance(error, _AutomationNotReadyError):
+        code = str(error)
+    return {"failure_stage": stage, "cause_type": type(error).__name__,
+            "cause_code": str(code or getattr(error, "failure_code", "unknown"))[:200]}
+
+
 @dataclass(slots=True)
 class _TrackedEvent:
     intent: AttentionIntent
@@ -86,6 +104,7 @@ class _TrackedEvent:
     arrival_geometry: dict | None = None
     interest_started_monotonic: float | None = None
     qualification_closed_monotonic: float | None = None
+    observation_hold_until: float | None = None
 
     def __post_init__(self) -> None:
         if self.interest_started_monotonic is None:
@@ -124,6 +143,8 @@ class _DeviceRuntime:
     command_preset: str = ""
     command_target_key: str = ""
     command_started_monotonic: float | None = None
+    automation_suspended: bool = False
+    waiting_for_control: bool = False
     navigation_task: asyncio.Task | None = None
     navigation_progress: dict | None = None
     retargeting: bool = False
@@ -481,7 +502,7 @@ class PtzAttentionController:
                     intent=intent,
                 )
                 return
-            if runtime.state == "MANUAL_OVERRIDE":
+            if runtime.state == "MANUAL_OVERRIDE" and not runtime.automation_suspended:
                 self._record(
                     profile,
                     runtime,
@@ -737,6 +758,21 @@ class PtzAttentionController:
                     "unobserved_seconds": governed.unobserved_seconds + max(0., self._clock() - governed.event_at),
                     "hold_after_close_seconds": governed.hold_after_close_seconds})
                 existing.closed_monotonic = now
+                stationary = governed.event_evidence.get("stationary_event")
+                if (effective_mode(profile) == "live_panorama" and not profile.follow_view_updates
+                        and profile.same_head_observer_acknowledged
+                        and governed.event_evidence.get("observer_camera_id") == profile.camera_id
+                        and isinstance(stationary, dict)
+                        and stationary.get("reason") in {"source_reset", "evidence_gap", "evidence_timeout", "unconfirmed"}
+                        and governed.close_cause != "border" and self._remaining_hold(profile, existing.intent) > 0
+                        and runtime.state == "ACQUIRING" and runtime.active_key == governed.key
+                        and runtime.command_event_key == governed.key and runtime.lease_id
+                        and runtime.navigation_task is not None and not runtime.navigation_task.done()):
+                    # Preserve the fixed region through our own observation interruption, never object presence.
+                    existing.observation_hold_until = min(runtime.settle_deadline,
+                        existing.interest_started_monotonic + profile.max_focus_seconds)
+                    self._record(profile, runtime, action="interest_retained", reason="own_motion_observation_lost",
+                        intent=governed, details={"remaining_seconds": max(0., existing.observation_hold_until - now)})
                 existing.framing_continuity.interrupt("event_closed")
                 self._record(
                     profile,
@@ -1333,6 +1369,41 @@ class PtzAttentionController:
         if runtime.target_image is not None and (runtime.target_image[0] != runtime.active_key
                 or not 0 <= self._clock()-runtime.target_image[1].framing["published_at"] <= 1):
             runtime.target_image = None
+        if self.has_service("cameras.control.automation_suspension") and profile.mode in {"live_panorama", "live_preset"}:
+            suspension = await self.services.call("cameras.control.automation_suspension", camera_id=profile.camera_id)
+            if suspension.get("mode") != "active":
+                if not runtime.automation_suspended:
+                    runtime.automation_suspended = True
+                    task, runtime.navigation_task = runtime.navigation_task, None
+                    if task is not None:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                    if runtime.lease_id:
+                        # Cleanup remains fenced to our old lease; never stop the new manual owner.
+                        if not await self._stop_and_release(runtime, profile=profile, emergency=True):
+                            self._mark_recovery_required(runtime, reason="pause_cleanup_failed")
+                            runtime.fault = "pause_cleanup_failed"
+                            self._set_state(runtime, "FAULT", self._clock())
+                    runtime.active_key = ""
+                    runtime.candidate_key = ""
+                    self._clear_command(runtime)
+                    if runtime.state != "FAULT":
+                        self._set_state(runtime, "MANUAL_OVERRIDE", self._clock())
+                return
+            if (runtime.recovery_required and runtime.state == "FAULT" and runtime.fault == _RECOVERY_FAULT
+                    and suspension.get("reason") == "manual_pause_ended"):
+                runtime.automation_suspended = False
+                await self._begin_return(profile, runtime, now, reason="manual_pause_restart_recovery")
+                return
+            if runtime.automation_suspended:
+                runtime.automation_suspended = False
+                if runtime.state == "FAULT":
+                    return
+                runtime.fault = ""
+                self._set_state(runtime, "IDLE", self._clock())
+                if runtime.recovery_required or self._best_event(runtime, profile, now) is None:
+                    await self._begin_return(profile, runtime, now, reason="manual_pause_ended")
+                    return
         if runtime.state == "RETURNING" and runtime.manual_return_deadline_monotonic is not None:
             if now >= runtime.manual_return_deadline_monotonic:
                 await self._fault(profile, runtime, "manual_return_timeout")
@@ -1534,14 +1605,12 @@ class PtzAttentionController:
                 active = replacement
             else:
                 if runtime.state != "GRACE":
-                    closed_at = active.closed_monotonic or now
                     min_until = (
                         runtime.focused_started_monotonic or now
                     ) + profile.min_focus_seconds
                     runtime.grace_deadline_monotonic = max(
                         min_until,
-                        closed_at
-                        + self._remaining_hold(profile, active.intent),
+                        self._fixed_interest_deadline(profile, active),
                     )
                     runtime.grace_deadline_monotonic = min(runtime.grace_deadline_monotonic,
                         self._continuation_deadline(profile, active))
@@ -1631,6 +1700,7 @@ class PtzAttentionController:
 
         if active is None or not active.open:
             if best is None:
+                runtime.waiting_for_control = False
                 if runtime.state == "CANDIDATE" and runtime.lease_id:
                     await self._begin_return(profile, runtime, now, reason="retarget_interest_ended")
                     return
@@ -1825,10 +1895,10 @@ class PtzAttentionController:
             runtime.focused_started_monotonic = None
         runtime.command_preset = tracked.resolved.preset_token
         runtime.command_target_key = tracked.resolved.target_key
-        runtime.movement_times.append(now)
         tracked.arrival_geometry = None
 
         if effective_mode(profile) == "shadow":
+            runtime.movement_times.append(now)
             runtime.focused_since = self._clock()
             runtime.focused_started_monotonic = now
             self._set_state(runtime, "FOCUSED", now)
@@ -1854,10 +1924,14 @@ class PtzAttentionController:
                 intent=tracked.intent,
             )
             return
+        failure_stage = "acquire_control"
         try:
             await self._ensure_lease(profile, runtime, now)
+            runtime.waiting_for_control = False
+            failure_stage = "submit_focus"
             if await self._finish_campaign(profile, runtime):
                 return
+            runtime.movement_times.append(now)
             runtime.command_id = f"ptz_attention_{uuid.uuid4().hex}"
             runtime.command_event_key = tracked.intent.key
             runtime.command_started_monotonic = None
@@ -1950,6 +2024,14 @@ class PtzAttentionController:
                 preset_token=tracked.resolved.preset_token,
                 details={"command_id": runtime.command_id},
             )
+        except _ControlOccupiedError:
+            runtime.active_key = ""
+            runtime.candidate_key = tracked.intent.key
+            runtime.cooldown_deadline_monotonic = now + 1
+            self._set_state(runtime, "CANDIDATE", now)
+            if not runtime.waiting_for_control:
+                self._record(profile, runtime, action="focus_deferred", reason="control_occupied", intent=tracked.intent)
+            runtime.waiting_for_control = True
         except _CampaignExpiredError:
             await self._expire_campaign(profile, runtime)
         except _CommandOwnershipStaleError:
@@ -1965,7 +2047,7 @@ class PtzAttentionController:
                 "lease_lost_before_move",
                 now=now,
             )
-        except Exception:
+        except Exception as error:
             if await self._expire_campaign(profile, runtime):
                 return
             _LOGGER.debug(
@@ -1973,7 +2055,8 @@ class PtzAttentionController:
                 profile.id,
                 exc_info=True,
             )
-            await self._fault(profile, runtime, "focus_move_failed", intent=tracked.intent)
+            await self._fault(profile, runtime, "focus_move_failed", intent=tracked.intent,
+                details=_failure_details(error, failure_stage))
 
     async def _begin_return(
         self,
@@ -2112,7 +2195,7 @@ class PtzAttentionController:
                 now=now,
             )
             return False
-        except Exception:
+        except Exception as error:
             if not manual_recovery and await self._expire_campaign(profile, runtime):
                 return False
             _LOGGER.debug(
@@ -2120,7 +2203,7 @@ class PtzAttentionController:
                 profile.id,
                 exc_info=True,
             )
-            await self._fault(profile, runtime, "return_home_failed")
+            await self._fault(profile, runtime, "return_home_failed", details=_failure_details(error, "return_home"))
             return False
 
     async def _observe_move(
@@ -2237,6 +2320,9 @@ class PtzAttentionController:
         if runtime.focused_started_monotonic is None:
             runtime.focused_since = self._clock()
             runtime.focused_started_monotonic = now
+        if tracked.observation_hold_until is not None:
+            tracked.observation_hold_until = min(now + self._remaining_hold(profile, tracked.intent),
+                tracked.interest_started_monotonic + profile.max_focus_seconds)
         geometry = visual_evidence.get("frame_geometry") if visual_evidence else None
         tracked.arrival_geometry = deepcopy(geometry) if (isinstance(geometry, dict)
             and geometry.get("capture_evidence") == visual_evidence.get("capture_evidence")) else None
@@ -2396,7 +2482,8 @@ class PtzAttentionController:
             if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code):
                 self._record(profile, runtime, action="arrival_rejected",
                     reason=code)
-            await self._fault(profile, runtime, "panorama_arrival_unconfirmed")
+            await self._fault(profile, runtime, "panorama_arrival_unconfirmed",
+                details=_failure_details(failure, "verify_arrival"))
             return
         runtime.navigation_task = None
         await self._complete_move(profile, runtime, now, visual_evidence=evidence)
@@ -2535,13 +2622,15 @@ class PtzAttentionController:
             raise RuntimeError("invalid automation readiness snapshot")
         if str(readiness.get("ptz_device_id") or "") != profile.ptz_device_id:
             raise RuntimeError("automation readiness snapshot device mismatch")
+        if not runtime.lease_id and readiness.get("active_lease") and not readiness.get("fault"):
+            raise _ControlOccupiedError("control_occupied")
         if readiness.get("automation_ready") is not True:
             reason = str(
                 readiness.get("automation_ready_reason")
                 or readiness.get("reason")
                 or "automation_exclusive_control_not_confirmed"
             )
-            raise RuntimeError(f"automation control is not ready: {reason}")
+            raise _AutomationNotReadyError(reason)
         if runtime.lease_id:
             if self._snapshot_owns_lease(runtime, readiness):
                 return
@@ -2554,18 +2643,24 @@ class PtzAttentionController:
             remaining = budget_remaining()
             if remaining is not None and remaining <= 0:
                 raise _CampaignExpiredError("campaign_expired")
-        raw = await self.services.call(
-            "cameras.control.acquire",
-            camera_id=profile.camera_id,
-            source_id=profile.source_id,
-            owner_id=f"ptz_attention:{profile.id}",
-            owner_kind="automation",
-            ttl_s=profile.lease_ttl_seconds,
-            automation_tracking_disabled_confirmed=(
-                profile.same_head_observer_acknowledged
-            ),
-            **({"maximum_duration_s": remaining} if remaining is not None else {}),
-        )
+        try:
+            raw = await self.services.call(
+                "cameras.control.acquire",
+                camera_id=profile.camera_id,
+                source_id=profile.source_id,
+                owner_id=f"ptz_attention:{profile.id}",
+                owner_kind="automation",
+                ttl_s=profile.lease_ttl_seconds,
+                automation_tracking_disabled_confirmed=(
+                    profile.same_head_observer_acknowledged
+                ),
+                **({"maximum_duration_s": remaining} if remaining is not None else {}),
+            )
+        except PtzControlError as error:
+            # A competing acquisition may win after the snapshot; it has sent no command for us.
+            if str(error) == "PTZ control is busy":
+                raise _ControlOccupiedError("control_occupied") from error
+            raise
         if not isinstance(raw, dict):
             raise RuntimeError("invalid lease response")
         device_id = str(raw.get("ptz_device_id") or "")
@@ -2864,6 +2959,7 @@ class PtzAttentionController:
         reason: str,
         *,
         intent: AttentionIntent | None = None,
+        details: dict | None = None,
     ) -> None:
         position_unknown = self._position_may_require_recovery(
             runtime,
@@ -2883,7 +2979,7 @@ class PtzAttentionController:
                 action="fault",
                 reason=str(reason),
                 intent=intent or (active.intent if active is not None else None),
-                details={"cleanup_confirmed": released},
+                details={**(details or {}), "cleanup_confirmed": released},
             )
         finally:
             runtime.events.clear()
@@ -3159,7 +3255,7 @@ class PtzAttentionController:
     def _fixed_interest_deadline(profile: AttentionProfile, tracked: _TrackedEvent) -> float:
         remaining = PtzAttentionController._remaining_hold(profile, tracked.intent)
         if tracked.closed_monotonic is not None:
-            return tracked.closed_monotonic + remaining
+            return max(tracked.closed_monotonic + remaining, tracked.observation_hold_until or -math.inf)
         return tracked.last_seen_monotonic + max(profile.stale_timeout_seconds, remaining)
 
     @staticmethod

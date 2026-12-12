@@ -209,3 +209,31 @@ def test_principal_operators_have_v2_runtime_metadata() -> None:
     assert publish is not None
     assert publish.definition.resource_kind == "stream_writer"
     assert publish.definition.pressure_behavior == "reduce_source_rate"
+
+
+def test_extension_metrics_are_serialized_and_validate_ranges():
+    registry = OperatorRegistry()
+    definition = registry.register_operator(operator_id="test.external", telemetry_metrics=[{
+        "id": "example.score", "label": "Score", "labels": {"pt-BR": "Índice"},
+        "minimum": -1, "maximum": 2,
+    }])
+    metric = definition.model_dump()["telemetry_metrics"][0]
+    assert metric["labels"]["pt-BR"] == "Índice"
+    assert (metric["minimum"], metric["maximum"]) == (-1, 2)
+    for items in [
+        [{"id": "bad/id", "label": "Invalid"}],
+        [{"id": "test.score", "label": "Invalid", "maximum": 0}],
+        [{"id": "test.score", "label": "Invalid", "maximum": float("nan")}],
+        [{"id": "test.score", "label": "Duplicate"}] * 2,
+    ]:
+        with pytest.raises(ValidationError):
+            OperatorRegistry().register_operator(operator_id="test.invalid", telemetry_metrics=items)
+
+
+def test_shared_metric_rejects_incompatible_scales():
+    registry = OperatorRegistry()
+    metric = {"id": "example.temperature", "label": "Temperature", "minimum": -20, "maximum": 100, "unit": "°C"}
+    registry.register_operator(operator_id="test.first", telemetry_metrics=[metric])
+    registry.register_operator(operator_id="test.second", telemetry_metrics=[metric])
+    with pytest.raises(OperatorRegistrationError, match="Conflicting telemetry"):
+        registry.register_operator(operator_id="test.third", telemetry_metrics=[{**metric, "maximum": 200}])

@@ -146,7 +146,8 @@ def test_direct_operator_binding_uses_its_camera_profile_id() -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_one() -> None:
+@pytest.mark.parametrize("with_relation", [False, True])
+async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_one(with_relation) -> None:
     profile = AttentionProfile.model_validate(
         profile_payload(
             id=operator_profile_id("front"),
@@ -170,10 +171,14 @@ async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_on
         lifecycle=Lifecycle.OPEN,
         payload={
             "event_id": "relation-one",
+            "camera_id": "front",
             "spatial_relation_event": {"dwell_seconds": .5, "member_decisions": {"person": {"stationary_seconds": 2}}},
+            "stationary_event": {"reason": "source_reset", "stationary_seconds": 5.2, "confirmed": True},
             "world_envelope": {"center": {"x": 1.0, "z": 2.0}, "radius_meters": 1.0},
         },
     )
+    if not with_relation:
+        packet.payload.pop("spatial_relation_event")
 
     assert await runtime.process_packet(
         packet,
@@ -182,9 +187,14 @@ async def test_direct_operator_uses_its_governed_event_type_when_packet_omits_on
     submitted = controller.submit_intent.await_args.args[0]
     assert submitted.event_type == "operator:events:attention"
     assert submitted.event_id == "relation-one"
-    assert submitted.event_evidence["member_decisions"]["person"]["stationary_seconds"] == 2
-    packet.payload["spatial_relation_event"]["member_decisions"].clear()
-    assert submitted.event_evidence["member_decisions"]
+    assert submitted.event_evidence["stationary_event"]["reason"] == "source_reset"
+    assert submitted.event_evidence["observer_camera_id"] == "front"
+    if with_relation:
+        assert submitted.event_evidence["member_decisions"]["person"]["stationary_seconds"] == 2
+        packet.payload["spatial_relation_event"]["member_decisions"].clear()
+        assert submitted.event_evidence["member_decisions"]
+    packet.payload["stationary_event"].clear()
+    assert submitted.event_evidence["stationary_event"]["stationary_seconds"] == 5.2
     store.close()
 
 

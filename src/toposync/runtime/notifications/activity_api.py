@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
@@ -61,6 +62,9 @@ def install_activity_routes(app: FastAPI) -> None:
     @router.get("")
     async def activity(request: Request, response: Response, limit: int = Query(50, ge=1, le=250),
                  before: str | None = Query(None, max_length=64),
+                 objective_id: str | None = Query(None, min_length=1, max_length=256),
+                 order: Literal["newest", "oldest"] = "newest",
+                 in_app_only: bool = False,
                  camera_id: str | None = Query(None, min_length=1, max_length=256),
                  area_id: str | None = Query(None, min_length=1, max_length=256),
                  participant_id: str | None = Query(None, min_length=1, max_length=256),
@@ -75,6 +79,7 @@ def install_activity_routes(app: FastAPI) -> None:
         try:
             await request.app.state.notifications.expire_occurrences()
             items, cursor = await asyncio.to_thread(request.app.state.notifications.occurrences.list, read_filter=access,
+                objective_id=objective_id, order=order, in_app_only=in_app_only,
                 limit=limit, before=before, camera_id=camera_id, area_id=area_id, participant_id=participant_id,
                 created_after=created_after, created_before=created_before,
                 observed_after=observed_after, observed_before=observed_before, clock_domain=clock_domain)

@@ -15,10 +15,10 @@ function parsed(relative) {
 }
 // Load the real graph validator and its sole runtime dependency, rather than
 // reimplementing DAG rules or importing unrelated UI/network initialization.
-const utils = parsed("utils.ts"), isRecordSource = utils.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "isRecord");
-assert.ok(isRecordSource);
+const utils = parsed("utils.ts"), graphHelpers = utils.statements.filter((node) => ts.isFunctionDeclaration(node) && ["isRecord", "edgeTrafficFor"].includes(node.name?.text));
+assert.equal(graphHelpers.length, 2);
 const utilsContext = { exports: {} };
-vm.runInNewContext(compile(isRecordSource.getText(utils)), utilsContext);
+vm.runInNewContext(compile(graphHelpers.map(node => node.getText(utils)).join("\n")), utilsContext);
 const graphContext = { exports: {}, structuredClone, require: (name) => {
   assert.equal(name, "../utils"); return utilsContext.exports;
 } };
@@ -65,10 +65,10 @@ function harness({ canEdit = true, initial = graph() } = {}) {
         default_input_policy: { queue: { max_items: 4 }, lifecycle: { propagate_close: true } } },
     },
     latestGraphRef: { current: initial }, undoGraphStackRef: { current: [] },
-    selection: { kind: "node", id: "detect" }, pendingFocusNodeId: null, actionError: null, undoGraphStack: [], changes: [],
+    selection: { kind: "node", id: "detect" }, pendingFocusNodeId: null, actionError: null, undoGraphStack: [], changes: [], humanMotionNeedsModels: false,
     t: (key, parameters, fallback) => fallback ?? key,
   };
-  for (const key of ["selection", "pendingFocusNodeId", "actionError", "undoGraphStack"]) {
+  for (const key of ["selection", "pendingFocusNodeId", "actionError", "undoGraphStack", "humanMotionNeedsModels"]) {
     context[`set${key[0].toUpperCase()}${key.slice(1)}`] = (update) => {
       context[key] = typeof update === "function" ? update(context[key]) : update;
     };
@@ -138,4 +138,28 @@ test("successful connection preserves source selection, configurations and opera
   assert.equal(h.context.latestGraphRef.current, initial);
   assert.equal(h.context.changes.length, 2);
   assert.equal(h.context.undoGraphStackRef.current.length, 0);
+});
+
+for (const upstream of ["vision.crop_objects", "core.filter"]) {
+  test(`${upstream} connects to an external image consumer with image traffic`, () => {
+    const initial = { schema_version: 2, nodes: [
+      { id: "upstream", operator: upstream, config: {} },
+      { id: "privacy", operator: "external.privacy", config: {} },
+    ], edges: [] };
+    const definitions = {
+      [upstream]: { id: upstream, inputs: [{ name: "in" }], outputs: [{ name: "out" }] },
+      "external.privacy": { id: "external.privacy", inputs: [{ name: "in" }], outputs: [{ name: "out" }], input_modalities: ["image", "video"] },
+    };
+    const result = graphContext.exports.connectTopologyGraphEdge(initial, { source: "upstream", target: "privacy" }, definitions);
+    assert.equal(result.ok, true);
+    assert.deepEqual(plain(result.graph.edges[0].traffic), { modality: "image", semantic_class: "frame", continuous: false });
+    assert.equal(initial.edges.length, 0);
+  });
+}
+
+test("traffic inference preserves video and control semantics and does not relabel explicit data producers", () => {
+  const infer = (...args) => plain(utilsContext.exports.edgeTrafficFor(...args));
+  assert.equal(infer({ output_modalities: ["video"] }, { input_modalities: ["image", "video"] }, "in").modality, "video.frame");
+  assert.equal(infer(null, null, "gate").modality, "control.gate");
+  assert.equal(infer({ output_modalities: ["data"] }, { input_modalities: ["image"] }, "in").modality, "data.event");
 });

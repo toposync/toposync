@@ -15,7 +15,7 @@ import time
 import unicodedata
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -43,7 +43,9 @@ from toposync.runtime.pipelines.templates import safe_pipeline_name
 from toposync.runtime.services import ServiceRegistry
 
 from .capture_service import (
+    CameraCaptureLease,
     CameraCaptureRequest,
+    CameraCaptureService,
     CameraCaptureTransientError,
     camera_capture_lease_as_dict,
     camera_capture_resolved_as_dict,
@@ -51,8 +53,10 @@ from .capture_service import (
 from .pipelines.operators import (
     CameraSourceConfig,
     ResolvedCameraSource,
+    _CameraSourcePendingError,
     _camera_hub_key,
     _resolve_camera_source,
+    _resolve_camera_stream,
     get_global_camera_capture_service,
     register_camera_pipeline_operators,
 )
@@ -89,6 +93,7 @@ from .pipelines.postprocess import (  # noqa: PLC2701
 from .processing.visual_calibration import propagate_visual_calibration
 from .panorama import register_panorama_routes
 from .panorama_capture import PanoramaCamera
+from .ptz_availability import PtzAvailabilityError
 from .panorama_reference import PanoramaReferenceCoordinator
 from .source_panorama import register_source_panorama_routes
 from .panorama_region import COVERAGE_REGION_POLICY as REGION_POLICY
@@ -103,6 +108,7 @@ from .settings import (
     get_camera_onvif_credentials,
     get_camera_source,
     get_camera_source_credentials,
+    get_camera_source_ingest_settings,
     get_camera_source_origin,
     get_camera_source_origin_type,
     iter_camera_devices,
@@ -1506,6 +1512,33 @@ def _classify_rtsp_probe_error(
     return "probe_error"
 
 
+async def _open_panorama_photo(
+    capture_service: CameraCaptureService,
+    request: CameraCaptureRequest,
+    dependencies: PipelineRuntimeDependencies,
+) -> tuple[CameraCaptureLease, bool]:
+    """A direct frame can rescue a still, but cannot authorize a scan."""
+    try:
+        return await capture_service.open(request, dependencies), False
+    except _CameraSourcePendingError as error:
+        if error.ingest_mode not in {"centralized", "runtime_local"} or error.centralizer_server_id != "local":
+            raise
+        settings = await dependencies.config_store.get_settings()
+        devices = normalize_cameras_settings(settings.extensions.get(EXTENSION_ID, {}))
+        camera = get_camera_device(devices, camera_id=request.camera_id)
+        if not camera or not camera.get("enabled", True) or not request.source_id:
+            raise
+        source = get_camera_source(camera, source_id=request.source_id, kind="video", enabled_only=True)
+        if source is None:
+            raise
+        ingest = get_camera_source_ingest_settings(source)
+        if ingest["host_server_id"] != "local" or ingest["mode"] != error.ingest_mode:
+            raise
+        stream = await _resolve_camera_stream(camera_id=request.camera_id, camera=camera, source=source)
+        direct = replace(request, rtsp_url=stream.rtsp_url, username=stream.username, password=stream.password)
+        return await capture_service.open(direct, dependencies), True
+
+
 class CamerasExtension(BaseExtension):
     def __init__(self) -> None:
         super().__init__(package="toposync_ext_cameras")
@@ -2368,9 +2401,10 @@ class CamerasExtension(BaseExtension):
                         ptz_xaddr = str(cap_ptz or "").strip()
 
                 if not ptz_xaddr:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=502,
                         detail="ONVIF did not report a PTZ service address (ptz_xaddr)",
+                        issue_code="movement_not_available",
                     )
 
                 if not profile_token:
@@ -2390,8 +2424,9 @@ class CamerasExtension(BaseExtension):
                     ]
                     if len(candidates) != 1:
                         source_label = source_id or "<default>"
-                        raise HTTPException(
+                        raise PtzAvailabilityError(
                             status_code=409,
+                            issue_code="ptz_profile_required" if candidates else "movement_not_available",
                             detail=(
                                 f"Camera source '{source_label}' has no explicit ONVIF profile "
                                 f"binding and discovery found {len(candidates)} PTZ candidates; "
@@ -2449,9 +2484,10 @@ class CamerasExtension(BaseExtension):
                     if not context.ptz_xaddr:
                         context.ptz_xaddr = str(ptz_xaddr or "").strip()
                 if not context.ptz_xaddr:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=502,
                         detail="ONVIF did not report a PTZ service address (ptz_xaddr)",
+                        issue_code="movement_not_available",
                     )
                 if context.profile_token:
                     return
@@ -2474,8 +2510,9 @@ class CamerasExtension(BaseExtension):
                     if bool(item.has_ptz) and str(item.token or "").strip()
                 ]
                 if len(candidates) != 1:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=409,
+                        issue_code="ptz_profile_required" if candidates else "movement_not_available",
                         detail=(
                             "Camera source has no explicit ONVIF profile binding and discovery "
                             f"found {len(candidates)} PTZ candidates; PTZ control is unavailable"
@@ -3573,6 +3610,7 @@ class CamerasExtension(BaseExtension):
         services.register("cameras.ptz.set_preset", _svc_ptz_set_preset)
         services.register("cameras.ptz.remove_preset", _svc_ptz_remove_preset)
         services.register("cameras.ptz.get_status", _svc_ptz_get_status)
+        services.register("cameras.control.automation_suspension", ptz_controller.automation_suspension)
         services.register("cameras.control.acquire", ptz_controller.acquire)
         services.register("cameras.control.renew", ptz_controller.renew)
         services.register("cameras.control.prepare_continuous_move", ptz_controller.prepare_continuous_move)
@@ -5192,17 +5230,16 @@ class CamerasExtension(BaseExtension):
             )
 
         async def _source_panorama_frame(camera_id: str, source_id: str, job_id: str) -> dict[str, Any]:
-            from .capture_service import CameraCaptureRequest
-
             request = CameraCaptureRequest(owner_id=f"panorama:{job_id}", camera_id=camera_id, source_id=source_id)
             started_at = time.time()
-            lease = await capture_service.open(request, _capture_dependencies())
+            lease, photo_only = await _open_panorama_photo(capture_service, request, _capture_dependencies())
             try:
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     sample = await capture_service.get_latest(lease.lease_id, min_frame_ts=started_at)
                     if sample.fresh and not sample.released and sample.frame is not None:
-                        return {"image": sample.frame.copy(), "capture_evidence": sample.capture_evidence}
+                        return {"image": sample.frame.copy(), "capture_evidence": sample.capture_evidence,
+                                "photo_only": photo_only}
                     await asyncio.sleep(0.025)
                 raise HTTPException(status_code=503, detail={"code": "fresh_frame_unavailable", "message": "Não foi possível obter uma imagem recente."})
             finally:

@@ -614,6 +614,21 @@ def test_runtime_summary_prefers_fresh_working_state_over_old_technical_error() 
     assert summarized.outputs[0].technical_status == "source_stale"
 
 
+def test_missing_first_frame_warms_only_while_startup_is_pending() -> None:
+    health = _health(status="offline", stale=True)
+    health.classification = "source_pipeline_stale"
+    health.awaiting_first_frame = True
+    assert _summarize_runtime_health(health).summary_message == "Waiting for the first frame."
+    health.classification = "source_stale"
+    health.source_health = StreamingRuntimeSourceHealth(source_id="front", status="unreachable")
+    assert _summarize_runtime_health(health).summary_status == "warming"
+    health.source_health.last_error = "Connection refused"
+    assert _summarize_runtime_health(health).summary_status == "action_required"
+    health.source_health.last_error = None
+    health.awaiting_first_frame = False
+    assert _summarize_runtime_health(health).summary_status == "action_required"
+
+
 def test_runtime_summary_marks_source_stale_unreachable_as_action_required() -> None:
     source = StreamingRuntimeSourceHealth(
         source_id="camera.source:front",

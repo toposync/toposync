@@ -405,6 +405,7 @@ function buildMarker(
 }
 
 type Props = {
+  ariaLabel: string;
   value: string;
   artifactSuggestions: SelectOption[];
   payloadPathSuggestions: FilterExpressionPathSuggestion[];
@@ -413,6 +414,7 @@ type Props = {
 };
 
 export function FilterExpressionEditor({
+  ariaLabel,
   value,
   artifactSuggestions,
   payloadPathSuggestions,
@@ -533,7 +535,8 @@ export function FilterExpressionEditor({
   );
 
   return (
-    <div className="pipelinesFilterExpressionEditor">
+    // Monaco's native EditContext is a div; exclude it from React Flow shortcuts.
+    <div className="pipelinesFilterExpressionEditor nokey">
       <div className="pipelinesMonacoWrap pipelinesMonacoWrapCompact">
         <Editor
           height="188px"
@@ -544,6 +547,7 @@ export function FilterExpressionEditor({
           onMount={handleMount}
           onChange={(nextValue) => onChange(String(nextValue ?? ""))}
           options={{
+            ariaLabel,
             automaticLayout: true,
             fontSize: 13,
             minimap: { enabled: false },

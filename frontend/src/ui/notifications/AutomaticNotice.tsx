@@ -1,0 +1,213 @@
+import React, { useEffect, useRef, useState } from "react";
+import type { Notification } from "@toposync/plugin-api";
+import { activityError, activityIdentifier, listActivityNotices, matchesActivityNotice, type ActivityNotice } from "../../util/activity";
+import { fetchAutomatic, getNotification } from "../../util/api";
+import type { AutomaticActivity, AutomaticIntent } from "../../util/automatic";
+import { i18n } from "../../util/i18n";
+import { loadNotificationsFilter } from "../screens/MainScreen";
+import { ActivityView } from "./ActivityView";
+import { notificationPriority } from "./pipelinesNotifications";
+import { activityDate, activityState } from "./activityLabels";
+
+type Props = { intent: AutomaticIntent; activity?: AutomaticActivity; place: string; startedAt?: number | null; observing?: boolean };
+
+// The server timestamp belongs to a single activation. Never infer one from the browser clock.
+export function AutomaticNotice(props: Props) {
+  return <NoticeSession key={`${props.intent.id}:${props.startedAt ?? ""}`} {...props} />;
+}
+
+function NoticeSession({ intent, activity, place, startedAt, observing }: Props) {
+  const { t, locale } = i18n.useI18n();
+  const [since, setSince] = useState(startedAt);
+  const [first, setFirst] = useState<ActivityNotice | null>(null);
+  const [history, setHistory] = useState(false);
+  const [detail, setDetail] = useState<ActivityNotice | null>(null);
+  const [status, setStatus] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const retry = useRef<AbortController | null>(null);
+  const firstId = useRef<string | null>(null);
+  const heading = useRef<HTMLButtonElement | null>(null);
+  const previous = useRef<HTMLButtonElement | null>(null);
+  const historySelection = useRef<HTMLButtonElement | null>(null);
+  const active = intent.requested && (activity?.state === "active" || activity?.state === "waiting");
+  const shown = Boolean(detail || history);
+  useEffect(() => () => retry.current?.abort(), []);
+  useEffect(() => {
+    if (history && !detail && historySelection.current?.isConnected) historySelection.current.focus();
+    else if (shown) heading.current?.focus();
+    else previous.current?.focus();
+  }, [detail, history]);
+
+  useEffect(() => {
+    if (!active || since == null || shown || first?.in_app_notification_id) return;
+    const controller = new AbortController();
+    const deadline = performance.now() + 120_000;
+    let timer: ReturnType<typeof setTimeout>;
+    let delay = 800, loading = false, waking = false;
+    const load = async () => {
+      clearTimeout(timer);
+      waking = false;
+      if (loading || document.hidden || controller.signal.aborted) return;
+      loading = true;
+      try {
+        const { occurrences } = await listActivityNotices(intent.id, { since }, controller.signal);
+        if (controller.signal.aborted) return;
+        const item = occurrences[0];
+        if (firstId.current && item?.id !== firstId.current) {
+          setFirst(null); setStatus("unavailable"); return;
+        }
+        if (item && matchesActivityNotice(item, intent.id, since)) {
+          firstId.current = item.id;
+          setFirst(item);
+          if (item.in_app_notification_id) { setStatus(""); return; }
+        }
+        setStatus(performance.now() >= deadline ? (item ? "pending" : "noNotice") : "");
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setStatus(activityError(error));
+        if (activityError(error) !== "failed") return;
+      } finally { loading = false; }
+      if (performance.now() < deadline) {
+        timer = setTimeout(load, delay);
+        delay = Math.min(delay * 1.5, 7500);
+      }
+    };
+    const wake = () => {
+      if (waking || loading || performance.now() >= deadline) return;
+      waking = true;
+      clearTimeout(timer);
+      timer = setTimeout(load, 250);
+    };
+    void load();
+    document.addEventListener("visibilitychange", load);
+    window.addEventListener("online", load);
+    window.addEventListener("toposync:activity-update", wake);
+    return () => {
+      controller.abort(); clearTimeout(timer);
+      document.removeEventListener("visibilitychange", load);
+      window.removeEventListener("online", load);
+      window.removeEventListener("toposync:activity-update", wake);
+    };
+  }, [intent.id, active, since, shown, attempt, first?.in_app_notification_id]);
+
+  async function testAgain() {
+    if (checking) return;
+    const controller = new AbortController();
+    retry.current = controller;
+    setChecking(true);
+    try {
+      const latest = await listActivityNotices(intent.id, {}, controller.signal);
+      if (controller.signal.aborted) return;
+      if (latest.occurrences.some(item => item.status !== "CLOSE")) {
+        setStatus("leave"); return;
+      }
+      const { captured_at } = await fetchAutomatic(controller.signal);
+      if (controller.signal.aborted) return;
+      if (!captured_at) { setStatus("failed"); return; }
+      firstId.current = null;
+      setSince(captured_at); setFirst(null); setStatus(""); setAttempt(value => value + 1);
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(activityError(error));
+    } finally { if (!controller.signal.aborted) setChecking(false); }
+  }
+
+  const received = !!first?.in_app_notification_id;
+  const videoSources = activity?.diagnostics?.native_observation?.sources;
+  const ready = observing || (Array.isArray(videoSources) && videoSources.some(source => source?.video === "healthy"));
+  const hint = status || (received ? "received" : !active || since == null ? "" : first ? "pending" :
+    ready ? "walk" : "waiting");
+  const back = () => detail ? setDetail(null) : setHistory(false);
+  return <section className="automaticNotice" lang={locale} aria-label={t("activity.selectedHistory", { place })}
+    onKeyDown={event => {
+      if (event.key === "Escape" && shown && !event.defaultPrevented && !event.currentTarget.querySelector('[role="alertdialog"]')) {
+        event.stopPropagation(); back();
+      }
+    }}>
+    <div hidden={shown}>
+      {hint && <p role="status" aria-atomic="true">{t(`activity.${hint}`, { place })}</p>}
+      <div className="activityActions">
+        {first && received && <button className="primaryButton" type="button"
+          data-occurrence-id={first.id} data-notification-id={first.in_app_notification_id}
+          onClick={event => { previous.current = event.currentTarget; setDetail(first); }}>{t("activity.openNotice")}</button>}
+        <button className="chipButton" type="button"
+          onClick={event => { previous.current = event.currentTarget; setHistory(true); }}>{t("activity.history", { place })}</button>
+        {active && (since == null || received || status) && <button className="chipButton" type="button" disabled={checking}
+          onClick={() => void testAgain()}>{t("activity.test", { place })}</button>}
+      </div>
+    </div>
+    {shown && <button ref={heading} className="chipButton" type="button"
+      onClick={back}>{t("activity.back")}</button>}
+    {history && <div hidden={!!detail}><NoticeHistory objectiveId={intent.id} place={place}
+      onOpen={(item, target) => { historySelection.current = target; setDetail(item); }} /></div>}
+    {detail && <NoticeDetail item={detail} place={place} sources={activity?.sources}
+      expectPhoto={detail === first ? intent.consequence.parameters.captures_enabled === true : undefined} />}
+  </section>;
+}
+
+function NoticeHistory({ objectiveId, place, onOpen }: { objectiveId: string; place: string; onOpen: (item: ActivityNotice, target: HTMLButtonElement) => void }) {
+  const { t, locale } = i18n.useI18n();
+  const [items, setItems] = useState<ActivityNotice[]>([]);
+  const [before, setBefore] = useState<string>();
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setError("");
+    void listActivityNotices(objectiveId, { before }, controller.signal).then(page => {
+      if (controller.signal.aborted) return;
+      const results = page.occurrences.filter(item => matchesActivityNotice(item, objectiveId));
+      setItems(previous => before ? [...previous, ...results] : results);
+      setNext(page.next_cursor);
+    }).catch(error => {
+      if (!controller.signal.aborted) setError(activityError(error));
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [objectiveId, before, refresh]);
+  return <div className="automaticNoticeHistory">
+    <h4>{t("activity.selectedHistory", { place })}</h4>
+    {items.map(item => <div className="activityActions" key={item.id} data-occurrence-id={item.id}
+      data-notification-id={item.in_app_notification_id}>
+      <span id={`notice-time-${item.id}`}>{activityDate(locale, item.created_at)} · {activityState(t, item)}</span>
+      {item.in_app_notification_id ? <button className="chipButton" type="button" aria-describedby={`notice-time-${item.id}`}
+        onClick={event => onOpen(item, event.currentTarget)}>{t("activity.openNotice")}</button>
+        : <span>{t("activity.pending")}</span>}
+    </div>)}
+    {loading ? <p role="status">{t("activity.loading")}</p> : error ? <p role="alert">{t(`activity.${error}`)}</p> :
+      !items.length && <p role="status">{t("activity.noHistory")}</p>}
+    <div className="activityActions">
+      {next && !error && <button className="chipButton" type="button" disabled={loading} onClick={() => setBefore(next)}>{t("activity.more")}</button>}
+      <button className="chipButton" type="button" disabled={loading} onClick={() => { setBefore(undefined); setRefresh(value => value + 1); }}>{t("activity.refresh")}</button>
+    </div>
+  </div>;
+}
+
+function NoticeDetail({ item, place, sources, expectPhoto }: { item: ActivityNotice; place: string; sources?: AutomaticActivity["sources"]; expectPhoto?: boolean }) {
+  const { t } = i18n.useI18n();
+  const [notification, setNotification] = useState<Notification | null>(null);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError("");
+    void getNotification(item.in_app_notification_id!, { signal: controller.signal }).then(notification => {
+      if (controller.signal.aborted) return;
+      if (notification.id !== item.in_app_notification_id || activityIdentifier(notification) !== item.id) {
+        setError("unavailable"); return;
+      }
+      setNotification(notification);
+    }).catch(error => { if (!controller.signal.aborted) setError(activityError(error)); });
+    return () => controller.abort();
+  }, [item, refresh]);
+  if (error) return <p role="alert">{t(`activity.${error}`)} <button type="button" className="chipButton" onClick={() => setRefresh(value => value + 1)}>{t("activity.refresh")}</button></p>;
+  if (!notification) return <p role="status">{t("activity.loading")}</p>;
+  const filter = loadNotificationsFilter();
+  const hidden = !filter.priorities.includes(notificationPriority(notification)) || (filter.types.length && !filter.types.includes(notification.type));
+  return <>
+    <strong><bdi>{place}</bdi></strong>
+    {!!hidden && <p role="status">{t("activity.outsideFilter")}</p>}
+    <ActivityView notification={notification} expectPhoto={expectPhoto} sources={sources} />
+  </>;
+}

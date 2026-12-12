@@ -422,6 +422,7 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
     if registry.get("vision.classify_image") is None:
         registry.register_operator(
             operator_id="vision.classify_image",
+            telemetry_metrics=[{"id": "vision.confidence", "label": "Vision confidence", "labels": {"pt-BR": "Confiança da visão"}}],
             description=(
                 "Image classification. Attaches ranked label scores to the frame so later steps "
                 "can filter, store, or notify according to semantic labels such as nsfw, scene, or quality."
@@ -492,6 +493,7 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
     if registry.get("vision.segment_instances") is None:
         registry.register_operator(
             operator_id="vision.segment_instances",
+            telemetry_metrics=[{"id": "vision.confidence", "label": "Vision confidence", "labels": {"pt-BR": "Confiança da visão"}}],
             description=(
                 "Instance segmentation. Produces real mask artifacts plus packet annotations in "
                 "payload['vision']['segmentations'], optionally reconciled with upstream "
@@ -550,6 +552,7 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
     if registry.get("vision.track") is None:
         registry.register_operator(
             operator_id="vision.track",
+            telemetry_metrics=[{"id": "vision.confidence", "label": "Vision confidence", "labels": {"pt-BR": "Confiança da visão"}}],
             description=(
                 "Object tracking and event lifecycle. Consumes payload['vision']['detections'], "
                 "stitches technical tracklets into stable product events, and emits per-object "
@@ -688,6 +691,7 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
     if registry.get("vision.detect") is None:
         registry.register_operator(
             operator_id="vision.detect",
+            telemetry_metrics=[{"id": "vision.confidence", "label": "Vision confidence", "labels": {"pt-BR": "Confiança da visão"}}],
             description=(
                 "Object detection. Can emit finite per-detection events, filter the stream to "
                 "frames that contain detections, or pass every frame through with detection "

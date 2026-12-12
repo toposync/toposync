@@ -19,13 +19,15 @@ export type DetectionModelCatalogItem = {
   localBuildReason: string;
   localBuildRuntime: string;
   localBuildSourceLabel: string;
+  license: string;
+  downloadBytes: number | null;
   localBuildMissingTools: string[];
   explicitConsentRequired: boolean;
   installJob: DetectionModelInstallJob | null;
   recommended: boolean;
 };
 
-const ACTIVE_INSTALL_STATUSES = new Set(["queued", "running", "downloading", "verifying", "installing", "building"]);
+const ACTIVE_INSTALL_STATUSES = new Set(["queued", "running", "downloading", "verifying", "installing", "building", "canceling"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -66,7 +68,7 @@ function readInstallJob(value: unknown): DetectionModelInstallJob | null {
 
 export function isActiveDetectionModelInstall(item: DetectionModelCatalogItem | null | undefined): boolean {
   const status = readString(item?.installJob?.status).toLowerCase();
-  return Boolean(status && ACTIVE_INSTALL_STATUSES.has(status));
+  return item?.availability === "preparing" || Boolean(status && ACTIVE_INSTALL_STATUSES.has(status));
 }
 
 function normalizeAvailability(raw: unknown, artifactExists: boolean, installJob: DetectionModelInstallJob | null): DetectionModelAvailability {
@@ -83,6 +85,7 @@ function normalizeAvailability(raw: unknown, artifactExists: boolean, installJob
 function normalizeModel(rawValue: unknown): DetectionModelCatalogItem | null {
   const raw = readRecord(rawValue);
   const acquisition = readRecord(raw.acquisition);
+  const license = readRecord(raw.license);
   const modelId = readString(raw.model_id ?? raw.modelId ?? raw.id);
   if (!modelId) return null;
   const artifactExists = readBoolean(raw.artifact_exists ?? raw.artifactExists);
@@ -100,6 +103,8 @@ function normalizeModel(rawValue: unknown): DetectionModelCatalogItem | null {
     localBuildSourceLabel:
       readString(raw.local_build_source_label ?? raw.localBuildSourceLabel) ||
       readString(acquisition.checkpoint_url ?? acquisition.source_url ?? acquisition.url ?? acquisition.source_label),
+    license: readString(license.weights_license) || readString(license.code_license),
+    downloadBytes: readNumber(raw.download_size_bytes ?? acquisition.download_size_bytes),
     localBuildMissingTools: Array.isArray(localBuildMissingToolsRaw)
       ? localBuildMissingToolsRaw.map((value: unknown) => readString(value)).filter(Boolean)
       : [],
@@ -132,6 +137,8 @@ export function readDetectionModelCatalog(statusPayload: unknown): DetectionMode
       localBuildReason: "catalog_missing",
       localBuildRuntime: "",
       localBuildSourceLabel: "",
+      license: "",
+      downloadBytes: null,
       localBuildMissingTools: [],
       explicitConsentRequired: true,
       installJob: null,
@@ -158,5 +165,6 @@ export function isDetectionModelReady(item: DetectionModelCatalogItem | null | u
 }
 
 export function canPrepareDetectionModel(item: DetectionModelCatalogItem | null | undefined): boolean {
-  return Boolean(item && !isDetectionModelReady(item) && !isActiveDetectionModelInstall(item) && item.localBuildSupported);
+  return Boolean(item && item.availability === "missing" && !item.artifactExists &&
+    !isActiveDetectionModelInstall(item) && item.localBuildSupported);
 }

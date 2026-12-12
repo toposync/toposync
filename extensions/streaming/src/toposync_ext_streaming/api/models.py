@@ -1555,6 +1555,8 @@ class StreamingRuntimeOutputHealth(BaseModel):
 class StreamingRuntimeTransmissionHealth(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    awaiting_first_frame: bool = False
+
     transmission_id: str
     enabled: bool = True
     status: StreamingRuntimeStatus

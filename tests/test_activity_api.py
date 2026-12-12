@@ -25,6 +25,58 @@ def retain_image(client, document):
         metadata={'kind': 'rectangle', 'width': 16, 'height': 24}, settings=CaptureSettings()))
 
 
+def test_first_notice_links_authorized_projection_before_and_after_capture(activity):
+    import io
+    from PIL import Image
+
+    client, simulated = activity
+    query = {'objective_id': simulated['objective_id'], 'created_after': simulated['created_at'],
+             'limit': 1, 'order': 'oldest', 'in_app_only': True}
+
+    def create(episode, visible):
+        return client.portal.call(partial(client.app.state.notifications.record_occurrence,
+            contribution(episode_id=episode), retention_seconds=60.0, show_in_app=visible))
+
+    create('silent', False)
+    assert client.get('/api/activity', params=query).json()['occurrences'] == []
+    target = create('first-in-app', True)
+    create('second-in-app', True)
+    page = client.get('/api/activity', params={**query, 'created_after': target['created_at']}).json()
+    [item] = page['occurrences']
+    assert item['id'] == target['id'] and page['next_cursor'] is None
+    notifications = client.get('/api/notifications').json()['notifications']
+    [notice] = [value for value in notifications if value['id'] == item['in_app_notification_id']]
+    assert notice['payload']['occurrence_id'] == target['id']
+    path = '/api/activity/' + target['id']
+    assert client.get(path).json()['deliveries'] == []
+    assert client.get(path + '/images').json()['images'] == []
+    image_id = retain_image(client, target)
+    [capture] = client.get(path + '/images').json()['images']
+    assert capture['id'] == image_id and capture['available']
+    image_path = path + '/' + capture['image_href']
+    with Image.open(io.BytesIO(client.get(image_path).content)) as photo:
+        photo.load()
+        assert photo.format == 'WEBP' and photo.size == (16, 24)
+
+    client.post('/api/access/users', json={'username': 'limited', 'display_name': 'Viewer',
+        'role': 'member', 'password': 'password123'})
+    assert client.post('/api/auth/login', json={'username': 'limited', 'password': 'password123',
+        'device_label': 'test'}).status_code == 200
+    assert client.get('/api/activity', params=query).json()['occurrences'] == []
+    assert client.get(image_path).status_code == 404
+
+
+def test_oldest_order_is_limited_to_a_bounded_first_occurrence_query(activity):
+    client, simulated = activity
+    query = {'objective_id': simulated['objective_id'], 'created_after': simulated['created_at'],
+             'limit': 1, 'order': 'oldest'}
+    for override in ({'objective_id': '*'}, {'objective_id': 'invalid id'}, {'objective_id': 'a' * 257},
+                     {'limit': 2}, {'before': simulated['id']}, {'order': 'ascending'}):
+        assert client.get('/api/activity', params={**query, **override}).status_code == 422
+    for missing in ('objective_id', 'created_after', 'limit'):
+        assert client.get('/api/activity', params={k: v for k, v in query.items() if k != missing}).status_code == 422
+
+
 def test_event_images_require_scope_and_expire_with_occurrence(activity):
     client, document = activity
     identifier = retain_image(client, document)

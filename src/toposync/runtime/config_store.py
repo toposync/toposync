@@ -26,6 +26,7 @@ PIPELINE_GRAPH_SCHEMA_VERSION_KEY = "schema_version"
 PROCESSING_SERVERS_KEY = "processing_servers"
 PROCESSING_SERVER_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 EXTENSION_MANAGEMENT_KEY = "extension_management"
+_GROUND_NAME = "Térreo"
 
 
 class PipelineValidationError(ValueError):
@@ -312,7 +313,20 @@ def _normalize_extension_management(value: Any) -> dict[str, Any]:
 
 
 def _default_composition() -> Composition:
-    return Composition(id="ground", name="Térreo", elements=[])
+    return Composition(id="ground", name=_GROUND_NAME, elements=[], meta={"default_name_key": "ground"})
+
+
+def _preserve_default_name(composition: Composition, previous: Composition | None) -> Composition:
+    """Preserve the server's existing label across edits, including older editor saves."""
+    if (previous is not None and previous.meta.get("default_name_key") == "ground"
+            and previous.id == composition.id == "ground"
+            and previous.name == composition.name == _GROUND_NAME):
+        if composition.meta.get("default_name_key") != "ground":
+            return composition.model_copy(update={"meta": {**composition.meta, "default_name_key": "ground"}})
+    elif "default_name_key" in composition.meta:
+        meta = {key: value for key, value in composition.meta.items() if key != "default_name_key"}
+        return composition.model_copy(update={"meta": meta})
+    return composition
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,7 +357,8 @@ def _default_config() -> AppConfig:
 
 
 def _normalize_config(config: AppConfig) -> AppConfig:
-    compositions = list(config.compositions)
+    # Also clear stale labels after an external name change in config.json.
+    compositions = [_preserve_default_name(c, c) for c in config.compositions]
     if not compositions:
         compositions = [_default_composition()]
 
@@ -718,7 +733,13 @@ class ConfigStore:
         cfg = await self.get_config()
         return cfg.settings
 
-    async def replace_settings(self, settings: AppSettings) -> AppSettings:
+    async def get_extension_settings(self, extension_id: str) -> dict[str, Any]:
+        settings = await self.get_settings()
+        return copy.deepcopy(settings.extensions.get(extension_id, {}))
+
+    async def replace_settings(
+        self, settings: AppSettings, *, preserve_extension_settings: Callable[[str], bool] | None = None,
+    ) -> AppSettings:
         await self.load()
         async with self._lock:
             cfg = self._config or _default_config()
@@ -727,7 +748,11 @@ class ConfigStore:
                     extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
                 )
                 for extension_id, proposed in settings.extensions.items()
+                if preserve_extension_settings is None or not preserve_extension_settings(extension_id)
             }
+            if preserve_extension_settings is not None:
+                extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
+                                   if preserve_extension_settings(extension_id)})
             core = {key: value for key, value in settings.core.items() if key != "automatic"}
             if "automatic" in cfg.settings.core:
                 core["automatic"] = cfg.settings.core["automatic"]
@@ -797,11 +822,15 @@ class ConfigStore:
             replaced = False
             for c in cfg.compositions:
                 if c.id == composition.id:
+                    if "meta" not in composition.model_fields_set:
+                        composition = composition.model_copy(update={"meta": c.meta})
+                    composition = _preserve_default_name(composition, c)
                     compositions.append(composition)
                     replaced = True
                 else:
                     compositions.append(c)
             if not replaced:
+                composition = _preserve_default_name(composition, None)
                 compositions.append(composition)
             cfg2 = _build_config(
                 cfg, compositions=compositions, active_composition_id=composition.id
@@ -823,6 +852,7 @@ class ConfigStore:
             if any(composition.meta.get(key) != value for key, value in expected.items()):
                 raise ValueError("composition_metadata_changed")
             updated = composition.model_copy(update={"meta": {**composition.meta, **changes}})
+            updated = _preserve_default_name(updated, composition)
             await self._persist_locked(_build_config(
                 cfg, compositions=[updated if item.id == composition_id else item for item in cfg.compositions]
             ))
@@ -917,7 +947,8 @@ class ConfigStore:
             updated: Composition | None = None
             for c in cfg.compositions:
                 if c.id == composition_id:
-                    updated = Composition(id=c.id, name=name, elements=c.elements)
+                    # An explicit rename owns the label even when the text is unchanged.
+                    updated = _preserve_default_name(c.model_copy(update={"name": name}), None)
                     compositions.append(updated)
                 else:
                     compositions.append(c)

@@ -12,7 +12,11 @@ import type { ToposyncHost } from "@toposync/plugin-api";
 import { createCameraElementType } from "./elements/CameraElementType";
 import { createCameraRecipeReview } from "./settings/CameraRecipeReview";
 import { createCamerasSettingsPanel } from "./settings/CamerasSettingsPanel";
+import { createAutomaticPreparation } from "./settings/DetectionModelPreparation";
+import { detectorTranslations } from "./settings/detectorTranslations";
 import { AudioFileAnalysis } from "./settings/AudioFileAnalysis";
+import { ADD_CAMERA_TOOL_ID, CAMERA_ELEMENT_TYPE_ID } from "./constants";
+import { parseCameras } from "./parsing";
 import { createAddCameraTool } from "./tools/addCameraTool";
 import { camerasTranslations } from "./translations";
 import { createHumanObservationRenderer } from "./notifications/HumanObservationRenderer";
@@ -39,6 +43,7 @@ export function activate(host: ToposyncHost): void {
       <label className="pipelinesLabel"><span>{i18n.t("ext.cameras.visual_region.duration")}</span><input className="pipelinesInput" type="number" min={0} max={3600} step={.1} value={Number(config.minimum_duration_seconds ?? 1)} onChange={event => updateConfig({ minimum_duration_seconds: Number(event.target.value) })} /></label>
     </div> });
   host.i18n.registerTranslations(camerasTranslations);
+  host.i18n.registerTranslations(detectorTranslations);
   host.i18n.registerTranslations(stationaryObservationTranslations);
   host.registerNotificationDetailPanel?.({ id: "com.toposync.cameras.stationary-summary", supports: supportsStationaryObservation,
     replacesRendererSummary: true, renderSummary: notification => <StationaryObservationSummary notification={notification} i18n={host.i18n} />, render: () => null });
@@ -60,7 +65,30 @@ export function activate(host: ToposyncHost): void {
     },
     render: () => <LivePanoramaView host={host} />,
   });
-  host.registerSettingsPanel(createCamerasSettingsPanel(host.ui));
+  host.registerSettingsPanel({
+    ...createCamerasSettingsPanel(host.ui),
+    firstSteps: {
+      hasDevices: settings => Array.isArray(settings.devices) && settings.devices.length > 0,
+      areaTool: "com.toposync.structural.tool.area_square",
+      areaType: "com.toposync.structural.area",
+      placementTool: ADD_CAMERA_TOOL_ID,
+      placementType: CAMERA_ELEMENT_TYPE_ID,
+      mappingAction: "panorama-mapping",
+      placement(settings, cameraId, sourceId) {
+        const camera = parseCameras(settings).find(device => device.id === cameraId && device.enabled);
+        const sources = camera?.sources.filter(source => source.enabled && source.kind === "video") ?? [];
+        const source = sources.find(item => item.is_default);
+        if (!camera || !source || source.id !== sourceId) return null;
+        return { name: camera.name, props: { camera_id: camera.id, camera_name: camera.name, source_id: source.id } };
+      },
+      matches: (element, cameraId) => element.type === CAMERA_ELEMENT_TYPE_ID && element.props.camera_id === cameraId,
+      mappingSource(element) {
+        const mapping = element.props.panorama_mapping as { source_id?: string; status?: string } | undefined;
+        return mapping?.status === "ready" ? mapping.source_id : undefined;
+      },
+    },
+    renderAutomaticPreparation: createAutomaticPreparation(host.i18n),
+  });
   host.registerSettingsPanel({
     id: "com.toposync.cameras.audio-tools",
     icon: "wave-square",

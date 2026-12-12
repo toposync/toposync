@@ -110,8 +110,13 @@ def association():
 
 def registry():
     operators = OperatorRegistry()
+    register_builtin_operators(operators)
+    register_observation_operators(operators)
+    return operators
+
+
+def register_observation_operators(operators):
     for register in (
-        register_builtin_operators,
         register_camera_pipeline_operators,
         register_vision_pipeline_operators,
         register_area_occurrence_operator,
@@ -121,7 +126,6 @@ def registry():
         register_entity_activity_operator,
     ):
         register(operators)
-    return operators
 
 
 def intent(capability="vision.presence", *, kind="camera", multiple=False, **condition):
@@ -142,6 +146,154 @@ def intent(capability="vision.presence", *, kind="camera", multiple=False, **con
         scope=AutomaticScope.model_validate(scope),
         condition=condition,
     )
+
+
+@pytest.fixture
+def review_client(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+    from toposync_ext_cameras.automatic import register_automatic_planner
+    from toposync_ext_cameras.pipelines import operators as camera_operators
+    from toposync_ext_vision.automatic import register_automatic_capabilities
+    from toposync_ext_vision.pipelines import operators as vision_operators
+
+    def forbid_runtime(*args):
+        pytest.fail("A review or blocked activation must not start capture or inference")
+
+    monkeypatch.setattr(camera_operators, "CameraSourceRuntime", forbid_runtime)
+    monkeypatch.setattr(vision_operators, "VisionDetectRuntime", forbid_runtime)
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        automatic = client.app.state.automatic
+        register_observation_operators(automatic.operators)
+        register_automatic_planner(automatic.services)
+        register_automatic_capabilities(automatic.services)
+        client.portal.call(automatic.store.save_config, configuration())
+        models = vision_operators.build_default_model_registry()
+        artifact = tmp_path / "detector.onnx"
+        models.resolve_detector_manifest("rfdetr_det_medium").artifact_path = str(artifact)
+        checks = []
+
+        def checked_registry():
+            checks.append("checked")
+            return models
+
+        monkeypatch.setattr(vision_operators, "build_default_model_registry", checked_registry)
+        yield client, artifact, checks
+
+
+def test_review_checks_effective_models_once_per_server_and_allows_paused_save(review_client):
+    client, artifact, checks = review_client
+    body = {"expected_revision": 0, "configuration": {"enabled": False, "intents": [
+        {**intent(kind="physical_area").model_dump(mode="json"), "id": "garage"},
+        {**intent().model_dump(mode="json"), "id": "gate",
+         "customizations": {"model_id": "other_detector"}},
+    ]}}
+    preview = client.post("/api/automatic/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    activities = preview.json()["activities"]
+    issue = {
+        "code": "vision_model_artifact_missing", "severity": "error", "operator": "vision.detect",
+        "processing_server_id": "local", "model_id": "rfdetr_det_medium",
+    }
+    assert activities["garage"]["issues"] == [issue]
+    assert activities["gate"]["issues"] == [
+        {**issue, "code": "vision_model_unresolved", "model_id": "other_detector"}
+    ]
+    assert str(artifact) not in preview.text and "Unknown detection model_id" not in preview.text
+    assert not artifact.exists() and not client.app.state.pipeline_demands.demands
+    saved = client.put("/api/automatic", json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["activities"]["garage"]["state"] == "paused"
+    assert "issues" not in saved.json()["activities"]["garage"]
+    assert not client.app.state.pipeline_demands.demands
+    assert checks == ["checked"]
+
+
+def test_activation_rechecks_removed_model_and_status_and_pause_do_not_retry(review_client):
+    client, artifact, checks = review_client
+    body = {"expected_revision": 0, "configuration": {"enabled": True, "intents": [
+        {**intent().model_dump(mode="json"), "id": "garage"},
+    ]}}
+    missing = client.post("/api/automatic/preview", json=body).json()["activities"]["garage"]
+    assert missing["state"] == "unavailable" and missing["reason"] == "activation_failed"
+    artifact.touch()  # The existing detector diagnostic checks presence, not inference.
+    preview = client.post("/api/automatic/preview", json=body).json()
+    assert preview["activities"]["garage"]["issues"] == []
+    assert preview["activities"]["garage"]["state"] == "preparing"
+    artifact.unlink()
+    body["reviewed_preparations"] = preview["preparations"]
+    started = client.put("/api/automatic", json=body)
+    assert started.status_code == 200, started.text
+    for response in (started, client.get("/api/automatic"), client.get("/api/automatic")):
+        snapshot = response.json()
+        assert snapshot["activities"]["garage"]["issues"] == missing["issues"]
+        assert snapshot["activities"]["garage"]["reason"] == "activation_failed"
+        assert list(snapshot["activation_errors"].values()) == ["Pipeline cannot be enabled"]
+        assert str(artifact) not in response.text
+    body["expected_revision"] = 1
+    body["configuration"]["intents"][0]["requested"] = False
+    paused = client.put("/api/automatic", json=body)
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["activities"]["garage"]["state"] == "paused"
+    assert "issues" not in paused.json()["activities"]["garage"]
+    assert not paused.json()["activation_errors"]
+    assert checks == ["checked"] * 3
+
+
+def test_reviewed_retry_of_unchanged_activity_does_not_resume_its_neighbor(review_client, monkeypatch):
+    client, artifact, checks = review_client
+    orchestrator = client.app.state.pipelines_orchestrator
+    started = []
+
+    async def record_bundle(pipelines, *, catalog):
+        started.extend(pipeline.name for pipeline in pipelines)
+        return True
+
+    monkeypatch.setattr(orchestrator, "_start_local_bundle", record_bundle)
+    body = {"expected_revision": 0, "configuration": {"enabled": True, "intents": [
+        {**intent().model_dump(mode="json"), "id": identifier}
+        for identifier in ("garage", "gate")
+    ]}}
+    blocked = client.put("/api/automatic", json=body).json()
+    assert len(blocked["activation_errors"]) == 2 and not started
+    artifact.touch()
+    body["expected_revision"] = 1
+    preview = client.post("/api/automatic/preview", json=body).json()
+    assert all(not item["issues"] for item in preview["activities"].values())
+    assert not started
+    body["reviewed_preparations"] = {"garage": preview["preparations"]["garage"]}
+    retried = client.put("/api/automatic", json=body).json()
+    assert retried["activities"]["garage"]["state"] == "waiting"
+    assert retried["activities"]["gate"]["reason"] == "activation_failed"
+    client.portal.call(orchestrator._reconcile)
+    assert started == ["demand_" + client.app.state.automatic.leases["garage"]]
+    assert checks == ["checked"] * 4
+
+
+def test_activation_issues_do_not_publish_diagnostic_details_or_paths(review_client, monkeypatch, caplog):
+    from toposync_ext_vision.pipelines import operators
+
+    client, artifact, _ = review_client
+
+    def unavailable_registry():
+        raise ValueError(f"Unable to access {artifact}")
+
+    monkeypatch.setattr(operators, "build_default_model_registry", unavailable_registry)
+    body = {"expected_revision": 0, "configuration": {"enabled": True, "intents": [
+        {**intent().model_dump(mode="json"), "id": "garage"},
+    ]}}
+    for response in (
+        client.post("/api/automatic/preview", json=body),
+        client.put("/api/automatic", json=body),
+        client.get("/api/automatic"),
+    ):
+        assert response.status_code == 200, response.text
+        assert str(artifact) not in response.text and "Unable to access" not in response.text
+        assert response.json()["activities"]["garage"]["issues"] == [{
+            "code": "vision_model_unresolved", "severity": "error", "operator": "vision.detect",
+            "processing_server_id": "local", "model_id": "rfdetr_det_medium",
+        }]
+    assert str(artifact) not in caplog.text and "vision_model_unresolved" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -314,7 +466,8 @@ def test_unprepared_spatial_scope_never_silently_becomes_whole_camera():
 
 
 def observed(camera="a", sequence=1, *, lifecycle=Lifecycle.OPEN, entity="vehicle", age=0):
-    original = packet(camera=camera, stamp=sequence, track="local-" + camera)
+    track = "local-" + camera
+    original = packet(camera=camera, stamp=sequence, track=track, frame_tracks=[track])
     return replace(
         original,
         lifecycle=lifecycle,
@@ -641,8 +794,31 @@ def test_targets_expose_places_and_source_references_without_capture_credentials
         "image_region",
     }
     area = next(target for target in targets if target["scope"]["kind"] == "physical_area")
+    assert area["composition"] == {"name": "Ground"}
+    assert area["area_name"] == "Garage" and area["name"] == "Ground · Garage"
     assert {source["camera_id"] for source in area["sources"]} == {"a", "b"}
     assert "private-secret" not in str(targets)
+
+
+def test_automatic_area_target_keeps_identity_and_exposes_only_the_composition_label(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+    from toposync_ext_cameras.automatic import register_automatic_planner
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        register_automatic_planner(client.app.state.automatic.services)
+        ground = client.get("/api/composition").json()
+        ground["meta"] = {"private": "internal data"}
+        ground["elements"] = [configuration().compositions[0].elements[0].model_dump(mode="json")]
+        client.put("/api/composition", json=ground).raise_for_status()
+        target, = client.get("/api/automatic").json()["targets"]
+        assert target["id"] == "area:ground:garage" and target["name"] == "Térreo · Garage"
+        assert target["composition"] == {"name": "Térreo", "default_name_key": "ground"}
+        assert target["area_name"] == "Garage"
+        assert "internal data" not in str(target)
+        client.patch("/api/compositions/ground", json={"name": "Térreo"}).raise_for_status()
+        renamed, = client.get("/api/automatic").json()["targets"]
+        assert renamed == {**target, "composition": {"name": "Térreo"}}
 
 
 def test_physical_area_accepts_current_panorama_references_and_rechecks_their_revision():

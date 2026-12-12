@@ -44,7 +44,7 @@ import {
 } from "../notifications/pipelinesNotifications";
 import { HistoryLocationFilter, useHistoryLocationOptions } from "../notifications/HistoryLocationFilter";
 import { HistoryPeriodFilter } from "../notifications/HistoryPeriodFilter";
-import { resolveNotificationPeriod, type NotificationPeriod, type NotificationTimeRange } from "../../util/notificationPeriod";
+import { formatCustomPeriod, resolveNotificationPeriod, type NotificationPeriod, type NotificationTimeRange } from "../../util/notificationPeriod";
 import { VisualHistoryPreparation } from "../notifications/VisualHistoryPreparation";
 import { StreamsDashboard } from "../streams/StreamsDashboard";
 import { PipelineInspectionPanel } from "../streams/PipelineInspectionPanel";
@@ -88,6 +88,7 @@ type Props = {
   api: HostApi;
   updateElement: (elementId: string, patch: CompositionElementPatch) => void;
   geographicView: React.MutableRefObject<GeographicView | null>;
+  firstSteps?: React.ReactNode;
   onEditComposition: (initialAction?: string, elementId?: string) => void;
   onOpenPipelines: () => void;
   onOpenSettings: () => void;
@@ -426,6 +427,7 @@ export function MainScreen({
   updateElement,
   geographicView,
   onEditComposition,
+  firstSteps,
   onOpenPipelines,
   onOpenSettings,
   onActivateComposition,
@@ -480,13 +482,16 @@ export function MainScreen({
   const [fullscreenNotificationImageOpen, setFullscreenNotificationImageOpen] = useState(false);
   const [fullscreenNotificationImageIndex, setFullscreenNotificationImageIndex] = useState(0);
   const selectedNotificationRef = useRef<HTMLButtonElement | null>(null);
+  const noticeTrigger = useRef<HTMLButtonElement | null>(null);
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(() => loadNotificationsOpen());
   const notificationsToggleRef = useRef<HTMLButtonElement | null>(null);
   const detailsWereOpen = useRef(false);
   useEffect(() => {
-    if (detailsWereOpen.current && !isNotificationDetailsOpen && !notificationsOpen) {
-      notificationsToggleRef.current?.focus({ preventScroll: true });
+    if (detailsWereOpen.current && !isNotificationDetailsOpen) {
+      if (!notificationsOpen) notificationsToggleRef.current?.focus({ preventScroll: true });
+      else noticeTrigger.current?.focus({ preventScroll: true });
+      noticeTrigger.current = null;
     }
     detailsWereOpen.current = isNotificationDetailsOpen;
   }, [isNotificationDetailsOpen, notificationsOpen]);
@@ -679,8 +684,8 @@ export function MainScreen({
     push(t("core.ui.notifications.details.meta.camera", {}, "Camera"), cameraName);
     if (!cameraName) push(t("core.ui.notifications.details.meta.camera", {}, "Camera"), cameraId, true);
     push(t("core.ui.notifications.details.meta.area", {}, "Area"), data.area_label);
-    push(t("core.ui.notifications.details.meta.subject_id", {}, "Subject ID"), subjectId, true);
-    push(t("core.ui.notifications.details.meta.subject_type", {}, "Subject type"), subjectType, true);
+    push(t("core.ui.notifications.details.meta.subject_id"), subjectId, true);
+    push(t("core.ui.notifications.details.meta.subject_type"), subjectType, true);
     push(t("core.ui.notifications.details.meta.event_id", {}, "Event ID"), eventId, true);
     push(t("core.ui.notifications.details.meta.event_code", {}, "Event code"), eventCode, true);
     push(t("core.ui.notifications.details.meta.tracking_id", {}, "Tracking ID"), trackingId, true);
@@ -782,6 +787,11 @@ export function MainScreen({
     if (!activeNotification) return null;
     return notificationRenderers.find((r) => r.type === activeNotification.type) ?? null;
   }, [activeNotification, notificationRenderers]);
+
+  const activeNotificationExtensionDetails = activeNotification
+    ? notificationDetailPanels.filter(panel => panel.supports(activeNotification)).map(panel => (
+      <React.Fragment key={panel.id}>{panel.render(activeNotification)}</React.Fragment>
+    )) : null;
 
   const activeElement = useMemo(
     () => (activeElementId ? elements.find((e) => e.id === activeElementId) ?? null : null),
@@ -919,9 +929,9 @@ export function MainScreen({
 
   useEffect(() => {
     if (!notificationsOpen) return;
-    if (notificationsCount.unread_total <= 0) return;
+    if (firstSteps || notificationsCount.unread_total <= 0) return;
     onNotificationsViewed();
-  }, [notificationsOpen, notificationsCount.unread_total, onNotificationsViewed]);
+  }, [firstSteps, notificationsOpen, notificationsCount.unread_total, onNotificationsViewed]);
 
   useEffect(() => {
     notificationPaginationUserEngagedRef.current = false;
@@ -1096,7 +1106,7 @@ export function MainScreen({
               ? t("core.ui.render_modal.option_camera_live.title", {}, "Live Camera")
               : activeRenderView
                 ? renderViewText(activeRenderView.name, activeRenderView.id)
-                : t("core.ui.render_modal.option_loading.title", {}, "Loading view");
+                : t("core.ui.render_modal.option_loading.title");
   const renderButtonLabel = renderModeLabel || t("core.ui.rendering");
   const compositionButtonLabel = compositionName.trim() || t("core.ui.composition");
   const viewportLoadingMessage =
@@ -1115,6 +1125,7 @@ export function MainScreen({
     onViewportReady();
   }, [onViewportReady, viewportLoadingMessage]);
 
+  const showFirstSteps = Boolean(firstSteps && !isLiveCameraRenderMode(renderMode) && renderMode !== "geographic" && !viewportLoadingMessage);
   return (
     <div className={`screenRoot${renderMode === "geographic" ? " geographicScreen" : ""}${notificationsExpanded ? " notificationsExpanded" : ""}`}>
       {viewportLoadingMessage ? (
@@ -1211,7 +1222,7 @@ export function MainScreen({
             <div className="viewportRoot mainViewportLoadingRoot">
               <div className="mainViewportLoadingCard">
                 <div className="mainViewportLoadingText">
-                  {t("core.ui.render_modal.option_unavailable", {}, "This render view is not available.")}
+                  {t("core.ui.render_modal.option_unavailable")}
                 </div>
               </div>
             </div>
@@ -1292,6 +1303,7 @@ export function MainScreen({
       </div>
 
       <div
+        hidden={showFirstSteps}
         className={[
           "overlayLeft",
           notificationsOpen ? "isOpen" : "isCollapsed",
@@ -1496,7 +1508,7 @@ export function MainScreen({
               {filter.query.trim() && <button type="button" className="chipButton notificationsActiveFilter" onClick={openNotificationSearch}>{t("core.ui.notifications.filter.search")}: {filter.query.trim()}</button>}
               {filter.period && <button type="button" className="chipButton notificationsActiveFilter" onClick={openNotificationSearch}>
                 {t("core.ui.notifications.period.title")}: {t(`core.ui.notifications.period.${filter.period.preset}`)}
-                {filter.period.preset === "custom" ? ` · ${filter.period.start} — ${filter.period.end}` : ""}
+                {filter.period.preset === "custom" && <> · {formatCustomPeriod(filter.period, locale)}</>}
               </button>}
               {["camera_id", "area_id"].map((key, index) => filter.dataFilter?.[key] ? <button key={key} type="button" className="chipButton notificationsActiveFilter" onClick={openNotificationSearch}>
                 {t(`core.ui.notifications.location.${index === 0 ? "camera" : "area"}`)}: {locations.options[index]?.find(option => option.value === filter.dataFilter?.[key])?.label || t("core.ui.notifications.location.missing")}
@@ -1553,7 +1565,7 @@ export function MainScreen({
                 const isActive = Boolean(activeNotificationId && n.id === activeNotificationId);
                 const rawThumbUrl = notificationThumbnailUrl(n);
                 const thumbUrl = rawThumbUrl && !failedNotificationImageUrls.has(rawThumbUrl.trim()) ? rawThumbUrl : null;
-                return (
+                const card = (
                   <button
                     className={["card", "cardButton", "notificationCard", isActive ? "isActive" : ""].filter(Boolean).join(" ")}
                     type="button"
@@ -1612,6 +1624,18 @@ export function MainScreen({
                     </div>
                   </button>
                 );
+                if (n.type !== "occurrences.activity") return card;
+                return <div className="notificationWithNotice" key={n.id}>
+                  {card}
+                  <button className="chipButton" type="button" onClick={event => {
+                    noticeTrigger.current = event.currentTarget;
+                    onSelectNotification(n.id);
+                    if (shouldAutoCloseNotificationsAfterSelect()) setNotificationsOpen(false);
+                    setNotificationsExpanded(false);
+                    setNotificationImageIndex(0);
+                    setIsNotificationDetailsOpen(true);
+                  }}>{t("activity.openNotice")}</button>
+                </div>;
               })}
               <div ref={notificationSentinelRef} />
               {notificationsLoading ? (
@@ -1640,7 +1664,7 @@ export function MainScreen({
         )}
       </div>
 
-      {!isLiveCameraRenderMode(renderMode) && renderMode !== "geographic" && !viewportLoadingMessage && elements.length === 0 ? (
+      {showFirstSteps ? firstSteps : !isLiveCameraRenderMode(renderMode) && renderMode !== "geographic" && !viewportLoadingMessage && elements.length === 0 ? (
         <div className="emptyHint">
           <div className="card">
             <div className="cardTitle">{t("core.ui.empty_title")}</div>
@@ -1773,7 +1797,10 @@ export function MainScreen({
 
       {isNotificationDetailsOpen && activeNotification?.type === "occurrences.activity" && <aside className="activityPlaybackDock" aria-label={t("core.ui.notifications.details.title", {}, "Notification details")} onKeyDown={event => { if (event.key === "Escape") closeNotificationDetails(); }}>
         <div className="modalHeader"><strong>{activeNotification.title}</strong><button className="iconButton" type="button" autoFocus onClick={closeNotificationDetails} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button></div>
-        <div className="modalBody">{activeNotificationRenderer?.renderDetails?.(activeNotification)}</div>
+        <div className="modalBody">
+          {activeNotificationRenderer?.renderDetails?.(activeNotification)}
+          {activeNotificationExtensionDetails}
+        </div>
       </aside>}
       <Modal
         open={isNotificationDetailsOpen && activeNotification?.type !== "occurrences.activity"}
@@ -1794,9 +1821,7 @@ export function MainScreen({
             {activeNotificationRenderer?.renderDetails ? (
               activeNotificationRenderer.renderDetails(activeNotification)
             ) : null}
-            {notificationDetailPanels.filter((panel) => panel.supports(activeNotification)).map((panel) => (
-              <React.Fragment key={panel.id}>{panel.render(activeNotification)}</React.Fragment>
-            ))}
+            {activeNotificationExtensionDetails}
 
             {activeNotificationImage ? (
               <div className="notificationGallery">

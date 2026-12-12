@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from .automatic import AutomaticState
 from .config_store import Pipeline, PipelineAlreadyExistsError
 from .pipelines.demands import DemandRequest, append_consequence
+from .pipelines.recommendations import PipelineActivationError
 from .pipelines.runtime import Lifecycle
 from .pipelines.occurrence_sink import RecordActivityParameters
 from .pipelines.operators_gates import (
@@ -20,9 +21,10 @@ from .pipelines.operators_gates import (
 
 
 class AutomaticController:
-    def __init__(self, *, store, services, operators, demands, compiler):
+    def __init__(self, *, store, services, operators, demands, compiler, check_compiled_activation=None):
         self.store, self.services, self.operators = store, services, operators
         self.demands, self.compiler = demands, compiler
+        self.check_compiled_activation = check_compiled_activation
         self.config = None
         self.state = AutomaticState()
         self.capabilities = {}
@@ -68,6 +70,7 @@ class AutomaticController:
                      "title": {"en": "Local notice", "pt-BR": "Aviso local"},
                      "choices": [
                          {"value": "none", "title": {"en": "Record only", "pt-BR": "Somente registrar"}},
+                         {"value": "in_app", "title": {"en": "Show in Toposync notifications", "pt-BR": "Mostrar nas notificações do Toposync"}},
                          {"value": "simulated", "title": {"en": "Simulated receipt", "pt-BR": "Recibo simulado"}},
                      ]},
                 ],
@@ -251,7 +254,7 @@ class AutomaticController:
             if feature in features
         )
 
-    async def preview(self, state: AutomaticState, config):
+    async def preview(self, state: AutomaticState, config, *, check_activation=True):
         await self.catalog(config)
         plans, statuses = [], {}
         for original in state.intents:
@@ -370,14 +373,15 @@ class AutomaticController:
             for p in config.pipelines
             if p.graph.get("meta", {}).get("automatic", {}).get("intent_id") not in previous_ids
         ]
+        contexts = {}
         for pipeline in plans:
             info = pipeline.graph["meta"]["automatic"]
             validating = pipeline
-            if info.get("enrichment"):
+            if info.get("enrichment") or check_activation:
                 output = pipeline.graph["meta"]["outputs"][0]
                 source = next(node["id"] for node in pipeline.graph["nodes"] if node["uid"] == output["node_uid"])
                 validating = pipeline.model_copy(update={"graph": append_consequence(pipeline.graph,
-                    info["consequence"], source=source, enrichment=info["enrichment"])})
+                    info["consequence"], source=source, enrichment=info.get("enrichment"))})
             compiled = self.compiler.compile_many([validating], catalog=[*manual, *plans]).pipelines[
                 0
             ]
@@ -405,6 +409,16 @@ class AutomaticController:
                 for feature in sensitive | (features & {"tracking"})
             ):
                 raise ValueError("Activity conflicts with the privacy policy")
+            if check_activation and self.check_compiled_activation is not None:
+                # Review is transient. Never persist a readiness result in the graph.
+                status = {**statuses[intent.id], "issues": []}
+                try:
+                    await self.check_compiled_activation(
+                        compiled, pipeline.processing_server_id, config, contexts
+                    )
+                except PipelineActivationError as error:
+                    status.update(state="unavailable", reason="activation_failed", issues=error.issues)
+                statuses[intent.id] = status
         return plans, statuses
 
     async def apply(self, state, *, expected_revision, owner, reviewed_preparations=None):
@@ -455,7 +469,9 @@ class AutomaticController:
             self.demands.expire()
             if self.revoke is not None:
                 await self.revoke()
-        plans, statuses = await self.preview(state, config)
+        # Saving a paused activity needs no runtime checks. A live demand is
+        # checked afresh by the orchestrator before it can start.
+        plans, statuses = await self.preview(state, config, check_activation=False)
         reviewed_preparations = reviewed_preparations or {}
         previous_plans = {p.graph["meta"]["automatic"]["intent_id"]: p for p in config.pipelines
                           if p.graph.get("meta", {}).get("automatic")}
@@ -645,15 +661,21 @@ class AutomaticController:
             for identifier in allowed - reported:
                 snapshot["activities"][identifier]["diagnostics_unavailable"] = True
 
-    def snapshot(self, activation_errors=None, runtime_error=None):
+    def snapshot(self, activation_errors=None, runtime_error=None, *, activation_issues=None):
         activities = {key: dict(value) for key, value in self.statuses.items()}
         for intent_id, identifier in self.leases.items():
-            reason = (activation_errors or {}).get("demand_" + identifier) or runtime_error
+            pipeline_name = "demand_" + identifier
+            reason = (activation_errors or {}).get(pipeline_name) or runtime_error
             if reason and intent_id in activities:
                 activities[intent_id].update(state="unavailable", reason="activation_failed")
+                if issues := (activation_issues or {}).get(pipeline_name):
+                    activities[intent_id]["issues"] = issues
         return {
             "configuration": self.state.model_dump(mode="json"),
             "activities": activities,
+            "activation_errors": {
+                name: "Pipeline cannot be enabled" for name in (activation_errors or {})
+            },
             "pending_privacy_restriction": self._privacy_barrier is not None,
             "captured_at": time.time(),
             "provider_errors": sorted(self.provider_failures),

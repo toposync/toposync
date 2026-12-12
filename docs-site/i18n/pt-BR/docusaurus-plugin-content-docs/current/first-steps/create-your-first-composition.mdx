@@ -1,6 +1,6 @@
 ---
 title: Crie sua primeira composição
-description: "Crie sua primeira composição Toposync usando imagem de decalque, paredes, áreas, câmeras e contexto espacial leve."
+description: "Use a planta do Toposync para marcar uma primeira área e posicionar a câmera. Adicione uma imagem de referência ou paredes quando precisar."
 keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "composição", "planta baixa"]
 image: /img/social-card.png
 sidebar_position: 2
@@ -8,9 +8,18 @@ sidebar_position: 2
 
 # Crie sua primeira composição {/* #create-your-first-composition */}
 
-Uma composição é o workspace onde o Toposync conecta o modelo visual de um lugar com câmeras, áreas, arquivos, entidades do Home Assistant e resultados de pipelines.
+Uma **composição** é o mapa de um lugar. A planta, as câmeras e as áreas com nome ficam juntas nesse mapa. O nome da área ajuda você a reconhecer onde algo aconteceu ao abrir um aviso.
 
-Pense nela como um mapa prático da casa, não como um modelo arquitetônico perfeito.
+## Desenhe uma área {/* #suggested-first-composition */}
+
+1. Abra o [guia do primeiro aviso](index.mdx#recommended-order). Em uma instalação nova, use a planta vazia **Térreo**. Se já tiver outras plantas, abra a que representa o lugar onde a câmera está instalada.
+2. Marque dois cantos opostos da parte do chão que deseja observar. Em uma garagem, ajuda saber onde o portão encontra o piso. Se a área já estiver desenhada, use **Escolha uma área**.
+3. Se aparecer **Concluir área**, selecione essa opção para abrir os detalhes. Dê o nome **Garagem** à área. Confira os limites e ajuste o contorno para deixar a calçada de fora se quiser avisos só do lado de dentro do portão.
+4. Escolha **Salvar área e conectar câmera**. [Adicione uma câmera](add-your-first-camera.mdx) e posicione perto do local real.
+
+Fora do guia, abra o editor da planta e escolha **Área retangular** para desenhar o mesmo formato.
+
+A imagem da planta, as paredes e os objetos em 3D podem ficar para depois. Se a área tiver um formato irregular, veja outras formas de desenhar em [Paredes e áreas](add-walls-and-areas.mdx).
 
 ## O que você pode adicionar {/* #what-you-can-add */}
 
@@ -25,9 +34,9 @@ O produto padrão pode adicionar vários tipos de elemento a uma composição:
 
 Comece apenas com as camadas que ajudam você a entender o espaço.
 
-## Comece com uma imagem de decalque {/* #start-with-a-tracing-image */}
+## Imagem de referência opcional {/* #start-with-a-tracing-image */}
 
-A forma mais fácil de criar uma primeira composição útil é posicionar uma imagem de decalque no chão e construir por cima dela.
+Se for difícil estimar as distâncias, coloque uma imagem de referência no chão. Ajuste o tamanho, a rotação e a transparência até conseguir desenhar por cima dela.
 
 Boas imagens de decalque incluem:
 
@@ -50,20 +59,6 @@ Se possível, use uma distância conhecida para escalar a imagem:
 
 Uma escala aproximada normalmente é suficiente para a primeira versão. Você pode refinar depois.
 
-## Primeira composição sugerida {/* #suggested-first-composition */}
-
-Para a primeira passada:
-
-1. Crie uma nova composição.
-2. Adicione uma imagem de decalque no chão.
-3. Ajuste tamanho, rotação e opacidade até ficar fácil desenhar por cima.
-4. Adicione apenas as paredes mais importantes.
-5. Adicione algumas áreas nomeadas.
-6. Adicione uma câmera e posicione perto do local real.
-7. Salve e teste a navegação em 2D e 3D.
-
-Evite tentar modelar cada detalhe imediatamente. Um mapa rústico com áreas corretas é mais útil que uma cena detalhada difícil de manter.
-
 ## Dicas práticas {/* #practical-tips */}
 
 - Use nomes que você reconheça depois, como `Portão`, `Garagem`, `Piscina` ou `Cozinha`.
@@ -72,4 +67,4 @@ Evite tentar modelar cada detalhe imediatamente. Um mapa rústico com áreas cor
 - Se usar um screenshot de outra plataforma, trate como uma referência local para a sua própria configuração.
 - Revise a composição depois de adicionar a primeira câmera, porque a visão da câmera costuma mostrar quais áreas importam.
 
-Próximo: [Adicione paredes e áreas](add-walls-and-areas.mdx).
+Continue em [Adicione sua primeira câmera](add-your-first-camera.mdx).

@@ -78,8 +78,12 @@ def test_recipe_activation_rechecks_source_and_preserves_disabled_draft(tmp_path
     with TestClient(create_app()) as client:
         client.portal.call(client.app.state.pipelines_orchestrator.stop)
         register_camera_pipeline_operators(client.app.state.pipeline_operator_registry)
-        settings_path = "/api/settings/extensions/com.toposync.cameras"
-        assert client.patch(settings_path, json={"devices": [_camera()]}).status_code == 200
+        # Seed retained settings internally: this fixture deliberately loads no extension.
+        def configure_camera(devices):
+            client.portal.call(client.app.state.config_store.patch_extension_settings,
+                               "com.toposync.cameras", {"devices": devices})
+
+        configure_camera([_camera()])
         pipeline = {"name": "recipe_source", "enabled": False, "graph": build_pipeline_graph_v2(
             graph_uid="recipe_source", nodes=[
                 {"id": "source", "operator": "camera.source", "config": {
@@ -93,9 +97,7 @@ def test_recipe_activation_rechecks_source_and_preserves_disabled_draft(tmp_path
             camera["enabled"] = False
         elif scenario == "disabled_source":
             camera["sources"][0]["enabled"] = False
-        assert client.patch(settings_path, json={
-            "devices": [] if scenario == "missing_camera" else [camera],
-        }).status_code == 200
+        configure_camera([] if scenario == "missing_camera" else [camera])
         compiled = client.post("/api/pipelines/compile", json={"pipeline": pipeline})
         assert compiled.status_code == 200, compiled.text
         assert [item["code"] for item in compiled.json()["alerts"]] == ["camera_source_unavailable"]
@@ -107,7 +109,7 @@ def test_recipe_activation_rechecks_source_and_preserves_disabled_draft(tmp_path
         assert rejected.status_code == 400, rejected.text
         assert client.get(path).json()["enabled"] is False
         assert "secret-never-returned" not in rejected.text
-        assert client.patch(settings_path, json={"devices": [_camera()]}).status_code == 200
+        configure_camera([_camera()])
         restored = client.put(path, json=pipeline)
         assert restored.status_code == 200, restored.text
         assert client.get(path).json()["enabled"] is True

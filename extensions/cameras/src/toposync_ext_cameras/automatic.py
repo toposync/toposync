@@ -738,10 +738,15 @@ def observation_targets(*, configuration):
                 kind="physical_area", composition_id=composition.id, area_id=element.id
             )
             sources, _, reason = resolve_sources(scope, configuration)
+            composition_label = {"name": composition.name}
+            if key := composition.meta.get("default_name_key"):
+                composition_label["default_name_key"] = key
             targets.append(
                 {
                     "id": "area:" + composition.id + ":" + element.id,
                     "name": composition.name + " · " + area.name,
+                    "composition": composition_label,
+                    "area_name": area.name,
                     "preparations": {
                         "vision.associate_entities": {
                             "sources": [

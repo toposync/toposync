@@ -1940,3 +1940,33 @@ class AuthRuntime:
                 for grant in self.store.list_grants(user.id)
             ]
         return data
+
+
+def request_auth_context(request: Request) -> AuthContext:
+    """Use the host-resolved request identity, including setup and bypass semantics."""
+    context = getattr(request.state, "auth_context", None)
+    if isinstance(context, AuthContext):
+        return context
+    auth: AuthRuntime = request.app.state.auth
+    return AuthContext(
+        principal=None,
+        mode=auth.mode,
+        requires_setup=auth.requires_setup(),
+    )
+
+
+def authorize_request(
+    request: Request,
+    *,
+    action: str,
+    resource_type: str | None = None,
+    resource_selector: str = "*",
+) -> None:
+    """Apply host role and resource grants to a core or extension route."""
+    auth: AuthRuntime = request.app.state.auth
+    auth.authorize(
+        context=request_auth_context(request),
+        action=action,
+        resource_type=resource_type,
+        resource_selector=resource_selector,
+    )

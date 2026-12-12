@@ -6,6 +6,7 @@ import type { BoundsXZ, CompositionElement, CompositionElementPatch, ElementType
 import { rgbaFromHex, shadeHex } from "../colors";
 import { drawDrawingTolerance } from "../boundaryGeometry";
 import { CrossingFields, ToleranceField } from "./CrossingFields";
+import { OpeningDistanceField } from "./OpeningDistanceField";
 import { WallPhysicalHeightField } from "./WallPhysicalHeightField";
 import { DEFAULT_DRAWING_TOLERANCE_M, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, GROUND_Y, MAX_DRAWING_TOLERANCE_M, MAX_WALL_OPENINGS, WALL_ELEMENT_TYPE_ID } from "../constants";
 import { addPoints, distanceBetweenPoints, normalizePoint, perpendicularPoint, scalePoint, subtractPoints } from "../geometry";
@@ -23,7 +24,6 @@ import {
   defaultWidthForKind,
   MIN_OPENING_WIDTH_M,
   openingsToProps,
-  openingDistanceForInput,
   readWallOpenings,
   resolveWallOpenings,
   type ResolvedWallOpening,
@@ -1022,9 +1022,9 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
             </div>
             {heightLabel ? <div className="cardMeta" style={{ marginTop: 6 }}>{heightLabel}</div> : null}
 
-            <div className="rowWrap">
-              <div className="field" style={{ flex: 1, minWidth: 120 }}>
-                <div className="label">{t("ext.structural.editor.opening_kind")}</div>
+            <div className="rowWrap" style={{ alignItems: "flex-start", rowGap: 0 }}>
+              <label className="field" style={{ flex: "1 1 120px" }}>
+                <span className="label">{t("ext.structural.editor.opening_kind")}</span>
                 <select
                   className="input"
                   value={choice}
@@ -1044,50 +1044,16 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
                   <option value="gate">{t("ext.structural.editor.kind.gate")}</option>
                   <option value="window">{t("ext.structural.editor.kind.window")}</option>
                 </select>
-              </div>
-              <div className="field" style={{ flex: 1, minWidth: 120 }}>
-                <div className="label">{t("ext.structural.editor.opening_center")}</div>
-                <input
-                  className="input"
-                  type="number"
-                  step={0.05}
-                  aria-label={t("ext.structural.editor.opening_center")}
-                  value={openingDistanceForInput(centerValue)}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    if (!Number.isFinite(next)) return;
-                    patchOpening(opening.id, { center_m: clamp(next, centerMin, centerMax) });
-                  }}
-                />
-                <div className="cardMeta">
-                  {t("ext.structural.editor.opening_center_hint", {
-                    start: numberFormatter.format(0),
-                    end: numberFormatter.format(wallLengthMeters),
-                  })}
-                </div>
-              </div>
-              <div className="field" style={{ flex: 1, minWidth: 120 }}>
-                <div className="label">{t("ext.structural.editor.opening_width")}</div>
-                <input
-                  className="input"
-                  type="number"
-                  step={0.05}
-                  min={minWidth}
-                  max={Math.max(minWidth, maxWidth)}
-                  aria-label={t("ext.structural.editor.opening_width")}
-                  value={openingDistanceForInput(widthValue)}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    if (!Number.isFinite(next)) return;
-                    const nextWidth = clamp(next, minWidth, Math.max(minWidth, maxWidth));
-                    const nextCenterMin = nextWidth / 2;
-                    const nextCenterMax = Math.max(nextCenterMin, maxWidth - nextWidth / 2);
-                    patchOpening(opening.id, {
-                      width_m: nextWidth,
-                      center_m: clamp(opening.center_m, nextCenterMin, nextCenterMax),
-                    });
-                  }}
-                />
+              </label>
+              <div style={{ flex: "2 1 248px", minWidth: 0, display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8, alignItems: "start" }}>
+                <OpeningDistanceField label={t("ext.structural.editor.opening_center")} value={centerValue}
+                  min={centerMin} max={centerMax} i18n={i18n} onCommit={value => patchOpening(opening.id, { center_m: value })}
+                  hint={t("ext.structural.editor.opening_center_hint")} />
+                <OpeningDistanceField label={t("ext.structural.editor.opening_width")} value={widthValue}
+                  min={minWidth} max={maxWidth} i18n={i18n} onCommit={value => patchOpening(opening.id, {
+                    width_m: value,
+                    center_m: clamp(opening.center_m, value / 2, maxWidth - value / 2),
+                  })} />
               </div>
             </div>
 

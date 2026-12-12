@@ -23,7 +23,7 @@ import {
   WALL_TOOL_ID,
 } from "./constants";
 import { distanceToPath, readBoundaryVertices } from "./boundaryGeometry";
-import { openingDistanceForInput, readWallOpenings, resolveWallOpenings, openingsToProps } from "./wallOpenings";
+import { openingDistanceForInput, parseOpeningDistance, readWallOpenings, resolveWallOpenings, openingsToProps } from "./wallOpenings";
 import { distanceBetweenPoints } from "./geometry";
 import { parsePhysicalHeightInput, readPhysicalHeightMeters } from "./wallPhysicalHeight";
 import {
@@ -42,6 +42,17 @@ import {
 const test: (name: string, fn: () => void | Promise<void>) => void =
   require("node:test").test;
 const assert: any = require("node:assert/strict");
+
+test("opening measurements accept complete localized decimals within the authored wall", () => {
+  const min = 2.3000000000000003 / 2, max = 11.5 - min;
+  assert.equal(parseOpeningDistance("10,2", min, max), 10.2);
+  assert.equal(parseOpeningDistance("10.2", min, max), 10.2);
+  assert.equal(parseOpeningDistance("1,15", min, max), min);
+  assert.equal(parseOpeningDistance("10,35", min, max), max);
+  for (const invalid of ["", "1", "10.36", "1,2,3", "5m", "Infinity"]) {
+    assert.equal(parseOpeningDistance(invalid, min, max), null);
+  }
+});
 
 test("opening inputs omit binary tails while unrelated edits keep the measured coordinates", () => {
   const center = 5.550000000000001;

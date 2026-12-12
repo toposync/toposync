@@ -174,3 +174,30 @@ def test_picker_and_renderer_share_the_resolved_wall_and_boundary_fixture():
     assert [
         [p.model_dump(), q.model_dump()] for p, q in zip(boundary.vertices, boundary.vertices[1:])
     ] == expected["boundary_segments"]
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        wall(openings=[opening(4, 2)]),
+        {
+            "id": "line",
+            "type": BOUNDARY_TYPE,
+            "props": {"vertices": [{"x": 0, "z": 0}, {"x": 3, "z": 0}]},
+        },
+    ],
+)
+def test_cleared_drawing_margin_inherits_the_default_and_explicit_zero_is_preserved(element):
+    model = site(element)
+    props = model.elements[0].props
+    (inherited,), errors = resolve_barriers(model)
+    assert not errors
+    props["drawing_tolerance_m"] = None
+    assert resolve_barriers(model) == ([inherited], [])
+    props["drawing_tolerance_m"] = 0
+    (precise,), errors = resolve_barriers(model)
+    assert (
+        not errors and precise.drawing_tolerance_m == 0 and precise.revision != inherited.revision
+    )
+    props["drawing_tolerance_m"] = False
+    assert not resolve_barriers(model)[0]

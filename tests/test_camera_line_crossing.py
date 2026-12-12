@@ -450,3 +450,96 @@ def test_external_wall_edit_before_confirmation_suppresses_manual_out_and_passag
         assert not ctx.passages
 
     asyncio.run(scenario())
+
+
+def joined_walls(*, corner=False):
+    yard = composition()
+    left = yard.elements[0]
+    left.props.update(a={"x": -5, "z": 0}, b={"x": 0, "z": 0}, openings=[])
+    right = left.model_copy(deep=True, update={"id": "right"})
+    right.props.update(a={"x": 0, "z": 0}, b={"x": 0 if corner else 5, "z": 5 if corner else 0})
+    yard.elements.append(right)
+    return yard
+
+
+@pytest.mark.parametrize("reversed_walls", [False, True])
+def test_joined_walls_match_a_continuous_barrier_and_keep_one_stable_vertex_owner(reversed_walls):
+    yard = joined_walls()
+    if reversed_walls:
+        yard.elements.reverse()
+        for wall in yard.elements:
+            wall.props["a"], wall.props["b"] = wall.props["b"], wall.props["a"]
+    for x in (-0.40, -0.30, -0.25, -0.10, 0, 0.10, 0.25, 0.30, 0.40):
+        frames = [observation(x, z, i + 1) for i, z in enumerate((-1, -0.12, 0.12, 1))]
+        notices, passages = asyncio.run(run(frames, yard))
+        assert notices == passages and [p.lifecycle for p in notices] == [
+            Lifecycle.OPEN,
+            Lifecycle.CLOSE,
+        ]
+        assert notices[0].payload["line_crossing"]["barrier_id"] == (
+            "barrier" if x <= 0 else "right"
+        )
+
+
+def test_unselected_and_unconnected_arms_cannot_close_a_free_end():
+    yard = joined_walls()
+    frames = [observation(-0.1, -1, 1), observation(-0.1, 1, 2)]
+    assert not asyncio.run(run(frames, yard, element_ids=["barrier"]))[1]
+    yard.elements[1].props["crossing_automatic"] = False
+    assert not asyncio.run(run(frames, yard))[1]
+    assert len(asyncio.run(run(frames, yard, element_ids=["barrier", "right"]))[1]) == 2
+    yard.elements[1].props.update(crossing_automatic=True, a={"x": 0.001, "z": 0})
+    assert not asyncio.run(run(frames, yard))[1]
+
+
+def test_joined_corner_rejects_tangency_and_an_ambiguous_branch():
+    yard = joined_walls(corner=True)
+    crossing = [observation(-1, 1, 1), observation(1, -1, 2)]
+    tangent = [observation(-1, -1, 1), observation(1, 1, 2)]
+    assert len(asyncio.run(run(crossing, yard))[1]) == 2
+    assert not asyncio.run(run(tangent, yard))[1]
+    branch = yard.elements[1].model_copy(deep=True, update={"id": "third"})
+    branch.props["b"] = {"x": 1, "z": 3}
+    yard.elements.append(branch)
+    assert not asyncio.run(run(crossing, yard))[1]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_adjacent_gates_keep_their_drawing_margin_across_a_join(reverse):
+    yard = joined_walls()
+    right = yard.elements[1]
+    if reverse:
+        right.props["a"], right.props["b"] = right.props["b"], right.props["a"]
+    right.props["openings"] = [
+        {
+            "id": "gate",
+            "kind": "door",
+            "center_m": 4 if reverse else 1,
+            "width_m": 2,
+            "drawing_tolerance_m": 0.5,
+        }
+    ]
+    for x, expected in [
+        (-0.65, "restricted"),
+        (-0.55, "ambiguous"),
+        (-0.1, "ambiguous"),
+        (0, "ambiguous"),
+        (0.1, "ambiguous"),
+        (1, "permitted"),
+    ]:
+        frames = [observation(x, -1, 1), observation(x, 1, 2)]
+        notices, passages = asyncio.run(run(frames, yard))
+        assert [p.lifecycle for p in passages] == [Lifecycle.OPEN, Lifecycle.CLOSE]
+        assert passages[0].payload["line_crossing"]["policy"] == expected
+        assert notices == (passages if expected == "restricted" else [])
+
+
+def test_gate_margin_near_a_joined_corner_also_protects_the_neighboring_wall():
+    yard = joined_walls(corner=True)
+    yard.elements[1].props["openings"] = [
+        {"id": "gate", "kind": "door", "center_m": 1, "width_m": 2, "drawing_tolerance_m": 0.5}
+    ]
+    frames = [observation(-0.3, -1, 1), observation(-0.3, 1, 2)]
+    notices, passages = asyncio.run(run(frames, yard))
+    assert not notices and [p.lifecycle for p in passages] == [Lifecycle.OPEN, Lifecycle.CLOSE]
+    assert passages[0].payload["line_crossing"]["policy"] == "ambiguous"

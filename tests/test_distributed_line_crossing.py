@@ -23,6 +23,7 @@ from toposync.runtime.services import ServiceRegistry, composition_evidence_curr
 from toposync_ext_cameras.distributed_crossings import register_crossing_preparation
 from toposync_ext_cameras.line_crossing import LineCrossingRuntime
 from toposync_ext_cameras.pipelines.postprocess import CameraMappingRuntime
+from toposync_ext_cameras.processing.composition_revision import composition_revision
 from toposync_ext_cameras.processing.panorama_mapping import estimate_image_plane_mapping
 from toposync_ext_vision.processing.tasks.tracking import VisionTrackRuntime
 
@@ -186,12 +187,23 @@ def _replay(directory, wire_config, queue):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("panorama", [False, True], ids=["metric-ground", "fixed-panorama"])
-def test_remote_crossing_uses_origin_calibration_and_rejects_retired_barrier(tmp_path, panorama):
+@pytest.mark.parametrize(
+    "panorama,junction",
+    [(False, False), (True, False), (True, True)],
+    ids=["metric-ground", "fixed-panorama", "fixed-panorama-joined-walls"],
+)
+def test_remote_crossing_uses_origin_calibration_and_rejects_retired_barrier(
+    tmp_path, panorama, junction
+):
     async def scenario():
         origin = _store(tmp_path / "origin")
         configuration = _configuration()
         services = ServiceRegistry()
+        if junction:
+            wall = configuration.compositions[0].elements[1]
+            neighbor = wall.model_copy(deep=True, update={"id": "neighbor"})
+            wall.props["b"] = neighbor.props["a"] = {"x": 5, "z": 5}
+            configuration.compositions[0].elements.append(neighbor)
         if panorama:
             camera = configuration.compositions[0].elements[0]
             camera.props.pop("metric_calibrations")
@@ -280,6 +292,9 @@ def test_remote_crossing_uses_origin_calibration_and_rejects_retired_barrier(tmp
             payload = _remote_config_payload([prepared], settings_payload={})
             assert "DO_NOT_COPY_THIS_PROPERTY" not in str(payload)
             assert "prepared_barriers" not in editable.graph["nodes"][2]["config"]
+            assert prepared.graph["nodes"][2]["config"][
+                "prepared_map_revision"
+            ] == composition_revision(config.compositions[0])
             process = multiprocessing.get_context("spawn")
             queue = process.Queue()
             worker = process.Process(target=_replay, args=(tmp_path / "worker", payload, queue))
@@ -317,6 +332,21 @@ def test_remote_crossing_uses_origin_calibration_and_rejects_retired_barrier(tmp
         )
         evidence = received[0].payload["composition_evidence"]
         config = (await origin.get_config()).model_copy(deep=True)
+        if junction:
+            # The same panorama and crossing wall remain valid. Removing only the
+            # neighbor makes the crossing an ambiguous free end.
+            assert evidence["panorama_revision"] == 1
+            assert evidence["map_revision"] == composition_revision(config.compositions[0])
+            neighbor = next(
+                item
+                for item in config.compositions[0].elements
+                if item.id in {"wall", "neighbor"} and item.id != evidence["element_id"]
+            )
+            neighbor.props["crossing_automatic"] = False
+            await origin.save_config(config)
+            assert await receive(events[0]) is None
+            assert await replay() == ([], [])
+            return
         config.compositions[0].elements[1].props["crossing_automatic"] = False
         await origin.save_config(config)
         assert not await composition_evidence_current(services, {"composition_evidence": evidence})

@@ -112,7 +112,14 @@ class Barrier(GeometryValue):
         object.__setattr__(self, "revision", revision)
         return self
 
-    def classify(self, segment_index: int, distance_m: float, uncertainty_m: float) -> dict | None:
+    def classify(
+        self,
+        segment_index: int,
+        distance_m: float,
+        uncertainty_m: float,
+        *,
+        joined_vertex: int | None = None,
+    ) -> dict | None:
         """Classify the plausible crossing interval. uncertainty_m includes the barrier drawing margin."""
         if (
             not 0 <= segment_index < len(self.lengths)
@@ -128,8 +135,12 @@ class Barrier(GeometryValue):
         lower, upper = distance_m - radius, distance_m + radius
         closed = self.vertices[0] == self.vertices[-1]
         if not closed and (
-            (segment_index == 0 and lower <= 0)
-            or (segment_index == len(self.lengths) - 1 and upper >= length)
+            (segment_index == 0 and lower <= 0 and joined_vertex != 0)
+            or (
+                segment_index == len(self.lengths) - 1
+                and upper >= length
+                and joined_vertex != len(self.lengths)
+            )
         ):
             return None
 
@@ -241,6 +252,7 @@ def _resolve_barrier(composition_id: str, element: CompositionElement) -> Barrie
             point = _read_point(item)
             if not vertices or point != vertices[-1]:
                 vertices.append(point)
+    tolerance = props.get("drawing_tolerance_m")
     return Barrier(
         composition_id=composition_id,
         id=element.id,
@@ -248,7 +260,7 @@ def _resolve_barrier(composition_id: str, element: CompositionElement) -> Barrie
         kind="wall" if element.type == WALL_TYPE else "boundary",
         vertices=tuple(vertices),
         openings=tuple(openings),
-        drawing_tolerance_m=props.get("drawing_tolerance_m", DEFAULT_DRAWING_TOLERANCE_M),
+        drawing_tolerance_m=DEFAULT_DRAWING_TOLERANCE_M if tolerance is None else tolerance,
     )
 
 

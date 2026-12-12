@@ -21,7 +21,7 @@ from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger, ca
 
 from toposync.runtime.services import composition_evidence_current
 
-from .line_barriers import Barrier, resolve_barriers
+from .line_barriers import Barrier, BarrierPoint, resolve_barriers
 from .processing.composition_revision import composition_revision
 
 
@@ -38,6 +38,7 @@ class LineCrossingConfig(BaseModel):
         default_factory=lambda: ["person"], min_length=1, max_length=128
     )
     prepared_barriers: list[Barrier] | None = Field(default=None, max_length=MAX_BARRIERS)
+    prepared_map_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     max_gap_seconds: float = Field(default=1, gt=0, le=5)
     max_subjects: int = Field(default=128, ge=1, le=1024)
 
@@ -86,6 +87,7 @@ class Hit:
     before: Sample
     after: Sample
     location: dict
+    joined: bool
 
 
 @dataclass(slots=True)
@@ -118,7 +120,50 @@ def _side(distance, radius):
     return 1 if distance > radius else -1 if distance < -radius else 0
 
 
-def _hit(barrier, index, before, after, old_distance, new_distance):
+@dataclass(frozen=True, slots=True)
+class JoinedEnd:
+    neighbor_id: str
+    next_point: BarrierPoint
+    length: float
+    opening_clearance: float
+
+
+def _joined_ends(barriers):
+    # Only the selected geometry can provide evidence that a free end is closed.
+    # At a branch involving more than two arms there is no unique continuation.
+    ends = {}
+    interior_vertices = set()
+    for barrier in barriers:
+        interior_vertices.update(barrier.vertices[1:-1])
+        for index in (0, len(barrier.lengths)):
+            ends.setdefault(barrier.vertices[index], []).append((barrier, index))
+    joins = {}
+    for point, arms in ends.items():
+        if len(arms) != 2 or point in interior_vertices:
+            continue
+        first, second = arms
+        if first[0].id == second[0].id:
+            continue
+        for (barrier, vertex), (neighbor, neighbor_vertex) in ((first, second), (second, first)):
+            next_index = 1 if neighbor_vertex == 0 else neighbor_vertex - 1
+            length = neighbor.lengths[0 if neighbor_vertex == 0 else -1]
+            # Signed distance from the join to the nearest possible opening, including
+            # its own drawing margin. A negative value reaches onto this barrier.
+            clearance = math.inf
+            for opening in neighbor.openings:
+                distance = opening.start_m if neighbor_vertex == 0 else length - opening.end_m
+                margin = opening.drawing_tolerance_m
+                clearance = min(
+                    clearance,
+                    distance - (neighbor.drawing_tolerance_m if margin is None else margin),
+                )
+            joins[barrier.id, vertex] = JoinedEnd(
+                neighbor.id, neighbor.vertices[next_index], length, clearance
+            )
+    return joins
+
+
+def _hit(barrier, index, before, after, old_distance, new_distance, joins):
     difference = old_distance - new_distance
     if abs(difference) <= 1e-10:
         return None
@@ -135,37 +180,69 @@ def _hit(barrier, index, before, after, old_distance, new_distance):
     along = min(length, max(0.0, along))
     # An oblique path amplifies the uncertainty along the wall.
     travel = math.hypot(dx, dz)
-    uncertainty = barrier.drawing_tolerance_m + max(before.radius, after.radius) * travel / abs(
-        difference
-    )
-    location = barrier.classify(index, along, uncertainty)
-    if location is None:
-        return None
-    if along <= uncertainty or length - along <= uncertainty:
-        # At a corner, the two adjacent branches must straddle the trajectory.
-        # A path passing outside both branches merely grazes their shared endpoint.
-        closed = barrier.vertices[0] == barrier.vertices[-1]
-        vertex = index if along < length / 2 else index + 1
-        if closed:
-            vertex %= len(barrier.vertices) - 1
-        if not closed and vertex in (0, len(barrier.vertices) - 1):
-            return None
-        previous = (
-            barrier.vertices[(vertex - 1) % (len(barrier.vertices) - 1)]
-            if closed
-            else barrier.vertices[vertex - 1]
-        )
-        following = barrier.vertices[vertex + 1]
-        left = dx * (previous.z - before.z) - dz * (previous.x - before.x)
-        right = dx * (following.z - before.z) - dz * (following.x - before.x)
+    support = max(before.radius, after.radius)
+    projection_error = support * travel / abs(difference)
+    uncertainty = barrier.drawing_tolerance_m + projection_error
+    last_vertex = len(barrier.lengths)
+    closed = barrier.vertices[0] == barrier.vertices[-1]
+    joined_vertex = None
+    opening_possible = False
+
+    for vertex, distance in ((index, along), (index + 1, length - along)):
+        neighbor = joins.get((barrier.id, vertex))
+        margin = uncertainty
+        if neighbor is not None:
+            margin = max(margin, projection_error - neighbor.opening_clearance)
+        if distance > margin:
+            continue
+        # The two outgoing branches must straddle the observed trajectory. For an
+        # exact vertex, one stable owner emits the passage regardless of draw order.
+        if neighbor is None:
+            if not closed and vertex in (0, last_vertex):
+                return None
+            v = vertex % last_vertex
+            previous = barrier.vertices[(v - 1) % last_vertex]
+            following = barrier.vertices[v + 1]
+            if along <= 1e-8 and vertex == index:
+                return None
+        else:
+            if joined_vertex is not None:
+                return None  # Uncertainty spans the entire segment and two distinct joins.
+            joined_vertex = vertex
+            if distance <= 1e-8 and barrier.id > neighbor.neighbor_id:
+                return None
+            previous = end if vertex == index else start
+            following = neighbor.next_point
+        left = (dx * (previous.z - before.z) - dz * (previous.x - before.x)) / travel
+        right = (dx * (following.z - before.z) - dz * (following.x - before.x)) / travel
         if left * right >= 0:
             return None
-        if along <= 1e-8 and (closed or index > 0):
-            return None  # Previous edge owns the shared vertex.
-    return Hit(index, along, uncertainty, fraction, before, after, location)
+        if neighbor is not None:
+            if min(abs(left), abs(right)) <= support:
+                return None  # The uncertain path can pass the far tip of one arm.
+            joint = barrier.vertices[vertex]
+            at_joint = (dx * (joint.z - before.z) - dz * (joint.x - before.x)) / travel
+            slope = (right - at_joint) / neighbor.length
+            # Propagate a jamb's drawing margin along the connected boundary. At a
+            # corner the trajectory's support band can also reach down the other arm.
+            reach = projection_error - distance
+            if abs(slope) > 1e-10:
+                reach = max(reach, (math.copysign(support, slope) - at_joint) / slope)
+            opening_possible = reach >= neighbor.opening_clearance
+
+    location = barrier.classify(index, along, uncertainty, joined_vertex=joined_vertex)
+    if location is None:
+        return None
+    if joined_vertex is not None and (opening_possible or location["policy"] != "restricted"):
+        # Openings belong to their own wall. Do not name a neighbor's opening
+        # or claim a violation when either side of the join could allow passage.
+        location.update(policy="ambiguous", opening_id=None, opening_name=None, location_bin=None)
+    return Hit(
+        index, along, uncertainty, fraction, before, after, location, joined_vertex is not None
+    )
 
 
-def _crossings(trail, barrier, current):
+def _crossings(trail, barrier, current, joins):
     before = trail.last
     pending = trail.pending.pop(barrier.id, {})
     margin = max(before.radius, current.radius) + barrier.drawing_tolerance_m
@@ -191,7 +268,7 @@ def _crossings(trail, barrier, current):
         if abs(old) < 1e-10 and abs(new) < 1e-10:
             continue  # Ambiguous interval spent walking along the boundary.
         if old * new <= 0:
-            observed_hit = _hit(barrier, index, before, current, old, new)
+            observed_hit = _hit(barrier, index, before, current, old, new, joins)
             if observed_hit is not None:
                 previous.hit = observed_hit
             elif old != 0 and new != 0:
@@ -313,7 +390,7 @@ def _notice(category, barrier, policy):
     }
 
 
-def _pulse(packet, barrier, hit, direction, *, automatic_barriers):
+def _pulse(packet, barrier, hit, direction, *, automatic_barriers, joined_map_revision):
     previous, current = hit.before, hit.after
     point = {
         "x": previous.x + hit.fraction * (current.x - previous.x),
@@ -387,6 +464,8 @@ def _pulse(packet, barrier, hit, direction, *, automatic_barriers):
             if mapping.get(key) is not None
         },
     }
+    if joined_map_revision:
+        reference["map_revision"] = joined_map_revision
     base = {
         **{
             key: payload[key]
@@ -441,6 +520,7 @@ class LineCrossingRuntime(TransformOperatorRuntime):
         self.config = LineCrossingConfig.model_validate(config)
         self.dependencies = dependencies
         self.barriers = []
+        self.joins = {}
         self.snapshot = object()
         self.diagnostics = []
         self.map_revision = None
@@ -468,6 +548,7 @@ class LineCrossingRuntime(TransformOperatorRuntime):
         if snapshot is not self.snapshot:
             self.snapshot = snapshot
             if remote:
+                self.map_revision = self.config.prepared_map_revision
                 barriers = self.config.prepared_barriers or []
                 diagnostics = (
                     []
@@ -489,6 +570,7 @@ class LineCrossingRuntime(TransformOperatorRuntime):
                 barriers, diagnostics = [], ["barrier_capacity_exceeded"]
             revisions = {item.id: item.revision for item in barriers}
             if revisions != {item.id: item.revision for item in self.barriers}:
+                self.joins = _joined_ends(barriers)
                 for trail in self.trails.values():
                     trail.reset()
             self.barriers = barriers
@@ -585,7 +667,14 @@ class LineCrossingRuntime(TransformOperatorRuntime):
         pulses = []
         if trail.last is not None:
             for barrier in self.barriers:
-                for hit, direction in _crossings(trail, barrier, current):
+                for hit, direction in _crossings(trail, barrier, current, self.joins):
+                    # A panorama revision identifies the camera view, not the neighbor.
+                    # Bind a join-dependent event to the composition that supplied both arms.
+                    if hit.joined and (
+                        not self.map_revision
+                        or payload["mapping"].get("map_revision") not in (None, self.map_revision)
+                    ):
+                        continue
                     pulses.append(
                         tuple(
                             _pulse(
@@ -594,6 +683,7 @@ class LineCrossingRuntime(TransformOperatorRuntime):
                                 hit,
                                 direction,
                                 automatic_barriers=not self.config.element_ids,
+                                joined_map_revision=self.map_revision if hit.joined else None,
                             )
                         )
                     )

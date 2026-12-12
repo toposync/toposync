@@ -107,11 +107,8 @@ async def prepare_crossing_pipeline(
             config = {
                 **config,
                 "prepared_barriers": [item.model_dump(mode="json") for item in barriers],
+                "prepared_map_revision": composition_revision(composition) if composition else None,
             }
-            if operator == "camera.passage_exposure":
-                config["prepared_map_revision"] = (
-                    composition_revision(composition) if composition else None
-                )
         elif operator == "camera.camera_mapping":
             # Always strip execution-only values from an editable graph.
             if "prepared_composition_mapping" in config:

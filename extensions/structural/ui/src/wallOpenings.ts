@@ -64,6 +64,14 @@ export function openingDistanceForInput(meters: number): number {
   return Number(meters.toPrecision(15));
 }
 
+export function parseOpeningDistance(input: string, min: number, max: number): number | null {
+  const text = input.trim();
+  if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) return null;
+  const value = Number(text.replace(",", "."));
+  if (!Number.isFinite(value) || value < openingDistanceForInput(min) || value > openingDistanceForInput(max)) return null;
+  return Math.max(min, Math.min(max, value));
+}
+
 export function defaultWidthForKind(kind: OpeningChoice): number {
   if (kind === "gate") return 3.0;
   if (kind === "door") return 0.9;

@@ -64,6 +64,18 @@ Exemplos:
 
 Se o pipeline estiver ruidoso, melhore as áreas antes de adicionar mais lógica.
 
+## Observe cruzamentos em um fluxo {/* #line-crossing */}
+
+Depois do mapeamento da câmera e do rastreamento, adicione **Cruzamento de linha**. Escolha a composição e uma ou mais barreiras pelo nome. **Todas as barreiras automáticas** acompanha as alterações na composição. Selecione as categorias que o detector oferece, como pessoas, cães ou carros.
+
+Conecte a saída `out` a uma notificação para avisar sobre travessias restritas. Use `passages` para receber todas as passagens observadas, inclusive por portas e portões. Para compará-las com a rotina anterior, use **Passagem incomum** e conecte o tempo de observação qualificada à entrada `exposure`. Em **Histórico local de passagens**, você pode consultar o número de passagens e as horas observadas por câmera e composição.
+
+[Desenhe e nomeie as barreiras](add-walls-and-areas.mdx#mark-permitted-crossings)
+
+Para alimentar a entrada `exposure`, habilite a cobertura de passagens no operador de mapeamento da câmera. Ligue uma segunda saída desse mapeamento a **Cobertura de observação de passagens** antes do rastreamento. Selecione a mesma composição, barreiras e categorias nos dois ramos. Um quadro analisado e vazio conta como tempo de observação quando os dois lados da barreira estão visíveis. Uma barreira que se estende para fora do enquadramento pode registrar cruzamentos e continuar com zero horas comparáveis.
+
+O processador remoto usa a calibração salva na origem. Uma câmera panorâmica móvel também precisa da referência visual correspondente no processador. Quando a referência está ausente ou desatualizada, o fluxo indica que os cruzamentos dessa vista estão indisponíveis.
+
 ## Mantenha saídas modestas {/* #keep-outputs-modest */}
 
 Para o primeiro teste, escolha uma saída:

@@ -1,8 +1,13 @@
 export type WallOpeningKind = "opening" | "door" | "window";
 
+export type OpeningChoice = WallOpeningKind | "gate";
+
 export type WallOpening = {
   id: string;
   kind: WallOpeningKind;
+  passage_kind?: "gate";
+  name?: string;
+  drawing_tolerance_m?: number;
   center_m: number;
   width_m: number;
   y_min_m?: number;
@@ -14,6 +19,9 @@ export type WallOpening = {
 export type ResolvedWallOpening = {
   id: string;
   kind: WallOpeningKind;
+  passage_kind?: "gate";
+  name?: string;
+  drawing_tolerance_m?: number;
   center_m: number;
   width_m: number;
   start_m: number;
@@ -51,7 +59,8 @@ function isOpeningKind(value: unknown): value is WallOpeningKind {
   return value === "opening" || value === "door" || value === "window";
 }
 
-function defaultWidthForKind(kind: WallOpeningKind): number {
+export function defaultWidthForKind(kind: OpeningChoice): number {
+  if (kind === "gate") return 3.0;
   if (kind === "door") return 0.9;
   if (kind === "window") return 1.2;
   return 1.0;
@@ -86,6 +95,9 @@ function normalizeOpening(value: unknown): WallOpening | null {
   return {
     id: asNonEmptyString(record.id) ?? newWallOpeningId(),
     kind,
+    passage_kind: kind === "door" && record.passage_kind === "gate" ? "gate" : undefined,
+    name: typeof record.name === "string" ? record.name : undefined,
+    drawing_tolerance_m: typeof record.drawing_tolerance_m === "number" && Number.isFinite(record.drawing_tolerance_m) && record.drawing_tolerance_m >= 0 ? record.drawing_tolerance_m : undefined,
     center_m: asFiniteNumber(record.center_m, 0),
     width_m: width,
     y_min_m: asOptionalFiniteNumber(record.y_min_m),
@@ -120,18 +132,20 @@ export function defaultVerticalBand(kind: WallOpeningKind, wallHeight: number): 
 }
 
 export function createDefaultOpening(args: {
-  kind: WallOpeningKind;
+  kind: OpeningChoice;
   center_m: number;
   width_m: number;
 }): WallOpening {
   const width = Math.max(MIN_OPENING_WIDTH_M, args.width_m);
+  const kind = args.kind === "gate" ? "door" : args.kind;
   return {
     id: newWallOpeningId(),
-    kind: args.kind,
+    kind,
+    passage_kind: args.kind === "gate" ? "gate" : undefined,
     center_m: args.center_m,
     width_m: width,
-    color: defaultColorForKind(args.kind),
-    texture: defaultTextureForKind(args.kind),
+    color: args.kind === "gate" ? "#657484" : defaultColorForKind(kind),
+    texture: args.kind === "gate" ? "none" : defaultTextureForKind(kind),
   };
 }
 
@@ -179,6 +193,9 @@ export function resolveWallOpenings(openings: WallOpening[], wallLength: number,
     out.push({
       id: opening.id,
       kind: opening.kind,
+      passage_kind: opening.passage_kind,
+      name: opening.name,
+      drawing_tolerance_m: opening.drawing_tolerance_m,
       center_m: center,
       width_m: width,
       start_m: start,
@@ -201,6 +218,9 @@ export function openingsToProps(openings: WallOpening[]): Array<Record<string, u
       center_m: opening.center_m,
       width_m: opening.width_m,
     };
+    if (opening.kind === "door" && opening.passage_kind === "gate") out.passage_kind = "gate";
+    if (opening.name?.trim()) out.name = opening.name;
+    if (opening.drawing_tolerance_m !== undefined) out.drawing_tolerance_m = opening.drawing_tolerance_m;
     if (typeof opening.y_min_m === "number" && Number.isFinite(opening.y_min_m)) out.y_min_m = opening.y_min_m;
     if (typeof opening.y_max_m === "number" && Number.isFinite(opening.y_max_m)) out.y_max_m = opening.y_max_m;
     if (opening.color) out.color = opening.color;

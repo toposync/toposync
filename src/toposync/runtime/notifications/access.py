@@ -42,6 +42,8 @@ class NotificationAccess:
             scope = payload.get("access_scope")
             if not isinstance(scope, dict) or scope.get("complete") is not True:
                 return False
+            if scope.get("requires_composition_read"):
+                self.request.app.state.auth.authorize(context=context, action="core:compositions:read")
             cameras, areas = scope.get("camera_ids"), scope.get("area_ids")
             if not isinstance(cameras, list) or not cameras or not isinstance(areas, list):
                 return False

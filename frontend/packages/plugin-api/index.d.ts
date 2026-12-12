@@ -319,6 +319,10 @@ export type ElementType = {
   name: LocalizedString;
   description?: LocalizedString;
   layerGroup?: string;
+  /** Treat props.vertices as an open path in the composition editor. */
+  editorPath?: "open";
+  /** Maximum number of vertices the editor can insert through a midpoint handle. */
+  maxEditorVertices?: number;
   placeable?: boolean;
   defaultProps?: Record<string, unknown>;
   primaryAction?: (args: {
@@ -328,6 +332,10 @@ export type ElementType = {
   }) => Promise<boolean> | boolean;
   create3D?: (ctx: Scene3DContext, element: CompositionElement) => Element3DInstance;
   render2D?: (args: {
+    /** True on the editable composition canvas. Other map views can reuse this renderer. */
+    editing?: boolean;
+    /** True while this element is selected in the composition editor. */
+    selected?: boolean;
     ctx: CanvasRenderingContext2D;
     element: CompositionElement;
     elements: CompositionElement[];
@@ -773,8 +781,16 @@ export type NotificationHistoryAssistant = {
   }) => import("react").ReactNode;
 };
 
+/** A contextual contribution to an existing composition element editor. */
+export type ElementEditorPanel = {
+  id: string;
+  elementType: string;
+  render: (context: { compositionId: string; element: CompositionElement; elements: CompositionElement[] }) => import("react").ReactNode;
+};
+
 export type ToposyncHost = {
   registerElementType: (elementType: ElementType) => void;
+  registerElementEditorPanel?: (panel: ElementEditorPanel) => void;
   registerNotificationRenderer: (renderer: NotificationRenderer) => void;
   registerNotificationHistoryFilter?: (filter: NotificationHistoryFilter) => void;
   registerNotificationHistoryAssistant?: (assistant: NotificationHistoryAssistant) => void;

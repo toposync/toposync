@@ -13,11 +13,17 @@ import {
   AREA_ELEMENT_TYPE_ID,
   AREA_POLYGON_TOOL_ID,
   AREA_SQUARE_WITH_WALLS_TOOL_ID,
+  BOUNDARY_TOOL_ID,
+  BOUNDARY_ELEMENT_TYPE_ID,
+  MAX_BOUNDARY_VERTICES,
+  WALL_GATE_TOOL_ID,
   DEFAULT_WALL_COLOR,
   DEFAULT_WALL_WIDTH,
   WALL_ELEMENT_TYPE_ID,
   WALL_TOOL_ID,
 } from "./constants";
+import { distanceToPath, readBoundaryVertices } from "./boundaryGeometry";
+import { readWallOpenings, resolveWallOpenings, openingsToProps } from "./wallOpenings";
 import { distanceBetweenPoints } from "./geometry";
 import { parsePhysicalHeightInput, readPhysicalHeightMeters } from "./wallPhysicalHeight";
 import {
@@ -383,7 +389,10 @@ function createToolHarness(
       elements.push(element);
       return element.id;
     },
-    updateElement: () => undefined,
+    updateElement: (id, patch) => {
+      const element = elements.find(item => item.id === id);
+      if (element && patch.props) Object.assign(element.props, patch.props);
+    },
     removeElement: () => undefined,
     openEditor: () => undefined,
     closeEditor: () => undefined,
@@ -537,4 +546,61 @@ test("area polygon tool snaps authored vertices to existing wall nodes", () => {
   const vertices = area.props.vertices as PlanePoint[];
 
   assert.deepEqual(vertices[0], existingWall.props.b);
+});
+
+
+test("virtual boundaries preserve an open path, can finish with two points, and allow undo and cancellation", () => {
+  const { session, elements } = createToolHarness(BOUNDARY_TOOL_ID);
+  const down = (x: number, z: number) => session.onPointerEvent?.(pointer("down", { x, z }));
+  const key = (value: string) => session.onKeyDown?.({ key: value, preventDefault() {} } as KeyboardEvent);
+  down(0, 0);
+  down(3, 0);
+  key("Escape");
+  assert.equal(elements.length, 0);
+  down(1, 2);
+  down(3, 2);
+  down(3, 2);
+  down(4, 5);
+  key("Backspace");
+  key("Enter");
+  assert.equal(elements.length, 1);
+  assert.equal(elements[0].type, BOUNDARY_ELEMENT_TYPE_ID);
+  assert.deepEqual(elements[0].props.vertices, [{ x: 1, z: 2 }, { x: 3, z: 2 }]);
+  down(0, 0);
+  down(1, 0);
+  down(1, 1);
+  session.onPointerEvent?.(pointer("dblclick", { x: 1, z: 1 }));
+  const vertices = readBoundaryVertices(elements[1].props.vertices);
+  assert.equal(vertices.length, 3);
+  assert.equal(distanceToPath({ x: 0.5, z: 0.5 }, vertices), 0.5);
+  assert.equal(distanceToPath({ x: 1, z: 0.5 }, vertices), 0);
+  assert.deepEqual(readBoundaryVertices([{ x: 0, z: 0 }, { x: 0, z: 0 }, { x: 1, z: 1 }]), [{ x: 0, z: 0 }, { x: 1, z: 1 }]);
+  assert.deepEqual(readBoundaryVertices([{ x: 0, z: 0 }, { x: NaN, z: 8 }]), []);
+  assert.deepEqual(readBoundaryVertices(Array(MAX_BOUNDARY_VERTICES + 1).fill({ x: 0, z: 0 })), []);
+});
+
+test("gate tool uses a door-compatible subtype and preserves existing passage metadata", () => {
+  const existing = wall("front-wall", { x: 0, z: 0 }, { x: 10, z: 0 });
+  existing.props.openings = [{ id: "old-gate", kind: "door", passage_kind: "gate", center_m: 1, width_m: 1, name: "Old gate", drawing_tolerance_m: 0 }];
+  const { session } = createToolHarness(WALL_GATE_TOOL_ID, [existing]);
+  session.onPointerEvent?.(pointer("down", { x: 7, z: 0 }));
+  session.onPointerEvent?.(pointer("up", { x: 7, z: 0 }));
+  const openings = readWallOpenings(existing.props.openings);
+  assert.equal(openings.length, 2);
+  assert.equal(openings[1].kind, "door");
+  assert.equal(openings[1].passage_kind, "gate");
+  assert.equal(openings[1].width_m, 3);
+  assert.equal(openings[0].name, "Old gate");
+  assert.equal(openings[0].drawing_tolerance_m, 0);
+});
+
+test("structural editor resolves the same passage intervals and boundary segments as the camera service fixture", () => {
+  const fixture = require("../../../../tests/fixtures/structural_crossings.json");
+  const [physical, virtual] = fixture.composition.elements;
+  const openings = readWallOpenings(physical.props.openings);
+  const resolved = resolveWallOpenings(openings, distanceBetweenPoints(physical.props.a, physical.props.b), 3.2);
+  assert.deepEqual(resolved.filter(o => o.kind === "door").map(o => [o.start_m, o.end_m]), fixture.expected.wall_permitted_intervals_m);
+  assert.deepEqual(openingsToProps(openings), physical.props.openings);
+  const vertices = readBoundaryVertices(virtual.props.vertices);
+  assert.deepEqual(vertices.slice(1).map((end, i) => [vertices[i], end]), fixture.expected.boundary_segments);
 });

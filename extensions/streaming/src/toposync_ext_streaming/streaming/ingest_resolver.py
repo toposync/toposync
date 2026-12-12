@@ -33,6 +33,31 @@ from .mediamtx_config import MediaMTXPathAuth
 INTERNAL_CAMERA_INGEST_RESOLVE_PATH = "/api/streams/internal/camera-ingest/resolve"
 
 
+INGEST_BLOCKERS = {
+    "streaming_engine_disabled": "Streaming engine is disabled on the selected ingest centralizer.",
+    "camera_ingest_disabled": "Camera ingest is disabled in streaming settings.",
+}
+
+
+def ingest_blocker(settings, mode):
+    if mode != "direct":
+        if not settings.engine.enabled:
+            return "streaming_engine_disabled"
+        if not settings.camera_ingest.enabled:
+            return "camera_ingest_disabled"
+    return None
+
+
+def configured_ingest_blocker(*, configuration, camera_id, source_id):
+    context = resolve_camera_ingest_context(app_settings=configuration.settings, camera_id=camera_id, source_id=source_id)
+    if context is None:
+        return "source_unavailable"
+    settings = StreamingExtensionSettings.model_validate(normalize_streaming_settings(
+        configuration.settings.extensions.get(EXTENSION_ID)
+    ))
+    return ingest_blocker(settings, context[2].mode)
+
+
 class CameraIngestResolver:
     def __init__(
         self,
@@ -127,23 +152,12 @@ class CameraIngestResolver:
                 warnings=warnings,
             )
 
-        if not streaming_settings.engine.enabled:
+        blocker = ingest_blocker(streaming_settings, mode)
+        if blocker:
             return StreamingCameraIngestResolveResponse(
-                camera_id=cid,
-                source_id=resolved_source_id,
-                mode=mode,  # type: ignore[arg-type]
-                centralizer_server_id=target_server_id,
-                warnings=warnings,
-                blocking_errors=["Streaming engine is disabled on the selected ingest centralizer."],
-            )
-        if not streaming_settings.camera_ingest.enabled:
-            return StreamingCameraIngestResolveResponse(
-                camera_id=cid,
-                source_id=resolved_source_id,
-                mode=mode,  # type: ignore[arg-type]
-                centralizer_server_id=target_server_id,
-                warnings=warnings,
-                blocking_errors=["Camera ingest is disabled in streaming settings."],
+                camera_id=cid, source_id=resolved_source_id, mode=mode,
+                centralizer_server_id=target_server_id, warnings=warnings,
+                blocking_errors=[INGEST_BLOCKERS[blocker]],
             )
 
         if target_server_id != current_server_id:

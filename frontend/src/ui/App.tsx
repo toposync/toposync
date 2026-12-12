@@ -8,6 +8,7 @@ import type {
   CompositionElementPatch,
   EditorTool,
   ElementType,
+  ElementEditorPanel,
   FileDropHandler,
   Notification,
   NotificationRenderer,
@@ -272,7 +273,12 @@ function notificationMatchesFilter(notification: Notification, filter: Notificat
   const terms = normalize(filter.query).trim().split(/\s+/).filter(Boolean);
   const data = asRecord(asRecord(notification.payload).data);
   const source = asRecord(data.source);
-  const text = normalize([notification.title, notification.description, data.camera_name, data.area_label,
+  const translations = asRecord(asRecord(notification.payload).localized_text);
+  const translated = ["en", "pt-BR"].flatMap(locale => {
+    const copy = asRecord(translations[locale]);
+    return [copy.title, copy.description];
+  });
+  const text = normalize([notification.title, notification.description, ...translated, data.camera_name, data.area_label,
     source.source_name]
     .filter((value): value is string => typeof value === "string").join(" "));
   return terms.every((term) => text.includes(term));
@@ -447,6 +453,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   const [notificationsError, setNotificationsError] = useState(false);
   const [notificationDetailPanelsById, setNotificationDetailPanelsById] = useState<Record<string, NotificationDetailPanel>>({});
   const [notificationRenderersById, setNotificationRenderersById] = useState<Record<string, NotificationRenderer>>({});
+  const [elementEditorPanels, setElementEditorPanels] = useState<Record<string, ElementEditorPanel>>({});
   const [editorToolsById, setEditorToolsById] = useState<Record<string, EditorTool>>({});
   const [fileDropHandlers, setFileDropHandlers] = useState<FileDropHandler[]>([]);
   const [settingsPanelsById, setSettingsPanelsById] = useState<Record<string, SettingsPanel>>({});
@@ -763,6 +770,9 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
       },
       registerNotificationRenderer(renderer) {
         setNotificationRenderersById((prev) => ({ ...prev, [renderer.id]: renderer }));
+      },
+      registerElementEditorPanel(panel) {
+        setElementEditorPanels(previous => ({ ...previous, [panel.id]: panel }));
       },
       registerEditorTool(tool) {
         setEditorToolsById((prev) => ({ ...prev, [tool.id]: tool }));
@@ -2021,6 +2031,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         />
       ) : screen === "editor" ? (
         <CompositionEditorScreen
+          elementEditorPanels={Object.values(elementEditorPanels)}
           initialEditingElementId={editorReturnElementId}
           initialToolId={editorInitialToolId}
           initialEditingAction={editorInitialAction}

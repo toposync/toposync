@@ -147,6 +147,37 @@ def test_missing_background_is_declared_as_source_problem(pair):
     assert apply(target, package, plan).status_code == 200
 
 
+def test_crossing_elements_and_explicit_references_survive_package_reopen(pair):
+    from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
+    from toposync_ext_cameras.line_barriers import resolve_barriers
+
+    (_, origin, source), (_, destination, target) = pair
+    fixture = Path(__file__).parent / "fixtures" / "structural_crossings.json"
+    scene = Composition.model_validate(json.loads(fixture.read_text())["composition"])
+    asyncio.run(origin.set_active_composition(scene))
+    selected = [element.id for element in scene.elements]
+    graph = build_pipeline_graph_v2(
+        graph_uid="crossing",
+        nodes=[{
+            "id": "crossing", "operator": "camera.line_crossing",
+            "config": {"composition_id": scene.id, "element_ids": selected, "categories": ["dog"]},
+        }],
+        edges=[],
+    )
+    config = asyncio.run(origin.load())
+    config.pipelines.append(Pipeline(name="crossing", enabled=True, graph=graph))
+    asyncio.run(origin._persist_locked(config))
+    package = source.get(f"/api/compositions/{scene.id}/package?pipelines=crossing")
+    assert package.status_code == 200
+    plan = preview(target, package.content).json()
+    assert apply(target, package.content, plan).status_code == 200
+    restored = asyncio.run(ConfigStore(paths=destination.paths).load())
+    imported = next(item for item in restored.compositions if item.id == scene.id)
+    assert resolve_barriers(imported, selected) == resolve_barriers(scene, selected)
+    assert restored.pipelines[0].graph == graph
+    assert restored.pipelines[0].enabled is False
+
+
 def test_collision_and_revision_preserve_previous_data(pair):
     (_, _, source), (_, destination, target) = pair
     package = source.get("/api/compositions/laboratory/package").content

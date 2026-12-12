@@ -17,10 +17,12 @@ import {
   DEFAULT_POOL_DEPTH_METERS,
   DEFAULT_WALL_COLOR,
   DEFAULT_WALL_WIDTH,
+  MAX_WALL_OPENINGS,
   POOL_ELEMENT_TYPE_ID,
   POOL_POLYGON_TOOL_ID,
   POOL_SQUARE_TOOL_ID,
   WALL_DOOR_TOOL_ID,
+  WALL_GATE_TOOL_ID,
   WALL_ELEMENT_TYPE_ID,
   WALL_OPENING_TOOL_ID,
   WALL_TOOL_ID,
@@ -34,11 +36,13 @@ import {
 import { loadAreaFillColor, readNumber, readPlanePoint } from "../parsing";
 import {
   createDefaultOpening,
+  defaultWidthForKind,
   MIN_OPENING_WIDTH_M,
   openingsToProps,
   readWallOpenings,
-  type WallOpeningKind,
+  type OpeningChoice,
 } from "../wallOpenings";
+import { createBoundaryTool } from "./boundaryTool";
 import { findNearestWallEndpoint, findNearestWallNode } from "../wallGeometry";
 
 const TOOL_GROUP_STRUCTURE: NonNullable<EditorTool["group"]> = {
@@ -56,7 +60,9 @@ const TOOL_GROUP_AREAS: NonNullable<EditorTool["group"]> = {
 export function createStructuralTools(i18n: HostI18n): EditorTool[] {
   return [
     createWallTool(i18n),
+    createBoundaryTool(i18n, TOOL_GROUP_STRUCTURE),
     createWallOpeningTool(i18n, { kind: "door" }),
+    createWallOpeningTool(i18n, { kind: "gate" }),
     createWallOpeningTool(i18n, { kind: "window" }),
     createWallOpeningTool(i18n, { kind: "opening" }),
     createAreaRectangleTool(i18n, { withWalls: true }),
@@ -242,7 +248,7 @@ function pickWallTarget(
   return best;
 }
 
-function kindStyle(kind: WallOpeningKind): {
+function kindStyle(kind: OpeningChoice): {
   stroke: string;
   fill: string;
   dash: number[];
@@ -253,6 +259,13 @@ function kindStyle(kind: WallOpeningKind): {
   icon: string;
   order: number;
 } {
+  if (kind === "gate") {
+    return {
+      ...kindStyle("door"), labelKey: "ext.structural.tools.wall_gate", fallback: "Gate",
+      descriptionKey: "ext.structural.tools.wall_gate_desc", descriptionFallback: "Place a gate on a wall.",
+      order: 25,
+    };
+  }
   if (kind === "door") {
     return {
       stroke: rgbaFromHex("#fb923c", 0.92),
@@ -295,15 +308,12 @@ function kindStyle(kind: WallOpeningKind): {
 
 function createWallOpeningTool(
   i18n: HostI18n,
-  options: { kind: WallOpeningKind },
+  options: { kind: OpeningChoice },
 ): EditorTool {
   const style = kindStyle(options.kind);
-  const toolId =
-    options.kind === "door"
-      ? WALL_DOOR_TOOL_ID
-      : options.kind === "window"
-        ? WALL_WINDOW_TOOL_ID
-        : WALL_OPENING_TOOL_ID;
+  const toolId = {
+    door: WALL_DOOR_TOOL_ID, gate: WALL_GATE_TOOL_ID, window: WALL_WINDOW_TOOL_ID, opening: WALL_OPENING_TOOL_ID,
+  }[options.kind];
 
   return {
     id: toolId,
@@ -328,12 +338,6 @@ function createWallOpeningTool(
         dragStartScalar = null;
         dragCurrentScalar = null;
         dragSymmetric = false;
-      }
-
-      function defaultWidthForKind(kind: WallOpeningKind): number {
-        if (kind === "door") return 0.9;
-        if (kind === "window") return 1.2;
-        return 1.0;
       }
 
       function openingBand(
@@ -399,6 +403,10 @@ function createWallOpeningTool(
         const current = readWallOpenings(
           latest?.props.openings ?? dragWall.props.openings,
         );
+        if (current.length >= MAX_WALL_OPENINGS) {
+          toolContext.openEditor(dragWall.id);
+          return;
+        }
         const opening = createDefaultOpening({
           kind: options.kind,
           center_m: band.center,

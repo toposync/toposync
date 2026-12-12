@@ -1507,10 +1507,28 @@ async def _lifespan(app: FastAPI):
         principal = auth._principal_from_user(user)
         if purpose == "inspection" and principal.role != "owner":
             return False
+        context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False)
+        entry = app.state.pipeline_demands.outputs.get(key)
+        info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
+        if info.get("managed"):
+            if not info.get("sources") or (purpose == "automatic" and principal.role != "owner"):
+                return False
+            # Managed observations inherit access to the underlying physical space.
+            # Check again on every delivery, including manual consumers of this result.
+            try:
+                if info.get("composition_id"):
+                    auth.authorize(context=context, action="core:compositions:read")
+                for source in info["sources"]:
+                    auth.authorize(context=context, action="core:camera:read",
+                                   resource_type="core:camera", resource_selector=source["camera_id"])
+            except HTTPException as error:
+                if error.status_code in (401, 403):
+                    return False
+                raise
         purposes = ("read", "manual", "automatic", "player", "publication", "inspection") if purpose == "catalog" else (purpose,)
         for selected in purposes:
             try:
-                auth.authorize(context=AuthContext(principal=principal, mode=auth.mode, requires_setup=False),
+                auth.authorize(context=context,
                                action=f"core:pipeline_results:{selected}", resource_type="core:pipeline_result", resource_selector=key)
                 return True
             except HTTPException as error:
@@ -1600,7 +1618,9 @@ async def _lifespan(app: FastAPI):
 
     async def validate_pipeline_activation(pipeline: Pipeline, config: AppConfig) -> None:
         try:
-            catalog = [item for item in config.pipelines if item.name != pipeline.name] + [pipeline]
+            automatic = getattr(app.state, "automatic", None)
+            available = [*config.pipelines, *automatic.managed_pipelines] if automatic else config.pipelines
+            catalog = [item for item in available if item.name != pipeline.name] + [pipeline]
             compiled = pipeline_compiler.compile_many([pipeline], catalog=catalog).pipelines[0]
             bound_node = None
             if pipeline.graph.get("meta", {}).get("result_consumer"):

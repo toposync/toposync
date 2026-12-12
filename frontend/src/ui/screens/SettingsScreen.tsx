@@ -581,7 +581,7 @@ export function SettingsScreen({
             {panel.renderAutomaticSettings?.()}
           </details>
         ))}
-        <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />
+        <AutomaticScreen onOpenProcessingServers={() => requestExit("processing_servers")} operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />
       </>,
     };
     return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, viewEntry, ...otherExtEntries, extensionsEntry];

@@ -404,3 +404,31 @@ def test_config_store_preserves_explicit_group_events_stationary_setting(
     nodes_by_id = {node["id"]: node for node in nodes}
 
     assert nodes_by_id["group"]["config"]["include_stationary_members"] is False
+
+
+def test_runtime_consumers_share_resident_snapshot_and_see_committed_writes(tmp_path, monkeypatch):
+    async def run():
+        store = _create_store(tmp_path)
+        initial = await store.get_config()
+        probes = 0
+        original = store.load
+
+        async def count_probe():
+            nonlocal probes
+            probes += 1
+            return await original()
+
+        monkeypatch.setattr(store, "load", count_probe)
+        samples = await asyncio.gather(*(store.get_runtime_snapshot() for _ in range(64)))
+        assert all(item is initial for item in samples)
+        assert probes == 1
+        await store.create_pipeline(Pipeline(name="new", enabled=False, graph=_graph()))
+        probes_before = probes
+        current = await store.get_runtime_snapshot()
+        assert current is not initial and current.pipelines[-1].name == "new" and probes == probes_before
+        _external_append_pipeline(store.paths.config_path, "external")
+        assert await store.get_runtime_snapshot() is current
+        monkeypatch.setattr(store, "_runtime_next_probe", 0)
+        assert (await store.get_runtime_snapshot()).pipelines[-1].name == "external"
+
+    asyncio.run(run())

@@ -37,6 +37,7 @@ import { MainGeographicViewport } from "../geographic/MainGeographicViewport";
 import {
   notificationImageItems,
   notificationDescription,
+  notificationTitle,
   notificationPriority,
   notificationThumbnailUrl,
   renderNotificationSpatialStatus,
@@ -1497,7 +1498,7 @@ export function MainScreen({
               {activeNotification ? <>
                 <button type="button" className="geographicSelectionDetails" onClick={() => setIsNotificationDetailsOpen(true)}>
                   {selectedThumbnail && !failedNotificationImageUrls.has(selectedThumbnail.trim()) && <img src={selectedThumbnail} alt="" onError={() => setFailedNotificationImageUrls(previous => new Set([...previous, selectedThumbnail.trim()]))} />}
-                  <span><strong>{activeNotification.title}</strong><time>{formatDateTimeShort(locale, activeNotification.createdAt ?? activeNotification.updatedAt)}</time>
+                  <span><strong>{notificationTitle(activeNotification)}</strong><time>{formatDateTimeShort(locale, activeNotification.createdAt ?? activeNotification.updatedAt)}</time>
                     <small>{t(visibleNotifications.some(item => item.id === activeNotification.id) ? "core.map.selected_event" : "core.map.selected_outside_results")}</small></span>
                 </button>
                 {renderNotificationSpatialStatus(activeNotification)}
@@ -1560,7 +1561,7 @@ export function MainScreen({
               {visibleNotifications.map((n) => {
                 const renderer = notificationRenderers.find((r) => r.type === n.type);
                 const time = formatDateTimeShort(locale, n.createdAt ?? n.updatedAt);
-                const title = n.title;
+                const title = notificationTitle(n);
                 const priority = notificationPriority(n);
                 const priorityClass =
                   priority === "high" ? "isHigh" : priority === "low" ? "isLow" : "isMedium";
@@ -1790,7 +1791,7 @@ export function MainScreen({
       </Modal> : null}
 
       {isNotificationDetailsOpen && activeNotification?.type === "occurrences.activity" && <aside className="activityPlaybackDock" aria-label={t("core.ui.notifications.details.title", {}, "Notification details")} onKeyDown={event => { if (event.key === "Escape") closeNotificationDetails(); }}>
-        <div className="modalHeader"><strong>{activeNotification.title}</strong><button className="iconButton" type="button" autoFocus onClick={closeNotificationDetails} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button></div>
+        <div className="modalHeader"><strong>{notificationTitle(activeNotification)}</strong><button className="iconButton" type="button" autoFocus onClick={closeNotificationDetails} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button></div>
         <div className="modalBody">
           {activeNotificationRenderer?.renderDetails?.(activeNotification)}
           {activeNotificationExtensionDetails}
@@ -1806,7 +1807,7 @@ export function MainScreen({
         {activeNotification ? (
           <div className="notificationDetailsRoot">
             <div className="notificationDetailsHeader">
-              <div className="notificationDetailsTitle">{activeNotification.title}</div>
+              <div className="notificationDetailsTitle">{notificationTitle(activeNotification)}</div>
               {activeNotificationSubtitle ? <div className="notificationDetailsSubtitle">{activeNotificationSubtitle}</div> : null}
               {activeNotification.description ? <div className="notificationDetailsDescription">{notificationDescription(activeNotification)}</div> : null}
               {renderNotificationSpatialStatus(activeNotification, "header")}

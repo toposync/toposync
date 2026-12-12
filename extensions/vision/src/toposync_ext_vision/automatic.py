@@ -6,6 +6,23 @@ from .registry.manifests import build_default_model_registry
 
 
 def register_automatic_capabilities(services):
+    import asyncio
+    import time
+    from .pipelines.operators import _vision_model_diagnostics
+
+    check_detector = _vision_model_diagnostics("detection")
+    detector_cache = {}
+
+    async def detector_blocker(*, model_id):
+        cached = detector_cache.get(model_id)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+        diagnostics = await asyncio.to_thread(check_detector, {"model_id": model_id}, {})
+        reason = next((item.code for item in diagnostics if item.severity == "error"), None)
+        detector_cache[model_id] = (time.monotonic() + 3, reason)
+        return reason
+
+    services.register("vision.detector.config_blocker", detector_blocker)
     def catalog():
         entries = []
         models = build_default_model_registry()

@@ -1539,14 +1539,19 @@ class CamerasExtension(BaseExtension):
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
         from .audio_api import install_audio_routes, install_audio_clip_routes
         from .audio_pipeline import register_audio_operator
+        from .passage_exposure import register_passage_exposure
+        from .unusual_passage import install_passage_profiles, register_unusual_passage
         from .pipelines.visual_region import register_visual_region_operator
         from .pipelines.region_occurrence import register_region_occurrence_operator
         from .pipelines.frame_occurrence import register_frame_occurrence_operator
         from .automatic import register_automatic_planner
+        from .distributed_crossings import register_crossing_preparation
 
+        register_crossing_preparation(services, app)
         register_automatic_planner(services)
         install_audio_routes(app)
         install_audio_clip_routes(app)
+        install_passage_profiles(app, services)
         registry = getattr(app.state, "pipeline_operator_registry", None)
         if isinstance(registry, OperatorRegistry):
             register_camera_pipeline_operators(registry)
@@ -1554,6 +1559,8 @@ class CamerasExtension(BaseExtension):
             register_region_occurrence_operator(registry)
             register_frame_occurrence_operator(registry)
             register_audio_operator(registry)
+            register_unusual_passage(registry)
+            register_passage_exposure(registry)
             register_area_occurrence_operator(registry)
             register_recent_onvif_event_operator(registry)
 
@@ -5242,6 +5249,37 @@ class CamerasExtension(BaseExtension):
         live_panorama_service = register_live_panorama_routes(app, panorama_service, source_panorama_service)
         register_extension_shutdown_callback(app, live_panorama_service.shutdown)
         register_extension_shutdown_callback(app, source_panorama_service.shutdown)
+
+        @app.get("/api/cameras/passage-barriers")
+        async def passage_barriers(request: Request, composition_id: str) -> dict[str, Any]:
+            from .line_barriers import BARRIER_TYPES, resolve_barriers
+
+            _require_auth(request, action="core:compositions:read")
+            configuration = await _config_store(request).get_config()
+            composition = next((item for item in configuration.compositions if item.id == composition_id), None)
+            if composition is None:
+                raise HTTPException(status_code=404, detail="Unknown composition")
+            candidates = [element for element in composition.elements if element.type in BARRIER_TYPES]
+            barriers, _ = resolve_barriers(composition, [element.id for element in candidates])
+            available = {barrier.id for barrier in barriers}
+            elements = []
+            seen = set()
+            for element in candidates:
+                if element.id in seen:
+                    continue
+                seen.add(element.id)
+                openings = element.props.get("openings")
+                elements.append({
+                    "id": element.id, "name": element.name, "type": element.type,
+                    "automatic": element.props.get("crossing_automatic", True) is True,
+                    "available": element.id in available,
+                    "openings": [
+                        {"id": item["id"], "name": item["name"]}
+                        for item in openings if isinstance(item, dict)
+                        and isinstance(item.get("id"), str) and isinstance(item.get("name"), str)
+                    ] if isinstance(openings, list) else [],
+                })
+            return {"elements": elements}
 
         @app.get("/api/cameras/cameras/{camera_id}/contexts")
         async def camera_contexts(request: Request, camera_id: str) -> dict[str, Any]:

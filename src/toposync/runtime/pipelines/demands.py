@@ -61,6 +61,7 @@ class ResourceDemand:
     timer: asyncio.TimerHandle | None = None
     result_timer: asyncio.TimerHandle | None = None
     last_packet_id: str = ""
+    last_received_at: float | None = None
     consequence: dict | None = None
     enrichment: dict | None = None
     resources: list[weakref.ReferenceType] = field(default_factory=list)
@@ -76,12 +77,14 @@ class FlowResultBinding(BaseModel):
 def append_consequence(graph: dict, consequence: dict, *, source: str, enrichment: dict | None = None,
                        demand_id: str = "") -> dict:
     durable = consequence["operator"] == "core.record_occurrence"
+    preserve_events = durable or (consequence["operator"] == "core.notify"
+                                 and consequence["config"].get("dedupe_by_occurrence"))
     nodes = [*graph["nodes"], {"id": "consequence", **consequence}]
     edges = [*graph["edges"], {
         "from": {"node": source, "port": "out"}, "to": {"node": "consequence", "port": "in"},
         "maxsize": 16, "drop_policy": "drop_oldest",
         **({"queue": {"max_items": 16, "drop_policy": "block"}, "backpressure": {"mode": "block"},
-            "lifecycle": {"compact_updates": False}} if durable else {}),
+            "lifecycle": {"compact_updates": False}} if preserve_events else {}),
     }]
     if enrichment:
         if not durable or not consequence["config"].get("enrich"):
@@ -518,6 +521,19 @@ class ResourceDemandRegistry:
             return None
         metadata = {"frame": frame_reference(packet)}
         effect = demand.consequence or {}
+        if "notification_derivative" in packet.metadata:
+            metadata["notification_derivative"] = packet.metadata["notification_derivative"]
+        scope = packet.payload.get("access_scope")
+        if packet.metadata.get("requires_composition_read") or (
+            isinstance(scope, dict) and scope.get("requires_composition_read")
+        ):
+            metadata["requires_composition_read"] = True
+        if "composition_evidence" in packet.payload or "composition_evidence" in packet.metadata:
+            metadata["composition_evidence"] = packet.payload.get("composition_evidence", packet.metadata.get("composition_evidence"))
+        if effect.get("operator") == "core.notify":
+            metadata["notification_demand_id"] = identifier
+            if demand.request.purpose == "automatic" and effect["config"].get("dedupe_by_occurrence"):
+                metadata["notification_consumer"] = [demand.owner, demand.request.consumer_id, demand.request.result_key]
         observation = packet.payload.get("activity_observation")
         if effect.get("operator") == "core.record_occurrence" and isinstance(observation, dict):
             objective = effect.get("config", {}).get("objective_id")
@@ -636,7 +652,10 @@ class ConsumerChannel:
             self.channel.revoke()
             return ChannelGetResult(status=QueueOperationStatus.CANCELED)
         if result.status == QueueOperationStatus.ACCEPTED:
-            self.registry.demands[self.identifier].received += 1
+            demand = self.registry.demands[self.identifier]
+            demand.received += 1
+            if isinstance(result.item, Packet):
+                demand.last_received_at = result.item.created_at
         return result
 
 

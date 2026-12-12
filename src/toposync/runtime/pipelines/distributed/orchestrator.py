@@ -35,7 +35,7 @@ from ..observability import (
 )
 from ..runtime import BoundedChannel, DropPolicy
 from ..shared_runtime import PipelineBundleRuntime, SharedRuntimeBuildError
-from .plan import build_distributed_graphs, required_transport_capabilities
+from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .transport import HttpProcessingTransport, PROCESSING_READY_EVENT_TYPE
 from .stream_contract import PRIVATE_INBOX_MAX_ITEMS, ProcessingContinuityError
 
@@ -86,7 +86,9 @@ def _remote_config_payload(
     settings_payload: dict[str, Any],
     registry: OperatorRegistry | None = None,
 ) -> dict[str, Any]:
+    contracts = required_operator_configs(pipelines, registry) if registry else {}
     return {
+        **({"required_operator_configs": contracts} if contracts else {}),
         "required_capabilities": sorted(required_transport_capabilities(pipelines, registry))
         if registry
         else [],
@@ -294,7 +296,7 @@ class PipelinesOrchestrator:
         config = await self._config_store.get_config()
         if self._automatic is not None:
             await self._automatic.prepare_config(config)
-        pipelines = config.pipelines
+        pipelines = [*config.pipelines, *self._automatic.managed_pipelines] if self._automatic else config.pipelines
         servers = await self._config_store.list_processing_servers()
         settings = config.settings
         settings_payload = _processing_settings_payload(settings)
@@ -311,10 +313,27 @@ class PipelinesOrchestrator:
             await self._prune_revoked_local_demands()
             desired = [pipeline for pipeline in desired if not demands.pipeline_blocked(pipeline)]
             desired.extend(demands.pipelines())
+        services = self._runtime_deps_base.services
+        preparation_errors: dict[str, str] = {}
+        if services is not None:
+            providers = services.list_ids("pipelines.prepare_remote.")
+            if providers:
+                prepared = []
+                for pipeline in desired:
+                    if pipeline.processing_server_id != "local":
+                        try:
+                            for provider in providers:
+                                pipeline = await services.call(provider, pipeline=pipeline, configuration=config)
+                        except Exception:
+                            preparation_errors[pipeline.name] = "Remote geometry preparation unavailable"
+                            continue
+                    prepared.append(pipeline)
+                desired = prepared
         desired_sig = json.dumps(
             {
                 "pipelines": [p.model_dump(mode="json") for p in desired],
                 "servers": [s.model_dump(mode="json") for s in servers],
+                "preparation_errors": preparation_errors,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -333,7 +352,7 @@ class PipelinesOrchestrator:
         )
         if preflight_required:
             self._activation_retry_requested = False
-            activation_errors: dict[str, str] = {}
+            activation_errors: dict[str, str] = dict(preparation_errors)
             for pipeline in desired:
                 try:
                     await self._config_store.validate_pipeline_activation(pipeline, config=config)

@@ -8,6 +8,8 @@ from typing import Any, Awaitable, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from toposync.runtime.services import composition_evidence_current
+
 from .execution import (
     PipelineRuntimeDependencies,
     SinkRuntime,
@@ -270,7 +272,13 @@ class RemoteSourceRuntime(SourceOperatorRuntime):
         if not result.accepted or result.item is None:
             return None
         event = result.item
-        packet = _deserialize_packet(_as_dict(event.get("packet")))
+        serialized = _as_dict(event.get("packet"))
+        payload = _as_dict(serialized.get("payload"))
+        metadata = _as_dict(serialized.get("metadata"))
+        evidence_source = payload if "composition_evidence" in payload else metadata
+        if not await composition_evidence_current(self._dependencies.services, evidence_source):
+            return None
+        packet = _deserialize_packet(serialized)
         target = {
             "node_id": _as_str(event.get("target_node_id")).strip(),
             "port": _as_str(event.get("target_port")).strip() or "in",

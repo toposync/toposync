@@ -8,11 +8,12 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from toposync.runtime.automatic import AutomaticScope
+from toposync.runtime.automatic import AutomaticIntent, AutomaticScope
 from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
 
 from .pipelines.postprocess import (
     _camera_mapping_composition_status,
+    _control_point_set_matches_source_scope,
     _parse_mapping_control_point_sets_from_props,
     resolve_composition_area,
 )
@@ -36,6 +37,10 @@ class NativeObservation(BaseModel):
     categories: list[str] = Field(default_factory=list, max_length=32)
 
 
+LINE_OBSERVATION = "camera.line_protection"
+LINE_NOTICE = "camera.line_notice"
+
+
 class ObservationCondition(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     model_id: str = "rfdetr_det_medium"
@@ -47,9 +52,11 @@ class ObservationCondition(BaseModel):
     resource_parameters: dict = Field(default_factory=dict)
     schedule: dict | None = None
     native_observation: NativeObservation | None = None
+    learning_enabled: bool = True
+    behavioral_alerts_enabled: bool = False
 
 
-def resolve_sources(scope, configuration):
+def resolve_sources(scope, configuration, *, project_camera=False):
     settings = CamerasExtensionSettings.model_validate(
         configuration.settings.extensions.get("com.toposync.cameras", {})
     )
@@ -72,6 +79,8 @@ def resolve_sources(scope, configuration):
         }
         candidates = candidates or mapped
         candidates &= mapped
+    composition = next((item for item in configuration.compositions if item.id == scope.composition_id), None) if project_camera else None
+    spatial = bool(area or project_camera)
     selected = []
     for camera in settings.devices:
         if (
@@ -80,9 +89,15 @@ def resolve_sources(scope, configuration):
             or not camera.enabled
         ):
             continue
-        source = get_default_camera_source(
-            camera.model_dump(mode="json"), kind="video", enabled_only=True
-        )
+        if project_camera:
+            if composition is None:
+                continue
+            videos = sorted((source for source in camera.sources if source.enabled and source.kind == "video"),
+                            key=lambda source: (not source.is_default, source.role != "main", source.id))
+            chosen = next((video for video in videos if _supports_line_source(composition, camera.id, video)), None)
+            source = chosen.model_dump(mode="json") if chosen else None
+        else:
+            source = get_default_camera_source(camera.model_dump(mode="json"), kind="video", enabled_only=True)
         if source:
             selected.append(
                 {
@@ -91,20 +106,21 @@ def resolve_sources(scope, configuration):
                     "source_id": source["id"],
                     "source_name": source.get("name") or source["id"],
                     "clock_domain": camera.clock_domain,
-                    "coverage": "mapped_candidate" if area else "whole_frame",
+                    "coverage": "mapped_candidate" if spatial else "whole_frame",
                 }
             )
-    return selected, area, None if selected else "source_unavailable"
+    return selected, area, None if selected else ("mapping_required" if project_camera else "source_unavailable")
 
 
 def observation_preparations(*, intent, configuration):
-    sources, area, reason = resolve_sources(intent.scope, configuration)
+    sources, area, reason = resolve_sources(intent.scope, configuration, project_camera=intent.capability == LINE_OBSERVATION)
     selected = {source["camera_id"] for source in sources}
+    source_keys = {(item["camera_id"], item["source_id"]) for item in sources}
     settings = CamerasExtensionSettings.model_validate(configuration.settings.extensions.get("com.toposync.cameras", {}))
     locators = []
     for camera in settings.devices:
         for source in camera.sources:
-            if not any(item["camera_id"] == camera.id and item["source_id"] == source.id for item in sources):
+            if (camera.id, source.id) not in source_keys:
                 continue
             urls = [source.origin.rtsp_url]
             if camera.onvif:
@@ -124,7 +140,13 @@ def observation_preparations(*, intent, configuration):
         "area": area.model_dump(mode="json") if area else None,
         "mapping": mapping, "reason": reason, "locators": locators,
     }
-    preparation = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    preparation_input = value
+    if intent.capability == LINE_OBSERVATION:
+        preparation_input = {**value, "movable": [
+            (camera.id, source.id, source.origin.has_ptz) for camera in settings.devices for source in camera.sources
+            if (camera.id, source.id) in source_keys
+        ]}
+    preparation = hashlib.sha256(json.dumps(preparation_input, sort_keys=True).encode()).hexdigest()
     # Area filters have their own operator signatures; they do not own capture or tracking.
     value.pop("area")
     source_preparation = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
@@ -140,10 +162,13 @@ def validate_observation_preparation(*, intent, configuration, preparation):
 
 
 def plan_observation(*, intent, configuration):
+    crossing = intent.capability == LINE_OBSERVATION
+    if crossing and set(intent.condition) - {"learning_enabled", "behavioral_alerts_enabled"}:
+        raise ValueError("Unsupported managed observation setting")
     condition = ObservationCondition.model_validate(intent.condition)
-    sources, area, reason = resolve_sources(intent.scope, configuration)
+    sources, area, reason = resolve_sources(intent.scope, configuration, project_camera=intent.capability == LINE_OBSERVATION)
     limitations = ["continuous_full_frame_observation", "no_motion_gate"]
-    if area:
+    if area or crossing:
         limitations.append("mapping_is_not_a_coverage_certificate")
 
     def unavailable(reason):
@@ -156,6 +181,20 @@ def plan_observation(*, intent, configuration):
 
     if reason:
         return unavailable(reason)
+    if crossing:
+        if intent.scope.kind != "camera" or not intent.scope.composition_id:
+            return unavailable("mapping_required")
+        composition = next((item for item in configuration.compositions if item.id == intent.scope.composition_id), None)
+        if not composition or not _camera_mapping_composition_status(
+            composition=composition, camera_id=sources[0]["camera_id"]
+        )["has_mapping"]:
+            return unavailable("mapping_required")
+        from .line_barriers import resolve_barriers
+        barriers, _ = resolve_barriers(composition)
+        if not barriers:
+            return unavailable("no_barriers")
+        if len(barriers) > 512:
+            return unavailable("barrier_capacity")
     native = (
         condition.native_observation
         if condition.native_observation and condition.native_observation.enabled
@@ -352,7 +391,7 @@ def plan_observation(*, intent, configuration):
             tail = add(
                 prefix + "detail", "vision.pose_estimate", condition.resource_parameters, tail
             )
-        if area:
+        if area or crossing:
             tail = add(
                 prefix + "mapping",
                 "camera.camera_mapping",
@@ -360,6 +399,7 @@ def plan_observation(*, intent, configuration):
                     "camera_id": source["camera_id"],
                     "composition_id": intent.scope.composition_id,
                     "ptz_state_fetch": {"enabled": False},
+                    **({"qualify_passage_exposure": True} if crossing and condition.learning_enabled else {}),
                 },
                 tail,
             )
@@ -369,8 +409,8 @@ def plan_observation(*, intent, configuration):
             {
                 "tracker_id": "byte_world",
                 "pause_when_gate_closed": False,
-                "default_interval_seconds": 1 / frames_per_second,
-                "use_world_anchor": "auto" if area else "never",
+                "default_interval_seconds": 0.0 if crossing else 1 / frames_per_second,
+                "use_world_anchor": "auto" if area or crossing else "never",
             },
             tail,
         )
@@ -409,6 +449,36 @@ def plan_observation(*, intent, configuration):
             ]
         )
         tail = merged
+    if crossing:
+        crossing_config = {"composition_id": intent.scope.composition_id, "element_ids": [], "categories": ["person"]}
+        # Geometry is part of the production revision. A new wall changes the result,
+        # but it must not require authorizing the same camera or starting a second detector.
+        passage = add("crossing", "camera.line_crossing", {**crossing_config,
+            "prepared_barriers": [barrier.model_dump(mode="json") for barrier in barriers]}, tail)
+        context = add("passage_context", "camera.unusual_passage", {
+            "learning_enabled": condition.learning_enabled,
+            "behavioral_alerts_enabled": condition.behavioral_alerts_enabled,
+        }, passage, port="passages")
+        lossless = {passage, context, "camera_0_track"}
+        if condition.learning_enabled:
+            exposure = add("exposure", "camera.passage_exposure", crossing_config, "camera_0_mapping")
+            lossless.add(exposure)
+            edges.append({"from": {"node": exposure, "port": "out"}, "to": {"node": context, "port": "exposure"}})
+        tail = add("notifiable", "core.filter", {"expression": "payload.unusual_passage.should_notify == True"}, context)
+        for edge in edges:
+            if edge["from"]["node"] in lossless:
+                edge.update(queue={"max_items": 64, "drop_policy": "block"}, backpressure={"mode": "block"},
+                            lifecycle={"compact_updates": False})
+        preparation, source_preparation = observation_preparations(intent=intent, configuration=configuration)
+        graph = build_pipeline_graph_v2(graph_uid=intent.id, nodes=nodes, edges=edges, meta={"outputs": [{
+            "key": "automatic." + intent.id, "name": intent.name, "node_uid": tail,
+            "contract": {"type": "packet", "version": 1, "payload_keys": [
+                "access_scope", "subject", "camera_id", "source", "media", "frame_ts", "capture_evidence",
+                "mapping", "composition_evidence", "correlation_id", "line_crossing", "unusual_passage"], "artifacts": []},
+            "production_scope": "automatic-observation:" + source_preparation,
+            "state_owner": "automatic-observation", "state_partition": "source-or-place",
+        }]})
+        return {"graph": graph, "sources": sources, "preparation": preparation, "limitations": limitations}
     if associate:
         tail = add("association", "vision.associate_entities", association, tail)
     tail = add("categories", "core.category_gate", {"categories": condition.categories}, tail)
@@ -772,17 +842,107 @@ def observation_targets(*, configuration):
     return targets
 
 
+def line_capabilities():
+    return [
+        {"id": LINE_OBSERVATION, "kind": "observation", "managed_only": True,
+         "extension_id": "com.toposync.cameras", "scopes": ["camera"], "required_consents": [],
+         "title": {"en": "Protection from the composition", "pt-BR": "Proteção da composição"},
+         "operators": ["camera.source", "vision.detect", "camera.camera_mapping", "vision.track",
+                       "camera.line_crossing", "camera.passage_exposure", "camera.unusual_passage", "core.filter"],
+         "planner": "automatic.plan.camera_observation", "required_features": ["tracking"],
+         "diagnostics_provider": "automatic.diagnostics.camera_lines",
+         "managed_status_operator": "camera.unusual_passage",
+         "preparation_validator": "automatic.validate.camera_observation",
+         "fields": [
+             {"name": "learning_enabled", "type": "boolean", "default": True,
+              "title": {"en": "Learn passage patterns", "pt-BR": "Aprender hábitos de passagem"}},
+             {"name": "behavioral_alerts_enabled", "type": "boolean", "default": False,
+              "title": {"en": "Notify about unusual passages", "pt-BR": "Avisar sobre passagens incomuns"}},
+         ]},
+        {"id": LINE_NOTICE, "kind": "consequence", "managed_only": True, "extension_id": "com.toposync.cameras",
+         "title": {"en": "Platform notice", "pt-BR": "Aviso da plataforma"},
+         "operators": ["core.notify"], "required_consents": [], "planner": "automatic.plan.line_notice"},
+    ]
+
+
+def line_notice(*, consequence, configuration):
+    return {"operator": "core.notify", "config": {
+        "notification_type": "pipelines.event", "realtime": True, "priority": "medium",
+        "dedupe_by_occurrence": True, "dedupe_key_template": "{{subject.id}}",
+        "title": "{{payload.line_crossing.notice_title}}", "description": "{{payload.line_crossing.notice_description}}",
+        "include_payload_paths": ["line_crossing", "unusual_passage"],
+        "localized_text_path": "line_crossing.notice_translations",
+    }}
+
+
+def _supports_line_source(composition, camera_id, source):
+    calibrations = []
+    for element in composition.elements:
+        if element.props.get("camera_id") != camera_id:
+            continue
+        panorama = element.props.get("panorama_mapping")
+        if (isinstance(panorama, dict) and panorama.get("status") == "ready"
+                and panorama.get("source_id") == source.id and panorama.get("job_id")
+                and type(panorama.get("revision")) is int and panorama["revision"] > 0):
+            return True
+        calibrations.extend(item for item in _parse_mapping_control_point_sets_from_props(element.props)
+            if len(item.control_points) >= 4 and _control_point_set_matches_source_scope(
+                item, source_id=source.id, source_role=source.role, source_view_id=source.view_id
+            ))
+    # A movable lens with a legacy unbound homography can project the wrong scene precisely.
+    return bool(calibrations) and (not source.origin.has_ptz or all(
+        item.pose_reference is not None or item.requires_pose_evidence for item in calibrations
+    ))
+
+
+def managed_line_rules(*, configuration):
+    from .line_barriers import resolve_barriers
+
+    settings = CamerasExtensionSettings.model_validate(configuration.settings.extensions.get("com.toposync.cameras", {}))
+    names = {camera.id: camera.name or camera.id for camera in settings.devices}
+    rules = []
+    for composition in configuration.compositions:
+        barriers, _ = resolve_barriers(composition)
+        camera_ids = sorted({element.props["camera_id"] for element in composition.elements
+            if element.type == "com.toposync.cameras.camera" and isinstance(element.props.get("camera_id"), str)
+            and element.props["camera_id"]})
+        for camera_id in camera_ids or [""]:
+            fingerprint = hashlib.sha256(json.dumps([composition.id, camera_id]).encode()).hexdigest()[:40]
+            identifier = "managed_lines_" + fingerprint
+            entry = {"id": identifier, "name": composition.name + (" · " + names.get(camera_id, camera_id) if camera_id else ""), "capability": LINE_OBSERVATION,
+                     "summary": {"show_in_review": bool(barriers), "barrier_count": len(barriers), "composition_id": composition.id, "camera_id": camera_id},
+                     "reason": "no_barriers" if not barriers else "mapping_required", "sources": []}
+            rules.append(entry)
+            if not camera_id:
+                continue
+            scope = AutomaticScope(kind="camera", camera_ids=[camera_id], composition_id=composition.id)
+            sources, _, _ = resolve_sources(scope, configuration, project_camera=True)
+            entry["sources"] = sources
+            entry["volatile_preparation"] = bool(barriers and sources)
+            if not sources:
+                continue
+            intent = AutomaticIntent(id=identifier, name=(composition.name + " · " + sources[0]["camera_name"])[:160],
+                capability=LINE_OBSERVATION, scope=scope, consequence={"capability": LINE_NOTICE})
+            entry.update(preparation=observation_preparation(intent=intent, configuration=configuration),
+                         name=intent.name)
+            if barriers:
+                entry.update(intent=intent.model_dump(mode="json"), reason=None)
+    return rules
+
+
 def register_automatic_planner(services):
     async def current_mapping_available(*, intent, configuration):
-        if intent.scope.kind != "physical_area":
+        if intent.scope.kind != "physical_area" and intent.capability != LINE_OBSERVATION:
             return True
-        sources, _, _ = resolve_sources(intent.scope, configuration)
+        sources, _, _ = resolve_sources(intent.scope, configuration, project_camera=intent.capability == LINE_OBSERVATION)
         for source in sources:
             references = [element.props["panorama_mapping"]
                 for composition in configuration.compositions if composition.id == intent.scope.composition_id
                 for element in composition.elements
                 if element.props.get("camera_id") == source["camera_id"]
-                and element.props.get("panorama_mapping") is not None]
+                and element.props.get("panorama_mapping") is not None
+                and (intent.capability != LINE_OBSERVATION or isinstance(element.props["panorama_mapping"], dict)
+                     and element.props["panorama_mapping"].get("source_id") == source["source_id"])]
             if not references:
                 continue
             try:
@@ -809,6 +969,29 @@ def register_automatic_planner(services):
 
     async def plan(**kwargs):
         result = plan_observation(**kwargs)
+        intent = kwargs["intent"]
+        if result.get("graph") and intent.capability == LINE_OBSERVATION:
+            source = result["sources"][0]
+            blockers = []
+            if "streaming.ingest.config_blocker" in services.list_ids("streaming.ingest.config_blocker"):
+                issue = await services.call("streaming.ingest.config_blocker", configuration=kwargs["configuration"],
+                                            camera_id=source["camera_id"], source_id=source["source_id"])
+                if issue:
+                    blockers.append(issue)
+            model_id = ObservationCondition.model_validate(intent.condition).model_id
+            try:
+                issue = await services.call("vision.detector.config_blocker", model_id=model_id)
+            except KeyError:
+                issue = "vision_model_unresolved"
+            if issue:
+                blockers.append(issue)
+            if blockers:
+                result.pop("graph")
+                result.update(state="unavailable", reason=blockers[0], summary={
+                    "blocking_reasons": blockers, "model_id": model_id,
+                    **({"action": "processing_servers"} if issue else {}),
+                })
+                return result
         if result.get("graph") and not await current_mapping_available(**kwargs):
             result.pop("graph")
             result.update(state="unavailable", reason="source_preparation_changed")
@@ -840,6 +1023,32 @@ def register_automatic_planner(services):
                 result.update(state="unavailable", reason="native_source_qualification_required")
         return result
 
+    async def line_diagnostics(*, intents, configuration):
+        entries = []
+        for intent in intents:
+            status = await services.call("cameras.passage_history.status", composition_id=intent.scope.composition_id,
+                                         camera_id=intent.scope.camera_ids[0])
+            sources, _, _ = resolve_sources(intent.scope, configuration, project_camera=True)
+            if sources and "cameras.source_health.snapshot" in services.list_ids("cameras.source_health.snapshot"):
+                health = await services.call("cameras.source_health.snapshot", camera_id=intent.scope.camera_ids[0])
+                candidates = [record for record in health["sources"] if record.get("camera_source_id") == sources[0]["source_id"]]
+                latest = max(candidates, key=lambda record: record.get("last_seen_at_unix", 0), default={})
+                if latest.get("ingest_blocking_errors"):
+                    status["source_issue"] = "source_ingest_unavailable"
+                elif latest.get("status") in {"unreachable", "unauthorized", "error", "stale"}:
+                    status["source_issue"] = "source_offline"
+            entry = {"id": intent.id, "diagnostics": {"observation": status}}
+            if status.get("source_issue"):
+                entry.update(state="unavailable", reason=status["source_issue"])
+            elif status.get("observed") or status.get("recent_passage"):
+                entry.update(state="active", reason=None)
+            entries.append(entry)
+        return entries
+
+    services.register("automatic.diagnostics.camera_lines", line_diagnostics)
+    services.register("automatic.managed.camera_lines", managed_line_rules)
+    services.register("automatic.catalog.camera_lines", line_capabilities)
+    services.register("automatic.plan.line_notice", line_notice)
     services.register("automatic.plan.camera_observation", plan)
     services.register("automatic.validate.camera_observation", validate)
     services.register("automatic.sources.cameras", resolve_sources)

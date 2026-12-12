@@ -1,6 +1,11 @@
 import { StationaryObservationSummary, supportsStationaryObservation, stationaryObservationTranslations } from "./notifications/StationaryObservationSummary";
 import React from "react";
 import { AutomaticNativeObservationPanel, AutomaticObservationStatus } from "./pipelines/AutomaticNativeObservationPanel";
+import { LineCrossingPanel } from "./pipelines/LineCrossingPanel";
+import { AutomaticPassageProfile, UnusualPassagePanel } from "./pipelines/UnusualPassagePanel";
+import { WallPassageReviews } from "./pipelines/PassageGeometryReview";
+import { passageReviewTranslations } from "./pipelines/passageReviewTranslations";
+import { passageTranslations } from "./pipelines/passageTranslations";
 import { VisualRegionPanel, visualRegionTranslations } from "./pipelines/VisualRegionPanel";
 import {
   LivePanoramaSelectorContent,
@@ -24,6 +29,32 @@ export function activate(host: ToposyncHost): void {
     renderStatus: status => <AutomaticObservationStatus status={status} i18n={host.i18n} />,
     renderSummary: config => <p>{host.i18n.t(config.enabled === true ? "ext.cameras.automatic.native.qualified" : "ext.cameras.automatic.native.continuous")}{config.enabled === true && <><br />{host.i18n.t(config.fallback_to_video === true ? "ext.cameras.automatic.native.fallback" : "ext.cameras.automatic.native.no_fallback")}</>}</p>,
     render: props => props.purpose === "automatic" ? <AutomaticNativeObservationPanel {...props} /> : null });
+  host.i18n.registerTranslations(passageTranslations);
+  host.i18n.registerTranslations(passageReviewTranslations);
+  host.registerElementEditorPanel?.({
+    id: "com.toposync.cameras.passage-review", elementType: "com.toposync.structural.wall",
+    render: props => <WallPassageReviews {...props} i18n={host.i18n} />,
+  });
+  host.registerPipelineOperatorPanel({
+    id: "com.toposync.cameras.line-crossing", operatorId: "camera.line_crossing",
+    render: props => <LineCrossingPanel key={props.stepUid} {...props} />,
+  });
+  host.registerPipelineOperatorPanel({
+    id: "com.toposync.cameras.passage-exposure", operatorId: "camera.passage_exposure",
+    render: props => <LineCrossingPanel key={props.stepUid} {...props} />,
+  });
+  host.registerPipelineOperatorPanel({
+    id: "com.toposync.cameras.passage-mapping", operatorId: "camera.camera_mapping", placement: "after",
+    render: props => props.showAdvanced && <label className="formChoice"><input type="checkbox"
+      checked={props.config.qualify_passage_exposure === true}
+      onChange={event => props.updateConfig({ qualify_passage_exposure: event.target.checked })} />
+      {props.i18n.t("ext.cameras.passage.qualify")}</label>,
+  });
+  host.registerPipelineOperatorPanel({
+    id: "com.toposync.cameras.unusual-passage", operatorId: "camera.unusual_passage",
+    renderStatus: status => <AutomaticPassageProfile status={status} i18n={host.i18n} />,
+    render: props => <UnusualPassagePanel key={props.stepUid} {...props} />,
+  });
   host.i18n.registerTranslations(visualRegionTranslations);
   host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.panorama-region", operatorId: "camera.panorama_region",
     render: props => <VisualRegionPanel host={host} {...props} /> });

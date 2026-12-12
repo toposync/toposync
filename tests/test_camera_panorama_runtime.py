@@ -295,7 +295,7 @@ def test_active_service_failure_clears_coordinates_without_leaking_error_details
     _assert_unmapped(result, "panorama_unavailable")
 
 
-def _visual_runtime_case(*, localization_failure=None, mutate=None, change_packet=None):
+def _visual_runtime_case(*, localization_failure=None, mutate=None, change_packet=None, remote=False):
     import numpy as np
     from toposync.runtime.pipelines.runtime import Artifact
 
@@ -330,12 +330,23 @@ def _visual_runtime_case(*, localization_failure=None, mutate=None, change_packe
         return result
 
     services.register("cameras.panorama.localize_frame", localize)
-    runtime = CameraMappingRuntime({"composition_id": "yard"}, PipelineRuntimeDependencies(services=services))
+    config = {"composition_id": "yard"}
+    if remote:
+        from toposync_ext_cameras.distributed_crossings import _panorama_snapshot
+        config.update(camera_id="camera-one", prepared_composition_mapping={
+            "revision": "a" * 64,
+            "panorama": asyncio.run(_panorama_snapshot(services, "camera-one", "yard", {
+                "source_id": "wide", "job_id": job["id"], "revision": job["revision"],
+            })),
+        })
+    deps = PipelineRuntimeDependencies(services=services, processing_emit_projected_event=(lambda event: None) if remote else None)
+    runtime = CameraMappingRuntime(config, deps)
     return asyncio.run(runtime.process_packet(packet, None))[0], calls
 
 
-def test_visual_mapping_localizes_exact_frame_once_for_all_detections_without_numeric_pose():
-    result, calls = _visual_runtime_case()
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "remote-with-matching-reference"])
+def test_visual_mapping_localizes_exact_frame_once_for_all_detections_without_numeric_pose(remote):
+    result, calls = _visual_runtime_case(remote=remote)
     assert len(calls) == 1
     assert result.payload["mapping"]["pose_evidence"] == "visual_frame_rotation"
     assert result.payload["world"] == pytest.approx({"x": 3, "z": 0})

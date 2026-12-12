@@ -4,8 +4,10 @@ import type * as ThreeTypes from "three";
 import type { BoundsXZ, CompositionElement, CompositionElementPatch, ElementType, HostI18n, PlanePoint } from "@toposync/plugin-api";
 
 import { rgbaFromHex, shadeHex } from "../colors";
+import { drawDrawingTolerance } from "../boundaryGeometry";
+import { CrossingFields, ToleranceField } from "./CrossingFields";
 import { WallPhysicalHeightField } from "./WallPhysicalHeightField";
-import { DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, GROUND_Y, WALL_ELEMENT_TYPE_ID } from "../constants";
+import { DEFAULT_DRAWING_TOLERANCE_M, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, GROUND_Y, MAX_DRAWING_TOLERANCE_M, MAX_WALL_OPENINGS, WALL_ELEMENT_TYPE_ID } from "../constants";
 import { addPoints, distanceBetweenPoints, normalizePoint, perpendicularPoint, scalePoint, subtractPoints } from "../geometry";
 import { readNumber, readPlanePoint, readString } from "../parsing";
 import { getOpeningTexture, getWallTexture, readOpeningTextureId, readWallTextureId } from "../textures";
@@ -18,12 +20,14 @@ import {
   createDefaultOpening,
   defaultColorForKind,
   defaultTextureForKind,
+  defaultWidthForKind,
   MIN_OPENING_WIDTH_M,
   openingsToProps,
   readWallOpenings,
   resolveWallOpenings,
   type ResolvedWallOpening,
   type WallOpening,
+  type OpeningChoice,
   type WallOpeningKind,
 } from "../wallOpenings";
 
@@ -280,7 +284,8 @@ function clearMeshGroup(group: ThreeTypes.Group, disposeMaterials: boolean): voi
   }
 }
 
-function openingPreviewStyle(kind: WallOpeningKind): { fill: string; stroke: string; dash: number[] } {
+function openingPreviewStyle(kind: OpeningChoice): { fill: string; stroke: string; dash: number[] } {
+  if (kind === "gate") return { fill: "rgba(100,116,139,0.25)", stroke: "rgba(71,85,105,0.95)", dash: [3, 2] };
   if (kind === "door") return { fill: "rgba(251,146,60,0.20)", stroke: "rgba(251,146,60,0.92)", dash: [7, 4] };
   if (kind === "window") return { fill: "rgba(56,189,248,0.18)", stroke: "rgba(56,189,248,0.92)", dash: [5, 4] };
   return { fill: "rgba(251,191,36,0.12)", stroke: "rgba(251,191,36,0.92)", dash: [9, 5] };
@@ -384,13 +389,19 @@ function addDoorInsert(
   const panelWidth = opening.width_m - frameThickness * 2 - seam * 2;
   const panelHeight = openingHeight - frameThickness - seam;
   if (panelWidth > 0.08 && panelHeight > 0.2) {
-    const panelGeometry = new THREE.BoxGeometry(panelWidth, panelHeight, panelDepth);
-    const panel = new THREE.Mesh(panelGeometry, panelMaterial);
-    (panel.userData as any).__toposyncAllowPickWhenGhostWalls = true;
-    panel.position.set(opening.center_m, GROUND_Y + opening.y_min_m + panelHeight / 2, 0);
-    panel.castShadow = true;
-    panel.receiveShadow = true;
-    group.add(panel);
+    const gate = opening.passage_kind === "gate";
+    const count = gate ? Math.min(32, Math.max(2, Math.floor(panelWidth / 0.18))) : 1;
+    const spacing = panelWidth / count;
+    const panelGeometry = new THREE.BoxGeometry(gate ? Math.min(spacing * 0.35, frameThickness) : panelWidth, panelHeight, panelDepth);
+    for (let index = 0; index < count; index++) {
+      const panel = new THREE.Mesh(panelGeometry, panelMaterial);
+      (panel.userData as any).__toposyncAllowPickWhenGhostWalls = true;
+      const x = opening.center_m - panelWidth / 2 + spacing * (index + 0.5);
+      panel.position.set(x, GROUND_Y + opening.y_min_m + panelHeight / 2, 0);
+      panel.castShadow = true;
+      panel.receiveShadow = true;
+      group.add(panel);
+    }
   } else {
     panelMaterial.dispose();
   }
@@ -549,7 +560,7 @@ export function createWallElementType(i18n: HostI18n): ElementType {
             const centerA = pointAtDistance(startPoint, direction, opening.start_m + opening.width_m * 0.18);
             const centerB = pointAtDistance(startPoint, direction, opening.end_m - opening.width_m * 0.18);
             return (
-              <g key={opening.id} className={`mainVector2dWallOpening mainVector2dWallOpening-${opening.kind}`}>
+              <g key={opening.id} className={`mainVector2dWallOpening mainVector2dWallOpening-${opening.passage_kind ?? opening.kind}`}>
                 <polygon
                   points={svgPoints([p0, p1, p2, p3])}
                   fill={style.fill}
@@ -753,7 +764,7 @@ export function createWallElementType(i18n: HostI18n): ElementType {
         },
       };
     },
-    render2D: ({ ctx: canvasContext, element, elements, viewport }) => {
+    render2D: ({ ctx: canvasContext, element, elements, viewport, editing, selected }) => {
       const footprint = getWallFootprint(element, elements);
       const startPoint = readPlanePoint(element.props.a, { x: element.position.x, z: element.position.z });
       const endPoint = readPlanePoint(element.props.b, { x: element.position.x + 1, z: element.position.z });
@@ -770,6 +781,21 @@ export function createWallElementType(i18n: HostI18n): ElementType {
 
       canvasContext.save();
       canvasContext.lineJoin = "miter";
+      if (editing && selected) {
+        drawDrawingTolerance(canvasContext, viewport, [startPoint, endPoint], element.props.drawing_tolerance_m);
+        for (const opening of openings.filter(item => item.kind === "door")) {
+          // Show position uncertainty at both jambs without changing the physical cutout.
+          const tolerance = opening.drawing_tolerance_m ?? readNumber(element.props.drawing_tolerance_m, DEFAULT_DRAWING_TOLERANCE_M);
+          if (tolerance <= 0 || tolerance > MAX_DRAWING_TOLERANCE_M) continue;
+          canvasContext.fillStyle = "rgba(37,99,235,0.32)";
+          for (const distance of [opening.start_m, opening.end_m]) {
+            const point = viewport.worldToScreen(pointAtDistance(startPoint, direction, distance));
+            canvasContext.beginPath();
+            canvasContext.arc(point.x, point.y, tolerance * viewport.scale, 0, 2 * Math.PI);
+            canvasContext.fill();
+          }
+        }
+      }
 
       for (const interval of solids) {
         const halfWidth = Math.max(widthWorld / 2, 0.02);
@@ -799,7 +825,7 @@ export function createWallElementType(i18n: HostI18n): ElementType {
         const p1 = viewport.worldToScreen(addPoints(e, scalePoint(normal, openingHalfThickness)));
         const p2 = viewport.worldToScreen(addPoints(e, scalePoint(normal, -openingHalfThickness)));
         const p3 = viewport.worldToScreen(addPoints(s, scalePoint(normal, -openingHalfThickness)));
-        const style = openingPreviewStyle(opening.kind);
+        const style = openingPreviewStyle(opening.passage_kind ?? opening.kind);
 
         canvasContext.beginPath();
         canvasContext.moveTo(p0.x, p0.y);
@@ -885,8 +911,9 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
     saveOpenings(openings.filter((opening) => opening.id !== openingId));
   }
 
-  function addOpening(kind: WallOpeningKind): void {
-    const defaultWidth = kind === "door" ? 0.9 : kind === "window" ? 1.2 : 1.0;
+  function addOpening(kind: OpeningChoice): void {
+    if (openings.length >= MAX_WALL_OPENINGS) return;
+    const defaultWidth = defaultWidthForKind(kind);
     const safeLength = Math.max(0, wallLengthMeters);
     const minWidth = Math.min(MIN_OPENING_WIDTH_M, safeLength);
     const width = clamp(defaultWidth, minWidth, safeLength);
@@ -911,6 +938,8 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
       </div>
 
       <div className="sectionDivider" />
+
+      <CrossingFields element={element} update={update} i18n={i18n} />
 
       <div className="rowWrap">
         <div className="field" style={{ flex: 1, minWidth: 160 }}>
@@ -953,9 +982,10 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
       <div className="rowWrap" style={{ alignItems: "center", justifyContent: "space-between" }}>
         <div className="label">{t("ext.structural.editor.openings")}</div>
         <div className="rowWrap" style={{ gap: 8 }}>
-          <button className="chipButton" type="button" onClick={() => addOpening("opening")}>+ {t("ext.structural.tools.wall_opening")}</button>
-          <button className="chipButton" type="button" onClick={() => addOpening("door")}>+ {t("ext.structural.tools.wall_door")}</button>
-          <button className="chipButton" type="button" onClick={() => addOpening("window")}>+ {t("ext.structural.tools.wall_window")}</button>
+          <button className="chipButton" type="button" disabled={openings.length >= MAX_WALL_OPENINGS} onClick={() => addOpening("opening")}>+ {t("ext.structural.tools.wall_opening")}</button>
+          <button className="chipButton" type="button" disabled={openings.length >= MAX_WALL_OPENINGS} onClick={() => addOpening("door")}>+ {t("ext.structural.tools.wall_door")}</button>
+          <button className="chipButton" type="button" disabled={openings.length >= MAX_WALL_OPENINGS} onClick={() => addOpening("gate")}>+ {t("ext.structural.tools.wall_gate")}</button>
+          <button className="chipButton" type="button" disabled={openings.length >= MAX_WALL_OPENINGS} onClick={() => addOpening("window")}>+ {t("ext.structural.tools.wall_window")}</button>
         </div>
       </div>
 
@@ -963,6 +993,7 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
 
       {sortedOpenings.map((opening) => {
         const kind = opening.kind;
+        const choice = opening.passage_kind === "gate" ? "gate" : kind;
         const openingTexture = readOpeningTextureForKind(kind, opening.texture);
         const openingColor = opening.color ?? defaultColorForKind(kind) ?? "#8f806a";
         const resolved = resolvedOpeningsById.get(opening.id) ?? null;
@@ -985,7 +1016,7 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
         return (
           <div className="card" key={opening.id} style={{ marginTop: 10 }}>
             <div className="cardHeaderRow">
-              <div className="cardTitle">{t(`ext.structural.editor.kind.${kind}`)}</div>
+              <div className="cardTitle">{t(`ext.structural.editor.kind.${choice}`)}</div>
               <div className="cardMeta">{numberFormatter.format(widthValue)} m</div>
             </div>
             {heightLabel ? <div className="cardMeta" style={{ marginTop: 6 }}>{heightLabel}</div> : null}
@@ -995,10 +1026,11 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
                 <div className="label">{t("ext.structural.editor.opening_kind")}</div>
                 <select
                   className="input"
-                  value={kind}
+                  value={choice}
                   onChange={(e) => {
-                    const nextKind = readOpeningKind(e.target.value, kind);
-                    const nextPatch: Partial<WallOpening> = { kind: nextKind };
+                    const gate = e.target.value === "gate";
+                    const nextKind = gate ? "door" : readOpeningKind(e.target.value, kind);
+                    const nextPatch: Partial<WallOpening> = { kind: nextKind, passage_kind: gate ? "gate" : undefined };
                     if (!opening.color && defaultColorForKind(nextKind)) nextPatch.color = defaultColorForKind(nextKind);
                     if (!opening.texture || opening.texture === defaultTextureForKind(kind)) {
                       nextPatch.texture = defaultTextureForKind(nextKind);
@@ -1008,6 +1040,7 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
                 >
                   <option value="opening">{t("ext.structural.editor.kind.opening")}</option>
                   <option value="door">{t("ext.structural.editor.kind.door")}</option>
+                  <option value="gate">{t("ext.structural.editor.kind.gate")}</option>
                   <option value="window">{t("ext.structural.editor.kind.window")}</option>
                 </select>
               </div>
@@ -1055,6 +1088,16 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
               </div>
             </div>
 
+            {kind === "door" && <>
+              <label className="field">
+                <span className="label">{t("ext.structural.crossing.access_name")}</span>
+                <input className="input" value={opening.name ?? ""}
+                  onChange={event => patchOpening(opening.id, { name: event.target.value })} />
+              </label>
+              <ToleranceField value={opening.drawing_tolerance_m} i18n={i18n}
+                inherited={readNumber(element.props.drawing_tolerance_m, DEFAULT_DRAWING_TOLERANCE_M)}
+                onChange={value => patchOpening(opening.id, { drawing_tolerance_m: value ?? undefined })} />
+            </>}
             {kind !== "opening" ? (
               <div className="rowWrap">
                 <div className="field" style={{ flex: 1, minWidth: 120 }}>

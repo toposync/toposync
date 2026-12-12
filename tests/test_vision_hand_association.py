@@ -117,3 +117,17 @@ def test_missing_hand_wrist_degenerate_forearm_and_empty_input():
 def test_invalid_image_size_fails_explicitly(size):
     with pytest.raises(ValueError, match='size'):
         associate([body()], [hand()], image_size=size)
+
+
+@pytest.mark.parametrize("visibility,tip_y", [("outside_image", .12), ("occluded", .12), ("unknown", -.01)])
+def test_open_palm_needs_three_fingers_inside_the_observed_image(visibility, tip_y):
+    palm = hand()
+    positions = {"wrist": (.5, .5)}
+    for x, finger in enumerate(("index", "middle", "ring")):
+        for i, part in enumerate(("mcp", "pip", "dip", "tip")):
+            positions[f"{finger}_{part}"] = (.45 + x * .05, .3 - i * .06)
+    points = tuple(replace(p, position=positions.get(p.name)) for p in palm.landmarks)
+    assert replace(palm, landmarks=points).open_palm_angle((1001, 1001)) == pytest.approx(0)
+    lost = tuple(replace(p, visibility=visibility, position=(.45, tip_y))
+                 if p.name == "index_tip" else p for p in points)
+    assert replace(palm, landmarks=lost).open_palm_angle((1001, 1001)) is None

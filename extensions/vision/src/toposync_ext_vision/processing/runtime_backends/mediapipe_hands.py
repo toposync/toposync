@@ -14,6 +14,7 @@ import math
 
 import numpy as np
 
+from ..hand_association import hand_landmark_pixels
 from ..pose_landmarks import PoseLandmark
 from .mediapipe_palms import decode_palms, prepare_palm_input
 from .onnxruntime_backend import _OnnxRuntimeSessionBackend
@@ -132,8 +133,9 @@ class HandObservation:
 
     def open_palm_angle(self, size):
         """Orientation clockwise from image up, only for a resolved open palm."""
-        points = {p.name: tuple(v * (n - 1) for v, n in zip(p.position, size, strict=True))
-                  for p in self.landmarks if p.position is not None and not p.invalid_reason}
+        scale = size[0] - 1, size[1] - 1
+        points = {p.name: xy for p in self.landmarks
+                  if (xy := hand_landmark_pixels(p, scale)) is not None}
         if "wrist" not in points or "middle_mcp" not in points:
             return None
         x, y = (b - a for a, b in zip(points["wrist"], points["middle_mcp"], strict=True))

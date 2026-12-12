@@ -24,7 +24,7 @@ class HandAssignment:
     distance_forearm_lengths: float | None = None
 
 
-def _position(point, scale):
+def hand_landmark_pixels(point, scale):
     if (point is None or point.position is None or point.invalid_reason
             or point.provenance != 'image_estimate'
             or point.visibility in ('occluded', 'outside_image')
@@ -68,7 +68,7 @@ the containing pose retains ownership of any subsequent temporal identity.
             if any(p is None or p.model_score is None or p.model_score < minimum_body_score
                    or (p.model_score > 1 and not raw_score) for p in pair):
                 continue
-            elbow, wrist = (_position(p, scale) for p in pair)
+            elbow, wrist = (hand_landmark_pixels(p, scale) for p in pair)
             if elbow is None or wrist is None:
                 continue
             length = hypot(elbow[0] - wrist[0], elbow[1] - wrist[1])
@@ -81,7 +81,7 @@ the containing pose retains ownership of any subsequent temporal identity.
         points = {p.name: p for p in hand.landmarks}
         if len(points) != len(hand.landmarks):
             continue
-        position = _position(points.get('wrist'), scale)
+        position = hand_landmark_pixels(points.get('wrist'), scale)
         if position is None:
             continue
         for wrist_index, (_, _, reference, wrist, length) in enumerate(wrists):

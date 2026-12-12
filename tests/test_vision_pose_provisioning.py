@@ -31,7 +31,8 @@ from toposync_ext_vision.registry.recommendations import (
 
 
 def _model(
-    path: Path, *, input_shape=None, output_shape=None, output_dtype=None, input_name="input_1", landmark_x=128
+    path: Path, *, input_shape=None, output_shape=None, output_dtype=None, input_name="input_1", landmark_x=128,
+    wrist_logits=None,
 ) -> Path:
     import onnx
     from onnx import TensorProto, helper
@@ -50,6 +51,8 @@ def _model(
             points = values.reshape(39, 5)
             points[:, 0] = landmark_x
             points[:, 1] = 128
+            if wrist_logits is not None:
+                points[15:17, 3:5] = wrist_logits
         values = values.flatten().tolist()
         constant = helper.make_tensor(f"constant_{name}", dtype, dimensions, values)
         nodes.append(helper.make_node("Constant", inputs=[], outputs=[name], value=constant))
@@ -302,6 +305,25 @@ def test_backend_retains_actor_reference_without_claiming_observation(tmp_path):
     assert poses[0].metadata["source_detection_index"] == 4
     assert all(point.visibility == "unknown" for point in poses[0].landmarks)
     assert not poses[0].metadata["relative_landmarks_3d"]["metric_calibrated"]
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf])
+def test_mediapipe_requires_finite_visibility_and_presence_for_joint_score(tmp_path, invalid):
+    path = _model(tmp_path / "pose.onnx", wrist_logits=[(invalid, 0), (0, invalid)])
+    backend = build_pose_backend(_manifest(path))
+    detection = DetectionObject(
+        label="person", label_id=0, score=0.9, bbox01=(0.1, 0.1, 0.9, 0.9), model_id="fixture",
+    )
+    pose, = backend.estimate_pose(np.zeros((100, 100, 3), dtype=np.uint8), detections=[detection])
+
+    assert pose.metadata["visibility_scores"][15:17] == [None, 0.5]
+    assert pose.metadata["presence_scores"][15:17] == [0.5, None]
+    for index in (15, 16):
+        assert pose.landmarks[index].position is not None
+        assert pose.landmarks[index].model_score is None
+        assert pose.keypoints[index][2] == 0.0
+    assert pose.landmarks[14].model_score == pytest.approx(1 / (1 + np.exp(-0.9)))
+    json.dumps([pose.metadata, pose.keypoints, [p.to_dict() for p in pose.landmarks]], allow_nan=False)
 
 
 @pytest.mark.parametrize("landmark_x,expected", [(128, 1), (64, 0)])

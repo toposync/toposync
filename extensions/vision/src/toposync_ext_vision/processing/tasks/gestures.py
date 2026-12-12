@@ -537,6 +537,9 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             "nose", (shoulders[0] + up[0] * scale * 0.5, shoulders[1] + up[1] * scale * 0.5)
         )
         raised = {}
+        entering = set()
+        maintained = set()
+        retaining_both = self._can_retain_episode(actor, "both_hands_raised", timestamp)
         candidates = set()
         unknown = set()
         side_evidence = {}
@@ -564,18 +567,21 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             side_evidence[side] = {"status": "available", "reason": "evaluated"}
             straight = _dot(upper, forearm) / (upper_length * forearm_length)
             height = _dot(reach, up) / scale
-            retained = f"hand_raised:{side}" not in actor.interrupted_gestures and any(
-                self._can_retain_episode(actor, key, timestamp)
-                for key in (f"hand_raised:{side}", "both_hands_raised")
-            )
+            single = f"hand_raised:{side}"
+            retaining_single = self._can_retain_episode(actor, single, timestamp)
+            retained = single not in actor.interrupted_gestures and (retaining_both or retaining_single)
+            above_head = height > 0.4 and _dot(_subtract(wrist, head), up) > 0
             raised[side] = (
-                height > (0.25 if retained else 0.4)
-                and (retained or _dot(_subtract(wrist, head), up) > 0)
+                (above_head or (retained and height > 0.25))
                 and _dot(forearm, up) / scale > 0.15
                 and _length(_subtract(wrist, head)) / scale > 0.3
                 and _length(reach) / scale > 0.65
             )
             if raised[side]:
+                if above_head:
+                    entering.add(single)
+                if retaining_single:
+                    maintained.add(single)
                 # After occlusion the entry threshold must be met again, even
                 # while an earlier bilateral episode remains in release grace.
                 actor.interrupted_gestures.discard(f"hand_raised:{side}")
@@ -635,13 +641,19 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 and abs(height) < 0.5
             ):
                 candidates.add(f"pointing_candidate:{side}")
-        if all(value is True for value in raised.values()):
+        # During release grace both sides can still have an episode. Only the
+        # latest can be maintained without a fresh entry above the head.
+        if len(maintained) > 1:
+            maintained = {max(maintained, key=lambda key: actor.gestures[key].started_at)}
+        if len(entering) == 2 or (retaining_both and all(raised.values())):
             candidates.add("both_hands_raised")
+            if not retaining_both:
+                candidates.update(maintained)
         else:
-            candidates.update(f"hand_raised:{side}" for side in raised if raised[side])
+            candidates.update(entering or maintained)
             # An observed lowered hand rules out both raised; an unavailable
             # hand does not. Unilateral positives say nothing about the other arm.
-            if not any(value is False for value in raised.values()):
+            if None in raised.values() and False not in raised.values():
                 unknown.add("both_hands_raised")
         return candidates, unknown, side_evidence
 
@@ -705,8 +717,16 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         outputs = []
         actor.interrupted_gestures.update(unknown)
         actor.interrupted_gestures.difference_update(candidates)
-        for name in sorted(set(actor.gestures) | candidates):
+        # Resolve the bilateral dwell before deciding whether it replaces a raised hand.
+        names = set(actor.gestures) | candidates
+        for name in sorted(names, key=lambda key: (key != "both_hands_raised", key)):
             gesture = actor.gestures.setdefault(name, _Gesture())
+            replaced = (
+                name.startswith("hand_raised:") and "both_hands_raised" in candidates
+                and bool(actor.gestures["both_hands_raised"].event_id)
+            )
+            if replaced:
+                candidates.discard(name)
             if name not in candidates:
                 gesture.candidate_since = None
                 gesture.loss_has_unknown = gesture.loss_has_unknown or name in unknown
@@ -717,16 +737,18 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             if (
                 gesture.event_id
                 and gesture.losing_since is not None
-                and timestamp - gesture.losing_since >= self._config.release_seconds - 1e-9
+                and (replaced or timestamp - gesture.losing_since >= self._config.release_seconds - 1e-9)
             ):
                 if self._config.output_mode == "events":
-                    outputs.append(
-                        self._event(
-                            actor, name, gesture, Lifecycle.CLOSE,
-                            "evidence_unavailable" if gesture.loss_has_unknown else "evidence_lost",
-                            timestamp,
-                        )
+                    reason = "evidence_unavailable" if gesture.loss_has_unknown else "evidence_lost"
+                    closed = self._event(
+                        actor, name, gesture, Lifecycle.CLOSE,
+                        "superseded_by_both_hands" if replaced else reason, timestamp,
                     )
+                    if replaced:
+                        outputs.insert(0, closed)
+                    else:
+                        outputs.append(closed)
                 if name in actor.episodes:
                     actor.episodes[name]["ended_at"] = timestamp
                 gesture.event_id = ""

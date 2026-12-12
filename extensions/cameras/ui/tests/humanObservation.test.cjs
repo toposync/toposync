@@ -1192,6 +1192,11 @@ test("episodes 30 seconds apart keep their source positions, duration, and autho
   assert.match(detail(), /0:08\.000.*0:10\.000/);
   assert.match(detail(), /0:38\.000.*0:40\.000/);
   assert.match(row(), /Last confirmed gesture · Hand raised/);
+  const reordered = structuredClone(input);
+  const copy = reordered.payload.data.historical_evidence.vision.gestures.episode_history.episodes;
+  copy[0].confirmation_order = 2;
+  copy[1].confirmation_order = 1;
+  assert.match(renderToStaticMarkup(gestureRenderer(runtime).render(reordered)), /Last confirmed gesture · Wave/);
   episodes[0].time_reference = { kind: "host_observation" };
   assert.match(detail(), /Host observation time/);
   assert.match(row(), /Confirmed gestures/);
@@ -1281,4 +1286,115 @@ test("both languages explain expired estimates, invalid alignment and occlusion 
     assert.ok(expired.includes(t("ext.cameras.human.pointing_reason_evidence_expired")));
     assert.doesNotMatch(expired, /wall-a|evidence_expired|ext\.cameras\.human\./);
   }
+});
+
+function handTransition() {
+  const first = notification();
+  first.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+  const episode = { name: "hand_raised", side: "left", event_id: "one", confirmation_order: 1, started_at: 41, ended_at: null };
+  first.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "person-1", camera_id: "camera-1", source_stream_id: "source-1", episodes: [episode],
+  } } } };
+  const next = structuredClone(first), data = next.payload.data;
+  data.capture_evidence.sequence++;
+  data.vision.pose_media_ts = data.vision.gestures.frame_ts = 42.4;
+  delete data.spatial;
+  const episodes = data.historical_evidence.vision.gestures.episode_history.episodes;
+  episodes[0].ended_at = 42.4;
+  episodes.push({ name: "both_hands_raised", side: "both", event_id: "two", confirmation_order: 2, started_at: 42, ended_at: null });
+  data.vision.gestures.active = [{ name: "both_hands_raised", side: "both", evidence: "heuristic_2d", evidence_current: true }];
+  return { first, next };
+}
+
+test("a decoder restart can reset the confirmation order without restoring an old generation", () => {
+  const { first, next } = handTransition();
+  const epoch = gestureRenderer(loadModules());
+  renderToStaticMarkup(epoch.render(next));
+  const restarted = structuredClone(first);
+  restarted.payload.data.capture_evidence.generation++;
+  assert.match(renderToStaticMarkup(epoch.render(restarted)), /Last confirmed gesture · Hand raised/);
+  assert.match(renderToStaticMarkup(epoch.render(next)), /Last confirmed gesture · Hand raised/);
+});
+
+test("a delayed or incomplete frame cannot roll back the last confirmed gesture", () => {
+  const { first, next } = handTransition();
+  const runtime = loadModules(), renderer = gestureRenderer(runtime);
+  const row = input => renderToStaticMarkup(renderer.render(input));
+  const detail = input => renderToStaticMarkup(renderer.renderDetails(input));
+  assert.match(row(first), /Last confirmed gesture · Hand raised/);
+  assert.match(row(next), /Now · Both hands raised/);
+  assert.match(detail(first), /Hand raised.*Both hands raised/);
+  assert.match(row(first), /Last confirmed gesture · Both hands raised/);
+  for (const change of [
+    value => { delete value.historical_evidence; },
+    value => { value.vision.poses = []; },
+    value => { delete value.capture_evidence; },
+    value => { value.capture_evidence.sequence = next.payload.data.capture_evidence.sequence; },
+  ]) {
+    const delayed = structuredClone(first);
+    change(delayed.payload.data);
+    assert.match(row(delayed), /Last confirmed gesture · Both hands raised/);
+  }
+  runtime.clock.now += 1000;
+  assert.match(row(first), /Last confirmed gesture · Both hands raised/);
+});
+
+test("closing a subject preserves the final authorized history without reviving live gestures", () => {
+  const { first, next } = handTransition();
+  const runtime = loadModules(), renderer = gestureRenderer(runtime);
+  const row = input => renderToStaticMarkup(renderer.render(input));
+  const detail = input => renderToStaticMarkup(renderer.renderDetails(input));
+  const close = structuredClone(next);
+  close.payload.lifecycle = "close";
+  close.payload.data = { historical_evidence: close.payload.data.historical_evidence };
+  delete close.payload.subject;
+  assert.match(detail(close), /Observation closed.*Both hands raised.*End not recorded/);
+  assert.doesNotMatch(detail(close), /Gesture state unknown/);
+  const ended = structuredClone(close);
+  ended.payload.data.historical_evidence.vision.gestures.episode_history.episodes[1].ended_at = 43;
+  assert.match(detail(ended), /Both hands raised.*Duration: 1 s/);
+  assert.doesNotMatch(detail(close), /End not recorded/);
+  assert.match(row(first), /Last confirmed gesture · Both hands raised/);
+  assert.doesNotMatch(row(next), /Now/);
+  const subjectClose = structuredClone(first);
+  subjectClose.payload.data.subject.lifecycle = "close";
+  assert.match(row(subjectClose), /Last confirmed gesture · Both hands raised/);
+  const other = gestureRenderer(runtime);
+  renderToStaticMarkup(other.render(first));
+  const final = structuredClone(next);
+  final.payload.data.subject.lifecycle = "close";
+  assert.match(renderToStaticMarkup(other.render(final)), /Last confirmed gesture · Both hands raised/);
+  for (const change of [
+    value => { value.payload.access_scope.camera_ids = ["other"]; },
+    value => { value.payload.data.subject.id = "other"; },
+    value => { value.payload.data.source_stream_id = "other"; },
+  ]) {
+    assert.match(row(ended), /Last confirmed gesture · Both hands raised/);
+    const denied = structuredClone(first);
+    change(denied);
+    assert.doesNotMatch(row(denied) + detail(denied), /Hand raised|Both hands raised|person-1/);
+  }
+});
+
+test("an explicit camera restriction hides both the current gesture and its history", () => {
+  const { next } = handTransition();
+  const renderer = gestureRenderer(loadModules());
+  const render = input => renderToStaticMarkup(renderer.render(input)) + renderToStaticMarkup(renderer.renderDetails(input));
+  assert.match(render(next), /Now · Both hands raised/);
+  for (const scope of [{ complete: false, camera_ids: ["camera-1"] }, { complete: true, camera_ids: ["other"] }]) {
+    const restricted = structuredClone(next);
+    restricted.payload.access_scope = scope;
+    assert.doesNotMatch(render(restricted), /person-1|Both hands raised|Hand raised|camera-1/);
+  }
+  assert.match(render(next), /Now · Both hands raised/);
+});
+
+test("sorting an unordered summary leaves the shared episode list in its recorded order", () => {
+  const { first, next } = handTransition();
+  const renderer = gestureRenderer(loadModules());
+  const episodes = next.payload.data.historical_evidence.vision.gestures.episode_history.episodes;
+  episodes.forEach(item => { delete item.confirmation_order; });
+  next.payload.lifecycle = "close";
+  assert.match(renderToStaticMarkup(renderer.render(next)), /Confirmed gestures · Both hands raised/);
+  assert.match(renderToStaticMarkup(renderer.renderDetails(first)), /Hand raised.*Both hands raised/);
 });

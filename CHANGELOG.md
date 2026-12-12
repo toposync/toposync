@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.13.0 - 2026-12-12
+
+### Added
+
+- Guided camera setup from discovery through the first notification.
+- Mapped line-crossing detection and unusual passage alerts.
+- Agent access kits and an authenticated API catalog.
+
+### Changed
+
+- Refine gesture transitions, preserve authorized gesture history, and improve panorama capture.
+- Update the Toposync visual identity across the web interface and Home Assistant add-ons.
+- Align the core, first-party extensions, bundles, and both Home Assistant add-ons at 0.13.0.
+
+### Upgrade Notes
+
+- Back up the data directory before updating. Update external instances and dedicated processing servers separately.
+- Continue using the last promoted Docker image until the registry confirms the new tags.
+
 ## 0.12.0 - 2026-12-06
 
 ### Added

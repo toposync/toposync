@@ -184,6 +184,29 @@ def test_real_observation_graphs_compile_without_capture_or_inference(capability
     )
 
 
+@pytest.mark.parametrize("estimate_hands", [False, True])
+def test_gesture_plan_delivers_each_sampled_person_with_rounded_media_timestamps(estimate_hands):
+    from test_vision_track_events import _packet, _track
+    from toposync_ext_vision.pipelines.schemas import VisionTrackConfig
+    from toposync_ext_vision.processing.tasks.event_assembler import TrackEventAssembler
+
+    value = intent("vision.gestures", resource_parameters={"estimate_hands": estimate_hands})
+    graph = plan_observation(intent=value, configuration=configuration())["graph"]
+    config = {node["operator"]: node["config"] for node in graph["nodes"]}
+    assembler = TrackEventAssembler(VisionTrackConfig.model_validate(config["vision.track"]))
+    rate = config["camera.source"]["fps"]
+    # Camera timestamps are in milliseconds and one frame arrives 1 ms early.
+    times = [round(17 + index / rate, 3) for index in range(6)]
+    times[1] -= .001
+    delivered = {"person": [], "car": []}
+    for timestamp in times:
+        packet = _packet(timestamp, [_track("one"), _track("two", label="car")])
+        for event in asyncio.run(assembler.process_packet(packet, None)):
+            delivered[event.payload["subject"]["category"]].append(timestamp)
+    assert delivered["person"] == times
+    assert times[0] in delivered["car"] and times[1] not in delivered["car"]
+
+
 def test_recognition_refinement_reuses_policy_contract_without_changing_duration():
     from test_identity_store import policy
     from toposync.runtime.services import ServiceRegistry

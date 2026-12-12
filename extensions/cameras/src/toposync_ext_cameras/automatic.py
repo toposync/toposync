@@ -370,6 +370,9 @@ def plan_observation(*, intent, configuration):
                 "tracker_id": "byte_world",
                 "pause_when_gate_closed": False,
                 "default_interval_seconds": 1 / frames_per_second,
+                # The source already samples gestures. Keep each person's pose even
+                # when consecutive media timestamps fall just short of that period.
+                **({"category_intervals_seconds": {"person": 0}} if intent.capability == "vision.gestures" else {}),
                 "use_world_anchor": "auto" if area else "never",
             },
             tail,

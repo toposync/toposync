@@ -29,7 +29,8 @@
     "docs:serve": "npm --workspace docs-site run serve",
     "test:stream-frames": "node scripts/check_stream_transport_frames.mjs",
     "test:wall-geometry": "rm -rf extensions/structural/ui/.test-dist && npx tsc -p extensions/structural/ui/tsconfig.wall-geometry-test.json && node --test extensions/structural/ui/.test-dist/wallGeometry.test.js && rm -rf extensions/structural/ui/.test-dist",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:agents": "playwright test --config playwright.agents.config.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.1",

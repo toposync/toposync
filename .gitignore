@@ -22,6 +22,9 @@ build/
 .toposync-processor-data
 toposync-data/
 
+# Agent downloads contain live credentials, including browser-renamed copies.
+toposync-agent*.json
+
 *.log
 
 *.ignore.md

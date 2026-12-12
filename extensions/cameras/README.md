@@ -61,10 +61,32 @@ creating an area recipe does not enable speech or operate a device.
 ## APIs
 
 - `GET /api/cameras/index`
+- `GET /api/cameras/summary`
 - `POST /api/cameras/rtsp/snapshot`
 - `GET /api/cameras/cameras/{camera_id}/snapshot`
 - `POST /api/cameras/projection/map`
 - `POST /api/cameras/projection/solve`
+
+### Read a camera snapshot with an agent kit
+
+1. Search the authenticated catalog with `GET /api/catalog?q=camera`. Append
+   paths to the kit's `base_url`, preserving any proxy prefix. Send the Bearer
+   token only to that instance, without cookies or redirects.
+2. With basic access, `GET /api/cameras/summary` lists cameras allowed by
+   `core:camera:read`. Each entry in `cameras` contains `id`, `name`, `enabled`
+   and `video_source_ids`. Choose an enabled camera with an enabled video source.
+3. If the catalog includes the snapshot operation, inspect its `detail_path`.
+   For example, `GET /api/cameras/cameras/front/snapshot?source_id=main`
+   returns JPEG bytes. Replace `front` and `main` with the encoded identifiers.
+   The server checks camera access before reading the cache. No camera
+   password or stream address is required.
+
+The default response can reuse a recent frame. Add `&fresh=true&freshness=physical`
+and check for `X-Toposync-Snapshot-Freshness: verified` when a new physical
+capture is required. A 503 response means the image or requested freshness is
+unavailable. Report that outcome without falling back to a cached image.
+Use `&fresh=true&freshness=decoder` only when new decoder output is sufficient,
+since the original capture can be older.
 
 Composition elements with `panorama_mapping` use its selected source, element
 and revision for ground projection and spatial video. Invalid selected references

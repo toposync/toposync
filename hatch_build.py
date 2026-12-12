@@ -18,12 +18,24 @@ class CustomBuildHook(BuildHookInterface):
         sdist_packaged_frontend_index = sdist_packaged_frontend_dist / "index.html"
 
         npm = shutil.which("npm")
-        frontend_sources_available = (
-            (root / "package.json").is_file() and (root / "frontend" / "package.json").is_file()
+        build_frontend = (
+            npm is not None
+            and (root / "package.json").is_file()
+            and (root / "frontend" / "package.json").is_file()
         )
-        if npm is not None and frontend_sources_available:
+        if build_frontend:
             subprocess.run([npm, "run", "build:frontend"], cwd=root, check=True)
-        elif not frontend_index.is_file():
+
+        # force-include can bypass VCS and Hatch exclusions in prebuilt bundles.
+        for folder in (
+            frontend_dist,
+            source_packaged_frontend_dist.parent,
+            sdist_packaged_frontend_dist.parent,
+        ):
+            if any(folder.rglob("toposync-agent*.json")):
+                raise RuntimeError("Refusing to package an agent kit in frontend assets.")
+
+        if not frontend_index.is_file() and not build_frontend:
             if source_packaged_frontend_index.is_file() or sdist_packaged_frontend_index.is_file():
                 return
 

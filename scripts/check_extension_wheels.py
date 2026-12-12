@@ -12,6 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 EXTENSIONS: tuple[dict[str, object], ...] = (
     {
+        "name": "ai",
+        "package": "toposync_ext_ai",
+        "required_files": (
+            "toposync_ext_ai/extension.json",
+            "toposync_ext_ai/static/remoteEntry.js",
+        ),
+    },
+    {
         "name": "structural",
         "package": "toposync_ext_structural",
         "required_files": (
@@ -79,6 +87,14 @@ EXTENSIONS: tuple[dict[str, object], ...] = (
         "forbidden_prefixes": ("toposync_ext_vision/models/",),
     },
     {
+        "name": "spatial_video",
+        "package": "toposync_ext_spatial_video",
+        "required_files": (
+            "toposync_ext_spatial_video/extension.json",
+            "toposync_ext_spatial_video/static/remoteEntry.js",
+        ),
+    },
+    {
         "name": "streaming",
         "package": "toposync_ext_streaming",
         "required_files": (
@@ -115,6 +131,9 @@ def _check_wheel(entry: dict[str, object], wheel_path: Path) -> None:
 
     with zipfile.ZipFile(wheel_path) as archive:
         names = set(archive.namelist())
+
+    if any(Path(name).match("toposync-agent*.json") for name in names):
+        raise RuntimeError(f"{wheel_path.name} contains an agent kit")
 
     missing = [item for item in required_files if item not in names]
     if missing:

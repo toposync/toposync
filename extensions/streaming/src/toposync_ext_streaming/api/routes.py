@@ -5918,7 +5918,12 @@ def create_streaming_router() -> APIRouter:
     from .inspection_video import install_inspection_video_routes
     install_inspection_video_routes(router)
 
-    @router.get("/health", response_model=StreamingHealthResponse)
+    @router.get(
+        "/health",
+        response_model=StreamingHealthResponse,
+        summary="Check the streaming extension API without opening a camera stream",
+        openapi_extra={"x-toposync-agent": "read"},
+    )
     async def streams_health() -> StreamingHealthResponse:
         return StreamingHealthResponse(status="ok", extension=EXTENSION_ID)
 

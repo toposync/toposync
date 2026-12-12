@@ -139,7 +139,11 @@ class AiExtension(BaseExtension):
         services.register("ai.infer.classify_visual_state", router.classify_visual_state)
         services.register("ai.visual_state.options", router.visual_state_options)
 
-        @app.get("/api/ai/catalog")
+        @app.get(
+            "/api/ai/catalog",
+            summary="List built-in AI model recommendations and capabilities",
+            openapi_extra={"x-toposync-agent": "read"},
+        )
         async def ai_catalog() -> dict[str, Any]:
             return {"models": list_builtin_model_catalog()}
 

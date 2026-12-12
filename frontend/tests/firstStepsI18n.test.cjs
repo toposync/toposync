@@ -66,11 +66,17 @@ function harness({ language = "en-US", stored, setup = true, storageBlocked = fa
 
 test("first steps and live video have both languages and the same placeholders before fallback", () => {
   const { en, "pt-BR": pt } = harness().translationsByLocale;
-  const scope = /^(activity\.|core\.ui\.(auth|first_steps|notifications|streams|composition|settings)\.)/;
+  const scope = /^(activity\.|core\.ui\.(access\.agents|auth|first_steps|notifications|streams|composition|settings)\.)/;
   const keys = new Set([...Object.keys(pt), ...Object.keys(en)].filter(key => scope.test(key)));
-  for (const screen of ["auth/AuthGate", "firstSteps", "streams/StreamsDashboard", "notifications/AutomaticNotice"]) {
+  for (const screen of ["auth/AuthGate", "firstSteps", "streams/StreamsDashboard", "notifications/AutomaticNotice", "screens/AgentAccessPanel"]) {
     const source = fs.readFileSync(path.resolve(__dirname, "../src/ui", screen + ".tsx"), "utf8");
     for (const [, key] of source.matchAll(/\bt\(\s*"((?:core|activity)\.[\w.-]+)"/g)) keys.add(key);
+    // Status and recovery text also use conditional keys within a single translation call.
+    for (const [, key] of source.matchAll(/"(core\.ui\.access\.agents\.[\w.-]+)"/g)) keys.add(key);
+  }
+  for (const state of ["downloaded", "present", "unknown", "retry", "check", "used", "absent"]) {
+    keys.add(`core.ui.access.agents.receipt.${state}`);
+    keys.add(`core.ui.access.agents.next.${state}`);
   }
   const params = value => [...value.matchAll(/{{\s*([\w.-]+)\s*}}/g)].map(match => match[1]).sort();
   assert.deepEqual([...keys].filter(key => !en[key]?.trim() || !pt[key]?.trim()), []);

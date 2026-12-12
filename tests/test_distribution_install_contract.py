@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import importlib.util
+import tarfile
 import tomllib
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +38,47 @@ def test_distribution_smoke_uses_shared_frontend_builds(monkeypatch) -> None:
         ["npm", "run", "build:frontend"],
         ["npm", "run", "build:extensions"],
     ]
+
+
+def test_agent_journey_uses_installed_python_without_captures(tmp_path, monkeypatch) -> None:
+    smoke = _load_distribution_smoke_script()
+    calls = []
+    monkeypatch.setenv("TOPOSYNC_AGENT_SCREENSHOTS", str(tmp_path))
+    monkeypatch.setattr(smoke, "_run", lambda command, env: calls.append((command, env)))
+    smoke._run_agent_journey(tmp_path)
+    ((command, env),) = calls
+    assert command == ["npm", "run", "test:e2e:agents"]
+    assert env["TOPOSYNC_AGENT_TEST_PYTHON"] == str(smoke._venv_python(tmp_path))
+    assert "TOPOSYNC_AGENT_SCREENSHOTS" not in env
+
+
+def test_camera_manifest_and_dependency_require_matching_core() -> None:
+    smoke = _load_distribution_smoke_script()
+    project = smoke._load_project(ROOT / "extensions/cameras/pyproject.toml")
+    core = next(
+        item for item in map(Requirement, project["dependencies"]) if item.name == "toposync-core"
+    )
+    minimum = smoke.DEFAULT_EXTENSION_MANIFESTS["cameras"]["requires_core_version"]
+    assert SpecifierSet(minimum) == core.specifier
+    assert core.specifier.contains(smoke.CORE_PROJECT["version"], prereleases=True)
+    assert not core.specifier.contains("0.11.0")
+
+
+@pytest.mark.parametrize("destination", ["source", "wheel"])
+@pytest.mark.parametrize("filename", ["toposync-agent.json", "toposync-agent-abc (1).json"])
+def test_distribution_rejects_agent_kits_by_filename(
+    destination, filename, tmp_path, monkeypatch
+) -> None:
+    smoke = _load_distribution_smoke_script()
+    monkeypatch.setattr(smoke, "_run", lambda command: None)
+    with tarfile.open(tmp_path / "toposync_core-1.tar.gz", "w:gz") as source:
+        if destination == "source":
+            source.addfile(tarfile.TarInfo(f"frontend/dist/{filename}"))
+    with zipfile.ZipFile(tmp_path / "extension.whl", "w") as wheel:
+        if destination == "wheel":
+            wheel.writestr(f"extension/static/{filename}", b"")
+    with pytest.raises(RuntimeError, match="contains an agent kit"):
+        smoke._check_package_contents(tmp_path)
 
 
 def test_distribution_smoke_accepts_manifest_declared_frontends() -> None:

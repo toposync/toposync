@@ -54,6 +54,7 @@ export type HumanObservation = {
     status: string;
     reason: string;
     selected: string | null;
+    supportSides?: ("left" | "right")[];
     expiresAt?: number;
     mapRevision: string | null;
     candidates: { id: string; distance: number | null; occlusion: string }[];
@@ -283,7 +284,10 @@ function parseHumanObservation(notification: Notification, now: number, composit
     result.pointing.reason = text(pointing.reason) || result.reason;
     return result;
   }
-  if (!Object.keys(pointing).length) return result;
+  if (!Object.keys(pointing).length) {
+    result.pointing.reason = "pointing_not_reported";
+    return result;
+  }
   if (pointing.status !== "unavailable" && (pointing.actions_authorized !== false || pointing.provenance !== "image_3d_geometric_alignment"
     || pointing.calibration_digest !== calibration || pointing.composition_id !== composition || !text(pointing.map_revision))) {
     result.pointing.reason = "pointing_geometry_unverified";
@@ -295,12 +299,12 @@ function parseHumanObservation(notification: Notification, now: number, composit
     result.pointing.reason = "pointing_geometry_unverified";
     return result;
   }
-  const supportDeadlines = Array.isArray(supportSides)
-    ? supportSides.map((side: "left" | "right") => result[side].expiresAt ?? published)
-    : [finite(ground.valid_for_seconds) ? published + ground.valid_for_seconds * 1000 : published];
-  const pointingDeadline = Math.min(expiresAt, result.body.expiresAt ?? published, ...supportDeadlines);
+  // Older producers only reported a single deadline for the whole ground estimate.
+  const pointingDeadline = Array.isArray(supportSides) ? expiresAt
+    : finite(ground.valid_for_seconds) ? published + ground.valid_for_seconds * 1000 : published;
   const candidateValues = Array.isArray(pointing.candidates) ? pointing.candidates.map(record) : [];
   result.pointing = { status: text(pointing.status) || "unavailable", reason: text(pointing.reason), selected: null,
+    supportSides: Array.isArray(supportSides) ? supportSides : undefined,
     expiresAt: pointingDeadline, mapRevision: text(pointing.map_revision) || null, ray: null,
     candidates: candidateValues.filter((value) => text(value.entity_id) && (value.central_ray_distance_meters === null
       || (finite(value.central_ray_distance_meters) && value.central_ray_distance_meters > 0)))
@@ -311,14 +315,14 @@ function parseHumanObservation(notification: Notification, now: number, composit
   // Older observations carry the verified revision only in pointing. New ground
   // estimates remain independently displayable when that operator is absent.
   result.mapRevision ??= result.pointing.mapRevision;
-  if (pointing.status === "candidate" && result.pointing.candidates.some((value) => value.id === pointing.selected_entity_id && value.distance !== null)) {
-    result.pointing.selected = text(pointing.selected_entity_id);
-  }
+  const [hit] = result.pointing.candidates;
+  const singleHit = candidateValues.length === 1 && hit && hit.id === pointing.selected_entity_id
+    && hit.distance !== null && hit.occlusion === "clear_in_supported_map_geometry";
   const origin = position(pointing.origin), direction = position(pointing.direction), uncertainty = record(pointing.uncertainty), alignment = record(pointing.alignment);
   const lengths = result.pointing.candidates.map((value) => value.distance).filter((value): value is number => value !== null);
   // Extent must come from actual intersections, never an invented world target.
   if (["candidate", "ambiguous", "none"].includes(text(pointing.status)) && pointing.actions_authorized === false
-    && (pointing.status !== "candidate" || result.pointing.selected !== null)
+    && (pointing.status !== "candidate" || singleHit)
     && pointing.provenance === "image_3d_geometric_alignment" && pointing.calibration_digest === calibration && pointing.composition_id === composition
     && result.pointing.mapRevision && alignment.metric_accuracy_qualified === false && alignment.global_elevation_ambiguity_resolved === false
     && alignment.method === "image_rays_and_current_metric_support" && finite(alignment.scale) && alignment.scale > 0
@@ -328,9 +332,12 @@ function parseHumanObservation(notification: Notification, now: number, composit
     && finite(uncertainty.half_angle_degrees) && uncertainty.half_angle_degrees >= 5 && uncertainty.half_angle_degrees <= 30
     && finite(uncertainty.origin_radius_meters) && uncertainty.origin_radius_meters >= 0 && uncertainty.origin_radius_meters <= 0.75
     && lengths.every((value) => value <= 100)) {
+    if (pointing.status === "candidate") result.pointing.selected = hit.id;
     const method = pointing.ray_method === undefined ? "forearm" : pointing.ray_method;
     result.pointing.ray = { method: method === "forearm" || method === "head_index" ? method : null, origin, direction, length: lengths.length ? Math.max(...lengths) : null,
       halfAngle: uncertainty.half_angle_degrees, radius: uncertainty.origin_radius_meters };
+  } else if (pointing.status === "candidate") {
+    result.pointing = empty("unavailable", "pointing_geometry_unverified").pointing;
   }
   return result;
 }
@@ -346,13 +353,22 @@ function expireAnchors(model: HumanObservation, now: number, deadlines: AnchorDe
     const earliest = Math.min(deadlines[part] ?? Infinity, deadline, model.expiresAt);
     deadlines[part] = earliest;
     if (now >= earliest) model[part] = unavailableAnchor("evidence_expired");
-    else model.nextChangeAt = Math.min(model.nextChangeAt, earliest);
+    else {
+      model[part].expiresAt = earliest;
+      model.nextChangeAt = Math.min(model.nextChangeAt, earliest);
+    }
   }
-  if (model.pointing.expiresAt !== undefined && model.pointing.status !== "unavailable") {
-    const deadline = Math.min(deadlines.pointing ?? Infinity, model.pointing.expiresAt);
+  const pointing = model.pointing;
+  if (pointing.expiresAt !== undefined && (pointing.status !== "unavailable" || pointing.candidates.length)) {
+    // A later update may add a ray after an earlier one shortened a foot's lifetime.
+    const deadline = Math.min(deadlines.pointing ?? Infinity, pointing.expiresAt, model.body.expiresAt ?? now,
+      ...(pointing.supportSides ?? []).map(side => model[side].expiresAt ?? now));
     deadlines.pointing = deadline;
     if (now >= deadline) model.pointing = empty("expired", "evidence_expired").pointing;
-    else model.nextChangeAt = Math.min(model.nextChangeAt, deadline);
+    else {
+      pointing.expiresAt = deadline;
+      model.nextChangeAt = Math.min(model.nextChangeAt, deadline);
+    }
   }
   return model;
 }
@@ -388,7 +404,7 @@ export function createHumanObservationReader(compositionId?: string) {
         if (instance === latestInstance && generation === latestGeneration) {
           if (result.timestamp <= latestTimestamp) return empty("unavailable", "superseded_frame");
           if (sequence <= latestSequence) return empty("unavailable", "superseded_capture_sequence");
-        } else if (published <= latestPublished || (instance === latestInstance && generation < latestGeneration)) {
+        } else if (instance === latestInstance ? generation < latestGeneration : published <= latestPublished) {
           return empty("unavailable", "superseded_capture_epoch");
         }
         latestTimestamp = result.timestamp;

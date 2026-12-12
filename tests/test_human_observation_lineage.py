@@ -152,3 +152,60 @@ process.stdout.write(JSON.stringify({history,foreign}));
         assert files and any(b"joint-probe-18493" in file.read_bytes() for file in files) == record_joints
 
     asyncio.run(scenario())
+
+
+def test_calibrated_notification_preserves_pointing_until_support_expires(tmp_path):
+    from test_person_ground import packet
+    from test_person_pointing import pointing_fixture
+    from toposync_ext_vision.processing.tasks.gestures import VisionGestureRecognizeRuntime
+    from toposync_ext_cameras.pipelines.person_ground import PersonGroundRuntime
+
+    paths = read_notification({}, "process.stdout.write(JSON.stringify(context.exports.humanObservationPayloadPaths));")
+    emitted = []
+
+    async def upsert(**kwargs):
+        emitted.append(kwargs)
+
+    async def scenario():
+        pointing, template = await pointing_fixture(tmp_path, {"arm": "gesture"})
+        dependencies = PipelineRuntimeDependencies(config_store=pointing.store, notifications_upsert=upsert)
+        ground = PersonGroundRuntime({"maximum_history_seconds": 0.5}, dependencies)
+        gestures = VisionGestureRecognizeRuntime({"minimum_duration_seconds": 0.2})
+        notify = NotifyRuntime({
+            "notification_type": "com.toposync.cameras.human_observation",
+            "update_interval_seconds": 0,
+            "include_payload_paths": [path for path in paths if path != "vision.poses"],
+        }, dependencies)
+        try:
+            selected = []
+            for timestamp in (1.0, 1.25, 1.4, 1.55):
+                sample = packet(timestamp, actor="person", camera="camera")
+                sample.payload["source_stream_id"] = sample.stream_id
+                sample.payload["vision"]["poses"] = template.payload["vision"]["poses"]
+                sample.payload["vision"]["pose_source_size"] = [1280, 720]
+                annotated, = await gestures.process_packet(sample, None)
+                located, = await ground.process_packet(annotated, None)
+                aimed, = await pointing.process_packet(located, None)
+                selected.append(aimed.payload["spatial"]["pointing"]["selected_entity_id"])
+            assert selected == [None, None, None, "target"]
+            await notify.process_packet(aimed, SimpleNamespace(pipeline_name="fixture", node_id="notify"))
+        finally:
+            await gestures.shutdown()
+            await pointing.shutdown()
+            await ground.shutdown()
+            await notify.shutdown()
+
+    asyncio.run(scenario())
+    saved, closed = emitted
+    assert closed["payload"]["lifecycle"] == "close"
+    assert "poses" not in saved["payload"]["data"]["vision"]
+    models = read_notification({"id": "fixture", "type": saved["type"], "payload": saved["payload"]}, """
+const read = context.exports.createHumanObservationReader();
+const published = notification.payload.data.capture_evidence.published_at * 1000;
+process.stdout.write(JSON.stringify([499, 500].map(elapsed => read(notification, published + elapsed))));
+""")
+    current, expired = models
+    assert current["pointing"]["selected"] == "target"
+    assert current["pointing"]["ray"]["length"] > 0
+    assert expired["pointing"]["selected"] is None and expired["pointing"]["ray"] is None
+    assert expired["state"] == "current" and expired["gestures"]

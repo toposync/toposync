@@ -108,16 +108,15 @@ export function HumanObservationDetails({ notification, i18n, session }: Observa
         <p className="cardMeta">{t("ext.cameras.human.foot_provenance_legend")}</p>
         <p className="cardMeta">{t("ext.cameras.human.uncertainty")}</p>
         <h4>{t("ext.cameras.human.pointing")}</h4>
-        <p>{["none", "ambiguous", "candidate", "pending"].includes(pointing.status) || ["map_geometry_incomplete", "pointing_arm_alongside_body", "pointing_gesture_required"].includes(pointingReason) || pointingReason.startsWith("head_index_")
-          ? t(`ext.cameras.human.pointing_reason_${pointingReason}`, {}, pointingReason)
-          : pointingReason && pointingReason === model.body.reason
+        <p>{t(`ext.cameras.human.pointing_reason_${pointingReason}`, {},
+          pointingReason && pointingReason === model.body.reason
             ? t(`ext.cameras.human.anchor_reason_${pointingReason}`, {}, pointingReason)
-            : <><code>{pointing.status}</code> · <code>{pointing.reason}</code></>}</p>
+            : pointingReason || t("ext.cameras.human.unavailable"))}</p>
         {model.pointing.selected ? <p>{t("ext.cameras.human.selected")}: {model.pointing.selected}</p> : null}
         {model.pointing.candidates.length ? <>
           <p>{t("ext.cameras.human.candidates")}</p>
           <ul>{model.pointing.candidates.map((candidate, index) => <li key={`${candidate.id}-${index}`}>
-            {candidate.id} · <code>{candidate.occlusion}</code>{candidate.distance !== null ? ` · ${candidate.distance.toFixed(3)} m` : ""}
+            {candidate.id} · {t(`ext.cameras.human.occlusion_${candidate.occlusion}`, {}, candidate.occlusion)}{candidate.distance !== null ? ` · ${candidate.distance.toFixed(3)} m` : ""}
           </li>)}</ul>
         </> : null}
         {ray ? <>

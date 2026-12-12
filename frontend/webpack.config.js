@@ -25,6 +25,7 @@ const brandAssets = [
   "toposync-icon-256.png",
   "toposync-icon-512.png",
   "toposync-icon-1024.png",
+  "favicon.svg",
   "favicon.png"
 ];
 

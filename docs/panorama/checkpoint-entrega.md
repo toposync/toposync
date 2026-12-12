@@ -2036,3 +2036,45 @@ e a demonstração de economia em ocorrências naturais com sondagem.
 ### 10/11/2026 — escolha da aproximação nativa
 
 A seleção compartilhada passa a preferir a referência nativa qualificada mais próxima do alvo sem exigir redução de 50% ou ganho de 2 graus. Mantém margem angular equivalente a um pixel de análise e evita recall quando a posição atual já está dentro da tolerância final. Parada, validade da referência e comprovação visual da chegada permanecem obrigatórias. Validação: 1226 testes de navegação/referências/atenção passaram; retorno físico observado com parada confirmada. O ganho de tempo em aproximações pequenas permanece em avaliação; isso não certifica cobertura da panorâmica.
+
+## Geração assistida por fonte — 12/12/2026
+
+O preparo consulta a câmera sem comandar movimento. A confirmação de funções
+sem leitura vale para uma tentativa e a aplicação consulta as condições outra
+vez antes de mover. Uma automação ativa bloqueia o giro. Cada tentativa nova
+guarda a foto inicial antes do movimento. A foto pode ser usada se a captura
+ou a montagem falhar, preservando uma imagem em uso até a escolha explícita.
+Cancelar interrompe a publicação. O mapeamento de posições é opcional.
+
+Uma instalação isolada com a Tapo da Garagem produziu uma panorâmica parcial
+com 17 originais conectados. Centro e expansão inferior foram preservados e
+houve avanço nos dois lados, aquém das duas metas laterais. A montagem passou
+na validação geométrica. Imagem, máscara e miniatura foram reabertas. A câmera
+parou e os oito presets permaneceram iguais. A verificação de retorno falhou
+com erro visual final de 5,43 pixels. A cobertura integral, a prontidão do
+controlador e a calibração de apontamento seguem sem aprovação.
+
+Após essa captura, o executor regional passou a encurtar o próximo passo
+quando diminui o suporte visual e a usar velocidade fina em inversões curtas
+perto do destino, se disponível. A primeira ligação recusada continuou
+recusada na reprodução local.
+
+No reteste da Garagem, a montagem usou os 28 originais e passou na verificação
+geométrica. A direita avançou de 0,419 para 0,866, a esquerda caiu de 0,310
+para 0,220 e a extensão inferior chegou a 0,243. As medidas são deslocamentos
+na imagem de análise. As posições iniciais das duas rodadas diferiram em pan.
+A captura consumiu os 30 comandos de aquisição e dois de retorno. A câmera
+parou e os oito presets ficaram intactos. O pulso fino de 80 ms cruzou a
+referência vertical e o erro final foi de 6,19 pixels. A panorâmica segue
+parcial e o retorno permanece sem confirmação.
+
+A extensão da primeira lateral passou a aproveitar a posição da última foto
+estável dessa faixa quando há posição absoluta válida e localização visual.
+O primeiro pulso fino pode cair para 50 ms após retorno absoluto confirmado
+por duas observações coerentes. Essas duas mudanças foram testadas em
+simulação e ainda precisam de validação física. A Frente ficou fora da rodada.
+
+Com o vídeo centralizado local indisponível, é possível obter uma foto da
+mesma fonte habilitada. Essa foto encerra a geração antes de mover a câmera.
+A captura estática isolada salvou e reabriu a imagem da Garagem em 2880 × 1620
+com o serviço de transmissão desligado e sem comandos de movimento.

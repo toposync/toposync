@@ -47,6 +47,7 @@ _FILE_TYPES = {
     "report": ("application/json", ".json"),
 }
 _JOB_PUBLIC = {
+    "result_kind", "movement_attempted", "fallback_reason",
     "quick_approach",
     "recognize_presets",
     "preset_recognition",
@@ -386,7 +387,14 @@ class _Input(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+class PanoramaPreparation(_Input):
+    version: Literal[1]
+    revision: str = Field(pattern=r"^[a-f0-9]{32}$")
+    confirmed_fields: list[Literal["auto_tracking", "automatic_return", "patrol"]] = Field(max_length=3)
+
+
 class CreateSourcePanorama(_Input):
+    preparation: PanoramaPreparation | None = None
     idempotency_key: str = Field(min_length=8, max_length=160, pattern=r"^[a-zA-Z0-9_.:-]+$")
     operation: Literal["capture", "capture_static", "verify_control"] = "capture"
     verification_check_limit: int | None = Field(default=None, ge=1, le=12, strict=True)
@@ -394,6 +402,8 @@ class CreateSourcePanorama(_Input):
 
     @model_validator(mode="after")
     def verification_only(self) -> CreateSourcePanorama:
+        if self.preparation and (self.operation != "capture" or self.recognize_presets):
+            raise ValueError("Prepared capture cannot visit presets")
         if self.verification_check_limit is not None and self.operation != "verify_control":
             raise ValueError("A check limit requires control verification")
         return self
@@ -463,6 +473,22 @@ def _is_quality_approved(quality: Any) -> bool:
         and quality.get("status") == "ready"
         and isinstance(quality.get("reasons"), list)
         and not quality["reasons"]
+    )
+
+
+def _usable_panorama(checkpoint: dict, reconstruction: dict) -> bool:
+    included = set(reconstruction.get("source_ids") or [])
+    if reconstruction.get("_quality_approved") is not True or len(included) < 2:
+        return False
+    region = (checkpoint.get("continuous_cursor") or {}).get("region") or {}
+    if region.get("version") != 4:
+        return True
+    from .panorama_coverage import decision
+    connected = included.intersection(decision(checkpoint)["observed"]["connected_captures"])
+    # Recall frames can link the graph without adding a useful view.
+    reference = region.get("reference_id")
+    return reference in connected and any(
+        view.get("capture_id") in connected - {reference} for view in region.get("views", [])
     )
 
 
@@ -1161,6 +1187,8 @@ class SourcePanoramaService:
         self.reconstruction_timeout_seconds = reconstruction_timeout_seconds
         self.reference_coordinator = reference_coordinator or PanoramaReferenceCoordinator()
         self.jobs: dict[str, dict[str, Any]] = {}
+        self._preparations: dict[str, dict] = {}
+        self._motion_probes: dict[tuple, asyncio.Task] = {}
         self.tasks: dict[str, asyncio.Task[Any]] = {}
         self.cameras: dict[str, Any] = {}
         self.cancelled: set[str] = set()
@@ -1207,6 +1235,8 @@ class SourcePanoramaService:
                         else "A captura foi interrompida. As imagens foram guardadas.",
                     },
                 )
+                if job.get("movement_attempted") is False and not job.get("_stop_attempted"):
+                    job["physical_state"] = "not_applicable"
                 self._save(job)
             self.jobs[job["id"]] = job
 
@@ -1305,10 +1335,14 @@ class SourcePanoramaService:
             None if output["can_resume"] else self._resume_unavailable_code(job)
         )
         output["can_reconstruct"] = self._can_reconstruct(job)
+        output["can_save_initial"] = self._can_save_initial(job)
         output["can_cleanup"] = bool(self._cleanup_destinations(job))
         output["can_return"] = self._has_return_reference(job) and job.get(
             "physical_state"
         ) not in {"restored", "ownership_lost"}
+        if job.get("_plan", {}).get("unknown_fields"):
+            # The original confirmation never authorizes a second movement session.
+            output["can_return"] = False
         candidate_reason = job.get("candidate_reason")
         if candidate_reason in _CANDIDATE_REASONS:
             output["candidate_reason"] = candidate_reason
@@ -1334,19 +1368,22 @@ class SourcePanoramaService:
                 codes.append(code)
             if message not in messages:
                 messages.append(message)
+        if job.get("result_kind") == "photo":
+            for key in ("coverage_progress", "outcomes", "planned_captures", "capture_goal"):
+                output.pop(key, None)
         output["issues"] = messages
         output["issue_codes"] = codes
         return output
 
     @staticmethod
     def _can_resume(job: dict[str, Any]) -> bool:
-        if job.get("operation") == "capture_static":
+        if job.get("_preparation") or job.get("operation") == "capture_static":
             return False
         return SourcePanoramaService._resume_unavailable_code(job) is None
 
     @staticmethod
     def _resume_unavailable_code(job: dict[str, Any]) -> str | None:
-        if job.get("operation") == "capture_static":
+        if job.get("_preparation") or job.get("operation") == "capture_static":
             return None
         if job.get("operation") == "verify_control":
             return "resume_unavailable"
@@ -2013,6 +2050,7 @@ class SourcePanoramaService:
         output: dict[str, Any] = {
             "camera_id": camera_id,
             "source_id": source_id,
+            "preparation_version": 1 if self.capture_frame and self.camera_factory else None,
             "capture_modes": {
                 "single_frame": camera.get("enabled", True) and source.get("kind") == "video",
                 "scan": camera.get("enabled", True) and source.get("kind") == "video"
@@ -2049,6 +2087,7 @@ class SourcePanoramaService:
                 latest.get("artifact_id")
                 and latest.get("status") in {"ready", "partial"}
                 and output["candidate"] is None
+                and (not latest.get("_preparation") and latest.get("operation") != "capture_static")
             ):
                 try:
                     artifact = self._artifact(latest["artifact_id"])
@@ -2157,6 +2196,14 @@ class SourcePanoramaService:
         self._authorize(request, camera_id, write=True)
         _, camera, source = await self._context(camera_id, source_id, request)
         pointer = self._pointer(source)
+        if (selection and pointer.get("candidate") and pointer.get("active")
+                and selection.artifact_id == pointer["active"]["artifact_id"]):
+            if selection.expected_revision != pointer["revision"]:
+                raise _error("panorama_revision_conflict", "A imagem mudou. Atualize antes de escolher.")
+            replacement = {**pointer, "revision": pointer["revision"] + 1}
+            replacement.pop("candidate")
+            await self._update_pointer(camera_id, source_id, pointer, replacement, identity=_identity(camera, source))
+            return await self.get_source(request, camera_id, source_id)
         await self._promote_candidate(
             camera_id,
             source_id,
@@ -2175,20 +2222,21 @@ class SourcePanoramaService:
             if path.is_file() and not path.is_symlink()
         )
 
-    def _reserve(self, *, excluding: str | None = None) -> None:
+    def _reserve(self, *, excluding: str | None = None, amount: int | None = None) -> None:
+        amount = self.max_job_bytes if amount is None else amount
         used = self._bytes(self.root)
         remaining = sum(
-            max(0, self.max_job_bytes - self._bytes(self._job_directory(job)))
+            max(0, job.get("_reserved_bytes", self.max_job_bytes) - self._bytes(self._job_directory(job)))
             for job in self.jobs.values()
             if job["status"] in _ACTIVE
             and job["id"] != excluding
             and not job.get("_processing_only")
         )
-        if used + remaining + self.max_job_bytes > self.max_global_bytes:
+        if used + remaining + amount > self.max_global_bytes:
             raise _error("panorama_storage_full", "O espaço reservado para panorâmicas está cheio.")
         if (
             shutil.disk_usage(self.root).free
-            < self.minimum_free_bytes + remaining + self.max_job_bytes
+            < self.minimum_free_bytes + remaining + amount
         ):
             raise _error(
                 "insufficient_disk_space", "Não há espaço livre suficiente para iniciar a captura."
@@ -2236,7 +2284,7 @@ class SourcePanoramaService:
             self._admitting.discard(camera_id)
 
     def _check_existing_storage(self, job: dict[str, Any]) -> None:
-        if self._bytes(self._job_directory(job)) > self.max_job_bytes:
+        if self._bytes(self._job_directory(job)) > job.get("_reserved_bytes", self.max_job_bytes):
             raise _error("job_storage_exceeded", "Este trabalho atingiu o limite de armazenamento.")
         if self._bytes(self.root) > self.max_global_bytes:
             raise _error("panorama_storage_full", "O espaço reservado para panorâmicas está cheio.")
@@ -2263,9 +2311,146 @@ class SourcePanoramaService:
         # not reserve the budget of a second acquisition or own the camera head.
         self._check_existing_storage(job)
 
+    @staticmethod
+    def _principal(request: Request) -> str:
+        context = getattr(request.state, "auth_context", None)
+        principal = getattr(context, "principal", None)
+        return hashlib.sha256(str(getattr(principal, "user_id", None)).encode()).hexdigest()
+
+    @staticmethod
+    def _session(request: Request) -> str:
+        # Only the volatile preparation, never a persisted job, is bound to cookies.
+        renewed = getattr(getattr(request.state, "auth_context", None), "cookies_to_set", None)
+        token = renewed[1] if renewed else request.cookies.get("toposync_rt", "")
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    @staticmethod
+    def _motion_plan(capabilities: dict, camera: dict) -> dict:
+        from .panorama_capture import absolute_return_available, unknown_motion_settings
+
+        automation = capabilities.get("motion_automation") or {}
+        if any(value is True for value in automation.values()):
+            return {"decision": "photo", "reason": "external_automation_active"}
+        identity = capabilities.get("source_identity") or {}
+        manufacturer = (identity.get("device") or {}).get("manufacturer", "").lower()
+        fields = unknown_motion_settings(automation)
+        if not manufacturer or ("reolink" in manufacturer and fields):
+            return {"decision": "photo", "reason": "automation_read_failed"}
+        if (not (capabilities.get("velocity_supported") or capabilities.get("relative_supported"))
+                or any(capabilities.get("axes", {}).get(axis) is not True for axis in ("pan", "tilt"))):
+            return {"decision": "photo", "reason": "movement_not_available"}
+        if automation.get("patrol") is None:
+            fields.append("patrol")
+        if camera.get("control", {}).get("automation_exclusive_control_confirmed") is True:
+            fields = []
+        temporary = not absolute_return_available(capabilities, capabilities.get("position") or {})
+        return {
+            "decision": "confirm" if fields else "scan", "unknown_fields": fields,
+            "temporary_return_needed": temporary,
+            "binding": hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
+        }
+
+    async def _probe_motion(self, settings: dict, camera_id: str, source_id: str, camera: dict) -> dict:
+        identifier = uuid.uuid4().hex
+        adapter = self.camera_factory(
+            services=self.services, camera_id=camera_id, source_id=source_id, settings=settings,
+            job_id=identifier, output_dir=self.root / "jobs" / identifier,
+        )
+        if inspect.isawaitable(adapter):
+            adapter = await adapter
+        try:
+            capabilities = await adapter.discover()
+            plan = self._motion_plan(capabilities, camera)
+            if plan.get("temporary_return_needed"):
+                maximum = capabilities.get("presets", {}).get("maximum_count")
+                if type(maximum) is not int or len(await adapter._preset_inventory()) + 2 > maximum:
+                    return {"decision": "photo", "reason": "return_capacity_unavailable"}
+            return plan
+        finally:
+            await adapter.close()
+
+    def _pending_motion(self, camera_id: str) -> bool:
+        return any(
+            item["camera_id"] == camera_id and (
+                self._cleanup_destinations(item)
+                or item.get("physical_state") in {"stop_unconfirmed", "ownership_lost"}
+                or (item.get("movement_attempted") and item.get("physical_state") not in {"restored", "stopped"})
+                or (self._has_return_reference(item) and item.get("physical_state") != "restored"
+                    and item["_checkpoint"]["return"].get("kind") != "absolute")
+            ) and not item.get("return_closure")
+            for item in self.jobs.values()
+        )
+
+    async def prepare(self, request: Request, camera_id: str, source_id: str) -> dict:
+        self._authorize(request, camera_id, write=True)
+        settings, camera, source = await self._context(camera_id, source_id, request)
+        if not camera.get("enabled", True) or source.get("kind") != "video" or self.capture_frame is None:
+            return {"decision": "wait", "reason": "video_source_required"}
+        try:
+            self._admit(camera_id, reserve_storage=False)
+        except HTTPException:
+            return {"decision": "wait", "reason": "camera_busy"}
+        if self._pointer(source).get("candidate"):
+            return {"decision": "wait", "reason": "replacement_pending"}
+        try:
+            self._authorize(request, camera_id, control=True)
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            return {"decision": "photo", "reason": "control_forbidden"}
+        if (not self.camera_factory or camera.get("control", {}).get("type") != "onvif"
+                or not camera_source_has_ptz(source)):
+            return {"decision": "photo", "reason": "movement_not_available"}
+        if self._pending_motion(camera_id):
+            return {"decision": "photo", "reason": "return_pending"}
+        key = (camera_id, source_id, _identity(camera, source),
+               camera.get("control", {}).get("automation_exclusive_control_confirmed"))
+        task = self._motion_probes.get(key)
+        if task is None:
+            task = asyncio.create_task(asyncio.wait_for(
+                self._probe_motion(settings, camera_id, source_id, camera), 5,
+            ))
+            self._motion_probes[key] = task
+            task.add_done_callback(lambda _: self._motion_probes.pop(key, None))
+        try:
+            plan = await asyncio.shield(task)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code not in ("ptz_profile_required", "preset_inventory_unavailable", "movement_not_available"):
+                code = "camera_discovery_failed"
+            return {"decision": "photo", "reason": code}
+        if plan["decision"] == "photo":
+            return plan
+        revision = uuid.uuid4().hex
+        now = time.monotonic()
+        while self._preparations:
+            first = next(iter(self._preparations))
+            if len(self._preparations) < 256 and self._preparations[first]["expires"] > now:
+                break
+            self._preparations.pop(first)
+        self._preparations[revision] = {
+            "expires": now + 30, "principal": self._principal(request),
+            "source": key[:3], "plan": plan, "session": self._session(request),
+        }
+        binding = hashlib.sha256((plan["binding"] + key[2]).encode()).hexdigest()
+        return {**plan, "revision": revision, "binding": binding}
+
+    def _prepared_plan(self, request: Request, preparation: dict, camera_id: str,
+                       source_id: str, identity: str) -> dict:
+        entry = self._preparations.get(preparation["revision"])
+        if not entry or entry["expires"] <= time.monotonic():
+            raise _error("preparation_expired", "Confira novamente a câmera.")
+        if (entry["source"] != (camera_id, source_id, identity)
+                or entry["principal"] != self._principal(request)
+                or entry["session"] != self._session(request)
+                or entry["plan"]["unknown_fields"] != preparation["confirmed_fields"]):
+            raise _error("preparation_changed", "As condições da câmera mudaram.")
+        return entry["plan"]
+
     async def create(
         self, request: Request, camera_id: str, source_id: str, body: CreateSourcePanorama
     ) -> dict[str, Any]:
+        preparation = body.preparation.model_dump() if body.preparation else None
         self._authorize(request, camera_id, control=body.operation != "capture_static", write=True)
         settings, camera, source = await self._context(camera_id, source_id, request)
         if not camera.get("enabled", True) or source.get("kind") != "video":
@@ -2280,6 +2465,8 @@ class SourcePanoramaService:
                     body.idempotency_key,
                 ):
                     if (job.get("operation", "capture") != body.operation
+                            or job.get("_preparation") != preparation
+                            or (preparation and job.get("_requester") != self._principal(request))
                             or job.get("_verification_check_limit") != body.verification_check_limit
                             or job.get("recognize_presets", False) != body.recognize_presets):
                         raise _error("idempotency_conflict", "Esta solicitação já iniciou outra operação.")
@@ -2287,7 +2474,26 @@ class SourcePanoramaService:
             if body.operation != "capture_static" and (camera.get("control", {}).get("type") != "onvif" or not camera_source_has_ptz(source)):
                 raise _error("movement_not_available", "Esta fonte permite captura única, mas não aquisição com movimento.", 422)
             job_id = uuid.uuid4().hex
-            if body.operation == "capture":
+            reserved = self.max_job_bytes
+            photo_budget = min(reserved, 256 * 1024 * 1024)
+            photo_reason = None
+            if preparation or body.operation == "capture_static":
+                self._admit(camera_id, reserve_storage=False)
+                if self._pointer(source).get("candidate"):
+                    raise _error("replacement_pending", "Escolha qual imagem manter antes de continuar.")
+                if preparation:
+                    plan = self._prepared_plan(request, preparation, camera_id, source_id, _identity(camera, source))
+                    if self._pending_motion(camera_id):
+                        photo_reason = "return_pending"
+                    else:
+                        try:
+                            self._reserve()
+                        except HTTPException as exc:
+                            photo_reason = exc.detail["code"]
+                if photo_reason or not preparation:
+                    reserved = photo_budget
+                    self._reserve(amount=reserved)
+            elif body.operation == "capture":
                 self._admit(camera_id, reserve_storage=False)
                 await self._reconcile_before_capture(
                     settings=settings,
@@ -2315,12 +2521,18 @@ class SourcePanoramaService:
                 "created_at": time.time(),
                 "issues": [],
                 "_idempotency_key": body.idempotency_key,
+                "_reserved_bytes": reserved,
                 "_identity": _identity(camera, source),
                 "_geometry_identity": _geometry_identity(camera, source),
                 "_expected_pointer": self._pointer(source),
                 "_checkpoint": None,
                 "_captures": [],
             }
+            if body.operation == "capture_static":
+                job["movement_attempted"] = False
+            if preparation:
+                job.update(_preparation=preparation, _plan=plan, _requester=self._principal(request),
+                           movement_attempted=False, result_kind="none", _photo_reason=photo_reason)
             if body.operation == "capture":
                 if self.acquisition_policy is not None:
                     job.update(
@@ -2331,7 +2543,9 @@ class SourcePanoramaService:
                     job["capture_goal"] = "reachable_domain"
             self._save(job)
             self.jobs[job["id"]] = job
-            self.tasks[job["id"]] = asyncio.create_task(self._run(job))
+            if preparation:
+                self._preparations.pop(preparation["revision"], None)
+            self.tasks[job["id"]] = asyncio.create_task(self._run(job, request=request if preparation else None))
             return {"job": self._public_job(job)}
 
     async def _progress(
@@ -2445,6 +2659,24 @@ class SourcePanoramaService:
         )
         if inspect.isawaitable(adapter):
             adapter = await adapter
+        if job.get("_plan") and not return_only:
+            from .panorama_capture import PanoramaCaptureError
+
+            def check_motion(capabilities: dict, current_camera: dict) -> None:
+                actual = self._motion_plan(capabilities, current_camera)
+                if actual != job["_plan"]:
+                    raise PanoramaCaptureError(actual.get("reason", "preparation_changed"))
+
+            def record_control(stopping: bool) -> None:
+                if stopping:
+                    job["_stop_attempted"] = True
+                elif not job["movement_attempted"]:
+                    job["movement_attempted"] = True
+                    self._save(job)
+
+            adapter.prepared_motion_guard = check_motion
+            adapter.before_control_submit = record_control
+            adapter.allow_temporary_return = job["_plan"]["temporary_return_needed"]
         self.cameras[job["id"]] = adapter
         runner = self.scan_runner
         if runner is None:
@@ -2683,15 +2915,15 @@ class SourcePanoramaService:
             "issues": issues,
         }
 
-    async def _capture_static(self, job: dict[str, Any]) -> None:
-        import cv2
+    async def _store_initial(self, job: dict[str, Any]) -> None:
         import numpy as np
-        from PIL import Image
         from .processing.panorama_localization import frame_identity
 
         if self.capture_frame is None:
             raise _error("capture_unavailable", "O serviço de vídeo não está disponível.", 503)
-        job.update(status="capturing", phase="capturing", planned_captures=1)
+        job.update(status="capturing", phase="saving_photo")
+        if not job.get("_preparation"):
+            job["planned_captures"] = 1
         self._save(job)
         frame = await asyncio.wait_for(self.capture_frame(job["camera_id"], job["source_id"], job["id"]), 10)
         image, evidence = (frame.get("image"), frame.get("capture_evidence")) if isinstance(frame, dict) else (None, None)
@@ -2704,7 +2936,24 @@ class SourcePanoramaService:
             raise _error("source_changed", "A transmissão mudou durante a captura.")
         if job["id"] in self.cancelled:
             raise asyncio.CancelledError
+        if image.nbytes * 3 + 64 * 1024 > job.get("_reserved_bytes", self.max_job_bytes):
+            raise _error("job_storage_exceeded", "Não há espaço suficiente para a imagem.")
         artifact_id = uuid.uuid4().hex
+        hashes = await asyncio.to_thread(self._encode_photo, job, artifact_id, image, evidence, source)
+        self._check_existing_storage(job)
+        if job["id"] in self.cancelled:
+            raise asyncio.CancelledError
+        if frame.get("photo_only") is True and job.get("_preparation") and not job.get("_photo_reason"):
+            job["_photo_reason"] = "stream_unavailable"
+        job.update(_initial_output=artifact_id, _initial_hashes=hashes,
+                   _preview=f"reconstruction-{artifact_id}/thumbnail.jpg",
+                   preview_url=f"{_JOBS}/{job['id']}/preview")
+        self._save(job)
+
+    def _encode_photo(self, job: dict, artifact_id: str, image: Any, evidence: dict, source: dict) -> dict:
+        import cv2
+        from PIL import Image
+
         output = self._job_directory(job) / f"reconstruction-{artifact_id}"
         output.mkdir(mode=0o700)
         original = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
@@ -2729,9 +2978,57 @@ class SourcePanoramaService:
                   "files": {"panorama": "panorama.png", "thumbnail": "thumbnail.jpg",
                             "coverage": "coverage.png", "model": "model.json", "report": "report.json"}}
         self._atomic(output / "report.json", result)
-        job["captures_accepted"] = 1
-        artifact = await self._publish(job, {"complete": True}, result, output, artifact_id)
-        job.update(status="ready", phase="complete", artifact_id=artifact["id"], can_resume=False)
+        return self._photo_hashes(output)
+
+    def _photo_hashes(self, output: Path) -> dict:
+        names = ["panorama.png", "thumbnail.jpg", "report.json", "coverage.png", "model.json"]
+        files = [self._private_path(output, name) for name in names]
+        files.append(self._private_path(output.parent, "source.png"))
+        return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+    async def _publish_photo(self, job: dict, reason: str | None = None) -> None:
+        artifact_id = job["_initial_output"]
+        output = self._job_directory(job) / f"reconstruction-{artifact_id}"
+        if await asyncio.to_thread(self._photo_hashes, output) != job["_initial_hashes"]:
+            raise _error("invalid_frame", "A imagem inicial não pôde ser verificada.")
+        result = self._read(output / "report.json")
+        _, camera, source = await self._context(job["camera_id"], job["source_id"])
+        if _identity(camera, source) != job["_identity"] or self._pointer(source) != job["_expected_pointer"]:
+            raise _error("source_changed", "A transmissão ou a imagem em uso mudou.")
+        if job["id"] in self.cancelled or self.closed:
+            raise asyncio.CancelledError
+        if not job.get("movement_attempted") and not job.get("_stop_attempted"):
+            job["physical_state"] = "not_applicable"
+        job["captures_accepted"] = max(1, job["captures_accepted"])
+        artifact = await self._publish(job, {"complete": True}, result, output, artifact_id, single_frame=True)
+        job.update(status="partial" if reason else "ready", phase="complete", artifact_id=artifact["id"],
+                   result_kind="photo", can_resume=False)
+        if reason:
+            job["fallback_reason"] = reason
+        job.pop("preview_url", None)
+        job.pop("_preview", None)
+        job.pop("error", None)
+
+    @staticmethod
+    def _can_save_initial(job: dict) -> bool:
+        return bool(job.get("status") == "interrupted" and job.get("_initial_output")
+                    and job.get("_initial_hashes") and not job.get("artifact_id")
+                    and not job.get("_cancel_requested")
+                    and (job.get("error") or {}).get("code") == "process_interrupted")
+
+    async def save_initial(self, request: Request, job_id: str) -> dict:
+        job = self._job(job_id)
+        self._authorize(request, job["camera_id"], write=True)
+        async with self.lock:
+            if job.get("result_kind") == "photo" and job.get("artifact_id") == job.get("_initial_output"):
+                return {"job": self._public_job(job)}
+            if not self._can_save_initial(job):
+                raise _error("initial_unavailable", "A imagem inicial não está disponível.")
+            self._admit(job["camera_id"], reserve_storage=False)
+            self._check_existing_storage(job)
+            await self._publish_photo(job, "process_interrupted")
+            self._save(job)
+            return {"job": self._public_job(job)}
 
     def _recognition_job(self, job: dict[str, Any]) -> dict[str, Any] | None:
         recognition = job.get("preset_recognition") or {}
@@ -2825,8 +3122,10 @@ class SourcePanoramaService:
             job.update(status=previous_status, phase="complete", can_resume=False)
 
     async def _run(
-        self, job: dict[str, Any], *, return_only: bool = False, process_only: bool = False
+        self, job: dict[str, Any], *, return_only: bool = False, process_only: bool = False,
+        request: Request | None = None,
     ) -> None:
+        fallback_allowed = False
         own_task = asyncio.current_task()
         separate_outcomes = (job.get("_acquisition_policy") or {}).get("version") in {2, 3, 4}
         if return_only and separate_outcomes:
@@ -2834,7 +3133,8 @@ class SourcePanoramaService:
         try:
             if job.get("operation") == "capture_static":
                 async with self._queue_slot(job, self.acquisition):
-                    await self._capture_static(job)
+                    await self._store_initial(job)
+                    await self._publish_photo(job)
                 return
             if process_only:
                 _, camera, source = await self._context(job["camera_id"], job["source_id"])
@@ -2857,6 +3157,15 @@ class SourcePanoramaService:
                         phase="returning" if return_only else "preparing",
                     )
                     self._save(job)
+                    if job.get("_preparation") and not return_only:
+                        await self._store_initial(job)
+                        if job["_photo_reason"]:
+                            await self._publish_photo(job, job["_photo_reason"])
+                            return
+                        self._authorize(request, job["camera_id"], control=True, write=True)
+                        fallback_allowed = True
+                        job.update(status="preparing", phase="preparing")
+                        self._save(job)
                     result = await self._scan(job, return_only=return_only)
                     job["physical_state"] = result.get("physical_state", "unknown")
                     if job["physical_state"] not in _PHYSICAL:
@@ -2928,7 +3237,11 @@ class SourcePanoramaService:
                     job["_reconstruction_status"] = "ready" if reconstruction.get("_quality_approved") is True else "review"
                 if job["id"] in self.cancelled:
                     raise asyncio.CancelledError
+                if fallback_allowed and not _usable_panorama(job.get("_checkpoint") or {}, reconstruction):
+                    raise _error("quality_not_approved", "A montagem não pôde ser confirmada.")
+                fallback_allowed = False
                 artifact = await self._publish(job, result, reconstruction, output, artifact_id)
+                job["result_kind"] = "panorama" if artifact["status"] == "ready" else "partial_panorama"
                 job.update(
                     status=artifact["status"],
                     phase="complete",
@@ -2972,6 +3285,23 @@ class SourcePanoramaService:
                 return
             if separate_outcomes and job.get("_reconstruction_status") == "running":
                 job["_reconstruction_status"] = "failed"
+            cause = detail.get("code", code) if detail else code
+            if (fallback_allowed and not self.closed and job["id"] not in self.cancelled
+                    and not job.get("_capture_storage_error") and not isinstance(exc, OSError)
+                    and cause not in {"source_changed", "camera_configuration_changed", "source_binding_unverified",
+                                      "panorama_storage_full", "insufficient_disk_space", "job_storage_exceeded"}):
+                if cause == "insufficient_accepted_images":
+                    cause = next((item["code"] for item in job["issues"] if isinstance(item, dict)
+                                  and isinstance(item.get("code"), str)), cause)
+                try:
+                    await self._publish_photo(job, cause if re.fullmatch(r"[a-z_]{3,80}", cause) else "panorama_failed")
+                    return
+                except asyncio.CancelledError:
+                    job.update(status="interrupted", phase="interrupted", can_resume=False)
+                    return
+                except Exception as failure:
+                    detail = failure.detail if isinstance(failure, HTTPException) else None
+                    code = "photo_publication_failed"
             job.update(
                 status="failed",
                 phase="failed",
@@ -3063,7 +3393,10 @@ class SourcePanoramaService:
         result: dict[str, Any],
         output: Path,
         artifact_id: str,
+        *,
+        single_frame: bool = False,
     ) -> dict[str, Any]:
+        single_frame = single_frame or job.get("operation") == "capture_static"
         files = result.get("files", {})
         if (
             not isinstance(files, dict)
@@ -3079,10 +3412,10 @@ class SourcePanoramaService:
             path = self._private_path(output, str(filename))
             if path.suffix != _FILE_TYPES[file_id][1]:
                 raise _error("invalid_reconstruction", "A montagem produziu um formato inesperado.")
-            safe_files[file_id] = str(path.relative_to(output))
+            safe_files[file_id] = str(path.relative_to(output.resolve()))
         region_status = None
-        regional_version = (job.get("_acquisition_policy") or {}).get("version")
-        if job.get("_acquisition_policy") is not None:
+        regional_version = None if single_frame else (job.get("_acquisition_policy") or {}).get("version")
+        if regional_version is not None:
             required = required_region_captures(job.get("_checkpoint"))
             source_ids = result.get("source_ids")
             included = (bool(required) and isinstance(source_ids, list)
@@ -3118,7 +3451,7 @@ class SourcePanoramaService:
             scan_complete is True
             and result.get("status") == "ready"
             and (
-                job.get("capture_goal") != "reachable_domain"
+                single_frame or job.get("capture_goal") != "reachable_domain"
                 or presentation_verified
             )
         )
@@ -3176,8 +3509,8 @@ class SourcePanoramaService:
             "presentation": presentation,
             "coverage": coverage,
             "algorithm_version": result.get("algorithm_version", "unknown"),
-            "positioning_status": "not_applicable" if job.get("operation") == "capture_static" else "not_validated",
-            "projection": "image_plane" if job.get("operation") == "capture_static" else "equirectangular",
+            "positioning_status": "not_applicable" if single_frame else "not_validated",
+            "projection": "image_plane" if single_frame else "equirectangular",
             "_files": safe_files,
             "_job_id": job["id"],
             "_identity": job["_identity"],
@@ -3209,9 +3542,9 @@ class SourcePanoramaService:
             artifact.update(capture_goal="initial_region", region_status=region_status)
             if regional_version in {2, 3, 4}:
                 artifact.update(outcomes=self._regional_outcomes(job), acquisition_decision=result["acquisition_decision"])
-        elif job.get("capture_goal") == "reachable_domain":
+        elif not single_frame and job.get("capture_goal") == "reachable_domain":
             artifact["capture_goal"] = "reachable_domain"
-        if self._bytes(self._job_directory(job)) > self.max_job_bytes:
+        if self._bytes(self._job_directory(job)) > job.get("_reserved_bytes", self.max_job_bytes):
             raise _error("job_storage_exceeded", "A montagem atingiu o limite de armazenamento.")
         if (
             self._bytes(self.root) > self.max_global_bytes
@@ -3254,6 +3587,8 @@ class SourcePanoramaService:
             active_is_current=active_is_current,
             policy_version=regional_version,
         )
+        if single_frame and current:
+            candidate_reason = candidate_reason or "comparison_incompatible"
         keep_as_candidate = candidate_reason is not None
         reference = {"artifact_id": artifact_id, "crop": artifact["crop"], "crop_revision": 1}
         if keep_as_candidate:
@@ -3301,6 +3636,7 @@ class SourcePanoramaService:
             return {"job": self._public_job(job)}
         was_waiting = job["phase"] in {"queued", "queued_processing"}
         self.cancelled.add(job_id)
+        job["_cancel_requested"] = True
         job.update(
             status="stopping", phase="stopping_recognition" if recognizing else
             "stopping_processing" if processing_only else "stopping"
@@ -3565,6 +3901,11 @@ class SourcePanoramaService:
 
     async def shutdown(self) -> None:
         self.closed = True
+        probes = list(self._motion_probes.values())
+        for task in probes:
+            task.cancel()
+        if probes:
+            await asyncio.gather(*probes, return_exceptions=True)
         pending = list(self.tasks.values())
         for job_id in list(self.tasks):
             self.cancelled.add(job_id)
@@ -3596,6 +3937,10 @@ def register_source_panorama_routes(
     async def get_source(request: Request, camera_id: str, source_id: str) -> dict[str, Any]:
         return await service.get_source(request, camera_id, source_id)
 
+    @app.post(_SOURCE + "/prepare")
+    async def prepare(request: Request, camera_id: str, source_id: str) -> dict[str, Any]:
+        return await service.prepare(request, camera_id, source_id)
+
     @app.post(_SOURCE + "/jobs")
     async def create(
         request: Request, camera_id: str, source_id: str, body: CreateSourcePanorama
@@ -3613,6 +3958,10 @@ def register_source_panorama_routes(
         job = service._job(job_id)
         service._authorize(request, job["camera_id"])
         return {"job": service._public_job(job)}
+
+    @app.post(_JOBS + "/{job_id}/save-initial")
+    async def save_initial(request: Request, job_id: str) -> dict:
+        return await service.save_initial(request, job_id)
 
     @app.post(_JOBS + "/{job_id}/stop")
     async def stop(request: Request, job_id: str) -> dict[str, Any]:

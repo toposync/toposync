@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { createCameraSourcePanorama, fetchCameraSourcePanorama, fetchCameraSourcePanoramaJob, finalizeCameraSourcePanoramaReplacement, operateCameraSourcePanorama, saveCameraSourcePanoramaCrop } from "../api/camerasApi";
+import { CameraPanoramaRequestError, prepareCameraSourcePanorama, createCameraSourcePanorama, fetchCameraSourcePanorama, fetchCameraSourcePanoramaJob, finalizeCameraSourcePanoramaReplacement, operateCameraSourcePanorama, saveCameraSourcePanoramaCrop } from "../api/camerasApi";
 import { createUniqueId } from "../parsing";
-import type { CameraSourcePanorama, CameraSourcePanoramaArtifact, CameraSourcePanoramaCrop, CameraSourcePanoramaJob } from "../types";
+import type { PanoramaPreparation, CameraSourcePanorama, CameraSourcePanoramaArtifact, CameraSourcePanoramaCrop, CameraSourcePanoramaJob } from "../types";
 
 export function isPanoramaJobRunning(job: CameraSourcePanoramaJob | null | undefined): boolean {
   return Boolean(job && ["queued", "preparing", "exploring", "capturing", "returning", "processing", "stopping"].includes(job.status));
@@ -20,6 +20,23 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
   const mounted = useRef(true);
   const pendingCaptureMode = useRef<"capture" | "capture_static">("capture");
   const pendingRecognition = useRef(true);
+  const pendingPlan = useRef<PanoramaPreparation | undefined>(undefined);
+  const [plan, setPlan] = useState<PanoramaPreparation | null>(null);
+  const [probe, setProbe] = useState(0);
+  const checkCamera = useCallback(() => setProbe(value => value + 1), []);
+  const shouldCheck = enabled && data?.preparation_version === 1 && !isPanoramaJobRunning(data.job)
+    && data.camera_id === cameraId && data.source_id === sourceId && !data.candidate;
+  useEffect(() => {
+    setPlan(null);
+    if (!shouldCheck) return;
+    const controller = new AbortController();
+    void prepareCameraSourcePanorama(cameraId, sourceId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setPlan(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setPlan({ decision: "photo", reason: "camera_discovery_failed" });
+    });
+    return () => controller.abort();
+  }, [shouldCheck, cameraId, sourceId, probe, data?.job?.id]);
   const idempotencyKey = useRef<string | null>(null);
   const previousJobAtStart = useRef<string | null>(null);
   const latestJobId = useRef<string | null>(null);
@@ -143,19 +160,49 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
 
   const start = useCallback((captureMode: "capture" | "capture_static" = "capture", recognizePresets = true) => {
     // An uncertain create must reuse its key, even if the user clicks Retry.
-    if (!idempotencyKey.current || pendingCaptureMode.current !== captureMode) {
+    if (operation.current || (idempotencyKey.current && pendingCaptureMode.current !== captureMode)) return;
+    if (!idempotencyKey.current) {
+      pendingPlan.current = captureMode === "capture" && data?.preparation_version === 1 ? plan ?? undefined : undefined;
+      if (captureMode === "capture" && data?.preparation_version === 1 && !pendingPlan.current?.revision) return;
       pendingCaptureMode.current = captureMode;
       pendingRecognition.current = recognizePresets;
       idempotencyKey.current = createUniqueId();
       previousJobAtStart.current = latestJobId.current;
     }
-    return perform("start", () => createCameraSourcePanorama(cameraId, sourceId, idempotencyKey.current!, captureMode, pendingRecognition.current), (job) => {
+    return perform("start", async () => {
+      const send = () => createCameraSourcePanorama(cameraId, sourceId, idempotencyKey.current!, captureMode, pendingRecognition.current, pendingPlan.current);
+      try {
+        return await send();
+      } catch (error) {
+        if (!(error instanceof CameraPanoramaRequestError) || error.status >= 500) throw error;
+        const previous = pendingPlan.current;
+        idempotencyKey.current = null;
+        if (previous && error.code === "preparation_expired") {
+          const next = await prepareCameraSourcePanorama(cameraId, sourceId);
+          if (!mounted.current) throw error;
+          setPlan(next);
+          if (next.decision === previous.decision && next.binding === previous.binding
+              && next.temporary_return_needed === previous.temporary_return_needed
+              && JSON.stringify(next.unknown_fields) === JSON.stringify(previous.unknown_fields)) {
+            pendingPlan.current = next;
+            idempotencyKey.current = createUniqueId();
+            try {
+              return await send();
+            } catch (retryError) {
+              if (retryError instanceof CameraPanoramaRequestError && retryError.status < 500) idempotencyKey.current = null;
+              throw retryError;
+            }
+          }
+        } else checkCamera();
+        throw error;
+      }
+    }, (job) => {
       idempotencyKey.current = null;
       acceptJob(job);
     });
-  }, [cameraId, sourceId, perform, acceptJob]);
+  }, [cameraId, sourceId, perform, acceptJob, plan, data?.preparation_version, checkCamera]);
 
-  const operate = useCallback((jobId: string, action: "stop" | "resume" | "return" | "reconstruct" | "cleanup") =>
+  const operate = useCallback((jobId: string, action: "stop" | "resume" | "return" | "reconstruct" | "cleanup" | "save-initial") =>
     perform(action, () => operateCameraSourcePanorama(jobId, action), acceptJob, jobId), [perform, acceptJob]);
 
   const saveCrop = useCallback((artifact: CameraSourcePanoramaArtifact, crop: CameraSourcePanoramaCrop) =>
@@ -163,10 +210,10 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
       setData((previous) => previous ? previous.active?.id === next.id ? { ...previous, active: next } : { ...previous, candidate: next } : previous);
     }), [cameraId, sourceId, perform]);
 
-  const selectCandidate = useCallback(() => {
+  const selectCandidate = useCallback((keepCurrent = false) => {
     if (!data?.candidate || data.revision === undefined) return Promise.resolve(null);
     return perform("select", () => finalizeCameraSourcePanoramaReplacement(cameraId, sourceId, undefined,
-      { artifact_id: data.candidate!.id, expected_revision: data.revision! }), setData);
+      { artifact_id: keepCurrent ? data.active!.id : data.candidate!.id, expected_revision: data.revision! }), setData);
   }, [cameraId, sourceId, data, perform]);
 
   const acceptArtifact = useCallback((next: CameraSourcePanoramaArtifact) => {
@@ -175,5 +222,5 @@ export function useCameraSourcePanorama(cameraId: string, sourceId: string, enab
     refresh();
   }, [refresh]);
 
-  return { data, loading, connectionError, actionError, busy, refresh, start, operate, saveCrop, selectCandidate, acceptArtifact, clearActionError: () => setActionError(null) };
+  return { plan, checkCamera, data, loading, connectionError, actionError, busy, refresh, start, operate, saveCrop, selectCandidate, acceptArtifact, clearActionError: () => setActionError(null) };
 }

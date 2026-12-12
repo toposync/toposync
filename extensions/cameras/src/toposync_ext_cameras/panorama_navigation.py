@@ -3258,6 +3258,21 @@ class VisualNavigator:
         }
 
 
+def _matches_observed_absolute_return(checkpoint: dict, return_epoch: str, error: np.ndarray) -> bool:
+    """The current visual error must still agree with this epoch's stopped recall."""
+    recall = checkpoint.get("return_coarse_recall")
+    if (not isinstance(recall, dict) or recall.get("epoch") != return_epoch
+            or recall.get("state") != "observed" or recall.get("kind") != "absolute"
+            or recall.get("after_match_verified") is not True):
+        return False
+    overlap = _finite(recall.get("after_overlap"))
+    shift = recall.get("after_shift")
+    return bool(overlap is not None and .85 <= overlap <= 1
+                and isinstance(shift, list) and len(shift) == 2
+                and all(_finite(value) is not None for value in shift)
+                and np.linalg.norm(error - shift) <= 1)
+
+
 async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict, *, maximum_error_pixels: float = 3,
                             direction_provider: Callable[[str, dict, dict], Awaitable[int | None]] | None = None) -> dict:
     """Use the remaining shared return budget for visually observed pulses."""
@@ -3467,8 +3482,19 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                        response_speeds[axis] if measured_direction else DEFAULT_CONTINUOUS_PULSE_SPEED)
         effective_amount = amount
         velocity_probe = command_kind == "velocity_probe"
+        # A full identification pulse can bounce across the reference after
+        # a reversal. Keep the same visual arrival gate and command budget.
+        policy = scanner.checkpoint.get("acquisition_policy")
+        regional = isinstance(policy, dict) and policy.get("version") == 4
+        near_reversal = (
+            command_kind == "direction_probe"
+            and regional
+            and comparison_displacement <= maximum_error_pixels + MINIMUM_QUALIFIED_RESPONSE_PIXELS
+            and trace and trace[-1].get("axis") == axis
+            and trace[-1].get("response_qualified") is True
+        )
         initial_fine_probe = bool(
-            not command_trace and command_kind == "probe"
+            ((not command_trace and command_kind == "probe") or near_reversal)
             # Preserve useful framing while measuring the first unqualified response.
             and comparison_displacement <= max(MAXIMUM_LIVE_CENTER_ERROR_PIXELS,
                                                maximum_error_pixels + MINIMUM_QUALIFIED_RESPONSE_PIXELS)
@@ -3480,6 +3506,14 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                     scanner.capabilities, {"pan": 0., "tilt": 0., axis: direction * speed})),
                 DEFAULT_CONTINUOUS_PULSE_SPEED)
             initial_fine_probe = pulse_speed != DEFAULT_CONTINUOUS_PULSE_SPEED
+            # Some motors step across the reference even at the lowest speed.
+            # Shorten only the first probe, without assuming a proportional response.
+            if (initial_fine_probe and regional and not command_trace
+                    and pulse_seconds > MINIMUM_CONTINUOUS_PULSE_SECONDS
+                    and getattr(scanner, "physical_state", None) == "stopped"
+                    and _matches_observed_absolute_return(scanner.checkpoint, return_epoch, error)):
+                pulse_seconds = MINIMUM_CONTINUOUS_PULSE_SECONDS
+                effective_amount = direction * pulse_seconds
         startup_delta = None
         direction_key = (axis, direction)
         if not velocity_probe and measured_direction and direction_key in stationary_durations and direction_key in directional_responses:

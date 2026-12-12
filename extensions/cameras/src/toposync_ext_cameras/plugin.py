@@ -15,7 +15,7 @@ import time
 import unicodedata
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -43,7 +43,9 @@ from toposync.runtime.pipelines.templates import safe_pipeline_name
 from toposync.runtime.services import ServiceRegistry
 
 from .capture_service import (
+    CameraCaptureLease,
     CameraCaptureRequest,
+    CameraCaptureService,
     CameraCaptureTransientError,
     camera_capture_lease_as_dict,
     camera_capture_resolved_as_dict,
@@ -51,8 +53,10 @@ from .capture_service import (
 from .pipelines.operators import (
     CameraSourceConfig,
     ResolvedCameraSource,
+    _CameraSourcePendingError,
     _camera_hub_key,
     _resolve_camera_source,
+    _resolve_camera_stream,
     get_global_camera_capture_service,
     register_camera_pipeline_operators,
 )
@@ -104,6 +108,7 @@ from .settings import (
     get_camera_onvif_credentials,
     get_camera_source,
     get_camera_source_credentials,
+    get_camera_source_ingest_settings,
     get_camera_source_origin,
     get_camera_source_origin_type,
     iter_camera_devices,
@@ -1505,6 +1510,33 @@ def _classify_rtsp_probe_error(
     ):
         return "unreachable"
     return "probe_error"
+
+
+async def _open_panorama_photo(
+    capture_service: CameraCaptureService,
+    request: CameraCaptureRequest,
+    dependencies: PipelineRuntimeDependencies,
+) -> tuple[CameraCaptureLease, bool]:
+    """A direct frame can rescue a still, but cannot authorize a scan."""
+    try:
+        return await capture_service.open(request, dependencies), False
+    except _CameraSourcePendingError as error:
+        if error.ingest_mode not in {"centralized", "runtime_local"} or error.centralizer_server_id != "local":
+            raise
+        settings = await dependencies.config_store.get_settings()
+        devices = normalize_cameras_settings(settings.extensions.get(EXTENSION_ID, {}))
+        camera = get_camera_device(devices, camera_id=request.camera_id)
+        if not camera or not camera.get("enabled", True) or not request.source_id:
+            raise
+        source = get_camera_source(camera, source_id=request.source_id, kind="video", enabled_only=True)
+        if source is None:
+            raise
+        ingest = get_camera_source_ingest_settings(source)
+        if ingest["host_server_id"] != "local" or ingest["mode"] != error.ingest_mode:
+            raise
+        stream = await _resolve_camera_stream(camera_id=request.camera_id, camera=camera, source=source)
+        direct = replace(request, rtsp_url=stream.rtsp_url, username=stream.username, password=stream.password)
+        return await capture_service.open(direct, dependencies), True
 
 
 class CamerasExtension(BaseExtension):
@@ -5219,17 +5251,16 @@ class CamerasExtension(BaseExtension):
             )
 
         async def _source_panorama_frame(camera_id: str, source_id: str, job_id: str) -> dict[str, Any]:
-            from .capture_service import CameraCaptureRequest
-
             request = CameraCaptureRequest(owner_id=f"panorama:{job_id}", camera_id=camera_id, source_id=source_id)
             started_at = time.time()
-            lease = await capture_service.open(request, _capture_dependencies())
+            lease, photo_only = await _open_panorama_photo(capture_service, request, _capture_dependencies())
             try:
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     sample = await capture_service.get_latest(lease.lease_id, min_frame_ts=started_at)
                     if sample.fresh and not sample.released and sample.frame is not None:
-                        return {"image": sample.frame.copy(), "capture_evidence": sample.capture_evidence}
+                        return {"image": sample.frame.copy(), "capture_evidence": sample.capture_evidence,
+                                "photo_only": photo_only}
                     await asyncio.sleep(0.025)
                 raise HTTPException(status_code=503, detail={"code": "fresh_frame_unavailable", "message": "Não foi possível obter uma imagem recente."})
             finally:

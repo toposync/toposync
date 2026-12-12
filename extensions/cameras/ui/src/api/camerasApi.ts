@@ -516,9 +516,14 @@ export function finalizeCameraSourcePanoramaReplacement(cameraId: string, source
   return requestSourcePanorama(`${sourcePanoramaPath(cameraId, sourceId)}/finalize`, { method: "POST", signal, ...(selection ? { headers: { "content-type": "application/json" }, body: JSON.stringify(selection) } : {}) });
 }
 
-export async function createCameraSourcePanorama(cameraId: string, sourceId: string, idempotencyKey: string, operation: "capture" | "capture_static" = "capture", recognizePresets = true): Promise<import("../types").CameraSourcePanoramaJob> {
+export function prepareCameraSourcePanorama(cameraId: string, sourceId: string, signal?: AbortSignal) {
+  return requestSourcePanorama<import("../types").PanoramaPreparation>(sourcePanoramaPath(cameraId, sourceId) + "/prepare", { method: "POST", signal });
+}
+
+export async function createCameraSourcePanorama(cameraId: string, sourceId: string, idempotencyKey: string, operation: "capture" | "capture_static" = "capture", recognizePresets = true, plan?: import("../types").PanoramaPreparation): Promise<import("../types").CameraSourcePanoramaJob> {
   const result = await requestSourcePanorama<{ job: import("../types").CameraSourcePanoramaJob }>(`${sourcePanoramaPath(cameraId, sourceId)}/jobs`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey, operation, recognize_presets: recognizePresets }),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey, operation, recognize_presets: recognizePresets,
+      preparation: plan ? { version: 1, revision: plan.revision, confirmed_fields: plan.unknown_fields } : undefined }),
   });
   return result.job;
 }
@@ -528,7 +533,7 @@ export async function fetchCameraSourcePanoramaJob(jobId: string, signal?: Abort
   return result.job;
 }
 
-export async function operateCameraSourcePanorama(jobId: string, action: "stop" | "resume" | "return" | "reconstruct" | "cleanup"): Promise<import("../types").CameraSourcePanoramaJob> {
+export async function operateCameraSourcePanorama(jobId: string, action: "stop" | "resume" | "return" | "reconstruct" | "cleanup" | "save-initial"): Promise<import("../types").CameraSourcePanoramaJob> {
   const result = await requestSourcePanorama<{ job: import("../types").CameraSourcePanoramaJob }>(`/api/cameras/panorama-jobs/${encodeURIComponent(jobId)}/${action}`, { method: "POST" });
   return result.job;
 }

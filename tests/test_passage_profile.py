@@ -98,6 +98,61 @@ def test_rarity_requires_observed_nights_and_uses_preceding_days(tmp_path):
     assert not revised["mature"]
 
 
+def test_time_rarity_requires_exposure_near_the_observed_clock_time_on_distinct_days(tmp_path):
+    store = PassageProfileStore(tmp_path)
+    for day in range(6):
+        date = BASE + day * 86400
+        expose(store, date, 3600)
+        expose(store, date + 12 * 3600, 3600)
+        # Valid crossings, although coverage of the entire barrier was lost at this hour.
+        for n in range(18):
+            for hour in (5, 12):
+                ts = date + hour * 3600 + 900 + n
+                store.decide(event(ts, f"{day}-{hour}-{n}"), "UTC", 56, now=ts)
+    at = BASE + 7 * 86400 + 5 * 3600 + 900
+    incomparable = store.decide(event(at), "UTC", 56, now=at)
+    assert incomparable["mature"] and incomparable["support"]["period_hours"] == 6
+    assert incomparable["support"]["nearby_days"] == 0
+    assert incomparable["reasons"] == []
+    rare_section = store.decide(event(at, "section", location_bin="other"), "UTC", 56, now=at)
+    assert rare_section["reasons"] == ["unusual_location"]
+
+    # Other positive observations in this time neighborhood refute temporal rarity,
+    # even though covering the whole wall was possible only just before the crossings.
+    for day in range(4):
+        expose(store, BASE + day * 86400 + 4 * 3600 + 45 * 60, 1800)
+    ready = store.decide(event(at, "covered"), "UTC", 56, now=at)
+    assert not ready["unusual_time"] and not ready["unusual_location_at_time"]
+    assert ready["support"]["nearby_days"] == 4 and ready["support"]["nearby_hours"] == 2
+    assert (
+        ready["support"]["partial_passage_days"] == ready["support"]["partial_location_days"] == 6
+    )
+    other = store.decide(event(at, "other-section", location_bin="other"), "UTC", 56, now=at)
+    assert other["reasons"] == ["unusual_location"]
+
+
+def test_replaying_a_legacy_temporal_decision_cannot_recreate_unqualified_alert(tmp_path):
+    import json
+    import sqlite3
+
+    store = PassageProfileStore(tmp_path)
+    decision = store.decide(event(BASE), "UTC", 56, now=BASE)
+    for spatial, expected in ((False, []), (True, ["unusual_location"])):
+        legacy = {
+            **decision,
+            "version": 1,
+            "unusual_time": True,
+            "unusual_location": spatial,
+            "reasons": ["unusual_time", *expected],
+        }
+        with sqlite3.connect(store.path) as db:
+            db.execute("UPDATE seen SET decision=?", (json.dumps(legacy),))
+        first = store.decide(event(BASE), "UTC", 56, now=BASE + 1)
+        second = store.decide(event(BASE), "UTC", 56, now=BASE + 2)
+        assert first == second and first["reasons"] == expected and not first["unusual_time"]
+    assert store.describe("front", "house", now=BASE + 2)["event_count"] == 1
+
+
 def test_exposure_is_union_and_erase_fences_replay(tmp_path):
     store = PassageProfileStore(tmp_path)
     expose(store, BASE, 60)

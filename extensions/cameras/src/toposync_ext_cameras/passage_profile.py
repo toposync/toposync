@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 
 PROFILE_VERSION = 1
+DECISION_VERSION = 2
 WINDOW_DAYS = 56
 MAX_RETENTION_DAYS = 90
 MIN_DAYS = 4
@@ -24,6 +25,8 @@ MIN_COMPARABLE_HOURS = 4
 MIN_PASSAGES = 24
 DAILY_PASSAGE_CAP = 24
 PERIOD_HOURS = 6
+NEARBY_RADIUS_SECONDS = 30 * 60
+MIN_NEARBY_SECONDS_PER_DAY = 15 * 60
 
 
 def _digest(parts):
@@ -77,7 +80,7 @@ def _upper_fraction(count, total):
 
 def initial_decision(state="learning"):
     return dict(
-        version=PROFILE_VERSION,
+        version=DECISION_VERSION,
         state=state,
         mature=False,
         reasons=[],
@@ -379,6 +382,26 @@ class PassageProfileStore:
                 sum(n for _, p, loc, n in precise if loc == place and p == period), n_place
             )
         )
+        if temporal or joint:
+            nearby_dates = {d for d, p in exposure if p == period}
+            # A valid crossing can be visible while another part of the barrier is hidden.
+            # Such positives cannot train a rate, but repeated positives refute a rarity claim.
+            for (d,) in db.execute(
+                "SELECT DISTINCT day FROM seen WHERE scope=? AND eligible=0 AND period=? AND day>? AND day<?",
+                (key, period, cutoff_day, day),
+            ):
+                if (
+                    len(same_type) < 2 * MIN_DAYS
+                    or (datetime.fromisoformat(d).weekday() >= 5) == weekend
+                ):
+                    nearby_dates.add(d)
+            nearby = self._nearby_history(db, key, nearby_dates, period, local, place)
+            result["support"].update(nearby)
+            if nearby["nearby_days"] < MIN_DAYS:
+                temporal = joint = False
+            else:
+                temporal = temporal and nearby["partial_passage_days"] < MIN_DAYS
+                joint = joint and nearby["partial_location_days"] < MIN_DAYS
         result.update(
             unusual_location=spatial, unusual_time=temporal, unusual_location_at_time=joint
         )
@@ -387,6 +410,58 @@ class PassageProfileStore:
             for name in ("unusual_location", "unusual_time", "unusual_location_at_time")
             if result[name]
         ]
+        return result
+
+    @staticmethod
+    def _nearby_history(db, key, dates, period, local, place):
+        """Require repeated opportunities around this local time within its wider comparison period."""
+        masks = {}
+        intervals = set()
+        for day in dates:
+            center = datetime.combine(
+                datetime.fromisoformat(day).date(), local.time().replace(microsecond=0)
+            )
+            # A repeated civil time has two real occurrences. A skipped civil time has none.
+            for fold in (0, 1):
+                at = int(center.replace(tzinfo=local.tzinfo, fold=fold).timestamp())
+                if datetime.fromtimestamp(at, local.tzinfo).replace(tzinfo=None) != center:
+                    continue
+                start, end = at - NEARBY_RADIUS_SECONDS, at + NEARBY_RADIUS_SECONDS
+                intervals.add((day, start, end))
+                for hour in range(start // 3600, (end - 1) // 3600 + 1):
+                    origin = hour * 3600
+                    lo, hi = max(start - origin, 0), min(end - origin, 3600)
+                    token = (day, hour)
+                    masks[token] = masks.get(token, 0) | (((1 << (hi - lo)) - 1) << lo)
+        result = dict(
+            nearby_days=0, nearby_hours=0.0, partial_passage_days=0, partial_location_days=0
+        )
+        if not masks:
+            return result
+        hours = sorted({hour for _, hour in masks})
+        placeholders = ",".join("?" for _ in hours)
+        by_day = defaultdict(int)
+        for day, hour, bits in db.execute(
+            f"SELECT day,hour,seconds FROM exposure WHERE scope=? AND period=? AND hour IN ({placeholders})",
+            (key, period, *hours),
+        ):
+            by_day[day] += (masks.get((day, hour), 0) & int.from_bytes(bits, "little")).bit_count()
+        partial, localized = set(), set()
+        for day, lo, hi in intervals:
+            row = db.execute(
+                "SELECT MAX(place=?) FROM seen WHERE scope=? AND eligible=0 AND day=? AND period=? AND instant>=? AND instant<?",
+                (place, key, day, period, lo, hi),
+            ).fetchone()
+            if row[0] is not None:
+                partial.add(day)
+                if place and row[0]:
+                    localized.add(day)
+        result.update(
+            nearby_days=sum(n >= MIN_NEARBY_SECONDS_PER_DAY for n in by_day.values()),
+            nearby_hours=round(sum(by_day.values()) / 3600, 2),
+            partial_passage_days=len(partial),
+            partial_location_days=len(localized),
+        )
         return result
 
     def decide(self, value, zone_name, retention_days, *, learn=True, now=None):
@@ -426,7 +501,15 @@ class PassageProfileStore:
                 (key, identifier, now),
             ).fetchone()
             if prior:
-                return json.loads(prior[0])
+                previous = json.loads(prior[0])
+                if previous.get("version", 1) < DECISION_VERSION:
+                    # Earlier decisions did not verify nearby clock-time coverage.
+                    # A retransmission cannot substantiate their temporal conclusions.
+                    previous["unusual_time"] = previous["unusual_location_at_time"] = False
+                    previous["reasons"] = [
+                        r for r in previous["reasons"] if r == "unusual_location"
+                    ]
+                return previous
             decision = self._evaluate(db, key, place, instant, civil and zone_name, zone, cutoff)
             decision.update(
                 window_days=retention_days,

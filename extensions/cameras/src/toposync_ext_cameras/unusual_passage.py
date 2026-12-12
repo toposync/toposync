@@ -86,6 +86,13 @@ def _add_context(event, decision):
                     else f"{count:g} passages in {support['period_hours']:g} observed hours in this period"
                 )
             )
+            if "nearby_days" in support:
+                days = support["nearby_days"]
+                explanations.append(
+                    f"cobertura próxima a este horário em {days} dias"
+                    if portuguese
+                    else f"coverage near this time on {days} days"
+                )
         totals = (
             f"Referência ponderada de {support['days']} dias."
             if portuguese

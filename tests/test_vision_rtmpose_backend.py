@@ -116,6 +116,37 @@ def test_only_people_multiple_associations_and_no_people_is_noop(tmp_path):
     assert poses[1].landmarks[0].position == pytest.approx((0.75, 0.3), abs=1e-6)
 
 
+@pytest.mark.parametrize("scenario", ["neighbour", "capped", "one_pair", "missing", "split", "alone"])
+def test_torso_in_another_person_box_cannot_inherit_the_requested_identity(tmp_path, scenario):
+    x, y = distributions()
+    # The padded crop extends beyond the narrow box. Both midpoints land at x=0.55.
+    for slot in (5, 6, 11, 12):
+        if scenario == "one_pair" and slot in (11, 12):
+            continue
+        x[0, slot] = 0
+        if scenario != "missing" or slot != 5:
+            x[0, slot, 256] = 0.8
+        y[0, slot] = 0
+        y[0, slot, 192 if slot in (5, 6) else 320] = 0.8
+    backend = backend_type()(manifest(model(tmp_path / "pose.onnx", values=(x, y))))
+    subject = person((.4, .18, .5, .82), actor_subject_id="requested")
+    adjacent = person((.5, .18, .8, .82), actor_subject_id="neighbour")
+    detections = [subject]
+    options = {}
+    if scenario == "capped":
+        options["neighbour_boxes"] = [subject.bbox01, adjacent.bbox01]
+    elif scenario == "split":
+        detections.extend([person((.5, .18, .8, .5)), person((.5, .5, .8, .82))])
+    elif scenario != "alone":
+        detections.append(adjacent)
+    poses = backend.estimate_pose(np.zeros((401, 401, 3), np.uint8), detections=detections, **options)
+    ids = [pose.metadata.get("actor_subject_id") for pose in poses]
+    assert ("requested" in ids) == (scenario not in ("neighbour", "capped"))
+    if scenario == "neighbour":
+        assert ids == ["neighbour"]
+        assert poses[0].metadata["source_detection_index"] == 1
+
+
 @pytest.mark.parametrize("size,bbox,center,scale", [
     ((640, 480), (.1, .2, .6, .8), (223.65, 239.5), (399.375, 532.5)),
     ((641, 481), (-.1, .15, .3, 1.1), (64, 300), (427.5, 570)),

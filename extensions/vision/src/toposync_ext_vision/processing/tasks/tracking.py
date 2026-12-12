@@ -259,6 +259,8 @@ class VisionTrackRuntime(TransformOperatorRuntime):
                 stamp = track_metadata.get("pose_source_packet_id")
                 if stamp is not None and stamp != packet.packet_id:
                     continue
+                if tracking_id and tracking_id != track.get("tracking_id"):
+                    continue
                 if has_detection_index:
                     if (
                         type(detection_index) is int
@@ -268,8 +270,7 @@ class VisionTrackRuntime(TransformOperatorRuntime):
                         candidates.setdefault(pose_index, []).append((track_index, 2.0))
                     continue
                 if tracking_id:
-                    if tracking_id == track.get("tracking_id"):
-                        candidates.setdefault(pose_index, []).append((track_index, 2.0))
+                    candidates.setdefault(pose_index, []).append((track_index, 2.0))
                     continue
                 pose_bbox, track_bbox = (
                     _normalize_bbox(pose.get("bbox01")),

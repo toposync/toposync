@@ -1204,3 +1204,81 @@ test("episodes 30 seconds apart keep their source positions, duration, and autho
   input.payload.access_scope.camera_ids = ["other"];
   assert.doesNotMatch(row() + detail(), /test-clip|Host observation time|person-1/);
 });
+
+test("a decoder restart outranks a publication clock step only within that decoder", () => {
+  const session = reader(), old = notification(), next = notification();
+  assert.equal(session(old, 1000000).state, "current");
+  Object.assign(next.payload.data.capture_evidence, { generation: 2, published_at: 999.6 });
+  assert.equal(session(next, 1000100).state, "current");
+  assert.equal(session(old, 1000100).reason, "superseded_capture_epoch");
+  const other = notification();
+  Object.assign(other.payload.data.capture_evidence, { capture_instance: "different", generation: 3, published_at: 999.5 });
+  assert.equal(session(other, 1000100).reason, "superseded_capture_epoch");
+  assert.equal(session(next, 1000350).state, "expired");
+});
+
+test("map diagnostics cannot retain candidate entities after support expires", () => {
+  const input = notification(), { pointing, person_ground: ground } = input.payload.data.spatial;
+  Object.assign(pointing, { status: "unavailable", reason: "map_geometry_incomplete", selected_entity_id: null });
+  pointing.alignment.support_sides = ["left"];
+  ground.feet.left.valid_for_seconds = 0.1;
+  assert.equal(read(input, 1000099).pointing.candidates.length, 1);
+  const expired = read(input, 1000100);
+  assert.equal(expired.pointing.candidates.length, 0);
+  assert.equal(expired.pointing.reason, "evidence_expired");
+  assert.ok(expired.body.position && expired.right.position && expired.gestures.length);
+});
+
+test("details opened after a duplicate cannot point using an already expired foot", () => {
+  const session = reader(), input = notification(), { pointing, person_ground: ground } = input.payload.data.spatial;
+  delete input.payload.data.spatial.pointing;
+  ground.feet.left.valid_for_seconds = 0.1;
+  assert.ok(session(input, 1000050).left.position);
+  input.payload.data.spatial.pointing = pointing;
+  pointing.alignment.support_sides = ["left"];
+  ground.feet.left.valid_for_seconds = 0.7;
+  const observed = session(input, 1000100);
+  assert.equal(observed.left.position, null);
+  assert.equal(observed.pointing.selected, null);
+  assert.equal(observed.pointing.ray, null);
+  assert.ok(observed.body.position && observed.right.position);
+});
+
+test("the detail never names a single hit when the alignment or candidate set contradicts it", () => {
+  for (const change of [
+    value => { value.alignment.maximum_reprojection_error = 0.5; },
+    value => { value.candidates.push({ ...value.candidates[0], entity_id: "wall-b" }); },
+    value => { value.candidates[0].occlusion = "blocked_on_central_ray"; },
+  ]) {
+    const input = notification();
+    change(input.payload.data.spatial.pointing);
+    const observed = read(input, 1000000);
+    assert.equal(observed.pointing.selected, null);
+    assert.equal(observed.pointing.ray, null);
+    assert.equal(observed.pointing.reason, "pointing_geometry_unverified");
+    assert.ok(observed.body.position);
+  }
+});
+
+test("both languages explain expired estimates, invalid alignment and occlusion in the detail", () => {
+  const runtime = loadModules(), { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations } = runtime.load("humanObservationTranslations");
+  for (const [locale, messages] of Object.entries(humanObservationTranslations)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification(), { pointing, person_ground: ground } = input.payload.data.spatial;
+    pointing.alignment.support_sides = ["left"];
+    ground.feet.left.valid_for_seconds = 0.1;
+    runtime.clock.now = 1000000;
+    const details = () => renderToStaticMarkup(renderer.renderDetails(input));
+    assert.ok(details().includes(t("ext.cameras.human.occlusion_clear_in_supported_map_geometry")));
+    pointing.alignment.maximum_reprojection_error = 0.5;
+    assert.ok(details().includes(t("ext.cameras.human.pointing_reason_pointing_geometry_unverified")));
+    pointing.alignment.maximum_reprojection_error = 0.01;
+    runtime.clock.now += 100;
+    const expired = details();
+    assert.ok(expired.includes(t("ext.cameras.human.anchor_reason_evidence_expired")));
+    assert.ok(expired.includes(t("ext.cameras.human.pointing_reason_evidence_expired")));
+    assert.doesNotMatch(expired, /wall-a|evidence_expired|ext\.cameras\.human\./);
+  }
+});

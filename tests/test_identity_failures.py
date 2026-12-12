@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import hashlib
 from io import BytesIO
 from pathlib import Path
 import sqlite3
@@ -64,6 +65,54 @@ def extract(model):
     )
 
 
+@pytest.mark.parametrize(("input_dtype", "input_batch", "output_dtype", "output_shape", "reason"), [
+    ("FLOAT", 1, "FLOAT", [1, 512], None),
+    ("FLOAT", "batch", "FLOAT", [1, 512], None),
+    ("UINT8", 1, "FLOAT", [1, 512], "model_input_contract_mismatch"),
+    ("FLOAT", 2, "FLOAT", [1, 512], "model_input_contract_mismatch"),
+    ("FLOAT", 1, "UINT8", [1, 512], "model_output_contract_mismatch"),
+    ("FLOAT", 1, "FLOAT", [1, 1, 512], "model_output_contract_mismatch"),
+])
+def test_pet_extractor_checks_onnx_tensor_contract(tmp_path, input_dtype, input_batch, output_dtype, output_shape, reason):
+    from onnx import TensorProto, helper
+
+    output_type = getattr(TensorProto, output_dtype)
+    value = helper.make_tensor("value", output_type, output_shape, [1] * 512)
+    graph = helper.make_graph(
+        [helper.make_node("Constant", [], ["embedding"], value=value)], "pet-embedding",
+        [helper.make_tensor_value_info("input", getattr(TensorProto, input_dtype), [input_batch, 3, 224, 224])],
+        [helper.make_tensor_value_info("embedding", output_type, output_shape)],
+    )
+    fixture = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    fixture.ir_version = 8
+    artifact = fixture.SerializeToString()
+    (tmp_path / "model.onnx").write_bytes(artifact)
+    model = IdentityExtractor(extractor(tmp_path).manifest.model_copy(update={"sha256": hashlib.sha256(artifact).hexdigest()}))
+    for _ in range(2):
+        result = extract(model)
+        assert result.crop and result.evidence is not None
+        if reason is None:
+            assert result.evidence.reference_eligible and len(result.evidence.vector) == 512
+        else:
+            assert (result.status, result.reason) == ("unavailable", reason)
+            assert result.evidence.vector is None and not result.evidence.reference_eligible
+
+
+@pytest.mark.parametrize(("embedding", "reason"), [
+    (np.ones((1, 1, 512), dtype=np.float32), "model_output_contract_mismatch"),
+    (np.ones((1, 512), dtype=np.uint8), "model_output_contract_mismatch"),
+    (np.full((1, 512), np.nan, dtype=np.float32), "inference_failed"),
+])
+def test_pet_extractor_rejects_invalid_inference_result(tmp_path, embedding, reason):
+    from types import SimpleNamespace
+
+    model = extractor(tmp_path)
+    model._session = SimpleNamespace(run=lambda outputs, inputs: [embedding])
+    result = extract(model)
+    assert result.status == "unavailable" and result.reason == reason
+    assert result.crop and result.evidence.vector is None and not result.evidence.reference_eligible
+
+
 def test_missing_corrupt_and_busy_model_abstain_with_curatable_photo(tmp_path):
     model = extractor(tmp_path)
     missing = extract(model)
@@ -84,9 +133,11 @@ def test_missing_corrupt_and_busy_model_abstain_with_curatable_photo(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "face_light,reason", [(128, "blur"), (0, "exposure"), (255, "exposure"), (None, None)]
+    "face_light,background,reason",
+    [(128, None, "blur"), (0, None, "exposure"), (255, None, "exposure"),
+     (None, None, None), (None, 0, None), (None, 128, None), (None, 255, None)],
 )
-def test_reference_quality_comes_from_face_not_sharp_body(face_light, reason):
+def test_reference_quality_comes_from_the_aligned_face(face_light, background, reason):
     from types import SimpleNamespace
 
     manifests = Path(__file__).parents[1] / "extensions/vision/manifests"
@@ -114,8 +165,13 @@ def test_reference_quality_comes_from_face_not_sharp_body(face_light, reason):
         alignCrop=lambda crop, face: face_image,
         feature=feature,
     )
+    if background is None:
+        frame = np.random.default_rng(10).integers(20, 220, size=(128, 128, 3), dtype=np.uint8)
+    else:
+        frame = np.full((512, 512, 3), background, dtype=np.uint8)
+        frame[16:80, 16:80] = face_image[:64, :64]
     result = model.extract(
-        np.random.default_rng(10).integers(20, 220, size=(128, 128, 3), dtype=np.uint8),
+        frame,
         species="person",
         occurrence_id="visit",
         source_id="source",
@@ -139,6 +195,20 @@ def test_reference_quality_comes_from_face_not_sharp_body(face_light, reason):
         assert not result.evidence.reference_eligible
         assert result.evidence.quality_reasons == (reason,)
         assert not feature_calls
+
+
+def test_human_frame_with_only_two_adjacent_gray_levels_abstains_before_model_loading(monkeypatch):
+    manifests = Path(__file__).parents[1] / "extensions/vision/manifests"
+    model = IdentityExtractor(
+        load_manifest_file(manifests / "opencv_sface_2021dec.json"),
+        face_detector=load_manifest_file(manifests / "opencv_yunet_2023mar.json"),
+    )
+    monkeypatch.setattr(model, "_load", lambda: pytest.fail("near-uniform frame reached inference"))
+    frame = np.full((128, 128, 3), 127, dtype=np.uint8)
+    frame[::2, ::2] = 128
+    result = model.extract(frame, species="person", occurrence_id="visit", source_id="source",
+                           camera_id="camera", capture_id="capture", observed_at=1, region=(0, 0, 1, 1))
+    assert result.reason == "blur" and result.crop and not result.evidence.reference_eligible
 
 
 def test_full_database_rolls_back_observation_and_recovers_without_duplicate(tmp_path):

@@ -37,6 +37,7 @@ import type {
   CameraSourceRole,
   CamerasIndex,
 } from "../types";
+import { CameraGroundMappingModal } from "./CameraGroundMappingModal";
 import { CameraPanoramaMappingModal } from "./CameraPanoramaMappingModal";
 
 function roundRectPath(
@@ -501,6 +502,7 @@ function CameraEditor({
     [existingCalibratedViews, props.panorama_mapping],
   );
   const spatialClipAreaId = readSpatialVideoClipAreaId(props);
+  const [isGroundMappingOpen, setIsGroundMappingOpen] = useState(false);
   const [isPanoramaMappingOpen, setIsPanoramaMappingOpen] = useState(false);
   useEffect(() => {
     // Open after the host editor has registered its modal focus layer.
@@ -727,12 +729,25 @@ function CameraEditor({
         </div>
       </div>
 
+      <button className="chipButton" type="button" disabled={!selectedCameraId}
+        onClick={() => setIsGroundMappingOpen(true)}>
+        {t("ext.cameras.editor.ground_calibration")}
+      </button>
+
       {metricRecords.length > 0 ? <div className="field">
         <p className="cardMeta">{t("ext.cameras.mapping.metric_preservation")}</p>
         <button className="chipButton" type="button" onClick={() => update({ props: { metric_calibrations: metricRecords } })}>
           {t("ext.cameras.mapping.metric_separate")}
         </button>
       </div> : null}
+
+      {selectedCameraId && <button type="button" className="chipButton" onClick={() => {
+        const query = new URLSearchParams({ camera_id: selectedCameraId, recipe: "observe_human_motion" });
+        if (compositionId) query.set("composition_id", compositionId);
+        close();
+        window.history.pushState({}, "", resolveToposyncUrl("/settings/pipelines?" + query));
+        window.dispatchEvent(new Event("popstate"));
+      }}>{t("ext.cameras.human.observe")}</button>}
 
       <div className="field">
         <label className="label">{t("ext.cameras.editor.spatial_clip")}</label>
@@ -779,6 +794,20 @@ function CameraEditor({
         </button>
       </div>
 
+      {isGroundMappingOpen && <CameraGroundMappingModal
+        key={selectedCameraId}
+        open
+        onClose={() => setIsGroundMappingOpen(false)}
+        host={host}
+        i18n={i18n}
+        element={element}
+        cameraId={selectedCameraId}
+        cameraSources={selectedCamera?.sources ?? []}
+        initialViews={props.metric_calibrations ?? metricRecords}
+        initialDraftViews={props.camera_mapping_draft_views}
+        onSaveDraft={(views) => update({ props: { camera_mapping_draft_views: views } })}
+        onActivate={(views) => update({ props: { metric_calibrations: views } })}
+      />}
       <CameraPanoramaMappingModal
         key={JSON.stringify([compositionId, element.id, selectedCameraId])}
         open={isPanoramaMappingOpen}

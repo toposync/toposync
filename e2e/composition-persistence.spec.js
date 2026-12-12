@@ -35,7 +35,7 @@ test("opening settings does not write the composition loaded from the server", a
   const fixture = await compositionFixture(page);
   await page.goto("/settings");
   await expect(page.getByText("Settings", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /^Compositions\b/ }).click();
+  await page.getByRole("button", { name: /^Spaces\b/ }).click();
   await expect(page.locator(".compositionsSettingsPanel").getByText(fixture.composition.name, { exact: true })).toBeVisible();
   // Observe beyond the 400 ms autosave debounce after the hydrated value is visible.
   await page.waitForTimeout(1200);
@@ -71,7 +71,7 @@ test("measurement edits, undo and redo still save after composition hydration", 
   expect(fixture.unexpectedWrites).toEqual([]);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.getByRole("button", { name: /^Tools:/ }).focus();
+    await page.getByRole("button", { name: /^Tools and layers:/ }).focus();
     await page.keyboard.press("Shift+Tab");
     await expect(page.getByLabel("Composition drawing area", { exact: true })).toBeFocused();
     expect(await canvas.evaluate(element => element.matches(":focus-visible"))).toBe(true);

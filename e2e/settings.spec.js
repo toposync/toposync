@@ -21,7 +21,7 @@ async function openViewSettings(page) {
 async function openCompositionSettings(page) {
   await page.goto("/settings");
   await expect(page.getByText("Settings", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /^Compositions\b/ }).click();
+  await page.getByRole("button", { name: /^Spaces\b/ }).click();
   const panel = page.locator(".compositionsSettingsPanel");
   await expect(panel).toBeVisible();
   await expect(panel.getByText("Your compositions", { exact: true })).toBeVisible();
@@ -182,7 +182,7 @@ test("compositions can be created, renamed, and deleted", async ({ page, request
     await saveName.click();
     await renameReq;
 
-    const renamedSelect = dialog2.getByRole("button", { name: renamedName, exact: true });
+    const renamedSelect = dialog2.getByRole("button", { name: new RegExp("^" + renamedName + "(?: |$)") });
     await expect(renamedSelect).toBeVisible();
 
     const deleteRow = renamedSelect.locator("..");

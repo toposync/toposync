@@ -228,7 +228,11 @@ def test_identity_models_use_existing_catalog_acquisition_and_runtime_inventory(
     from toposync_ext_vision.registry.installer import VisionModelInstallManager
 
     registry = build_default_model_registry()
-    identifiers = {"opencv_yunet_2023mar", "opencv_sface_2021dec", "open_noodle_pet_small"}
+    identifiers = {
+        "opencv_yunet_2023mar",
+        "opencv_sface_2021dec",
+        "open_noodle_pet_small",
+    }
     for identifier in identifiers:
         registry.get_manifest(identifier).artifact_path = str(tmp_path / (identifier + ".onnx"))
     backends = collect_vision_runtime_backends()
@@ -248,8 +252,12 @@ def test_identity_models_use_existing_catalog_acquisition_and_runtime_inventory(
                 install_manager=installer,
             )["items"]
         )
-    assert {item["model_id"] for item in items} == identifiers
-    assert all(item["acquisition_supported"] for item in items)
-    assert all(item["acquisition"]["explicit_consent_required"] for item in items)
-    assert all(item["license"]["dataset_notes"] for item in items)
-    assert not any(Path(item["artifact_path"]).exists() for item in items)
+    identity_items = [
+        item for item in items
+        if any(capability.startswith("identity.") for capability in item["capabilities"])
+    ]
+    assert {item["model_id"] for item in identity_items} == identifiers
+    assert all(item["acquisition_supported"] for item in identity_items)
+    assert all(item["acquisition"]["explicit_consent_required"] for item in identity_items)
+    assert all(item["license"]["dataset_notes"] for item in identity_items)
+    assert not any(Path(item["artifact_path"]).exists() for item in identity_items)

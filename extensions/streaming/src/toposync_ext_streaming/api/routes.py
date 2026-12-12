@@ -35,6 +35,7 @@ from toposync.runtime.pipelines.templates import camera_names_by_id, safe_pipeli
 from toposync.runtime.services import ServiceRegistry
 
 from ..streaming.engine_manager import MediaMtxEngineManager, MediaMtxPortResolutionError
+from ..streaming.ffmpeg_binary import ffmpeg_available
 from ..streaming.go2rtc_binary import extract_go2rtc_binary, find_installed_go2rtc_binary
 from ..streaming.go2rtc_manager import Go2RtcSidecarManager, Go2RtcSidecarStatus
 from ..streaming.http_client import request_json, request_raw
@@ -81,6 +82,7 @@ from .models import (
     CameraPtzPreset,
     CameraPtzStatus,
     StreamingCameraLiveContext,
+    StreamingEngineReadiness,
     StreamingEngineStatusResponse,
     StreamingExtensionSettings,
     StreamingHealthResponse,
@@ -330,8 +332,18 @@ def _request_host(request: Request) -> str:
     return str(request.url.hostname or "127.0.0.1").strip() or "127.0.0.1"
 
 
+def _trust_public_headers(request: Request) -> bool:
+    auth = getattr(request.app.state, "auth", None)
+    return (
+        isinstance(auth, AuthRuntime)
+        and auth.mode in {"ingress", "hybrid"}
+        and auth.is_trusted_ingress_request(request)
+    )
+
+
 def _request_public_netloc(request: Request) -> str:
-    for header_name in ("x-forwarded-host", "host"):
+    headers = ("x-forwarded-host", "host") if _trust_public_headers(request) else ("host",)
+    for header_name in headers:
         raw = str(request.headers.get(header_name) or "").strip()
         if raw:
             return raw.split(",", 1)[0].strip()
@@ -339,7 +351,10 @@ def _request_public_netloc(request: Request) -> str:
 
 
 def _request_public_scheme(request: Request) -> str:
-    raw = str(request.headers.get("x-forwarded-proto") or "").strip().lower()
+    raw = (
+        str(request.headers.get("x-forwarded-proto") or "").strip().lower()
+        if _trust_public_headers(request) else ""
+    )
     scheme = raw.split(",", 1)[0].strip() if raw else ""
     if scheme in {"http", "https"}:
         return scheme
@@ -375,10 +390,11 @@ def _normalize_public_base_path(value: str | None) -> str:
 
 
 def _request_public_base_path(request: Request) -> str:
-    for header_name in ("x-ingress-path", "x-forwarded-prefix", "x-script-name"):
-        raw = str(request.headers.get(header_name) or "").strip()
-        if raw:
-            return _normalize_public_base_path(raw.split(",", 1)[0].strip())
+    if _trust_public_headers(request):
+        for header_name in ("x-ingress-path", "x-forwarded-prefix", "x-script-name"):
+            raw = str(request.headers.get(header_name) or "").strip()
+            if raw:
+                return _normalize_public_base_path(raw.split(",", 1)[0].strip())
     root_path = str(request.scope.get("root_path") or "").strip()
     if root_path:
         return _normalize_public_base_path(root_path)
@@ -770,6 +786,8 @@ def _output_for_media_token(
     for transmission in settings.transmissions:
         if transmission.id != transmission_id:
             continue
+        if not transmission.enabled:
+            return None
         if normalize_server_id(transmission.host_server_id, fallback="local") != current_server_id:
             return None
         for output in transmission.outputs:
@@ -1588,9 +1606,11 @@ async def _resolve_local_transmission_urls(
     quality_profile_id: str | None = None,
     media_token_ttl_seconds: float | None = None,
 ) -> TransmissionUrlsResponse:
+    manager = _engine_manager(request)
+    engine_status = await manager.get_status()
     bridge = _writer_bridge(request)
     prime_demand = getattr(bridge, "prime_transmission_demand", None)
-    if callable(prime_demand):
+    if engine_status.running and callable(prime_demand):
         try:
             selected_output_id = str(output_id or "").strip() or None
             selected_profile_id = str(quality_profile_id or "").strip() or None
@@ -1606,8 +1626,6 @@ async def _resolve_local_transmission_urls(
             # Priming is best-effort; it should not break URL resolution.
             pass
 
-    manager = _engine_manager(request)
-    engine_status = await manager.get_status()
     host = _status_host(request, settings)
 
     rtsp_port = (
@@ -3668,7 +3686,7 @@ def _runtime_health_summary(
     # A demand-driven camera can retain the timestamp of its previous session.
     # An expired timestamp alone is expected until the new capture produces video.
     if (
-        health.awaiting_first_frame
+        health.enabled and health.awaiting_first_frame
         and classification in {"source_stale", "source_pipeline_stale"}
         and (
             source_health is None
@@ -6111,6 +6129,23 @@ def create_streaming_router() -> APIRouter:
         saved, _warnings = await _reconcile_streaming_publications(request=request)
         return saved
 
+    @router.get("/engine/readiness", response_model=StreamingEngineReadiness)
+    async def engine_readiness(request: Request) -> StreamingEngineReadiness:
+        _require_auth(request, action="core:settings:read")
+        store = _config_store(request)
+        settings = await _load_settings(store)
+        status = await _engine_manager(request).get_status()
+        try:
+            _require_auth(request, action="core:extension:settings:write",
+                          resource_type="core:extension", resource_selector=EXTENSION_ID)
+            can_start = True
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            can_start = False
+        return StreamingEngineReadiness(enabled=settings.engine.enabled, running=status.running,
+                                        can_start=can_start, ffmpeg_available=ffmpeg_available())
+
     @router.get("/engine/status", response_model=StreamingEngineStatusResponse)
     async def engine_status(request: Request) -> StreamingEngineStatusResponse:
         _require_auth(request, action="core:settings:read")
@@ -6268,13 +6303,11 @@ def create_streaming_router() -> APIRouter:
                 path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
             )
         except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
+            raise HTTPException(status_code=409, detail="Streaming engine port unavailable") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=500, detail="Streaming engine permission denied") from exc
         except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to start streaming engine: {exc}"
-            ) from exc
+            raise HTTPException(status_code=500, detail="Streaming engine startup failed") from exc
         return await engine_status(request)
 
     @router.post("/engine/stop", response_model=StreamingEngineStatusResponse)
@@ -6560,7 +6593,10 @@ def create_streaming_router() -> APIRouter:
         status = await manager.get_status(settings.engine.jsmpeg)
         warnings = list(status.warnings)
         if settings.engine.jsmpeg.enabled and not settings.engine.enabled:
-            warnings.append("JSMpeg needs the streaming engine/demand runtime to be enabled.")
+            warnings.append(
+                "MediaMTX publication is disabled. JSMPEG requires frames already supplied "
+                "by an active pipeline; managed camera ingest remains unavailable."
+            )
         return StreamingJsmpegStatusResponse(
             enabled=status.enabled,
             ffmpeg_path=status.ffmpeg_path,

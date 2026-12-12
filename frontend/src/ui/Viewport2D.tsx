@@ -147,6 +147,28 @@ function distPointToSegment(p: PlanePoint, a: PlanePoint, b: PlanePoint): number
   return Math.hypot(p.x - q.x, p.z - q.z);
 }
 
+function segmentIntersectsRect(
+  start: Vector2, end: Vector2, left: number, right: number, top: number, bottom: number,
+): boolean {
+  let enter = 0;
+  let exit = 1;
+  for (const [origin, delta, minimum, maximum] of [
+    [start.x, end.x - start.x, left, right],
+    [start.y, end.y - start.y, top, bottom],
+  ]) {
+    if (delta === 0) {
+      if (origin < minimum || origin > maximum) return false;
+      continue;
+    }
+    const a = (minimum - origin) / delta;
+    const b = (maximum - origin) / delta;
+    enter = Math.max(enter, Math.min(a, b));
+    exit = Math.min(exit, Math.max(a, b));
+    if (enter > exit) return false;
+  }
+  return true;
+}
+
 function pointInPolygon(p: PlanePoint, vertices: PlanePoint[]): boolean {
   let inside = false;
   for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i++) {
@@ -173,11 +195,15 @@ function polygonArea(vertices: PlanePoint[]): number {
   return Math.abs(sum) / 2;
 }
 
+function averageVertex(vertices: PlanePoint[]): PlanePoint {
+  const total = vertices.reduce(add, { x: 0, z: 0 });
+  return { x: total.x / vertices.length, z: total.z / vertices.length };
+}
+
 function polygonCentroid(vertices: PlanePoint[]): PlanePoint {
   if (vertices.length === 0) return { x: 0, z: 0 };
   if (vertices.length < 3) {
-    const sum = vertices.reduce((acc, p) => ({ x: acc.x + p.x, z: acc.z + p.z }), { x: 0, z: 0 });
-    return { x: sum.x / vertices.length, z: sum.z / vertices.length };
+    return averageVertex(vertices);
   }
 
   let area2 = 0;
@@ -193,8 +219,7 @@ function polygonCentroid(vertices: PlanePoint[]): PlanePoint {
   }
 
   if (Math.abs(area2) < 1e-9) {
-    const sum = vertices.reduce((acc, p) => ({ x: acc.x + p.x, z: acc.z + p.z }), { x: 0, z: 0 });
-    return { x: sum.x / vertices.length, z: sum.z / vertices.length };
+    return averageVertex(vertices);
   }
 
   const denom = 3 * area2;
@@ -601,6 +626,21 @@ export function Viewport2D({
 	    let vertexRaf = 0;
 	    let pendingVertexPatch: { id: string; patch: CompositionElementPatch } | null = null;
 
+    function isOpenPath(element: CompositionElement): boolean {
+      return elementTypesRef.current[element.type]?.editorPath === "open";
+    }
+
+    function editorVertices(element: CompositionElement): PlanePoint[] {
+      const vertices = readVertices(element.props.vertices);
+      return vertices.length >= (isOpenPath(element) ? 2 : 3) ? vertices : [];
+    }
+
+    function insertableEdgeCount(element: CompositionElement, vertexCount: number): number {
+      const limit = elementTypesRef.current[element.type]?.maxEditorVertices;
+      if (limit !== undefined && vertexCount >= limit) return 0;
+      return isOpenPath(element) ? vertexCount - 1 : vertexCount;
+    }
+
     function themeIdForStyles(): string {
       const el = document.documentElement;
       return el.dataset.toposyncBaseTheme || el.dataset.toposyncTheme || DEFAULT_THEME_ID;
@@ -738,7 +778,10 @@ export function Viewport2D({
       if (initialFitRef.current !== "content") return;
       if (elementsRef.current.length === 0) return;
 
-      const bounds = padBounds(computeMain2DBounds(elementsRef.current, elementTypesRef.current), 0.08, 0.5);
+      const editingPoints = updateElementRef.current
+        ? elementsRef.current.filter(isOpenPath).flatMap(editorVertices)
+        : [];
+      const bounds = padBounds(computeMain2DBounds(elementsRef.current, elementTypesRef.current, editingPoints), 0.08, 0.5);
       const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
       const spanZ = Math.max(1e-6, bounds.maxZ - bounds.minZ);
       const usableWidth = Math.max(1, width - 32);
@@ -931,12 +974,17 @@ export function Viewport2D({
 
       const hidden = hiddenElementIdsRef.current;
 
+      const selectedIds = selectedRef.current;
+      const selectedSet = new Set(selectedIds);
       for (const el of ordered) {
         if (hidden.has(el.id)) continue;
         const def = elementTypesRef.current[el.type];
         if (def?.render2D) {
           try {
-            def.render2D({ ctx: ctx2d, element: el, elements: elementsRef.current, viewport });
+            def.render2D({
+              ctx: ctx2d, element: el, elements: elementsRef.current, viewport,
+              editing: Boolean(updateElementRef.current), selected: selectedSet.has(el.id),
+            });
           } catch (err) {
             console.error(`[render2D:${el.type}]`, err);
           }
@@ -954,7 +1002,6 @@ export function Viewport2D({
         ctx2d.fillStyle = markerFill;
       }
 
-      const selectedIds = selectedRef.current;
       const primaryId = selectedIds.length === 1 && !hidden.has(selectedIds[0]) ? selectedIds[0] : null;
       const selectedById = selectedIds.length
         ? new Map(elementsRef.current.map((e) => [e.id, e] as const))
@@ -967,7 +1014,7 @@ export function Viewport2D({
           if (!el) continue;
 
           const isPrimary = primaryId === id;
-          const verts = readVertices(el.props.vertices);
+          const verts = editorVertices(el);
           const a = readPlanePoint(el.props.a);
           const b = readPlanePoint(el.props.b);
 
@@ -977,12 +1024,12 @@ export function Viewport2D({
           ctx2d.shadowColor = isPrimary ? selectionShadow : "rgba(0,0,0,0)";
           ctx2d.shadowBlur = isPrimary ? 10 : 0;
 
-          if (verts.length >= 3) {
+          if (verts.length) {
             const pts = verts.map((p) => worldToScreen(p));
             ctx2d.beginPath();
             ctx2d.moveTo(pts[0].x, pts[0].y);
             for (let i = 1; i < pts.length; i++) ctx2d.lineTo(pts[i].x, pts[i].y);
-            ctx2d.closePath();
+            if (!isOpenPath(el)) ctx2d.closePath();
             ctx2d.stroke();
           } else if (a && b) {
             const pa = worldToScreen(a);
@@ -1004,7 +1051,7 @@ export function Viewport2D({
 	          const selectedEl = selectedById.get(primaryId) ?? null;
 	          if (selectedEl) {
             const group = elementTypesRef.current[selectedEl.type]?.layerGroup ?? "";
-            const verts = readVertices(selectedEl.props.vertices);
+            const verts = editorVertices(selectedEl);
             const a = readPlanePoint(selectedEl.props.a);
             const b = readPlanePoint(selectedEl.props.b);
 
@@ -1109,11 +1156,12 @@ export function Viewport2D({
               if (group === "walls" && a && b) {
                 drawHandle(a, { kind: "wall-endpoint", endpoint: "a" }, { ghost: false });
                 drawHandle(b, { kind: "wall-endpoint", endpoint: "b" }, { ghost: false });
-              } else if (group === "areas" && verts.length >= 3) {
+              } else if ((group === "areas" || isOpenPath(selectedEl)) && verts.length) {
                 for (let i = 0; i < verts.length; i++) {
                   drawHandle(verts[i], { kind: "poly-vertex", vertexIndex: i }, { ghost: false });
                 }
-                for (let i = 0; i < verts.length; i++) {
+                const edgeCount = insertableEdgeCount(selectedEl, verts.length);
+                for (let i = 0; i < edgeCount; i++) {
                   const v0 = verts[i];
                   const v1 = verts[(i + 1) % verts.length];
                   drawHandle(midpoint(v0, v1), { kind: "poly-ghost", edgeIndex: i }, { ghost: true });
@@ -1487,8 +1535,12 @@ export function Viewport2D({
         }
       }
 
-      const verts = readVertices(el.props.vertices);
-      if (verts.length >= 3) return pointInPolygon(world, verts);
+      const verts = editorVertices(el);
+      if (isOpenPath(el)) {
+        const threshold = Math.max(readNumber(el.props.width, 0.12) / 2, 10 / Math.max(1, viewport.scale));
+        return verts.some((vertex, index) => index > 0 && distPointToSegment(world, verts[index - 1], vertex) <= threshold);
+      }
+      if (verts.length) return pointInPolygon(world, verts);
 
       const a = readPlanePoint(el.props.a);
       const b = readPlanePoint(el.props.b);
@@ -1536,8 +1588,8 @@ export function Viewport2D({
       el: CompositionElement,
       viewport: Viewport2DContext,
     ): { minX: number; minY: number; maxX: number; maxY: number } {
-      const verts = readVertices(el.props.vertices);
-      if (verts.length >= 3) {
+      const verts = editorVertices(el);
+      if (verts.length) {
         const pts = verts.map((p) => viewport.worldToScreen(p));
         return {
           minX: Math.min(...pts.map((p) => p.x)),
@@ -1579,7 +1631,13 @@ export function Viewport2D({
         if (hiddenElementIdsRef.current.has(el.id)) continue;
         const bounds = elementScreenBounds(el, viewport);
         const intersects = !(bounds.maxX < left || bounds.minX > right || bounds.maxY < top || bounds.minY > bottom);
-        if (intersects) out.push(el.id);
+        if (!intersects) continue;
+        if (isOpenPath(el)) {
+          const points = editorVertices(el).map(viewport.worldToScreen);
+          if (!points.some((end, index) => index > 0 &&
+            segmentIntersectsRect(points[index - 1], end, left, right, top, bottom))) continue;
+        }
+        out.push(el.id);
       }
       return out;
     }
@@ -1598,11 +1656,11 @@ export function Viewport2D({
 
       const a = readPlanePoint(el.props.a);
       const b = readPlanePoint(el.props.b);
-      const vertices = readVertices(el.props.vertices);
+      const vertices = editorVertices(el);
 
       if (a) propsPatch.a = add(a, delta);
       if (b) propsPatch.b = add(b, delta);
-      if (vertices.length >= 3) propsPatch.vertices = vertices.map((p) => add(p, delta));
+      if (vertices.length) propsPatch.vertices = vertices.map((p) => add(p, delta));
 
       const patch: CompositionElementPatch = {
         position: { x: el.position.x + delta.x, z: el.position.z + delta.z },
@@ -1621,12 +1679,12 @@ export function Viewport2D({
       const pivotWorld = toPlanePoint(el.position.x, el.position.z);
       const pivotScreen = viewport.worldToScreen(pivotWorld);
 
-      const verts = readVertices(el.props.vertices);
+      const verts = editorVertices(el);
       const a = readPlanePoint(el.props.a);
       const b = readPlanePoint(el.props.b);
 
       const points: PlanePoint[] = [];
-      if (verts.length >= 3) points.push(...verts);
+      if (verts.length) points.push(...verts);
       else if (a && b) points.push(a, b);
       else points.push(pivotWorld);
 
@@ -1653,8 +1711,8 @@ export function Viewport2D({
 	    }
 
 	    function elementWorldPointsForBounds(el: CompositionElement): PlanePoint[] {
-	      const verts = readVertices(el.props.vertices);
-	      if (verts.length >= 3) return verts;
+	      const verts = editorVertices(el);
+	      if (verts.length) return verts;
 	      const a = readPlanePoint(el.props.a);
 	      const b = readPlanePoint(el.props.b);
 	      if (a && b) return [a, b];
@@ -1755,14 +1813,15 @@ export function Viewport2D({
         return null;
       }
 
-      if (group === "areas") {
-        const vertices = readVertices(el.props.vertices);
-        if (vertices.length < 3) return null;
+      if (group === "areas" || isOpenPath(el)) {
+        const vertices = editorVertices(el);
+        if (!vertices.length) return null;
         for (let i = 0; i < vertices.length; i++) {
           const p = viewport.worldToScreen(vertices[i]);
           if (dist2(screen, p) <= handleHitRadiusPx * handleHitRadiusPx) return { kind: "poly-vertex", vertexIndex: i };
         }
-        for (let i = 0; i < vertices.length; i++) {
+        const edgeCount = insertableEdgeCount(el, vertices.length);
+        for (let i = 0; i < edgeCount; i++) {
           const v0 = vertices[i];
           const v1 = vertices[(i + 1) % vertices.length];
           const p = viewport.worldToScreen(midpoint(v0, v1));
@@ -1788,8 +1847,8 @@ export function Viewport2D({
 	      const nextPos = rotateAround(startPos, pivot, deltaRad);
 	      const patch: CompositionElementPatch = { position: { x: nextPos.x, z: nextPos.z } };
 
-	      const vertices = readVertices(startElement.props.vertices);
-	      if (vertices.length >= 3) {
+	      const vertices = editorVertices(startElement);
+	      if (vertices.length) {
 	        patch.props = { vertices: vertices.map((p) => rotateAround(p, pivot, deltaRad)) };
 	        return patch;
 	      }
@@ -1892,8 +1951,8 @@ export function Viewport2D({
             }
 
             if (vertexHit.kind === "poly-vertex" || vertexHit.kind === "poly-ghost") {
-              const vertices = readVertices(selectedEl.props.vertices);
-              if (vertices.length >= 3) {
+              const vertices = editorVertices(selectedEl);
+              if (vertices.length) {
                 onBeginUndoGroupRef.current?.();
                 if (vertexHit.kind === "poly-vertex") {
                   interactionRef.current = {
@@ -2176,7 +2235,10 @@ export function Viewport2D({
         const world = shouldSnap ? snapPoint(worldRaw, SNAP_STEP) : worldRaw;
 
         const nextVertices = current.startVertices.map((p, idx) => (idx === current.vertexIndex ? world : p));
-        const nextPos = polygonCentroid(nextVertices);
+        const open = isOpenPath(current.startElement);
+        if (open && [nextVertices[current.vertexIndex - 1], nextVertices[current.vertexIndex + 1]]
+          .some(neighbor => neighbor && neighbor.x === world.x && neighbor.z === world.z)) return;
+        const nextPos = open ? averageVertex(nextVertices) : polygonCentroid(nextVertices);
 
         pendingVertexPatch = {
           id: current.elementId,
@@ -2574,6 +2636,13 @@ export function Viewport2D({
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
 
+      const handler = toolSessionRef.current?.onKeyDown;
+      if (handler) {
+        handler(e);
+        requestDraw();
+        if (e.defaultPrevented) return;
+      }
+
       const meta = e.metaKey || e.ctrlKey;
       if (meta && !e.altKey) {
         const key = e.key.toLowerCase();
@@ -2673,11 +2742,6 @@ export function Viewport2D({
 	          }
 	        }
       }
-
-      const handler = toolSessionRef.current?.onKeyDown;
-      if (!handler) return;
-      handler(e);
-      requestDraw();
     }
 
     function handleKeyUp(e: KeyboardEvent) {

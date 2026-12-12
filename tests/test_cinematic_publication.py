@@ -315,6 +315,27 @@ async def _run_publish_video_receives_cinematic_main_artifact_and_writer_priorit
     assert numpy.array_equal(selected.frame, frame)
 
 
+def test_private_image_is_not_selected_for_video_publication() -> None:
+    async def scenario() -> None:
+        state = TransmissionRuntimeState()
+        runtime = PublishVideoRuntime({"transmission_id": "private-frame-test"})
+        frame = numpy.full((8, 8, 3), 180, dtype=numpy.uint8)
+        packet = _cinematic_packet(frame).with_artifact(
+            Artifact(name=MAIN_ARTIFACT_NAME, data=frame, mime_type="image/raw", private=True)
+        )
+        set_streaming_runtime_bindings(StreamingRuntimeBindings(runtime_state=state))
+        try:
+            await runtime.process_packet(packet, SimpleNamespace(pipeline_name="test", node_id="publish"))
+            selected = await state.get_selected_writer_frame(
+                "private-frame-test", stale_after_s=5.0, placeholder_after_s=10.0
+            )
+            assert selected.frame is None
+        finally:
+            set_streaming_runtime_bindings(None)
+
+    asyncio.run(scenario())
+
+
 def test_cinematic_publication_resize_contain_through_writer_bridge() -> None:
     asyncio.run(_run_cinematic_publication_resize_contain_through_writer_bridge())
 

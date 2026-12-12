@@ -1313,6 +1313,7 @@ legacyCaptureTest("usable partial panorama groups limitations without hiding an 
   job.can_return = true;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(section.getByRole("button", { name: "Return to the starting view", exact: true })).toBeEnabled();
+  await expect(section.getByText(/Some areas are missing/)).toBeVisible();
   expect((await fixture(request)).events).toEqual(before);
   job.physical_state = "stop_unconfirmed";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));

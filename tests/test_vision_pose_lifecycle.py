@@ -211,6 +211,26 @@ def test_subject_scope_replaces_other_people_before_inference():
     assert captured[0][0].metadata["tracking_id"] == "track:a"
 
 
+@pytest.mark.parametrize("reported_actor", ["event:a", "event:b", None])
+def test_subject_scoped_pose_publishes_only_confirmed_actor(reported_actor):
+    subject = {"id": "event:a", "category": "person", "bbox01": [0.1, 0.1, 0.9, 0.9]}
+    packet = Packet.create(
+        stream_id="camera:a",
+        payload={"subject": subject},
+        artifacts={"main": Artifact("main", object())},
+    )
+    estimate = replace(
+        pose(tuple(subject["bbox01"])),
+        metadata={"actor_subject_id": reported_actor},
+    )
+    output, = run(runtime_with([estimate]), packet)
+    result, = output.payload["vision"]["poses"]
+    if reported_actor == subject["id"]:
+        assert result["actor_subject_id"] == subject["id"]
+    else:
+        assert "actor_subject_id" not in result
+
+
 def test_person_limit_applies_before_inference_and_preserves_detection_index():
     packet = Packet.create(
         stream_id="camera:a",
@@ -252,3 +272,12 @@ def test_outside_or_invalid_subject_never_falls_back_to_other_people(bbox):
     captured = []
     run(runtime_with([], captured=captured), packet)
     assert captured == [[]]
+
+
+def test_two_identical_poses_cannot_claim_a_single_overlapping_track():
+    bbox = (0.1, 0.1, 0.5, 0.9)
+    source = Packet.create(stream_id="camera:a", payload={"vision": {
+        "tracks": [{"tracking_id": "only", "label": "person", "bbox01": bbox}],
+    }}, artifacts={"main": Artifact("main", object())})
+    result, = run(runtime_with([pose(bbox), pose(bbox, 0.8)]), source)
+    assert all("tracking_id" not in item for item in result.payload["vision"]["poses"])

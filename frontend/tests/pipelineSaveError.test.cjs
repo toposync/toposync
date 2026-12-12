@@ -63,6 +63,7 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
     React, Date, isAggregateHome: false, loading: false, error: null,
     draft: draftPresent ? { name: "unsaved-pose", enabled: true, processing_server_id: "local", graph: { nodes: [], edges: [] } } : null,
     selected: { enabled: true }, executionObservation: null,
+    cameraDraft: undefined, preparingHumanMotion: false, setPreparingHumanMotion: noop, operators: [],
     mode: "json", graphText: JSON.stringify(graph), topologyGraph: graph, topologyDirty: true,
     isDraftReadOnly: false, isPythonLocked: false, pythonText: "", interactiveWarning: null,
     recommendations: [], recommendationsError: null, recommendationsLoading: false,

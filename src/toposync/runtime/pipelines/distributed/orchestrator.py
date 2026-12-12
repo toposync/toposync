@@ -36,7 +36,7 @@ from ..observability import (
 from ..recommendations import PipelineActivationError
 from ..runtime import BoundedChannel, DropPolicy
 from ..shared_runtime import PipelineBundleRuntime, SharedRuntimeBuildError
-from .plan import build_distributed_graphs, required_transport_capabilities
+from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .transport import HttpProcessingTransport, PROCESSING_READY_EVENT_TYPE
 from .stream_contract import PRIVATE_INBOX_MAX_ITEMS, ProcessingContinuityError
 
@@ -87,7 +87,9 @@ def _remote_config_payload(
     settings_payload: dict[str, Any],
     registry: OperatorRegistry | None = None,
 ) -> dict[str, Any]:
+    contracts = required_operator_configs(pipelines, registry) if registry else {}
     return {
+        **({"required_operator_configs": contracts} if contracts else {}),
         "required_capabilities": sorted(required_transport_capabilities(pipelines, registry))
         if registry
         else [],
@@ -296,7 +298,7 @@ class PipelinesOrchestrator:
         config = await self._config_store.get_config()
         if self._automatic is not None:
             await self._automatic.prepare_config(config)
-        pipelines = config.pipelines
+        pipelines = [*config.pipelines, *self._automatic.managed_pipelines] if self._automatic else config.pipelines
         servers = await self._config_store.list_processing_servers()
         settings = config.settings
         settings_payload = _processing_settings_payload(settings)
@@ -313,10 +315,27 @@ class PipelinesOrchestrator:
             await self._prune_revoked_local_demands()
             desired = [pipeline for pipeline in desired if not demands.pipeline_blocked(pipeline)]
             desired.extend(demands.pipelines())
+        services = self._runtime_deps_base.services
+        preparation_errors: dict[str, str] = {}
+        if services is not None:
+            providers = services.list_ids("pipelines.prepare_remote.")
+            if providers:
+                prepared = []
+                for pipeline in desired:
+                    if pipeline.processing_server_id != "local":
+                        try:
+                            for provider in providers:
+                                pipeline = await services.call(provider, pipeline=pipeline, configuration=config)
+                        except Exception:
+                            preparation_errors[pipeline.name] = "Remote geometry preparation unavailable"
+                            continue
+                    prepared.append(pipeline)
+                desired = prepared
         desired_sig = json.dumps(
             {
                 "pipelines": [p.model_dump(mode="json") for p in desired],
                 "servers": [s.model_dump(mode="json") for s in servers],
+                "preparation_errors": preparation_errors,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -348,7 +367,7 @@ class PipelinesOrchestrator:
         )
         if preflight_required:
             self._activation_retry_requested = False
-            activation_errors: dict[str, str] = {}
+            activation_errors: dict[str, str] = dict(preparation_errors)
             activation_issues: dict[str, list[dict[str, str]]] = {}
             for pipeline in desired:
                 if pipeline.name in deferred:
@@ -432,7 +451,8 @@ class PipelinesOrchestrator:
         }, sort_keys=True)
         if remote_sig == self._last_remote_sig:
             return
-        await self._stop_remote()
+        retained_urls = {server.url.rstrip("/") for server in servers if server.id in remote_groups}
+        await self._stop_remote(retained_urls=retained_urls)
         self._last_remote_sig = remote_sig
 
         for sid, group in remote_groups.items():
@@ -515,7 +535,7 @@ class PipelinesOrchestrator:
             finally:
                 self._local_bundle = None
 
-    async def _stop_remote(self) -> None:
+    async def _stop_remote(self, *, retained_urls: frozenset[str] | set[str] = frozenset()) -> None:
         # Stop producers before consumers: a reconnect must not recreate an
         # origin runtime while reconciliation is tearing that runtime down.
         for handle in list(self._servers.values()):
@@ -524,6 +544,11 @@ class PipelinesOrchestrator:
                 await handle.pump_task
             except asyncio.CancelledError:
                 pass
+            if handle.server.url.rstrip("/") not in retained_urls:
+                try:
+                    await handle.transport.release_config()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("processing config release failed server=%s: %s", handle.server.id, exc)
             try:
                 await handle.transport.close()
             except Exception:
@@ -733,6 +758,8 @@ class PipelinesOrchestrator:
             pipelines, settings_payload=settings_payload, registry=self._registry
         )
 
+        first_config_attempt = asyncio.get_running_loop().create_future()
+
         async def pump() -> None:
             last_event_id = 0
             event_epoch = ""
@@ -766,7 +793,15 @@ class PipelinesOrchestrator:
                             else dict(payload)
                         )
                         private = "private_artifacts_v1" in config_payload.get("required_capabilities", [])
-                        await transport.push_config(config_payload)
+                        try:
+                            await transport.push_config(config_payload)
+                        except Exception as exc:
+                            if not first_config_attempt.done():
+                                self._last_error = str(exc)
+                            raise
+                        finally:
+                            if not first_config_attempt.done():
+                                first_config_attempt.set_result(None)
                         if not private:
                             await self._resume_remote_origins(config_payload)
                         async for event in transport.stream_events(
@@ -858,13 +893,9 @@ class PipelinesOrchestrator:
             config_payload=payload,
         )
 
-        try:
-            await transport.push_config(payload)
-        except Exception as exc:  # noqa: BLE001
-            self._last_error = str(exc)
-            logger.warning(
-                "processing config push failed server=%s; will retry: %s", server.id, exc
-            )
+        # The pump owns the initial configuration and its retries. A second
+        # request here can observe the previous stream instance during startup.
+        await asyncio.wait((first_config_attempt, pump_task), return_when=asyncio.FIRST_COMPLETED)
 
     def _apply_processing_observability_event(
         self,

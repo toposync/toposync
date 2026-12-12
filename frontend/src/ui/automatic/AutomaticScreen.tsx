@@ -10,7 +10,7 @@ import {
 } from "../../util/automatic";
 import type {
   AutomaticActivity, AutomaticConfiguration, AutomaticField, AutomaticIntent, AutomaticIssue, AutomaticPreview,
-  AutomaticSnapshot, AutomaticTarget, ConfirmedCamera,
+  AutomaticSnapshot, AutomaticTarget, ConfirmedCamera, ManagedActivity,
 } from "../../util/automatic";
 import { AutomaticNotice } from "../notifications/AutomaticNotice";
 import { automaticIssueMessage, automaticRetention, automaticSchedule, automaticText, AutomaticMessage } from "./messages";
@@ -18,6 +18,8 @@ import "./automatic.css";
 
 type Props = {
   onOpenFlows: () => void;
+  onOpenProcessingServers: () => void;
+  onOpenNotices: (id: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   operatorPanels: Record<string, PipelineOperatorPanel>;
   renderAutomaticPreparation?: (props: { issue: AutomaticIssue; onRefresh: () => void }) => React.ReactNode;
@@ -31,7 +33,7 @@ type Editor = {
   camera?: ConfirmedCamera;
   photosChosen?: boolean;
 };
-type Review = { configuration: AutomaticConfiguration; preview: AutomaticPreview; intentId?: string };
+type Review = { configuration: AutomaticConfiguration; preview: AutomaticPreview; intentId?: string; managedOnly: boolean };
 
 function failureMessage(reason: unknown, fallback: AutomaticMessage): AutomaticMessage {
   const status = (reason as { status?: number })?.status;
@@ -54,7 +56,7 @@ function clearShortcut() {
   window.history.replaceState(window.history.state, "", location.pathname + location.search + location.hash);
 }
 
-export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, renderAutomaticPreparation, areaPreview, onStarted }: Props) {
+export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNotices, onDirtyChange, operatorPanels, renderAutomaticPreparation, areaPreview, onStarted }: Props) {
   const { locale } = i18n.useI18n();
   const t = (key: AutomaticMessage, values?: Record<string, string>) => automaticText(locale, key, values);
   const title = (value: Record<string, string> | undefined, fallback: string) => value?.[locale] || value?.en || fallback;
@@ -72,6 +74,15 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
   const [existing, setExisting] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<AutomaticConfiguration | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const returnRule = useRef(window.history.state?.automaticNoticeRule as string | undefined);
+  const noticeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!snapshot || !returnRule.current) return;
+    noticeButton.current?.focus();
+    returnRule.current = undefined;
+    const { automaticNoticeRule, ...state } = window.history.state || {};
+    window.history.replaceState(state, "");
+  }, [snapshot]);
   const shortcutHandled = useRef(false);
   const [entry] = useState(shortcut);
   const dirty = Boolean(editing || pendingReview);
@@ -176,11 +187,11 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
     }
   });
 
-  const prepare = (configuration: AutomaticConfiguration, intentId?: string) => run(async () => {
+  const prepare = (configuration: AutomaticConfiguration, intentId?: string, managedOnly = false) => run(async () => {
     setResumeConfirmed(false);
     try {
       const preview = await previewAutomatic(configuration, configuration.revision);
-      setReview({ configuration, preview, intentId });
+      setReview({ configuration, preview, intentId, managedOnly });
     } catch (reason) {
       if ((reason as { status?: number })?.status === 409) await refreshDraft();
       else { setReview(null); setError(failureMessage(reason, "previewError")); }
@@ -195,8 +206,10 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
     {t(error || "loading")}{error && <button className="chipButton" onClick={() => setReload(value => value + 1)}>{t("retry")}</button>}
   </div>;
   const { configuration, catalog, targets } = snapshot;
-  const observations = catalog.filter(item => item.kind === "observation");
-  const consequences = catalog.filter(item => item.kind === "consequence");
+  const managed = snapshot.managed || [];
+  const hasManaged = managed.some(rule => rule.eligible);
+  const observations = catalog.filter(item => item.kind === "observation" && !item.managed_only);
+  const consequences = catalog.filter(item => item.kind === "consequence" && !item.managed_only);
   const target = editing ? targets.find(item => sameAutomaticTarget(editing.intent.scope, item)) : undefined;
   const capability = observations.find(item => item.id === editing?.intent.capability);
   const draft = editing && localizedDraft(editing.intent, editing.named, target, capability, locale);
@@ -264,6 +277,25 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
     })}</dl>{observation?.resource_operator && operatorPanels[observation.resource_operator]?.renderSummary?.(condition.resource_parameters || {})}{observation?.configuration_panels?.map(panel => <React.Fragment key={panel.field}>{operatorPanels[panel.operator]?.renderSummary?.(condition[panel.field] || {})}</React.Fragment>)}</>;
   };
   const stateText = (state: string) => automaticText(locale, (['active', 'waiting', 'paused', 'blocked', 'unavailable', 'outside_schedule', 'preparing'].includes(state) ? state : 'unavailable') as AutomaticMessage);
+  const managedCapabilities = catalog.filter(item => item.managed_only && item.kind === "observation"
+    && managed.some(rule => rule.capability === item.id));
+  const renderManaged = (rule: ManagedActivity, settings: AutomaticConfiguration, preview: boolean) => {
+    const operator = catalog.find(item => item.id === rule.capability)?.managed_status_operator;
+    const render = operator ? operatorPanels[operator]?.renderStatus : undefined;
+    const stateLabel = stateText(rule.state);
+    const name = rule.composition && typeof rule.camera_name === "string"
+      ? [compositionDisplayName(rule.composition, locale), rule.camera_name].filter(Boolean).join(" · ")
+      : rule.name;
+    return <div key={rule.id} role="group" aria-label={name}>
+      {render ? render({ ...rule, name, parameters: settings.defaults[rule.capability] || {},
+        preview, automatic_enabled: settings.enabled, state_label: stateLabel })
+        : <p><strong>{name}</strong> · {stateLabel}</p>}
+      {!preview && Boolean(rule.notice_filter) && <button type="button" className="chipButton"
+        ref={returnRule.current === rule.id ? noticeButton : undefined}
+        onClick={() => onOpenNotices(rule.id)}>{t("notices")}</button>}
+    </div>;
+  };
+
   const setting = (place: AutomaticTarget) => t(place.scope.kind === "physical_area" ? "area" : place.scope.kind === "image_region" ? "region" : "whole");
   const placeName = (place?: AutomaticTarget) => place?.composition && place.area_name
     ? compositionDisplayName(place.composition, locale) + " · " + place.area_name : place?.name || t("unavailable");
@@ -318,11 +350,17 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
     }
     return stateText(activity?.state || "unavailable");
   };
-  const reviewed = review?.configuration.intents.filter(intent =>
-    review.intentId ? review.intentId === intent.id : intent.requested) || [];
-  const resuming = review ? otherActivitiesResuming(editing?.configuration || configuration, review.intentId) : [];
+  const reviewed = review && !review.managedOnly ? review.configuration.intents.filter(intent =>
+    review.intentId ? review.intentId === intent.id : intent.requested) : [];
+  const resuming = review && !review.managedOnly
+    ? otherActivitiesResuming(editing?.configuration || configuration, review.intentId) : [];
   const affected = [...new Set([...reviewed, ...resuming].map(intent => intent.id))];
-  const canBegin = !!review && !invalidCamera && reviewed.length > 0
+  // Only approve provider rules shown during global activation or their own calibration review.
+  const reviewedRules = review && (review.managedOnly || !configuration.enabled)
+    ? review.preview.managed?.filter(rule => rule.show_in_review !== false) || [] : [];
+  const reviewedIds = [...affected, ...reviewedRules.map(rule => rule.id)];
+  const canBegin = !!review && !invalidCamera
+    && (reviewed.length > 0 || (!review.intentId && reviewedRules.some(rule => rule.eligible)))
     && reviewed.every(intent => canStartActivity(review.preview.activities[intent.id]))
     && (!guided || confirmedSource(review.preview.activities[review.intentId!]?.sources || [], guided));
   const reviewStale = !!review && review.configuration.revision !== configuration.revision;
@@ -448,7 +486,7 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
     </form>}
 
     {review && <section aria-label={t("review")} aria-busy={busy} className="formSection automaticReview">
-      <h3 ref={heading} tabIndex={-1}>{t("reviewTitle")}</h3>
+      <h3 ref={heading} tabIndex={-1}>{t(review.managedOnly ? "reviewSource" : "reviewTitle")}</h3>
       {reviewed.map(intent => {
         const activity = review.preview.activities[intent.id];
         const ready = canStartActivity(activity);
@@ -462,7 +500,7 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
           {!ready && editing && <p role="status">{t("unavailableHint")}</p>}
           {ready && !reviewStale && activity.issues && sameCamera && <strong role="status">{t("ready")}</strong>}
           {!reviewStale && sameCamera && activity?.issues?.map(issue => <React.Fragment key={[issue.code, issue.operator, issue.processing_server_id, issue.model_id].join(":")}>
-            {renderAutomaticPreparation?.({ issue, onRefresh: () => { void prepare(review.configuration, review.intentId); } })}
+            {renderAutomaticPreparation?.({ issue, onRefresh: () => { void prepare(review.configuration, review.intentId, review.managedOnly); } })}
           </React.Fragment>)}
           {!ready && !activity?.issues?.length && <p role="status">{issueText(activity)}</p>}
           <details><summary>{t("details")}</summary>
@@ -472,6 +510,11 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
             {activity?.issues?.map((issue, index) => <React.Fragment key={index}>{diagnostic(issue.code)}</React.Fragment>)}
           </details>
         </div>;
+      })}
+      {reviewedRules.map(rule => {
+        const status = review.preview.activities[rule.id];
+        return renderManaged({ ...rule, ...status, state: status?.state || "unavailable", reason: status?.reason ?? rule.reason },
+          review.configuration, true);
       })}
       {!!resuming.length && <div className="automaticIssue">
         <strong>{t(resuming.length === 1 ? "resumeOne" : "resumeOthers")}</strong>
@@ -485,8 +528,8 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
       <div className="formActions">
         {reviewStale ? <button className="primaryButton" disabled={locked} onClick={() => void run(() => refreshDraft())}>{t("retry")}</button>
           : <button className="primaryButton" disabled={!canBegin || locked || (!!resuming.length && !resumeConfirmed)}
-            onClick={() => void commit(review.configuration, reviewedPreparations(affected), affected)}>
-            {review.intentId ? t("startActivity") : t("enable")}
+            onClick={() => void commit(review.configuration, reviewedPreparations(reviewedIds), affected)}>
+            {t(review.managedOnly ? "confirm" : review.intentId ? "startActivity" : "enable")}
           </button>}
         {editing && draft && <button className="chipButton" disabled={locked || reviewStale} onClick={() =>
           void commit(configureActivity(editing.configuration, draft, false), reviewedPreparations([draft.id]))}>
@@ -497,7 +540,7 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
     </section>}
 
     {!dirty && !choosing && <>
-      {!configuration.intents.length && <p>{targets.length ? t("empty") : t("noTargets")}</p>}
+      {!configuration.intents.length && !hasManaged && <p>{targets.length ? t("empty") : t("noTargets")}</p>}
       {selectedActivity && <p role="status">{t("shown")}</p>}
       {configuration.intents.slice().sort((left, right) => Number(right.id === existing) - Number(left.id === existing)).map(intent => {
         const activity = snapshot.activities[intent.id];
@@ -544,14 +587,31 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels, re
         </article>;
       })}
       <div className="formActions">
-        <button className={configuration.intents.length ? "chipButton" : "primaryButton"} disabled={locked || !targets.length}
+        <button className={configuration.intents.length || hasManaged ? "chipButton" : "primaryButton"} disabled={locked || !targets.length}
           onClick={() => { setChoosing(true); setError(null); }}>{t("add")}</button>
-        {configuration.intents.length > 0 && (configuration.enabled || configuration.intents.some(intent => intent.requested)) &&
-          <button className="chipButton" disabled={locked} onClick={() => configuration.enabled
+        {(configuration.enabled || hasManaged || configuration.intents.some(intent => intent.requested)) &&
+          <button className={hasManaged && !configuration.intents.length ? "primaryButton" : "chipButton"} disabled={locked} onClick={() => configuration.enabled
             ? void commit({ ...configuration, enabled: false }) : void prepare({ ...configuration, enabled: true })}>
             {configuration.enabled ? t("pause") : t("enable")}
           </button>}
       </div>
+      {managed.length > 0 && <details ref={node => { if (node && returnRule.current) node.open = true; }}><summary>{managedCapabilities.length === 1
+        ? title(managedCapabilities[0].title, managedCapabilities[0].id) : t("managedActivities")}</summary>
+        {managed.map(rule => renderManaged(rule, configuration, false))}
+        {managed.some(rule => rule.action === "processing_servers") && <button className="chipButton" disabled={locked} onClick={onOpenProcessingServers}>{t("processingServers")}</button>}
+        {managedCapabilities.map(item =>
+          <fieldset disabled={locked} key={item.id} aria-label={title(item.title, item.id)}>
+            {managedCapabilities.length > 1 && <legend>{title(item.title, item.id)}</legend>}
+            {(item.fields || []).filter(field => field.type === "boolean").map(field => <label key={field.name} className="formChoice">
+              <input type="checkbox" checked={Boolean(configuration.defaults[item.id]?.[field.name] ?? field.default)}
+                onChange={event => void commit({...configuration, defaults: {...configuration.defaults,
+                  [item.id]: {...configuration.defaults[item.id], [field.name]: event.target.checked}}})} />
+              {title(field.title, field.name)}
+            </label>)}
+          </fieldset>)}
+        {managed.some(rule => rule.reason === "source_preparation_changed" || rule.reason === "owner_review_required")
+          && <button className="chipButton" disabled={locked} onClick={() => void prepare(configuration, undefined, true)}>{t("reviewSource")}</button>}
+      </details>}
       <details><summary>{t("manualOptions")}</summary>
         <p>{t("pauseHint")}</p><button className="chipButton" onClick={onOpenFlows}>{t("flows")}</button>
       </details>

@@ -15,7 +15,18 @@ test.beforeEach(async ({ page, request }) => {
     presentation: { status: "verified" }, coverage: { acquisition_complete: true }, stale: false,
   };
   await page.route(`**${resource}`, route => route.fulfill({ json: { ...source, active: artifact, candidate: null, job: null } }));
-  await page.route(`**${resource}/**`, route => { writes.push(route.request().postDataJSON()); return route.fulfill({ status: 409, json: { detail: { code: "test_no_write" } } }); });
+  await page.route(`**${resource}/**`, route => {
+    const request = route.request();
+    if (request.method() === "GET" && new URL(request.url()).pathname === `${resource}/points`) {
+      return route.fulfill({ json: {
+        revision: 1, source_id: "synthetic-wide", artifact_id: artifact.id, artifact_revision: artifact.revision,
+        points: [], jobs: [], draft: null, application: null, inventory: { status: "current", nodes: [] },
+        capabilities: { status: "announced", advertised: { advertisement: { presets: "announced" }, presets: {} } },
+      } });
+    }
+    if (request.method() !== "GET") writes.push(request.postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: { code: "test_no_write" } } });
+  });
   await page.route(`**${artifact.image_url}`, route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800" fill="#345"/><path d="M0 400H1600M800 0V800" stroke="white" stroke-width="4"/></svg>' }));
   await page.goto("/settings");
   await page.getByRole("button", { name: /^Cameras\b/ }).click();
@@ -114,7 +125,7 @@ test("crop tools retain canonical coordinates while navigating and cancel interr
   await session.detach();
   expect(await selectionGeometry()).toEqual(cropGeometry);
   expect(writes).toEqual([]);
-  await editor.getByRole("button", { name: "Save useful area", exact: true }).click();
+  await editor.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].artifact_id).toBe("a".repeat(32));
   for (const [key, expected] of Object.entries({ u_start: 0.25, v_start: 0.25, u_width: 0.5, v_height: 0.5 })) expect(writes[0].crop[key]).toBeCloseTo(expected, 2);

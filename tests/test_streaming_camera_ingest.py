@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
+import pytest
+
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -317,11 +319,12 @@ def test_camera_ingest_resolver_uses_lan_host_for_remote_consumer(tmp_path: Path
     assert response.blocking_errors == []
 
 
-def test_camera_ingest_resolver_direct_source_returns_origin_without_starting_ingest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine_enabled", [True, False])
+def test_camera_ingest_resolver_direct_source_returns_origin_without_starting_ingest(tmp_path: Path, engine_enabled: bool) -> None:
     settings = AppSettings(
         extensions={
             "com.toposync.streaming": {
-                "engine": {"enabled": True, "expose_to_lan": True},
+                "engine": {"enabled": engine_enabled, "expose_to_lan": True},
                 "camera_ingest": {"enabled": True, "path_prefix": "ingest"},
             },
             "com.toposync.cameras": {

@@ -184,9 +184,9 @@ Upgrades opcionais:
 
 ```bash
 uv pip install toposync-streaming
-uv pip install toposync-vision-cuda
-uv pip install toposync-vision-directml
 ```
+
+Bundles GPU substituem o bundle CPU. Escolha um runtime e siga a [troca segura](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/runtime-variants.mdx). Não instale todas as variantes juntas.
 
 Use CUDA para hosts NVIDIA e DirectML para aceleração por GPU no Windows. Streaming é opcional porque traz requisitos adicionais de runtime de mídia.
 

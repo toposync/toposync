@@ -4,6 +4,7 @@ import hashlib
 import json
 import asyncio
 
+import pytest
 from fastapi import HTTPException
 
 from test_cameras_mapping_api import _create_client_with_cameras
@@ -108,6 +109,14 @@ def test_revision_readback_uses_pointing_digest_and_changes_with_map(tmp_path, m
         response = client.get(url)
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
+        tag = response.headers["etag"]
+        with monkeypatch.context() as unchanged_snapshot:
+            from toposync_ext_cameras.processing import composition_revision as module
+            unchanged_snapshot.setattr(module, "composition_revision",
+                                       lambda _: pytest.fail("rehashed an unchanged composition"))
+            unchanged = client.get(url, headers={"If-None-Match": tag})
+        assert unchanged.status_code == 304 and not unchanged.content
+        assert unchanged.headers["etag"] == tag
         value = response.json()
         model = Composition.model_validate(composition)
         assert value["map_revision"] == composition_revision(model)
@@ -118,7 +127,9 @@ def test_revision_readback_uses_pointing_digest_and_changes_with_map(tmp_path, m
         assert client.get("/api/composition").json() == composition
         composition["name"] += " revision change"
         assert client.put("/api/composition", json=composition).status_code == 200
-        assert client.get(url).json()["map_revision"] != value["map_revision"]
+        changed = client.get(url, headers={"If-None-Match": tag})
+        assert changed.status_code == 200 and changed.headers["etag"] != tag
+        assert changed.json()["map_revision"] != value["map_revision"]
         assert client.get("/api/cameras/compositions/unknown/observation-revision").status_code == 404
 
 

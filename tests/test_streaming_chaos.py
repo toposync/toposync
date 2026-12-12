@@ -839,3 +839,23 @@ def _make_publisher_runtime(tmp_path: Path) -> _PublisherRuntime:
             quarantine_duration_seconds=3600,
         ),
     )
+
+
+def test_engine_readiness_preserves_read_only_scope(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from toposync_ext_streaming.api import routes
+
+    client = _create_client(tmp_path)
+    monkeypatch.setenv("TOPOSYNC_STREAMING_FFMPEG_PATH", str(tmp_path / "missing"))
+    def read_only(request, *, action, **scope):
+        if action == "core:extension:settings:write":
+            assert scope["resource_selector"] == EXTENSION_ID
+            raise HTTPException(status_code=403)
+        assert action == "core:settings:read"
+
+    monkeypatch.setattr(routes, "_require_auth", read_only)
+    assert client.get("/api/streams/engine/readiness").json() == {
+        "enabled": False, "running": False, "can_start": False, "ffmpeg_available": False,
+    }
+    assert client.post("/api/streams/engine/start").status_code == 403
+    assert client.get("/api/streams/engine/readiness").json()["enabled"] is False

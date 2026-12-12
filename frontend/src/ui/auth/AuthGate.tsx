@@ -170,7 +170,7 @@ export function AuthGate(): React.ReactElement {
   }
 
   if (status.mode === "bypass" || status.authenticated) {
-    return <App authUser={status.user} authMode={status.mode} onLogout={handleLogout} />;
+    return <App authUser={status.user} authMode={status.mode} editorAccess={status.editor_access} onLogout={handleLogout} />;
   }
 
   return (
@@ -178,6 +178,7 @@ export function AuthGate(): React.ReactElement {
       <form className="authCard" noValidate onSubmit={status.requires_setup ? onSetup : onLogin}>
         {heading}
         <div className="authSubtitle">{t(status.requires_setup ? "core.ui.auth.setup.title" : "core.ui.auth.login.title")}</div>
+        {status.requires_setup && status.desktop_channel === "preview" && <p>{t("core.ui.auth.setup.preview")}</p>}
 
         {status.requires_setup ? (
           <>

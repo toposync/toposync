@@ -12,7 +12,7 @@ from toposync.runtime.pipelines.execution import (
     SinkRuntime,
     SourceOperatorRuntime,
 )
-from toposync.runtime.pipelines.images import MAIN_ARTIFACT_NAME, normalize_artifact_name
+from toposync.runtime.pipelines.images import MAIN_ARTIFACT_NAME, resolve_image_artifact_for_data
 from toposync.runtime.pipelines.operator_registry import OperatorDiagnostic, OperatorRegistry
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts
 from toposync.runtime.pipelines.presentation import frame_presentation
@@ -141,7 +141,10 @@ class PublishVideoRuntime(SinkRuntime):
             )
             return []
 
-        frame = _extract_frame(packet, artifact_name=self._config.input_artifact_name)
+        artifact_name, image = resolve_image_artifact_for_data(
+            packet, input_artifact_name=self._config.input_artifact_name
+        )
+        frame = _normalize_artifact_frame(image)
         frame_ts = _resolve_frame_ts(packet)
 
         await bindings.runtime_state.update_writer_frame(
@@ -151,7 +154,7 @@ class PublishVideoRuntime(SinkRuntime):
             writer_priority=self._config.writer_priority,
             frame=frame,
             frame_ts=frame_ts,
-            presentation=frame_presentation(packet, normalize_artifact_name(self._config.input_artifact_name)),
+            presentation=frame_presentation(packet, artifact_name),
         )
         return []
 
@@ -408,14 +411,6 @@ def _demand_gate_stream_id(
 
 def _resolve_frame_ts(packet: Packet) -> float:
     return float(resolve_media_ts(packet))
-
-
-def _extract_frame(packet: Packet, *, artifact_name: str | None) -> numpy.ndarray | None:
-    name = normalize_artifact_name(artifact_name)
-    artifact = packet.artifacts.get(name)
-    if artifact is not None:
-        return _normalize_artifact_frame(artifact.data)
-    return None
 
 
 def _normalize_artifact_frame(value: Any) -> numpy.ndarray | None:

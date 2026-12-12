@@ -15,9 +15,9 @@ test("assistant keeps private filters and rejects stale or failed answers", asyn
     if (bodies.length === 1) pending = route;
     else await route.fulfill({ status: 409, json: { detail: "controlled selection change" } });
   });
-  await page.goto("/settings");
-  await page.getByRole("button", { name: /^Assistente de pipelines/ }).click();
-  await page.getByRole("combobox", { name: "Tarefa", exact: true }).selectOption("history");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Buscar acontecimentos", exact: true }).click();
+  await page.getByRole("button", { name: "Consultar acontecimentos", exact: true }).click();
   const panel = page.getByRole("region", { name: "Consultar acontecimentos", exact: true });
   await panel.getByRole("textbox", { name: "O que deseja saber?", exact: true }).fill("O que o gato fez?");
   await panel.getByText("Restringir busca e escolher modo", { exact: true }).click();

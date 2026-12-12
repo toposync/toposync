@@ -23,6 +23,41 @@ from toposync.runtime.services import ServiceRegistry
 from toposync_ext_cameras.pipelines import register_camera_pipeline_operators
 
 
+def test_opencv_reader_owns_capture_until_blocking_read_finishes(monkeypatch):
+    from unittest.mock import Mock
+    from toposync_ext_cameras.processing import frame_grabber
+
+    entered, resume = threading.Event(), threading.Event()
+    released_by = []
+    capture = Mock()
+
+    def grab():
+        entered.set()
+        resume.wait(5)
+        return False
+
+    capture.grab.side_effect = grab
+    capture.release.side_effect = lambda: released_by.append(threading.current_thread())
+    monkeypatch.setattr(frame_grabber, "_opencv_capture_available", lambda: True)
+    reader = frame_grabber.OpenCvFrameGrabber("fixture")
+    monkeypatch.setattr(reader, "_open_capture", lambda url: capture)
+    reader.start()
+    try:
+        assert entered.wait(2)
+        reader.set_target_fps(12)
+        assert reader.is_opened()
+        reader.stop()
+        assert not reader.is_opened()
+        assert not released_by
+    finally:
+        resume.set()
+        reader.thread.join(timeout=2)
+    assert released_by == [reader.thread]
+    assert reader.cap is None
+    reader.stop()
+    assert capture.release.call_count == 1
+
+
 def test_ffmpeg_shutdown_unblocks_reader_before_join_and_is_idempotent():
     from types import SimpleNamespace
     from unittest.mock import Mock

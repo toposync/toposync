@@ -205,6 +205,8 @@ OFFICIAL_POSE_MODEL_IDS: tuple[str, ...] = (
 )
 
 OFFICIAL_VISION_MODEL_IDS: tuple[str, ...] = (
+    "mediapipe_palm_detection",
+    "mediapipe_hand_21",
     "clip_multilingual_history",
     "open_noodle_pet_small",
     "opencv_yunet_2023mar",

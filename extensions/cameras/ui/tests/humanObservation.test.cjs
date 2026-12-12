@@ -274,14 +274,24 @@ test("valid data keeps body, feet and target separate without changing input", (
   assert.equal(humanObservationPayloadPaths.length, 16);
 });
 
-test("publication expiry is exact, capped, independent of updatedAt and shortened by foot evidence", () => {
+test("publication expiry is exact, capped, independent of updatedAt and isolated per foot", () => {
   const input = notification();
   input.updatedAt = new Date().toISOString();
   assert.equal(read(input, 1000749).state, "current");
   assert.equal(read(input, 1000750).state, "expired");
   assert.equal(read(input, 999999).reason, "capture_clock_skew");
   input.payload.data.spatial.person_ground.feet.left.valid_for_seconds = 0.1;
-  assert.equal(read(input, 1000100).state, "expired");
+  const session = reader();
+  assert.ok(session(input, 1000099).left.position);
+  for (const now of [1000100, 1000101]) {
+    const model = session(input, now);
+    assert.equal(model.state, "current");
+    assert.equal(model.left.position, null);
+    assert.ok(model.right.position && model.body.position && model.gestures.length);
+  }
+  input.payload.data.spatial.person_ground.feet.left.valid_for_seconds = 1;
+  assert.equal(session(input, 1000102).left.position, null);
+  assert.equal(session(input, 1000750).state, "expired");
 });
 
 test("duplicate updates, clock rollback and renewed same-capture timestamps do not revive expired data", () => {
@@ -291,6 +301,16 @@ test("duplicate updates, clock rollback and renewed same-capture timestamps do n
   assert.equal(session(input, 1000300).state, "expired");
   input.payload.data.capture_evidence.published_at = 1000.7;
   assert.equal(session(input, 1000750).state, "expired");
+});
+
+test("a different notification cannot close a current observation", () => {
+  const input = notification(), session = reader();
+  assert.equal(session(input, 1000000).state, "current");
+  const foreign = notification();
+  foreign.id = "unrelated";
+  foreign.payload.lifecycle = "close";
+  assert.equal(session(foreign, 1001000).reason, "notification_identity_changed");
+  assert.equal(session(input, 1000010).state, "current");
 });
 
 test("CLOSE hides before inspecting data and cannot be reversed by late updates", () => {
@@ -372,6 +392,7 @@ test("unknown dimensions of pointing do not fabricate a ray; unavailable foot st
   input.payload.data.spatial.pointing.candidates[0].central_ray_distance_meters = null;
   input.payload.data.spatial.person_ground.feet.right = { status: "unavailable", reason: "occluded" };
   const result = read(input, 1000000);
+  assert.equal(result.pointing.selected, null);
   assert.equal(result.pointing.ray, null);
   assert.equal(result.right.position, null);
   assert.equal(result.body.position[0], 2);
@@ -482,6 +503,32 @@ test("ground and pointing cannot mix revisions of the same map", () => {
   const result = read(input, 1000000);
   assert.equal(result.state, "unavailable");
   assert.equal(result.reason, "spatial_map_revision_mismatch");
+});
+
+test("a current pointing direction without an intersection stays readable and has no map extent", async () => {
+  const runtime = loadModules(), input = notification();
+  const { readHumanObservation } = runtime.load("humanObservation");
+  const { createHumanObservation3D } = runtime.load("humanObservationOverlays");
+  const { HumanObservationDetails } = runtime.load("HumanObservationRenderer");
+  const i18n = { useI18n: () => ({ t: (key) => key }) };
+  Object.assign(input.payload.data.spatial.pointing, {
+    status: "none", reason: "no_supported_target", selected_entity_id: null, candidates: [],
+  });
+  const model = readHumanObservation(input, runtime.clock.now);
+  const markup = renderToStaticMarkup(React.createElement(HumanObservationDetails, { notification: input, i18n }));
+  assert.equal(model.pointing.status, "none");
+  assert.equal(model.pointing.ray?.length, null);
+  assert.equal(model.pointing.ray?.direction.join(","), "1,0,0");
+  assert.match(markup, /human\.ray_direction/);
+  assert.match(markup, /human\.no_ray_extent/);
+  assert.doesNotMatch(markup, /human\.no_ray</);
+  const overlay = createHumanObservation3D({ compositionId: "map-1", elements: [], THREE }, input);
+  await runtime.runDue();
+  assert.ok(overlay.object.getObjectByName("human-body-geometric_hypothesis"));
+  assert.equal(overlay.object.getObjectByName("conditional-pointing-ray"), undefined);
+  assert.equal(overlay.object.getObjectByName("uncalibrated-pointing-cone"), undefined);
+  assert.equal(readHumanObservation(input, 1000750).pointing.ray, null);
+  overlay.dispose();
 });
 
 test("real Three.js shapes stay distinct; deadline requests redraw and CLOSE clears objects", async () => {
@@ -787,7 +834,7 @@ test("renderer keeps the list noninteractive and exposes selected details withou
   const renderer = createHumanObservationRenderer({ i18n });
   assert.equal(renderer.type, type);
   const summary = renderToStaticMarkup(renderer.render(pairedNotification()));
-  assert.match(summary, /No physical action is authorized/);
+  assert.ok(summary.includes(locales.en["ext.cameras.human.title"]));
   assert.doesNotMatch(summary, /<img|<details|<button|role="status"/);
   const html = renderToStaticMarkup(renderer.renderDetails(notification()));
   assert.match(html, /Synchronized image unavailable/);
@@ -809,5 +856,429 @@ test("details expose the independent ground map revision without a pointing oper
     const html = renderToStaticMarkup(renderer.renderDetails(input));
     assert.match(html, /ground-only-revision/);
     assert.doesNotMatch(html, /ext\.cameras\.human\./);
+  }
+});
+
+test("pointing details identify both ray methods and explain missing evidence or an arm beside the body", () => {
+  const runtime = loadModules();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    for (const method of [undefined, "forearm", "head_index"]) {
+      const input = notification(), pointing = input.payload.data.spatial.pointing;
+      if (method) pointing.ray_method = method;
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages[`ext.cameras.human.ray_${method ?? "forearm"}`]));
+    }
+    for (const reason of ["head_index_pixels_indistinguishable", "head_index_outside_person_mask", "pointing_arm_alongside_body"]) {
+      const input = notification();
+      Object.assign(input.payload.data.spatial.pointing, { status: "unavailable", ray_method: "head_index",
+        reason, candidates: [], selected_entity_id: null });
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages[`ext.cameras.human.pointing_reason_${reason}`]));
+      assert.ok(!html.includes(messages["ext.cameras.human.ray_head_index"]));
+    }
+  }
+});
+
+test("details distinguish a possible entity without a central hit in current and older observations", () => {
+  const runtime = loadModules();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    for (const reason of ["candidate_without_central_hit", "no_supported_target"]) {
+      const input = notification(), pointing = input.payload.data.spatial.pointing;
+      Object.assign(pointing, { status: "none", reason, selected_entity_id: null });
+      pointing.candidates[0].central_ray_distance_meters = null;
+      const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(html.includes(messages["ext.cameras.human.pointing_reason_candidate_without_central_hit"]));
+      assert.ok(html.includes("wall-a") && !html.includes(messages["ext.cameras.human.selected"]));
+      pointing.candidates = [];
+      pointing.reason = "no_supported_target";
+      const empty = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(empty.includes(messages["ext.cameras.human.pointing_reason_no_supported_target"]));
+      assert.ok(!empty.includes("wall-a"));
+    }
+  }
+});
+
+test("foot details distinguish current, retained and unknown support in both languages", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    for (const contact of ["candidate", "stationary_support_hypothesis", "retained_support_hypothesis", "unknown", "future_value"]) {
+      const input = notification();
+      const { left, right } = input.payload.data.spatial.person_ground.feet;
+      left.contact = contact;
+      delete right.contact;
+      if (contact === "retained_support_hypothesis") {
+        Object.assign(left, { reason: "foot_landmark_indistinguishable_in_image", provenance: "temporal_prediction", image_evidence_timestamp: 41.8, age_seconds: 0.2 });
+      }
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      const expected = messages[`ext.cameras.human.contact_${contact === "future_value" ? "unknown" : contact}`];
+      assert.ok(expected && html.includes(expected), contact);
+      if (contact === "retained_support_hypothesis") {
+        const reason = messages["ext.cameras.human.anchor_reason_foot_landmark_indistinguishable_in_image"];
+        assert.ok(reason && html.includes(reason));
+      }
+      assert.doesNotMatch(html, /future_value|<code>(?:stationary_support_hypothesis|retained_support_hypothesis)<\/code>/);
+    }
+  }
+});
+
+test("candidate feet distinguish planar projection from relative 3D support in each locale", () => {
+  const runtime = loadModules(), input = notification();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { left, right } = input.payload.data.spatial.person_ground.feet;
+  left.support_consistency = "not_checked";
+  right.support_consistency = "relative_3d_compatible";
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    const html = renderToStaticMarkup(renderer.renderDetails(input));
+    for (const side of ["left", "right"]) {
+      const foot = input.payload.data.spatial.person_ground.feet[side];
+      const label = messages[`ext.cameras.human.contact_candidate_${foot.support_consistency}`];
+      const section = html.split(`<strong>${messages["ext.cameras.human." + side]}</strong>`)[1]?.split("</section>")[0];
+      assert.ok(label && section?.includes(label), side);
+    }
+  }
+});
+
+test("a current image preserves ground rejection reasons without displaying rejected positions", () => {
+  const input = pairedNotification();
+  const ground = input.payload.data.spatial.person_ground;
+  ground.status = "unavailable";
+  for (const anchor of [ground.body, ground.feet.left, ground.feet.right]) anchor.status = "unavailable";
+  ground.body.reason = "torso_image_evidence_insufficient";
+  ground.feet.left.reason = "foot_image_evidence_insufficient";
+  ground.feet.right.reason = "foot_projection_unavailable";
+  const current = read(input, 1000050);
+  assert.equal(current.state, "current");
+  assert.ok(current.pose2D.length);
+  assert.equal(current.body.reason, ground.body.reason);
+  assert.equal(current.left.reason, ground.feet.left.reason);
+  assert.equal(current.right.reason, ground.feet.right.reason);
+  assert.ok([current.body, current.left, current.right].every((anchor) => anchor.position === null));
+
+  ground.reason = "validated_ground_calibration_required";
+  ground.body = null;
+  ground.feet = { left: null, right: null };
+  for (const status of ["ready", "unavailable"]) {
+    input.payload.data.spatial.camera.status = status;
+    const result = read(input, 1000050);
+    assert.equal(result.state, "current");
+    assert.ok([result.body, result.left, result.right].every((anchor) => anchor.reason === ground.reason));
+  }
+
+  ground.feet.right = { status: "estimated", reason: "recent_image_support", position: [1, 0, 2] };
+  assert.equal(read(input, 1000050).right.reason, ground.reason);
+});
+
+test("foot details explain competing silhouettes for unavailable and retained support", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    const expected = messages["ext.cameras.human.anchor_reason_foot_landmark_mask_conflict"];
+    for (const contact of ["unknown", "retained_support_hypothesis"]) {
+      const input = notification();
+      const left = input.payload.data.spatial.person_ground.feet.left;
+      Object.assign(left, { contact, reason: "foot_landmark_mask_conflict" });
+      if (contact === "unknown") Object.assign(left, { status: "unavailable", position: null });
+      else Object.assign(left, { provenance: "temporal_prediction", age_seconds: 0.2, image_evidence_timestamp: 41.8 });
+      const html = renderToStaticMarkup(renderer.renderDetails(input));
+      assert.ok(expected && html.includes(expected));
+    }
+  }
+});
+
+test("each foot shows its own radius and only retained support dates its image evidence", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: translations } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(translations)) {
+    const t = (key, params = {}, fallback) => (messages[key] ?? fallback ?? key)
+      .replace(/{{(\w+)}}/g, (_, name) => params[name]);
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification();
+    const feet = input.payload.data.spatial.person_ground.feet;
+    Object.assign(feet.left, { uncertainty_radius_meters: 0.156, provenance: "temporal_prediction",
+      contact: "retained_support_hypothesis", age_seconds: 0.245, image_evidence_timestamp: 41.755 });
+    Object.assign(feet.right, { uncertainty_radius_meters: 0.093, age_seconds: 0.5 });
+    const sections = () => renderToStaticMarkup(renderer.renderDetails(input)).split('<section class="card">').slice(1, 4);
+    const [body, left, right] = sections();
+    const radius = "ext.cameras.human.foot_radius", age = "ext.cameras.human.foot_evidence_age";
+    const local = number => number.toLocaleString(locale);
+    assert.ok(left.includes(t(radius, { radius: local(0.16) })));
+    assert.ok(right.includes(t(radius, { radius: local(0.093) })));
+    assert.ok(left.includes(t(age, { age: local(0.25) })));
+    assert.ok(!right.includes(t(age, { age: local(0.5) })));
+    assert.ok(!body.includes(t(radius, { radius: local(0.16) })));
+    for (const reason of ["non_upright_leg_geometry", "non_upright_torso_geometry", "upright_geometry_inconsistent",
+      "heel_toe_contact_inconsistent", "foot_above_other_support"]) {
+      Object.assign(feet.left, { status: "unavailable", position: null, reason });
+      const message = messages["ext.cameras.human.anchor_reason_" + reason];
+      const unavailable = sections()[1];
+      assert.ok(message && unavailable.includes(message));
+      assert.ok(!unavailable.includes(t(radius, { radius: local(0.16) })));
+      assert.ok(!unavailable.includes(t(age, { age: local(0.25) })));
+    }
+  }
+});
+
+test("missing source pixels explain the preview order only on the current observation", () => {
+  const runtime = loadModules();
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const render = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification();
+    const detail = () => renderToStaticMarkup(render.renderDetails(input));
+    const hint = messages["ext.cameras.human.support_pixels_missing"];
+    runtime.clock.now = 1000000;
+    assert.ok(hint && !detail().includes(hint));
+    input.payload.data.spatial.person_ground.support_geometry_reason = "pose_3d_source_pixels_required";
+    assert.ok(detail().includes(hint));
+    runtime.clock.now = 1000751;
+    assert.ok(!detail().includes(hint));
+  }
+});
+
+test("gesture and camera-bound preview remain readable when joint storage is off", () => {
+  const value = pairedNotification();
+  delete value.payload.data.vision.poses;
+  const model = read(value, 1000000);
+  assert.equal(model.state, "current");
+  assert.ok(model.gestures.length);
+  assert.equal(model.pose2D.length, 0);
+  const { readHumanObservationImage } = loadModules().load("humanObservationImage");
+  assert.equal(readHumanObservationImage(value, model, 1000000).points.length, 0);
+  value.ephemeralImage.sourceStreamId = "another-camera-stream";
+  assert.equal(readHumanObservationImage(value, model, 1000000), null);
+  value.payload.data.vision.gestures.actor_subject_id = "another-actor";
+  assert.equal(read(value, 1000000).state, "unavailable");
+});
+
+test("pointing expires with the feet used by the fit and rejects malformed support lists", () => {
+  const input = notification();
+  const { person_ground: ground, pointing } = input.payload.data.spatial;
+  ground.body_valid_for_seconds = 0.75;
+  ground.feet.left.valid_for_seconds = 0.1;
+  ground.feet.right.valid_for_seconds = 0.6;
+  pointing.alignment.support_sides = ["right"];
+  assert.equal(read(input, 1000200).pointing.selected, "wall-a");
+  pointing.alignment.support_sides = ["left", "right"];
+  assert.equal(read(input, 1000200).pointing.selected, null);
+  for (const malformed of [[], ["right", "right"], ["unknown"], "left"]) {
+    pointing.alignment.support_sides = malformed;
+    const observed = read(input, 1000050);
+    assert.equal(observed.pointing.reason, "pointing_geometry_unverified");
+    assert.equal(observed.pointing.selected, null);
+    assert.ok(observed.body.position);
+  }
+});
+
+
+test("only a matching conditional map response renews the verified overlay", async () => {
+  let calls = 0;
+  const tag = '"revision-a"';
+  const runtime = loadModules({ fetch: async (_url, options) => {
+    calls++;
+    if (calls === 1) {
+      assert.equal(options.headers, undefined);
+      return { ok: true, headers: { get: () => tag }, json: async () => ({
+        composition_id: "map-1", map_revision: "revision-a", elements: [],
+      }) };
+    }
+    assert.equal(options.headers["If-None-Match"], tag);
+    return { status: 304, headers: { get: () => calls === 2 ? tag : '"other"' } };
+  } });
+  const { createHumanObservation3D } = runtime.load("humanObservationOverlays");
+  const overlay = createHumanObservation3D({ compositionId: "map-1", elements: [], THREE }, notification());
+  for (const visible of [true, true, false]) {
+    await runtime.runDue();
+    assert.equal(overlay.object.visible, visible);
+    runtime.clock.now += 50;
+  }
+  assert.equal(calls, 3);
+  overlay.dispose();
+});
+
+test("historical gesture shows elapsed duration and live palm sampling has its own hint", () => {
+  const runtime = loadModules(), input = notification();
+  input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+  input.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "person-1", camera_id: "camera-1", source_stream_id: "source-1", episodes: [{
+      name: "hand_raised", side: "left", event_id: "raise", started_at: 1796144978.72, ended_at: 1796144980.72,
+    }],
+  } } } };
+  input.payload.data.vision.gestures.side_evidence = {
+    left: { status: "available", reason: "evaluated", palm_sampling_gap: true },
+    right: { status: "available", reason: "evaluated" },
+  };
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  for (const [locale, messages] of Object.entries(locales)) {
+    const t = (key, params) => (messages[key] ?? key).replace("{{seconds}}", params?.seconds ?? "");
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const html = renderToStaticMarkup(renderer.renderDetails(input));
+    assert.ok(html.includes(t("ext.cameras.human.episode_duration", { seconds: "2" })));
+    assert.ok(html.includes(t("ext.cameras.human.palm_sampling_gap")));
+    assert.doesNotMatch(html, /17961449/);
+  }
+});
+
+function gestureRenderer(runtime) {
+  const messages = runtime.load("humanObservationTranslations").humanObservationTranslations.en;
+  const t = (key, params) => (messages[key] ?? key).replace("{{seconds}}", params?.seconds ?? "");
+  return runtime.load("HumanObservationRenderer").createHumanObservationRenderer({
+    i18n: { useI18n: () => ({ t, locale: "en" }), t },
+  });
+}
+
+test("the list distinguishes people and sides and drops live labels on expiration or closure", () => {
+  const runtime = loadModules(), renderer = gestureRenderer(runtime);
+  const first = notification(), second = JSON.parse(JSON.stringify(first).replaceAll("person-1", "person-2"));
+  second.id = "notification-2";
+  const row = input => renderToStaticMarkup(renderer.render(input));
+  for (const [input, side, names] of [[first, "left", ["hand_raised", "wave"]], [second, "right", ["hand_raised"]]]) {
+    input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+    input.payload.data.vision.gestures.active = names.map(name => ({ name, side, evidence: "heuristic_2d", evidence_current: true }));
+  }
+  assert.match(row(first), /person-1 · Now · Wave · Left side, Hand raised · Left side/);
+  assert.match(row(second), /person-2 · Now · Hand raised · Right side/);
+  assert.doesNotMatch(row(first), /<img|<button/);
+  const denied = structuredClone(first);
+  denied.payload.access_scope.camera_ids = ["camera-2"];
+  assert.doesNotMatch(row(denied), /person-1|Wave|Now/);
+  second.payload.data.vision.gestures.candidates = second.payload.data.vision.gestures.active;
+  second.payload.data.vision.gestures.active = [];
+  assert.doesNotMatch(row(second), /Now/);
+  runtime.clock.now += 1100;
+  assert.doesNotMatch(row(first), /Now/);
+  second.payload.lifecycle = "close";
+  assert.doesNotMatch(row(second), /Now/);
+  runtime.clock.now -= 1100;
+  second.payload.lifecycle = "update";
+  assert.doesNotMatch(row(second), /Now/);
+});
+
+test("episodes 30 seconds apart keep their source positions, duration, and authorized fallback", () => {
+  const runtime = loadModules(), renderer = gestureRenderer(runtime), input = notification();
+  input.payload.lifecycle = "close";
+  input.payload.access_scope = { complete: true, camera_ids: ["camera-1"] };
+  const episodes = ["wave", "hand_raised"].map((name, index) => ({
+    name, side: "left", event_id: name, started_at: 8 + index * 30, ended_at: 10 + index * 30,
+    time_reference: { kind: "video_position", recording_id: "test-clip" },
+  }));
+  input.payload.data.historical_evidence = { vision: { gestures: { episode_history: {
+    actor_subject_id: "person-1", camera_id: "camera-1", source_stream_id: "source-1", episodes,
+  } } } };
+  const detail = () => renderToStaticMarkup(renderer.renderDetails(input));
+  const row = () => renderToStaticMarkup(renderer.render(input));
+  assert.match(detail(), /0:08\.000.*0:10\.000/);
+  assert.match(detail(), /0:38\.000.*0:40\.000/);
+  assert.match(row(), /Last confirmed gesture · Hand raised/);
+  episodes[0].time_reference = { kind: "host_observation" };
+  assert.match(detail(), /Host observation time/);
+  assert.match(row(), /Confirmed gestures/);
+  episodes[0].confirmation_order = 2;
+  episodes[1].confirmation_order = 1;
+  assert.match(row(), /Last confirmed gesture · Wave/);
+  episodes[1].time_reference = { kind: "video_position" };
+  episodes[1].ended_at = null;
+  assert.doesNotMatch(detail(), /Video position/);
+  input.payload.access_scope.camera_ids = ["other"];
+  assert.doesNotMatch(row() + detail(), /test-clip|Host observation time|person-1/);
+});
+
+test("a decoder restart outranks a publication clock step only within that decoder", () => {
+  const session = reader(), old = notification(), next = notification();
+  assert.equal(session(old, 1000000).state, "current");
+  Object.assign(next.payload.data.capture_evidence, { generation: 2, published_at: 999.6 });
+  assert.equal(session(next, 1000100).state, "current");
+  assert.equal(session(old, 1000100).reason, "superseded_capture_epoch");
+  const other = notification();
+  Object.assign(other.payload.data.capture_evidence, { capture_instance: "different", generation: 3, published_at: 999.5 });
+  assert.equal(session(other, 1000100).reason, "superseded_capture_epoch");
+  assert.equal(session(next, 1000350).state, "expired");
+});
+
+test("map diagnostics cannot retain candidate entities after support expires", () => {
+  const input = notification(), { pointing, person_ground: ground } = input.payload.data.spatial;
+  Object.assign(pointing, { status: "unavailable", reason: "map_geometry_incomplete", selected_entity_id: null });
+  pointing.alignment.support_sides = ["left"];
+  ground.feet.left.valid_for_seconds = 0.1;
+  assert.equal(read(input, 1000099).pointing.candidates.length, 1);
+  const expired = read(input, 1000100);
+  assert.equal(expired.pointing.candidates.length, 0);
+  assert.equal(expired.pointing.reason, "evidence_expired");
+  assert.ok(expired.body.position && expired.right.position && expired.gestures.length);
+});
+
+test("details opened after a duplicate cannot point using an already expired foot", () => {
+  const session = reader(), input = notification(), { pointing, person_ground: ground } = input.payload.data.spatial;
+  delete input.payload.data.spatial.pointing;
+  ground.feet.left.valid_for_seconds = 0.1;
+  assert.ok(session(input, 1000050).left.position);
+  input.payload.data.spatial.pointing = pointing;
+  pointing.alignment.support_sides = ["left"];
+  ground.feet.left.valid_for_seconds = 0.7;
+  const observed = session(input, 1000100);
+  assert.equal(observed.left.position, null);
+  assert.equal(observed.pointing.selected, null);
+  assert.equal(observed.pointing.ray, null);
+  assert.ok(observed.body.position && observed.right.position);
+});
+
+test("the detail never names a single hit when the alignment or candidate set contradicts it", () => {
+  for (const change of [
+    value => { value.alignment.maximum_reprojection_error = 0.5; },
+    value => { value.candidates.push({ ...value.candidates[0], entity_id: "wall-b" }); },
+    value => { value.candidates[0].occlusion = "blocked_on_central_ray"; },
+  ]) {
+    const input = notification();
+    change(input.payload.data.spatial.pointing);
+    const observed = read(input, 1000000);
+    assert.equal(observed.pointing.selected, null);
+    assert.equal(observed.pointing.ray, null);
+    assert.equal(observed.pointing.reason, "pointing_geometry_unverified");
+    assert.ok(observed.body.position);
+  }
+});
+
+test("both languages explain expired estimates, invalid alignment and occlusion in the detail", () => {
+  const runtime = loadModules(), { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations } = runtime.load("humanObservationTranslations");
+  for (const [locale, messages] of Object.entries(humanObservationTranslations)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t, locale }), t } });
+    const input = notification(), { pointing, person_ground: ground } = input.payload.data.spatial;
+    pointing.alignment.support_sides = ["left"];
+    ground.feet.left.valid_for_seconds = 0.1;
+    runtime.clock.now = 1000000;
+    const details = () => renderToStaticMarkup(renderer.renderDetails(input));
+    assert.ok(details().includes(t("ext.cameras.human.occlusion_clear_in_supported_map_geometry")));
+    pointing.alignment.maximum_reprojection_error = 0.5;
+    assert.ok(details().includes(t("ext.cameras.human.pointing_reason_pointing_geometry_unverified")));
+    pointing.alignment.maximum_reprojection_error = 0.01;
+    runtime.clock.now += 100;
+    const expired = details();
+    assert.ok(expired.includes(t("ext.cameras.human.anchor_reason_evidence_expired")));
+    assert.ok(expired.includes(t("ext.cameras.human.pointing_reason_evidence_expired")));
+    assert.doesNotMatch(expired, /wall-a|evidence_expired|ext\.cameras\.human\./);
   }
 });

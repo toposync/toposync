@@ -2,11 +2,11 @@ const {test,expect}=require('@playwright/test');
 const root='/api/cameras/live-panorama';
 const artifact={id:'a'.repeat(32),revision:1,width:1600,height:800,image_url:'/fixture-panorama.svg',coverage_url:'/fixture-coverage.svg',crop:{u_start:.3,u_width:.4,v_start:.3,v_height:.4},crop_revision:2,created_at:"2026-09-19T01:35:49Z"};
 const geometry={lens:{width:640,height:360,fx:400,fy:400,cx:319.5,cy:179.5,distortion:[]},panorama_to_camera:[[0,1,0],[0,0,-1],[1,0,0]]};
-let controls,sessions,observation,mode,sequence,identifier,currentArtifact,currentGeometry,physicalMode,motionEpoch,transientLocalizationMisses,lastIntentionError,observationTimes,presetPoints;
+let controlBlocked,controls,sessions,observation,mode,sequence,identifier,currentArtifact,currentGeometry,physicalMode,motionEpoch,transientLocalizationMisses,lastIntentionError,observationTimes,presetPoints;
 test.beforeEach(async({page})=>{
- presetPoints=[];currentArtifact=artifact;currentGeometry=geometry;observationTimes=[];controls=[];sessions=0;observation=0;mode='aligned';physicalMode='IDLE';motionEpoch=0;transientLocalizationMisses=0;lastIntentionError=null;sequence=0;identifier='';
+ controlBlocked=false;presetPoints=[];currentArtifact=artifact;currentGeometry=geometry;observationTimes=[];controls=[];sessions=0;observation=0;mode='aligned';physicalMode='IDLE';motionEpoch=0;transientLocalizationMisses=0;lastIntentionError=null;sequence=0;identifier='';
  await page.route('**/fixture-*.svg',route=>route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800" fill="${route.request().url().includes('coverage')?'white':'#adbccc'}"/><path d="M800 0V800M0 400H1600" stroke="#fff" stroke-width="2"/></svg>`}));
- const state=()=>({session_id:identifier,can_control:true,sequence,phase:mode,moving:mode==='moving',blocked:false,commands:0,error:lastIntentionError});
+ const state=()=>({session_id:identifier,can_control:true,sequence,phase:mode,moving:mode==='moving',blocked:controlBlocked,commands:0,error:lastIntentionError});
  await page.route('**/api/cameras/live-panorama**',async route=>{
   const request=route.request(),path=new URL(request.url()).pathname.replace(/^\/ingress\/check/,''),body=request.postDataJSON();
   if(path===root)return route.fulfill({json:{choices:[{camera_id:'synthetic',camera_name:'Câmera sintética',source_id:'wide',source_name:'Grande angular',kind:'active',artifact:currentArtifact,reason:null,secondary_sources:process.env.TOPOSYNC_PHOTOGRAPH_FIXTURE?[]:[{id:'tele',name:'Fonte sintética secundária'}]}]}});
@@ -53,17 +53,18 @@ test('retarget keeps the same decoder alive, drops projection, then requalifies'
  await click(page,.55,.65);await page.getByRole('button',{name:'Parar movimento',exact:true}).click();expect(controls.at(-1)).toEqual({stop:5});
 });
 
-test('brief buffering preserves registration while terminal loss stops stale targets',async({page})=>{
- mode='error';await expect(page.getByRole('status')).toHaveText('Controle indisponível');
+test('a blocked executor rejects targets and local video loss preserves server control',async({page})=>{
+ controlBlocked=true;mode='error';await expect(page.getByRole('status')).toHaveText('Controle indisponível');
  await click(page,.6,.6);expect(controls).toEqual([]);
- mode='aligned';await page.getByRole('button',{name:'Reconectar',exact:true}).click();await expect.poll(()=>sessions).toBe(2);await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');
+ controlBlocked=false;mode='aligned';await page.getByRole('button',{name:'Reconectar',exact:true}).click();await expect.poll(()=>sessions).toBe(2);await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');
  await page.locator('video[data-source="wide"]').evaluate(video=>{video.dispatchEvent(new Event('waiting'));video.dispatchEvent(new Event('stalled'));});
  await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');
  await click(page,.6,.65);
  await page.locator('video[data-source="wide"]').evaluate(video=>video.dispatchEvent(new Event('stalled')));
  await expect.poll(()=>controls.filter(x=>x.stop).length).toBe(0);
  await page.locator('video[data-source="wide"]').evaluate(video=>video.dispatchEvent(new Event('emptied')));
- await expect.poll(()=>controls.filter(x=>x.stop).length).toBe(1);
+ await page.getByRole('button',{name:'Parar movimento',exact:true}).click();
+ await expect.poll(()=>controls.map(x=>x.stop ?? x.sequence)).toEqual([1,2]);
  mode='aligned';await page.reload();await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');expect(sessions).toBe(3);
 });
 
@@ -78,16 +79,12 @@ test('one localization miss does not blink a fresh visually compatible registrat
  await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');
 });
 
-test('latest click waits for a fresh registration and is then sent once',async({page})=>{
+test('successive clicks reach the executor in order while browser localization is pending',async({page})=>{
  mode='localizing';
  await expect(page.getByRole('status')).toHaveText('Localizando');
  await click(page,.55,.62);await click(page,.68,.64);
- await expect(page.getByRole('alert')).toContainText('Destino aguardando');
- expect(controls).toEqual([]);
- mode='aligned';
- await expect.poll(()=>controls.length).toBe(1);
- expect(controls[0].sequence).toBe(1);
- expect(controls[0].x).toBeGreaterThan(.5);
+ await expect.poll(()=>controls.map(target=>target.sequence)).toEqual([1,2]);
+ expect(controls[1].x).toBeGreaterThan(controls[0].x);
  await expect(page.getByRole('status')).toHaveText('Movendo');
 });
 
@@ -125,14 +122,14 @@ test('a completed external pulse invalidates its old registration between polls'
  expect(controls).toHaveLength(1);
 });
 
-test('reopening discards the marker and pending target from its old session',async({page})=>{
+test('reopening clears the old marker without replaying its target',async({page})=>{
  mode='localizing';await expect(page.getByRole('status')).toHaveText('Localizando');
  await click(page,.6,.65);await expect(page.getByLabel('Destino desejado',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Reconectar',exact:true}).click();
  await expect.poll(()=>sessions).toBe(2);
  await expect(page.getByLabel('Destino desejado',{exact:true})).toHaveCount(0);
  mode='aligned';await expect(page.getByRole('status')).toHaveText('Vídeo alinhado');
- expect(controls).toEqual([]);
+ expect(controls.map(target=>target.sequence)).toEqual([1]);
 });
 
 test('hidden document suspends players, localization and PTZ work, then resumes',async({page})=>{
@@ -184,9 +181,8 @@ test('a preview appearing during a panorama gesture does not steal its release',
  mode='localizing';
  await expect(page.getByRole('status')).toHaveText('Localizando');
  await page.mouse.up();
- await expect(page.getByRole('alert')).toContainText('Destino aguardando');
- expect(controls).toEqual([]);
- mode='aligned';await expect.poll(()=>controls.length).toBe(1);
+ await expect.poll(()=>controls.length).toBe(1);
+ await expect(page.getByRole('status')).toHaveText('Movendo');
  // A gesture that starts on the raw preview remains a panel interaction.
  await page.getByLabel('Vídeo atual · Movendo',{exact:true}).locator('video').click();
  expect(controls).toHaveLength(1);

@@ -1,0 +1,67 @@
+{
+  "model_id": "mediapipe_hand_21",
+  "display_name": "MediaPipe Hand 21",
+  "task": "hand_landmarks",
+  "runtime": "onnxruntime",
+  "artifact_format": "onnx",
+  "artifact_path": "../models/mediapipe/handpose_estimation_mediapipe_2023feb.onnx",
+  "sha256": "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c",
+  "input": {
+    "width": 224,
+    "height": 224,
+    "dtype": "float32",
+    "color_order": "rgb",
+    "layout": "nhwc",
+    "resize_mode": "stretch",
+    "pad_value": 0.0,
+    "rescale_factor": 0.00392156862745098,
+    "tensor_name": "input_1"
+  },
+  "postprocess": {
+    "type": "mediapipe_hand_21",
+    "output_name": "Identity",
+    "confidence_threshold_default": 0.8
+  },
+  "classes": {
+    "labels": [
+      "hand"
+    ]
+  },
+  "license": {
+    "code_license": "Apache-2.0",
+    "weights_license": "Apache-2.0 (OpenCV Zoo model directory)",
+    "dataset_notes": "The model directory does not distribute training data.",
+    "redistribution_allowed": true,
+    "commercial_use_status": "apache_2_0",
+    "official_build_allowed": false
+  },
+  "acquisition": {
+    "mode": "auto_download",
+    "artifact_source": "onnx_ready",
+    "source_url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/47534e27c9851bb1128ccc0102f1145e27f23f98/models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx",
+    "guide_url": "https://github.com/opencv/opencv_zoo/blob/47534e27c9851bb1128ccc0102f1145e27f23f98/models/handpose_estimation_mediapipe/README.md",
+    "supported_platforms": [
+      "darwin",
+      "linux",
+      "windows"
+    ]
+  },
+  "provenance": {
+    "origin": "opencv_zoo",
+    "source_url": "https://github.com/opencv/opencv_zoo",
+    "source_ref": "47534e27c9851bb1128ccc0102f1145e27f23f98",
+    "source_file": "models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx"
+  },
+  "hardware_profiles": {
+    "cpu": true,
+    "cuda": false,
+    "openvino": false,
+    "mps": false
+  },
+  "capabilities": [
+    "hand_landmarks"
+  ],
+  "notes": [
+    "Companion to optional hand estimation in vision.pose_estimate."
+  ]
+}

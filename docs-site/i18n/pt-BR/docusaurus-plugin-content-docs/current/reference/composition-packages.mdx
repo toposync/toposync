@@ -1,0 +1,49 @@
+---
+title: Transferir uma composição
+description: Exporte um pacote seletivo, revise suas dependências e importe preservando os dados existentes.
+---
+
+Abra o seletor de composições e expanda **Transferir composição**. Baixe a composição selecionada como pacote ZIP. Ele contém manifesto JSON versionado, composição, arquivos referenciados e registros salvos de panoramas das câmeras.
+
+Esse fluxo transfere um mapa e suas dependências. Use [backup e recuperação](./backup-recovery.mdx) para preservar a instalação inteira, autenticação, histórico, modelos instalados e configuração privada.
+
+## Escolher o conteúdo
+
+Nomes de pipelines são opcionais. Deixe o campo vazio para excluir todos. Ao informar nomes, somente esses pipelines entram no pacote e permanecem desativados após a importação. Revise os vínculos de fontes antes de ativá-los.
+
+Pipelines Python não entram nessa transferência seletiva. Preserve-os por backup integral privado. O pacote exclui configuração global, bancos de autenticação e credenciais. Campos de credenciais e credenciais/parâmetros de URLs são removidos dos metadados da composição e registros JSON; a prévia identifica registros alterados nessa sanitização. As assinaturas originais de identidade são preservadas.
+
+Uma imagem de fundo ausente aparece como `missing_source_file`, acompanhada do caminho relativo. A exportação não recria uma imagem inexistente. Preserve a instalação original até conferir o mapa e os panoramas transferidos.
+
+## Revisar antes de importar
+
+1. Configure separadamente as extensões e câmeras necessárias no destino.
+2. Escolha o ZIP e selecione **Visualizar importação**.
+3. Para cada dependência de câmera/fonte, escolha explicitamente uma câmera e fonte existentes no destino. Nomes são rótulos; não produzem correspondência automática.
+4. Gere nova prévia após alterar uma correspondência. Confira composição, arquivos a criar ou reutilizar, conflitos e revisões pendentes.
+5. Selecione **Aplicar importação revisada**. A lista de composições é atualizada sem ativar o mapa importado ou qualquer pipeline.
+
+Uma composição ou arquivo idêntico já existente é reutilizado. Uma composição diferente com o mesmo identificador, um arquivo diferente no mesmo caminho ou uma referência de panorama conflitante bloqueia a importação. A ferramenta não sobrescreve esses conflitos. Revise o destino conflitante ou use outra instalação, preservando os dados anteriores.
+
+Se a configuração do destino mudar depois da prévia, a importação será rejeitada. Gere nova prévia. Tamanhos e hashes SHA-256 são conferidos antes da aplicação; caminhos absolutos, travessia de diretórios, links simbólicos, entradas ZIP duplicadas e registros não permitidos são rejeitados. O limite do pacote e dos dados expandidos é 256 MiB, com até 4.096 entradas ZIP. Instalações maiores exigem backup integral privado.
+
+Falhas na aplicação revertem os arquivos recém-criados. Arquivos existentes nunca são sobrescritos. Iniciada a persistência da configuração, ela termina mesmo que o navegador se desconecte; confira o destino antes de repetir. Repetir uma importação inalterada reutiliza os dados correspondentes.
+
+## Estado dos panoramas e da calibração
+
+Credenciais existentes, configurações de outras câmeras e metadados das fontes permanecem intactos. Referências de panorama só são associadas quando o contrato de identidade existente corresponde. Outro identificador de câmera/fonte, identidade da transmissão, geometria ou montagem gera pendência `calibration_identity_review`; evidências e assinaturas originais da calibração são mantidas.
+
+Ler vídeo por relay não comprova equivalência óptica. Um registro `ready` transferido descreve evidência persistida, sem certificar novamente a calibração física ou a cobertura.
+
+Quando a prévia indicar reinício necessário, reinicie **somente o Toposync** em uma janela deliberada; depois reabra a composição e seus panoramas. Registros de captura salvos são carregados na inicialização. A importação não inicia capturas, move câmeras ou reinicia o Home Assistant.
+
+## Contrato HTTP
+
+Todas as operações exigem usuário autenticado com permissão para gerenciar composições. Dependências de câmera também passam pelas verificações de permissão existentes; aplicar referências de fontes exige escrita nas configurações.
+
+- `GET /api/compositions/{id}/package` baixa o ZIP. O parâmetro opcional `pipelines=nome_um,nome_dois` seleciona cópias desativadas dos pipelines.
+- `GET /api/compositions/package/sources` lista fontes do destino que o usuário pode gerenciar.
+- `POST /api/compositions/package/preview` recebe o ZIP no corpo da requisição.
+- `POST /api/compositions/package/import` recebe o mesmo ZIP e os cabeçalhos `X-Package-Sha256` e `X-Destination-Revision` retornados pela prévia.
+
+Prévia/importação usam `X-Composition-Mapping` com objeto JSON como `{"camera_original/main":"camera_existente/main"}`. Use a mesma correspondência explícita na prévia e na aplicação. Preserve o caminho base do Toposync nas URLs quando acessar pelo Ingress do Home Assistant.

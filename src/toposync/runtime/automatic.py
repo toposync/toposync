@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+
+MAX_MANAGED_PREPARATIONS = 4096
 
 SensitiveFeature = Literal["tracking", "recognition", "audio", "external", "actuation"]
 
@@ -22,6 +25,12 @@ class AutomaticScope(AutomaticValue):
     composition_id: str = Field(default="", max_length=128)
     area_id: str = Field(default="", max_length=128)
     region: dict[str, JsonValue] | None = None
+
+    def place_fingerprint(self) -> str | None:
+        if self.kind == "camera":
+            return None
+        place = [self.kind, self.composition_id, self.area_id, self.region]
+        return hashlib.sha256(json.dumps(place, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     @model_validator(mode="after")
     def validate_target(self):
@@ -70,6 +79,9 @@ class AutomaticState(AutomaticValue):
     revision: int = Field(default=0, ge=0)
     enabled: bool = False
     intents: list[AutomaticIntent] = Field(default_factory=list, max_length=128)
+    # Server-owned source authorizations survive restarts and are independent of derived geometry.
+    managed_owner_id: str = Field(default="", max_length=128)
+    managed_preparations: dict[str, str] = Field(default_factory=dict, max_length=MAX_MANAGED_PREPARATIONS)
     defaults: dict[str, JsonValue] = Field(default_factory=dict)
     blocked_camera_ids: list[str] = Field(default_factory=list, max_length=256)
     denied_features: dict[str, list[SensitiveFeature]] = Field(default_factory=dict, max_length=256)

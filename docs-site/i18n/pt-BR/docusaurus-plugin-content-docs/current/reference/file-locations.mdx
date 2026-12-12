@@ -105,30 +105,11 @@ O script de desenvolvimento lê `.env` por padrão. Use `TOPOSYNC_ENV_FILE` para
 
 A imagem Docker usa `/data` dentro do container:
 
-```yaml
-volumes:
-  - "${TOPOSYNC_DATA_VOLUME:-./toposync-data}:/data"
-```
+Salve `TOPOSYNC_DATA_VOLUME=/srv/toposync/data` no arquivo `.env` da instalação. Esse valor é o bind no host; `TOPOSYNC_DATA_DIR=/data` é o caminho do processo dentro do contêiner. Use a receita persistente em [Docker CPU](../installation/docker-cpu.mdx) ou [Docker CUDA](../installation/docker-cuda.mdx).
 
-Caminho padrão no host:
+Compare a montagem real do contêiner com `docker inspect` antes e depois de atualizar. A resposta de `/api/system/paths` mostra caminhos no processo, não o bind no host. Se o login falhar após uma atualização, confira primeiro o volume; não inicialize uma nova instância nem redefina senha como primeira tentativa.
 
-```text
-./toposync-data
-```
-
-Para sobrescrever:
-
-```bash
-TOPOSYNC_DATA_VOLUME=/srv/toposync/data docker compose up -d --build
-```
-
-Caminhos de runtime no container:
-
-| Caminho | Função |
-| --- | --- |
-| `/data/config.json` | Configuração principal. |
-| `/data/files/` | Arquivos do usuário e arquivos gerados. |
-| `/data/runtime/` | Cache de runtime de streaming e configurações de mídia geradas. |
+`/data/runtime/` contém estado persistido de extensões, incluindo panoramas e referências em `runtime/cameras/`; não trate a pasta inteira como cache descartável. Veja [Backup, migração e recuperação](backup-recovery.mdx).
 
 ## Add-on Home Assistant {/* #home-assistant-add-on */}
 
@@ -191,10 +172,10 @@ Docker e add-on Home Assistant normalmente movem caches de runtime para `/data/r
 
 ## Verificar os caminhos ativos {/* #verify-the-active-paths */}
 
-Com o Toposync rodando:
+Com o Toposync rodando, use uma sessão autenticada com permissão `core:system:paths:read`. No navegador em que fez login, abra `/api/system/paths`, ou use um arquivo privado de cookies:
 
 ```bash
-curl http://127.0.0.1:8000/api/system/info
+curl --cookie /private/path/session.cookies http://127.0.0.1:8000/api/system/paths
 ```
 
 A resposta inclui `data_dir`, `config_path` e `files_dir` ativos.
@@ -209,11 +190,11 @@ Inicie o Toposync com um diretório explícito:
 toposync serve --data-dir ./toposync-data
 ```
 
-Depois confira `/api/system/info`.
+Depois confira `/api/system/paths`.
 
 ### Os dados do Docker sumiram após rebuild
 
-Confirme que você está usando um bind mount estável no host por `TOPOSYNC_DATA_VOLUME` ou pelo padrão `./toposync-data`.
+Compare as montagens reais anterior e atual antes de alterar credenciais. Siga [Backup, migração e recuperação](backup-recovery.mdx).
 
 ### O uso de disco no Home Assistant está crescendo
 

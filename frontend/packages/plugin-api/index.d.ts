@@ -219,6 +219,9 @@ export type SettingsPanel = {
     issue: {code: string; severity: "error" | "warning"; operator: string; processing_server_id: string; model_id?: string};
     onRefresh: () => void;
   }) => import("react").ReactNode;
+  /** Expose this self-persisting panel as a collection on the main screen. */
+  standalone?: boolean;
+  emptyCompositionAction?: "camera";
   /** Optional independent settings, saved by the extension outside the activity draft. */
   renderAutomaticSettings?: () => import("react").ReactNode;
   id: string;
@@ -228,6 +231,8 @@ export type SettingsPanel = {
   description?: LocalizedString;
   icon?: string;
   render: (args: {
+    /** Transient navigation and view preferences isolated to this panel and signed-in account. */
+    collectionSession?: Map<string, unknown>;
     i18n: HostI18n;
     api: HostApi;
     settings: Record<string, unknown>;
@@ -347,6 +352,10 @@ export type ElementType = {
   name: LocalizedString;
   description?: LocalizedString;
   layerGroup?: string;
+  /** Treat props.vertices as an open path in the composition editor. */
+  editorPath?: "open";
+  /** Maximum number of vertices the editor can insert through a midpoint handle. */
+  maxEditorVertices?: number;
   placeable?: boolean;
   defaultProps?: Record<string, unknown>;
   primaryAction?: (args: {
@@ -356,6 +365,10 @@ export type ElementType = {
   }) => Promise<boolean> | boolean;
   create3D?: (ctx: Scene3DContext, element: CompositionElement) => Element3DInstance;
   render2D?: (args: {
+    /** True on the editable composition canvas. Other map views can reuse this renderer. */
+    editing?: boolean;
+    /** True while this element is selected in the composition editor. */
+    selected?: boolean;
     ctx: CanvasRenderingContext2D;
     element: CompositionElement;
     elements: CompositionElement[];
@@ -736,6 +749,8 @@ export type RenderViewToolbarSelector = {
 };
 
 export type RenderViewDefinition = {
+  /** Set false when the view can operate on an empty composition. */
+  requiresCompositionElements?: boolean;
   group?: "space" | "cameras" | "panorama";
   /** Preconditions only: an available view still validates its sources when opened. */
   availability?: (context: { elements: CompositionElement[] }) => {
@@ -762,6 +777,7 @@ export type EditorToolGroup = {
 };
 
 export type EditorTool = {
+  emptyCompositionAction?: "room";
   id: string;
   name: LocalizedString;
   description?: LocalizedString;
@@ -799,8 +815,16 @@ export type NotificationHistoryAssistant = {
   }) => import("react").ReactNode;
 };
 
+/** A contextual contribution to an existing composition element editor. */
+export type ElementEditorPanel = {
+  id: string;
+  elementType: string;
+  render: (context: { compositionId: string; element: CompositionElement; elements: CompositionElement[] }) => import("react").ReactNode;
+};
+
 export type ToposyncHost = {
   registerElementType: (elementType: ElementType) => void;
+  registerElementEditorPanel?: (panel: ElementEditorPanel) => void;
   registerNotificationRenderer: (renderer: NotificationRenderer) => void;
   registerNotificationHistoryFilter?: (filter: NotificationHistoryFilter) => void;
   registerNotificationHistoryAssistant?: (assistant: NotificationHistoryAssistant) => void;

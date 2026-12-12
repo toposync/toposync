@@ -5,7 +5,7 @@ const path = require('node:path');
 const ts = require('typescript');
 const vm = require('node:vm');
 
-const context = { exports: {}, crypto: { randomUUID: () => 'id' } };
+const context = { exports: {}, URL, crypto: { randomUUID: () => 'id' } };
 vm.runInNewContext(ts.transpileModule(
   fs.readFileSync(path.join(__dirname, '../src/parsing.ts'), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
@@ -30,4 +30,10 @@ test('camera settings never carry exclusive confirmation into non-PTZ control', 
     onvif: null, sources: [], metadata: {},
   }]);
   assert.equal(serialized.devices[0].control.automation_exclusive_control_confirmed, false);
+});
+
+test('source display removes credentials and query without accepting unsafe schemes', () => {
+  assert.equal(context.exports.sourceAddressForDisplay('rtsp://user:secret@relay:8554/path?token=private#secret'), 'rtsp://relay:8554/path');
+  assert.equal(context.exports.sourceAddressForDisplay('not a URL'), '');
+  assert.equal(context.exports.sourceAddressForDisplay('javascript:alert(1)'), '');
 });

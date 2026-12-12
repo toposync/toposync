@@ -62,7 +62,31 @@ def test_distribution_workflow_validates_extension_wheels() -> None:
     wheel_check = "python scripts/check_extension_wheels.py"
     distribution_smoke = "python scripts/test_distribution_install.py"
     assert wheel_check in workflow
+    assert workflow.index("npm run build:extensions") < workflow.index(wheel_check)
     assert workflow.index(wheel_check) < workflow.index(distribution_smoke)
+
+
+def test_distribution_workflow_uses_supported_playwright_runner() -> None:
+    workflow = (ROOT / ".github/workflows/distribution-smoke.yml").read_text(encoding="utf-8")
+    assert "runs-on: ubuntu-24.04" in workflow
+
+
+@pytest.mark.parametrize("missing_vision_frontend", [False, True])
+def test_distribution_smoke_requires_declared_vision_frontend(missing_vision_frontend) -> None:
+    smoke = _load_distribution_smoke_script()
+    payload = []
+    for extension_id in smoke.EXPECTED_EXTENSION_IDS:
+        item = {"id": extension_id}
+        if extension_id in smoke.EXPECTED_FRONTEND_REMOTES:
+            item["frontend"] = {"remote_entry_url": smoke.EXPECTED_FRONTEND_REMOTES[extension_id]}
+        payload.append(item)
+    vision_path = smoke.EXPECTED_FRONTEND_REMOTES["com.toposync.vision"]
+    if missing_vision_frontend:
+        next(item for item in payload if item["id"] == "com.toposync.vision").pop("frontend")
+        with pytest.raises(RuntimeError, match="missing frontend metadata"):
+            smoke._assert_extensions(payload)
+    else:
+        assert vision_path in smoke._assert_extensions(payload)
 
 
 @pytest.mark.parametrize("bundle", sorted((ROOT / "packages").glob("*/pyproject.toml")))
@@ -100,3 +124,39 @@ def test_ptz_attention_build_configuration_is_sdist_portable() -> None:
     package_root = extension_root / "src" / "toposync_ext_ptz_attention"
     assert (package_root / "extension.json").is_file()
     assert (package_root / "static" / "remoteEntry.js").is_file()
+
+
+def test_all_extension_build_hooks_are_sdist_portable() -> None:
+    for manifest in sorted((ROOT / "extensions").glob("*/pyproject.toml")):
+        config = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        custom_hook = (
+            config.get("tool", {})
+            .get("hatch", {})
+            .get("build", {})
+            .get("hooks", {})
+            .get("custom", {})
+            .get("path")
+        )
+        if custom_hook:
+            hook_path = (manifest.parent / custom_hook).resolve()
+            assert hook_path.is_relative_to(manifest.parent.resolve()), manifest
+            assert hook_path.is_file(), manifest
+
+def test_runtime_selection_belongs_to_bundles_and_not_streaming():
+    def requirements(path):
+        return [Requirement(value) for value in tomllib.loads((ROOT / path).read_text())["project"]["dependencies"]]
+    for path in ("extensions/vision/pyproject.toml", "packages/toposync-streaming/pyproject.toml"):
+        names = {requirement.name for requirement in requirements(path)}
+        assert not names.intersection({"toposync", "toposync-vision-cuda", "toposync-vision-directml",
+                                       "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"})
+    cpu = next(item for item in requirements("packages/toposync/pyproject.toml") if item.name == "onnxruntime")
+    assert "1.30.0" in cpu.specifier
+    assert "1.29.0" not in cpu.specifier
+    for variant, package in (("cpu", "onnxruntime"), ("cuda", "onnxruntime-gpu"), ("directml", "onnxruntime-directml")):
+        recipe = (ROOT / "requirements" / f"runtime-{variant}.txt").read_text()
+        assert f"{package}==" in recipe
+        assert "--hash=sha256:" in recipe
+        constraints = (ROOT / "requirements" / f"runtime-{variant}.constraints.txt").read_text()
+        for other in {"onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"} - {package}:
+            assert f"{other}==" not in recipe
+            assert f"{other}<0" in constraints

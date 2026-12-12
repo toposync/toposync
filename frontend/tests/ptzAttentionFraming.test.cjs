@@ -143,7 +143,7 @@ test('priority policy renders translated stable defaults and saves only an expli
       minimum_target_confidence: 0 };
     const props = { t, profile, onChange: value => changes.push(value) };
     const markup = renderToStaticMarkup(React.createElement(PolicyStep, props));
-    assert.ok(markup.includes('value="keep_current" selected=""'), markup);
+    assert.ok(markup.includes('value="newest_confirmed" selected=""'), markup);
     assert.ok(markup.includes(ptzAttentionTranslations[language]['ext.ptz_attention.wizard.policy.recency_help']));
     const findSelect = node => {
       if (!node || typeof node !== 'object') return null;
@@ -152,8 +152,8 @@ test('priority policy renders translated stable defaults and saves only an expli
     };
     const select = findSelect(PolicyStep(props));
     assert.ok(select);
-    select.props.onChange({ target: { value: 'newest_confirmed' } });
-    assert.equal(changes[0].equal_priority_policy, 'newest_confirmed');
+    select.props.onChange({ target: { value: 'keep_current' } });
+    assert.equal(changes[0].equal_priority_policy, 'keep_current');
     assert.equal(changes[0].min_focus_seconds, 3);
     assert.equal(changes.length, 1);
   }

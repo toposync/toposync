@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   Notification,
@@ -9,6 +9,7 @@ import type {
   EditorTool,
   EditorToolSession,
   ElementType,
+  ElementEditorPanel,
   FileDropHandler,
   HostApi,
   PlanePoint,
@@ -30,6 +31,7 @@ type Props = {
   guide?: GuidedEditor;
   initialEditingElementId?: string | null;
   initialEditingAction?: string;
+  initialToolId?: string;
   activeNotification: Notification | null;
   notificationRenderers: NotificationRenderer[];
   compositionName: string;
@@ -43,6 +45,7 @@ type Props = {
   fileDropHandlers: FileDropHandler[];
   createElement: (typeId: string, init?: Partial<Omit<CompositionElement, "id" | "type">>) => string | null;
   editorTools: EditorTool[];
+  elementEditorPanels?: ElementEditorPanel[];
   updateElement: (elementId: string, patch: CompositionElementPatch) => void;
   reorderElements: (nextElements: CompositionElement[]) => void;
   removeElement: (elementId: string) => void;
@@ -54,6 +57,7 @@ type Props = {
   onOpenSettings: () => void;
   onOpenAutomatic: (targetId: string) => void;
   onActivateComposition: (compositionId: string) => Promise<Composition>;
+  onRefreshCompositions: () => Promise<void>;
   onCreateComposition: (name: string) => Promise<Composition>;
   onRenameComposition: (compositionId: string, name: string) => Promise<Composition>;
   onDeleteComposition: (compositionId: string) => Promise<void>;
@@ -224,6 +228,7 @@ function finiteOrder(value: number | undefined, fallback: number): number {
 export function CompositionEditorScreen({
   guide,
   initialEditingElementId,
+  initialToolId,
   initialEditingAction,
   compositionName,
   activeNotification,
@@ -238,6 +243,7 @@ export function CompositionEditorScreen({
   fileDropHandlers,
   createElement,
   editorTools,
+  elementEditorPanels = [],
   updateElement,
   reorderElements,
   removeElement,
@@ -249,6 +255,7 @@ export function CompositionEditorScreen({
   onOpenSettings,
   onOpenAutomatic,
   onActivateComposition,
+  onRefreshCompositions,
   onCreateComposition,
   onRenameComposition,
   onDeleteComposition,
@@ -266,7 +273,7 @@ export function CompositionEditorScreen({
   const [guidedId, setGuidedId] = useState<string | null>(null);
   const [savingStep, setSavingStep] = useState(false);
   const [stepError, setStepError] = useState(false);
-  const [selectedToolId, setSelectedToolId] = useState<string>(guidedTool ?? CORE_TOOL_NAVIGATE_ID);
+  const [selectedToolId, setSelectedToolId] = useState<string>(guidedTool ?? initialToolId ?? CORE_TOOL_NAVIGATE_ID);
   const guidedElement = elements.find(element => element.id === guidedId);
   const guidedAreas = drawArea ? elements.filter(element => element.type === guide.provider.areaType && element.id !== guidedId) : [];
   const finishStep = async (id: string) => {
@@ -1482,6 +1489,7 @@ export function CompositionEditorScreen({
         onClose={() => setIsCompositionModalOpen(false)}
         onPosition={async id => { if (id !== activeCompositionId) await onActivateComposition(id); setIsMapOpen(true); }}
         onActivate={onActivateComposition}
+        onImported={onRefreshCompositions}
         onCreate={onCreateComposition}
         onRename={onRenameComposition}
         onDelete={onDeleteComposition}
@@ -1621,6 +1629,10 @@ export function CompositionEditorScreen({
             </>
           )
         ) : null}
+        {editingElement && elementEditorPanels.filter(panel => panel.elementType === editingElement.type).map(panel =>
+          <Fragment key={JSON.stringify([activeCompositionId, editingElement.id, panel.id])}>
+            {panel.render({ compositionId: activeCompositionId, element: editingElement, elements })}
+          </Fragment>)}
       </Modal>
     </div>
   );

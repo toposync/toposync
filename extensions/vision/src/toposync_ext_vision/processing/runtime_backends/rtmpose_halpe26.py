@@ -69,6 +69,24 @@ Neither the source box nor decoded scientific coordinates are clipped.
     return np.ascontiguousarray(normalized.transpose(2, 0, 1)[None]), center, scale
 
 
+def _torso_in_neighbour(landmarks, requested_box, people):
+    # Affine padding can include an adjacent torso. A single displaced joint
+    # pair is inconclusive when the requested person is partly occluded.
+    def contains(box, x, y):
+        return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+    centers = []
+    for left, right in ((5, 6), (11, 12)):  # Halpe shoulders and hips
+        a, b = landmarks[left].position, landmarks[right].position
+        if a is None or b is None:
+            return False
+        center = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        if contains(requested_box, *center):
+            return False
+        centers.append(center)
+    return any(all(contains(box, *center) for center in centers) for box in people)
+
+
 def _compatible_shape(shape, expected):
     """Dynamic dimensions are checked again against actual inference arrays."""
     return len(shape) == len(expected) and all(
@@ -126,7 +144,10 @@ class RTMPoseHalpe26Backend(_OnnxRuntimeSessionBackend):
         ):
             raise ValueError("Incompatible pose outputs: expected Halpe26 SimCC x384/y512")
 
-    def estimate_pose(self, frame, *, detections: list[DetectionObject] | None = None):
+    def estimate_pose(self, frame, *, detections: list[DetectionObject] | None = None, neighbour_boxes=None):
+        people = neighbour_boxes
+        if people is None:
+            people = [item.bbox01 for item in detections or [] if item.label == "person"]
         poses = []
         for index, detection in enumerate(detections or []):
             if detection.label != "person":
@@ -157,6 +178,8 @@ class RTMPoseHalpe26Backend(_OnnxRuntimeSessionBackend):
                 landmarks.append(PoseLandmark(slot, name, position, score, invalid_reason=reason))
                 # Compatibility only: scientific consumers use the unbounded named landmarks.
                 keypoints.append((*position, score) if position is not None else (0.0, 0.0, 0.0))
+            if len(people) > 1 and _torso_in_neighbour(landmarks, detection.bbox01, people):
+                continue
             poses.append(PoseObject(
                 label="person", score=detection.score, bbox01=detection.bbox01,
                 keypoints=keypoints, model_id=self._manifest.model_id, skeleton_id="halpe26",

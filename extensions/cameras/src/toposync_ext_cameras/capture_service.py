@@ -84,6 +84,7 @@ class CameraCaptureFrame:
     source_health: dict[str, Any] = field(default_factory=dict)
     resolved: dict[str, Any] = field(default_factory=dict)
     capture_evidence: dict[str, Any] = field(default_factory=dict)
+    host_observation_time: bool = False
 
 
 @dataclass(slots=True)
@@ -301,10 +302,12 @@ class CameraCaptureService:
         reader = getattr(lease.grabber, "reader", None)
         read_sample = getattr(lease.grabber, "get_latest_sample", None)
         capture_evidence: dict[str, Any] = {}
+        host_observation_time = False
         if callable(read_sample):
             sample = read_sample()
             frame, frame_ts = sample.frame, sample.published_at
             capture_evidence = sample.evidence()
+            host_observation_time = getattr(sample, "host_observation_time", False) is True
         else:
             # Older custom backends remain usable without invented frame identity.
             frame, frame_ts = lease.grabber.get_latest()
@@ -344,6 +347,7 @@ class CameraCaptureService:
             height=height,
             fresh=fresh,
             capture_evidence=capture_evidence,
+            host_observation_time=host_observation_time,
             metrics=metrics,
             source_health=source_health,
             resolved=camera_capture_resolved_as_dict(lease.resolved),

@@ -33,6 +33,9 @@ export function readHumanObservationImage(notification: Notification, model: Hum
     || JSON.stringify(geometry.image_size) !== JSON.stringify([image.width, image.height])
     || JSON.stringify(geometry.source_size) !== JSON.stringify([image.width, image.height])
     || JSON.stringify(geometry.to_source) !== JSON.stringify([[1, 0, 0], [0, 1, 0], [0, 0, 1]])) return null;
+  const frame = { image, expiresAt: Math.min(model.expiresAt, image.expiresAt),
+    key: JSON.stringify([image.packetId, image.parentPacketId, model.scopeKey, captureKey(image.captureEvidence)]) };
+  if (vision.poses === undefined) return { ...frame, points: [] };
   const poses = Array.isArray(vision.poses) ? vision.poses.filter((pose: unknown) => record(pose).actor_subject_id === model.actor) : [];
   const pose = record(poses[0]);
   if (poses.length !== 1 || pose.schema_version !== 1 || pose.landmark_units !== "image_fraction"
@@ -47,8 +50,7 @@ export function readHumanObservationImage(notification: Notification, model: Hum
     points.push({ name: point.name, position: [...point.position] as [number, number], visibility: String(point.visibility || "unknown") });
   }
   if (!points.length) return null;
-  return { image, points, expiresAt: Math.min(model.expiresAt, image.expiresAt),
-    key: JSON.stringify([image.packetId, image.parentPacketId, model.scopeKey, captureKey(image.captureEvidence)]) };
+  return { ...frame, points };
 }
 
 export function humanImagePrimitives(frame: HumanImageFrame) {

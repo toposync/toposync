@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import type { GeographicView } from "./geographic/GeographicMap";
 import { StreamingAvailabilityBoundary, StreamingAvailabilityContext, type StreamingAvailability } from "./streams/StreamingAvailability";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -7,6 +8,7 @@ import type {
   CompositionElementPatch,
   EditorTool,
   ElementType,
+  ElementEditorPanel,
   FileDropHandler,
   Notification,
   NotificationRenderer,
@@ -72,7 +74,7 @@ import {
   type BuiltinThemeId,
   type Viewport3DBackground,
 } from "../util/theme";
-import { getPreviousPathname, navigate, replace, usePathname } from "./router";
+import { collectionPath, getPreviousPathname, navigate, replace, usePathname } from "./router";
 import { Viewport2D } from "./Viewport2D";
 import { NavigableViewport } from "./NavigableViewport";
 import { ImageMaskEditor } from "./screens/pipelines/editor/panels/ImageDrawModals";
@@ -108,6 +110,7 @@ type ExtensionRecord = {
 };
 
 type Screen = "main" | "editor";
+const AUTOMATIC_NOTICES_PREFIX = "/notifications/automatic/";
 
 type Composition = {
   id: string;
@@ -273,7 +276,12 @@ function notificationMatchesFilter(notification: Notification, filter: Notificat
   const terms = normalize(filter.query).trim().split(/\s+/).filter(Boolean);
   const data = asRecord(asRecord(notification.payload).data);
   const source = asRecord(data.source);
-  const text = normalize([notification.title, notification.description, data.camera_name, data.area_label,
+  const translations = asRecord(asRecord(notification.payload).localized_text);
+  const translated = ["en", "pt-BR"].flatMap(locale => {
+    const copy = asRecord(translations[locale]);
+    return [copy.title, copy.description];
+  });
+  const text = normalize([notification.title, notification.description, ...translated, data.camera_name, data.area_label,
     source.source_name]
     .filter((value): value is string => typeof value === "string").join(" "));
   return terms.every((term) => text.includes(term));
@@ -285,7 +293,7 @@ function stringArraysEqual(left: readonly string[], right: readonly string[]): b
 }
 
 function notificationFilterFacetsEqual(left: NotificationsFilter, right: NotificationsFilter): boolean {
-  return left.timeRange?.createdAfter === right.timeRange?.createdAfter && left.timeRange?.createdBefore === right.timeRange?.createdBefore
+  return left.automaticRuleId === right.automaticRuleId && left.timeRange?.createdAfter === right.timeRange?.createdAfter && left.timeRange?.createdBefore === right.timeRange?.createdBefore
     && left.timeRange?.timezone === right.timeRange?.timezone && left.period?.preset === right.period?.preset
     && left.period?.start === right.period?.start && left.period?.end === right.period?.end
     && left.extension?.id === right.extension?.id && left.extension?.value === right.extension?.value
@@ -355,6 +363,7 @@ function mergeElement(el: CompositionElement, patch: CompositionElementPatch): C
 type AppProps = {
   authUser: AuthUser | null;
   authMode: string;
+  editorAccess?: import("../util/api").AuthStatus["editor_access"];
   onLogout: () => Promise<void>;
 };
 
@@ -366,7 +375,7 @@ type NotificationsState = {
 
 function notificationHistoryRefreshMode(filter: NotificationsFilter, resolvedOnServer: boolean): "manual" | "automatic" | "none" {
   if (filter.semantic && filter.query.trim()) return "manual";
-  return filter.extension || resolvedOnServer ? "automatic" : "none";
+  return filter.automaticRuleId || filter.extension || resolvedOnServer ? "automatic" : "none";
 }
 
 function mergeNotificationPage(
@@ -383,7 +392,7 @@ function mergeNotificationPage(
 
   const pageIds = pageNotifications.map((notification) => notification.id);
   const ranked = options.ranked ?? Boolean(options.filter.semantic && options.filter.query.trim());
-  if (options.resolvedOnServer || options.filter.extension) return {
+  if (options.resolvedOnServer || options.filter.extension || options.filter.automaticRuleId) return {
     byId, resolvedOnServer: true,
     visibleIds: ranked ? pageIds : sortNotificationIdsByCreatedDesc(
       options.replaceVisible ? pageIds : [...prev.visibleIds, ...pageIds], byId),
@@ -411,7 +420,7 @@ function upsertNotificationInState(
   filter: NotificationsFilter,
 ): NotificationsState {
   next = withoutEphemeralImage(next);
-  if (filter.extension) {
+  if (filter.extension || filter.automaticRuleId) {
     const previous = prev.byId[next.id];
     if (previous && Object.keys({ ...previous, ...next }).every(key => JSON.stringify((previous as unknown as Record<string, unknown>)[key]) === JSON.stringify((next as unknown as Record<string, unknown>)[key]))) return prev;
     const byId = { ...prev.byId };
@@ -436,13 +445,14 @@ function upsertNotificationInState(
   };
 }
 
-export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElement {
+export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): React.ReactElement {
   const { locale } = i18n.useI18n();
   const pathname = usePathname();
   const [screen, setScreen] = useState<Screen>("main");
   const geographicView = useRef<GeographicView | null>(null);
   const editorReturnPath = useRef<string | null>(null);
   const [editorReturnElementId, setEditorReturnElementId] = useState<string | null>(null);
+  const [editorInitialToolId, setEditorInitialToolId] = useState<string>();
   const [editorInitialAction, setEditorInitialAction] = useState<string | undefined>(undefined);
   const [elementTypesById, setElementTypesById] = useState<Record<string, ElementType>>({});
   const [historyRequest, setHistoryRequest] = useState<{ selection: { id: string; value: string }; returnToNotification?: string } | null>(null);
@@ -451,6 +461,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
   const [notificationsError, setNotificationsError] = useState(false);
   const [notificationDetailPanelsById, setNotificationDetailPanelsById] = useState<Record<string, NotificationDetailPanel>>({});
   const [notificationRenderersById, setNotificationRenderersById] = useState<Record<string, NotificationRenderer>>({});
+  const [elementEditorPanels, setElementEditorPanels] = useState<Record<string, ElementEditorPanel>>({});
   const [editorToolsById, setEditorToolsById] = useState<Record<string, EditorTool>>({});
   const [fileDropHandlers, setFileDropHandlers] = useState<FileDropHandler[]>([]);
   const [settingsPanelsById, setSettingsPanelsById] = useState<Record<string, SettingsPanel>>({});
@@ -462,7 +473,11 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     byId: {},
     visibleIds: [],
   });
-  const [notificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => loadNotificationsFilter());
+  const [savedNotificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => loadNotificationsFilter());
+  const automaticRuleId = pathname.startsWith(AUTOMATIC_NOTICES_PREFIX) ? pathname.slice(AUTOMATIC_NOTICES_PREFIX.length) : null;
+  const notificationsFilter = useMemo<NotificationsFilter>(() => automaticRuleId === null ? savedNotificationsFilter : {
+    priorities: ["high", "medium", "low"], types: [], query: "", automaticRuleId: automaticRuleId || "unavailable",
+  }, [automaticRuleId, savedNotificationsFilter]);
   const [notificationsRequestFilter, setNotificationsRequestFilter] = useState<NotificationsFilter>(notificationsFilter);
   const [notificationsSearchStatus, setNotificationsSearchStatus] = useState<import("../util/api").NotificationSearchStatus>();
   const [notificationsCursor, setNotificationsCursor] = useState<number | null>(null);
@@ -562,11 +577,11 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
 
   useLayoutEffect(() => {
     try {
-      localStorage.setItem(NOTIFICATIONS_FILTER_STORAGE_KEY, JSON.stringify(notificationsFilter));
+      localStorage.setItem(NOTIFICATIONS_FILTER_STORAGE_KEY, JSON.stringify(savedNotificationsFilter));
     } catch {
       // ignore
     }
-  }, [notificationsFilter]);
+  }, [savedNotificationsFilter]);
 
   useLayoutEffect(() => {
     notificationsFilterRef.current = notificationsRequestFilter;
@@ -773,6 +788,9 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
       registerNotificationRenderer(renderer) {
         setNotificationRenderersById((prev) => ({ ...prev, [renderer.id]: renderer }));
       },
+      registerElementEditorPanel(panel) {
+        setElementEditorPanels(previous => ({ ...previous, [panel.id]: panel }));
+      },
       registerEditorTool(tool) {
         setEditorToolsById((prev) => ({ ...prev, [tool.id]: tool }));
       },
@@ -966,6 +984,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
   }, []);
 
   const historyEndpoint = (filter: NotificationsFilter): string | undefined => {
+    if (filter.automaticRuleId) return "/api/notifications?" + new URLSearchParams({ automatic_rule_id: filter.automaticRuleId });
     if (!filter.extension) return undefined;
     const provider = notificationHistoryFilters[filter.extension.id];
     if (!provider) throw new Error("Notification selection unavailable");
@@ -1183,7 +1202,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           const now = Date.now();
           const idle = now - lastUserInteractionTsRef.current > 12_000;
           const allowAuto = !notificationDetailsOpenRef.current && (!hasManualNotificationSelectionRef.current || idle);
-          if (allowAuto) setActiveNotificationId(notif.id);
+          if (allowAuto && !notificationsFilterRef.current.automaticRuleId) setActiveNotificationId(notif.id);
         }
       } catch (err) {
         console.warn("Failed to parse notifications SSE", err);
@@ -1701,6 +1720,11 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     [flushSave],
   );
 
+  const refreshCompositions = useCallback(async (): Promise<void> => {
+    const index = await listCompositions();
+    setCompositions(index.compositions);
+  }, []);
+
   const createNewComposition = useCallback(
     async (name: string): Promise<Composition> => {
       await flushSave();
@@ -1846,11 +1870,27 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     return raw;
   }, [pathname]);
 
+  const collectionPanels = Object.values(settingsPanelsById).filter(panel => panel.standalone && panel.managesOwnPersistence);
+  const collection = collectionPanels.find(panel => collectionPath(panel.id) === normalizedPathname);
+  const collectionSessions = useMemo(() => new Map<string, Map<string, unknown>>(), [authMode, authUser?.id]);
+  if (collection && !collectionSessions.has(collection.id)) collectionSessions.set(collection.id, new Map());
+  const collectionReturn = useRef("/");
+  const openCollection = (id: string) => {
+    collectionReturn.current = normalizedPathname;
+    if (normalizedPathname === "/settings" && new URLSearchParams(location.search).has("panel")) replace(collectionPath(id));
+    else navigate(collectionPath(id));
+  };
+  const scopedPageLoaded = automaticRuleId === null || notificationsLoadedFilterRef.current?.automaticRuleId === automaticRuleId;
+  const visibleHistory = scopedPageLoaded ? notifications : [];
+  const selectedInScope = automaticRuleId === null || visibleHistory.some(item => item.id === activeNotificationId);
   const lastNonSettingsPathRef = useRef<string>("/");
   useEffect(() => {
-    if (screen === "main" && !normalizedPathname.startsWith("/settings")) lastNonSettingsPathRef.current = normalizedPathname;
+    if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/") && !normalizedPathname.startsWith(AUTOMATIC_NOTICES_PREFIX)) lastNonSettingsPathRef.current = normalizedPathname;
   }, [normalizedPathname, screen]);
 
+  const roomTool = Object.values(editorToolsById).find(tool => tool.emptyCompositionAction === "room");
+  const cameraPanel = Object.values(settingsPanelsById).find(panel => panel.emptyCompositionAction === "camera");
+  const canConfigure = authMode === "bypass" || authUser?.role === "owner" || authUser?.role === "admin";
   const openSettings = useCallback(() => navigate("/settings"), []);
   const openPipelinesSettings = useCallback(() => navigate("/settings/pipelines"), []);
   const openProcessingServersSettings = useCallback(() => navigate("/settings/processing-servers"), []);
@@ -1858,6 +1898,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
   const openCompositionEditorFromSettings = useCallback((elementId?: string, initialAction?: string) => {
     editorReturnPath.current = normalizedPathname;
     setEditorReturnElementId(elementId ?? null);
+    setEditorInitialToolId(undefined);
     setEditorInitialAction(initialAction);
     replace("/");
     setScreen("editor");
@@ -1870,6 +1911,14 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     }
   }, [normalizedPathname]);
 
+  const openManagedNotices = useCallback((rule: string) => {
+    window.history.replaceState({ ...window.history.state, automaticNoticeRule: rule }, "");
+    navigate(AUTOMATIC_NOTICES_PREFIX + encodeURIComponent(rule));
+  }, []);
+  const returnToAutomatic = useCallback(() => {
+    if (getPreviousPathname() === "/settings") window.history.back();
+    else replace("/settings?panel=__automatic__");
+  }, []);
   const closeSettings = useCallback(() => {
     if (new URLSearchParams(window.location.search).get("guided") === "1") {
       editorReturnPath.current = null;
@@ -1887,11 +1936,13 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     replace("/settings");
   }, []);
 
-  const guidePanel = Object.values(settingsPanelsById).find(panel => panel.firstSteps);
+  const guidePanel = Object.values(settingsPanelsById).find(panel => panel.firstSteps && (
+    !editorAccess || (editorAccess.composition && editorAccess.settings_panels.includes(panel.id))
+  ));
   const guide = useFirstSteps({
-    userId: compositionLoaded && backendAvailable && (authMode === "bypass" || authUser?.role === "owner")
-      ? authUser?.id ?? "local" : undefined,
-    panel: guidePanel,
+    // Restore the correct session on mount, but only offer the guide once its data is ready.
+    userId: authMode === "bypass" || authUser?.role === "owner" ? authUser?.id ?? "local" : undefined,
+    panel: compositionLoaded && backendAvailable ? guidePanel : undefined,
     tools: Object.keys(editorToolsById),
     settings: guidePanel ? settings.extensions?.[guidePanel.id] ?? {} : {},
     compositionId: composition.id,
@@ -1900,6 +1951,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
     openEditor(elementId, action) {
       editorReturnPath.current = null;
       setEditorReturnElementId(elementId ?? null);
+      setEditorInitialToolId(undefined);
       setEditorInitialAction(action);
       replace("/");
       setScreen("editor");
@@ -1914,16 +1966,35 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
       setScreen("main");
     },
   });
+  const editorGuide = guide.editor?.stage === "mapping" && editorInitialAction !== guide.editor.provider.mappingAction
+    ? undefined : guide.editor;
 
   return (
     <StreamingAvailabilityContext.Provider value={streamingAvailability}>
     <div className="appShell">
-      {normalizedPathname.startsWith("/streams/debug") ? (
+      {normalizedPathname.startsWith("/collections/") ? (
+        <main className="collectionPage">
+          <header className="collectionHeader">
+            <button type="button" className="iconButton" aria-label={i18n.t("core.actions.back")} onClick={() => {
+              const entry = collection && collectionSessions.get(collection.id)?.get("activeHistoryEntry");
+              if ((entry && window.history.state?.collectionEntry === entry) || getPreviousPathname() === collectionReturn.current) window.history.back();
+              else replace(collectionReturn.current);
+            }}><Icon name="chevron-left" /></button>
+            {collection && <h1>{resolveLocalizedString(collection.name)}</h1>}
+          </header>
+          {collection ? collection.render({
+            i18n, api: host.api, collectionSession: collectionSessions.get(collection.id), settings: settings.extensions?.[collection.id] ?? {},
+            updateSettings: patch => { void updateExtensionSettings(collection.id, patch); },
+          }) : <p role="status">{allExtensionsLoaded ? i18n.t("core.ui.collection_unavailable") : i18n.t("core.ui.loading")}</p>}
+        </main>
+      ) : normalizedPathname.startsWith("/streams/debug") ? (
         <StreamingAvailabilityBoundary><StreamTransportDebugScreen /></StreamingAvailabilityBoundary>
       ) : normalizedPathname.startsWith("/settings/pipelines") ? (
         <PipelinesScreen
           onClose={closeSettingsChild}
-          onOpenProcessingServers={openProcessingServersSettings}
+          onOpenProcessingServers={serverId => serverId
+            ? navigate("/settings/processing-servers?" + new URLSearchParams({ server: serverId }))
+            : openProcessingServersSettings()}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           reviewPanels={Object.values(pipelineReviewPanels)}
           assistants={Object.values(settingsPanelsById).filter(panel => panel.pipelineAssistant)}
@@ -1950,6 +2021,8 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           guide={guide.settings}
           guideError={guide.error}
           onStarted={guide.finish}
+          onOpenManagedNotices={openManagedNotices}
+          onOpenCollection={openCollection}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           backendAvailable={backendAvailable}
           api={host.api}
@@ -1988,7 +2061,12 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           onClose={closeSettings}
         />
       ) : screen === "main" ? (
-        <MainScreen
+        <MainScreen key={automaticRuleId ?? "main"}
+          onReturnToAutomatic={automaticRuleId !== null ? returnToAutomatic : undefined}
+          collectionButtons={collectionPanels.map(panel => <button key={panel.id} className="iconButton" type="button"
+            title={resolveLocalizedString(panel.name)} aria-label={resolveLocalizedString(panel.name)} onClick={() => openCollection(panel.id)}>
+            <Icon name={panel.icon ?? "images"} />
+          </button>)}
           firstSteps={guide.main}
           compositionName={compositionLabel}
           georeference={composition.meta?.georeference}
@@ -2008,20 +2086,21 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           onOpenHistoryNotification={openHistoryNotification}
           notificationsError={notificationsError}
           notificationDetailPanels={Object.values(notificationDetailPanelsById)}
-          notifications={notifications}
+          notifications={visibleHistory}
           notificationsCount={notificationsCount}
           notificationsHasMore={notificationsHasMore}
           notificationsFilter={notificationsFilter}
           notificationsSearchStatus={notificationsSearchStatus}
           notificationsHistoryChanged={notificationsHistoryChanged}
           activeNotificationId={activeNotificationId}
-          activeNotification={activeNotification}
-          notificationsLoading={notificationsLoading}
+          activeNotification={selectedInScope ? activeNotification : null}
+          notificationsLoading={notificationsLoading || !scopedPageLoaded && !notificationsError}
           renderViews={Object.values(renderViewsById)}
           onNotificationsFilterChange={setNotificationsFilter}
           onNotificationsSearchRefresh={() => {
             const next = { ...notificationsFilter, timeRange: resolveNotificationPeriod(notificationsFilter.period) };
-            setNotificationsFilter(next); setNotificationsRequestFilter(next);
+            if (!automaticRuleId) setNotificationsFilter(next);
+            setNotificationsRequestFilter(next);
           }}
           onSelectNotification={selectNotification}
           onNotificationDetailsOpenChange={setNotificationDetailsOpen}
@@ -2030,9 +2109,13 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
           api={host.api}
           updateElement={updateElement}
           geographicView={geographicView}
-          onEditComposition={(initialAction, elementId) => { editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
+          canEditComposition={editorAccess?.composition ?? canConfigure}
+          roomToolId={roomTool?.id}
+          onAddCamera={cameraPanel && (editorAccess?.settings_panels.includes(cameraPanel.id) ?? canConfigure) ? () => navigate("/settings?panel=" + encodeURIComponent(cameraPanel.id)) : undefined}
+          onEditComposition={(initialAction, elementId, toolId) => { setEditorInitialToolId(toolId); editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
           onOpenPipelines={openPipelinesSettings}
           onOpenSettings={openSettings}
+          onRefreshCompositions={refreshCompositions}
           onActivateComposition={activateCompositionById}
           onCreateComposition={createNewComposition}
           onRenameComposition={renameExistingComposition}
@@ -2041,8 +2124,10 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
         />
       ) : screen === "editor" ? (
         <CompositionEditorScreen
-          guide={guide.editor?.stage === "mapping" && editorInitialAction !== guide.editor.provider.mappingAction ? undefined : guide.editor}
+          guide={editorGuide}
+          elementEditorPanels={Object.values(elementEditorPanels)}
           initialEditingElementId={editorReturnElementId}
+          initialToolId={editorInitialToolId}
           initialEditingAction={editorInitialAction}
           activeNotification={activeNotification}
           notificationRenderers={notificationRenderers}
@@ -2079,7 +2164,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
             setEditorReturnElementId(null);
             setEditorInitialAction(undefined);
             setScreen("main");
-            if (!guide.editor && editorReturnPath.current) replace(editorReturnPath.current);
+            if (!editorGuide && editorReturnPath.current) replace(editorReturnPath.current);
             guide.exit?.();
             editorReturnPath.current = null;
           }}
@@ -2089,6 +2174,7 @@ export function App({ authUser, authMode, onLogout }: AppProps): React.ReactElem
             setScreen("main");
             navigate(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: targetId })}`);
           }}
+          onRefreshCompositions={refreshCompositions}
           onActivateComposition={activateCompositionById}
           onCreateComposition={createNewComposition}
           onRenameComposition={renameExistingComposition}

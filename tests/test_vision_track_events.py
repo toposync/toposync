@@ -53,6 +53,21 @@ def _packet(ts: float, tracks: list[dict[str, object]]) -> Packet:
     )
 
 
+@pytest.mark.parametrize("origin", [0.0, 1_800_000_000.0])
+def test_fractional_interval_preserves_regular_updates(origin):
+    async def scenario():
+        interval = 1 / 12
+        runtime = _runtime({"default_interval_seconds": interval})
+        track = [_track("one")]
+        for tick in range(37):
+            timestamp = origin + tick / 12
+            events = await runtime.process_packet(_packet(timestamp, track), None)
+            assert len(events) == 1, tick
+            early = await runtime.process_packet(_packet(timestamp + interval / 2, track), None)
+            assert not early
+    asyncio.run(scenario())
+
+
 def test_frame_cohort_survives_fanout_suppression_and_terminal_capture():
     async def scenario():
         runtime = _runtime({"default_interval_seconds": 10, "close_after_seconds": 20})
@@ -429,4 +444,21 @@ def test_detector_and_stationary_queues_preserve_total_absence_once(monkeypatch,
         assert forwarded.payload["event_end"] == closed.payload["event_end"]
         remaining = 20. - forwarded.payload["event_end"]["unobserved_seconds"] - (clock[0] - forwarded.created_at)
         assert remaining == 8., "Detector and both queues count once from the last observation at 1001"
+    asyncio.run(scenario())
+
+def test_observation_index_distinguishes_an_empty_detection_frame_from_idle_polling():
+    async def scenario():
+        runtime = _runtime({"default_interval_seconds": 0})
+        track = [_track("one")]
+        first = (await runtime.process_packet(_packet(1, track), None))[0]
+        idle = _packet(1, [])
+        idle.metadata["vision_track_idle_flush"] = True
+        assert await runtime.process_packet(idle, None) == []
+        second = (await runtime.process_packet(_packet(1.25, track), None))[0]
+        assert second.payload["track_observation_index"] == first.payload["track_observation_index"] + 1
+        assert await runtime.process_packet(_packet(1.5, []), None) == []
+        third = (await runtime.process_packet(_packet(1.75, track), None))[0]
+        assert third.payload["tracklet_id"] == second.payload["tracklet_id"]
+        assert third.payload["track_observation_index"] > second.payload["track_observation_index"] + 1
+
     asyncio.run(scenario())

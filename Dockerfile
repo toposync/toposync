@@ -91,15 +91,19 @@ os.chmod(target, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 PY
 
 
-FROM python:3.12-slim-bookworm AS runtime-cpu
+FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258 AS runtime-cpu
 
 ARG TOPOSYNC_INSTALL_WHEEL="/wheelhouse/toposync-*.whl"
-ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl"
+ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl /wheelhouse/toposync_ext_cinematic-*.whl /wheelhouse/toposync_ext_streaming-*.whl /wheelhouse/toposync_streaming-*.whl"
 ARG TOPOSYNC_EXTRA_WHEELS=""
 ARG TOPOSYNC_EXTRA_PIP_PACKAGES=""
 ARG TOPOSYNC_APT_PACKAGES=""
 
+COPY requirements/runtime-cpu.txt /opt/toposync/requirements.txt
+COPY requirements/runtime-cpu.constraints.txt /opt/toposync/constraints.txt
+
 WORKDIR /srv/toposync
+ENV PIP_CONSTRAINT=/opt/toposync/constraints.txt
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
 ENV VIRTUAL_ENV=/opt/toposync/.venv
@@ -112,7 +116,7 @@ COPY --from=wheel-build /wheelhouse /wheelhouse
 COPY --from=go2rtc-build /go2rtc/go2rtc /usr/local/bin/go2rtc
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tini \
+ && apt-get install -y --no-install-recommends ca-certificates tini ffmpeg \
     build-essential \
     cmake \
     ninja-build \
@@ -122,8 +126,11 @@ RUN apt-get update \
     ${TOPOSYNC_APT_PACKAGES} \
  && rm -rf /var/lib/apt/lists/* \
  && python -m venv "${VIRTUAL_ENV}" \
- && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip==26.0.1 \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --require-hashes -r /opt/toposync/requirements.txt \
  && "${VIRTUAL_ENV}/bin/python" -m pip install --find-links=/wheelhouse ${TOPOSYNC_BUNDLE_WHEELS} ${TOPOSYNC_INSTALL_WHEEL} ${TOPOSYNC_EXTRA_WHEELS} ${TOPOSYNC_EXTRA_PIP_PACKAGES} \
+ && "${VIRTUAL_ENV}/bin/python" -m pip check \
+ && "${VIRTUAL_ENV}/bin/python" -m pip inspect > /opt/toposync/installed.json \
  && rm -rf /wheelhouse
 
 EXPOSE 8000
@@ -135,15 +142,19 @@ ENTRYPOINT ["tini", "--"]
 CMD ["toposync", "serve", "--host", "0.0.0.0", "--port", "8000", "--data-dir", "/data"]
 
 
-FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04 AS runtime-cuda
+FROM nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04@sha256:14d94b039cb94bbd5da559f303b46bc4b0d5d6c24ab1a9d7b186e566ed3400dc AS runtime-cuda
 
 ARG TOPOSYNC_INSTALL_WHEEL="/wheelhouse/toposync_vision_cuda-*.whl"
-ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl"
+ARG TOPOSYNC_BUNDLE_WHEELS="/wheelhouse/toposync_core-*.whl /wheelhouse/toposync_ext_structural-*.whl /wheelhouse/toposync_ext_models-*.whl /wheelhouse/toposync_ext_home_assistant-*.whl /wheelhouse/toposync_ext_images-*.whl /wheelhouse/toposync_ext_cameras-*.whl /wheelhouse/toposync_ext_ptz_attention-*.whl /wheelhouse/toposync_ext_vision-*.whl /wheelhouse/toposync_ext_spatial_video-*.whl /wheelhouse/toposync_ext_cinematic-*.whl /wheelhouse/toposync_ext_streaming-*.whl /wheelhouse/toposync_streaming-*.whl"
 ARG TOPOSYNC_EXTRA_WHEELS=""
 ARG TOPOSYNC_EXTRA_PIP_PACKAGES=""
 ARG TOPOSYNC_APT_PACKAGES=""
 
+COPY requirements/runtime-cuda.txt /opt/toposync/requirements.txt
+COPY requirements/runtime-cuda.constraints.txt /opt/toposync/constraints.txt
+
 WORKDIR /srv/toposync
+ENV PIP_CONSTRAINT=/opt/toposync/constraints.txt
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
 ENV VIRTUAL_ENV=/opt/toposync/.venv
@@ -156,11 +167,14 @@ COPY --from=wheel-build /wheelhouse /wheelhouse
 COPY --from=go2rtc-build /go2rtc/go2rtc /usr/local/bin/go2rtc
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv python3-pip tini ${TOPOSYNC_APT_PACKAGES} \
+ && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv python3-pip python3-dev tini ffmpeg build-essential cmake ninja-build git pkg-config curl ${TOPOSYNC_APT_PACKAGES} \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m venv "${VIRTUAL_ENV}" \
- && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --upgrade pip==26.0.1 \
+ && "${VIRTUAL_ENV}/bin/python" -m pip install --require-hashes -r /opt/toposync/requirements.txt \
  && "${VIRTUAL_ENV}/bin/python" -m pip install --find-links=/wheelhouse ${TOPOSYNC_BUNDLE_WHEELS} ${TOPOSYNC_INSTALL_WHEEL} ${TOPOSYNC_EXTRA_WHEELS} ${TOPOSYNC_EXTRA_PIP_PACKAGES} \
+ && "${VIRTUAL_ENV}/bin/python" -m pip check \
+ && "${VIRTUAL_ENV}/bin/python" -m pip inspect > /opt/toposync/installed.json \
  && rm -rf /wheelhouse
 
 EXPOSE 8000

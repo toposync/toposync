@@ -10,6 +10,7 @@ import type {
   StreamingOutputsRuntimeResponse,
   StreamingCameraIngestAuthResponse,
   StreamingHlsProbeResponse,
+  StreamingJsmpegStatusResponse,
   StreamingRuntimeHealthResponse,
   StreamingRuntimeEncodersResponse,
   StreamingRuntimeObservabilityResponse,
@@ -268,4 +269,8 @@ export async function createPipelineFromTransmissionWizard(
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchStreamingJsmpegStatus(signal?: AbortSignal): Promise<StreamingJsmpegStatusResponse> {
+  return requestJson<StreamingJsmpegStatusResponse>("/api/streams/jsmpeg/status", { signal });
 }

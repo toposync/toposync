@@ -124,3 +124,46 @@ Confirm that the pipeline reads the intended camera source and that
 
 Check runtime diagnostics and provider order. The GPU package only helps when
 the driver, runtime, platform, and ONNX Runtime provider are all available.
+
+## Model preparation and verification {/* #model-preparation */}
+
+The model catalog distinguishes a declared model from an existing artifact, a
+verified artifact, and a loaded runtime session. `vision.models_installed` is a
+historical field name for the declared catalog, not a count of verified models.
+Inspect `artifact_exists`, `validation.state`, and `loaded_sessions` separately.
+
+A verified model has passed its available checksum and native runtime session
+checks. The validation receipt is reused while the artifact identity, manifest,
+and runtime stay unchanged. Changing any of them invalidates the receipt.
+A locally calculated export hash records provenance; it does not claim comparison
+with an upstream checksum when none exists. Loaded session providers describe a
+live native session, not proof that a particular kernel executed on a GPU.
+Use the explicit numerical runtime test in Processing servers for that purpose.
+Preparation never starts a pipeline or enables identification.
+
+Before assisted preparation, review the upstream source and terms. Explicit
+consent remains required. Retry uses consent recorded by the failed or canceled
+job; importing configuration does not grant consent to download weights.
+
+RF-DETR preparation uses a separate reusable Python environment. The disk
+preflight requires at least 8 GiB free by default for dependencies and temporary
+exports. This is a safety floor, not a universal final-size estimate. The ONNX
+size is unknown until export; retained environment size is measured after setup.
+The builder keeps a resolved dependency inventory, including installation tools,
+and reuses it when recreating that environment. Provenance retains the resolved
+versions. This inventory describes that host's recipe; it does not certify an
+export on a different platform. The CPU-only PyTorch alternative is not enabled
+without a matching export and numerical-equivalence test.
+
+Preparation shows the current phase and elapsed time. Dependency installation
+and silent export use indeterminate progress. Activity is reported only when
+process output or transferred bytes are observed; silence is not proof of a
+stalled process. Known byte totals use measured progress. Cancel stops the job;
+a deliberate retry starts another attempt without activating a pipeline.
+
+In Processing servers, **Clean reusable builder** shows retained size and asks
+for confirmation. It removes only the shared RF-DETR environment. Ready model
+artifacts, logs, provenance and the resolved requirements remain. Later preparation
+reinstalls dependencies. Cleanup is refused while a job uses the shared environment;
+concurrent jobs wait for the same environment instead of recreating it underneath
+another export. Temporary job outputs are removed after successful registration.

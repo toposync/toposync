@@ -1011,6 +1011,13 @@ class StreamingEngineUrls(BaseModel):
     webrtc_url: str
 
 
+class StreamingEngineReadiness(BaseModel):
+    enabled: bool
+    running: bool
+    can_start: bool
+    ffmpeg_available: bool
+
+
 class StreamingEngineStatusResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1779,6 +1786,17 @@ class StreamingRuntimeEncoderOutputItem(BaseModel):
     stderr_tail: list[str] = Field(default_factory=list)
 
 
+class StreamingEncoderProbe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    encoder: str
+    advertised: bool
+    tested: bool
+    usable: bool
+    error: str | None = None
+    checked_at_unix: float
+
+
 class StreamingRuntimeEncodersResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1787,6 +1805,7 @@ class StreamingRuntimeEncodersResponse(BaseModel):
     ffmpeg_path: str | None = None
     ffmpeg_source: str | None = None
     supported_encoders: list[str] = Field(default_factory=list)
+    probes: list[StreamingEncoderProbe] = Field(default_factory=list)
     policy: StreamingRuntimeEncoderPolicyResponse = Field(default_factory=StreamingRuntimeEncoderPolicyResponse)
     states: list[StreamingRuntimeEncoderStateItem] = Field(default_factory=list)
     outputs: list[StreamingRuntimeEncoderOutputItem] = Field(default_factory=list)

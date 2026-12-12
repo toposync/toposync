@@ -15,6 +15,7 @@ import {
 import { CustomOnnxWizardModal } from "../../../../CustomOnnxWizardModal";
 import { HuggingFaceImportModal } from "../../../../HuggingFaceImportModal";
 import { i18n } from "../../../../../util/i18n";
+import { VisionPreparationProgress, parsePreparationProgress, type PreparationProgress } from "../../../../VisionPreparationProgress";
 import { LocalBuildConsentModal } from "../../../../LocalBuildConsentModal";
 import { Modal } from "../../../../Modal";
 import { pipelinesReactSelectStyles, buildYoloCategoryOptions } from "../../constants";
@@ -22,7 +23,7 @@ import type { InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } fr
 import { textConfigValue } from "../../utils";
 import { PipelinesNumberInput } from "../PipelinesNumberInput";
 import { buildFilterExpressionUpstreamContext } from "./filterExpressionContext";
-import { resolveVisionCatalogSelection } from "./visionCatalogSelection";
+import { isVisionModelPreparationActive, resolveVisionCatalogSelection, selectPalmModels } from "./visionCatalogSelection";
 
 type UpdateConfig = (updater: (config: Record<string, unknown>) => Record<string, unknown>) => void;
 
@@ -42,7 +43,7 @@ type Props = {
   onOpenProcessingServers?: () => void;
 };
 
-type VisionModelCatalogItem = {
+export type VisionModelCatalogItem = {
   modelId: string;
   displayName: string;
   artifactPath: string;
@@ -54,6 +55,7 @@ type VisionModelCatalogItem = {
   sourceKind: "official" | "custom";
   custom: boolean;
   artifactExists: boolean;
+  validation?: { state?: string; artifact_bytes?: number; sha256?: string; checksum_source?: string; reason?: string };
   acquisitionMode: "guided_upload" | "auto_download" | "local_build_assisted";
   acquisitionSupported: boolean;
   acquisitionReason: string;
@@ -70,6 +72,7 @@ type VisionModelCatalogItem = {
   localBuildReason: string;
   localBuildBackend: string;
   localBuildRuntime: string;
+  localBuildCost?: { minimum_disk_free_bytes?: number; environment_bytes?: number | null; environment_reusable?: boolean; environment_present?: boolean };
   localBuildSourceLabel: string;
   localBuildMissingTools: string[];
   compatibleProviderIds: string[];
@@ -101,7 +104,7 @@ type VisionModelAcquisition = {
   explicitConsentRequired: boolean;
 };
 
-type VisionModelInstallJob = {
+type VisionModelInstallJob = PreparationProgress & {
   jobId: string;
   modelId: string;
   displayName: string;
@@ -150,10 +153,19 @@ function parseInstallJob(raw: unknown): VisionModelInstallJob | null {
     status: String(raw.status || "").trim(),
     phase: String(raw.phase || "").trim(),
     progressPct: Number(raw.progress_pct ?? 0),
+    ...parsePreparationProgress(raw),
     bytesCompleted: Number(raw.bytes_completed ?? 0),
     bytesTotal: Number(raw.bytes_total ?? 0),
     error: String(raw.error || "").trim(),
   };
+}
+
+export function installPoseArtifact(serverId: string, item: VisionModelCatalogItem) {
+  return installProcessingServerVisionModel(serverId, item.modelId, { force: canRepairPoseArtifact(item) });
+}
+
+function canRepairPoseArtifact(item: VisionModelCatalogItem): boolean {
+  return item.availability === "incompatible" && item.artifactExists && item.compatibleProviderIds.length > 0;
 }
 
 function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
@@ -186,6 +198,7 @@ function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
     sourceKind: String(raw.source_kind || "").trim() === "custom" ? "custom" : "official",
     custom: !!raw.custom,
     artifactExists: !!raw.artifact_exists,
+    validation: isRecord(raw.validation) ? raw.validation : undefined,
     acquisitionMode: mode,
     acquisitionSupported: !!raw.acquisition_supported,
     acquisitionReason: String(raw.acquisition_reason || "").trim(),
@@ -217,6 +230,7 @@ function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
     localBuildReason: String(raw.local_build_reason || "").trim(),
     localBuildBackend: String(raw.local_build_backend || "").trim(),
     localBuildRuntime: String(raw.local_build_runtime || "").trim(),
+    localBuildCost: isRecord(raw.local_build_cost) ? raw.local_build_cost : undefined,
     localBuildSourceLabel: String(acquisition?.checkpoint_url || raw.local_build_source_label || acquisition?.source_url || "").trim(),
     localBuildMissingTools: Array.isArray(raw.local_build_missing_tools)
       ? raw.local_build_missing_tools.map((value) => String(value || "").trim()).filter(Boolean)
@@ -242,7 +256,7 @@ function parseCatalogItem(raw: unknown): VisionModelCatalogItem | null {
 
 export function readTaskCatalog(
   status: Record<string, unknown> | undefined,
-  task: "classification" | "detection" | "segmentation" | "pose",
+  task: "classification" | "detection" | "segmentation" | "pose" | "palm_detection" | "hand_landmarks",
 ): VisionTaskCatalog | null {
   if (!status || !isRecord(status)) return null;
   const vision = isRecord(status.vision) ? status.vision : null;
@@ -256,6 +270,30 @@ export function readTaskCatalog(
     profile: String(catalog.profile || "").trim(),
     items,
   };
+}
+
+export function readPalmModels(status: Record<string, unknown> | undefined) {
+  return selectPalmModels(task => readTaskCatalog(status, task)?.items);
+}
+
+export function PalmModelControls({ models, busy, onInstall }: {
+  models: ReturnType<typeof readPalmModels>; busy: boolean; onInstall: (item: VisionModelCatalogItem) => void;
+}) {
+  const { t } = i18n.useI18n();
+  return <>{models.map(({ modelId, item, ready, installing }) => {
+    const installable = item?.installSupported && !item.acquisition.explicitConsentRequired
+      && (item.availability !== "incompatible" || canRepairPoseArtifact(item));
+    return <div className="pipelinesProvisionActions" key={modelId}>
+      {ready && item ? <span>{item.displayName} · {t("core.ui.processing_servers.custom_catalog.availability.available")}</span>
+        : item && installable ? <button type="button" className="pillButton" disabled={busy || installing}
+          onClick={() => onInstall(item)}>{installing ? item.displayName + " · " + t("core.ui.pipelines.panels.yolo.installing_model")
+            : t(canRepairPoseArtifact(item) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: item.displayName })}</button>
+        : <span>{item?.displayName ?? modelId} · {item ? t("core.ui.pipelines.panels.pose.unavailable", { reason: item.availabilityReason })
+          : t("core.ui.pipelines.human_motion.unlisted")}</span>}
+      {installing && item?.installJob && <VisionPreparationProgress job={item.installJob} />}
+      {item?.installJob?.error && <span role="alert">{item.installJob.error}</span>}
+    </div>;
+  })}</>;
 }
 
 function fallbackCatalogItem(
@@ -1306,18 +1344,20 @@ export function VisionConfigCard({
     return readTaskCatalog(serverStatus.status, task);
   }, [serverStatus, task]);
 
+  const showHandModels = isPose && config.estimate_hands === true;
+  const handModels = useMemo(() => readPalmModels(showHandModels && serverStatus?.ok ? serverStatus.status : undefined),
+    [showHandModels, serverStatus]);
+
   useEffect(() => {
     if (isTracking) return undefined;
-    const hasActiveInstall = (taskCatalog?.items || []).some((item) => {
-      const status = String(item.installJob?.status || "").trim();
-      return ["queued", "downloading", "verifying", "installing"].includes(status);
-    });
+    const hasActiveInstall = handModels.some(model => model.installing)
+      || taskCatalog?.items.some(item => isVisionModelPreparationActive(item.installJob?.status));
     if (!hasActiveInstall) return undefined;
     const timer = window.setInterval(() => {
       void reloadCatalog();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [isTracking, reloadCatalog, taskCatalog]);
+  }, [isTracking, reloadCatalog, taskCatalog, handModels]);
 
   useEffect(() => {
     setLocalBuildError(null);
@@ -1801,15 +1841,15 @@ export function VisionConfigCard({
     setLocalBuildError(null);
     setLocalBuildSuccess(null);
     try {
-      await installProcessingServerVisionModel(resolvedProcessingServerId, item.modelId);
-      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== item.modelId) return;
+      await installPoseArtifact(resolvedProcessingServerId, item);
+      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== modelId) return;
       setLocalBuildSuccess(t("core.ui.pipelines.panels.pose.install_started", { model: item.displayName, serverId: resolvedProcessingServerId }));
       await reloadCatalog();
     } catch (error: unknown) {
-      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== item.modelId) return;
+      if (catalogServerRef.current !== resolvedProcessingServerId || selectedModelRef.current !== modelId) return;
       setLocalBuildError(String(error instanceof Error ? error.message : error));
     } finally {
-      if (catalogServerRef.current === resolvedProcessingServerId && selectedModelRef.current === item.modelId) setLocalBuildLoadingModelId("");
+      if (catalogServerRef.current === resolvedProcessingServerId && selectedModelRef.current === modelId) setLocalBuildLoadingModelId("");
     }
   };
 
@@ -2004,18 +2044,13 @@ export function VisionConfigCard({
                   )}
                 </div>
               ) : null}
-              {manualInstallItem.installJob && manualInstallBusy ? (
-                <div className="pipelinesStepHint">
-                  {t("core.ui.pipelines.panels.yolo.local_build.job_progress", {
-                    phase: t(
-                      `core.ui.pipelines.panels.yolo.install_phase.${manualInstallItem.installJob.phase || "queued"}`,
-                      {},
-                      manualInstallItem.installJob.phase || "queued",
-                    ),
-                    progress: Math.max(0, Math.min(100, Math.round(manualInstallItem.installJob.progressPct || 0))),
-                  })}
-                </div>
-              ) : null}
+              {manualInstallItem.validation?.sha256 ? <details className="pipelinesStepHint">
+                <summary>{t("core.ui.vision.preparation.verification")}</summary>
+                <div>{formatProgressBytes(manualInstallItem.validation.artifact_bytes || 0)}</div>
+                <div style={{ overflowWrap: "anywhere" }}>SHA256: {manualInstallItem.validation.sha256}</div>
+                <div>{t(manualInstallItem.validation.checksum_source === "upstream_compared" ? "core.ui.vision.preparation.hash_upstream" : "core.ui.vision.preparation.hash_local")}</div>
+              </details> : null}
+              {manualInstallItem.installJob ? <VisionPreparationProgress job={manualInstallItem.installJob} /> : null}
               {manualInstallItem.installJob?.error ? (
                 <div className="errorText" style={{ marginTop: 8 }}>
                   {manualInstallItem.installJob.error}
@@ -2025,13 +2060,13 @@ export function VisionConfigCard({
               {localBuildError ? <div className="errorText">{localBuildError}</div> : null}
               {!manualInstallItem.artifactExists || selectedModelIncompatible ? (
                 <div className="pipelinesProvisionActions">
-                  {isPose && manualInstallItem.installSupported && !selectedModelIncompatible && !manualInstallItem.acquisition.explicitConsentRequired ? (
+                  {isPose && manualInstallItem.installSupported && (!selectedModelIncompatible || canRepairPoseArtifact(manualInstallItem)) && !manualInstallItem.acquisition.explicitConsentRequired ? (
                     <button className="pillButton pillButtonPrimary" type="button"
                       disabled={!!localBuildLoadingModelId || manualInstallBusy || catalogLoading || !serverStatus?.ok}
                       onClick={() => void installPoseModel(manualInstallItem)}>
                       {localBuildLoadingModelId === manualInstallItem.modelId || manualInstallBusy
                         ? t("core.ui.pipelines.panels.yolo.installing_model")
-                        : t("core.ui.pipelines.panels.yolo.install_model", { model: manualInstallItem.displayName })}
+                        : t(canRepairPoseArtifact(manualInstallItem) ? "core.ui.pipelines.panels.pose.reinstall_model" : "core.ui.pipelines.panels.yolo.install_model", { model: manualInstallItem.displayName })}
                     </button>
                   ) : manualInstallNeedsExport && manualLocalBuildActionable && !selectedModelIncompatible ? (
                     <button
@@ -2338,6 +2373,16 @@ export function VisionConfigCard({
           <div id={`${stepUid}-pose-count-help`} className={maxPosesValid ? "pipelinesStepHint" : "errorText"}>
             {t(maxPosesValid ? "core.ui.pipelines.panels.pose.max_poses_hint" : "core.ui.pipelines.panels.pose.max_poses_error")}
           </div>
+          <label className="pipelinesLabel">
+            <span>{t("core.ui.pipelines.panels.pose.estimate_hands")}</span>
+            <input type="checkbox" checked={config.estimate_hands === true}
+              onChange={event => {
+                const checked = event.currentTarget.checked;
+                onUpdateConfig(previous => ({ ...previous, estimate_hands: checked }));
+              }} />
+          </label>
+          {showHandModels && serverStatus?.ok && <PalmModelControls models={handModels} busy={!!localBuildLoadingModelId || catalogLoading || manualInstallBusy}
+            onInstall={installPoseModel} />}
         </>
       ) : null}
 
@@ -2848,6 +2893,7 @@ export function VisionConfigCard({
         action={localBuildConsent?.action || "prepare"}
         serverId={resolvedProcessingServerId}
         modelName={localBuildConsent?.item.displayName || ""}
+        cost={localBuildConsent?.item.localBuildCost}
         runtimeLabel={localBuildConsent?.item.localBuildRuntime || localBuildConsent?.item.localBuildBackend || "local"}
         sourceLabel={
           localBuildConsent?.item.acquisition.checkpointUrl ||

@@ -22,7 +22,7 @@ from typing import Literal
 
 import numpy as np
 from PIL import Image, ImageOps
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from toposync_ext_vision.identity.contracts import RecognitionPolicy, Species
 from toposync_ext_vision.identity.extraction import IdentityExtractor
@@ -38,6 +38,7 @@ class Photo(StrictModel):
     path: str = Field(min_length=1, max_length=1024)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     region: tuple[float, float, float, float] = (0, 0, 1, 1)
+    elapsed_seconds: float | None = Field(default=None, ge=0, strict=True, allow_inf_nan=False)
 
 
 class Visit(StrictModel):
@@ -48,6 +49,22 @@ class Visit(StrictModel):
     identity_label: str = Field(min_length=1, max_length=120)
     nominal: StrictBool
     photos: list[Photo] = Field(min_length=1, max_length=16)
+
+    @field_validator("session", "identity_label")
+    @classmethod
+    def reject_padded_label(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("session and identity labels must have no surrounding whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def ordered_capture_times(self):
+        offsets = [photo.elapsed_seconds for photo in self.photos if photo.elapsed_seconds is not None]
+        if offsets and len(offsets) != len(self.photos):
+            raise ValueError("provide capture times for every photo in the visit")
+        if any(later <= earlier for earlier, later in zip(offsets, offsets[1:])):
+            raise ValueError("capture times must increase within a visit")
+        return self
 
 
 class Profile(StrictModel):
@@ -134,6 +151,46 @@ class Protocol(StrictModel):
         return self
 
 
+def visit_inventory(protocol: Protocol, splits: list[str]) -> list[dict]:
+    """Count declared individuals separately from visits, without opening additional splits."""
+    inventory = []
+    for profile in protocol.profiles:
+        visits = [visit for visit in protocol.visits if visit.profile == profile.id]
+        enrolled = {visit.identity_label for visit in visits if visit.split == "enrollment"}
+        for split in splits:
+            groups = {"known": Counter(), "unknown": Counter()}
+            nominal = {"known": Counter(), "unknown": Counter()}
+            for visit in visits:
+                if visit.split != split:
+                    continue
+                group = "known" if visit.identity_label in enrolled else "unknown"
+                groups[group][visit.identity_label] += 1
+                if visit.nominal:
+                    nominal[group][visit.identity_label] += 1
+
+            def counts(labels: Counter) -> dict:
+                return {
+                    "visits": labels.total(),
+                    "individuals": len(labels),
+                    "max_visits_per_individual": max(labels.values(), default=0),
+                }
+
+            row = {
+                "profile": profile.id, "species": profile.species, "split": split,
+                "all": {group: counts(labels) for group, labels in groups.items()},
+                "nominal": {group: counts(labels) for group, labels in nominal.items()},
+            }
+            if split == "holdout" and "development" in splits:
+                development_labels = {visit.identity_label for visit in visits if visit.split == "development"}
+                shared = groups["unknown"].keys() & development_labels
+                row["unknowns_also_in_development"] = {
+                    "individuals": len(shared),
+                    "holdout_visits": sum(groups["unknown"][label] for label in shared),
+                }
+            inventory.append(row)
+    return inventory
+
+
 def exact_upper(failures: int, trials: int, *, alpha: float = 0.05) -> float | None:
     """One-sided exact binomial upper bound by inversion, conditional on IID trials.
 
@@ -170,24 +227,80 @@ def exact_upper(failures: int, trials: int, *, alpha: float = 0.05) -> float | N
     return high
 
 
+def candidate_outcome(lists, expected: str | None) -> dict:
+    return {
+        "best_correct_rank": min((items.index(expected) + 1 for items in lists if expected in items), default=None),
+        "other_candidate": any(candidate != expected for items in lists for candidate in items),
+        "max_candidates": max((len(items) for items in lists), default=0),
+    }
+
+
+def candidate_totals(rows: list[dict]) -> dict:
+    totals = {}
+    for phase in ("first_nonempty", "during_visit", "at_close"):
+        known = [row["candidate_lists"][phase] for row in rows if row["known"]]
+        unknown = [row["candidate_lists"][phase] for row in rows if not row["known"]]
+        totals[phase] = {
+            "known_correct_first": sum(item["best_correct_rank"] == 1 for item in known),
+            "known_correct_listed": sum(item["best_correct_rank"] is not None for item in known),
+            "known_with_other_candidate": sum(item["other_candidate"] for item in known),
+            "unknown_with_candidates": sum(item["max_candidates"] > 0 for item in unknown),
+        }
+        if phase == "first_nonempty":
+            totals[phase]["known_wrong_first"] = sum(
+                item["max_candidates"] > 0 and item["best_correct_rank"] != 1 for item in known
+            )
+    return totals
+
+
+def false_identification_metrics(unknown_visits: list[dict]) -> dict:
+    visits = len(unknown_visits)
+    errors = sum(row["accepted"] for row in unknown_visits)
+    return {
+        "visits": visits,
+        "false_identifications": errors,
+        "rate": errors / visits if visits else None,
+        "upper_95": exact_upper(errors, visits),
+    }
+
+
+def known_visit_outcomes(rows: list[dict]) -> dict:
+    return {
+        "visits": len(rows),
+        "never_named": sum(not row["accepted"] for row in rows),
+        "wrong_name_at_any_time": sum(row["accepted"] and not row["correct"] for row in rows),
+        "only_correct_name": sum(row["correct"] for row in rows),
+        "only_correct_name_and_correct_at_close": sum(
+            row["correct"] and row["closed_correct"] for row in rows
+        ),
+    }
+
+
 def summarize(rows: list[dict], coverage_target: float) -> dict:
     unknown = [row for row in rows if not row["known"]]
     known = [row for row in rows if row["known"]]
     nominal = [row for row in known if row["nominal"]]
-    false_unknown = sum(row["accepted"] for row in unknown)
     nominal_unknown = [row for row in unknown if row["nominal"]]
-    nominal_errors = sum(row["accepted"] for row in nominal_unknown)
+    operational_errors = false_identification_metrics(unknown)
+    nominal_errors = false_identification_metrics(nominal_unknown)
+    usable_errors = false_identification_metrics([row for row in unknown if row["usable_evidence"]])
+    nominal_usable_errors = false_identification_metrics(
+        [row for row in nominal_unknown if row["usable_evidence"]]
+    )
     unavailable = sum(row["inference_unavailable"] for row in rows)
-    upper = exact_upper(false_unknown, len(unknown))
+    upper = operational_errors["upper_95"]
+    nominal_upper = nominal_errors["upper_95"]
     correct = sum(row["correct"] for row in rows)
     accepted = sum(row["accepted"] for row in rows)
     coverage = sum(row["correct"] for row in nominal) / len(nominal) if nominal else None
     return {
         "visits": len(rows),
         "known_visits": len(known),
+        "known_visit_outcomes": known_visit_outcomes(known),
+        "nominal_known_visit_outcomes": known_visit_outcomes(nominal),
         "unknown_visits": len(unknown),
-        "false_identifications_of_unknown": false_unknown,
-        "false_identification_rate": false_unknown / len(unknown) if unknown else None,
+        "false_identifications_of_unknown": operational_errors["false_identifications"],
+        "false_identification_rate": operational_errors["rate"],
         "false_identification_upper_95": upper,
         "known_identification_failure_rate": sum(not row["correct"] for row in known) / len(known)
         if known
@@ -196,26 +309,26 @@ def summarize(rows: list[dict], coverage_target: float) -> dict:
         "accepted_coverage_all_visits": accepted / len(rows) if rows else None,
         "nominal_known_visits": len(nominal),
         "nominal_correct_coverage": coverage,
+        "nominal_closed_correct_coverage": (
+            sum(row["closed_correct"] for row in nominal) / len(nominal) if nominal else None
+        ),
         "nominal_coverage_target": coverage_target,
         "accepted_identity_switches": sum(row["switches"] for row in rows),
         "final_states": dict(Counter(row["final_status"] for row in rows)),
         "nominal_unknown_visits": len(nominal_unknown),
-        "nominal_unknown_false_identification_rate": nominal_errors / len(nominal_unknown)
-        if nominal_unknown
-        else None,
-        "nominal_unknown_false_identification_upper_95": exact_upper(
-            nominal_errors, len(nominal_unknown)
-        ),
-        "unknown_visits_with_usable_evidence": sum(row["usable_evidence"] for row in unknown),
-        "nominal_unknown_visits_with_usable_evidence": sum(
-            row["usable_evidence"] for row in nominal_unknown
-        ),
+        "nominal_unknown_false_identification_rate": nominal_errors["rate"],
+        "nominal_unknown_false_identification_upper_95": nominal_upper,
+        "unknown_visits_with_usable_evidence": usable_errors["visits"],
+        "nominal_unknown_visits_with_usable_evidence": nominal_usable_errors["visits"],
+        "unknown_with_usable_evidence": usable_errors,
+        "nominal_unknown_with_usable_evidence": nominal_usable_errors,
         "visits_with_inference_unavailable": unavailable,
         "unknown_visits_with_inference_unavailable": sum(
             row["inference_unavailable"] for row in unknown
         ),
         "arithmetic_checks_only": {
             "total_unknown_upper_within_target": upper is not None and upper <= 0.001,
+            "nominal_unknown_upper_within_target": nominal_upper is not None and nominal_upper <= 0.001,
             "nominal_known_coverage_reached": coverage is not None and coverage >= coverage_target,
         },
         "query_evaluation_status": "technical_failures_present"
@@ -266,12 +379,15 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                 if visit.profile == profile.id and visit.split in {"enrollment", split}
             ]
             selected.sort(key=lambda visit: visit.split != "enrollment")
+            enrolled_labels = {item.identity_label for item in selected if item.split == "enrollment"}
             for visit in selected:
                 decisions, useful = [], []
                 has_usable_evidence = False
                 inference_unavailable = False
                 started = time.perf_counter()
+                policy = None if visit.split == "enrollment" else profile.policy
                 for index, photo in enumerate(visit.photos):
+                    observed_at = float(index) if photo.elapsed_seconds is None else photo.elapsed_seconds
                     blob = checked_photo(root, photo)
                     with Image.open(BytesIO(blob)) as image:
                         if image.width * image.height > 12_000_000:
@@ -283,8 +399,11 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                         occurrence_id=visit.id,
                         source_id="offline-evaluation",
                         camera_id="offline-evaluation",
-                        capture_id=photo.sha256,
-                        observed_at=float(index),
+                        capture_id=(
+                            photo.sha256 if photo.elapsed_seconds is None
+                            else f"{photo.sha256}:{photo.elapsed_seconds}"
+                        ),
+                        observed_at=observed_at,
                         region=photo.region,
                         color_order="rgb",
                     )
@@ -293,16 +412,25 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                         result.evidence is not None and result.evidence.status == "ready"
                     )
                     if result.evidence is None:
-                        decisions.append({"status": result.status, "identity_id": None})
-                        continue
-                    decision = gallery.observe(
-                        result.evidence,
-                        None if visit.split == "enrollment" else profile.policy,
-                        crop=result.crop if visit.split == "enrollment" else None,
+                        decision = gallery.no_evidence(
+                            visit.id,
+                            observed_at=observed_at,
+                            status=result.status,
+                            reason=result.reason,
+                            species=profile.species,
+                            camera_id="offline-evaluation",
+                            continuity_seconds=policy.continuity_seconds if policy else 0,
+                            expected_policy_fingerprint=policy.fingerprint() if policy else "",
+                        )
+                    else:
+                        decision = gallery.observe(
+                            result.evidence, policy, crop=result.crop if visit.split == "enrollment" else None
+                        )
+                        if result.evidence.reference_eligible:
+                            useful.append(decision.observation_id)
+                    decisions.append(
+                        decision.model_dump() if decision else {"status": result.status, "identity_id": None}
                     )
-                    decisions.append(decision.model_dump())
-                    if result.evidence.reference_eligible:
-                        useful.append(decision.observation_id)
                 if visit.split == "enrollment":
                     enrollment_rows.append(
                         {
@@ -324,19 +452,24 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                             expected_revision=gallery.revision,
                         )
                         identities[visit.identity_label] = identified["identity_id"]
-                else:
+                gallery.close_occurrence(visit.id)
+                if visit.split != "enrollment":
+                    closed = gallery.decision(visit.id)
                     # Known means planned enrollment, even if every enrollment photo failed.
-                    enrolled_labels = {
-                        item.identity_label for item in selected if item.split == "enrollment"
-                    }
                     known = visit.identity_label in enrolled_labels
                     accepted = [
                         item["identity_id"] for item in decisions if item["status"] == "recognized"
                     ]
                     expected = identities.get(visit.identity_label)
+                    candidate_lists = [item.get("candidate_ids", ()) for item in decisions]
+                    # The first list offered by the model can differ from its best later ranking.
+                    first_nonempty = next((items for items in candidate_lists if items), ())
                     rows.append(
                         {
                             "visit": visit.id,
+                            "capture_timing": (
+                                "one_second_per_photo" if visit.photos[0].elapsed_seconds is None else "recorded_offsets"
+                            ),
                             "known": known,
                             "nominal": visit.nominal,
                             "accepted": bool(accepted),
@@ -346,21 +479,29 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                             "switches": sum(
                                 left != right for left, right in zip(accepted, accepted[1:])
                             ),
+                            "last_extraction_status": result.status,
                             "final_status": decisions[-1]["status"],
+                            "closed_status": closed.status if closed else None,
+                            "candidate_lists": {
+                                "first_nonempty": candidate_outcome([first_nonempty], expected),
+                                "during_visit": candidate_outcome(candidate_lists, expected),
+                                "at_close": candidate_outcome([closed.candidate_ids] if closed else [], expected),
+                            },
+                            "closed_correct": bool(
+                                expected and closed and closed.status == "recognized" and closed.identity_id == expected
+                            ),
                             "usable_evidence": has_usable_evidence,
                             "inference_unavailable": inference_unavailable,
                             "processing_ms": (time.perf_counter() - started) * 1000,
                         }
                     )
-                gallery.close_occurrence(visit.id)
-            declared = {visit.identity_label for visit in selected if visit.split == "enrollment"}
             results.append(
                 {
                     "profile": profile.id,
                     "species": profile.species,
                     "embedding_space": extractor.embedding_space,
                     "model_sha256": manifest.sha256,
-                    "failed_enrollment_identities": len(declared - identities.keys()),
+                    "failed_enrollment_identities": len(enrolled_labels - identities.keys()),
                     "enrollment_visits": len(enrollment_rows),
                     "enrollment_visits_with_usable_evidence": sum(
                         item["usable_evidence"] for item in enrollment_rows
@@ -368,7 +509,10 @@ def evaluate(protocol: Protocol, root: Path, output: Path, split: str) -> dict:
                     "enrollment_visits_with_inference_unavailable": sum(
                         item["inference_unavailable"] for item in enrollment_rows
                     ),
-                    "metrics": summarize(rows, profile.nominal_coverage_target),
+                    "metrics": {
+                        **summarize(rows, profile.nominal_coverage_target),
+                        "candidate_lists": candidate_totals(rows),
+                    },
                     "visits": rows,
                 }
             )
@@ -394,11 +538,13 @@ def main():
     ):
         parser.error("Protocol differs from the externally frozen SHA-256 or exceeds budget")
     protocol = Protocol.model_validate_json(raw)
-    for visit in protocol.visits:
-        for photo in visit.photos:
-            checked_photo(args.data_root, photo)
     if not args.validate_only and (args.split is None or args.model_data_dir is None):
         parser.error("An evaluation split and installed model data directory are required")
+    verified_splits = ["enrollment", args.split] if args.split else ["enrollment", "development", "holdout"]
+    for visit in protocol.visits:
+        if visit.split in verified_splits:
+            for photo in visit.photos:
+                checked_photo(args.data_root, photo)
     args.output.mkdir(mode=0o700, parents=False)
     os.umask(0o077)
     if args.model_data_dir:
@@ -406,6 +552,8 @@ def main():
     report = {
         "protocol_sha256": args.expected_protocol_sha256,
         "validated_only": args.validate_only,
+        "verified_photo_splits": verified_splits,
+        "declared_visit_inventory": visit_inventory(protocol, verified_splits),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "started_at": time.time(),

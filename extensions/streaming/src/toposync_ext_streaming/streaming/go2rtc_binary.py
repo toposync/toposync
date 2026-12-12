@@ -10,6 +10,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from . import GO2RTC_VERSION
+from .binary_cache import runtime_cache_root
 from .platform import MediaMTXPlatform
 
 
@@ -19,15 +20,10 @@ ENV_GO2RTC_CACHE_DIR: Final[str] = "TOPOSYNC_STREAMING_GO2RTC_CACHE_DIR"
 ENV_GO2RTC_DOWNLOAD_BASE_URL: Final[str] = "TOPOSYNC_STREAMING_GO2RTC_DOWNLOAD_BASE_URL"
 
 
-def _runtime_root_dir() -> Path:
-    override = str(os.getenv(ENV_GO2RTC_CACHE_DIR) or "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    return (Path.home() / ".toposync" / "runtime").resolve()
-
-
-def _install_dir(*, platform: MediaMTXPlatform, version: str) -> Path:
-    return _runtime_root_dir() / "streaming" / "go2rtc" / str(version or GO2RTC_VERSION) / platform.key
+def _install_dir(*, platform: MediaMTXPlatform, version: str, install: bool = False) -> Path:
+    relative = Path("streaming", "go2rtc", str(version or GO2RTC_VERSION), platform.key)
+    root = runtime_cache_root(ENV_GO2RTC_CACHE_DIR, relative / platform.exe_name, install=install)
+    return root / relative
 
 
 def expected_go2rtc_binary_path(*, platform: MediaMTXPlatform, version: str = GO2RTC_VERSION) -> Path:
@@ -72,12 +68,15 @@ def extract_go2rtc_binary(
     if override is not None:
         return override
 
-    runtime_dir = _install_dir(platform=platform, version=version)
+    runtime_dir = _install_dir(platform=platform, version=version, install=True)
     target = runtime_dir / platform.exe_name
     if target.is_file():
         return target
 
-    runtime_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError as error:
+        raise PermissionError("Check write access to go2rtc cache (TOPOSYNC_STREAMING_GO2RTC_CACHE_DIR)") from error
     asset_name = _resolve_release_asset_name(platform=platform)
     asset_url = f"{_download_base_url()}/{str(version or GO2RTC_VERSION).strip() or GO2RTC_VERSION}/{asset_name}"
     temp_path = runtime_dir / f".download-{asset_name}"

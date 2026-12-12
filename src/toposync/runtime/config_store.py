@@ -460,6 +460,8 @@ class ConfigStore:
         self._lock = asyncio.Lock()
         self._config: AppConfig | None = None
         self._config_stamp: _FileStamp | None = None
+        self._runtime_poll_lock = asyncio.Lock()
+        self._runtime_next_probe = 0.0
         self._extension_patch_filters: dict[
             str, Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
         ] = {}
@@ -663,6 +665,17 @@ class ConfigStore:
             await self._reconcile_pipeline_resources(changed=True)
             return cfg
 
+    async def get_runtime_snapshot(self) -> AppConfig:
+        """Observe committed edits immediately; amortize external-file probes across runtime consumers."""
+        if self._config is not None and time.monotonic() < self._runtime_next_probe:
+            return self._config
+        async with self._runtime_poll_lock:
+            if self._config is not None and time.monotonic() < self._runtime_next_probe:
+                return self._config
+            current = await self.get_config()
+            self._runtime_next_probe = time.monotonic() + 1.0
+            return current
+
     async def get_config(self) -> AppConfig:
         return await self.load()
 
@@ -721,6 +734,27 @@ class ConfigStore:
             self._check_validated_revision(expected_config)
             await self._persist_locked(candidate)
         return state
+
+    async def remember_managed_sources(
+        self, expected_config: AppConfig, additions: dict[str, str], *, upgrades: dict[str, str],
+    ) -> None:
+        """Persist initial bindings and verified format upgrades against the same configuration."""
+        await self.load()
+        async with self._lock:
+            self._check_validated_revision(expected_config)
+            state = AutomaticState.model_validate(expected_config.settings.core.get("automatic", {}))
+            new = {key: value for key, value in upgrades.items() if key in state.managed_preparations}
+            if state.enabled and state.managed_owner_id:
+                new.update({key: value for key, value in additions.items() if key not in state.managed_preparations})
+            if not new:
+                return
+            state = AutomaticState.model_validate({**state.model_dump(), "managed_preparations": {
+                **state.managed_preparations, **new,
+            }})
+            settings = expected_config.settings.model_copy(update={
+                "core": {**expected_config.settings.core, "automatic": state.model_dump(mode="json")},
+            })
+            await self._persist_locked(_build_config(expected_config, settings=settings))
 
     async def get_active_composition(self) -> Composition:
         cfg = await self.get_config()
@@ -838,6 +872,56 @@ class ConfigStore:
             cfg2 = _normalize_config(cfg2)
             await self._persist_locked(cfg2)
             return composition
+
+    async def import_composition_package(
+        self, candidate: AppConfig, *, expected_revision: str, files: dict[str, bytes]
+    ) -> None:
+        from .composition_packages import digest, local_path, revision
+
+        await self.load()
+        async with self._lock:
+            current = self._config or _default_config()
+            if revision(current) != expected_revision or _path_stamp(self._paths.config_path) != self._config_stamp:
+                raise ValueError("package_destination_changed")
+            created: list[tuple[Path, bytes]] = []
+            committed = False
+            try:
+                with tempfile.TemporaryDirectory(prefix=".composition-import-", dir=self._paths.data_dir) as temporary:
+                    for index, (name, data) in enumerate(files.items()):
+                        destination = local_path(self._paths.data_dir, name)
+                        if destination.exists():
+                            if not destination.is_file() or digest(destination.read_bytes()) != digest(data):
+                                raise ValueError("package_file_collision")
+                            continue
+                        staged = Path(temporary) / str(index)
+                        with staged.open("xb") as handle:
+                            handle.write(data)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        # Link exclusivo publica somente o arquivo completo; colisão nunca sobrescreve.
+                        os.link(staged, destination)
+                        created.append((destination, data))
+                if _path_stamp(self._paths.config_path) != self._config_stamp:
+                    raise ValueError("package_destination_changed")
+                # Cancelar o cliente não cancela a escrita atômica já iniciada em outra thread.
+                persistence = asyncio.create_task(self._persist_locked(candidate))
+                cancelled = False
+                while not persistence.done():
+                    try:
+                        await asyncio.shield(persistence)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                persistence.result()
+                committed = True
+                if cancelled:
+                    raise asyncio.CancelledError
+            except BaseException:
+                if not committed:
+                    for path, data in reversed(created):
+                        if path.exists() and path.read_bytes() == data:
+                            path.unlink()
+                raise
 
     async def patch_composition_meta(
         self, composition_id: str, *, changes: dict[str, Any], expected: dict[str, Any]

@@ -10,6 +10,9 @@ export function StreamingAvailabilityBoundary({ children }: { children: React.Re
   if (availability === "loading" || availability === "unavailable") {
     return <div className="viewportRoot streamsRoot"><div className="main2dCenterHint"><div className="card">
       <div role="status" className="cardBody">{t(availability === "loading" ? "core.ui.loading" : "core.ui.streams.unavailable")}</div>
+      {availability === "unavailable" && <a href="https://docs.toposync.com/docs/installation/choose-your-installation/" target="_blank" rel="noreferrer">
+        {t("core.ui.streams.setup.install")}
+      </a>}
     </div></div></div>;
   }
   return <>{children}</>;

@@ -41,6 +41,42 @@ def build(value, name=""):
     return notification_image.build_ephemeral_notification_image(value, name)
 
 
+def test_compact_branch_round_trip_keeps_selection_capture_and_sibling_pixels(monkeypatch):
+    value = packet()
+    raw = replace(value.artifacts["main"], name="detail", reference="/unused")
+    value = value.with_artifact(raw)
+    compact = notification_image.compact_notification_preview(value, "detail")
+    assert compact.packet_id == value.packet_id and compact.payload == value.payload
+    assert compact.artifacts["main"] is value.artifacts["main"]
+    assert compact.artifacts["detail"].reference is None
+    assert compact.artifacts["detail"].mime_type == "image/jpeg"
+    assert compact.artifacts["detail"].metadata["image_geometry"] is not raw.metadata["image_geometry"]
+    restored = _deserialize_packet(_serialize_packet(compact))
+    assert build(restored, "detail") == build(value, "detail")
+    assert isinstance(raw.data, np.ndarray)
+    assert np.array_equal(value.artifacts["main"].data, raw.data)
+    monkeypatch.setattr(notification_image.time, "time", lambda: 1000.8)
+    assert build(restored, "detail") == (None, "image_expired")
+
+
+@pytest.mark.parametrize("failure", ["close", "private", "no_pixels", "geometry"])
+def test_compact_branch_preserves_event_when_selected_image_is_unavailable(failure):
+    value = packet().with_artifact(Artifact(name="other", data=b"untouched"))
+    selected = value.artifacts["main"]
+    if failure == "close":
+        value = value.with_lifecycle(Lifecycle.CLOSE)
+    elif failure == "private":
+        value = value.with_artifact(replace(selected, private=True))
+    elif failure == "no_pixels":
+        value = value.with_artifact(replace(selected, data=None, reference="/must-not-read"))
+    else:
+        value = value.with_artifact(replace(selected, metadata={}))
+    compact = notification_image.compact_notification_preview(value, "main")
+    assert compact == replace(value, artifacts={"other": value.artifacts["other"]})
+    assert "main" in value.artifacts
+    assert notification_image.compact_notification_preview(compact, "main") is compact
+
+
 @pytest.mark.parametrize("mime", [None, "image/raw", "image/png"])
 def test_distributed_roundtrip_preserves_image_mime_and_preview_decision(mime):
     original = packet()
@@ -92,7 +128,11 @@ def test_exact_artifact_encodes_decodable_jpeg_with_original_binding_without_mut
 
 
 @pytest.mark.parametrize("fmt,mime", [("PNG", "image/png"), ("JPEG", "image/jpeg"), ("WEBP", "image/webp")])
-def test_encoded_images_require_real_decode_and_preserve_permitted_mime(fmt, mime):
+def test_encoded_images_require_real_decode_and_preserve_permitted_mime(fmt, mime, monkeypatch):
+    from unittest.mock import Mock
+
+    decode = Mock(wraps=notification_image._decode_dimensions)
+    monkeypatch.setattr(notification_image, "_decode_dimensions", decode)
     value = packet()
     buffer = io.BytesIO()
     Image.new("RGB", (64, 48), (12, 30, 40)).save(buffer, format=fmt)
@@ -102,6 +142,7 @@ def test_encoded_images_require_real_decode_and_preserve_permitted_mime(fmt, mim
     assert reason == "ready"
     assert descriptor["mimeType"] == mime
     assert base64.b64decode(descriptor["dataBase64"]) == blob
+    decode.assert_called_once_with(blob)
 
 
 def test_explicit_artifact_only_no_fallback_to_other_pixels_or_file_reference():
@@ -167,7 +208,7 @@ def test_encoded_malformed_and_unsupported_pixel_types_fail_closed(data):
     assert build(value)[0] is None
 
 
-def test_pixel_and_encoded_limits_do_not_resize_or_reencode_to_fit(monkeypatch):
+def test_pixel_and_encoded_byte_limits_still_fail_closed(monkeypatch):
     assert build(packet(width=2049, height=1024)) == (None, "image_pixel_limit")
     assert build(packet(width=2048, height=1024))[1] == "ready"
     value = packet().with_artifact(replace(packet().artifacts["main"], data=b"x" * (256 * 1024 + 1)))
@@ -175,6 +216,44 @@ def test_pixel_and_encoded_limits_do_not_resize_or_reencode_to_fit(monkeypatch):
     from toposync.runtime.pipelines import operators_sinks
     monkeypatch.setattr(operators_sinks, "_encode_image_bytes", lambda *_a, **_k: (b"x" * (256 * 1024 + 1), ".jpg", "image/jpeg"))
     assert build(packet()) == (None, "image_byte_limit")
+
+
+def test_oversized_raw_jpeg_uses_lower_quality_with_original_dimensions_and_binding():
+    from toposync.runtime.pipelines.operators_sinks import _encode_image_bytes
+
+    value = packet(width=768, height=576)
+    artifact = value.artifacts["main"]
+    artifact.data[:] = np.random.default_rng(7).integers(0, 256, size=artifact.data.shape, dtype=np.uint8)
+    default_jpeg, _, _ = _encode_image_bytes(artifact.data, fmt="jpg", jpeg_quality=80)
+    assert len(default_jpeg) > notification_image.MAX_IMAGE_BYTES
+
+    descriptor, reason = build(value)
+    assert reason == "ready"
+    assert descriptor["imageGeometry"] == artifact.metadata["image_geometry"]
+    assert descriptor["captureEvidence"] == value.payload["capture_evidence"]
+    assert descriptor["expiresAt"] == 1000750
+    blob = base64.b64decode(descriptor["dataBase64"], validate=True)
+    assert len(blob) <= notification_image.MAX_IMAGE_BYTES
+    with Image.open(io.BytesIO(blob)) as decoded:
+        decoded.load()
+        assert decoded.size == (768, 576)
+
+
+def test_oversized_first_encode_cannot_start_a_retry_after_expiry(monkeypatch):
+    from toposync.runtime.pipelines import operators_sinks
+
+    now = [1000.1]
+    qualities = []
+    monkeypatch.setattr(notification_image.time, "time", lambda: now[0])
+
+    def slow_oversized_encoder(*_args, jpeg_quality, **_kwargs):
+        qualities.append(jpeg_quality)
+        now[0] = 1000.75
+        return b"x" * (notification_image.MAX_IMAGE_BYTES + 1), ".jpg", "image/jpeg"
+
+    monkeypatch.setattr(operators_sinks, "_encode_image_bytes", slow_oversized_encoder)
+    assert build(packet()) == (None, "image_expired")
+    assert qualities == [80]
 
 
 def test_rechecks_deadline_after_encoding_without_renewal(monkeypatch):

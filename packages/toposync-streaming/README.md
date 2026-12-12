@@ -1,6 +1,6 @@
 # Toposync Streaming bundle
 
-Optional Toposync application bundle that installs the default `toposync` product plus the first-party `streaming` and `cinematic` extensions.
+Runtime-neutral Toposync application bundle with the first-party `streaming` and `cinematic` extensions. Install alongside exactly one of `toposync` (CPU), `toposync-vision-cuda`, or `toposync-vision-directml`. Adding streaming preserves that ONNX Runtime choice.
 
 Notes:
 

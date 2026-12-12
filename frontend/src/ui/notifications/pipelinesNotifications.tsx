@@ -109,11 +109,22 @@ function cameraLabel(payload: Record<string, unknown>, data: Record<string, unkn
   );
 }
 
+export function notificationTitle(notification: Notification): string {
+  return translatedText(asRecord(notification.payload), "title") || notification.title;
+}
+
+function translatedText(payload: Record<string, unknown>, field: "title" | "description"): string {
+  const localized = asRecord(asRecord(payload.localized_text)[i18n.getLocale()]);
+  return asString(localized[field], "").trim();
+}
+
 export function notificationDescription(
   notification: Notification,
   payload: Record<string, unknown> = asRecord(notification.payload),
   data: Record<string, unknown> = asRecord(payload.data),
 ): string {
+  const translated = translatedText(payload, "description");
+  if (translated) return translated;
   const description = asString(notification.description, "").trim();
   const resolvedSubjectType = subjectType(payload, data);
   const isPipelinesNotification = asString(payload.source, "").trim() === "pipelines";
@@ -394,7 +405,7 @@ function resolveSpatialEvidence(notification: Notification, compositionId: strin
   return head ? { head, trails } : null;
 }
 
-export function renderNotificationSpatialStatus(notification: Notification): React.ReactNode {
+export function renderNotificationSpatialStatus(notification: Notification, placement?: "header" | "technical"): React.ReactNode {
   if (!["pipelines.tracking", "pipelines.event"].includes(notification.type)) return null;
   const payload = asRecord(notification.payload);
   const data = asRecord(payload.data);
@@ -402,6 +413,11 @@ export function renderNotificationSpatialStatus(notification: Notification): Rea
   const mapping = asRecord(data.mapping);
   if (notification.type !== "pipelines.tracking" && !data.camera_id && !Object.keys(mapping).length && !Object.keys(spatial).length) return null;
   const history = asRecord(payload.spatial_history);
+  // A camera alone explains missing location without indicating a mapping failure.
+  const cameraOnly = notification.type === "pipelines.event" && !Object.keys(mapping).length
+    && !Object.keys(spatial).length && !Object.keys(history).length
+    && !payload.world && !payload.trail && !data.world && !data.trail;
+  if (placement && placement !== (cameraOnly ? "technical" : "header")) return null;
   const truncated = history.truncated === true || (Array.isArray(history.trails) && history.trails.some(trail => asRecord(trail).truncated === true));
   const points = resolveUnscopedTrailPoints(notification);
   const degraded = spatial.status === "degraded" || ["unmapped", "partial"].includes(asString(mapping.status, ""));
@@ -631,7 +647,7 @@ function createPipelines3DOverlay(
       if (event.kind !== "click") return false;
       const url = notificationThumbnailUrl(event.notification);
       if (!url) return false;
-      actions.openImage({ url, title: event.notification.title });
+      actions.openImage({ url, title: notificationTitle(event.notification) });
       return true;
     },
     dispose: () => {

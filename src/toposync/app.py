@@ -707,6 +707,17 @@ class ProcessingServerVisionModelInstallRequest(BaseModel):
     requested_by: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProcessingServerVisionBuilderCleanupRequest(BaseModel):
+    model_id: str
+    acknowledge_cleanup: bool = False
+
+
+class ProcessingServerVisionRuntimeProbeRequest(BaseModel):
+    provider: Literal[
+        "CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"
+    ] = "CPUExecutionProvider"
+
+
 class ProcessingServerVisionModelInstallResponse(BaseModel):
     job_id: str
     model_id: str
@@ -715,6 +726,11 @@ class ProcessingServerVisionModelInstallResponse(BaseModel):
     status: str = ""
     phase: str = ""
     progress_pct: float = 0.0
+    progress_mode: str = "indeterminate"
+    last_activity_at: float | None = None
+    activity_kind: str | None = None
+    output_bytes: int | None = None
+    upstream_terms_acknowledged: bool = False
     bytes_completed: int = 0
     bytes_total: int = 0
     source_kind: str = ""
@@ -1037,7 +1053,14 @@ class AuthUserPublic(BaseModel):
     updated_at: float = 0.0
 
 
+class EditorAccess(BaseModel):
+    composition: bool
+    settings_panels: list[str]
+
+
 class AuthStatusResponse(BaseModel):
+    editor_access: EditorAccess | None = None
+    desktop_channel: Literal["preview"] | None = None
     mode: str
     requires_setup: bool
     authenticated: bool
@@ -1494,10 +1517,28 @@ async def _lifespan(app: FastAPI):
         principal = auth._principal_from_user(user)
         if purpose == "inspection" and principal.role != "owner":
             return False
+        context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False)
+        entry = app.state.pipeline_demands.outputs.get(key)
+        info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
+        if info.get("managed"):
+            if not info.get("sources") or (purpose == "automatic" and principal.role != "owner"):
+                return False
+            # Managed observations inherit access to the underlying physical space.
+            # Check again on every delivery, including manual consumers of this result.
+            try:
+                if info.get("composition_id"):
+                    auth.authorize(context=context, action="core:compositions:read")
+                for source in info["sources"]:
+                    auth.authorize(context=context, action="core:camera:read",
+                                   resource_type="core:camera", resource_selector=source["camera_id"])
+            except HTTPException as error:
+                if error.status_code in (401, 403):
+                    return False
+                raise
         purposes = ("read", "manual", "automatic", "player", "publication", "inspection") if purpose == "catalog" else (purpose,)
         for selected in purposes:
             try:
-                auth.authorize(context=AuthContext(principal=principal, mode=auth.mode, requires_setup=False),
+                auth.authorize(context=context,
                                action=f"core:pipeline_results:{selected}", resource_type="core:pipeline_result", resource_selector=key)
                 return True
             except HTTPException as error:
@@ -1606,7 +1647,9 @@ async def _lifespan(app: FastAPI):
 
     async def validate_pipeline_activation(pipeline: Pipeline, config: AppConfig) -> None:
         try:
-            catalog = [item for item in config.pipelines if item.name != pipeline.name] + [pipeline]
+            automatic = getattr(app.state, "automatic", None)
+            available = [*config.pipelines, *automatic.managed_pipelines] if automatic else config.pipelines
+            catalog = [item for item in available if item.name != pipeline.name] + [pipeline]
             compiled = pipeline_compiler.compile_many([pipeline], catalog=catalog).pipelines[0]
             bound_node = None
             if pipeline.graph.get("meta", {}).get("result_consumer"):
@@ -1626,10 +1669,19 @@ async def _lifespan(app: FastAPI):
 
     config_store.register_pipeline_activation_validator(validate_pipeline_activation)
 
+    async def preserve_notice_origins(rules, previous_owner):
+        def migrate():
+            # Local accounts may have changed roles since an older notice was written.
+            owners = {previous_owner, auth.bypass_principal.user_id, *(user.id for user in auth.store.list_users())}
+            notifications.store.backfill_automatic_rules(rules, owners - {""})
+
+        await asyncio.to_thread(migrate)
+
     automatic = AutomaticController(
         store=config_store, services=services, operators=operator_registry,
         demands=app.state.pipeline_demands, compiler=pipeline_compiler,
         check_compiled_activation=check_compiled_activation,
+        preserve_notice_origins=preserve_notice_origins,
     )
     await automatic.prepare_config(await config_store.get_config())
     app.state.automatic = automatic
@@ -1919,6 +1971,13 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/auth/ingress-proxy", status_code=204)
+    async def ingress_proxy_auth(request: Request) -> Response:
+        auth: AuthRuntime = request.app.state.auth
+        if not auth.is_authenticated_ingress_proxy_request(request):
+            raise HTTPException(status_code=403, detail="Authenticated ingress proxy required")
+        return Response(status_code=204)
+
     @app.get("/api/auth/status", response_model=AuthStatusResponse)
     async def auth_status(request: Request) -> AuthStatusResponse:
         auth: AuthRuntime = request.app.state.auth
@@ -1950,7 +2009,29 @@ def create_app() -> FastAPI:
             and auth.mode in {"ingress", "hybrid"}
         ):
             user = AuthUserPublic.model_validate(auth.serialize_ingress_principal(principal))
+        def allowed(action: str, **resource: str) -> bool:
+            try:
+                auth.authorize(context=context, action=action, **resource)
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
+                return False
+            return True
+
+        editor_access = None
+        if principal is not None:
+            editor_access = EditorAccess(
+                composition=allowed("core:compositions:write"),
+                settings_panels=[
+                    item["id"] for item in request.app.state.extensions.public_extensions()
+                    if allowed("core:settings:read") and allowed(
+                        "core:extension:settings:write", resource_type="core:extension", resource_selector=item["id"]
+                    )
+                ],
+            )
         return AuthStatusResponse(
+            editor_access=editor_access,
+            desktop_channel=getattr(request.app.state, "desktop_channel", None),
             mode=auth.mode,
             requires_setup=context.requires_setup,
             authenticated=principal is not None,
@@ -3335,6 +3416,88 @@ def create_app() -> FastAPI:
         finally:
             await _close_processing_transport(transport)
 
+    @app.post("/api/processing-servers/{server_id}/vision/models/builder/cleanup")
+    async def cleanup_processing_server_vision_builder(
+        request: Request,
+        server_id: str,
+        body: ProcessingServerVisionBuilderCleanupRequest,
+    ) -> dict[str, Any]:
+        _require(request, action="core:processing_servers:write")
+        config_store: ConfigStore = request.app.state.config_store
+        sid = str(server_id or "").strip().lower()
+        server = next(
+            (item for item in await config_store.list_processing_servers() if item.id == sid),
+            None,
+        )
+        if server is None:
+            raise HTTPException(status_code=404, detail="Unknown processing server")
+        if not body.acknowledge_cleanup:
+            raise HTTPException(status_code=400, detail="Builder cleanup requires confirmation")
+        if server.kind != "http":
+            try:
+                result = await request.app.state.services.call(
+                    "vision.model_install.cleanup_builder",
+                    **body.model_dump(),
+                    data_dir=config_store.paths.data_dir,
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=500, detail="Vision install service unavailable") from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return dict(result or {})
+        try:
+            transport = _http_processing_transport(server, timeout_s=20.0)
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return await transport.cleanup_vision_builder(body.model_dump(mode="json"))
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            await _close_processing_transport(transport)
+
+    @app.post("/api/processing-servers/{server_id}/vision/runtime/probe")
+    async def probe_processing_server_vision_runtime(
+        request: Request,
+        server_id: str,
+        body: ProcessingServerVisionRuntimeProbeRequest,
+    ) -> dict[str, Any]:
+        _require(request, action="core:processing_servers:write")
+        config_store: ConfigStore = request.app.state.config_store
+        sid = str(server_id or "").strip().lower()
+        server = next(
+            (item for item in await config_store.list_processing_servers() if item.id == sid),
+            None,
+        )
+        if server is None:
+            raise HTTPException(status_code=404, detail="Unknown processing server")
+        if server.kind != "http":
+            try:
+                result = await request.app.state.services.call(
+                    "vision.runtime.probe",
+                    provider=body.provider,
+                    data_dir=config_store.paths.data_dir,
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=500, detail="Vision runtime service unavailable") from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return dict(result or {})
+        try:
+            transport = _http_processing_transport(server, timeout_s=120.0)
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return await transport.probe_vision_runtime(body.model_dump(mode="json"))
+        except ProcessingTransportError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            await _close_processing_transport(transport)
+
     @app.post(
         "/api/processing-servers/{server_id}/vision/models/{model_id}/install",
         response_model=ProcessingServerVisionModelInstallResponse,
@@ -3892,8 +4055,8 @@ def create_app() -> FastAPI:
                     raise HTTPException(
                         status_code=504,
                         detail=last_capture_issue or ("reference_capture_timeout" if reference_capture else (
-                            "Timed out waiting for a preview frame. Check the camera source or leave the pipeline "
-                            "running until this point so a stored snapshot can be collected."
+                            "Timed out waiting for a preview frame. Check the source and the selected step. Use passive inspection of a "
+                            "running pipeline or explicitly capture a step snapshot; stored snapshots are optional."
                         )),
                     ) from exc
             finally:
@@ -4822,6 +4985,26 @@ def create_app() -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Unknown pipeline") from exc
 
+    async def authorize_user_file(request: Request, path: str) -> Path:
+        _require(request, action="core:files:read")
+        base_dir = request.app.state.config_store.paths.files_dir.resolve()
+        candidate = (base_dir / path).resolve()
+        if not candidate.is_relative_to(base_dir) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        if candidate.relative_to(base_dir).parts[:2] == ("pipelines", "activity-media"):
+            raise HTTPException(status_code=404, detail="File not found")
+        principal = _auth_context(request).principal
+        if not principal.bypass and principal.role != "owner":
+            if not await asyncio.to_thread(
+                request.app.state.notifications.store.file_visible,
+                candidate.relative_to(base_dir).as_posix(), read_filter=NotificationAccess(request),
+            ):
+                raise HTTPException(status_code=404, detail="File not found")
+        return candidate
+
+    from .runtime.composition_packages import install_composition_package_routes
+    install_composition_package_routes(app, _require, authorize_file=authorize_user_file)
+
     @app.get("/api/composition", response_model=Composition)
     async def get_composition(request: Request) -> Composition:
         _require(request, action="core:compositions:read")
@@ -5026,25 +5209,7 @@ def create_app() -> FastAPI:
 
     @app.get("/files/{path:path}")
     async def get_user_file(request: Request, path: str) -> Response:
-        _require(request, action="core:files:read")
-        config_store: ConfigStore = request.app.state.config_store
-        base_dir = config_store.paths.files_dir.resolve()
-        candidate = (base_dir / path).resolve()
-
-        if not candidate.is_relative_to(base_dir):
-            raise HTTPException(status_code=404, detail="File not found")
-        if not candidate.is_file():
-            raise HTTPException(status_code=404, detail="File not found")
-
-        # Event images always require the occurrence's current authorization and expiry.
-        if candidate.relative_to(base_dir).parts[:2] == ("pipelines", "activity-media"):
-            raise HTTPException(status_code=404, detail="File not found")
-
-        principal = _auth_context(request).principal
-        if not principal.bypass and principal.role != "owner":
-            if not await asyncio.to_thread(request.app.state.notifications.store.file_visible,
-                                          candidate.relative_to(base_dir).as_posix(), read_filter=NotificationAccess(request)):
-                raise HTTPException(status_code=404, detail="File not found")
+        candidate = await authorize_user_file(request, path)
 
         return FileResponse(
             path=candidate,
@@ -5096,6 +5261,7 @@ def create_app() -> FastAPI:
         priority: list[str] | None = Query(default=None),
         notification_type: list[str] | None = Query(default=None, alias="type"),
         query: str | None = None,
+        automatic_rule_id: str | None = Query(default=None, min_length=1, max_length=128),
         data_filter: str | None = Query(default=None, max_length=8192),
         created_after: float | None = Query(default=None, ge=0, allow_inf_nan=False),
         created_before: float | None = Query(default=None, ge=0, allow_inf_nan=False),
@@ -5108,6 +5274,29 @@ def create_app() -> FastAPI:
             filters = parse_data_filter(data_filter)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        access = NotificationAccess(request)
+        read_filter = access
+        if automatic_rule_id is not None:
+            from toposync.runtime.notifications.automatic_origin import matches_automatic_notice
+
+            controller = request.app.state.automatic
+            rule = controller.managed_rules.get(automatic_rule_id, {})
+            selection = rule.get("summary", {}).get("notice_filter")
+            if not selection:
+                return {"notifications": [], "next_cursor": None}
+            if any(key in filters and filters[key] != value for key, value in selection.items()):
+                return {"notifications": [], "next_cursor": None}
+            try:
+                filters = parse_data_filter({**filters, **selection})
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            owner_id = controller._managed_owner(controller.state)
+
+            def matches_selection(payload):
+                return access(payload) and matches_automatic_notice(payload, automatic_rule_id, owner_id)
+
+            read_filter = matches_selection
+
         runtime: NotificationsRuntime = request.app.state.notifications
         interpretation = None
         if query and (created_after is not None or created_before is not None):
@@ -5132,7 +5321,7 @@ def create_app() -> FastAPI:
                 data_filter=filters,
                 created_after=created_after,
                 created_before=created_before,
-                read_filter=NotificationAccess(request),
+                read_filter=read_filter,
                 cancel_check=check_cancelled,
             )
             return {"notifications": items, "next_cursor": next_cursor,

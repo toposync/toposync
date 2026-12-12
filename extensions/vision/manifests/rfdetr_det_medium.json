@@ -12,6 +12,7 @@
     "color_order": "rgb",
     "layout": "nchw",
     "resize_mode": "stretch",
+    "resize_interpolation": "bilinear_antialias",
     "tensor_name": "input",
     "normalization": {
       "mean": [123.675, 116.28, 103.53],

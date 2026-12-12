@@ -30,7 +30,8 @@ export type AutomaticCapability = {
   id: string; kind: "observation" | "consequence"; extension_id: string;
   title: Record<string, string>; scopes?: AutomaticScope["kind"][];
   available: boolean; required_consents: string[]; advanced?: boolean;
-  missing_operators: string[]; fields?: AutomaticField[];
+  managed_status_operator?: string;
+  managed_only?: boolean; missing_operators: string[]; fields?: AutomaticField[];
   resource_fields?: AutomaticField[]; resource_hint?: Record<string, string>; resource_operator?: string;
   resource_consent_fields?: string[];
   configuration_panels?: Array<{ operator: string; field: string; minimum_sources: number; title?: Record<string, string> }>;
@@ -39,13 +40,20 @@ export type AutomaticIssue = {
   code: string; severity: "error" | "warning"; operator: string; processing_server_id: string; model_id?: string;
 };
 export type AutomaticActivity = { state: string; reason: string | null; requested?: boolean; sources: AutomaticSource[]; issues?: AutomaticIssue[]; limitations?: string[]; last_result?: { at: number; received: number }; diagnostics?: Record<string, Record<string, unknown>>; diagnostics_unavailable?: boolean };
+export type ManagedRule = {
+  id: string; name: string; capability: string; eligible: boolean; sources: AutomaticSource[];
+  composition?: AutomaticTarget["composition"]; camera_name?: string;
+  reason: string | null; show_in_review?: boolean; [providerField: string]: unknown;
+};
+export type ManagedActivity = ManagedRule & AutomaticActivity;
 export type AutomaticSnapshot = {
   activation_started_at?: number; captured_at?: number;
   configuration: AutomaticConfiguration; catalog: AutomaticCapability[]; targets: AutomaticTarget[];
   activities: Record<string, AutomaticActivity>; provider_errors: string[];
+  managed?: ManagedActivity[];
   manual_flows?: Record<string, { state: string; reason: string | null; received?: number; production_revision?: string }>;
 };
-export type AutomaticPreview = { activities: Record<string, AutomaticActivity>; pipelines: Array<{ name: string; display_name: string }>; preparations: Record<string, string> };
+export type AutomaticPreview = { managed?: ManagedRule[]; activities: Record<string, AutomaticActivity>; pipelines: Array<{ name: string; display_name: string }>; preparations: Record<string, string> };
 
 export function replaceAutomaticIntent(configuration: AutomaticConfiguration, intent: AutomaticIntent): AutomaticConfiguration {
   const exists = configuration.intents.some(item => item.id === intent.id);
@@ -96,13 +104,13 @@ export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targ
   if (!place) return null;
   if (camera && (!targetId || !camera.cameraId || !camera.sourceId || place.scope.kind !== "physical_area"
     || !confirmedSource(place.sources.filter(source => source.camera_id === camera.cameraId), camera))) return null;
-  const observations = snapshot.catalog.filter(item => item.kind === "observation" && item.available && item.scopes?.includes(place.scope.kind));
+  const observations = snapshot.catalog.filter(item => item.kind === "observation" && !item.managed_only && item.available && item.scopes?.includes(place.scope.kind));
   const observation = camera ? observations.find(item => item.id === "vision.presence")
     : observations.find(item => !item.advanced && item.required_consents.length === 0) || observations[0];
   if (!observation) return null;
   const scope = structuredClone(place.scope);
   if (camera) {
-    if (!snapshot.catalog.some(item => item.id === "core.record" && item.available
+    if (!snapshot.catalog.some(item => item.id === "core.record" && !item.managed_only && item.available
       && item.fields?.some(field => field.name === "notice" && field.choices?.some(choice => choice.value === "in_app")))) return null;
     scope.camera_ids = [camera.cameraId];
     scope.excluded_camera_ids = [];

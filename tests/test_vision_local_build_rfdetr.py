@@ -130,3 +130,32 @@ def test_rfdetr_local_builder_probe_blocks_when_compilers_are_missing(
     assert probe["supported"] is False
     assert probe["reason"] == "rfdetr_build_tool_missing"
     assert probe["missing_tools"] == ["c_compiler", "cxx_compiler"]
+
+
+def test_windows_wheel_recipe_is_limited_to_qualified_interpreter(monkeypatch):
+    monkeypatch.setattr(local_build_mod.sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.setattr(sys, "version_info", (3, 12, 9))
+    monkeypatch.delenv("TOPOSYNC_VISION_RFDETR_PIP_SPEC", raising=False)
+    assert local_build_mod._windows_rfdetr_wheels(sys.executable)
+    assert not local_build_mod._windows_rfdetr_wheels("/different/python")
+    monkeypatch.setenv("TOPOSYNC_VISION_RFDETR_PIP_SPEC", "custom-rfdetr")
+    assert not local_build_mod._windows_rfdetr_wheels(sys.executable)
+
+
+def test_fresh_linux_export_uses_cpu_wheels_only_for_matching_tags(monkeypatch):
+    from packaging.tags import Tag
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("TOPOSYNC_VISION_RFDETR_PIP_SPEC", raising=False)
+    for arch in ("aarch64", "x86_64"):
+        tag = Tag("cp312", "cp312", f"manylinux_2_28_{arch}")
+        monkeypatch.setattr(local_build_mod, "sys_tags", lambda: iter([tag]))
+        recipe, torch, torchvision = local_build_mod._fresh_rfdetr_requirements(sys.executable)
+        assert recipe == local_build_mod._DEFAULT_RFDETR_PIP_SPEC
+        assert torch.startswith("torch @ ") and torchvision.startswith("torchvision @ ")
+        assert all(f"%2Bcpu-{tag}.whl#sha256=" in wheel for wheel in (torch, torchvision))
+    assert len(local_build_mod._fresh_rfdetr_requirements("/different/python")) == 1
+    monkeypatch.setattr(local_build_mod, "sys_tags", lambda: iter([Tag("cp311", "cp311", tag.platform)]))
+    assert len(local_build_mod._fresh_rfdetr_requirements(sys.executable)) == 1
+    monkeypatch.setenv("TOPOSYNC_VISION_RFDETR_PIP_SPEC", "custom-rfdetr")
+    assert local_build_mod._fresh_rfdetr_requirements(sys.executable) == ["custom-rfdetr"]

@@ -7,7 +7,7 @@ import {
   fetchCameraContexts,
   fetchCameraPipelines,
   fetchCamerasIndex,
-  fetchCameraSnapshot,
+  fetchCameraSnapshotDetails,
   fetchCameraSourceHealth,
   fetchProcessingServers,
   fetchRtspSnapshot,
@@ -23,6 +23,7 @@ import {
   createUniqueId,
   parseCameras,
   readCameraIngestConfig,
+  sourceAddressForDisplay,
   serializeCameras,
 } from "../parsing";
 import type {
@@ -69,6 +70,7 @@ type TranslateFn = ReturnType<HostI18n["useI18n"]>["t"];
 export function createCamerasSettingsPanel(ui: HostUi): SettingsPanel {
   return {
     id: CAMERAS_EXTENSION_ID,
+    emptyCompositionAction: "camera",
     icon: "video",
     name: { key: "ext.cameras.settings.name", fallback: "Cameras" },
     description: { key: "ext.cameras.settings.desc" },
@@ -551,6 +553,9 @@ function CamerasSettingsPanelContent({
   const [probeResult, setProbeResult] = useState<RtspProbeResponse | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [onvifResourcesCameraId, setOnvifResourcesCameraId] = useState<string | null>(null);
+  const snapshotController = useRef<AbortController | null>(null);
+  const [snapshotDetails, setSnapshotDetails] = useState<{ source: string; receivedAt: number; age: number | null; freshness: string } | null>(null);
+  const [snapshotNow, setSnapshotNow] = useState(Date.now());
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
@@ -971,9 +976,9 @@ function CamerasSettingsPanelContent({
     setActiveCameraId(id);
     setDiscoveryResult((previous) => {
       if (!previous) return previous;
-      if (previous.devices.length === 1) return null;
       return {
         ...previous,
+        only_known: previous.devices.length === 1,
         devices: previous.devices.filter((item) => item !== device),
       };
     });
@@ -1116,33 +1121,62 @@ function CamerasSettingsPanelContent({
     }
   }
 
+  function closeSnapshot(): void {
+    snapshotController.current?.abort();
+    setSnapshotOpen(false);
+    setSnapshotBusy(false);
+    setSnapshotUrl(null);
+    setSnapshotDetails(null);
+  }
+
+  useEffect(() => () => snapshotController.current?.abort(), []);
+  useEffect(() => {
+    if (!snapshotOpen) return;
+    const timer = window.setInterval(() => setSnapshotNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [snapshotOpen]);
+
   async function openSnapshot(camera: CameraConfig, source: CameraSourceConfig): Promise<void> {
+    snapshotController.current?.abort();
+    const controller = new AbortController();
+    snapshotController.current = controller;
     setSnapshotOpen(true);
     setSnapshotBusy(true);
     setSnapshotError(null);
-    setSnapshotUrl((previous) => {
-      if (previous) URL.revokeObjectURL(previous);
-      return null;
-    });
+    setSnapshotDetails(null);
+    setSnapshotUrl(null);
     try {
       const cameraPersisted = videoSaved || (!savedSettings && savedCameraIds?.has(camera.id) === true);
       let blob: Blob;
+      let headers = new Headers();
       if (cameraPersisted) {
-        blob = await fetchCameraSnapshot(camera.id, source.id);
+        const result = await fetchCameraSnapshotDetails(camera.id, source.id, controller.signal, true, "decoder");
+        blob = result.blob;
+        headers = result.headers;
       } else {
         const request = sourceRtspRequest(source);
         if (!request) {
           setSnapshotError("ext.cameras.video.invalid");
           return;
         }
-        blob = await fetchRtspSnapshot(request);
+        blob = await fetchRtspSnapshot(request, controller.signal);
       }
-      const nextUrl = URL.createObjectURL(blob);
-      setSnapshotUrl(nextUrl);
+      if (controller.signal.aborted) return;
+      const rawAge = headers.get("X-Toposync-Snapshot-Frame-Age-Seconds");
+      const age = rawAge === null ? null : Number(rawAge);
+      const receivedAt = Date.now();
+      setSnapshotNow(receivedAt);
+      setSnapshotDetails({
+        source: `${camera.name || camera.id} / ${source.name || source.id}`,
+        receivedAt,
+        age: age !== null && Number.isFinite(age) && age >= 0 ? age : null,
+        freshness: headers.get("X-Toposync-Snapshot-Freshness") || "unverified",
+      });
+      setSnapshotUrl(URL.createObjectURL(blob));
     } catch (error) {
-      setSnapshotError("ext.cameras.video." + videoFailure(error, "connection"));
+      if (!controller.signal.aborted) setSnapshotError("ext.cameras.video." + videoFailure(error, "connection"));
     } finally {
-      setSnapshotBusy(false);
+      if (!controller.signal.aborted) setSnapshotBusy(false);
     }
   }
 
@@ -1217,7 +1251,7 @@ function CamerasSettingsPanelContent({
             {discoveryIssue && <div>{t(`ext.cameras.settings.suggestions.${discoveryIssue}`)}</div>}
             {discoveryResult && !discoveryBlocked && discoverySummary(discoveryResult, t)}
           </div>
-          {discoveryResult?.warnings?.length || discoveryResult?.targets?.length ? (
+          {(discoveryIssue !== "no_targets" && discoveryResult?.warnings?.length) || discoveryResult?.targets?.length ? (
             <details>
               <summary>{t("ext.cameras.video.searchDetails")}</summary>
               {discoveryResult.warnings?.map((warning, index) => (
@@ -1807,6 +1841,9 @@ function CamerasSettingsPanelContent({
                             <div><span className="label">{t("ext.cameras.settings.ingest.summary.centralizer", {}, "Centralizador efetivo")}</span><div>{ingestCentralizerLabel(activeSource, processingServers, t)}</div></div>
                             <div><span className="label">{t("ext.cameras.settings.ingest.summary.path", {}, "Caminho")}</span><div>{ingestPathLabel(activeSource, t)}</div></div>
                           </div>
+                          {sourceAddressForDisplay(activeSource.origin.rtsp_url || "") ? <div className="settingsStatusMuted" style={{ overflowWrap: "anywhere" }}>
+                            {t("ext.cameras.settings.ingest.configured_origin")}: {sourceAddressForDisplay(activeSource.origin.rtsp_url || "")}
+                          </div> : null}
                           {normalizeIngestConfig(activeSource.ingest).mode === "direct" ? (
                             <div className="settingsStatusMuted">
                               {t("ext.cameras.settings.ingest.direct_hint", {}, "Esta câmera pode receber uma conexão por fluxo consumidor.")}
@@ -2201,8 +2238,14 @@ function CamerasSettingsPanelContent({
       </div> : null}
 
       {activeCamera && onvifResourcesCameraId === activeCamera.id ? <CameraOnvifResourcesModal camera={activeCamera} open={true} t={t} onClose={() => setOnvifResourcesCameraId(null)} /> : null}
-      <SubModal open={snapshotOpen} closeLabel={t("core.actions.close")} title={t("ext.cameras.settings.snapshot", {}, "Snapshot")} onClose={() => setSnapshotOpen(false)}>
+      <SubModal open={snapshotOpen} closeLabel={t("core.actions.close")} title={t("ext.cameras.settings.snapshot", {}, "Snapshot")} onClose={closeSnapshot}>
         {snapshotError ? <div className="errorText" role="alert">{t(snapshotError)}</div> : null}
+        {snapshotDetails ? <div className="settingsStatusMuted" role="status" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
+          <p>{snapshotDetails.source}</p>
+          <p>{t("ext.cameras.settings.snapshot_age", { age: snapshotDetails.age === null ? t("ext.cameras.settings.snapshot_age_unknown") : `${(snapshotDetails.age + Math.max(0, snapshotNow - snapshotDetails.receivedAt) / 1000).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s` })}</p>
+          <p>{t(snapshotDetails.freshness === "verified" ? "ext.cameras.settings.snapshot_physical" : snapshotDetails.freshness === "decoder" ? "ext.cameras.settings.snapshot_decoder" : "ext.cameras.settings.snapshot_unverified")}</p>
+          <p>{t("ext.cameras.settings.snapshot_result_hint")}</p>
+        </div> : null}
         {snapshotUrl ? <img src={snapshotUrl} alt={t("ext.cameras.settings.snapshot", {}, "Snapshot")} style={{ width: "100%" }} /> : null}
         {!snapshotError && !snapshotUrl ? (
           <div className="cardBody" role="status">

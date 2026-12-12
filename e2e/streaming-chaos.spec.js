@@ -194,6 +194,21 @@ async function mockStreamingDashboard(page, scenario, transportPreference = "hls
     localStorage.setItem("toposync.streams.transport_preference.v1", JSON.stringify({ front: preference }));
   }, transportPreference);
 
+  const variant = { id: "main", label: "Main", role: "main", camera_source_id: "main", transmission_id: TRANSMISSION.id, enabled: true };
+  const view = {
+    id: "front", name: TRANSMISSION.name, owner_kind: "camera", camera_id: "cam_front", enabled: true,
+    defaults: { thumbnail_variant_id: variant.id, pip_variant_id: variant.id, large_variant_id: variant.id, fullscreen_variant_id: variant.id, ptz_variant_id: variant.id },
+    variants: [variant],
+  };
+  await page.route("**/api/streams/live-views", route => route.fulfill({ json: [view] }));
+  await page.route("**/api/streams/live-views/front/playback?*", route => {
+    const context = new URL(route.request().url()).searchParams.get("context");
+    return route.fulfill({ json: {
+      live_view: view, context, variant, camera_id: view.camera_id, camera_name: view.name, camera_source_id: "main",
+      camera_source_name: "Main", transmission: TRANSMISSION, urls: urlsPayload, runtime_health: healthPayload(scenario),
+      selected_output: urlsPayload.outputs.find(output => output.protocol === "hls"), blocking_errors: [], warnings: [],
+    } });
+  });
   await page.route(/\/api\/streams\/transmissions$/, async (route) => {
     await route.fulfill({ json: [TRANSMISSION] });
   });
@@ -257,7 +272,7 @@ async function mockStreamingDashboard(page, scenario, transportPreference = "hls
 test.describe("streaming dashboard chaos states", () => {
   for (const [scenario, expectedText] of [
     ["live", "Front Door"],
-    ["source_stale", "error (HLS)"],
+    ["source_stale", null],
     ["stale_hls", "hls_playlist_stale"],
     ["tail_unavailable", "hls_tail_unavailable"],
     ["publisher_down", "publisher_down"],
@@ -267,7 +282,11 @@ test.describe("streaming dashboard chaos states", () => {
       await page.goto("/");
 
       await expect(page.getByText("Front Door", { exact: true })).toBeVisible();
-      await expect(page.getByText(expectedText, { exact: false })).toBeVisible();
+      if (scenario === "source_stale") {
+        await expect(page.locator(".streamsPlaybackDot.is-error")).toBeVisible();
+      } else {
+        await expect(page.getByText(expectedText, { exact: false })).toBeVisible();
+      }
       await expect(page.getByLabel("Advanced stream settings")).toBeVisible();
       await expect(page.getByLabel("Stream transport")).toHaveCount(0);
 
@@ -281,7 +300,7 @@ test.describe("streaming dashboard chaos states", () => {
       await expect(page.getByText("Selected output", { exact: true })).toBeVisible();
       await expect(page.getByText("1280x720", { exact: false })).toBeVisible();
       if (scenario === "source_stale") {
-        await expect(page.getByText("source_stale", { exact: false })).toBeVisible();
+        await expect(page.getByText("source_stale", { exact: true }).first()).toBeVisible();
       }
     });
   }
@@ -293,7 +312,7 @@ test.describe("streaming dashboard chaos states", () => {
     await expect(page.getByText("webrtc_transport_error", { exact: false })).toHaveCount(0);
     await page.getByLabel("Advanced stream settings").evaluate((element) => element.click());
     await expect(page.getByText("Classification")).toBeVisible();
-    await expect(page.getByText("webrtc_transport_error", { exact: false })).toBeVisible();
+    await expect(page.getByText("webrtc_transport_error", { exact: true }).first()).toBeVisible();
   });
 
   test("desktop Auto keeps WebRTC first and falls back to HLS", async ({ page }) => {
@@ -335,7 +354,9 @@ test.describe("streaming dashboard chaos states", () => {
     expect(whepCalls).toHaveLength(0);
     await page.getByLabel("Advanced stream settings").click({ force: true });
     await expect(page.getByText("Auto -> HLS", { exact: false })).toBeVisible();
-    await expect(page.getByText("WebRTC/WHEP host is not covered", { exact: false })).toBeVisible();
+    await expect(page.getByText("WebRTC contract", { exact: true }).locator("..")).toContainText("not selected");
+    await page.getByLabel("Stream transport").selectOption("webrtc");
+    await expect(page.getByText(/WebRTC\/WHEP host is not covered/).first()).toBeVisible();
   });
 
   test("Auto uses HLS first for Home Assistant proxy access on desktop", async ({ page }) => {

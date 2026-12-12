@@ -127,3 +127,46 @@ Confirme que o pipeline lê a fonte de câmera pretendida e que
 
 Confira diagnósticos de runtime e ordem de providers. O pacote de GPU só ajuda
 quando driver, runtime, plataforma e provider do ONNX Runtime estão disponíveis.
+
+## Preparação e verificação de modelos {/* #model-preparation */}
+
+O catálogo distingue modelo declarado, artefato existente, artefato verificado e
+sessão carregada no runtime. `vision.models_installed` é um nome histórico para o
+catálogo declarado, não uma contagem de modelos verificados. Consulte separadamente
+`artifact_exists`, `validation.state` e `loaded_sessions`.
+
+Um modelo verificado passou pela conferência de hash disponível e pela abertura de
+sessão no runtime nativo. O recibo é reutilizado enquanto a identidade do artefato,
+o manifesto e o runtime permanecem iguais. Mudanças invalidam o recibo. O hash de
+uma exportação local registra proveniência; não significa comparação com um hash
+upstream quando ele não existe. Os providers de uma sessão carregada descrevem a
+sessão nativa viva, não comprovam execução de um kernel na GPU. Use o teste numérico
+explícito em Servidores de processamento para essa prova. Preparar um modelo nunca
+inicia um fluxo nem habilita identificação.
+
+Antes da preparação assistida, confira a origem e os termos upstream. O consentimento
+explícito continua obrigatório. A repetição usa o consentimento registrado no job
+com falha ou cancelado; importar configuração não autoriza baixar pesos.
+
+A preparação RF-DETR usa um ambiente Python separado e reutilizável. Por padrão,
+o preflight exige pelo menos 8 GiB livres para dependências e exportações temporárias.
+É uma margem mínima, não uma previsão universal de tamanho final. O tamanho ONNX é
+desconhecido antes da exportação; o tamanho do ambiente retido é medido após a instalação.
+O builder guarda o inventário resolvido de dependências, incluindo ferramentas de
+instalação, e o reutiliza ao recriar o ambiente. A proveniência preserva as versões
+resolvidas. Esse inventário descreve a receita daquele host; não certifica exportação
+em outra plataforma. A alternativa PyTorch somente CPU permanece desabilitada até
+haver exportação equivalente e comparação numérica.
+
+A preparação mostra etapa e tempo decorrido. Instalação de dependências e exportação
+silenciosa usam progresso indeterminado. Atividade só é informada quando há saída do
+processo ou bytes transferidos observados; silêncio não comprova travamento. Totais
+de bytes conhecidos usam progresso medido. Cancelar interrompe o job; uma repetição
+deliberada inicia outra tentativa sem ativar um fluxo.
+
+Em Servidores de processamento, **Limpar ambiente reutilizável** mostra o tamanho
+retido e pede confirmação. A ação remove somente o ambiente compartilhado RF-DETR.
+Artefatos prontos, logs, proveniência e requisitos resolvidos são preservados. A próxima
+preparação reinstala dependências. A limpeza é recusada enquanto um job usa o ambiente;
+jobs concorrentes aguardam o mesmo ambiente em vez de recriá-lo durante outra exportação.
+Saídas temporárias do job são removidas após registro bem-sucedido.

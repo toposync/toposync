@@ -1,20 +1,18 @@
 const { test, expect } = require("@playwright/test");
 
-const API = "http://127.0.0.1:8000";
-
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 async function currentCamerasSettings(request) {
-  const response = await request.get(`${API}/api/settings`);
+  const response = await request.get(`/api/settings`);
   expect(response.ok()).toBeTruthy();
   const settings = await response.json();
   return settings?.extensions?.["com.toposync.cameras"] || {};
 }
 
 async function patchCamerasSettings(request, settings) {
-  const response = await request.patch(`${API}/api/settings/extensions/com.toposync.cameras`, { data: settings });
+  const response = await request.patch(`/api/settings/extensions/com.toposync.cameras`, { data: settings });
   expect(response.ok()).toBeTruthy();
   return response;
 }
@@ -76,7 +74,7 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
       ],
     });
 
-    const createTransmission = await request.post(`${API}/api/streams/transmissions`, {
+    const createTransmission = await request.post(`/api/streams/transmissions`, {
       data: {
         name: streamName,
         enabled: true,
@@ -111,14 +109,16 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
     await page.getByRole("button", { name: new RegExp(`^${escapeRegExp(lowName)}\\b`) }).click();
     const ingestSelect = page.locator("label", { hasText: "Camera input" }).locator("..").locator("select");
     await expect(ingestSelect).toHaveValue("direct");
-    await expect(page.getByText("Direct connection", { exact: true })).toBeVisible();
-    await expect(page.getByText("This camera may receive one connection per consuming flow.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Configured URL", { exact: true })).toBeVisible();
+    await expect(page.getByText(/^Each consuming flow connects to this URL\./)).toBeVisible();
 
     await page.getByRole("button", { name: /^Streams\b/ }).click();
+    await page.getByRole("tab", { name: "Infrastructure", exact: true }).click();
     await expect(page.getByText("Camera ingest access", { exact: true })).toBeVisible();
     await expect(page.getByText(`ingest-${cameraId}-main`, { exact: true })).toBeVisible();
     await expect(page.getByText(`ingest-${cameraId}-sub`, { exact: true })).toHaveCount(0);
 
+    await page.getByRole("tab", { name: "Advanced", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^${escapeRegExp(streamName)}\\b`) }).click();
     await expect(page.getByText("Camera controls", { exact: true })).toBeVisible();
     const streamSourceSelect = page.locator("label", { hasText: "Camera source" }).locator("..").locator("select");
@@ -151,10 +151,10 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
     expect(wizardResult.camera_source_id).toBe("sub");
   } finally {
     if (createdPipelineName) {
-      await request.delete(`${API}/api/pipelines/${encodeURIComponent(createdPipelineName)}`).catch(() => {});
+      await request.delete(`/api/pipelines/${encodeURIComponent(createdPipelineName)}`).catch(() => {});
     }
     if (createdTransmissionId) {
-      await request.delete(`${API}/api/streams/transmissions/${encodeURIComponent(createdTransmissionId)}`).catch(() => {});
+      await request.delete(`/api/streams/transmissions/${encodeURIComponent(createdTransmissionId)}`).catch(() => {});
     }
     await patchCamerasSettings(request, previousCameras).catch(() => {});
   }

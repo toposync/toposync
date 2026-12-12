@@ -2,6 +2,14 @@
 
 This feature adds private visual evidence and a curated gallery to individual pipeline events. It is disabled by default. Installing a model does not enable recognition, and a successful inference does not establish identification accuracy.
 
+## Lighting conditions and saved calibrations
+
+The live camera pipeline receives images without a verified illumination mode per exposure. A profile trained only on daylight must remain available for manual curation until its operating conditions can be verified. Entering thresholds or selecting automatic confirmation alone leaves live visits available for identification, with no automatic name or suggested candidate.
+
+Select the lighting validation option (`calibrated_without_illumination_metadata: true`) only when the cited calibration covers the input actually delivered on the configured cameras, including unlabelled day/night transitions. This records an operator declaration. It cannot measure field accuracy. A saved policy with the field absent or false stays editable and abstains on this capture path. Confirmed human decisions and photos remain available. Previous recordings preserve their historical associations. Offline evaluation can measure candidate thresholds on its frozen inputs before making this declaration.
+
+Before a downgrade to a build that predates this setting, back up the gallery and configuration, disable recognition and remove its policies in the **new** build. Old builds reject the additional field and cannot enforce the lighting restriction. Restore the previous binary on an isolated copy first.
+
 ## Pipeline setup
 
 Place the operators after individual tracking, before grouping:
@@ -29,6 +37,8 @@ Keep spatial mapping and the original frame available before extraction. The cur
 
 Occurrence deduplication requires an event or group event with a subject identifier and a correlation renewed for each visit, as provided by the tracking/grouping operators. Its key includes the logical pipeline/node, source, camera, subject, correlation and configured dedupe template. Keep that template stable throughout the visit; the default uses the tracking subject identifier, never a recognized name. Missing occurrence fields fall back to the legacy behavior. Replays of a stored closed occurrence preserve its record, including trail/images and shutdown closure, even after restart. The UI broadcaster may still emit an update containing that unchanged closed record; this does not provide exactly-once delivery for other sinks or external actions. A custom producer that reuses all occurrence fields across visits cannot distinguish a new visit from replay.
 
+When branches share a visit, each resolver exposes automatic results only under its matching calibration. Replaying the same photo or closing the visit preserves the original record. Human identification remains visible to authorized callers after a calibration change. Internal pipeline consumers receive no candidate list; the authorized gallery handles suggestions.
+
 Without a calibrated policy, useful photos remain available for curation and the automatic decision reports `calibration_required`. The default configuration does not supply guessed thresholds. Policies belong in the resolver's advanced configuration, must identify the exact embedding space and species, and must be calibrated on independent sessions before enabling automatic decisions. Similarity is not a probability. Infrared or other unvalidated conditions require their own evaluation.
 
 ## Private remote stream
@@ -40,6 +50,10 @@ The private stream retains at most 64 MiB of serialized replay bodies, accepts a
 Reconnect within the same processing instance resumes the last contiguous sequence. Oversized events, an evicted replay range, an unexpected sequence or a changed processing instance suspend delivery with an explicit continuity error. The origin does not retry across an unknown gap or silently discard a lifecycle boundary. Inspect the processing diagnostics and retained visit history, then explicitly restart the affected origin pipeline after restoring the processing server. This starts a new stream; it cannot reconstruct events already lost at the remote server and is not exactly-once delivery for external actions. Notification occurrence deduplication remains a separate opt-in.
 
 ## Spatial inspection
+
+Recognition binds the crop to a camera, source, decoder generation, frame sequence and individual occurrence. An area, frame or region occurrence can carry that individual into a multi-camera activity. Before enrichment, the activity records which member produced its evidence. A mismatched member or capture yields no association in the gallery. In-flight evidence from an older extractor without the capture binding is discarded on this path. Existing gallery data remains readable.
+
+For a projected activity, the subject retains its mapping and the persisted contribution supplies the position, coordinate reference and mapping revision. The extractor checks that they agree for the same capture. Missing or conflicting geometry leaves the position unavailable. A valid crop can still be recognized when geometry is unavailable at capture.
 
 The extractor retains a bounded private snapshot of the individual world anchor and available mapping/capture provenance. It distinguishes decoder generations, rejects conflicting current projections or capture evidence, and degrades malformed optional data without discarding visual inference. The authorized observation context endpoint exposes this snapshot without embeddings; reference reconstruction preserves the original snapshot.
 
@@ -59,7 +73,13 @@ The manifests record immutable revisions, hashes, preprocessing and acquisition 
 
 CPU inference uses OpenCV for YuNet/SFace and ONNX Runtime for pets. The existing scheduler runs extraction in one spawned process per server, shared across its pipelines and configuration reloads. That process caches at most two extractor configurations. Images must be uint8, three-channel arrays of at most 12 million pixels before serialization and are checked again by the worker. An embedding space includes weights, preprocessing and face alignment/detector, so vectors of equal length are not necessarily comparable.
 
-Human reference eligibility checks exposure and sharpness on the aligned face as well as the initial person crop. A sharp body or background cannot qualify a blurred or badly exposed face. Such evidence retains a curatable photo with an explicit `blur` or `exposure` reason, without an embedding or reference eligibility. These screening checks do not establish recognition accuracy or a calibrated policy.
+Pet models can use quantized internal weights. The adapter sends a single RGB image as a float32 tensor and expects one float32 embedding of 512 components. An incompatible model leaves recognition unavailable and retains the crop for manual identification when possible. Such a crop cannot become a reference.
+
+Uniform or globally clipped person crops are rejected before face detection. For other crops, human reference eligibility checks exposure and sharpness on the aligned face. A sharp body or background cannot qualify a blurred or badly exposed face. Such evidence retains a curatable photo with an explicit `blur` or `exposure` reason, without an embedding or reference eligibility. These screening checks do not establish recognition accuracy or a calibrated policy.
+
+A tracked visit can close before the extractor obtains a usable photo. The recognition operator stores the last failure or insufficient-image diagnostic for that camera and visit, so the notification can explain the outcome after reopening. A later successful observation can still identify an open visit. These diagnostic-only records have a separate count limit equal to the observation budget and use the existing empty-visit retention period when automatic retention is enabled.
+
+When the extractor skips a frame to respect its sampling interval, a recent comparison with no match remains unknown for that interval, measured from the original evidence in media time. A skipped frame does not renew this window. Names and suggestions still expire according to the recognition policy. A recorded inference failure remains unavailable until another attempt supplies a new result.
 
 Extraction requests a two-second timeout by default (`inference_timeout_seconds` in advanced configuration). A timeout reports unavailable and keeps the concurrency slot occupied until the native call actually finishes, so later timed-out requests do not accumulate inferences. Native imports cannot hold the application's interpreter lock across this process boundary. If the worker dies, its broken executor is discarded and the next request creates another; the failed request is not replayed. A separate 30-second process deadline includes startup and native inference. It remains active after the caller times out and kills only that exclusive extraction process if work does not finish. Shutdown also stops this opted-in process. The next request may recreate it; repeated failures remain unavailable and are not retried automatically. The scheduler uses Python 3.14’s public `kill_workers()` where available and a localized compatibility path to the executor’s owned `multiprocessing.Process` handles on Python 3.11–3.13. The native-hang/deadline/next-worker tests were executed on macOS with Python 3.12. Standalone checks of the same scheduler also passed on installed Python 3.11 and 3.13, preserving another healthy pool and reaping owned workers. These checks do not validate all application dependencies on those versions; the Python 3.14 public path and other operating systems still require validation. See [Python process-pool documentation](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor.kill_workers).
 
@@ -67,15 +87,19 @@ A fresh macOS installation previously reproduced an 8.53-second event-loop gap d
 
 ## Curation and access
 
-Naming a visit, confirming an association and admitting a photo as a reference are separate actions. The reference checkbox is initially off. Only eligible, explicitly confirmed photos enter matching; repeated frames and automatic predictions never become independent confirmations by themselves.
+Dismissing a suggestion hides that profile for the visit. On later frames, automatic recognition still compares the remaining profile with all visual competitors, including dismissed ones. A new frame can identify the remaining profile when it clears the original score and margin requirements.
+
+An exact tie between the highest-scoring profiles requires human confirmation, even with a configured competitor margin of zero. Equally scored suggestions retain reference order (highest reference quality first, then observation identifier). If the previously recognized profile shares the lead on a later frame, the visit returns to suggestions until fresh evidence distinguishes it. A strong competing match that exceeds the previous profile still triggers the occurrence conflict rule.
+
+Naming a visit, confirming an association and admitting a photo as a reference are separate actions. In Reference photos, review the full retained crops and select each new reference individually. New references start unchecked. Only eligible, explicitly confirmed photos enter matching; repeated frames and automatic predictions never become independent confirmations by themselves.
 
 Group notifications show separate member photos. Select one person or pet before identifying or correcting; that action applies only to the selected occurrence. Group payloads retain occurrence links, never a shared recognized identity.
 
 Use the profile to rename, select photos, change their association, add or remove references, or merge identities. Merge and association corrections can be undone from recent changes; a later incompatible human edit produces a conflict rather than being overwritten. Deletion explicitly removes the identity, associated photos, embeddings and related undo history. Deletion cannot be undone through the gallery.
 
-Photo review is paginated. **Reload** starts a fresh view and clears selection. New observations do not silently shift an already loaded page. A curation revision invalidates old page cursors. A proposed cluster is only a review suggestion, and selecting a visible group applies to the photos actually shown in that selection.
+Photo review is paginated. **Reload** refreshes the current view and keeps selected photos that are still visible and authorized. Removed photos leave the selection. If access is denied, the photo list and selection are cleared. New observations do not silently shift an already loaded page. A curation revision invalidates old page cursors. A proposed cluster is only a review suggestion, and selecting a visible group applies to the photos actually shown in that selection.
 
-Gallery access requires the vision identity permission and access to all sources associated with the identity. Historical source scope persists after unassignment. Profiles with unknown provenance are restricted to the owner. Read-only users can inspect authorized photos; the server checks write permissions again for every operation. Notification cards request only their authorized current identity and suggestions; the full picker loads when identification is opened. Processing and generic notifications do not expose names, candidates or embedding vectors as ordinary payload fields.
+Gallery access requires the vision identity permission and access to all sources associated with the identity. Historical source scope persists after unassignment. Profiles with unknown provenance are restricted to the owner. Read-only users can inspect authorized photos; the server checks write permissions again for every operation. Notification cards request only their authorized current identity and suggestions; the full picker loads when identification is opened. The notification detail shows the authorized suggestions in matching order. Choose a photo and name to open the shared identification form. Saving confirms the reviewed photos. Reconfirming the same profile preserves its approved references. Select individual eligible photos to add them as references. Changing the selected profile clears the pending reference selection. Correcting a name removes its former reference association, and undo restores the previous approval. Changed visits or gallery revisions require a fresh review. Returning to the notification rechecks access before showing the previous name and photos. Processing and generic notifications do not expose names, candidates or embedding vectors as ordinary payload fields.
 
 ## Storage, backup and recovery
 
@@ -153,7 +177,7 @@ Use the [offline evaluation protocol](IDENTITY_EVALUATION.md) to validate a froz
 
 ## Paired development packages
 
-This development snapshot uses core and vision version `0.9.0.dev0`; it is not a published stable release. Vision requires core `>=0.9.0.dev0` both in wheel metadata and its extension manifest. The existing installer pins the running core during extension resolution, so installing this vision package on an older core is rejected before replacement. The extension manager also rejects an incompatible core before setup. Upgrade the paired core package before enabling this vision version; a wheel built from the older `0.8.0` core does not implement private artifacts or the bounded process executor used here.
+Core and vision use version `0.9.0` in this release. Vision requires core `>=0.9.0` both in wheel metadata and its extension manifest. The existing installer pins the running core during extension resolution, so installing this vision package on an older core is rejected before replacement. The extension manager also rejects an incompatible core before setup. Upgrade the paired core package before enabling this vision version; a wheel built from the older `0.8.0` core does not implement private artifacts or the bounded process executor used here.
 
 
 ## Authorized identity selection for history
@@ -209,3 +233,9 @@ notification permissions on every call. Its private scope and occurrence keys
 are not model context or public notification fields. Consumers must revalidate
 after generation before returning evidence; the service does not certify model
 accuracy or authorize device actions.
+
+### Camera scope and replay compatibility
+
+Automatic names in activity history follow the objective’s current camera scope for each participant. For an image region or a physical area, the recorder also saves a fingerprint of the configured place. A visit recorded without that fingerprint remains available for manual review when the current objective is limited to a region or area. A confirmed human name still follows the gallery's read permissions.
+
+When the decoder identifies a frame by instance, generation and sequence, replay uses that identity even if the timestamp or parent packet changes. On upgrade the gallery indexes existing observations while retaining their original photo IDs, references and undo history. Previously erased legacy records contain only an opaque key. The gallery can still block their original replay key, but cannot reconstruct frame metadata that was erased before upgrade.

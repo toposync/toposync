@@ -60,6 +60,7 @@ from ..source_health import get_global_source_health_store, source_health_source
 from ..observation_window import get_global_observation_window_store
 from ..onvif import OnvifClient, OnvifError, OnvifProfile
 from ..settings import (
+    camera_source_has_ptz,
     get_camera_device,
     get_camera_onvif_credentials,
     get_camera_source,
@@ -1661,6 +1662,7 @@ class CameraSourceRuntime(SourceOperatorRuntime):
         self._last_wait_log_monotonic = 0.0
         self._source_health_id = ""
         self._ptz_guard_required: bool | None = None
+        self._source_has_ptz = False
         self._ptz_device_id = ""
         self._ptz_settings_refresh_after_monotonic = 0.0
         self._ptz_settings_refresh_interval_s = 5.0
@@ -1733,6 +1735,8 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 extensions.get("com.toposync.cameras", {}) if isinstance(extensions, dict) else {}
             )
             camera = _raw_camera_device(extension_settings, camera_id=camera_id)
+            source = get_camera_source(camera, source_id=self._source_id or self._config.source_id, kind="video")
+            self._source_has_ptz = camera_source_has_ptz(source)
             guard_required = _camera_ptz_capability_confirmed(camera)
             self._ptz_guard_required = guard_required
             self._ptz_device_id = camera_id if guard_required else ""
@@ -2043,6 +2047,9 @@ class CameraSourceRuntime(SourceOperatorRuntime):
         capture_metrics = dict(capture_frame.metrics)
         from toposync.runtime.pipelines.image_geometry import image_geometry
 
+        media = build_media_descriptor(modality="video", ts=float(frame_ts), width=width, height=height)
+        if getattr(capture_frame, "host_observation_time", False):
+            media["time_reference"] = {"kind": "host_observation"}
         frame_artifacts = {
             MAIN_ARTIFACT_NAME: Artifact(
                 name=MAIN_ARTIFACT_NAME,
@@ -2072,12 +2079,7 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                     transport=self._transport or "rtsp",
                     clock_domain=self._clock_domain or "",
                 ),
-                "media": build_media_descriptor(
-                    modality="video",
-                    ts=float(frame_ts),
-                    width=width,
-                    height=height,
-                ),
+                "media": media,
                 "frame_ts": float(frame_ts),
                 "camera_id": self._camera_id or None,
                 "camera_name": self._camera_name or None,
@@ -2100,6 +2102,7 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 "capture_backend": str(capture_metrics.get("backend") or ""),
                 "source_status": str(capture_metrics.get("source_status") or ""),
                 "visual_observation_retained": self._visual_observation_retained(),
+                "ptz_view_requires_qualification": self._source_has_ptz,
                 **({"onvif_gate_open": self._gate_open or time.monotonic() < self._gate_observation_until,
                     "onvif_signal_open": self._gate_open,
                     "onvif_observation_retained": not self._gate_open and time.monotonic() < self._gate_observation_until}
@@ -3828,7 +3831,10 @@ def register_camera_pipeline_operators(registry: OperatorRegistry) -> None:
         owner="com.toposync.cameras",
         runtime_factory=lambda config, deps: MotionSampleBgRuntime(config, deps),
     )
+    from ..line_crossing import register_line_crossing_operator
+
     register_camera_postprocess_operators(registry)
+    register_line_crossing_operator(registry)
 
 
 def _default_yolo_backend_factory(config: YoloBackendConfig) -> YoloBackend:

@@ -209,6 +209,37 @@ def test_review_checks_effective_models_once_per_server_and_allows_paused_save(r
     assert checks == ["checked"]
 
 
+def test_review_and_manual_flow_keep_managed_activity_running(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+    from test_automatic_api import register_capability
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        register_capability(client, [])
+        controller = client.app.state.automatic
+        configured = {"id": "garage", "name": "Garage", "capability": "test.presence",
+                      "scope": {"kind": "camera", "camera_ids": ["fixture"], "composition_id": "ground"}}
+        managed = {**configured, "id": "managed_wall", "name": "Wall"}
+        controller.services.register("automatic.managed.fixture", lambda **_: [
+            {"id": managed["id"], "name": managed["name"], "intent": managed}
+        ])
+        body = {"expected_revision": 0, "configuration": {"enabled": True, "intents": [configured]}}
+        review = client.post("/api/automatic/preview", json=body).json()
+        assert review["activities"]["garage"]["issues"] == []
+        assert review["activities"]["managed_wall"]["issues"] == []
+        saved = client.put("/api/automatic", json=body).json()
+        assert saved["managed"][0]["state"] == "waiting"
+        assert "issues" not in saved["activities"]["managed_wall"]
+        lease = controller.leases["managed_wall"]
+        for _ in range(2):
+            response = client.post("/api/automatic/garage/flow", json={
+                "expected_revision": saved["configuration"]["revision"],
+            })
+            assert response.status_code == 200, response.text
+            assert controller.leases["managed_wall"] == lease
+            assert lease in controller.demands.demands
+
+
 def test_activation_rechecks_removed_model_and_status_and_pause_do_not_retry(review_client):
     client, artifact, checks = review_client
     body = {"expected_revision": 0, "configuration": {"enabled": True, "intents": [
@@ -336,6 +367,29 @@ def test_real_observation_graphs_compile_without_capture_or_inference(capability
     )
 
 
+@pytest.mark.parametrize("estimate_hands", [False, True])
+def test_gesture_plan_delivers_each_sampled_person_with_rounded_media_timestamps(estimate_hands):
+    from test_vision_track_events import _packet, _track
+    from toposync_ext_vision.pipelines.schemas import VisionTrackConfig
+    from toposync_ext_vision.processing.tasks.event_assembler import TrackEventAssembler
+
+    value = intent("vision.gestures", resource_parameters={"estimate_hands": estimate_hands})
+    graph = plan_observation(intent=value, configuration=configuration())["graph"]
+    config = {node["operator"]: node["config"] for node in graph["nodes"]}
+    assembler = TrackEventAssembler(VisionTrackConfig.model_validate(config["vision.track"]))
+    rate = config["camera.source"]["fps"]
+    # Camera timestamps are in milliseconds and one frame arrives 1 ms early.
+    times = [round(17 + index / rate, 3) for index in range(6)]
+    times[1] -= .001
+    delivered = {"person": [], "car": []}
+    for timestamp in times:
+        packet = _packet(timestamp, [_track("one"), _track("two", label="car")])
+        for event in asyncio.run(assembler.process_packet(packet, None)):
+            delivered[event.payload["subject"]["category"]].append(timestamp)
+    assert delivered["person"] == times
+    assert times[0] in delivered["car"] and times[1] not in delivered["car"]
+
+
 def test_recognition_refinement_reuses_policy_contract_without_changing_duration():
     from test_identity_store import policy
     from toposync.runtime.services import ServiceRegistry
@@ -397,18 +451,37 @@ def test_detail_catalog_and_parameters_preserve_duration_scope_and_consequence(m
     assert fields[0]["type"] == "select" and fields[0]["required"]
     assert fields[0]["choices"] == [{"value": "fixture_" + task, "title": {"en": "Fixture " + task}}]
     assert fields[1]["name"] == limit and fields[1]["step"] == 1
+    parameters = {"model_id": "fixture_" + task, limit: 3}
+    hand_fields = [field for field in fields if field["name"] == "estimate_hands"]
+    if capability == "vision.gestures":
+        hand_field, = hand_fields
+        assert hand_field["type"] == "boolean" and hand_field["default"] is False
+        parameters["estimate_hands"] = True
+    else:
+        assert not hand_fields
     original = intent(capability, minimum_duration_seconds=27)
     refined = original.model_copy(update={"condition": {
-        **original.condition, "resource_parameters": {"model_id": "fixture_" + task, limit: 3},
+        **original.condition, "resource_parameters": parameters,
     }})
     before = plan_observation(intent=original, configuration=configuration())["graph"]
     after = plan_observation(intent=refined, configuration=configuration())["graph"]
     changed = [node["id"] for node, other in zip(before["nodes"], after["nodes"], strict=True) if node != other]
     detail_id = "detail" if task == "segmentation" else "camera_0_detail"
-    assert changed == [detail_id]
+    if capability == "vision.gestures":
+        assert changed == ["camera_0_source", detail_id, "camera_0_track"]
+        for graph, rate in ((before, 4), (after, 12)):
+            config = {node["operator"]: node["config"] for node in graph["nodes"]}
+            assert config["camera.source"]["fps"] == rate
+            assert config["vision.track"]["default_interval_seconds"] == 1 / rate
+    else:
+        assert changed == [detail_id]
     detail = next(node for node in after["nodes"] if node["id"] == detail_id)
     assert detail["config"]["model_id"] == "fixture_" + task
     assert detail["config"][limit] == 3
+    if capability == "vision.gestures":
+        initial = next(node for node in before["nodes"] if node["id"] == detail_id)
+        assert initial["config"].get("estimate_hands", False) is False
+        assert detail["config"]["estimate_hands"] is True
     assert refined.scope == original.scope and refined.consequence == original.consequence
     assert refined.consents == original.consents == []
     assert refined.condition["minimum_duration_seconds"] == 27
@@ -811,14 +884,20 @@ def test_automatic_area_target_keeps_identity_and_exposes_only_the_composition_l
         ground["meta"] = {"private": "internal data"}
         ground["elements"] = [configuration().compositions[0].elements[0].model_dump(mode="json")]
         client.put("/api/composition", json=ground).raise_for_status()
-        target, = client.get("/api/automatic").json()["targets"]
+        snapshot = client.get("/api/automatic").json()
+        target, = snapshot["targets"]
         assert target["id"] == "area:ground:garage" and target["name"] == "Térreo · Garage"
         assert target["composition"] == {"name": "Térreo", "default_name_key": "ground"}
+        rule, = snapshot["managed"]
+        assert rule["composition"] == target["composition"]
+        assert rule["camera_name"] == "" and "internal data" not in str(rule)
         assert target["area_name"] == "Garage"
         assert "internal data" not in str(target)
         client.patch("/api/compositions/ground", json={"name": "Térreo"}).raise_for_status()
-        renamed, = client.get("/api/automatic").json()["targets"]
+        snapshot = client.get("/api/automatic").json()
+        renamed, = snapshot["targets"]
         assert renamed == {**target, "composition": {"name": "Térreo"}}
+        assert snapshot["managed"][0]["composition"] == renamed["composition"]
 
 
 def test_physical_area_accepts_current_panorama_references_and_rechecks_their_revision():

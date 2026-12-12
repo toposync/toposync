@@ -193,6 +193,7 @@ class _EventState:
     label: str
     opened: bool = False
     active_tracklet_id: str | None = None
+    observation_index: int = 0
     tracklet_ids: set[str] = field(default_factory=set)
     last_seen_monotonic: float = 0.0
     last_seen_packet_ts: float | None = None
@@ -355,22 +356,6 @@ class TrackEventAssembler:
             return max(0.0, float(packet_ts) - float(state.last_seen_packet_ts))
         return max(0.0, now_monotonic - float(state.last_seen_monotonic))
 
-    def _emit_age_seconds(
-        self,
-        state: _EventState,
-        *,
-        now_monotonic: float,
-        packet_ts: float | None,
-    ) -> float:
-        if (
-            packet_ts is not None
-            and state.last_emit_packet_ts is not None
-            and math.isfinite(float(packet_ts))
-            and math.isfinite(float(state.last_emit_packet_ts))
-        ):
-            return max(0.0, float(packet_ts) - float(state.last_emit_packet_ts))
-        return max(0.0, now_monotonic - float(state.last_emit_monotonic))
-
     def _match_score(
         self,
         state: _EventState,
@@ -524,6 +509,9 @@ class TrackEventAssembler:
             previous_key = self._tracklet_key(state.source_stream_id, state.active_tracklet_id)
             if self._event_id_by_tracklet_key.get(previous_key) == state.event_id:
                 self._event_id_by_tracklet_key.pop(previous_key, None)
+        # Count every observed measurement, even when publication cadence skips it.
+        # A lost or replaced tracklet leaves a gap for consumers of short trajectories.
+        state.observation_index += 1 if state.active_tracklet_id == track.tracklet_id else 2
         state.label = track.label
         state.active_tracklet_id = track.tracklet_id
         state.tracklet_ids.add(track.tracklet_id)
@@ -609,6 +597,11 @@ class TrackEventAssembler:
                     and pose.get("tracking_id") == object_data.get("tracking_id")
                     and pose.get("source_stream_id") == state.source_stream_id
                     and pose.get("camera_id") == object_data.get("camera_id")
+                    and pose.get("actor_subject_id") in (None, state.event_id)
+                    and (
+                        not isinstance(pose.get("metadata"), dict)
+                        or pose["metadata"].get("actor_subject_id") in (None, state.event_id)
+                    )
                 ]
                 if lifecycle != Lifecycle.CLOSE and isinstance(raw_poses, list)
                 else []
@@ -654,6 +647,7 @@ class TrackEventAssembler:
                 "subject": subject,
                 "identity_id": None,
                 "tracklet_id": object_data.get("tracklet_id"),
+                "track_observation_index": state.observation_index,
                 "tracklet_ids": sorted(state.tracklet_ids),
                 "raw_tracking_id": object_data.get("raw_tracking_id"),
                 "tracker_track_id": object_data.get("tracker_track_id"),
@@ -739,14 +733,17 @@ class TrackEventAssembler:
         interval_seconds = self._category_interval_seconds(state.label)
         if interval_seconds <= 0.0:
             return True
-        return (
-            self._emit_age_seconds(
-                state,
-                now_monotonic=now_monotonic,
-                packet_ts=packet_ts,
-            )
-            >= interval_seconds
-        )
+        now, last = now_monotonic, state.last_emit_monotonic
+        if (
+            packet_ts is not None
+            and state.last_emit_packet_ts is not None
+            and math.isfinite(packet_ts)
+            and math.isfinite(state.last_emit_packet_ts)
+        ):
+            now, last = packet_ts, state.last_emit_packet_ts
+        # Equally spaced media timestamps can round to opposite sides of a tick.
+        elapsed = now - last
+        return elapsed > 0 and elapsed + max(math.ulp(now), math.ulp(last)) >= interval_seconds
 
     def _mark_emitted(
         self,
@@ -776,7 +773,11 @@ class TrackEventAssembler:
                 packet.stream_id,
             }:
                 continue
-            if state.active_tracklet_id and state.active_tracklet_id not in current_tracklet_ids:
+            # Polling an idle queue is not a new processed camera observation. Neither
+            # an idle poll nor an old frame can establish that the subject disappeared.
+            if (state.active_tracklet_id and state.active_tracklet_id not in current_tracklet_ids
+                    and packet_ts is not None
+                    and (state.last_seen_packet_ts is None or packet_ts > state.last_seen_packet_ts)):
                 state.active_tracklet_id = None
             age_seconds = self._age_seconds(
                 state,

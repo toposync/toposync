@@ -20,6 +20,7 @@ from toposync_ext_streaming.api.routes import create_streaming_router
 from toposync_ext_streaming.streaming.engine_manager import MediaMtxEngineManager
 from toposync_ext_streaming.streaming.publisher_manager import PublisherManager
 from toposync_ext_streaming.streaming.runtime_state import TransmissionRuntimeState
+from test_streaming_models import _RunningEngineManagerStub
 
 
 def _camera_source(
@@ -298,6 +299,7 @@ def test_generate_camera_live_view_uses_sub_for_thumbnail_and_main_for_large(tmp
 
 def test_camera_source_publication_can_enable_webrtc_explicitly(tmp_path: Path) -> None:
     client = _create_client(tmp_path)
+    client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
 
     res = client.put(
         "/api/streams/publications/camera-sources/front/main",
@@ -347,6 +349,7 @@ def test_camera_live_playback_resolves_context_to_selected_source_and_output(tmp
 
 def test_playback_plan_keeps_webrtc_contextual_for_web_dashboard(tmp_path: Path) -> None:
     client = _create_client(tmp_path)
+    client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
     generated = client.post("/api/streams/camera-live-views/generate", json={"camera_id": "front"}).json()
     live_view = generated["camera_live_views"][0]
     main_variant = next(item for item in live_view["variants"] if item["role"] == "main")

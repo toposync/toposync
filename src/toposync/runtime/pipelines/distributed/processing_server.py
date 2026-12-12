@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from starlette.responses import Response, StreamingResponse
 
+from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager
 from toposync.runtime.config_store import AppSettings, ConfigStore, Pipeline, UserDataPaths
 from toposync.runtime.event_bus import EventBus
@@ -36,7 +37,7 @@ from ..telemetry import (
     create_default_pipeline_telemetry_disk_checkpoint,
     create_default_pipeline_telemetry_store,
 )
-from .plan import build_distributed_graphs, required_transport_capabilities
+from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .stream_contract import (
     PRIVATE_EVENT_MAX_BYTES, PRIVATE_REPLAY_MAX_BYTES, PRIVATE_STREAM_CAPABILITY,
     PRIVATE_STREAM_MAX_CONNECTIONS, ProcessingContinuityError,
@@ -45,6 +46,13 @@ from .transport import PROCESSING_READY_EVENT_TYPE
 
 
 logger = logging.getLogger("toposync.processing")
+
+
+class ProcessingEventBroadcaster(EventBroadcaster):
+    @classmethod
+    def _bounded_event(cls, event: dict[str, Any]) -> dict[str, Any]:
+        # Processing uses its own artifact limits and cannot consume a notification resync.
+        return event
 
 
 def _env_float(name: str, default: float) -> float:
@@ -70,9 +78,14 @@ def _env_int(name: str, default: int, *, min_value: int, max_value: int) -> int:
 
 
 class ProcessingConfig(BaseModel):
+    required_operator_configs: dict[str, str] = Field(default_factory=dict, max_length=256)
     required_capabilities: list[str] = Field(default_factory=list, max_length=16)
     pipelines: list[Pipeline] = Field(default_factory=list)
     settings: AppSettings | None = None
+
+
+class ProcessingConfigRelease(BaseModel):
+    stream_instance_id: str = Field(min_length=1, max_length=64)
 
 
 class ProcessingAck(BaseModel):
@@ -171,6 +184,17 @@ class ProcessingVisionModelInstallRequest(BaseModel):
     requested_by: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProcessingVisionBuilderCleanupRequest(BaseModel):
+    model_id: str
+    acknowledge_cleanup: bool = False
+
+
+class ProcessingVisionRuntimeProbeRequest(BaseModel):
+    provider: Literal[
+        "CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"
+    ] = "CPUExecutionProvider"
+
+
 @dataclass(slots=True)
 class _ActiveBundle:
     runtime: PipelineBundleRuntime
@@ -196,7 +220,7 @@ class ProcessingServerRuntime:
         self._execution_scheduler = ExecutionScheduler()
         self._pipeline_telemetry_store = pipeline_telemetry_store
         self._snapshot_store = PipelineStepSnapshotStore(files_dir=config_store.paths.files_dir)
-        self.broadcaster = EventBroadcaster(max_queue_size=500)
+        self.broadcaster = ProcessingEventBroadcaster(max_queue_size=500)
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=max(200, int(max_recent_events)))
         self._replay_events: deque[dict[str, Any]] = deque(maxlen=max(50, int(max_replay_events)))
         self._event_seq = 0
@@ -311,6 +335,13 @@ class ProcessingServerRuntime:
                 await self._config_store.replace_settings(parsed.settings)
             desired = [p for p in parsed.pipelines if getattr(p, "enabled", True) is not False]
             await self._reconcile(desired)
+
+    async def release_config(self, stream_instance_id: str) -> bool:
+        async with self._config_lock:
+            if stream_instance_id != self._stream_instance_id:
+                return False
+            await self._reconcile([])
+            return True
 
     async def _reconcile(self, desired: list[Pipeline]) -> None:
         active = self._active
@@ -668,15 +699,20 @@ def create_processing_app() -> FastAPI:
 
     @app.on_event("shutdown")
     async def _shutdown() -> None:
-        await runtime.stop()
-        if telemetry_checkpoint is not None:
-            try:
-                await telemetry_checkpoint.close()
-            except Exception:
-                pass
+        try:
+            await runtime.stop()
+        finally:
+            await run_extension_shutdown_callbacks(app)
+            if telemetry_checkpoint is not None:
+                try:
+                    await telemetry_checkpoint.close()
+                except Exception:
+                    pass
 
     @app.post("/api/processing/config")
     async def set_processing_config(body: ProcessingConfig) -> dict[str, Any]:
+        if required_operator_configs(body.pipelines, operator_registry) != body.required_operator_configs:
+            raise HTTPException(status_code=409, detail="Processing operator configuration is incompatible")
         required = required_transport_capabilities(body.pipelines, operator_registry)
         if "private_artifacts_v1" in required:
             required.add(PRIVATE_STREAM_CAPABILITY)
@@ -694,9 +730,16 @@ def create_processing_app() -> FastAPI:
         await runtime.apply_config(body.model_dump(mode="json"))
         return {"ok": True, "stream_instance_id": runtime._stream_instance_id}
 
+    @app.post("/api/processing/config/release")
+    async def release_processing_config(body: ProcessingConfigRelease) -> dict[str, bool]:
+        if not await runtime.release_config(body.stream_instance_id):
+            raise HTTPException(status_code=409, detail="Processing configuration instance changed")
+        return {"ok": True}
+
     @app.get("/api/processing/status")
     async def get_processing_status() -> dict[str, Any]:
         status = runtime.status()
+        status["operator_config_signatures"] = operator_registry.remote_config_signatures()
         status["transport_capabilities"] = (
             ["private_artifacts_v1", PRIVATE_STREAM_CAPABILITY]
             if _processing_basic_auth() and all(_processing_basic_auth())
@@ -986,6 +1029,48 @@ def create_processing_app() -> FastAPI:
             )
         except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return dict(result or {})
+
+    @app.post("/api/processing/vision/models/builder/cleanup")
+    async def cleanup_processing_vision_builder(
+        body: ProcessingVisionBuilderCleanupRequest,
+    ) -> dict[str, Any]:
+        if _processing_basic_auth() is None:
+            raise HTTPException(status_code=403, detail="Builder cleanup requires processing authentication")
+        if not body.acknowledge_cleanup:
+            raise HTTPException(status_code=400, detail="Builder cleanup requires confirmation")
+        try:
+            result = await services.call(
+                "vision.model_install.cleanup_builder",
+                **body.model_dump(),
+                data_dir=config_store.paths.data_dir,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=500, detail="Vision install service unavailable") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return dict(result or {})
+
+    @app.post("/api/processing/vision/runtime/probe")
+    async def probe_processing_vision_runtime(
+        body: ProcessingVisionRuntimeProbeRequest,
+    ) -> dict[str, Any]:
+        if _processing_basic_auth() is None:
+            raise HTTPException(status_code=403, detail="Runtime probe requires processing authentication")
+        try:
+            result = await services.call(
+                "vision.runtime.probe",
+                provider=body.provider,
+                data_dir=config_store.paths.data_dir,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=500, detail="Vision runtime service unavailable") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return dict(result or {})
 
     @app.post("/api/processing/vision/models/{model_id}/install")

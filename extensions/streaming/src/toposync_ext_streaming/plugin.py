@@ -33,7 +33,7 @@ from .streaming.distributed_sync import DistributedSettingsSync
 from .streaming.engine_manager import MediaMtxEngineManager
 from .streaming.go2rtc_manager import Go2RtcSidecarManager
 from .streaming.ingest_auth import CameraIngestCredentialStore
-from .streaming.ingest_resolver import CameraIngestResolver
+from .streaming.ingest_resolver import CameraIngestResolver, configured_ingest_blocker
 from .streaming.jsmpeg_manager import JsmpegSessionManager
 from .streaming.mediamtx_config import MediaMTXPathAuth
 from .streaming.playback_events import PlaybackEventStore
@@ -178,6 +178,7 @@ class StreamingExtension(BaseExtension):
                     quality_profile_id=quality_profile_id,
                 )
 
+            services.register("streaming.ingest.config_blocker", configured_ingest_blocker)
             services.register("streaming.ingest.resolve_camera_source", _resolve_camera_ingest_source)
             services.register("streaming.ingest.resolve_rtsp_url", _resolve_camera_ingest_rtsp_url)
             services.register("streaming.demand.snapshot", _streaming_demand_snapshot)

@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 import pytest
 
 from toposync.app import create_app
-from toposync.runtime.pipelines.execution import SourceOperatorRuntime
 from toposync.extensions.manifest import ExtensionManifest
+from toposync.runtime.pipelines import SourceOperatorRuntime
 import toposync.extensions.manager as ext_manager_mod
 
 
@@ -26,9 +26,9 @@ class _OperatorConfig(BaseModel):
     fps: int = Field(default=5, ge=1, le=60)
 
 
-class _IdleSource(SourceOperatorRuntime):
-    async def produce(self, context):
-        return None
+class _CameraSourceRuntime(SourceOperatorRuntime):
+    async def run(self, context):
+        await context.cancel_event.wait()
 
 
 class _PipelineExtension:
@@ -44,7 +44,6 @@ class _PipelineExtension:
             "pipelines.register_operator",
             operator_id="test.camera_source",
             config_model=_OperatorConfig,
-            runtime_factory=lambda config, dependencies: _IdleSource(),
             inputs=[],
             outputs=[{"name": "out"}],
             capabilities=["source"],
@@ -60,6 +59,7 @@ class _PipelineExtension:
             ],
             telemetry_metrics=[{"id": "example.external", "label": "External score"}],
             owner="com.test.pipeline_ext",
+            runtime_factory=lambda *_: _CameraSourceRuntime(),
         )
 
 

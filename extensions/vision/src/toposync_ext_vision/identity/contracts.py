@@ -5,7 +5,7 @@ import json
 import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 Species = Literal["person", "cat", "dog"]
 RecognitionStatus = Literal[
@@ -103,18 +103,25 @@ class IdentityEvidence(BaseModel):
             raise ValueError("only real usable embeddings can become references")
         return self
 
-    def observation_id(self, scope: str) -> str:
-        # O mesmo quadro/indivíduo em dois ramos tem a mesma procedência.
+    def observation_id(self, scope: str, *, legacy: bool = False) -> str:
+        capture = self.capture_id
+        frame = self.spatial_context
+        if (not legacy and frame and frame.capture_instance and frame.capture_generation is not None
+                and frame.capture_sequence is not None):
+            capture = [self.camera_id, frame.capture_instance, frame.capture_generation, frame.capture_sequence]
         key = [
             scope,
             self.source_id,
-            self.capture_id,
+            capture,
             self.occurrence_id,
             self.species,
             self.embedding_space,
             self.region,
         ]
         return hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+
+
+MAX_SAMPLING_INTERVAL_SECONDS = 60
 
 
 class RecognitionDecision(BaseModel):
@@ -133,11 +140,36 @@ class RecognitionDecision(BaseModel):
     evidence_at: float = Field(default=0.0, allow_inf_nan=False)
     policy_fingerprint: str = Field(default="", max_length=64)
 
+    @model_validator(mode="before")
+    @classmethod
+    def discard_candidates_after_human_decision(cls, values):
+        if isinstance(values, dict) and values.get("provenance") == "human" and values.get("candidate_ids"):
+            return {**values, "candidate_ids": ()}
+        return values
+
     @model_validator(mode="after")
     def accepted_identity_only(self):
         if (self.status == "recognized") != (self.identity_id is not None):
             raise ValueError("only recognized decisions carry an accepted identity")
         return self
+
+    def for_new_frame(self) -> RecognitionDecision:
+        """A human decision scoped to retained photos cannot name a subsequent frame."""
+        if self.provenance == "human" and self.reason == "confirmed_photos":
+            return self.model_copy(update={"status": "unknown", "identity_id": None, "reason": "partially_reviewed"})
+        return self
+
+    def for_policy(self, fingerprint: str) -> RecognitionDecision:
+        """Project a shared visit into the requesting branch without changing history."""
+        if self.provenance == "human" or not (self.identity_id or self.candidate_ids):
+            return self
+        if fingerprint and self.policy_fingerprint == fingerprint:
+            return self
+        return self.model_copy(update={
+            "identity_id": None, "candidate_ids": (), "provenance": "none",
+            "status": "unavailable" if not fingerprint else "unobservable",
+            "reason": "calibration_required" if not fingerprint else "recognition_policy_changed",
+        })
 
     def packet_summary(self) -> dict:
         # Nomes, candidatos e biometria são consultados pela API autorizada.
@@ -157,13 +189,18 @@ class RecognitionPolicy(BaseModel):
     competitor_margin: float = Field(ge=0, le=2, allow_inf_nan=False)
     clustering_similarity: float = Field(ge=-1, le=1, allow_inf_nan=False)
     calibration_revision: str = Field(min_length=1, max_length=512)
+    calibrated_without_illumination_metadata: StrictBool = False
     automatic_enabled: bool = False
     continuity_seconds: float = Field(default=10, ge=0, le=60, allow_inf_nan=False)
 
     def fingerprint(self) -> str:
+        fields = self.model_dump()
+        if not self.calibrated_without_illumination_metadata:
+            # Preserve the fingerprint of frozen protocols created before lighting was declared.
+            del fields["calibrated_without_illumination_metadata"]
         return hashlib.sha256(
             json.dumps(
-                self.model_dump(), sort_keys=True, separators=(",", ":"), allow_nan=False
+                fields, sort_keys=True, separators=(",", ":"), allow_nan=False
             ).encode()
         ).hexdigest()
 

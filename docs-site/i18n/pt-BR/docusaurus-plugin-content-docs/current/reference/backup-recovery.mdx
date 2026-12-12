@@ -1,0 +1,94 @@
+---
+title: Backup, migração e recuperação
+description: "Preserve os dados completos do Toposync, confira montagens Docker e ensaie a recuperação isoladamente."
+sidebar_position: 4
+---
+
+# Backup, migração e recuperação
+
+A cópia integral é privada: inclui autenticação, credenciais e outros dados sensíveis. Restrinja o acesso. Um pacote seletivo de composição não substitui um backup integral.
+
+## Defina a cobertura da recuperação
+
+| Conjunto | Preserve ou registre explicitamente como externo ao backup |
+| --- | --- |
+| Home Assistant | Backup próprio, banco histórico, complementos e chave de recuperação quando configurada. Confira o conteúdo selecionado no backup. |
+| Complementos locais | Fontes e configurações necessárias para reconstruir o que não estiver incluído no backup Home Assistant. |
+| Toposync | Diretório de dados efetivo inteiro: `config.json`, autenticação, arquivos, bancos de notificações e pipelines, estado persistido de runtime e dados de extensões. |
+| Visão | Manifests, proveniência, termos aceitos e artefatos necessários. Registre o que pode ser baixado/construído novamente e o que precisa ser copiado. |
+| Composições e câmeras | Elementos, planta/fundo, panoramas, registros de mapeamento, calibrações, referências e identidades originais. |
+| Dependências externas | Outros volumes, servidores de processamento, retransmissores, segredos e configurações fora do Toposync/HA. Faça backup separado. |
+
+Inventarie as extensões instaladas e seus diretórios adicionais. Não reduza o backup a uma lista fixa de bancos. `runtime/cameras/` contém panoramas e referências persistidos; `runtime/` não é inteiramente cache descartável. Arquivos já ausentes na origem não serão recuperados por este procedimento. Uma calibração copiada não certifica a posição física atual da câmera.
+
+Guarde Compose, `.env`, tag/digest da imagem, revisão do aplicativo, versões das extensões e limites de cobertura junto do backup protegido. Mantenha uma cópia independente em outro armazenamento. Quando houver criptografia no sistema de backup, confira a chave de recuperação separadamente; não crie formato próprio de criptografia.
+
+## Identifique o diretório real antes de atualizar
+
+Em uma sessão autenticada de proprietário, abra `/api/system/paths`. A rota exige `core:system:paths:read` e retorna caminhos do processo. No Docker, `/data` **não** identifica a pasta no host. Não exponha caminhos ou backups na tela pública de login.
+
+Na pasta da instalação existente, antes de parar ou recriar o contêiner:
+
+```bash
+umask 077
+container_before=$(docker compose --env-file .env ps -q toposync)
+test -n "$container_before"
+docker inspect --format '{{json .Mounts}}' "$container_before" > mounts-before.json
+docker inspect --format '{{.Image}}' "$container_before" > image-before.txt
+```
+
+Confira `mounts-before.json`: registre `Type`, `Source` absoluto, `Destination` `/data` e modo de leitura/escrita. Preserve o registro anterior. Duas renderizações atuais do Compose não demonstram a montagem do contêiner antigo.
+
+Para instalação permanente, salve `TOPOSYNC_IMAGE`, `TOPOSYNC_PORT` e `TOPOSYNC_DATA_VOLUME` absoluto em `.env`; siga [Docker CPU](../installation/docker-cpu.mdx) ou [Docker CUDA](../installation/docker-cuda.mdx). `TOPOSYNC_DATA_VOLUME` é interpretado no host; `TOPOSYNC_DATA_DIR=/data` pertence ao processo no contêiner. Variáveis da shell prevalecem sobre `.env`: remova valores antigos e confira `docker compose --env-file .env config` em uma nova shell. Veja [Interpolação no Docker](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/).
+
+Se login ou dados desaparecerem após atualizar, compare primeiro as montagens reais. Recupere o bind conhecido antes de redefinir senhas, inicializar outra instância ou restaurar banco. Não procure automaticamente outros bancos de autenticação pelo disco.
+
+## Faça uma cópia integral consistente
+
+Escolha uma janela para parar **somente o Toposync**. No Docker, pela pasta da instalação:
+
+```bash
+docker compose --env-file .env stop toposync
+docker inspect --format '{{.State.Status}}' "$container_before"
+```
+
+Confirme `exited` antes de copiar. Em serviço nativo ou complemento, pare apenas esse serviço Toposync pelo gerenciador correspondente. Não pare Home Assistant nem outros consumidores. Pare também qualquer escritor separado que compartilhe o mesmo diretório de dados.
+
+Copie o diretório completo confirmado para um destino **novo**, privado e externo a ele. Exemplo, após substituir os dois caminhos absolutos:
+
+```bash
+test -d /srv/toposync/data
+test ! -e /srv/backups/toposync-before-update
+cp -a /srv/toposync/data /srv/backups/toposync-before-update
+```
+
+Preserve proprietários, permissões, arquivos internos e eventuais arquivos auxiliares SQLite. Inclua explicitamente no inventário armazenamento externo ao diretório, inclusive destinos de links simbólicos. Confira a cópia antes de prosseguir. Não copie SQLite em uso e declare consistência do aplicativo: mesmo a [API de backup online SQLite](https://www.sqlite.org/backup.html) coordena somente aquele banco, não configuração e arquivos relacionados.
+
+Retome o Toposync original após a cópia ou prossiga com a atualização planejada enquanto ele permanece parado. Não deixe o serviço parado sem registrar esse estado.
+
+## Ensaie a restauração isolada
+
+1. Preserve o backup intacto. Copie-o para uma nova pasta de teste. Use inicialmente as mesmas versões do aplicativo/extensões, porta separada e o novo bind absoluto.
+2. **Antes de abrir configurações restauradas**, isole a saída de rede para câmeras, retransmissores, Home Assistant, notificações e servidores de processamento. Outra porta não impede pipelines restaurados de contatar dispositivos. Um contêiner Docker com `--network none` permite verificações internas; testes de navegador exigem rede de laboratório deliberadamente restrita a serviços sintéticos.
+3. Na cópia parada, rode `PRAGMA integrity_check` em cada banco SQLite encontrado, inclusive de extensões. Compare schema e conteúdo das tabelas semanticamente, não somente tamanho ou contagem. Compare identificadores, valores e referências do `config.json`, além do hash de cada arquivo copiado. Hashes binários de SQLite podem mudar após reabertura/checkpoint legítimos.
+4. Inicie a cópia isolada e entre com o usuário restaurado. Confirme que não pede cadastro inicial. Confira `/api/system/paths`, identidade da instância, elementos e fundo das composições, identidades originais de câmeras/fontes, panoramas e referências de mapeamento, notificações/histórico, manifests/proveniência dos modelos e dados de extensões. Dependência externa inacessível continua explicitamente não verificada.
+5. Pare a instância isolada normalmente e confira a liberação de sessões/publicadores temporários. Nunca substitua a pasta original durante o ensaio. Não formate nem apague a origem.
+
+Não abra dados migrados por uma versão nova em aplicativo antigo sem procedimento de downgrade compatível. Para reversão, use a imagem anterior com o backup prévio intacto em diretório separado.
+
+## Atualize e encerre a janela de recuperação
+
+Altere somente a imagem fixada em `.env`, mantendo diretório e porta confirmados. Baixe e recrie apenas o Toposync:
+
+```bash
+docker compose --env-file .env pull toposync
+docker compose --env-file .env up -d --no-deps toposync
+container_after=$(docker compose --env-file .env ps -q toposync)
+test -n "$container_after"
+docker inspect --format '{{json .Mounts}}' "$container_after" > mounts-after.json
+docker inspect --format '{{.Image}}' "$container_after" > image-after.txt
+```
+
+Compare origem, destino, tipo e modo do bind `/data` com o registro do **contêiner anterior**. Confira saúde, login, identidade da instância, composições/arquivos e serviços esperados. Login bem-sucedido não comprova recuperação integral.
+
+Após os ajustes finais, repita a parada controlada e cópia integral para outro destino novo; retome o Toposync e confirme sua saúde novamente. Registre revisão/digest, cenários de restauração ensaiados, armazenamento externo excluído, arquivos ausentes e hardware não verificado. Preserve a cópia independente anterior à atualização e as chaves de recuperação.

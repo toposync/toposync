@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+
 from importlib import metadata
 from typing import Any
 
 
-_ORT_INSTALL_DOCS_URL = "https://onnxruntime.ai/docs/install/"
-_ORT_DIRECTML_DOCS_URL = "https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html"
+_RUNTIME_VARIANTS_DOCS_URL = "https://docs.toposync.com/installation/runtime-variants"
 
 
 def _run_command_lines(argv: list[str], *, timeout_s: float = 0.75) -> list[str]:
@@ -121,15 +122,14 @@ def _current_runtime_variant(
     provider_ids = {
         str(item or "").strip() for item in list(execution_providers or []) if str(item or "").strip()
     }
-    if "DmlExecutionProvider" in provider_ids or "onnxruntime-directml" in package_names:
+    if "DmlExecutionProvider" in provider_ids:
         return "directml"
     if (
         "CUDAExecutionProvider" in provider_ids
         or "TensorrtExecutionProvider" in provider_ids
-        or "onnxruntime-gpu" in package_names
     ):
         return "cuda"
-    if "onnxruntime" in package_names:
+    if "CPUExecutionProvider" in provider_ids:
         return "cpu"
     if provider_ids:
         return "custom"
@@ -141,6 +141,8 @@ def collect_runtime_upgrade_guidance(
     system_info: dict[str, Any] | None,
     execution_providers: list[str] | None,
 ) -> dict[str, Any]:
+    from .runtime_probe import last_execution_provider_probe
+
     info = system_info or {}
     platform_info = info.get("platform") if isinstance(info.get("platform"), dict) else {}
     system_name = str(platform_info.get("system") or "").strip()
@@ -157,51 +159,63 @@ def collect_runtime_upgrade_guidance(
         for item in adapters
     )
 
+    conflict = len(package_names) > 1
+    provider = {"cpu": "CPUExecutionProvider", "cuda": "CUDAExecutionProvider",
+                "directml": "DmlExecutionProvider"}.get(current_variant)
+    module = sys.modules.get("onnxruntime")
+    imported_module = {
+        "path": getattr(module, "__file__", None),
+        "version": getattr(module, "__version__", None),
+    }
+    functional_test = (
+        {"state": "not_reached", "reason": "overlapping_distributions"}
+        if conflict else last_execution_provider_probe(provider)
+        if provider else {"state": "not_reached", "reason": "provider_unavailable"}
+    )
     suggestions: list[dict[str, Any]] = []
-    if nvidia_detected and current_variant != "cuda":
-        replacement_required = "onnxruntime" in package_names
-        suggestions.append(
-            {
-                "id": "cuda",
-                "label": "NVIDIA CUDA",
-                "provider_id": "CUDAExecutionProvider",
-                "package_name": "toposync-vision-cuda",
-                "reason": "nvidia_gpu_detected",
-                "replacement_required": replacement_required,
-                "install_command": "pip install toposync-vision-cuda",
-                "replace_command": (
-                    "pip uninstall -y toposync onnxruntime && pip install toposync-vision-cuda"
-                    if replacement_required
-                    else "pip install toposync-vision-cuda"
-                ),
-                "docs_url": _ORT_INSTALL_DOCS_URL,
-                "note": "Requires a compatible NVIDIA CUDA/cuDNN runtime for onnxruntime-gpu.",
-            }
+    target = "cuda" if nvidia_detected or "onnxruntime-gpu" in package_names else (
+        "directml" if windows_gpu_detected or "onnxruntime-directml" in package_names else "cpu"
+    )
+    if conflict or current_variant != target or functional_test["state"] == "failed":
+        bundle = {"cpu": "toposync", "cuda": "toposync-vision-cuda",
+                  "directml": "toposync-vision-directml"}[target]
+        replacement_required = bool(package_names)
+        install = (
+            f"python -m pip install --require-hashes -r requirements/runtime-{target}.txt && "
+            f"python -m pip install -c requirements/runtime-{target}.constraints.txt "
+            f"--no-index --find-links ./wheelhouse {bundle} && python -m pip check"
         )
-    elif windows_gpu_detected and current_variant != "directml":
-        replacement_required = "onnxruntime" in package_names
-        suggestions.append(
-            {
-                "id": "directml",
-                "label": "Windows GPU (DirectML)",
-                "provider_id": "DmlExecutionProvider",
-                "package_name": "toposync-vision-directml",
-                "reason": "windows_gpu_detected",
-                "replacement_required": replacement_required,
-                "install_command": "pip install toposync-vision-directml",
-                "replace_command": (
-                    "pip uninstall -y toposync onnxruntime && pip install toposync-vision-directml"
-                    if replacement_required
-                    else "pip install toposync-vision-directml"
-                ),
-                "docs_url": _ORT_DIRECTML_DOCS_URL,
-                "note": "DirectML is Windows-only and ONNX Runtime marks it as sustained engineering.",
-            }
-        )
+        # Remover todas as distribuições sobrepostas antes de restaurar o módulo compartilhado.
+        replace = (
+            "python -m pip uninstall -y toposync toposync-vision-cuda toposync-vision-directml "
+            "onnxruntime onnxruntime-gpu onnxruntime-directml && " + install
+        ) if replacement_required else install
+        suggestions.append({
+            "id": target, "label": {"cpu": "CPU", "cuda": "NVIDIA CUDA", "directml": "Windows GPU (DirectML)"}[target],
+            "provider_id": {"cpu": "CPUExecutionProvider", "cuda": "CUDAExecutionProvider", "directml": "DmlExecutionProvider"}[target],
+            "package_name": bundle, "replacement_required": replacement_required,
+            "reason": "overlapping_distributions" if conflict else functional_test.get("reason", "provider_unavailable"),
+            "install_command": install, "replace_command": replace,
+            "docs_url": _RUNTIME_VARIANTS_DOCS_URL,
+            "note": (
+                "Candidate recipe: requires the matching source revision, requirements files and built "
+                "wheelhouse directory. Older published bundles may still contain conflicting dependencies. "
+                "Prefer a new environment; stop the service and preserve its data before any in-place switch. "
+            ) + (
+                "Use one ONNX Runtime distribution. CUDA requires a compatible exposed NVIDIA GPU, "
+                "CUDA 13 and cuDNN 9; package installation alone does not prove acceleration. "
+                "For managed/container installations, replace the image using the installation guide."
+                if target == "cuda" else "Use one ONNX Runtime distribution; verify the provider after restarting the service."
+            ),
+        })
 
     return {
         "current_variant": current_variant,
         "current_packages": package_names,
+        "package_conflict": conflict,
+        "available_providers": list(execution_providers or []),
+        "imported_module": imported_module,
+        "functional_test": functional_test,
         "hardware": {
             "gpu_adapters": adapters,
             "nvidia_detected": nvidia_detected,

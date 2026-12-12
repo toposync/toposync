@@ -152,6 +152,7 @@ def test_capture_identity_is_atomic_and_distinguishes_decoder_instances(monkeypa
         lease = await service.open(CameraCaptureRequest(owner_id="test", camera_id="front", source_id="main"), PipelineRuntimeDependencies())
         result = await service.get_latest(lease.lease_id)
         assert result.frame is sample.frame
+        assert result.host_observation_time
         assert result.capture_evidence == sample.evidence()
         assert not result.capture_evidence["physical_timestamp_verified"]
         assert result.capture_evidence["captured_monotonic"] is None
@@ -234,6 +235,7 @@ async def _run_reuses_owner_lease_and_releases_hub() -> None:
     assert hub.release_calls == ["front:main:auto"]
     assert health.shutdowns == ["p:n:front:main"]
     assert frame.frame is not None
+    assert not frame.host_observation_time
     assert frame.width == 32
     assert frame.height == 24
     assert frame.fresh is True

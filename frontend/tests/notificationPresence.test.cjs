@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const ts = require('typescript');
 const source = fs.readFileSync(require('node:path').resolve(__dirname,'../src/ui/notifications/pipelinesNotifications.tsx'),'utf8');
 const ast = ts.createSourceFile('renderer.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['asRecord','asString','asNumber','formatDurationCompact','subjectType','isLegacyActiveDescription','isDefaultGroupPresenceDescription','notificationIsClosed','cameraLabel','notificationDescription','resolveStoredImages','parseStoredTsMs','parseConfidence','toFileUrl']);
+const names = new Set(['asRecord','asString','asNumber','formatDurationCompact','subjectType','isLegacyActiveDescription','isDefaultGroupPresenceDescription','notificationIsClosed','cameraLabel','notificationTitle','translatedText','notificationDescription','resolveStoredImages','parseStoredTsMs','parseConfidence','toFileUrl']);
 const context = {i18n:{t:(key)=>key,getLocale:()=> 'en'},resolveToposyncUrl:url=>'/ingress'+url};
 vm.createContext(context);
 vm.runInContext(ts.transpileModule(ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&names.has(node.name?.text)).map(node=>node.getText(ast).replace('export ','')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
@@ -28,4 +28,20 @@ test('paired scene and crop have labels and ingress-safe URLs; a lone main is no
   assert(pair.some(item=>item.label==='core.ui.notifications.details.scene'));
   assert(pair.some(item=>item.label==='core.ui.notifications.details.subject_crop'));
   assert.equal(context.resolveStoredImages({stored_images:{main:[item]}})[0].label,'main');
+});
+
+test('display names and reasons use the selected locale with a stored-text fallback', () => {
+  const record = { title: 'Passagem', description: 'Muro lateral', payload: { localized_text: {
+    en: { title: 'Crossing', description: 'Side wall' }, 'pt-BR': { title: 'Cruzamento' },
+  } } };
+  assert.equal(context.notificationTitle(record), 'Crossing');
+  assert.equal(context.notificationDescription(record), 'Side wall');
+  const originalLocale = context.i18n.getLocale;
+  try {
+    context.i18n.getLocale = () => 'pt-BR';
+    assert.equal(context.notificationTitle(record), 'Cruzamento');
+    assert.equal(context.notificationDescription(record), 'Muro lateral');
+  } finally {
+    context.i18n.getLocale = originalLocale;
+  }
 });

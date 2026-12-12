@@ -16,6 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from toposync.runtime.config_store import ConfigStore
+from toposync.runtime.notifications.automatic_origin import automatic_rule_for_consumer, occurrence_digest
 
 from .execution import PipelineRuntimeDependencies, SinkRuntime, TransformOperatorRuntime
 from .images import (
@@ -396,13 +397,12 @@ def _pil_image_from_array(image: Any) -> Any:
     arr = np.asarray(image)
     if arr.dtype != np.uint8:
         arr = arr.astype(np.uint8, copy=False)
-    if arr.ndim == 3 and int(arr.shape[2]) == 3:
-        arr = arr[..., ::-1]
-    elif arr.ndim == 3 and int(arr.shape[2]) == 4:
-        arr = arr[..., [2, 1, 0, 3]]
-    elif arr.ndim != 2:
+    if arr.ndim == 2:
+        return Image.fromarray(np.ascontiguousarray(arr))
+    if arr.ndim != 3 or arr.shape[2] not in (3, 4):
         raise ValueError("Unsupported image shape for JPG/WebP encoding")
-    return Image.fromarray(np.ascontiguousarray(arr))
+    mode, raw_mode = ("RGB", "BGR") if arr.shape[2] == 3 else ("RGBA", "BGRA")
+    return Image.frombytes(mode, (arr.shape[1], arr.shape[0]), arr.tobytes(), "raw", raw_mode)
 
 
 def _encode_image_bytes(
@@ -525,6 +525,21 @@ async def _write_bytes(path: Path, blob: bytes, *, overwrite: bool) -> None:
         path.write_bytes(blob)
 
     await asyncio.to_thread(_sync)
+
+
+class NotificationPreviewConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    input_artifact_name: str = MAIN_ARTIFACT_NAME
+
+
+class NotificationPreviewRuntime(TransformOperatorRuntime):
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.name = normalize_artifact_name(NotificationPreviewConfig.model_validate(config).input_artifact_name)
+
+    async def process_packet(self, packet: Packet, context) -> list[Packet]:  # noqa: ANN001
+        from .notification_image import compact_notification_preview
+
+        return [await context.run_blocking(compact_notification_preview, packet, self.name)]
 
 
 class StoreImagesConfig(BaseModel):
@@ -840,6 +855,9 @@ class NotifyConfig(BaseModel):
     update_interval_seconds: float = Field(default=1.0, ge=0.0, le=60.0)
     input_artifact_name: str = ""
     dedupe_key_template: str = "{{subject.id}}"
+    localized_text_path: str | None = Field(default=None, min_length=1, max_length=256,
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$",
+        description="Optional packet payload path containing localized notification titles and descriptions.")
     include_payload_paths: list[str] = Field(
         default_factory=list,
         max_length=16,
@@ -1033,6 +1051,7 @@ class _NotifyState:
     store_dedupe_key: str
     duration_valid: bool = True
     notification_occurrence_id: str | None = None
+    pending_close: dict[str, Any] | None = None
     last_emit_monotonic: float = 0.0
     last_signature: str = ""
     last_title: str = ""
@@ -1047,6 +1066,14 @@ class _NotifyState:
     mapping_gap: bool = False
     access_scope: dict[str, Any] = field(default_factory=lambda: {"camera_ids": [], "area_ids": [], "complete": True})
     spatial_history: SpatialHistory = field(default_factory=SpatialHistory)
+
+    def public_scope(self) -> dict[str, Any]:
+        return {
+            **self.access_scope,
+            "camera_ids": list(self.access_scope["camera_ids"]),
+            "area_ids": list(self.access_scope["area_ids"]),
+            "complete": self.access_scope["complete"] and bool(self.access_scope["camera_ids"]),
+        }
 
     def event(self) -> dict[str, Any]:
         duration = self.last_ts - self.started_ts
@@ -1098,6 +1125,21 @@ class NotifyRuntime(SinkRuntime):
         logical_dedupe_key = self._dedupe_key(packet, context)
         occurrence_id = self._occurrence_id(packet, context, logical_dedupe_key)
         dedupe_key = occurrence_id or logical_dedupe_key
+        has_revision = "composition_evidence" in packet.payload or "composition_evidence" in packet.metadata
+        if has_revision:
+            from ..services import composition_evidence_current
+
+            evidence = packet.payload.get("composition_evidence", packet.metadata.get("composition_evidence"))
+            if not await composition_evidence_current(self._dependencies.services, {"composition_evidence": evidence}):
+                if context is not None and callable(getattr(context, "inspect", None)):
+                    context.inspect("filtered", packet, reason="composition_evidence_obsolete")
+                state = self._state.get(dedupe_key)
+                if packet.lifecycle == Lifecycle.CLOSE and state is not None and state.pending_close is not None:
+                    # An OPEN already committed under the previous revision can finish with its accepted evidence.
+                    await upsert(**state.pending_close)
+                    self._state.pop(dedupe_key, None)
+                return []
+
         now_monotonic = time.monotonic()
         ts = _resolve_ts(packet, "frame_ts")
         media_ts = _notify_media_time(packet)
@@ -1147,6 +1189,10 @@ class NotifyRuntime(SinkRuntime):
                 state.last_ts = max(state.last_ts, sample_ts)
         self._state.move_to_end(dedupe_key)
 
+        scope = packet.payload.get("access_scope")
+        if (has_revision or packet.metadata.get("requires_composition_read")
+                or (isinstance(scope, dict) and scope.get("requires_composition_read"))):
+            state.access_scope["requires_composition_read"] = True
         for key, identifier in (("camera_ids", _resolve_string(packet, "camera_id")),
                                 ("area_ids", _resolve_string(packet, "area_id"))):
             if identifier and identifier not in state.access_scope[key]:
@@ -1327,6 +1373,20 @@ class NotifyRuntime(SinkRuntime):
             projection_envelope = {"data_projection": projection_status}
         if history_status is not None:
             projection_envelope["historical_evidence_projection"] = history_status
+        localized_text = {}
+        if self._config.localized_text_path:
+            translations = _deep_get(packet.payload, self._config.localized_text_path)
+            if isinstance(translations, dict):
+                for locale in ("en", "pt-BR"):
+                    content = translations.get(locale)
+                    if isinstance(content, dict):
+                        fields = {key: content[key] for key, limit in (("title", 512), ("description", 4096))
+                                  if isinstance(content.get(key), str) and 0 < len(content[key]) <= limit}
+                        if fields:
+                            localized_text[locale] = fields
+        if localized_text:
+            projection_envelope["localized_text"] = localized_text
+            projection_signature["localized_text"] = localized_text
         image_signature = {}
         if self._config.include_ephemeral_image:
             image_capture, image_capture_status = _project_notification_payload(
@@ -1355,19 +1415,10 @@ class NotifyRuntime(SinkRuntime):
         ):
             return []
 
-        state.last_emit_monotonic = now_monotonic
-        state.last_signature = signature
-        state.last_title = title
-        state.last_description = description
-        state.last_priority = priority
-        if image_path:
-            state.last_image_path = image_path
-
         status = "closed" if lifecycle == Lifecycle.CLOSE else "open"
         payload = {
             "source": "pipelines",
-            "access_scope": {"camera_ids": list(state.access_scope["camera_ids"]), "area_ids": list(state.access_scope["area_ids"]),
-                             "complete": state.access_scope["complete"] and bool(state.access_scope["camera_ids"])},
+            "access_scope": state.public_scope(),
             **(
                 {"notification_occurrence_id": state.notification_occurrence_id}
                 if state.notification_occurrence_id else {}
@@ -1399,6 +1450,13 @@ class NotifyRuntime(SinkRuntime):
             **projection_envelope,
         }
 
+        automatic_rule = automatic_rule_for_consumer(packet.metadata.get("notification_consumer"))
+        if automatic_rule:
+            payload["automatic_rule_id"] = automatic_rule
+        derivative = packet.metadata.get("notification_derivative")
+        if isinstance(derivative, dict):
+            payload["derivative_source"] = _copy_notification_projection(derivative)
+
         image_arguments = {}
         if self._config.include_ephemeral_image:
             from .notification_image import build_ephemeral_notification_image
@@ -1412,20 +1470,35 @@ class NotifyRuntime(SinkRuntime):
                 "reason": reason,
             }
 
-        try:
-            await upsert(
-                type=self._config.notification_type,
-                title=title,
-                description=description,
-                image_path=image_path,
-                payload=payload,
-                dedupe_key=state.store_dedupe_key,
-                **image_arguments,
-            )
-        finally:
-            if lifecycle == Lifecycle.CLOSE:
+        write = dict(type=self._config.notification_type, title=title, description=description,
+                     image_path=image_path, payload=payload, dedupe_key=state.store_dedupe_key)
+        demand_id = packet.metadata.get("notification_demand_id")
+        if demand_id and not (self._dependencies.demand_registry and self._dependencies.demand_registry.allowed(demand_id)):
+            if not state.last_signature:
                 self._state.pop(dedupe_key, None)
-                return []
+            return []
+        if lifecycle == Lifecycle.CLOSE:
+            # Keep terminal evidence for a retry or shutdown after a failed write.
+            state.pending_close = write
+        try:
+            await upsert(**write, **image_arguments)
+        except Exception:
+            if not state.last_signature and lifecycle != Lifecycle.CLOSE:
+                self._state.pop(dedupe_key, None)
+            raise
+        state.last_emit_monotonic = now_monotonic
+        state.last_signature = signature
+        state.last_title = title
+        state.last_description = description
+        state.last_priority = priority
+        if image_path:
+            state.last_image_path = image_path
+
+        if lifecycle == Lifecycle.CLOSE:
+            self._state.pop(dedupe_key, None)
+        elif has_revision or isinstance(derivative, dict):
+            state.pending_close = {**write, "payload": {**payload, "status": "closed",
+                "lifecycle": Lifecycle.CLOSE.value, "reason": "last_confirmed_evidence"}}
 
         return []
 
@@ -1440,6 +1513,9 @@ class NotifyRuntime(SinkRuntime):
 
         for dedupe_key, state in list(self._state.items()):
             try:
+                if state.pending_close is not None:
+                    await upsert(**state.pending_close)
+                    continue
                 await upsert(
                     type=self._config.notification_type,
                     title=state.last_title or "Pipeline event",
@@ -1453,9 +1529,7 @@ class NotifyRuntime(SinkRuntime):
                     ),
                     payload={
                         "source": "pipelines",
-                        "access_scope": {"camera_ids": list(state.access_scope["camera_ids"]),
-                                         "area_ids": list(state.access_scope["area_ids"]),
-                                         "complete": state.access_scope["complete"] and bool(state.access_scope["camera_ids"])},
+                        "access_scope": state.public_scope(),
                         **(
                             {"notification_occurrence_id": state.notification_occurrence_id}
                             if state.notification_occurrence_id else {}
@@ -1512,13 +1586,17 @@ class NotifyRuntime(SinkRuntime):
         ):
             return None
         # O produtor deve renovar a correlação por visita; nomes não definem ocorrências.
+        consumer = packet.metadata.get("notification_consumer")
+        scope = (["automatic_result", *consumer] if isinstance(consumer, list) and len(consumer) == 3
+                 and all(isinstance(value, str) and value for value in consumer)
+                 else [_resolve_logical_pipeline_name(context), _resolve_logical_node_id(context)])
         parts = [
-            _resolve_logical_pipeline_name(context), _resolve_logical_node_id(context),
+            *scope,
             resolve_source_id(packet) or packet.payload.get("source_stream_id") or packet.stream_id,
             _resolve_string(packet, "camera_id"), str(subject["type"]), str(subject["id"]),
             str(correlation), logical_key,
         ]
-        return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+        return occurrence_digest(parts)
 
     def _store_dedupe_key(self, logical_dedupe_key: str, packet: Packet) -> str:
         packet_id = str(packet.packet_id or "").strip()
@@ -1691,6 +1769,20 @@ def register_sink_operators(registry: OperatorRegistry) -> None:
     from .occurrence_sink import register_occurrence_sink
 
     register_occurrence_sink(registry)
+    registry.register_operator(
+        operator_id="core.notification_preview",
+        description="Prepare a bounded image for a notification branch after pixel processing. Events continue when the selected image is unavailable.",
+        config_model=NotificationPreviewConfig,
+        inputs=[{"name": "in", "required": True}],
+        outputs=[{"name": "out"}],
+        capabilities=["artifacts", "origin_compatible"],
+        defaults=NotificationPreviewConfig().model_dump(),
+        execution_mode="thread_pool",
+        max_concurrency=2,
+        share_strategy="by_signature",
+        owner="core",
+        runtime_factory=lambda config, _deps: NotificationPreviewRuntime(config),
+    )
     registry.register_operator(
         operator_id="core.store_images",
         description="Stores selected image artifacts to local /files storage as WebP/PNG/JPG and attaches references.",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from urllib.parse import urlsplit
@@ -48,8 +49,10 @@ class HttpProcessingTransport:
         self._username = str(username or "").strip()
         self._password = str(password or "").strip()
         self._client = None
+        self._config_lock = asyncio.Lock()
         self._private_stream = False
         self._stream_instance_id: str | None = None
+        self._applied_stream_instance_id: str | None = None
 
     async def _ensure_client(self):
         if self._client is not None:
@@ -106,8 +109,15 @@ class HttpProcessingTransport:
         return self._json_response(res, error_prefix)
 
     async def push_config(self, payload: dict[str, Any]) -> None:
+        # A status read, configuration write and instance update form one
+        # operation across configuration refreshes and event-stream reconnects.
+        async with self._config_lock:
+            await self._push_config(payload)
+
+    async def _push_config(self, payload: dict[str, Any]) -> None:
         required = set(payload.get("required_capabilities") or [])
         private = "private_artifacts_v1" in required
+        contracts = payload.get("required_operator_configs") or {}
         if private:
             required.add(PRIVATE_STREAM_CAPABILITY)
             payload = {**payload, "required_capabilities": sorted(required)}
@@ -121,8 +131,13 @@ class HttpProcessingTransport:
                 raise ProcessingTransportError(
                     "Private artifacts require authenticated HTTPS (HTTP is allowed only on loopback)"
                 )
+        if private or contracts:
             status = await self.status()
-            if self._stream_instance_id is not None and status.get("stream_instance_id") != self._stream_instance_id:
+            advertised = status.get("operator_config_signatures") or {}
+            for operator_id, signature in contracts.items():
+                if not isinstance(advertised, dict) or advertised.get(operator_id) != signature:
+                    raise ProcessingTransportError(f"Processing operator unavailable or incompatible: {operator_id}")
+            if private and self._stream_instance_id is not None and status.get("stream_instance_id") != self._stream_instance_id:
                 raise ProcessingContinuityError("processing_stream_restarted")
             if not required.issubset(set(status.get("transport_capabilities") or [])):
                 raise ProcessingTransportError(
@@ -131,8 +146,8 @@ class HttpProcessingTransport:
         result = await self._post_json(
             "/api/processing/config", payload, error_prefix="Processing config push failed",
         )
+        instance = result.get("stream_instance_id")
         if private:
-            instance = result.get("stream_instance_id")
             if not isinstance(instance, str) or not instance:
                 raise ProcessingContinuityError("missing_processing_stream_instance")
             if self._stream_instance_id is not None and instance != self._stream_instance_id:
@@ -140,7 +155,20 @@ class HttpProcessingTransport:
             self._stream_instance_id = instance
         else:
             self._stream_instance_id = None
+        self._applied_stream_instance_id = instance if isinstance(instance, str) and instance else None
         self._private_stream = private
+
+    async def release_config(self) -> None:
+        async with self._config_lock:
+            if self._applied_stream_instance_id is None:
+                return
+            await self._post_json(
+                "/api/processing/config/release",
+                {"stream_instance_id": self._applied_stream_instance_id},
+                error_prefix="Processing config release failed",
+                timeout_s=min(5.0, self._timeout_s),
+            )
+            self._applied_stream_instance_id = None
 
     async def stream_events(self, *, last_event_id: int = 0,
                             event_epoch: str = "") -> AsyncIterator[dict[str, Any]]:
@@ -328,6 +356,21 @@ class HttpProcessingTransport:
             f"/api/processing/vision/models/{model_id}/retry",
             payload,
             error_prefix="Processing vision model retry failed",
+        )
+
+    async def cleanup_vision_builder(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post_json(
+            "/api/processing/vision/models/builder/cleanup",
+            payload,
+            error_prefix="Processing vision builder cleanup failed",
+        )
+
+    async def probe_vision_runtime(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._post_json(
+            "/api/processing/vision/runtime/probe",
+            payload,
+            error_prefix="Processing vision runtime probe failed",
+            timeout_s=max(self._timeout_s, 120.0),
         )
 
     async def upload_vision_model_artifact(

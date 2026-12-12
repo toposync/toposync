@@ -118,3 +118,41 @@ primeiro.
 WebRTC direto no navegador é sensível a mapeamento de portas do add-on e ao
 caminho de rede. Para Home Assistant Cloud, prefira a integração nativa de
 câmera do Home Assistant em vez de WebRTC direto dentro do iframe do Toposync.
+
+## Captura, publicação e resultados observados {/* #capture-publication-and-observed-results */}
+
+A captura direta pode continuar enquanto o motor de transmissão está parado.
+Ingestão gerenciada e publicação HLS/WebRTC exigem o motor. O plano de reprodução
+informa esse bloqueio antes de solicitar demanda. Ative o motor deliberadamente
+nas configurações quando precisar publicar; o diagnóstico não muda modos de
+fontes nem inicia serviços automaticamente. JSMPEG pode consumir quadros já
+fornecidos por um fluxo ativo sem MediaMTX; não cria quadros ausentes da fonte.
+Saúde do serviço não é prova de prontidão da câmera.
+
+**Ver fonte atual** solicita uma imagem temporária da fonte. Idade e frescor
+exibidos se referem à imagem: quadro novo do decoder não prova captura física
+nova. A visualização não certifica calibração ou geometria PTZ e não é resultado
+do detector. Fechar a visualização cancela o pedido. Use a inspeção do fluxo para
+ver resultados existentes de uma etapa ativa sem executar modelos ou efeitos
+novamente. Armazenar imagem é opcional na inspeção passiva; as proteções contra
+replay permanecem. Sem imagem observada, confira se a etapa recebe quadros ou
+escolha um snapshot armazenado explicitamente. Esperar não cria sozinho um
+snapshot armazenado ausente.
+
+Os detalhes separam preferência, decisão automática e transporte ativo. Após
+uma troca, o rótulo acompanha o transporte que realmente decodificou quadros,
+com motivo disponível. O teste interno do publicador HLS não valida a URL
+pública assinada nem a reprodução no navegador.
+
+JSMPEG transmite somente vídeo e cria um codificador por sessão aberta. Saídas
+HLS publicadas podem ser compartilhadas. Sessões, quadros codificados e bytes
+JSMPEG são separados de espectadores MediaMTX e telemetria do navegador; não
+representam pessoas únicas. Fechar espectadores libera demandas temporárias
+conforme seus prazos e política de encerramento.
+
+A saúde de codificação distingue encoder anunciado, teste funcional, codec
+selecionado por saída e quarentena de execução. Testes reprovados preservam
+motivo sanitizado e horário. CPU continua disponível; CUDA de inferência não
+comprova NVENC. Em contêiner NVIDIA, confira a capacidade efetiva `video` quando
+faltarem bibliotecas. Não deduza economia pelo nome do codec: compare a mesma
+fonte, resolução, taxa de quadros, saídas e sessões após aquecimento.

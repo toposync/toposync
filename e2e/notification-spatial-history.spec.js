@@ -39,8 +39,8 @@ async function fixture(page) {
   return writes;
 }
 async function mode(page, label) {
-  await page.getByRole("button",{name:/^Rendering:/}).click();
-  await page.getByRole("dialog",{name:"Rendering"}).getByText(label,{exact:true}).click();
+  await page.getByRole("button",{name:/^View:/}).click();
+  await page.getByRole("dialog",{name:"Visualization"}).getByText(label,{exact:true}).click();
 }
 async function verifyPixels(page) {
   const readPins = () => page.locator(".notification2dPinShape").evaluateAll(elements => elements.map(element => {

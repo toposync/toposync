@@ -1,4 +1,5 @@
 const messages = {
+  notices: ["View notices for this protection", "Ver avisos desta proteção"],
   sourcePreparationChanged: ["The camera view or map changed. Edit this activity and review the area again.", "A imagem da câmera ou o mapa mudou. Edite a atividade e confira a área novamente."],
   refinements: ["Refinements", "Refinamentos"],
   shortcutUnavailable: ["This saved camera or area is unavailable for Automatic. Save its configuration or enable the required extension before trying again.", "Esta câmera ou área salva está indisponível para Automático. Salve sua configuração ou habilite a extensão necessária antes de tentar novamente."],
@@ -15,6 +16,9 @@ const messages = {
   denied: ["You no longer have permission to manage these activities. Check your access.", "Você perdeu a permissão para gerenciar estas atividades. Confira seu acesso."],
   signIn: ["Your session expired. Sign in again to continue.", "Sua sessão expirou. Entre novamente para continuar."],
   empty: ["Choose a place and review your first activity before activating it.", "Escolha um lugar e revise sua primeira atividade antes de ativar."],
+  managedActivities: ["Managed activities", "Atividades gerenciadas"],
+  processingServers: ["Open processing servers", "Abrir servidores de processamento"],
+  reviewSource: ["Review source and calibration", "Revisar fonte e calibração"],
   noTargets: ["Add a camera or prepare a space to start.", "Adicione uma câmera ou prepare um espaço para começar."],
   enable: ["Activate Automatic", "Ativar Automático"], pause: ["Pause Automatic", "Pausar Automático"],
   pauseActivity: ["Pause activity", "Pausar atividade"], resumeActivity: ["Resume activity", "Retomar atividade"],

@@ -216,26 +216,36 @@ def test_expired_transient_does_not_drop_authorization_for_retained_visit(tmp_pa
 
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("disabled", [False, True])
-def test_extension_resumes_persisted_retention_without_opening_ui(tmp_path, monkeypatch, existing, disabled):
+@pytest.mark.parametrize("with_notifications", [False, True])
+def test_extension_resumes_persisted_retention_without_opening_ui(tmp_path, monkeypatch, existing, disabled, with_notifications):
     import asyncio
-    from types import SimpleNamespace
     from fastapi import FastAPI
+    from toposync.runtime.config_store import ConfigStore, UserDataPaths
     from toposync.runtime.event_bus import EventBus
     from toposync.runtime.services import ServiceRegistry
     from toposync_ext_vision.plugin import VisionExtension
 
+    import hashlib
+    removed_account = hashlib.sha256(b"test-site").hexdigest() + ":local:removed"
     if existing:
         store = IdentityStore(tmp_path / "identities", scope="installation")
+        store.set_album_order(removed_account, "favorites_first")
         store.observe(evidence(), policy())
         store._connection.execute("UPDATE observation SET created_at=?", (time.time() - 8 * 86400,))
         enable(store)
         store.close()
 
     async def scenario():
+        from types import SimpleNamespace
         app = FastAPI()
+        app.state.auth = SimpleNamespace(mode="local", store=SimpleNamespace(
+            get_or_create_secret=lambda _: "test-site", get_user_by_id=lambda _: None))
         from toposync.runtime.notifications import NotificationsRuntime
-        app.state.notifications = NotificationsRuntime(data_dir=tmp_path)
-        app.state.config_store = SimpleNamespace(paths=SimpleNamespace(data_dir=tmp_path))
+        if with_notifications:
+            app.state.notifications = NotificationsRuntime(data_dir=tmp_path)
+        app.state.config_store = ConfigStore(paths=UserDataPaths(
+            data_dir=tmp_path, config_path=tmp_path / "config.json", files_dir=tmp_path / "files",
+        ))
         extension = VisionExtension()
         original_sleep = asyncio.sleep
         cycles = 0
@@ -265,7 +275,9 @@ def test_extension_resumes_persisted_retention_without_opening_ui(tmp_path, monk
                 assert extension._association_repository is None
             if existing:
                 assert extension._identity_store is not None
+                assert (extension._identity_store.activity_authorized is None) is (not with_notifications)
                 assert extension._identity_store.observations() == []
+                assert extension._identity_store.album_preferences(removed_account) == ("name", set())
             else:
                 assert extension._identity_store is None
                 assert not (tmp_path / "identities").exists()

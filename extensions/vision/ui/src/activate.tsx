@@ -34,7 +34,7 @@ export function activate(host: ToposyncHost): void {
       return () => window.removeEventListener("toposync:identity-gallery-changed", invalidate);
     },
   });
-  host.registerSettingsPanel({ id: "com.toposync.vision.identities", name: { key: "ext.vision.identity.title" }, description: { key: "ext.vision.identity.description" }, icon: "users", render: ({ i18n }) => <Gallery i18n={i18n} ui={host.ui} /> });
+  host.registerSettingsPanel({ standalone: true, managesOwnPersistence: true, id: "com.toposync.vision.identities", name: { key: "ext.vision.identity.title" }, description: { key: "ext.vision.identity.description" }, icon: "users", render: ({ i18n, collectionSession }) => <Gallery i18n={i18n} ui={host.ui} session={collectionSession} /> });
   host.registerNotificationDetailPanel?.({ id: "com.toposync.vision.identities", supports: supportsRecognition, render: (notification) => <NotificationIdentity key={notification.id} notification={notification} i18n={host.i18n} ui={host.ui} />, renderSummary: (notification) => <NotificationIdentity key={notification.id} notification={notification} i18n={host.i18n} summary /> });
   host.registerPipelineOperatorPanel({ id: "vision.recognize_identity.panel", operatorId: "vision.recognize_identity",
     renderSummary: config => <RecognitionPolicySummary i18n={host.i18n} config={config} />,

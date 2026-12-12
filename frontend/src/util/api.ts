@@ -135,6 +135,8 @@ export type AuthUser = {
 };
 
 export type AuthStatus = {
+  editor_access?: { composition: boolean; settings_panels: string[] } | null;
+  desktop_channel?: "preview" | null;
   mode: "enforced" | "bypass" | string;
   requires_setup: boolean;
   authenticated: boolean;
@@ -2058,6 +2060,23 @@ export async function importProcessingServerVisionHuggingFace(
   return res.json();
 }
 
+export async function probeProcessingServerVisionRuntime(serverId: string, provider: string): Promise<Record<string, unknown>> {
+  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/runtime/probe`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }),
+  });
+  if (!res.ok) throw new Error(await _parseHttpError(res, `Runtime probe failed: ${res.status}`));
+  return res.json();
+}
+
+export async function cleanupProcessingServerVisionBuilder(serverId: string, modelId: string): Promise<{ removed_bytes: number }> {
+  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/builder/cleanup`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model_id: modelId, acknowledge_cleanup: true }),
+  });
+  if (!res.ok) throw new Error(await _parseHttpError(res, `Builder cleanup failed: ${res.status}`));
+  return res.json();
+}
+
 export async function installProcessingServerVisionModel(
   serverId: string,
   modelId: string,
@@ -2112,6 +2131,8 @@ export async function retryProcessingServerVisionModel(
   return res.json();
 }
 
+export const visionModelArtifactUpdatedEvent = "toposync:vision-model-artifact-updated";
+
 export async function uploadProcessingServerVisionModelArtifact(
   serverId: string,
   modelId: string,
@@ -2137,6 +2158,7 @@ export async function uploadProcessingServerVisionModelArtifact(
     xhr.onerror = () => reject(new Error(`Failed to upload vision model artifact for ${modelId}`));
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
+        window.dispatchEvent(new CustomEvent(visionModelArtifactUpdatedEvent, { detail: serverId }));
         resolve(xhr.response as ProcessingServerVisionModelArtifactUploadResponse);
         return;
       }

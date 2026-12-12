@@ -22,6 +22,8 @@ ExtensionShutdownCallback = Callable[[], Any | Awaitable[Any]]
 
 
 def register_extension_shutdown_callback(app: FastAPI, callback: ExtensionShutdownCallback) -> None:
+    if not callable(callback):
+        raise TypeError("Extension shutdown callback must be callable")
     callbacks = getattr(app.state, _SHUTDOWN_CALLBACKS_STATE_KEY, None)
     if not isinstance(callbacks, list):
         callbacks = []

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import Select from "react-select";
 import type { FilterOptionOption, GroupBase, StylesConfig } from "react-select";
@@ -41,10 +41,10 @@ import {
 import { fetchHomeAssistantRegistry, fetchHomeAssistantServers } from "../api/homeAssistantApi";
 import type { FontAwesomeIconFamilies, HomeAssistantItemOption, HomeAssistantItemRef, HomeAssistantRegistryResponse, HomeAssistantServerPublic } from "../types";
 
-import { uploadToFilesDir } from "../../../../models/ui/src/api/filesApi";
+import { modelImportErrorKey } from "../../../../models/ui/src/tools/modelResources";
 import { MAXIMUM_MODEL_SCALE, MINIMUM_MODEL_SCALE } from "../../../../models/ui/src/constants";
 import { readScale as readModelScale, readString as readModelString } from "../../../../models/ui/src/parsing";
-import { generateModelTopDownPreview, suggestInitialScale } from "../../../../models/ui/src/preview/modelPreview";
+import { uploadModel } from "../../../../models/ui/src/tools/modelUpload";
 
 type HomeAssistantEditorProps = {
   element: CompositionElement;
@@ -120,14 +120,16 @@ export function HomeAssistantEditor({
   const modelInputRef = useRef<HTMLInputElement | null>(null);
   const [modelBusy, setModelBusy] = useState<"idle" | "uploading" | "processing">("idle");
   const [modelError, setModelError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const modelOperation = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    mountedRef.current = true;
+  useLayoutEffect(() => {
+    setModelBusy("idle");
+    setModelError(null);
     return () => {
-      mountedRef.current = false;
+      modelOperation.current?.abort();
+      modelOperation.current = null;
     };
-  }, []);
+  }, [element.id, serverId, primaryEntityId, specialView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -481,54 +483,32 @@ export function HomeAssistantEditor({
     if (!currentIcon && suggestedIcon) update({ props: { icon: suggestedIcon } });
   }
 
-  async function handleModelFiles(files: File[]) {
-    if (files.length === 0) return;
+  function cancelModelUpload() {
+    modelOperation.current?.abort();
+    modelOperation.current = null;
+    setModelBusy("idle");
+  }
 
+  async function handleModelFiles(files: File[]) {
+    if (!files.length || modelOperation.current || !canModel || specialView !== "model") return;
+    const controller = new AbortController();
+    modelOperation.current = controller;
     setModelError(null);
     setModelBusy("uploading");
-
     try {
-      const entryFile =
-        files.find((file) => file.name.toLowerCase().endsWith(".glb")) ??
-        files.find((file) => file.name.toLowerCase().endsWith(".gltf"));
-      if (!entryFile) throw new Error(t("ext.home_assistant.editor.model.error.pick_entry"));
-
-      const entryUpload = await uploadToFilesDir(entryFile, { filename: entryFile.name });
-      const dir = entryUpload.dir;
-      const entryName = entryUpload.filename;
-
-      for (const file of files) {
-        if (file === entryFile) continue;
-        await uploadToFilesDir(file, { dir, filename: file.name });
+      const model3d = await uploadModel(files, controller.signal, () => setModelBusy("processing"));
+      controller.signal.throwIfAborted();
+      update({ props: { model3d } });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const key = modelImportErrorKey(error);
+        setModelError(t(key === "ext.models.error.pick_entry" ? "ext.home_assistant.editor.model.error.pick_entry" : key));
       }
-
-      const modelUrl = resolveToposyncUrl(`/files/${encodeURIComponent(dir)}/${encodeURIComponent(entryName)}`);
-
-      setModelBusy("processing");
-      const preview = await generateModelTopDownPreview(modelUrl);
-      const previewBlob = await (await fetch(preview.dataUrl)).blob();
-      const previewUpload = await uploadToFilesDir(previewBlob, { dir, filename: "preview.png" });
-
-      const nextScale = suggestInitialScale(preview.size);
-
-      update({
-        props: {
-          special_view: "model",
-          model3d: {
-            dir,
-            model: entryName,
-            preview: previewUpload.filename,
-            size: preview.size,
-            center: preview.center,
-            min_y: preview.minY,
-            scale: nextScale,
-          },
-        },
-      });
-    } catch (e) {
-      if (mountedRef.current) setModelError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (mountedRef.current) setModelBusy("idle");
+      if (modelOperation.current === controller) {
+        modelOperation.current = null;
+        setModelBusy("idle");
+      }
     }
   }
 
@@ -840,6 +820,11 @@ export function HomeAssistantEditor({
                     {modelFile ? modelFile : t("ext.home_assistant.editor.model.none")}
                   </div>
                   <div className="rowWrap" style={{ justifyContent: "flex-end" }}>
+                    {modelBusy !== "idle" ? (
+                      <button className="chipButton" type="button" onClick={cancelModelUpload}>
+                        {t("ext.home_assistant.editor.model.cancel")}
+                      </button>
+                    ) : null}
                     <button
                       className="chipButton"
                       type="button"
@@ -888,7 +873,7 @@ export function HomeAssistantEditor({
                     />
                   </div>
                   <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                    <div className="label">
+                    <div className="label" role="status">
                       {modelBusy === "uploading"
                         ? t("ext.home_assistant.editor.model.uploading")
                         : modelBusy === "processing"

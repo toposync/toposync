@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import time
 import hashlib
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from . import automatic_providers
 from .automatic import MAX_MANAGED_PREPARATIONS, AutomaticIntent, AutomaticState
 from .config_store import Pipeline, PipelineAlreadyExistsError
 from .pipelines.demands import DemandRequest, append_consequence
@@ -43,14 +44,39 @@ class AutomaticController:
         self._privacy_barrier = None
         self.revoke = None
         self.failed_demands = {}
-        self.provider_failures = {}
+        self.provider_failures: dict[str, str] = {}
+        self._provider_revision = None
+        self._catalog_entries = {}
+        self._catalog_ready = False
         self.stale_preparations = set()
-        self._preparation_fingerprint = None
+        self._prepared = False
         self._managed_recheck_at = float("inf")
         self.demands.pipeline_allowed = self.pipeline_allowed
 
-    async def catalog(self, config=None):
-        config = config or self.config
+    def _refresh_providers(self, config):
+        revision = (
+            hashlib.sha256(config.model_dump_json().encode()).digest(),
+            self.services.revision,
+            self.operators.revision,
+        )
+        if revision != self._provider_revision:
+            self._provider_revision = revision
+            self.provider_failures.clear()
+            self._catalog_entries.clear()
+            self._catalog_ready = False
+            self._prepared = False
+
+    def retry_failed_providers(self):
+        # Keep successful catalog results. Targets and diagnostics are fresh on each status read.
+        if any(name.startswith("automatic.catalog.") for name in self.provider_failures):
+            self._catalog_ready = False
+        if not self._catalog_ready or any(name.startswith("automatic.managed.") for name in self.provider_failures):
+            self._prepared = False
+        self.provider_failures.clear()
+
+    async def _prepare_catalog(self, config):
+        if self._catalog_ready:
+            return
         record_parameters = RecordActivityParameters.model_json_schema()
         entries = [
             {
@@ -90,7 +116,11 @@ class AutomaticController:
             field.update({key: value for key, value in record_parameters["properties"][field["name"]].items()
                           if key in {"default", "minimum", "maximum"}})
         for identifier in self.services.list_ids("automatic.catalog."):
-            entries.extend(await self._provider(identifier, config))
+            if identifier not in self._catalog_entries:
+                batch = await self._provider(identifier, automatic_providers.catalog)
+                if identifier not in self.provider_failures:
+                    self._catalog_entries[identifier] = batch
+            entries.extend(self._catalog_entries.get(identifier, []))
         disabled = (
             set(
                 config.settings.core.get("extension_management", {}).get(
@@ -112,63 +142,52 @@ class AutomaticController:
                 or self.operators.get(operator).owner in disabled
             ]
             found[entry["id"]] = {
+                "title": {},
+                "required_consents": [],
                 **entry,
                 "available": not missing and entry["extension_id"] not in disabled,
                 "missing_operators": missing,
             }
         self.capabilities = found
-        return list(found.values())
+        self._catalog_ready = True
 
-    async def _provider(self, identifier, config, **kwargs):
-        fingerprint = (
-            hashlib.sha256(config.model_dump_json().encode()).hexdigest() if config else ""
-        )
-        if self.provider_failures.get(identifier) == fingerprint:
+    async def _provider(self, identifier, schema, **kwargs):
+        if identifier in self.provider_failures:
             return []
         try:
             entries = await self.services.call(identifier, **kwargs)
-            if not isinstance(entries, list) or any(
-                not isinstance(entry, dict) or not entry.get("id") for entry in entries
-            ):
-                raise ValueError("Invalid automatic provider entries")
-            if identifier.startswith("automatic.catalog.") and any(
-                entry.get("kind") not in {"observation", "consequence"}
-                or not isinstance(entry.get("extension_id"), str)
-                or not isinstance(entry.get("operators", []), list)
-                for entry in entries
-            ):
-                raise ValueError("Invalid automatic capability metadata")
-            if identifier.startswith("automatic.managed."):
-                for entry in entries:
-                    if not isinstance(entry["id"], str) or not entry["id"].startswith("managed_"):
-                        raise ValueError("Invalid managed activity reference")
-                    if not isinstance(entry.get("summary", {}), dict):
-                        raise ValueError("Invalid managed activity summary")
-                    if entry.get("intent") and AutomaticIntent.model_validate(entry["intent"]).id != entry["id"]:
-                        raise ValueError("Managed activity references must agree")
-            if identifier.startswith("automatic.diagnostics.") and any(
-                not isinstance(entry.get("diagnostics"), dict) for entry in entries
-            ):
-                raise ValueError("Invalid automatic diagnostics")
         except Exception:
-            # A broken optional provider cannot stop unrelated manual pipelines or retry every poll.
-            self.provider_failures[identifier] = fingerprint
+            self.provider_failures[identifier] = "provider_unavailable"
             return []
-        self.provider_failures.pop(identifier, None)
-        return entries
+        try:
+            return automatic_providers.validate_batch(schema, entries)
+        except Exception:
+            # Never include extension input, validation text or private settings in diagnostics.
+            self.provider_failures[identifier] = "invalid_descriptor"
+            return []
+
+    def provider_status(self):
+        return {
+            "provider_errors": sorted(self.provider_failures),
+            "provider_error_reasons": dict(self.provider_failures),
+        }
 
     async def targets(self, config):
         targets = []
         for identifier in self.services.list_ids("automatic.targets."):
-            targets.extend(await self._provider(identifier, config, configuration=config))
+            targets.extend(await self._provider(identifier, automatic_providers.targets, configuration=config))
         return targets
 
     async def discover_managed(self, config):
+        self._refresh_providers(config)
+        return await self._managed_rules(config)
+
+    async def _managed_rules(self, config):
         rules = {}
         existing = {item.id for item in AutomaticState.model_validate(config.settings.core.get("automatic", {})).intents}
         occupied = {output["key"] for pipeline in config.pipelines for output in pipeline.graph.get("meta", {}).get("outputs", [])}
         for provider in self.services.list_ids("automatic.managed."):
-            for item in await self._provider(provider, config, configuration=config):
+            for item in await self._provider(provider, automatic_providers.managed, configuration=config):
                 key = item["id"]
                 if key in rules or key in existing or "automatic." + key in occupied:
                     continue
@@ -240,11 +259,11 @@ class AutomaticController:
     async def prepare_config(self, config):
         self.config = config
         self.state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
-        await self.catalog(config)
-        validators = {key: value.get("preparation_validator") for key, value in self.capabilities.items()}
-        fingerprint = (hashlib.sha256(config.model_dump_json().encode()).hexdigest(), tuple((key, value, self.capabilities[key]["available"]) for key, value in validators.items()))
-        if fingerprint == self._preparation_fingerprint and time.monotonic() < self._managed_recheck_at:
+        self._refresh_providers(config)
+        await self._prepare_catalog(config)
+        if self._prepared and time.monotonic() < self._managed_recheck_at:
             return
+        validators = {key: value.get("preparation_validator") for key, value in self.capabilities.items()}
         stale = set()
         intents = {item.id: item for item in self.state.intents}
         for pipeline in config.pipelines:
@@ -260,7 +279,7 @@ class AutomaticController:
                 valid = False
             if valid is not True:
                 stale.add(intent.id)
-        self.managed_rules = await self.discover_managed(config)
+        self.managed_rules = await self._managed_rules(config)
         self._managed_recheck_at = (time.monotonic() + 15 if self.state.enabled and any(
             item.get("volatile_preparation") for item in self.managed_rules.values()
         ) else float("inf"))
@@ -289,7 +308,7 @@ class AutomaticController:
             if approved != info.get("preparation"):
                 stale.add(identifier)
         self.stale_preparations = stale
-        self._preparation_fingerprint = fingerprint
+        self._prepared = True
 
     def pipeline_allowed(self, pipeline):
         if self.config is None:
@@ -351,8 +370,9 @@ class AutomaticController:
         )
 
     async def preview(self, state: AutomaticState, config, *, rules=None, check_activation=True):
-        await self.catalog(config)
-        rules = await self.discover_managed(config) if rules is None else rules
+        if rules is None:
+            rules = await self.discover_managed(config)
+        await self._prepare_catalog(config)
         # Share one diagnostics context per server for this review only.
         activation_contexts = {} if check_activation else None
         plans, statuses = await self._plan_intents(
@@ -680,7 +700,7 @@ class AutomaticController:
         ).is_open
 
     async def synchronize(self, config):
-        await self.prepare_config(config)
+        # The orchestrator already prepared this revision before binding its managed pipelines.
         remaining_slots = MAX_MANAGED_PREPARATIONS - len(self.state.managed_preparations)
         additions = {}
         if self.state.enabled and self.state.managed_owner_id and remaining_slots > 0:
@@ -691,7 +711,7 @@ class AutomaticController:
         upgrades = self._managed_preparation_upgrades(self.state, self.managed_rules)
         if additions or upgrades:
             await self.store.remember_managed_sources(config, additions, upgrades=upgrades)
-            self._preparation_fingerprint = None
+            self._prepared = False
         active = set()
         by_intent = {
             p.graph["meta"]["automatic"]["intent_id"]: p
@@ -822,7 +842,7 @@ class AutomaticController:
                 }})
                 groups.setdefault(provider, []).append(effective)
         for provider, intents in groups.items():
-            entries = await self._provider(provider, self.config, intents=intents, configuration=self.config)
+            entries = await self._provider(provider, automatic_providers.diagnostics, intents=intents, configuration=self.config)
             allowed = {intent.id for intent in intents}
             reported = set()
             for entry in entries:
@@ -862,5 +882,5 @@ class AutomaticController:
             },
             "pending_privacy_restriction": self._privacy_barrier is not None,
             "captured_at": time.time(),
-            "provider_errors": sorted(self.provider_failures),
+            **self.provider_status(),
         }

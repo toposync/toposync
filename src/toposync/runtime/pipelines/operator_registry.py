@@ -9,6 +9,8 @@ from typing import Any, Callable, Literal, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator, model_validator
 
+from ..registrations import RegistrationTable
+
 
 OPERATOR_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,127}$")
 PORT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -421,9 +423,28 @@ class RegisteredOperator:
         return self.split_stream_when({**self.definition.defaults, **config})
 
 
+def _check_metrics(existing: dict[str, RegisteredOperator], proposed: dict[str, RegisteredOperator]) -> None:
+    for operator in proposed.values():
+        for metric in operator.definition.telemetry_metrics:
+            for installed in existing.values():
+                for previous in installed.definition.telemetry_metrics:
+                    if previous.id == metric.id and (
+                        previous.minimum, previous.maximum, previous.unit
+                    ) != (metric.minimum, metric.maximum, metric.unit):
+                        raise OperatorRegistrationError(f"Conflicting telemetry metric definition: {metric.id}")
+
+
 class OperatorRegistry:
     def __init__(self) -> None:
-        self._items: dict[str, RegisteredOperator] = {}
+        self._operators = RegistrationTable[RegisteredOperator](_check_metrics)
+
+    @property
+    def revision(self) -> int:
+        return self._operators.revision
+
+    @property
+    def _items(self) -> dict[str, RegisteredOperator]:
+        return self._operators.visible
 
     def register_operator(
         self,
@@ -574,13 +595,7 @@ class OperatorRegistry:
             ui=parsed_ui,
         )
 
-        for metric in definition.telemetry_metrics:
-            for existing in self._items.values():
-                for previous in existing.definition.telemetry_metrics:
-                    if previous.id == metric.id and (previous.minimum, previous.maximum, previous.unit) != (metric.minimum, metric.maximum, metric.unit):
-                        raise OperatorRegistrationError(f"Conflicting telemetry metric definition: {metric.id}")
-
-        self._items[definition.id] = RegisteredOperator(
+        registered = RegisteredOperator(
             definition=definition,
             config_model=cfg_model,
             config_signature=config_signature,
@@ -590,6 +605,8 @@ class OperatorRegistry:
             split_stream_when=split_stream_when,
             duplicate_config=duplicate_config,
         )
+        _check_metrics(self._items, {definition.id: registered})
+        self._operators.register(definition.id, registered)
         return definition
 
     def get(self, operator_id: str) -> RegisteredOperator | None:

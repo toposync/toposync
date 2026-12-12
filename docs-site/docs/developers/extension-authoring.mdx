@@ -34,11 +34,10 @@ At startup, the backend:
 1. discovers Python entry points in the `toposync.extensions` group;
 2. imports and instantiates each plugin;
 3. reads `extension.json` through `importlib.resources`;
-4. rejects disabled, duplicate, or incompatible extensions;
-5. registers extension auth metadata;
-6. runs `setup(app, bus, services)` for compatible extensions;
-7. exposes public extension metadata from `GET /api/extensions`;
-8. serves bundled static files from `/extensions/<extension_id>/<path>`.
+4. checks which extensions are enabled and compatible;
+5. calls `setup(app, bus=bus, services=services)` once all dependencies in `requires_extensions` are ready;
+6. publishes successful registrations and authorization prefixes, then marks the extension ready;
+7. lists ready extensions in `GET /api/extensions` and serves their files at `/extensions/<extension_id>/<path>`.
 
 The frontend host then calls `GET /api/extensions`, loads each Module Federation remote entry, gets the configured module, and calls `activate(host)`.
 
@@ -149,13 +148,24 @@ class ExampleExtension(BaseExtension):
         }
 ```
 
-Use `setup()` for runtime registration:
+Independent extensions can start concurrently. During `setup()`, use the supplied
+`app`, `bus` and `services`. The host publishes services, pipeline operators,
+routes, event handlers, new `app.state` names and shutdown callbacks only after
+setup and validation succeed. Conflicts with an existing service or operator
+name, route and method, or state name reject the attempt and preserve the
+existing registration.
 
-- FastAPI routes;
-- event bus handlers;
-- service registry entries;
-- pipeline operators;
-- background resources that need shutdown callbacks.
+Acquire resources in `setup()`. As soon as you acquire each one, call
+`register_extension_shutdown_callback(app, cleanup)`. The host runs these
+callbacks in reverse order on setup failure or normal shutdown. Explicitly
+undo changes inside shared objects and external effects, such as starting a
+worker. Discarding registrations cannot undo them. Leave global exception
+handlers, middleware and the FastAPI lifecycle under host control.
+
+If setup fails, dependents stay inactive and independent extensions can
+continue. Check `GET /api/extensions/diagnostics`, correct the cause and
+restart Toposync. A compatible disabled extension may use `setup_retention()`
+to maintain retained data without activating its runtime.
 
 Use `capabilities()` when the core needs metadata about your extension. Today this is used for extension API authorization prefixes.
 
@@ -221,6 +231,22 @@ The declaration is read before activation, so disabled or incompatible extension
 remain protected. Settings for an undiscovered or removed extension are also hidden
 and preserved until its contract is available again. Existing discovered extensions
 default to public settings; this flag does not redact their individual secret fields.
+
+## Composition package files {/* #composition-package-files */}
+
+In `setup()`, call `register_package_element` from
+`toposync.runtime.composition_files` once per exact element type. Pass
+`services`, `owner=self.manifest().id` and `element_type`. Omit `resolve`
+to declare a type with no files. A duplicate type or a different owner
+rejects registration. Both installations need the provider.
+
+For a type with files, pass an asynchronous `resolve(props, read)` that
+returns `ElementFiles`. Build paths with `package_file(directory, filename)`
+and separate `required` and `optional` paths. Use `await read(path)` only for
+files the element needs. Do not scan directories, fetch remote resources or
+infer dependencies from arbitrary nested properties. The same resolver
+runs on export, preview and import. At the destination it reads only package
+contents. See [composition transfers](../reference/composition-packages.mdx#element-files).
 
 ## API catalog for agents {/* #agent-catalog */}
 
@@ -352,7 +378,7 @@ Fields:
 - `private_settings`: whether settings are accessible only through extension-owned routes (default `false`);
 - `frontend`: optional Module Federation remote description.
 
-Compatibility is enforced before `setup()`. If the core version or required extension versions do not match, the extension is skipped instead of partially loaded. Required extensions are set up before their dependents; shutdown callbacks registered during `setup()` consequently run in reverse dependency order.
+Declare every extension you rely on in `requires_extensions`. Missing or incompatible requirements and dependency cycles block setup. On shutdown, dependents release their resources before the extensions they use.
 
 ## Static assets {/* #static-assets */}
 

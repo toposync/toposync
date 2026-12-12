@@ -10,5 +10,5 @@ export function activate(host: ToposyncHost): void {
   host.registerElementType(createImageElementType(host.i18n));
   host.registerEditorTool(createAddOverlayImageTool(host.i18n));
   host.registerEditorTool(createAddTracingImageTool(host.i18n));
-  host.registerFileDropHandler(createImageFileDropHandler(host.i18n));
+  host.registerFileDropHandler(createImageFileDropHandler());
 }

@@ -9,7 +9,7 @@ import os
 import socket
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -136,6 +136,7 @@ class MediaMtxEngineManager:
             rtp=50000,
             rtcp=50001,
         )
+        self._active_port_preferences: dict[str, int] | None = None
         self._metrics_enabled = True
         self._warnings: tuple[str, ...] = ()
         self._port_policy = "flexible"
@@ -171,6 +172,33 @@ class MediaMtxEngineManager:
         path_auth: dict[str, tuple[str, str] | MediaMTXPathAuth] | None = None,
         path_configs: dict[str, dict[str, object]] | None = None,
     ) -> MediaMtxEngineStatus:
+        return await self.apply_settings(
+            engine_settings, engine_paths=engine_paths, path_auth=path_auth, path_configs=path_configs,
+        )
+
+    def _stable_ports_locked(
+        self,
+        settings: StreamingEngineSettings,
+        previous: StreamingEngineSettings | None = None,
+    ) -> MediaMtxPorts:
+        # Preserve assigned fallback ports until that specific preference changes.
+        active = self._active_port_preferences
+        if active is None and previous is not None:
+            active = previous.preferred_ports.model_dump()
+        if active is None:
+            return self._ports
+        changed = {name: port for name, port in settings.preferred_ports.model_dump().items() if active[name] != port}
+        return replace(self._ports, **changed)
+
+    async def apply_settings(
+        self,
+        engine_settings: StreamingEngineSettings,
+        *,
+        previous_engine_settings: StreamingEngineSettings | None = None,
+        engine_paths: list[str] | None = None,
+        path_auth: dict[str, tuple[str, str] | MediaMTXPathAuth] | None = None,
+        path_configs: dict[str, dict[str, object]] | None = None,
+    ) -> MediaMtxEngineStatus:
         async with self._lock:
             now_monotonic = time.monotonic()
             self._refresh_process_state_locked(now_monotonic)
@@ -183,7 +211,10 @@ class MediaMtxEngineManager:
 
             bind_host = _bind_host_for_engine_settings(engine_settings)
             running = self._is_running_locked()
-            stable_ports = self._ports if running and bind_host == self._bind_host else None
+            stable_ports = (
+                self._stable_ports_locked(engine_settings, previous_engine_settings)
+                if running and bind_host == self._bind_host else None
+            )
             port_policy = self._port_policy_for_start_locked(
                 engine_settings,
                 running=running,
@@ -205,6 +236,11 @@ class MediaMtxEngineManager:
                 stable_ports=stable_ports,
             )
             if self._is_running_locked() and self._config_hash == config.config_hash:
+                self._active_port_preferences = engine_settings.preferred_ports.model_dump()
+                if self._port_blocking_errors:
+                    self._port_blocking_errors = ()
+                    self._port_resolution = config.port_resolution
+                    self._last_error = None
                 return self._status_locked()
 
             if self._is_running_locked():
@@ -214,7 +250,7 @@ class MediaMtxEngineManager:
                 if stable_ports is not None:
                     await self._ensure_ports_available_after_stop_locked(
                         bind_host=previous_bind_host,
-                        ports=previous_ports,
+                        ports=stable_ports,
                     )
                 else:
                     await self._wait_for_ports_available_locked(
@@ -228,81 +264,9 @@ class MediaMtxEngineManager:
 
             try:
                 await self._start_locked(config=config)
+                self._active_port_preferences = engine_settings.preferred_ports.model_dump()
             except Exception as exc:
-                self._record_restart_failure_locked(now_monotonic, reason=str(exc))
-                raise
-            self._reset_restart_backoff_locked()
-            return self._status_locked()
-
-    async def apply_settings(
-        self,
-        engine_settings: StreamingEngineSettings,
-        *,
-        previous_engine_settings: StreamingEngineSettings | None = None,
-        engine_paths: list[str] | None = None,
-        path_auth: dict[str, tuple[str, str] | MediaMTXPathAuth] | None = None,
-        path_configs: dict[str, dict[str, object]] | None = None,
-    ) -> MediaMtxEngineStatus:
-        _ = previous_engine_settings
-        async with self._lock:
-            now_monotonic = time.monotonic()
-            self._refresh_process_state_locked(now_monotonic)
-            self._update_engine_paths_locked(engine_paths)
-            self._update_path_configs_locked(path_configs)
-            if not engine_settings.enabled:
-                await self._stop_locked(clear_error=False)
-                self._reset_restart_backoff_locked()
-                return self._status_locked()
-
-            bind_host = _bind_host_for_engine_settings(engine_settings)
-            running = self._is_running_locked()
-            stable_ports = self._ports if running and bind_host == self._bind_host else None
-            port_policy = "stable" if running else self._port_policy_for_start_locked(
-                engine_settings,
-                running=running,
-            )
-            if running and stable_ports is None:
-                previous_ports = self._ports
-                previous_bind_host = self._bind_host
-                await self._stop_locked(clear_error=False)
-                await self._wait_for_ports_available_locked(
-                    bind_host=previous_bind_host,
-                    ports=previous_ports,
-                    timeout_s=PORT_RELEASE_TIMEOUT_SECONDS,
-                )
-
-            config = await self._resolve_runtime_config_with_reclaim_locked(
-                engine_settings,
-                path_auth=path_auth,
-                port_policy=port_policy,
-                stable_ports=stable_ports,
-            )
-            if self._is_running_locked() and self._config_hash == config.config_hash:
-                return self._status_locked()
-
-            if self._is_running_locked():
-                previous_ports = self._ports
-                previous_bind_host = self._bind_host
-                await self._stop_locked(clear_error=False)
-                if stable_ports is not None:
-                    await self._ensure_ports_available_after_stop_locked(
-                        bind_host=previous_bind_host,
-                        ports=previous_ports,
-                    )
-                else:
-                    await self._wait_for_ports_available_locked(
-                        bind_host=previous_bind_host,
-                        ports=previous_ports,
-                        timeout_s=PORT_RELEASE_TIMEOUT_SECONDS,
-                    )
-
-            if not self._can_attempt_restart_locked(now_monotonic):
-                return self._status_locked()
-
-            try:
-                await self._start_locked(config=config)
-            except Exception as exc:
-                self._record_restart_failure_locked(now_monotonic, reason=str(exc))
+                self._record_restart_failure_locked(now_monotonic, reason=f"MediaMTX startup failed ({type(exc).__name__})")
                 raise
             self._reset_restart_backoff_locked()
             return self._status_locked()
@@ -345,7 +309,7 @@ class MediaMtxEngineManager:
                 return self._status_locked()
 
             bind_host = _bind_host_for_engine_settings(engine_settings)
-            stable_ports = previous_ports if was_running and bind_host == previous_bind_host else None
+            stable_ports = self._stable_ports_locked(engine_settings) if was_running and bind_host == previous_bind_host else None
             config = await self._resolve_runtime_config_with_reclaim_locked(
                 engine_settings,
                 path_auth=path_auth,
@@ -354,8 +318,9 @@ class MediaMtxEngineManager:
             )
             try:
                 await self._start_locked(config=config)
+                self._active_port_preferences = engine_settings.preferred_ports.model_dump()
             except Exception as exc:
-                self._record_restart_failure_locked(now_monotonic, reason=str(exc))
+                self._record_restart_failure_locked(now_monotonic, reason=f"MediaMTX startup failed ({type(exc).__name__})")
                 raise
             self._reset_restart_backoff_locked()
             return self._status_locked()
@@ -555,9 +520,6 @@ class MediaMtxEngineManager:
                         await asyncio.sleep(0.4)
                         continue
 
-                self._last_error = str(exc)
-                if log_hint:
-                    self._last_error = f"{self._last_error}. {log_hint}"
                 await self._stop_locked(clear_error=False)
                 raise
 
@@ -769,8 +731,9 @@ class MediaMtxEngineManager:
         bind_host = _bind_host_for_engine_settings(engine_settings)
 
         if stable_ports is not None:
-            if not (self._is_running_locked() and bind_host == self._bind_host):
-                errors = tuple(_port_blocking_errors(bind_host=bind_host, ports=stable_ports))
+            owned = self._ports if self._is_running_locked() and bind_host == self._bind_host else None
+            if stable_ports != owned:
+                errors = tuple(_port_blocking_errors(bind_host=bind_host, ports=stable_ports, owned=owned))
                 if errors:
                     raise MediaMtxPortResolutionError(errors)
             ports = stable_ports
@@ -951,15 +914,12 @@ class MediaMtxEngineManager:
         if process is None or process.returncode is None:
             return
         return_code = int(process.returncode)
-        log_hint = _mediamtx_log_error_hint(self._log_path)
         self._process = None
         self._started_at_unix = None
         self._config_hash = None
         self._publish_credentials_by_path.clear()
         self._read_auth_by_path.clear()
         self._last_error = f"MediaMTX exited unexpectedly (code={return_code})"
-        if log_hint:
-            self._last_error = f"{self._last_error}. {log_hint}"
         self._record_restart_failure_locked(now_monotonic, reason=self._last_error)
         if self._log_file is not None:
             try:
@@ -1123,8 +1083,8 @@ def _port_reserved_message(*, label: str, port: int) -> str:
     )
 
 
-def _port_blocking_errors(*, bind_host: str, ports: MediaMtxPorts) -> list[str]:
-    checks: list[tuple[str, str, int, bool]] = [
+def _port_checks(bind_host: str, ports: MediaMtxPorts) -> list[tuple[str, str, int, bool]]:
+    return [
         ("RTSP", bind_host, int(ports.rtsp), False),
         ("HLS", bind_host, int(ports.hls), False),
         ("WebRTC", bind_host, int(ports.webrtc), False),
@@ -1134,14 +1094,20 @@ def _port_blocking_errors(*, bind_host: str, ports: MediaMtxPorts) -> list[str]:
         ("RTP", bind_host, int(ports.rtp), True),
         ("RTCP", bind_host, int(ports.rtcp), True),
     ]
+
+
+def _port_blocking_errors(*, bind_host: str, ports: MediaMtxPorts, owned: MediaMtxPorts | None = None) -> list[str]:
     errors: list[str] = []
     seen: set[tuple[str, int, bool]] = set()
-    for label, host, port, udp in checks:
+    occupied = {(host, port, udp) for _, host, port, udp in _port_checks(bind_host, owned)} if owned else set()
+    for label, host, port, udp in _port_checks(bind_host, ports):
         key = (host, int(port), udp)
         if key in seen:
             errors.append(_port_reserved_message(label=label, port=port))
             continue
         seen.add(key)
+        if key in occupied:
+            continue
         available = _can_bind_udp(host, port) if udp else _can_bind(host, port)
         if not available:
             errors.append(_port_unavailable_message(label=label, bind_host=host, port=port))

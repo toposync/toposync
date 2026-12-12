@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Literal
 
 import cv2
@@ -20,23 +19,6 @@ from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 
 from ..api.models import EXTENSION_ID
 from ..streaming.runtime_state import TransmissionRuntimeState
-
-
-@dataclass(frozen=True, slots=True)
-class StreamingRuntimeBindings:
-    runtime_state: TransmissionRuntimeState
-
-
-_GLOBAL_RUNTIME_BINDINGS: StreamingRuntimeBindings | None = None
-
-
-def set_streaming_runtime_bindings(bindings: StreamingRuntimeBindings | None) -> None:
-    global _GLOBAL_RUNTIME_BINDINGS
-    _GLOBAL_RUNTIME_BINDINGS = bindings
-
-
-def get_streaming_runtime_bindings() -> StreamingRuntimeBindings | None:
-    return _GLOBAL_RUNTIME_BINDINGS
 
 
 class PublishVideoConfig(BaseModel):
@@ -121,21 +103,19 @@ class DemandGateConfig(BaseModel):
 
 
 class PublishVideoRuntime(SinkRuntime):
-    def __init__(self, config: dict[str, Any]) -> None:
+    def __init__(self, config: dict[str, Any], *, runtime_state: TransmissionRuntimeState | None) -> None:
         self._config = PublishVideoConfig.model_validate(config)
+        self._runtime_state = runtime_state
 
     async def process_packet(self, packet: Packet, context) -> list[Packet]:  # noqa: ANN001
-        bindings = get_streaming_runtime_bindings()
-        if bindings is None:
-            return []
-        if not self._config.transmission_id:
+        if self._runtime_state is None or not self._config.transmission_id:
             return []
 
         writer_id = _build_writer_id(context)
         lifecycle_state = packet.lifecycle
 
         if lifecycle_state == Lifecycle.CLOSE:
-            await bindings.runtime_state.close_writer(
+            await self._runtime_state.close_writer(
                 transmission_id=self._config.transmission_id,
                 writer_id=writer_id,
             )
@@ -147,7 +127,7 @@ class PublishVideoRuntime(SinkRuntime):
         frame = _normalize_artifact_frame(image)
         frame_ts = _resolve_frame_ts(packet)
 
-        await bindings.runtime_state.update_writer_frame(
+        await self._runtime_state.update_writer_frame(
             transmission_id=self._config.transmission_id,
             writer_id=writer_id,
             lifecycle_state=lifecycle_state,
@@ -240,7 +220,9 @@ class DemandGateRuntime(SourceOperatorRuntime):
         return self._config.output_id, self._config.quality_profile_id
 
 
-def register_streaming_pipeline_operators(registry: OperatorRegistry) -> None:
+def register_streaming_pipeline_operators(
+    registry: OperatorRegistry, *, runtime_state: TransmissionRuntimeState | None = None,
+) -> None:
     if registry.get("stream.demand_gate") is None:
         registry.register_operator(
             operator_id="stream.demand_gate",
@@ -288,7 +270,7 @@ def register_streaming_pipeline_operators(registry: OperatorRegistry) -> None:
         input_modalities=["video"],
         owner=EXTENSION_ID,
         diagnostics_factory=_publish_video_diagnostics,
-        runtime_factory=lambda config, _deps: PublishVideoRuntime(config),
+        runtime_factory=lambda config, _deps: PublishVideoRuntime(config, runtime_state=runtime_state),
     )
 
 

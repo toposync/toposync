@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from starlette.datastructures import UploadFile
 
 from toposync.extensions import BaseExtension, register_extension_shutdown_callback
+from toposync.runtime.composition_files import register_package_element
 from toposync.runtime.auth import AuthContext, AuthRuntime
 from toposync.runtime.config_store import (
     ConfigStore,
@@ -1582,6 +1583,9 @@ class CamerasExtension(BaseExtension):
         ]
 
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
+        register_package_element(
+            services, owner=self.manifest().id, element_type="com.toposync.cameras.camera",
+        )
         from .audio_api import install_audio_routes, install_audio_clip_routes
         from .audio_pipeline import register_audio_operator
         from .passage_exposure import register_passage_exposure

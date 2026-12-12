@@ -26,6 +26,7 @@ async function installPipelineEditorFixture(page) {
   const composition = { id: "fixture", name: "Fixture", elements: [] };
   const reads = {
     "/api/auth/status": { mode: "bypass", authenticated: true },
+    "/api/settings/diagnostics": { state: "ok", can_manage: true, last_confirmed_at: null },
     "/api/extensions": [], "/api/settings": { core: {}, extensions: {} },
     "/api/composition": composition, "/api/compositions": { active_composition_id: "fixture", compositions: [composition] },
     "/api/processing-servers": { servers: [{ id: "local", name: "Local" }] },

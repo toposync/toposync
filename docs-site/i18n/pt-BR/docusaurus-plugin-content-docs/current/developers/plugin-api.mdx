@@ -95,7 +95,17 @@ export function activate(host: ToposyncHost): void {
 }
 ```
 
-`activate(host)` pode retornar `void` ou `Promise<void>`, mas deve ser determinística e idempotente do ponto de vista da extensão. O Toposync pode recarregar código frontend durante o desenvolvimento, e ids duplicados substituem registros anteriores na maioria dos registros do host.
+`activate(host)` pode retornar `void` ou `Promise<void>`. Mantenha a função
+determinística e idempotente. Conclua os registros antes do retorno.
+O host publica as contribuições e as traduções juntas após o sucesso da
+ativação e a validação do conjunto.
+Uma chave duplicada na mesma categoria invalida toda a tentativa e preserva
+os registros anteriores. A chave é `type` para tipos de elemento, `operatorId`
+para painéis de operadores de pipeline e `id` para os demais componentes.
+
+Se o carregamento falhar temporariamente, selecione **Tentar novamente** quando
+essa opção aparecer. Se a inicialização ou a ativação falhar após executar
+código, salve seu trabalho e recarregue a página.
 
 Use ids estáveis. Prefira ids em estilo reverse-DNS ou prefixados pela extensão:
 
@@ -141,7 +151,10 @@ export type ToposyncHost = {
 };
 ```
 
-Os métodos de registro atualizam registros mantidos pelo host. Um registro posterior com o mesmo id normalmente substitui o anterior. Isso ajuda no reload durante desenvolvimento, mas extensões em produção ainda devem evitar colisões de id.
+Durante a ativação, você pode registrar traduções e consultar `host.i18n.t` e
+`host.i18n.getLocale`. Pode guardar referências a `host.api` e `host.ui`, mas
+só chame seus métodos depois que a ativação terminar com sucesso, por exemplo
+em um painel ou no manipulador de uma ação.
 
 ## Internacionalização {/* #internationalization */}
 
@@ -176,7 +189,9 @@ function DemoPanel({ i18n }: { i18n: ToposyncHost["i18n"] }) {
 }
 ```
 
-Os locales atuais são `en` e `pt-BR`.
+Os idiomas disponíveis são `en` e `pt-BR`. Repetir uma chave já publicada
+com o mesmo texto no mesmo idioma não tem efeito. Mudar o texto dessa chave
+invalida a ativação inteira.
 
 ## Regras de URL e base path {/* #url-and-base-path-rules */}
 
@@ -300,7 +315,9 @@ export const demoTool: EditorTool = {
 };
 ```
 
-File drop handlers permitem que extensões lidem com arquivos arrastados no editor. Retorne `true` quando o arquivo foi tratado para impedir que o host continue tentando outros handlers.
+O editor consulta os manipuladores de arquivos na ordem de registro. Mantenha `canHandle` síncrono. Para inspecionar o arquivo de forma assíncrona, use `handle`. Se outra extensão deve assumir o gesto, retorne `false` antes de fazer qualquer mudança. Uma promessa resolvida com `false` tem o mesmo efeito. Retornar `true` ou concluir sem valor encerra o gesto. Uma exceção interrompe o processamento e exibe um erro.
+
+Aguarde todas as operações dentro de `handle`. Passe o sinal opcional `ctx.signal` ao envio e confira se houve cancelamento após cada etapa assíncrona. Sair do editor ou trocar de espaço cancela a sessão original, mesmo se o usuário voltar ao mesmo espaço. Só chame `ctx.openEditor` se `ctx.createElement` retornar um identificador. Se o cancelamento deixar o resultado do envio incerto, chame `ctx.reportFileIssue?.("interrupted")`. Use `"unlinked"` se o arquivo chegou ao servidor e o elemento não foi criado. Preserve o arquivo para recuperação manual.
 
 ## Painéis de operadores de pipeline {/* #pipeline-operator-panels */}
 

@@ -47,6 +47,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
     router = APIRouter(route_class=AutomaticRoute)
 
     @router.get("/api/automatic")
+    @router.post("/api/automatic/providers/retry")
     async def status(request: Request, response: Response):
         owner(request)
         response.headers["Cache-Control"] = "no-store"
@@ -54,15 +55,17 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
         orchestrator = request.app.state.pipelines_orchestrator
         async with orchestrator._reconcile_lock:
             config = await controller.store.get_config()
+            if request.method == "POST":
+                controller.retry_failed_providers()
             await controller.prepare_config(config)
             snapshot = controller.snapshot(
                 orchestrator._activation_errors, orchestrator._last_error,
                 activation_issues=orchestrator._activation_issues,
             )
-            snapshot["catalog"] = await controller.catalog(config)
+            snapshot["catalog"] = list(controller.capabilities.values())
             snapshot["targets"] = await controller.targets(config)
             await controller.add_diagnostics(snapshot)
-            snapshot["provider_errors"] = sorted(controller.provider_failures)
+            snapshot.update(controller.provider_status())
             snapshot["manual_flows"] = dict(controller.demands.flow_status)
             return snapshot
 

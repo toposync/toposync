@@ -68,18 +68,24 @@ function addLights(scene: THREEStandalone.Scene): void {
 
 export async function generateModelTopDownPreview(
   modelUrl: string,
-  options?: { renderSize?: number; paddingRatio?: number; orientation?: Vector3 },
+  options?: { renderSize?: number; paddingRatio?: number; orientation?: Vector3; signal?: AbortSignal },
 ): Promise<ModelPreviewResult> {
   const maximumRenderSize = Math.max(128, Math.min(1024, options?.renderSize ?? 640));
   const paddingRatio = clamp(options?.paddingRatio ?? 0.08, 0, 0.5);
 
-  const loader = new GLTFLoader();
+  // GLTFLoader can otherwise turn a failed texture request into an untextured material.
+  let missingResource = false;
+  const manager = new THREEStandalone.LoadingManager();
+  manager.onError = () => { missingResource = true; };
+  const loader = new GLTFLoader(manager);
   const gltf = await loader.loadAsync(modelUrl);
   const model = gltf.scene || gltf.scenes?.[0];
   if (!model) throw new Error("Empty model");
 
   let renderer: THREEStandalone.WebGLRenderer | undefined;
   try {
+    options?.signal?.throwIfAborted();
+    if (missingResource) throw new Error("Model resource unavailable");
     const workingModel = orientModel(model, options?.orientation ?? { x: 0, y: 0, z: 0 });
     workingModel.updateMatrixWorld(true);
 

@@ -88,12 +88,11 @@ def test_publication_without_new_pixels_cannot_relabel_the_previous_frame():
     asyncio.run(scenario())
 
 
-def test_real_publish_operator_keeps_pixels_and_reference_together_through_switch_and_freeze(monkeypatch):
+def test_real_publish_operator_keeps_pixels_and_reference_together_through_switch_and_freeze():
     async def scenario():
         clock = [100.0]
         state = TransmissionRuntimeState(monotonic=lambda: clock[0], wall_time=lambda: clock[0])
-        monkeypatch.setattr(operators, "_GLOBAL_RUNTIME_BINDINGS", operators.StreamingRuntimeBindings(state))
-        publisher = operators.PublishVideoRuntime({"transmission_id": "synthetic"})
+        publisher = operators.PublishVideoRuntime({"transmission_id": "synthetic"}, runtime_state=state)
         context = SimpleNamespace(pipeline_name="test", node_id="publish")
         first = sample()
         await publisher.process_packet(first, context)

@@ -1,6 +1,6 @@
 import type { PipelineOperatorPanel } from "@toposync/plugin-api";
 import React, { useEffect, useRef, useState } from "react";
-import { fetchAutomatic, previewAutomatic, saveAutomatic, useAutomaticInFlow } from "../../util/api";
+import { fetchAutomatic, previewAutomatic, retryAutomaticProviders, saveAutomatic, useAutomaticInFlow } from "../../util/api";
 import { i18n } from "../../util/i18n";
 import { compositionDisplayName } from "../../util/compositionName";
 import {
@@ -65,7 +65,10 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   const [busy, setBusy] = useState(false);
   const [invalidPanels, setInvalidPanels] = useState<string[]>([]);
   const [flowReview, setFlowReview] = useState<{ id: string; revision: string } | null>(null);
-  const [reload, setReload] = useState(0);
+  const [reload, setReload] = useState({ retryProviders: false });
+  const [providerCheck, setProviderCheck] = useState<"idle" | "checking" | "checked" | "failed">("idle");
+  const providerStatus = useRef<HTMLParagraphElement>(null);
+  const checkingProviders = providerCheck === "checking";
   const [choosing, setChoosing] = useState(false);
   const [editing, setEditing] = useState<Editor | null>(null);
   const [pendingReview, setReview] = useState<Review | null>(null);
@@ -102,10 +105,17 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
+    const load = async (retryProviders = false) => {
       try {
-        const next = await fetchAutomatic(abort.signal);
+        const next = retryProviders ? await retryAutomaticProviders(abort.signal) : await fetchAutomatic(abort.signal);
         if (abort.signal.aborted) return;
+        if (retryProviders && snapshot && next.configuration.revision < snapshot.configuration.revision) {
+          throw new Error("Stale Automatic snapshot");
+        }
+        if (!next.provider_errors?.length && providerStatus.current?.parentElement?.contains(document.activeElement)) {
+          providerStatus.current.focus();
+        }
+        if (retryProviders) setProviderCheck("checked");
         setSnapshot(previous => !previous || next.configuration.revision >= previous.configuration.revision ? next : previous);
         setError(previous => previous === "loadError" || previous === "signIn" || previous === "denied" ? null : previous);
         if ((entry.target || entry.camera) && !shortcutHandled.current) {
@@ -122,12 +132,16 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
       } catch (reason) {
         if (!abort.signal.aborted) {
           const failure = failureMessage(reason, "loadError");
-          setError(previous => failure === "loadError" && previous ? previous : failure);
+          if (retryProviders) setProviderCheck(failure === "loadError" ? "failed" : "idle");
+          if (!retryProviders || failure !== "loadError") {
+            setError(previous => failure === "loadError" && previous ? previous : failure);
+          }
           if (failure === "loadError") timer = setTimeout(load, 5000);
         }
       }
     };
-    void load();
+    // A manual check supersedes the old poll. Only this first request may issue a POST.
+    void load(reload.retryProviders);
     return () => { abort.abort(); clearTimeout(timer); };
   }, [reload]);
   useEffect(() => { heading.current?.focus(); }, [Boolean(editing), Boolean(pendingReview), choosing]);
@@ -175,7 +189,7 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
         }
         return next;
       });
-      setEditing(null); setReview(null); setExisting(null); setReload(value => value + 1);
+      setEditing(null); setReview(null); setExisting(null); setReload({ retryProviders: false });
       if (editing?.camera && saved.configuration.enabled && saved.configuration.intents.some(intent =>
         intent.id === editing.intent.id && intent.requested && intent.consequence.parameters.notice === "in_app"
         && affected.includes(intent.id) && canStartActivity(saved.activities[intent.id]))) onStarted?.();
@@ -199,11 +213,11 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   });
   const useInFlow = (intentId: string, productionRevision?: string) => run(async () => {
     if (!snapshot) return;
-    try { await useAutomaticInFlow(intentId, snapshot.configuration.revision, productionRevision); setFlowReview(null); setReload(value => value + 1); }
+    try { await useAutomaticInFlow(intentId, snapshot.configuration.revision, productionRevision); setFlowReview(null); setReload({ retryProviders: false }); }
     catch (reason) { setError(failureMessage(reason, "saveError")); }
   });
   if (!snapshot || error === "signIn" || error === "denied") return <div lang={locale} role={error ? "alert" : "status"}>
-    {t(error || "loading")}{error && <button className="chipButton" onClick={() => setReload(value => value + 1)}>{t("retry")}</button>}
+    {t(error || "loading")}{error && <button className="chipButton" onClick={() => setReload({ retryProviders: false })}>{t("retry")}</button>}
   </div>;
   const { configuration, catalog, targets } = snapshot;
   const managed = snapshot.managed || [];
@@ -222,7 +236,9 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   const selectedSources = target?.sources.filter(source => draft && sourceInScope(draft.scope, source)) || [];
   const guided = editing?.camera;
   const invalidCamera = guided && (target?.id !== entry.target || !confirmedSource(selectedSources, guided));
-  const locked = Boolean(unconfirmed) || busy;
+  const locked = Boolean(unconfirmed) || busy || checkingProviders;
+  const missingProviders = snapshot.provider_errors?.length > 0;
+  const providerReasons = new Set(snapshot.provider_errors?.map(id => snapshot.provider_error_reasons?.[id]));
   const update = (values: Partial<AutomaticIntent>) => {
     setEditing(current => current && { ...current, intent: { ...current.intent, ...values } });
     setReview(null);
@@ -374,10 +390,24 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   return <section lang={locale} aria-label={t("title")} className="automaticScreen formGrid">
     {error && <div role="alert" className="automaticIssue">
       <p>{t(error)}</p>
-      {(unconfirmed || error === "loadError") && <button className="chipButton" disabled={busy}
-        onClick={() => unconfirmed ? void run(() => refreshDraft(unconfirmed)) : setReload(value => value + 1)}>{t("retry")}</button>}
+      {(unconfirmed || error === "loadError") && <button className="chipButton" disabled={busy || checkingProviders}
+        onClick={() => unconfirmed ? void run(() => refreshDraft(unconfirmed)) : setReload({ retryProviders: false })}>{t("retry")}</button>}
     </div>}
-    {snapshot.provider_errors?.length > 0 && <p role="status">{t("providers")}</p>}
+    {(missingProviders || providerCheck !== "idle") && <div className={missingProviders ? "automaticIssue" : undefined}>
+      <p role="status" ref={providerStatus} tabIndex={-1}>
+        {!missingProviders ? t("providersRecovered") : t(providerCheck === "checked" ? "providersStillUnavailable" : "providers")}
+      </p>
+      {missingProviders && <>
+        {providerReasons.has("invalid_descriptor") && <p>{t("invalidProvider")}</p>}
+        {providerReasons.has("provider_unavailable") && <p>{t("unavailableProvider")}</p>}
+        {providerCheck === "failed" && <p role="alert">{t("providerCheckFailed")}</p>}
+        <button className="chipButton" type="button" aria-disabled={locked} onClick={() => {
+          if (locked) return;
+          setProviderCheck("checking");
+          setReload({ retryProviders: true });
+        }}>{t(checkingProviders ? "checkingProviders" : "retryProviders")}</button>
+      </>}
+    </div>}
     {invalidCamera && <p role="alert">{t("cameraChanged")}</p>}
     {choosing && <div className="formSection">
       <h3 tabIndex={-1} ref={heading}>{t("add")}</h3>

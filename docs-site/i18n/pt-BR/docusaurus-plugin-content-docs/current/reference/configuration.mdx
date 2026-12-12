@@ -49,6 +49,12 @@ Não edite `config.json` enquanto o Toposync estiver rodando.
 
 Reinicie o processo se a configuração for variável de ambiente ou flag de linha de comando. Settings de UI normalmente são aplicados pela API, mas algumas mudanças de runtime de extensões ainda podem exigir reinício.
 
-### Preciso recuperar uma configuração quebrada
+### Não consigo salvar ou iniciar o serviço
 
-Pare o Toposync, copie o diretório de dados como backup e então inspecione `config.json`. Mantenha o JSON válido e evite apagar dados desconhecidos de extensões se você não souber qual extensão é dona deles.
+Se o serviço em execução não conseguir ler ou validar `config.json`, o Toposync continua usando a última versão válida em memória e bloqueia alterações de configuração. Quem administra a configuração vê o horário da última confirmação. Mantenha o editor aberto e preserve as alterações pendentes antes de reiniciar.
+
+1. Se houve uma falha temporária no armazenamento, restabeleça o acesso e selecione **Verificar novamente**. Quando o aviso desaparecer, confira o estado atual e repita a ação que falhou.
+2. Para corrigir o arquivo manualmente, pare o Toposync, faça uma cópia de segurança do [diretório de dados](file-locations.mdx) e inspecione uma cópia de `config.json`. Confira a sintaxe do JSON, o fuso horário e os pipelines. Preserve os dados das extensões. Se necessário, restaure uma versão válida conhecida.
+3. Inicie o Toposync e confira os espaços e as configurações antes de salvar. Em caso de conflito, consulte a versão mais recente e concilie suas alterações.
+
+Sem uma versão válida em memória, a inicialização para se o arquivo estiver ilegível ou inválido. A ausência do arquivo também exige revisão quando há uma cópia de recuperação ou arquivos de usuário. Confira se o diretório de dados correto está montado. O Toposync cria a configuração padrão apenas na primeira abertura sem indícios de configuração anterior.

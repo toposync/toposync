@@ -475,7 +475,14 @@ export type EditorToolPointerEvent = {
   ctrlKey: boolean;
 };
 
-export type EditorToolContext = {
+export type EditorFileContext = {
+  /** Aborted when leaving this editor session, including a switch back to the same composition. */
+  signal?: AbortSignal;
+  /** Report a possible or confirmed upload without an attached element. Never include file data. */
+  reportFileIssue?: (issue: "interrupted" | "unlinked") => void;
+};
+
+export type EditorToolContext = EditorFileContext & {
   i18n: HostI18n;
   getElements: () => CompositionElement[];
   createElement: (
@@ -504,7 +511,7 @@ export type EditorFileDropEvent = {
   viewport: Viewport2DContext;
 };
 
-export type FileDropHandlerContext = {
+export type FileDropHandlerContext = EditorFileContext & {
   i18n: HostI18n;
   api: HostApi;
   compositionId?: string;
@@ -516,6 +523,7 @@ export type FileDropHandlerContext = {
 export type FileDropHandler = {
   id: string;
   canHandle?: (event: EditorFileDropEvent) => boolean;
+  /** Only false (including an awaited false) delegates to the next handler. Exceptions stop the drop. */
   handle: (ctx: FileDropHandlerContext, event: EditorFileDropEvent) => boolean | void | Promise<boolean | void>;
 };
 

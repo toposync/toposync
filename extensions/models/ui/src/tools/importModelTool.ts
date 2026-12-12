@@ -1,15 +1,15 @@
-import { requestForm, resolveToposyncUrl, type EditorTool, type HostI18n, type HostUi, type PlanePoint } from "@toposync/plugin-api";
+import { requestForm, type EditorTool, type HostI18n, type HostUi, type PlanePoint } from "@toposync/plugin-api";
 
 import { openModelSourcePicker } from "./modelSourcePicker";
 import { prepareObjectImage, reviewObjectImage } from "./imagePreparation";
 import { editObjectContour, type ObjectContour } from "./objectContour";
 import type { UploadFileResponse } from "../types";
 
-import { MAXIMUM_MODEL_BYTES } from "../validation";
-import { uploadToFilesDir } from "../api/filesApi";
+import { ModelImportError, modelImportErrorKey } from "./modelResources";
+import { uploadModel } from "./modelUpload";
 import { debugLog } from "../debug";
 import { IMPORT_MODEL_TOOL_ID, MODEL_ELEMENT_TYPE_ID } from "../constants";
-import { generateModelTopDownPreview, stripFileExtension, suggestInitialScale } from "../preview/modelPreview";
+import { stripFileExtension } from "../preview/modelPreview";
 
 const TOOL_GROUP_REFERENCES: NonNullable<EditorTool["group"]> = {
   id: "references",
@@ -83,17 +83,9 @@ export function createImportModelTool(i18n: HostI18n, ui: HostUi): EditorTool {
 
       async function handleFiles(files: File[], signal: AbortSignal, placement: PlanePoint | null) {
         if (files.length === 0) return;
-        if (files.reduce((total, file) => total + file.size, 0) > MAXIMUM_MODEL_BYTES) {
-          throw new Error(t("ext.models.error.too_large"));
-        }
-
-        const entryFile =
-          files.find((file) => file.name.toLowerCase().endsWith(".glb")) ??
-          files.find((file) => file.name.toLowerCase().endsWith(".gltf"));
-        const imageFile = !entryFile && files.length === 1 && /\.(png|jpe?g|webp)$/i.test(files[0].name) ? files[0] : null;
-        if (!entryFile && !imageFile) throw new Error(t("ext.models.error.pick_entry"));
-        if (imageFile && imageFile.size > 8 * 1024 ** 2) throw new Error(t("ext.models.error.generation_image_too_large"));
-        if (!placement) throw new Error("No placement point selected");
+        const imageFile = files.length === 1 && /\.(png|jpe?g|webp)$/i.test(files[0].name) ? files[0] : null;
+        if (imageFile && imageFile.size > 8 * 1024 ** 2) throw new ModelImportError("generation_image_too_large");
+        if (!placement) throw new ModelImportError("upload_failed");
         signal.throwIfAborted();
 
         debugLog(
@@ -106,7 +98,7 @@ export function createImportModelTool(i18n: HostI18n, ui: HostUi): EditorTool {
         invalidateViewport();
 
         let generation: Record<string, unknown> | undefined;
-        let entryUpload: UploadFileResponse;
+        let source: File[] | UploadFileResponse = files;
         if (imageFile) {
           try {
             let prepared = await prepareObjectImage(imageFile, signal);
@@ -130,58 +122,33 @@ export function createImportModelTool(i18n: HostI18n, ui: HostUi): EditorTool {
             activityState = "generating";
             invalidateViewport();
             const result = await requestForm<UploadFileResponse & { generation: Record<string, unknown> }>("/api/models/generate", form, { signal });
-            entryUpload = result;
+            source = result;
             generation = result.generation;
           } catch (error) {
             signal.throwIfAborted();
             const code = error instanceof Error ? error.message : "";
             const known = ["invalid_prepared_image", "generation_preparation_changed", "background_removal_not_installed", "local_generation_not_installed", "local_generation_busy", "isolated_object_image_required", "invalid_generation_image", "generation_image_too_large", "generation_timeout", "generation_memory_limit"];
-            throw new Error(t(`ext.models.error.${known.includes(code) ? code : "local_generation_failed"}`));
+            throw new ModelImportError(known.includes(code) ? code : "local_generation_failed");
           }
-        } else {
-          entryUpload = await uploadToFilesDir(entryFile!, { filename: entryFile!.name, signal });
         }
+        const model = await uploadModel(source, signal, () => {
+          activityState = "processing";
+          invalidateViewport();
+        });
         signal.throwIfAborted();
-        const dir = entryUpload.dir;
-        const entryName = entryUpload.filename;
-
-        if (entryFile) for (const file of files) {
-          if (file === entryFile) continue;
-          await uploadToFilesDir(file, { dir, filename: file.name, signal });
-          signal.throwIfAborted();
-        }
-
-        const modelUrl = resolveToposyncUrl(`/files/${encodeURIComponent(dir)}/${encodeURIComponent(entryName)}`);
-
-        activityState = "processing";
-        invalidateViewport();
-        debugLog("[models:tool] generating preview", { modelUrl });
-        const preview = await generateModelTopDownPreview(modelUrl);
-        signal.throwIfAborted();
-        const previewBlob = await (await fetch(preview.dataUrl, { signal })).blob();
-        signal.throwIfAborted();
-        const previewUpload = await uploadToFilesDir(previewBlob, { dir, filename: "preview.png", signal });
-        signal.throwIfAborted();
-        debugLog("[models:tool] preview uploaded", { url: previewUpload.url });
-
-        const inferredName = stripFileExtension(imageFile?.name ?? entryName);
+        const inferredName = stripFileExtension(imageFile?.name ?? model.model);
         const id = toolContext.createElement(MODEL_ELEMENT_TYPE_ID, {
           name: inferredName,
           position: { x: placement.x, y: 0, z: placement.z },
           props: {
-            dir,
-            model: entryName,
-            preview: previewUpload.filename,
-            size: preview.size,
-            center: preview.center,
-            min_y: preview.minY,
-            scale: suggestInitialScale(preview.size),
+            ...model,
             animation_enabled: false,
             ...(generation ? { generation } : {}),
           },
         });
+        if (!id) throw new ModelImportError("upload_failed");
         progress.close();
-        if (id) toolContext.openEditor(id);
+        toolContext.openEditor(id);
         debugLog("[models:tool] element created", { id });
       }
 
@@ -203,8 +170,7 @@ export function createImportModelTool(i18n: HostI18n, ui: HostUi): EditorTool {
             chooseAnother = await handleFiles(files, controller.signal, placement) === "choose_another_image";
           } catch (err) {
             if (!controller.signal.aborted && !disposed) {
-              lastError = err instanceof Error ? err.message : String(err);
-              console.error("[models:tool] import failed", err);
+              lastError = t(modelImportErrorKey(err));
             }
           } finally {
             if (operation === controller) {

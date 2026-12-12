@@ -126,6 +126,31 @@ Implications:
 - the reconciler must not delete user-authored pipelines just because a
   streaming artifact is missing or stale.
 
+### Saving and applying stream settings {/* #stream-application */}
+
+When creating, updating or deleting a transmission, both `200` and `202`
+confirm that the change was saved. `200` also confirms local application.
+`202` means application is still unconfirmed for at least one destination,
+including when the local attempt failed. Do not repeat the write.
+If a create response is lost, read `GET /api/streams/transmissions` before
+retrying. Match the output ID, host, path and submitted settings.
+
+`GET /api/streams/engine/status` is read-only. The top-level fields describe
+the local engine. Confirm application only when `desired_revision` matches
+`applied_revision` and `application_state` is `applied` or `stopped` as
+configured. For `pending` or `failed`, inspect `application_reason`.
+Entries in `remote_destinations` remain unconfirmed here. Check playback
+independently.
+
+To retry local application, send `POST /api/streams/engine/apply` with
+`{"expected_revision":"<desired_revision>"}`, copying the opaque local
+revision from the status response. This preserves `enabled`. Repeating a
+confirmed revision has no effect while the engine still matches it. On
+`409`, refresh the status and review the new settings before retrying.
+Both calls require `core:settings:read`. Applying also requires
+`core:extension:settings:write` for `com.toposync.streaming` and a writable
+configuration.
+
 ## Decision 3: liveness is frame freshness, not process presence {/* #decision-3-liveness-is-frame-freshness-not-process-presence */}
 
 Toposync must never mark a frozen last frame as live just because FFmpeg,

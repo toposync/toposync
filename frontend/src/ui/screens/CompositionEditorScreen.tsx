@@ -22,6 +22,8 @@ import type { GuidedEditor } from "../firstSteps";
 import { Modal } from "../Modal";
 import { CompositionSelectorModal } from "../CompositionSelectorModal";
 import { Icon } from "../Icon";
+import { reportFileDrop } from "../editor/FileDropNotice";
+import { dispatchFileDrop, useEditorFileSession } from "../editor/fileDrop";
 import { GeoreferenceEditor } from "../GeoreferenceEditor";
 import type { Georeference } from "../../util/georeference";
 import { Viewport2D } from "../Viewport2D";
@@ -39,6 +41,8 @@ type Props = {
   onSaveGeoreference: (value: Georeference, expected: unknown) => Promise<void>;
   compositions: CompositionSummary[];
   activeCompositionId: string;
+  compositionSession: number;
+  transitionPending: boolean;
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
   api: HostApi;
@@ -237,6 +241,8 @@ export function CompositionEditorScreen({
   onSaveGeoreference,
   compositions,
   activeCompositionId,
+  compositionSession,
+  transitionPending,
   elements,
   elementTypesById,
   api,
@@ -391,35 +397,16 @@ export function CompositionEditorScreen({
     [activeCompositionId],
   );
 
-  const onDropFiles = useCallback(
-    (event: EditorFileDropEvent) => {
-      if (fileDropHandlers.length === 0) return;
-
-      const ctx = {
-        i18n,
-        api,
-        compositionId: activeCompositionId,
-        elements,
-        createElement,
-        openEditor: (elementId: string) => setEditingElementId(elementId),
-      };
-
-      for (const handler of fileDropHandlers) {
-        try {
-          if (handler.canHandle && !handler.canHandle(event)) continue;
-          const out = handler.handle(ctx, event);
-          if (out instanceof Promise) {
-            out.catch((err) => console.error(`[fileDropHandler:${handler.id}]`, err));
-            break;
-          }
-          if (out !== false) break;
-        } catch (err) {
-          console.error(`[fileDropHandler:${handler.id}]`, err);
-        }
-      }
-    },
-    [activeCompositionId, api, createElement, elements, fileDropHandlers],
-  );
+  const fileSession = useEditorFileSession(activeCompositionId, compositionSession, transitionPending);
+  const onDropFiles = useCallback((event: EditorFileDropEvent) => {
+    if (!fileSession.signal) return;
+    void dispatchFileDrop(fileDropHandlers, event, {
+      i18n, api, compositionId: activeCompositionId, elements, createElement,
+      signal: fileSession.signal,
+      reportFileIssue: reportFileDrop,
+      openEditor: setEditingElementId,
+    });
+  }, [activeCompositionId, api, createElement, elements, fileDropHandlers, fileSession]);
 
   const numberFmt = useMemo(
     () => new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
@@ -638,10 +625,18 @@ export function CompositionEditorScreen({
       return;
     }
 
+    const signal = fileSession.signal;
+    if (!signal || signal.aborted) {
+      setActiveToolSession(null);
+      return;
+    }
     const session = tool.createSession({
+      signal,
+      reportFileIssue: reportFileDrop,
       i18n,
       getElements: () => elements,
       createElement: (type, init) => {
+        if (signal.aborted) return null;
         const placement = guide?.placement;
         if (positionCamera && placement && type === guide.provider.placementType) {
           return createElement(type, { ...init, name: placement.name, props: { ...init?.props, ...placement.props } });
@@ -651,6 +646,7 @@ export function CompositionEditorScreen({
       updateElement,
       removeElement,
       openEditor: (elementId) => {
+        if (signal.aborted) return;
         if (guidedTool === selectedToolId) {
           setGuidedId(elementId);
           setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
@@ -663,7 +659,7 @@ export function CompositionEditorScreen({
     setActiveToolSession(session);
 
     return () => session.dispose?.();
-  }, [createElement, removeElement, selectedToolId, toolsById, updateElement]);
+  }, [createElement, fileSession, removeElement, selectedToolId, toolsById, updateElement]);
 
   const editingElement = useMemo(
     () => (editingElementId ? elements.find((e) => e.id === editingElementId) ?? null : null),

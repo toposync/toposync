@@ -1,51 +1,81 @@
 import { resolveToposyncUrl, type ToposyncHost } from "@toposync/plugin-api";
 
 declare const __webpack_init_sharing__: (scope: string) => Promise<void>;
-declare const __webpack_share_scopes__: { default: unknown };
+declare const __webpack_share_scopes__: { default: object };
 
+export type ActivateExtension = (host: ToposyncHost) => void | Promise<void>;
 type Container = {
-  init(shareScope: unknown): Promise<void>;
-  get(module: string): Promise<() => any>;
+  init(shareScope: object): Promise<void>;
+  get(module: string): Promise<() => { activate?: ActivateExtension }>;
 };
 
-const loaded = new Map<string, Promise<void>>();
+export class RemoteTransportError extends Error {}
 
-function loadRemoteEntry(remoteEntryUrl: string): Promise<void> {
-  if (loaded.has(remoteEntryUrl)) return loaded.get(remoteEntryUrl)!;
+export function sharedLoad<K, T>(cache: Map<K, Promise<T>>, key: K, load: () => Promise<T>): Promise<T> {
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const attempt = Promise.resolve().then(load);
+  cache.set(key, attempt);
+  void attempt.catch(() => {
+    if (cache.get(key) === attempt) cache.delete(key);
+  });
+  return attempt;
+}
 
-  const p = new Promise<void>((resolve, reject) => {
+const scripts = new Map<string, Promise<void>>();
+const sharing = new Map<string, Promise<void>>();
+type Modules = Map<string, Promise<ActivateExtension>>;
+const containers = new WeakMap<Container, Map<object, Promise<Modules>>>();
+
+function loadRemoteEntry(url: string): Promise<void> {
+  return sharedLoad(scripts, url, () => new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = resolveToposyncUrl(remoteEntryUrl);
-    script.type = "text/javascript";
+    script.src = url;
     script.async = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error(`Failed to load ${remoteEntryUrl}`));
+    script.onerror = () => {
+      script.remove();
+      reject(new RemoteTransportError("remote_entry_unavailable"));
+    };
     document.head.appendChild(script);
-  });
-
-  loaded.set(remoteEntryUrl, p);
-  return p;
+  }));
 }
 
 export async function loadRemoteActivate(
   remoteEntryUrl: string,
   scope: string,
   module: string,
-): Promise<(host: ToposyncHost) => void | Promise<void>> {
-  await __webpack_init_sharing__("default");
-  await loadRemoteEntry(remoteEntryUrl);
+): Promise<ActivateExtension> {
+  await sharedLoad(sharing, "default", () => __webpack_init_sharing__("default"));
+  await loadRemoteEntry(resolveToposyncUrl(remoteEntryUrl));
 
-  const container = (window as any)[scope] as Container | undefined;
-  if (!container) throw new Error(`Remote container "${scope}" not found on window`);
-
-  try {
-    await container.init(__webpack_share_scopes__.default);
-  } catch {
-    // ignore: container may be already initialized
+  const container = Reflect.get(window, scope) as Container | undefined;
+  if (!container || typeof container.init !== "function" || typeof container.get !== "function") {
+    throw new Error("invalid_remote_container");
   }
-
-  const factory = await container.get(module);
-  const mod = factory();
-  if (!mod?.activate) throw new Error(`Remote module "${scope}/${module}" has no activate()`);
-  return mod.activate;
+  const shareScope = __webpack_share_scopes__.default;
+  let scopes = containers.get(container);
+  if (!scopes) {
+    scopes = new Map();
+    containers.set(container, scopes);
+  }
+  const modules = await sharedLoad(scopes, shareScope, async () => {
+    await container.init(shareScope);
+    return new Map<string, Promise<ActivateExtension>>();
+  });
+  return sharedLoad(modules, module, async () => {
+    let factory;
+    try {
+      factory = await container.get(module);
+    } catch (error) {
+      const chunk = error as { name?: string; type?: string };
+      if (chunk?.name === "ChunkLoadError" && chunk.type === "error") {
+        throw new RemoteTransportError("remote_chunk_unavailable");
+      }
+      throw error;
+    }
+    const entry = factory();
+    if (typeof entry?.activate !== "function") throw new Error("missing_remote_activate");
+    return entry.activate;
+  });
 }

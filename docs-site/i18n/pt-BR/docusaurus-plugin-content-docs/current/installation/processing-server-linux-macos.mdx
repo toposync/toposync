@@ -147,6 +147,8 @@ Nos pipelines, use `processing_server_id` igual ao id registrado, por exemplo `r
 
 ## Como Atualizar
 
+Atualize cada servidor de processamento antes de atualizar o servidor principal. Confira se `GET /api/processing/status` inclui `managed_extension_settings_v1` em `transport_capabilities`. Sem esse recurso, o servidor de processamento pode recusar a configuração com HTTP 409 ao receber configurações de extensões ou o fuso horário do servidor principal.
+
 O comando abaixo atualiza o bundle CPU. Em ambientes CUDA ou DirectML, use apenas a [receita do runtime](runtime-variants.mdx) escolhido; não instale `toposync` no ambiente GPU.
 
 Com o ambiente virtual ativo:

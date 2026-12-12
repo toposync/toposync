@@ -5,7 +5,7 @@ export type EmitEventResponse = {
   stopped: boolean;
 };
 
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { requestJson as requestHostJson, resolveToposyncUrl } from "@toposync/plugin-api";
 import type { CompositionElement } from "@toposync/plugin-api";
 import type { Notification } from "@toposync/plugin-api";
 import type { PipelineReferenceEvidence, PipelineReferenceFrame } from "@toposync/plugin-api";
@@ -1645,8 +1645,8 @@ export async function deleteAccessGrant(userId: string, action: string, resource
   );
 }
 
-export async function fetchExtensions(): Promise<any[]> {
-  return requestJson<any[]>("/api/extensions", undefined, "Failed to list extensions");
+export async function fetchExtensions(signal?: AbortSignal): Promise<unknown[]> {
+  return requestHostJson<unknown[]>("/api/extensions", { signal });
 }
 
 export async function fetchExtensionManagementCatalog(): Promise<ExtensionManagementCatalog> {
@@ -1733,20 +1733,67 @@ export async function getDevice(deviceId: string): Promise<{ device_id: string; 
   );
 }
 
+// A request without a deadline would block every later edit in this session.
+function compositionRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  return requestHostJson<T>(path, { ...init, signal: AbortSignal.timeout(30_000), cache: "no-store" });
+}
+
+function checkComposition(value: Composition, expectedId?: string): Composition {
+  if (typeof value?.id !== "string" || !value.id || (expectedId && expectedId !== value.id)
+      || typeof value.name !== "string" || !Array.isArray(value.elements)) {
+    throw new Error("Invalid composition response");
+  }
+  return value;
+}
+
+function checkIndex<T extends CompositionsIndex>(index: T): T {
+  if (typeof index?.active_composition_id !== "string" || !Array.isArray(index.compositions)
+      || !index.compositions.every(item => typeof item?.id === "string" && typeof item.name === "string")) {
+    throw new Error("Invalid composition index");
+  }
+  return index;
+}
+
 export async function getComposition(): Promise<Composition> {
-  return requestJson<Composition>("/api/composition", undefined, "Failed to fetch composition");
+  return checkComposition(await compositionRequest("/api/composition"));
 }
 
 export async function putComposition(composition: Composition): Promise<Composition> {
-  return requestJson<Composition>("/api/composition", jsonRequest("PUT", composition), "Failed to save composition");
+  return checkComposition(await compositionRequest("/api/composition", jsonRequest("PUT", composition)), composition.id);
 }
 
 export async function patchCompositionMeta(id: string, changes: Record<string, unknown>, expected: Record<string, unknown>): Promise<Composition> {
-  return requestJson<Composition>(`/api/compositions/${encodeURIComponent(id)}/meta`, jsonRequest("PATCH", { changes, expected }), "Failed to save composition metadata");
+  return checkComposition(await compositionRequest(
+    `/api/compositions/${encodeURIComponent(id)}/meta`, jsonRequest("PATCH", { changes, expected }),
+  ), id);
 }
 
 export async function listCompositions(): Promise<CompositionsIndex> {
-  return requestJson<CompositionsIndex>("/api/compositions", undefined, "Failed to list compositions");
+  return checkIndex(await compositionRequest<CompositionsIndex>("/api/compositions"));
+}
+
+export async function createComposition(name: string, id?: string): Promise<Composition> {
+  return checkComposition(await compositionRequest("/api/compositions", jsonRequest("POST", { name, id })), id);
+}
+
+export async function activateComposition(id: string): Promise<Composition> {
+  return checkComposition(await compositionRequest(
+    `/api/compositions/${encodeURIComponent(id)}/activate`, { method: "POST" },
+  ), id);
+}
+
+export async function renameComposition(id: string, name: string): Promise<Composition> {
+  return checkComposition(await compositionRequest(
+    `/api/compositions/${encodeURIComponent(id)}`, jsonRequest("PATCH", { name }),
+  ), id);
+}
+
+export async function deleteComposition(id: string): Promise<DeleteCompositionResponse> {
+  const result = checkIndex(await compositionRequest<DeleteCompositionResponse>(
+    `/api/compositions/${encodeURIComponent(id)}`, { method: "DELETE" },
+  ));
+  checkComposition(result.active_composition, result.active_composition_id);
+  return result;
 }
 
 export type GeographicMapConfiguration = {
@@ -1762,34 +1809,6 @@ export function getGeographicMapConfiguration(signal?: AbortSignal): Promise<Geo
 }
 export function searchGeographicPlaces(query: string, language: string, signal: AbortSignal): Promise<GeographicPlace[]> {
   return requestJson("/api/maps/search", { ...jsonRequest("POST", { query, language }), signal }, "Failed to search address");
-}
-
-export async function createComposition(name: string): Promise<Composition> {
-  return requestJson<Composition>("/api/compositions", jsonRequest("POST", { name }), "Failed to create composition");
-}
-
-export async function activateComposition(compositionId: string): Promise<Composition> {
-  return requestJson<Composition>(
-    `/api/compositions/${encodeURIComponent(compositionId)}/activate`,
-    { method: "POST" },
-    "Failed to activate composition",
-  );
-}
-
-export async function renameComposition(compositionId: string, name: string): Promise<Composition> {
-  return requestJson<Composition>(
-    `/api/compositions/${encodeURIComponent(compositionId)}`,
-    jsonRequest("PATCH", { name }),
-    "Failed to rename composition",
-  );
-}
-
-export async function deleteComposition(compositionId: string): Promise<DeleteCompositionResponse> {
-  return requestJson<DeleteCompositionResponse>(
-    `/api/compositions/${encodeURIComponent(compositionId)}`,
-    { method: "DELETE" },
-    "Failed to delete composition",
-  );
 }
 
 export async function listNotifications(
@@ -2944,6 +2963,17 @@ export async function getNotificationDataOptions(field: string, labelField: stri
 
 export async function fetchAutomatic(signal?: AbortSignal): Promise<import("./automatic").AutomaticSnapshot> {
   return requestJson(resolveToposyncUrl("/api/automatic"), { signal }, "Automatic unavailable");
+}
+export async function retryAutomaticProviders(signal: AbortSignal): Promise<import("./automatic").AutomaticSnapshot> {
+  const next = await requestHostJson<import("./automatic").AutomaticSnapshot>("/api/automatic/providers/retry", {
+    method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  });
+  if (!Number.isSafeInteger(next?.configuration?.revision) || !Array.isArray(next.configuration.intents)
+    || !Array.isArray(next.catalog) || !Array.isArray(next.targets) || !Array.isArray(next.provider_errors)
+    || !next.activities || typeof next.activities !== "object") {
+    throw new Error("Invalid Automatic snapshot");
+  }
+  return next;
 }
 export async function previewAutomatic(configuration: import("./automatic").AutomaticConfiguration, expectedRevision: number): Promise<import("./automatic").AutomaticPreview> {
   return requestJson(resolveToposyncUrl("/api/automatic/preview"), jsonRequest("POST", { configuration, expected_revision: expectedRevision }), "Could not prepare activity");

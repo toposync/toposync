@@ -149,6 +149,13 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.actions.refresh": "Refresh",
     "core.actions.rename": "Rename",
     "core.actions.retry": "Retry",
+    "core.extensions.transport": "This extension did not load. The others remain available.",
+    "core.extensions.restart": "This extension did not load. The others remain available. Save your work and reload the page.",
+    "core.extensions.catalog": "The extension list could not be loaded. Try again.",
+    "core.extensions.invalid": "Some entries in the extension list are invalid. The other extensions remain available.",
+    "core.extensions.denied": "You do not have permission to view the extension list.",
+    "core.extensions.retrying": "Loading extensions again…",
+    "core.extensions.recovered": "Extensions loaded.",
     "core.actions.save": "Save",
     "core.actions.sign_out": "Sign out",
     "core.actions.undo": "Undo",
@@ -493,6 +500,21 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.notifications.search_empty": "No results for this search.",
     "core.ui.image_preview": "Image",
     "core.ui.loading": "Loading…",
+    "core.ui.file_drop.processing": "Adding file…",
+    "core.ui.file_drop.failed": "Could not add the file. Choose it again.",
+    "core.ui.file_drop.interrupted": "The file may have been uploaded, but it was not attached to a space. Choose it again in the intended space.",
+    "core.ui.file_drop.unlinked": "The file was uploaded but was not attached to the space. Choose it again.",
+    "core.compositions.save.failed": "Could not save. Your changes are still in this editor.",
+    "core.compositions.save.newer": "You made more changes while saving. Save the latest version before continuing.",
+    "core.compositions.save.uncertain": "Could not confirm the active space. Check again before editing.",
+    "core.compositions.save.retry": "Save again",
+    "core.ui.configuration.unavailable": "Changes cannot be saved right now. Try again later.",
+    "core.ui.configuration.degraded": "The configuration could not be loaded. The last valid version is still in use. Correct the file and try again.",
+    "core.ui.configuration.confirmed": "Last confirmed on {{time}}.",
+    "core.ui.configuration.check": "Check again",
+    "core.ui.configuration.checking": "Checking the configuration…",
+    "core.ui.configuration.failed": "Could not check the configuration. Try again.",
+    "core.ui.configuration.recovered": "Configuration restored. You can save changes again.",
     "core.ui.error": "Error",
     "core.ui.element_types_empty": "No extensions have registered elements yet.",
     "core.ui.layers_empty": "No elements added yet.",
@@ -3139,6 +3161,13 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.actions.refresh": "Atualizar",
     "core.actions.rename": "Renomear",
     "core.actions.retry": "Tentar novamente",
+    "core.extensions.transport": "Esta extensão não carregou. As demais continuam disponíveis.",
+    "core.extensions.restart": "Esta extensão não carregou. As demais continuam disponíveis. Salve seu trabalho e recarregue a página.",
+    "core.extensions.catalog": "Não foi possível consultar a lista de extensões. Tente novamente.",
+    "core.extensions.invalid": "Há itens inválidos na lista de extensões. As demais extensões continuam disponíveis.",
+    "core.extensions.denied": "Você não tem permissão para consultar a lista de extensões.",
+    "core.extensions.retrying": "Carregando as extensões novamente…",
+    "core.extensions.recovered": "Extensões carregadas.",
     "core.actions.save": "Salvar",
     "core.actions.sign_out": "Sair",
     "core.actions.undo": "Desfazer",
@@ -3475,6 +3504,21 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.notifications.search_empty": "Nenhum resultado para esta busca.",
     "core.ui.image_preview": "Imagem",
     "core.ui.loading": "Carregando…",
+    "core.ui.file_drop.processing": "Adicionando arquivo…",
+    "core.ui.file_drop.failed": "Não foi possível adicionar o arquivo. Selecione-o novamente.",
+    "core.ui.file_drop.interrupted": "O arquivo pode ter sido enviado, mas ficou sem vínculo com o espaço. Selecione-o novamente no espaço desejado.",
+    "core.ui.file_drop.unlinked": "O arquivo foi enviado, mas ficou sem vínculo com o espaço. Selecione-o novamente.",
+    "core.compositions.save.failed": "Não foi possível salvar. Suas alterações continuam neste editor.",
+    "core.compositions.save.newer": "Você fez outras alterações durante a gravação. Salve a versão atual antes de continuar.",
+    "core.compositions.save.uncertain": "Não foi possível confirmar o espaço ativo. Verifique novamente antes de editar.",
+    "core.compositions.save.retry": "Salvar novamente",
+    "core.ui.configuration.unavailable": "Não é possível salvar alterações no momento. Tente novamente mais tarde.",
+    "core.ui.configuration.degraded": "Configuração não carregada. A última versão válida continua em uso. Corrija o arquivo e tente novamente.",
+    "core.ui.configuration.confirmed": "Última confirmação em {{time}}.",
+    "core.ui.configuration.check": "Verificar novamente",
+    "core.ui.configuration.checking": "Verificando a configuração…",
+    "core.ui.configuration.failed": "Não foi possível verificar a configuração. Tente novamente.",
+    "core.ui.configuration.recovered": "Configuração recuperada. Já é possível salvar alterações.",
     "core.ui.error": "Erro",
     "core.ui.element_types_empty": "Nenhuma extensão registrou elementos ainda.",
     "core.ui.layers_empty": "Nenhum elemento adicionado ainda.",
@@ -6100,16 +6144,21 @@ export const i18n: I18nApi = {
     return () => listeners.delete(listener);
   },
   registerTranslations(bundle: TranslationBundle): void {
-    let changed = false;
-    for (const [locKey, resources] of Object.entries(bundle)) {
-      if (!isLocale(locKey)) continue;
-      if (!resources) continue;
-      const dictionary = translationsByLocale[locKey];
+    const additions: Array<{ language: Locale; key: string; value: string }> = [];
+    for (const [language, resources] of Object.entries(bundle)) {
+      if (!isLocale(language) || !resources) continue;
+      const dictionary = translationsByLocale[language];
       for (const [key, value] of Object.entries(resources)) {
         if (dictionary[key] === value) continue;
-        dictionary[key] = value;
-        if (locKey === locale || (locKey === "en" && translationsByLocale[locale][key] === undefined)) changed = true;
+        if (Object.hasOwn(dictionary, key)) throw new Error("duplicate_translation");
+        additions.push({ language, key, value });
       }
+    }
+    // Check the whole bundle before publishing any of its translations.
+    let changed = false;
+    for (const { language, key, value } of additions) {
+      translationsByLocale[language][key] = value;
+      if (language === locale || (language === "en" && translationsByLocale[locale][key] === undefined)) changed = true;
     }
     if (changed) notify();
   },

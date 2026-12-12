@@ -20,7 +20,7 @@ from toposync_ext_streaming.api.routes import create_streaming_router
 from toposync_ext_streaming.streaming.engine_manager import MediaMtxEngineManager
 from toposync_ext_streaming.streaming.publisher_manager import PublisherManager
 from toposync_ext_streaming.streaming.runtime_state import TransmissionRuntimeState
-from test_streaming_models import _RunningEngineManagerStub
+from test_streaming_models import _enable_test_engine, _RunningEngineManagerStub
 
 
 def _camera_source(
@@ -299,7 +299,7 @@ def test_generate_camera_live_view_uses_sub_for_thumbnail_and_main_for_large(tmp
 
 def test_camera_source_publication_can_enable_webrtc_explicitly(tmp_path: Path) -> None:
     client = _create_client(tmp_path)
-    client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
+    _enable_test_engine(client)
 
     res = client.put(
         "/api/streams/publications/camera-sources/front/main",
@@ -1205,3 +1205,41 @@ def test_playback_does_not_claim_optical_geometry_after_publication_graph_is_edi
     after = client.get(f"/api/streams/camera-live-views/{identifier}/playback?context=large")
     assert after.status_code == 200
     assert after.json()["optical_source_resolution"] is None
+
+
+def test_repeated_reconciliation_preserves_generated_identity_and_revision(tmp_path: Path) -> None:
+    with _create_client(tmp_path) as client:
+        first = client.post("/api/streams/reconcile")
+        assert first.status_code == 200 and first.json()["transmissions"]
+        second = client.post("/api/streams/reconcile")
+        assert second.status_code == 200 and second.json() == first.json()
+
+
+def test_pipeline_failure_after_commit_is_visible_and_recoverable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(streaming_routes, "_engine_orphan_pids", lambda *args, **kwargs: [])
+    monkeypatch.setattr(streaming_routes.MediaMtxApiClient, "get_metrics", AsyncMock(return_value={}))
+    with _create_client(tmp_path) as client:
+        with monkeypatch.context() as fault:
+            fault.setattr(
+                streaming_routes, "_upsert_stream_publication_pipelines",
+                AsyncMock(side_effect=RuntimeError("private diagnostics")),
+            )
+            result = client.post("/api/streams/reconcile")
+        assert result.status_code == 202
+        assert "private diagnostics" not in result.text
+        stored = client.get("/api/streams/transmissions").json()
+        assert stored and result.json()["transmissions"] == stored
+        status = client.get("/api/streams/engine/status").json()
+        assert status["pipeline_reconciliation_pending"] is True
+        assert status["application_state"] == "stopped"
+
+        again = client.post("/api/streams/reconcile")
+        assert again.status_code == 200
+        assert again.json()["transmissions"] == stored
+        assert client.get("/api/streams/engine/status").json()["pipeline_reconciliation_pending"] is False
+        pipelines = asyncio.run(client.app.state.config_store.list_pipelines())
+        assert pipelines and len({pipeline.name for pipeline in pipelines}) == len(pipelines)

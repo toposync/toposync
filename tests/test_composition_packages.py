@@ -23,6 +23,23 @@ from toposync_ext_cameras.composition_package import CameraCompositionPackage
 from toposync_ext_cameras.source_panorama import _identity, _geometry_identity, SourcePanoramaService
 
 
+def install_package_services(app):
+    from toposync.runtime.composition_files import register_core_package_elements, register_package_element
+    from toposync.runtime.event_bus import EventBus
+    from toposync.runtime.services import ServiceRegistry
+    from toposync_ext_images.plugin import ImagesExtension
+    from toposync_ext_structural.plugin import StructuralExtension
+
+    services = app.state.services = ServiceRegistry()
+    register_core_package_elements(services)
+    for plugin in (ImagesExtension(), StructuralExtension()):
+        asyncio.run(plugin.setup(app, bus=EventBus(), services=services))
+    # The panorama fixture uses the camera adapter without starting any hardware or transport.
+    register_package_element(
+        services, owner="com.toposync.cameras", element_type="com.toposync.cameras.camera",
+    )
+
+
 def make_app(directory):
     store = ConfigStore(paths=UserDataPaths(data_dir=directory, config_path=directory / "config.json", files_dir=directory / "files"))
     asyncio.run(store.load())
@@ -33,6 +50,7 @@ def make_app(directory):
         if request.headers.get("authorization") != "test-owner":
             raise HTTPException(401)
 
+    install_package_services(app)
     install_composition_package_routes(app, authorize)
     service = object.__new__(SourcePanoramaService)
     service.store = store
@@ -211,12 +229,17 @@ def test_failure_rolls_back_new_files_and_preserves_configuration(pair, monkeypa
     before = destination.paths.config_path.read_bytes()
     async def fail(_):
         raise OSError("simulated disk failure")
-    monkeypatch.setattr(destination, "_persist_locked", fail)
-    with pytest.raises(OSError, match="simulated"):
-        apply(target, package, plan)
+    with monkeypatch.context() as failure:
+        failure.setattr(destination, "_persist_locked", fail)
+        rejected = apply(target, package, plan)
+    assert rejected.status_code == 503
+    assert rejected.json() == {"detail": "package_storage_unavailable"}
     assert destination.paths.config_path.read_bytes() == before
     assert not (destination.paths.files_dir / "plans/floor.png").exists()
     assert not list(destination.paths.data_dir.glob(".composition-import-*"))
+    repaired = preview(target, package).json()
+    assert apply(target, package, repaired).status_code == 200
+    assert (destination.paths.files_dir / "plans/floor.png").read_bytes() == b"synthetic-floor"
 
 
 @pytest.mark.parametrize("path", ["../config.json", "/config.json", "files/../config.json", "files\\bad", "runtime/auth.sqlite3"])
@@ -462,10 +485,11 @@ def test_panorama_service_recognizes_import_after_restart_without_capture(tmp_pa
 
     source_app, _, source_service, _ = panorama_app(tmp_path / "source")
     source_app.state.composition_package_cameras = CameraCompositionPackage(source_service)
+    install_package_services(source_app)
     install_composition_package_routes(source_app, source_service.authorize)
     with TestClient(source_app) as source:
         selected = Composition(id="panorama-map", name="Panorama map", elements=[
-            CompositionElement(id="camera", type="cameras.camera", props={"camera_id": "simulated", "source_id": "main"}),
+            CompositionElement(id="camera", type="com.toposync.cameras.camera", props={"camera_id": "simulated", "source_id": "main"}),
         ])
         source.portal.call(source_app.state.config_store.set_active_composition, selected)
         job = wait_done(source, create(source))
@@ -483,6 +507,7 @@ def test_panorama_service_recognizes_import_after_restart_without_capture(tmp_pa
         source.portal.call(source_service.shutdown)
     target_app, _, target_service, _ = panorama_app(tmp_path / "target")
     target_app.state.composition_package_cameras = CameraCompositionPackage(target_service)
+    install_package_services(target_app)
     install_composition_package_routes(target_app, target_service.authorize)
     mapping = {"simulated/main": "simulated/main"}
     with TestClient(target_app) as target:
@@ -509,3 +534,179 @@ def test_panorama_service_recognizes_import_after_restart_without_capture(tmp_pa
             assert path.is_file()
         assert not reopened_service.tasks
         reopened.portal.call(reopened_service.shutdown)
+
+
+def test_failed_dependency_is_not_available_to_package_import(pair, monkeypatch):
+    from toposync.extensions.manager import ExtensionManager
+    import toposync.extensions.manager as manager_module
+    from toposync.extensions.manifest import ExtensionManifest
+    from toposync.runtime.event_bus import EventBus
+    from toposync.runtime.services import ServiceRegistry
+
+    class BrokenImages:
+        def manifest(self):
+            return ExtensionManifest(id="com.toposync.images", name="Images", version="1")
+
+        async def setup(self, app, **_):
+            app.state.composition_package_cameras = object()
+            raise RuntimeError("setup failed")
+
+    class ImagesEntry:
+        name = "images"
+        value = "fixture:BrokenImages"
+
+        def load(self):
+            return BrokenImages
+
+    (_, _, origin), (app, store, target) = pair
+    monkeypatch.setattr(manager_module, "_iter_entry_points", lambda group: [ImagesEntry()])
+    manager = ExtensionManager(group="test")
+    asyncio.run(manager.load(app=app, bus=EventBus(), services=ServiceRegistry()))
+    app.state.extensions = manager
+    package = origin.get("/api/compositions/laboratory/package").content
+    plan = preview(target, package).json()
+    assert "extension_required:com.toposync.images" in plan["conflicts"]
+    assert apply(target, package, plan).status_code == 409
+    assert not (store.paths.files_dir / "plans/floor.png").exists()
+    assert all(item.id != "laboratory" for item in asyncio.run(store.load()).compositions)
+
+
+def test_only_the_registered_element_provider_can_select_files(pair):
+    from toposync.runtime.composition_files import ElementFiles, package_file, register_package_element
+
+    (source_app, origin, source), (target_app, destination, target) = pair
+    element = CompositionElement(id="floor", type="third.party.asset.visual",
+                                 props={"asset": "plan.png", "other": {"dir": "plans", "file": "floor.png"}})
+    scene = Composition(id="example", name="Example", elements=[element])
+    asyncio.run(origin.set_active_composition(scene))
+    path = origin.paths.files_dir / "plans" / "plan.png"
+    path.write_bytes(b"selected")
+    url = "/api/compositions/example/package"
+    assert source.get(url).json()["detail"] == "element_provider_required:floor"
+
+    async def declare(props, read):
+        return ElementFiles(required=frozenset({package_file("plans", props["asset"])}))
+
+    def register(app):
+        register_package_element(app.state.services, owner="third.party", element_type=element.type, resolve=declare)
+
+    register(source_app)
+    with pytest.raises(ValueError, match="already registered"):
+        register(source_app)
+    package = source.get(url).content
+    manifest, files = read_package(package)
+    assert manifest["extensions"] == ["third.party"]
+    assert files == {"files/plans/plan.png": b"selected"}
+    plan = preview(target, package).json()
+    assert "element_provider_required:floor" in plan["conflicts"]
+    assert apply(target, package, plan).status_code == 409
+    register(target_app)
+    repaired = preview(target, package).json()
+    assert repaired["conflicts"] == []
+    assert apply(target, package, repaired).status_code == 200
+    assert (destination.paths.files_dir / "plans" / "plan.png").read_bytes() == b"selected"
+    assert not (destination.paths.files_dir / "plans" / "floor.png").exists()
+
+
+def test_only_one_setup_may_publish_an_element_type():
+    from toposync.extensions.setup import extension_setup
+    from toposync.runtime.composition_files import register_package_element
+    from toposync.runtime.services import ServiceRegistry
+
+    async def scenario():
+        app, services = FastAPI(), ServiceRegistry()
+        owners = ["first", "second"]
+        failures = []
+        barrier = asyncio.Barrier(2)
+
+        async def register(owner):
+            try:
+                async with extension_setup(app, owner):
+                    register_package_element(services, owner=owner, element_type="one.type")
+                    services.register(f"marker.{owner}", lambda: None)
+                    await barrier.wait()
+            except ValueError:
+                failures.append(owner)
+
+        await asyncio.gather(*(register(owner) for owner in owners))
+        assert len(failures) == 1
+        winner = next(name for name in owners if name not in failures)
+        assert services.list_ids("marker.") == [f"marker.{winner}"]
+        files = await services.call("composition.package.files.one.type", props={}, read=None)
+        assert files.extensions == {winner}
+        with pytest.raises(ValueError, match="owner"):
+            async with extension_setup(app, "other"):
+                register_package_element(services, owner=winner, element_type="different.type")
+
+    asyncio.run(scenario())
+
+
+def test_legacy_core_measurement_does_not_require_an_invented_extension(pair):
+    (_, origin, source), (app, _, target) = pair
+    scene = Composition(id="lines", name="Lines", elements=[
+        CompositionElement(id="line", type="com.toposync.core.measurement.line"),
+    ])
+    asyncio.run(origin.set_active_composition(scene))
+    package = source.get("/api/compositions/lines/package").content
+    manifest, _ = read_package(package)
+    assert not manifest["extensions"]
+    old = rewrite(package, lambda manifest, files: manifest.update(extensions=["com.toposync.core.measurement"]))
+    app.state.extensions = {}
+    plan = preview(target, old).json()
+    assert plan["conflicts"] == []
+    assert apply(target, old, plan).status_code == 200
+
+
+def test_a_package_cannot_declare_the_same_file_present_and_missing(pair):
+    (_, _, source), (_, _, target) = pair
+    package = source.get("/api/compositions/laboratory/package").content
+    inconsistent = rewrite(
+        package,
+        lambda manifest, files: manifest.update(missing_files=["files/plans/floor.png"]),
+    )
+    rejected = preview(target, inconsistent)
+    assert rejected.status_code == 400
+    assert rejected.json() == {"detail": "package_file_inventory_mismatch"}
+
+
+def test_selected_pipeline_file_is_retained_but_unrelated_element_props_are_not(pair):
+    (_, origin, source), (_, destination, target) = pair
+    config = asyncio.run(origin.load())
+    (origin.paths.files_dir / "plans/selected.bin").write_bytes(b"selection")
+    (origin.paths.files_dir / "plans/unrelated.bin").write_bytes(b"unrelated")
+    config.pipelines.append(Pipeline(
+        name="selected", enabled=True, graph={
+            "schema_version": 2, "nodes": [{"config": {"source": "/files/plans/selected.bin"}}],
+        },
+    ))
+    scene = next(item for item in config.compositions if item.id == "laboratory")
+    scene.elements[0].props["notes"] = "/files/plans/unrelated.bin"
+    asyncio.run(origin._persist_locked(config))
+    package = source.get("/api/compositions/laboratory/package?pipelines=selected").content
+    _, files = read_package(package)
+    assert sorted(files) == ["files/plans/floor.png", "files/plans/selected.bin"]
+    plan = preview(target, package).json()
+    assert not plan["conflicts"]
+    assert apply(target, package, plan).status_code == 200
+    assert not (destination.paths.files_dir / "plans/unrelated.bin").exists()
+    assert not asyncio.run(destination.load()).pipelines[0].enabled
+
+
+def test_read_failure_is_safe_and_does_not_poison_the_next_export(pair, monkeypatch):
+    (_, origin, source), (_, _, _) = pair
+    path = origin.paths.files_dir / "plans/floor.png"
+    original = Path.read_bytes
+
+    def unavailable(file):
+        if file == path:
+            raise OSError("private-error-marker")
+        return original(file)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "read_bytes", unavailable)
+        rejected = source.get("/api/compositions/laboratory/package")
+    assert rejected.status_code == 503
+    assert rejected.json() == {"detail": "package_storage_unavailable"}
+    response = source.get("/api/compositions/laboratory/package")
+    assert response.status_code == 200
+    assert read_package(response.content)[1]["files/plans/floor.png"] == b"synthetic-floor"

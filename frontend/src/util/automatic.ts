@@ -50,6 +50,7 @@ export type AutomaticSnapshot = {
   activation_started_at?: number; captured_at?: number;
   configuration: AutomaticConfiguration; catalog: AutomaticCapability[]; targets: AutomaticTarget[];
   activities: Record<string, AutomaticActivity>; provider_errors: string[];
+  provider_error_reasons?: Record<string, "invalid_descriptor" | "provider_unavailable">;
   managed?: ManagedActivity[];
   manual_flows?: Record<string, { state: string; reason: string | null; received?: number; production_revision?: string }>;
 };

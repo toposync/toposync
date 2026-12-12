@@ -34,11 +34,10 @@ Na inicialização, o backend:
 1. descobre entry points Python no grupo `toposync.extensions`;
 2. importa e instancia cada plugin;
 3. lê `extension.json` via `importlib.resources`;
-4. rejeita extensões desativadas, duplicadas ou incompatíveis;
-5. registra metadados de autorização da extensão;
-6. executa `setup(app, bus, services)` para extensões compatíveis;
-7. expõe metadados públicos em `GET /api/extensions`;
-8. serve arquivos estáticos empacotados em `/extensions/<extension_id>/<path>`.
+4. verifica quais extensões estão habilitadas e são compatíveis;
+5. chama `setup(app, bus=bus, services=services)` quando todas as dependências declaradas em `requires_extensions` estão prontas;
+6. publica os registros validados e os prefixos de autorização e marca a extensão como pronta;
+7. lista as extensões prontas em `GET /api/extensions` e serve seus arquivos em `/extensions/<extension_id>/<path>`.
 
 O frontend host então chama `GET /api/extensions`, carrega cada remote entry de Module Federation, obtém o módulo configurado e chama `activate(host)`.
 
@@ -149,13 +148,26 @@ class ExampleExtension(BaseExtension):
         }
 ```
 
-Use `setup()` para registrar recursos em runtime:
+Extensões independentes podem iniciar em paralelo. Em `setup()`, use os objetos
+`app`, `bus` e `services` recebidos. O host só publica serviços, operadores de
+pipeline, rotas, manipuladores de eventos, novos nomes em `app.state` e
+callbacks de encerramento após concluir a inicialização e validar os registros.
+Se já existir um serviço ou operador com o mesmo nome, uma rota com o mesmo
+método e caminho ou um nome de estado igual, o host recusa a tentativa e
+preserva o registro anterior.
 
-- rotas FastAPI;
-- handlers no event bus;
-- entradas no service registry;
-- operadores de pipeline;
-- recursos de background que precisam de shutdown callbacks.
+Adquira os recursos em `setup()`. Assim que adquirir cada recurso, chame
+`register_extension_shutdown_callback(app, cleanup)`. O host executa esses
+callbacks em ordem inversa se a inicialização falhar ou durante o encerramento
+normal. Desfaça explicitamente as alterações internas em objetos compartilhados
+e os efeitos externos, como iniciar um processo auxiliar. Descartar os registros
+não desfaz esses efeitos. Deixe os manipuladores globais de exceções, os
+middlewares e o ciclo de vida do FastAPI sob controle do host.
+
+Se a inicialização falhar, as extensões dependentes ficam inativas e as
+independentes podem continuar. Consulte `GET /api/extensions/diagnostics`,
+corrija a causa e reinicie o Toposync. Uma extensão compatível desativada pode
+usar `setup_retention()` para cuidar dos dados retidos sem ativar a extensão.
 
 Use `capabilities()` quando o core precisa de metadados sobre a extensão. Hoje isso é usado para prefixos de autorização de APIs da extensão.
 
@@ -183,6 +195,23 @@ deve ser síncrono e fornecer strings completas em `action`, `resource_type` e
 configurações não são persistidas. O contrato continua ativo para uma extensão
 instalada mesmo quando seu runtime está desabilitado, impedindo que configurações
 protegidas sejam preparadas para uma reativação posterior.
+
+## Arquivos do pacote de composição {/* #composition-package-files */}
+
+Em `setup()`, chame `register_package_element` de
+`toposync.runtime.composition_files` uma vez por tipo exato de elemento.
+Passe `services`, `owner=self.manifest().id` e `element_type`. Omita `resolve`
+para declarar um tipo sem arquivos. O registro é recusado se o tipo já estiver
+registrado ou o proprietário divergir. As duas instalações precisam do provedor.
+
+Para um tipo com arquivos, passe uma função assíncrona `resolve(props, read)`
+que retorne `ElementFiles`. Monte os caminhos com `package_file(directory, filename)`
+e separe os obrigatórios em `required` e os opcionais em `optional`. Use
+`await read(path)` apenas para os arquivos necessários ao elemento. Não faça
+varreduras de pastas, consultas remotas ou buscas por propriedades arbitrárias
+em objetos aninhados. A mesma função roda na exportação, na prévia e na
+importação. No destino, ela só lê o conteúdo do pacote. Consulte
+[transferência de composições](../reference/composition-packages.mdx#element-files).
 
 ## Catálogo da API para agentes {/* #agent-catalog */}
 
@@ -320,7 +349,7 @@ Campos:
 - `requires_extensions`: lista opcional de ids de extensões exigidas, com specifier de versão opcional;
 - `frontend`: descrição opcional de remote Module Federation.
 
-Compatibilidade é aplicada antes de `setup()`. Se a versão do core ou das extensões exigidas não bater, a extensão é ignorada em vez de ser carregada parcialmente. Extensões exigidas executam `setup()` antes de suas dependentes; por consequência, callbacks de desligamento registrados no `setup()` rodam na ordem inversa das dependências.
+Declare em `requires_extensions` todas as extensões necessárias. Dependências ausentes ou incompatíveis e ciclos de dependências impedem a inicialização. No encerramento, as dependentes liberam os recursos antes das extensões que usam.
 
 ## Assets estáticos {/* #static-assets */}
 

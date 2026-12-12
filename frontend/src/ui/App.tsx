@@ -1,26 +1,19 @@
+import { CompositionHistory } from "./compositionHistory";
 import { Icon } from "./Icon";
+import { CompositionSession } from "./compositionSession";
+import { CompositionSaveNotice } from "./CompositionSaveNotice";
+import { FileDropNotice } from "./editor/FileDropNotice";
+import { ConfigurationNotice } from "./ConfigurationNotice";
 import type { GeographicView } from "./geographic/GeographicMap";
-import { StreamingAvailabilityBoundary, StreamingAvailabilityContext, type StreamingAvailability } from "./streams/StreamingAvailability";
+import { StreamingAvailabilityBoundary, StreamingAvailabilityContext } from "./streams/StreamingAvailability";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
   CompositionElement,
   CompositionElementPatch,
-  EditorTool,
   ElementType,
-  ElementEditorPanel,
-  FileDropHandler,
   Notification,
-  NotificationRenderer,
-  NotificationDetailPanel,
-  NotificationHistoryFilter,
-  NotificationHistoryAssistant,
-  PipelineOperatorPanel,
-  PipelineReviewPanel,
-  RenderViewDefinition,
-  SettingsPanel,
   ThemeDefinition,
-  ToposyncHost,
   GraphicsQuality,
   ViewSettings,
   WallHeightPreset,
@@ -29,12 +22,8 @@ import { useFirstSteps } from "./firstSteps";
 import { resolveToposyncUrl } from "@toposync/plugin-api";
 
 import {
-  activateComposition,
-  createComposition,
   deleteAccessUser,
-  deleteComposition,
   listAccessUsers,
-  fetchExtensions,
   getComposition,
   getDevice,
   getNotification,
@@ -48,17 +37,16 @@ import {
   patchExtensionSettings,
   setInstallationTimezone,
   patchAccessUser,
-  putComposition,
-  patchCompositionMeta,
-  renameComposition,
   createAccessUser,
   startAccessUserPairing,
 } from "../util/api";
-import type { AppSettings, AuthUser, CompositionSummary, NotificationsCount } from "../util/api";
+import type { AppSettings, AuthUser, Composition, NotificationsCount } from "../util/api";
 import { compositionDisplayName } from "../util/compositionName";
 import { i18n, resolveLocalizedString } from "../util/i18n";
 import { resolveNotificationPeriod } from "../util/notificationPeriod";
-import { loadRemoteActivate } from "../util/moduleFederation";
+import { createExtensionRegistry, type ExtensionServices } from "../util/extensionRegistry";
+import { useExtensionActivation } from "./useExtensionActivation";
+import { ExtensionActivationNotice } from "./ExtensionActivationNotice";
 import { markToposyncPerformance } from "../util/performance";
 import {
   applyTheme,
@@ -96,40 +84,14 @@ import { AccessScreen } from "./screens/AccessScreen";
 import { StreamsDashboard, type StreamsDashboardContext } from "./streams/StreamsDashboard";
 import { StreamTransportDebugScreen } from "./streams/StreamTransportDebugScreen";
 
-type ExtensionRecord = {
-  api_prefixes?: string[];
-  id: string;
-  name: string;
-  version: string;
-  frontend?: {
-    kind: string;
-    remote_entry_url: string;
-    scope: string;
-    module: string;
-  };
-};
-
 type Screen = "main" | "editor";
 const AUTOMATIC_NOTICES_PREFIX = "/notifications/automatic/";
 
-type Composition = {
-  id: string;
-  name: string;
-  elements: CompositionElement[];
-  meta?: Record<string, unknown>;
-};
-
-const SAVE_DEBOUNCE_MS = 400;
 const NOTIFICATIONS_QUERY_DEBOUNCE_MS = 250;
 const VIEW_SETTINGS_STORAGE_KEY = "toposync.view.v1";
 const RENDER_MODE_STORAGE_KEY = "toposync.render_mode.v1";
 const SPATIAL_VIDEO_EXTENSION_ID = "com.toposync.spatial_video";
-const HISTORY_LIMIT = 120;
 type RenderViewSettingsMap = Record<string, Record<string, unknown>>;
-type WindowWithIdleCallback = Window & {
-  requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
-  cancelIdleCallback?: (handle: number) => void;
-};
 
 function isWallHeightPreset(value: unknown): value is WallHeightPreset {
   return value === "low" || value === "medium" || value === "high";
@@ -211,12 +173,6 @@ function asString(v: unknown, fallback: string): string {
 function asRecord(v: unknown): Record<string, unknown> {
   if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
   return {};
-}
-
-function isCompositionSnapshot(v: unknown): v is Composition {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-  const rec = v as Record<string, unknown>;
-  return typeof rec.id === "string" && typeof rec.name === "string" && Array.isArray(rec.elements);
 }
 
 function parseIsoMillis(iso: string | undefined): number {
@@ -316,10 +272,6 @@ function defaultComposition(): Composition {
   return { id: "ground", name: "Térreo", meta: { default_name_key: "ground" }, elements: [] };
 }
 
-function compositionSummary({ id, name, meta }: Composition): CompositionSummary {
-  return { id, name, default_name_key: typeof meta?.default_name_key === "string" ? meta.default_name_key : null };
-}
-
 function extensionIdFromElementType(type: string): string | null {
   const parts = type.split(".").filter(Boolean);
   if (parts.length < 3) return null;
@@ -333,16 +285,6 @@ function loadSavedRenderMode(): string {
   } catch {
     return "3d";
   }
-}
-
-function scheduleIdle(callback: () => void, timeout = 1200): () => void {
-  const win = window as WindowWithIdleCallback;
-  if (typeof win.requestIdleCallback === "function") {
-    const handle = win.requestIdleCallback(callback, { timeout });
-    return () => win.cancelIdleCallback?.(handle);
-  }
-  const handle = window.setTimeout(callback, 120);
-  return () => window.clearTimeout(handle);
 }
 
 function newId(): string {
@@ -454,21 +396,15 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   const [editorReturnElementId, setEditorReturnElementId] = useState<string | null>(null);
   const [editorInitialToolId, setEditorInitialToolId] = useState<string>();
   const [editorInitialAction, setEditorInitialAction] = useState<string | undefined>(undefined);
-  const [elementTypesById, setElementTypesById] = useState<Record<string, ElementType>>({});
+  const [registry] = useState(() => createExtensionRegistry(createMeasurementLineElementType()));
+  const {
+    elementTypesById, historyAssistants, notificationHistoryFilters, notificationDetailPanelsById,
+    notificationRenderersById, elementEditorPanels, editorToolsById, fileDropHandlersById, settingsPanelsById,
+    pipelineReviewPanels, pipelineOperatorPanelsByOperatorId, renderViewsById, themesById,
+  } = useSyncExternalStore(registry.subscribe, registry.getSnapshot, registry.getSnapshot);
+  const fileDropHandlers = useMemo(() => Object.values(fileDropHandlersById), [fileDropHandlersById]);
   const [historyRequest, setHistoryRequest] = useState<{ selection: { id: string; value: string }; returnToNotification?: string } | null>(null);
-  const [historyAssistants, setHistoryAssistants] = useState<Record<string, NotificationHistoryAssistant>>({});
-  const [notificationHistoryFilters, setNotificationHistoryFilters] = useState<Record<string, NotificationHistoryFilter>>({});
   const [notificationsError, setNotificationsError] = useState(false);
-  const [notificationDetailPanelsById, setNotificationDetailPanelsById] = useState<Record<string, NotificationDetailPanel>>({});
-  const [notificationRenderersById, setNotificationRenderersById] = useState<Record<string, NotificationRenderer>>({});
-  const [elementEditorPanels, setElementEditorPanels] = useState<Record<string, ElementEditorPanel>>({});
-  const [editorToolsById, setEditorToolsById] = useState<Record<string, EditorTool>>({});
-  const [fileDropHandlers, setFileDropHandlers] = useState<FileDropHandler[]>([]);
-  const [settingsPanelsById, setSettingsPanelsById] = useState<Record<string, SettingsPanel>>({});
-  const [pipelineReviewPanels, setPipelineReviewPanels] = useState<Record<string, PipelineReviewPanel>>({});
-  const [pipelineOperatorPanelsByOperatorId, setPipelineOperatorPanelsByOperatorId] = useState<Record<string, PipelineOperatorPanel>>({});
-  const [renderViewsById, setRenderViewsById] = useState<Record<string, RenderViewDefinition>>({});
-  const [themesById, setThemesById] = useState<Record<string, ThemeDefinition>>({});
   const [notificationsState, setNotificationsState] = useState<NotificationsState>({
     byId: {},
     visibleIds: [],
@@ -518,24 +454,18 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   const activeNotificationFetchAbortRef = useRef<AbortController | null>(null);
   const activeNotificationRefreshAbortRef = useRef<AbortController | null>(null);
   const mainViewportReadyMarkedRef = useRef(false);
-  const extensionRecordsPromiseRef = useRef<Promise<ExtensionRecord[]> | null>(null);
-  const activatedExtensionIdsRef = useRef<Set<string>>(new Set());
-  const extensionActivationPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
-  const [composition, setComposition] = useState<Composition>(() => defaultComposition());
-  const compositionRef = useRef<Composition>(composition);
-  const persistedCompositionRef = useRef<Composition | null>(null);
-  const [compositions, setCompositions] = useState<CompositionSummary[]>([]);
+  const [session] = useState(() => new CompositionSession(defaultComposition()));
+  const { composition, compositions, generation, transitionPending, saveState } = useSyncExternalStore(
+    session.subscribe, session.getSnapshot, session.getSnapshot,
+  );
+  useEffect(session.connect, [session]);
+  const activeCompositionId = composition.id;
   // Derive labels only for the views. Changing language must never schedule a composition save.
   const compositionLabel = compositionDisplayName(composition, locale);
   const compositionLabels = useMemo(() => compositions.map(item => ({
     ...item, name: compositionDisplayName(item, locale),
   })), [compositions, locale]);
-  const [activeCompositionId, setActiveCompositionId] = useState<string>("ground");
   const [compositionLoaded, setCompositionLoaded] = useState(false);
-  const [criticalExtensionsLoaded, setCriticalExtensionsLoaded] = useState(false);
-  const [allExtensionsLoaded, setAllExtensionsLoaded] = useState(false);
-  const [streamingAvailability, setStreamingAvailability] = useState<StreamingAvailability>("loading");
-  const [extensionActivationDiagnostics, setExtensionActivationDiagnostics] = useState<Record<string, string>>({});
   const [mainViewportReady, setMainViewportReady] = useState(false);
   const [backendAvailable, setBackendAvailable] = useState(false);
   const [wallHeightPreset, setWallHeightPreset] = useState<WallHeightPreset>(() => loadWallHeightPreset());
@@ -546,34 +476,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   const [viewport3dBackground, setViewport3dBackground] = useState<Viewport3DBackground>(() => loadViewport3DBackground());
   const [settings, setSettings] = useState<AppSettings>({ core: {}, extensions: {} });
 
-  const [compositionRevision, setCompositionRevision] = useState(0);
-
-  const screenRef = useRef<Screen>(screen);
-  const historyGroupRef = useRef<{ depth: number; snapshot: Composition | null; changed: boolean }>({
-    depth: 0,
-    snapshot: null,
-    changed: false,
-  });
-  const [undoStack, setUndoStack] = useState<Composition[]>([]);
-  const [redoStack, setRedoStack] = useState<Composition[]>([]);
-  const undoStackRef = useRef<Composition[]>([]);
-  const redoStackRef = useRef<Composition[]>([]);
-
-  useLayoutEffect(() => {
-    screenRef.current = screen;
-  }, [screen]);
-
-  useLayoutEffect(() => {
-    compositionRef.current = composition;
-  }, [composition]);
-
-  useLayoutEffect(() => {
-    undoStackRef.current = undoStack;
-  }, [undoStack]);
-
-  useLayoutEffect(() => {
-    redoStackRef.current = redoStack;
-  }, [redoStack]);
+  const drawingHistory = useMemo(() => new CompositionHistory(), [screen, generation]);
 
   useLayoutEffect(() => {
     try {
@@ -636,18 +539,6 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
 
     return () => window.clearTimeout(handle);
   }, [abortNotificationListRequests, backendAvailable, mainViewportReady, notificationsFilter]);
-
-  const resetHistory = useCallback(() => {
-    historyGroupRef.current = { depth: 0, snapshot: null, changed: false };
-    undoStackRef.current = [];
-    redoStackRef.current = [];
-    setUndoStack([]);
-    setRedoStack([]);
-  }, []);
-
-  useEffect(() => {
-    resetHistory();
-  }, [resetHistory, screen, composition.id]);
 
   const notificationRenderers = useMemo(
     () => [...Object.values(notificationRenderersById), ...builtinNotificationRenderers],
@@ -735,24 +626,6 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     elementTypesRef.current = elementTypesById;
   }, [elementTypesById]);
 
-  const compositionStore = useMemo(() => {
-    const listeners = new Set<() => void>();
-    return {
-      getSnapshot: () => compositionRef.current,
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      notify: () => {
-        for (const listener of listeners) listener();
-      },
-    };
-  }, []);
-
-  useEffect(() => {
-    compositionStore.notify();
-  }, [composition, compositionRevision, compositionStore]);
-
   const elementTypesStore = useMemo(() => {
     const listeners = new Set<() => void>();
     return {
@@ -771,53 +644,8 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     elementTypesStore.notify();
   }, [elementTypesById, elementTypesStore]);
 
-  const host: ToposyncHost = useMemo(
+  const host: ExtensionServices = useMemo(
     () => ({
-      registerElementType(elementType) {
-        setElementTypesById((prev) => ({ ...prev, [elementType.type]: elementType }));
-      },
-      registerNotificationHistoryAssistant(assistant) {
-        setHistoryAssistants(previous => ({ ...previous, [assistant.id]: assistant }));
-      },
-      registerNotificationHistoryFilter(filter) {
-        setNotificationHistoryFilters(previous => ({ ...previous, [filter.id]: filter }));
-      },
-      registerNotificationDetailPanel(panel) {
-        setNotificationDetailPanelsById((prev) => ({ ...prev, [panel.id]: panel }));
-      },
-      registerNotificationRenderer(renderer) {
-        setNotificationRenderersById((prev) => ({ ...prev, [renderer.id]: renderer }));
-      },
-      registerElementEditorPanel(panel) {
-        setElementEditorPanels(previous => ({ ...previous, [panel.id]: panel }));
-      },
-      registerEditorTool(tool) {
-        setEditorToolsById((prev) => ({ ...prev, [tool.id]: tool }));
-      },
-      registerFileDropHandler(handler) {
-        setFileDropHandlers((prev) => {
-          const idx = prev.findIndex((h) => h.id === handler.id);
-          if (idx === -1) return [...prev, handler];
-          const next = prev.slice();
-          next[idx] = handler;
-          return next;
-        });
-      },
-      registerSettingsPanel(panel) {
-        setSettingsPanelsById((prev) => ({ ...prev, [panel.id]: panel }));
-      },
-      registerPipelineReviewPanel(panel) {
-        setPipelineReviewPanels(previous => ({ ...previous, [panel.id]: panel }));
-      },
-      registerPipelineOperatorPanel(panel) {
-        setPipelineOperatorPanelsByOperatorId((prev) => ({ ...prev, [panel.operatorId]: panel }));
-      },
-      registerRenderView(view) {
-        setRenderViewsById((prev) => ({ ...prev, [view.id]: view }));
-      },
-      registerTheme(theme) {
-        setThemesById((prev) => ({ ...prev, [theme.id]: theme }));
-      },
       api: {
         emitEvent,
         getDevice,
@@ -837,7 +665,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
             snapshotSource={{ kind: "camera", cameraId, sourceId }} onSnapshotBindingChange={onSnapshotBindingChange} onConfirm={onConfirm} />
         ) : null,
         Viewport2DReplica: ({
-          session,
+          session: toolSession,
           className,
           style,
           initialFit,
@@ -850,9 +678,9 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           displayRotationDegrees,
         }) => {
           const currentComposition = useSyncExternalStore(
-            compositionStore.subscribe,
-            compositionStore.getSnapshot,
-            compositionStore.getSnapshot,
+            session.subscribe,
+            session.getComposition,
+            session.getComposition,
           );
           const currentElementTypes = useSyncExternalStore(
             elementTypesStore.subscribe,
@@ -866,7 +694,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
                 elements={currentComposition.elements}
                 elementTypesById={currentElementTypes}
                 interactionMode={interactionMode ?? "navigate"}
-                activeToolSession={session ?? null}
+                activeToolSession={toolSession ?? null}
                 enableKeyboardShortcuts={false}
                 toolSnapToGrid={false}
                 initialFit={initialFit}
@@ -910,9 +738,24 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     [],
   );
 
-  useEffect(() => {
-    host.registerElementType(createMeasurementLineElementType());
-  }, [host]);
+  const criticalExtensionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const element of composition.elements) {
+      const extensionId = extensionIdFromElementType(element.type);
+      if (extensionId) ids.add(extensionId);
+    }
+
+    const savedRenderMode = loadSavedRenderMode();
+    if (savedRenderMode === "spatial_video" || savedRenderMode === "spatial_video_3d") {
+      ids.add(SPATIAL_VIDEO_EXTENSION_ID);
+    }
+
+    return Array.from(ids).sort((left, right) => left.localeCompare(right));
+  }, [composition.elements]);
+
+  const {
+    criticalExtensionsLoaded, allExtensionsLoaded, streamingAvailability, extensionActivationDiagnostics, notice,
+  } = useExtensionActivation(registry, host, compositionLoaded, criticalExtensionIds);
 
   useEffect(() => {
     let cancelled = false;
@@ -922,16 +765,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         const [index, fromBackend] = await Promise.all([listCompositions(), getComposition()]);
         if (cancelled) return;
 
-        const active = compositionSummary(fromBackend);
-        setCompositions(index.compositions.some(item => item.id === active.id)
-          ? index.compositions.map(item => item.id === active.id ? active : item)
-          : [...index.compositions, active]);
-
-        compositionRef.current = fromBackend;
-        // Loading a server snapshot is not an edit and must not schedule a write.
-        persistedCompositionRef.current = fromBackend;
-        setComposition(fromBackend);
-        setActiveCompositionId(fromBackend.id);
+        session.accept(fromBackend, index.compositions);
         setBackendAvailable(true);
         try {
           const loaded = await getSettings();
@@ -941,13 +775,12 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         }
       } catch (err) {
         console.error("Failed to load composition from backend", err);
-        setActiveCompositionId(compositionRef.current.id || "ground");
         setBackendAvailable(false);
       } finally {
         if (!cancelled) {
           markToposyncPerformance("composition-loaded", {
-            compositionId: compositionRef.current.id,
-            elements: compositionRef.current.elements.length,
+            compositionId: session.current.id,
+            elements: session.current.elements.length,
           });
           setCompositionLoaded(true);
         }
@@ -1331,155 +1164,13 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     };
   }, [activeNotificationId, activeNotificationIsOpenRealtime, backendAvailable, upsertNotification]);
 
-  // A delayed autosave must never overtake an explicit save before navigation.
-  const saveQueue = useRef(Promise.resolve());
-  const persistComposition = useCallback((snapshot: Composition) => {
-    const task = saveQueue.current.then(async () => {
-      if (snapshot === persistedCompositionRef.current) return;
-      await putComposition(snapshot);
-      if (compositionRef.current === snapshot) persistedCompositionRef.current = snapshot;
-    });
-    saveQueue.current = task.catch(() => {});
-    return task;
-  }, []);
-
-  useEffect(() => {
-    if (!compositionLoaded) return;
-    if (!backendAvailable) return;
-
-    if (composition === persistedCompositionRef.current) return;
-    // An edit invalidates that snapshot, including an undo back to the loaded value.
-    persistedCompositionRef.current = null;
-    const handle = window.setTimeout(() => {
-      void persistComposition(composition).catch((err) => {
-        console.error("Failed to save composition to backend", err);
-      });
-    }, SAVE_DEBOUNCE_MS);
-
-    return () => window.clearTimeout(handle);
-  }, [backendAvailable, composition, compositionLoaded, compositionRevision, persistComposition]);
-
-  const flushSave = useCallback(async (): Promise<void> => {
-    if (!compositionLoaded) return;
-    if (!backendAvailable) return;
-    try {
-      await persistComposition(composition);
-    } catch (err) {
-      console.error("Failed to save composition to backend", err);
-    }
-  }, [backendAvailable, composition, compositionLoaded, persistComposition]);
-
-  const recordHistoryBeforeChange = useCallback((snapshot: Composition) => {
-    if (screenRef.current !== "editor") return;
-
-    const group = historyGroupRef.current;
-    if (group.depth > 0) {
-      if (!group.snapshot) group.snapshot = snapshot;
-      group.changed = true;
-      redoStackRef.current = [];
-      setRedoStack([]);
-      return;
-    }
-
-    const nextUndo = [...undoStackRef.current, snapshot];
-    if (nextUndo.length > HISTORY_LIMIT) nextUndo.splice(0, nextUndo.length - HISTORY_LIMIT);
-    undoStackRef.current = nextUndo;
-    setUndoStack(nextUndo);
-    redoStackRef.current = [];
-    setRedoStack([]);
-  }, []);
-
-  const beginUndoGroup = useCallback(() => {
-    if (screenRef.current !== "editor") return;
-    const group = historyGroupRef.current;
-    group.depth += 1;
-    if (group.depth === 1) {
-      group.snapshot = compositionRef.current;
-      group.changed = false;
-    }
-  }, []);
-
-  const endUndoGroup = useCallback(() => {
-    if (screenRef.current !== "editor") return;
-    const group = historyGroupRef.current;
-    if (group.depth <= 0) return;
-    group.depth -= 1;
-    if (group.depth !== 0) return;
-
-    if (group.changed && group.snapshot && isCompositionSnapshot(group.snapshot)) {
-      const nextUndo = [...undoStackRef.current, group.snapshot];
-      if (nextUndo.length > HISTORY_LIMIT) nextUndo.splice(0, nextUndo.length - HISTORY_LIMIT);
-      undoStackRef.current = nextUndo;
-      setUndoStack(nextUndo);
-      redoStackRef.current = [];
-      setRedoStack([]);
-    }
-
-    group.snapshot = null;
-    group.changed = false;
-  }, []);
-
-  const undo = useCallback(() => {
-    if (screenRef.current !== "editor") return;
-    historyGroupRef.current = { depth: 0, snapshot: null, changed: false };
-
-    const stack = undoStackRef.current;
-    if (stack.length === 0) return;
-
-    let idx = stack.length - 1;
-    while (idx >= 0 && !isCompositionSnapshot(stack[idx])) idx -= 1;
-    if (idx < 0) {
-      resetHistory();
-      return;
-    }
-
-    const snapshot = stack[idx];
-    const nextUndo = stack.slice(0, idx);
-
-    const current = compositionRef.current;
-    const nextRedo = isCompositionSnapshot(current) ? [...redoStackRef.current, current] : [...redoStackRef.current];
-    if (nextRedo.length > HISTORY_LIMIT) nextRedo.splice(0, nextRedo.length - HISTORY_LIMIT);
-
-    undoStackRef.current = nextUndo;
-    redoStackRef.current = nextRedo;
-    setUndoStack(nextUndo);
-    setRedoStack(nextRedo);
-
-    compositionRef.current = snapshot;
-    setComposition(snapshot);
-    setCompositionRevision((v) => v + 1);
-  }, []);
-
-  const redo = useCallback(() => {
-    if (screenRef.current !== "editor") return;
-    historyGroupRef.current = { depth: 0, snapshot: null, changed: false };
-
-    const stack = redoStackRef.current;
-    if (stack.length === 0) return;
-
-    let idx = stack.length - 1;
-    while (idx >= 0 && !isCompositionSnapshot(stack[idx])) idx -= 1;
-    if (idx < 0) {
-      resetHistory();
-      return;
-    }
-
-    const snapshot = stack[idx];
-    const nextRedo = stack.slice(0, idx);
-
-    const current = compositionRef.current;
-    const nextUndo = isCompositionSnapshot(current) ? [...undoStackRef.current, current] : [...undoStackRef.current];
-    if (nextUndo.length > HISTORY_LIMIT) nextUndo.splice(0, nextUndo.length - HISTORY_LIMIT);
-
-    undoStackRef.current = nextUndo;
-    redoStackRef.current = nextRedo;
-    setUndoStack(nextUndo);
-    setRedoStack(nextRedo);
-
-    compositionRef.current = snapshot;
-    setComposition(snapshot);
-    setCompositionRevision((v) => v + 1);
-  }, []);
+  const moveHistory = useCallback((direction: "undo" | "redo") => {
+    if (screen !== "editor" || !session.canEdit(generation)) return;
+    const snapshot = drawingHistory.move(direction, session.current);
+    if (snapshot) session.restore(snapshot);
+  }, [screen, session, generation, drawingHistory]);
+  const undo = useCallback(() => moveHistory("undo"), [moveHistory]);
+  const redo = useCallback(() => moveHistory("redo"), [moveHistory]);
 
   const updateInstallationTimezone = useCallback(async (timezone: string | null): Promise<void> => {
     const saved = await setInstallationTimezone(timezone);
@@ -1502,266 +1193,64 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     [backendAvailable, settings.extensions],
   );
 
-  const criticalExtensionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const element of composition.elements) {
-      const extensionId = extensionIdFromElementType(element.type);
-      if (extensionId) ids.add(extensionId);
-    }
-
-    const savedRenderMode = loadSavedRenderMode();
-    if (savedRenderMode === "spatial_video" || savedRenderMode === "spatial_video_3d") {
-      ids.add(SPATIAL_VIDEO_EXTENSION_ID);
-    }
-
-    return Array.from(ids).sort((left, right) => left.localeCompare(right));
-  }, [composition.elements]);
-
-  const criticalExtensionKey = criticalExtensionIds.join("|");
-
-  const getFrontendExtensions = useCallback(async (): Promise<ExtensionRecord[]> => {
-    if (!extensionRecordsPromiseRef.current) {
-      extensionRecordsPromiseRef.current = fetchExtensions();
-    }
-    let exts: ExtensionRecord[];
-    try {
-      exts = await extensionRecordsPromiseRef.current;
-    } catch (error) {
-      // Catalog access is not a prerequisite for access to a streaming API.
-      setStreamingAvailability("unknown");
-      throw error;
-    }
-    setStreamingAvailability(exts.some(ext => ext.api_prefixes?.includes("/api/streams")) ? "available" : "unavailable");
-    return exts.filter((ext) => ext.frontend && ext.frontend.kind === "module-federation");
-  }, []);
-
-  const activateFrontendExtension = useCallback(
-    async (ext: ExtensionRecord): Promise<void> => {
-      if (activatedExtensionIdsRef.current.has(ext.id)) return;
-      const existing = extensionActivationPromisesRef.current.get(ext.id);
-      if (existing) return existing;
-
-      const frontend = ext.frontend;
-      if (!frontend) return;
-
-      const promise = (async () => {
-        const activate = await loadRemoteActivate(frontend.remote_entry_url, frontend.scope, frontend.module);
-        await activate(host);
-        activatedExtensionIdsRef.current.add(ext.id);
-        setExtensionActivationDiagnostics((prev) => {
-          if (!prev[ext.id]) return prev;
-          const next = { ...prev };
-          delete next[ext.id];
-          return next;
-        });
-      })();
-
-      extensionActivationPromisesRef.current.set(ext.id, promise);
-      try {
-        await promise;
-      } finally {
-        if (!activatedExtensionIdsRef.current.has(ext.id)) {
-          extensionActivationPromisesRef.current.delete(ext.id);
-        }
-      }
-    },
-    [host],
-  );
-
-  useEffect(() => {
-    if (!compositionLoaded) return;
-
-    let cancelled = false;
-    let cancelIdle: (() => void) | null = null;
-
-    async function run() {
-      setCriticalExtensionsLoaded(false);
-      setAllExtensionsLoaded(false);
-      try {
-        const frontendExts = await getFrontendExtensions();
-        const criticalIds = new Set(criticalExtensionIds);
-        const criticalFrontendExts = frontendExts.filter((ext) => criticalIds.has(ext.id));
-        await Promise.all(
-          criticalFrontendExts.map(async (ext) => {
-            try {
-              await activateFrontendExtension(ext);
-            } catch (err) {
-              if (cancelled) return;
-              setExtensionActivationDiagnostics((prev) => ({
-                ...prev,
-                [ext.id]: err instanceof Error ? err.message : String(err),
-              }));
-              console.error(`[extension:${ext.id}]`, err);
-            }
-          }),
-        );
-        if (cancelled) return;
-        markToposyncPerformance("critical-extensions-loaded", {
-          critical: criticalFrontendExts.length,
-          total: frontendExts.length,
-        });
-        setCriticalExtensionsLoaded(true);
-
-        cancelIdle = scheduleIdle(() => {
-          void (async () => {
-            await Promise.all(
-              frontendExts.map(async (ext) => {
-                try {
-                  await activateFrontendExtension(ext);
-                } catch (err) {
-                  if (cancelled) return;
-                  setExtensionActivationDiagnostics((prev) => ({
-                    ...prev,
-                    [ext.id]: err instanceof Error ? err.message : String(err),
-                  }));
-                  console.error(`[extension:${ext.id}]`, err);
-                }
-              }),
-            );
-            if (cancelled) return;
-            markToposyncPerformance("all-extensions-loaded", { total: frontendExts.length });
-            setAllExtensionsLoaded(true);
-          })();
-        }, 1800);
-      } catch (err) {
-        if (!cancelled) console.error("Failed to load extensions", err);
-        if (!cancelled) {
-          setCriticalExtensionsLoaded(true);
-          setAllExtensionsLoaded(true);
-        }
-      }
-    }
-
-    void run();
-    return () => {
-      cancelled = true;
-      cancelIdle?.();
-    };
-  }, [activateFrontendExtension, compositionLoaded, criticalExtensionKey, getFrontendExtensions]);
-
   const createElement = useCallback(
     (typeId: string, init: Partial<Omit<CompositionElement, "id" | "type">> = {}): string | null => {
       const def = elementTypesById[typeId];
-      if (!def) return null;
+      if (!def || !session.canEdit(generation)) return null;
 
       const id = newId();
-      recordHistoryBeforeChange(compositionRef.current);
-      setComposition((prev) => {
-        const idx = prev.elements.length;
-        const col = idx % 4;
-        const row = Math.floor(idx / 4);
+      const prev = session.current;
+      drawingHistory.record(prev);
+      const idx = prev.elements.length;
+      const col = idx % 4;
+      const row = Math.floor(idx / 4);
 
-        const base: CompositionElement = {
-          id,
-          type: typeId,
-          name: resolveLocalizedString(def.name),
-          position: { x: (col - 1.5) * 1.3, y: 0, z: (row - 1.5) * 1.3 },
-          rotation: { x: 0, y: 0, z: 0 },
-          props: { ...(def.defaultProps ?? {}) },
-        };
+      const base: CompositionElement = {
+        id,
+        type: typeId,
+        name: resolveLocalizedString(def.name),
+        position: { x: (col - 1.5) * 1.3, y: 0, z: (row - 1.5) * 1.3 },
+        rotation: { x: 0, y: 0, z: 0 },
+        props: { ...(def.defaultProps ?? {}) },
+      };
 
-        const next: CompositionElement = {
-          ...base,
-          ...init,
-          position: { ...base.position, ...(init.position ?? {}) },
-          rotation: { ...base.rotation, ...(init.rotation ?? {}) },
-          props: { ...base.props, ...(init.props ?? {}) },
-        };
+      const next: CompositionElement = {
+        ...base,
+        ...init,
+        position: { ...base.position, ...(init.position ?? {}) },
+        rotation: { ...base.rotation, ...(init.rotation ?? {}) },
+        props: { ...base.props, ...(init.props ?? {}) },
+      };
 
-        return { ...prev, elements: [...prev.elements, next] };
-      });
-      setCompositionRevision((v) => v + 1);
+      session.edit({ ...prev, elements: [...prev.elements, next] });
       return id;
     },
-    [elementTypesById, recordHistoryBeforeChange],
+    [elementTypesById, drawingHistory, generation, session],
   );
+
+  const changeElements = useCallback((change: (elements: CompositionElement[]) => CompositionElement[]) => {
+    if (!session.canEdit(generation)) return;
+    const current = session.current;
+    const elements = change(current.elements);
+    if (elements === current.elements) return;
+    drawingHistory.record(current);
+    session.edit({ ...current, elements });
+  }, [drawingHistory, generation, session]);
 
   const updateElement = useCallback((elementId: string, patch: CompositionElementPatch) => {
-    recordHistoryBeforeChange(compositionRef.current);
-    setComposition((prev) => {
-      return {
-        ...prev,
-        elements: prev.elements.map((el) => (el.id === elementId ? mergeElement(el, patch) : el)),
-      };
-    });
-    setCompositionRevision((v) => v + 1);
-  }, [recordHistoryBeforeChange]);
+    changeElements(items => items.map(item => item.id === elementId ? mergeElement(item, patch) : item));
+  }, [changeElements]);
 
   const removeElement = useCallback((elementId: string) => {
-    recordHistoryBeforeChange(compositionRef.current);
-    setComposition((prev) => {
-      return { ...prev, elements: prev.elements.filter((el) => el.id !== elementId) };
-    });
-    setCompositionRevision((v) => v + 1);
-  }, [recordHistoryBeforeChange]);
+    changeElements(items => items.filter(item => item.id !== elementId));
+  }, [changeElements]);
 
-  const reorderElements = useCallback(
-    (nextElements: CompositionElement[]) => {
-      const current = compositionRef.current.elements;
-      const sameOrder =
-        nextElements.length === current.length && nextElements.every((el, idx) => el.id === current[idx]?.id);
-      if (sameOrder) return;
+  const reorderElements = useCallback((next: CompositionElement[]) => {
+    changeElements(current => next.length === current.length && next.every((item, i) => item.id === current[i].id)
+      ? current : next);
+  }, [changeElements]);
 
-      recordHistoryBeforeChange(compositionRef.current);
-      setComposition((prev) => ({ ...prev, elements: nextElements }));
-      setCompositionRevision((v) => v + 1);
-    },
-    [recordHistoryBeforeChange],
-  );
-
-  const activateCompositionById = useCallback(
-    async (compositionId: string): Promise<Composition> => {
-      await flushSave();
-      const next = await activateComposition(compositionId);
-      setComposition(next);
-      setActiveCompositionId(next.id);
-      return next;
-    },
-    [flushSave],
-  );
-
-  const refreshCompositions = useCallback(async (): Promise<void> => {
-    const index = await listCompositions();
-    setCompositions(index.compositions);
-  }, []);
-
-  const createNewComposition = useCallback(
-    async (name: string): Promise<Composition> => {
-      await flushSave();
-      const next = await createComposition(name);
-      setComposition(next);
-      setActiveCompositionId(next.id);
-      setCompositions((prev) => [...prev, compositionSummary(next)]);
-      return next;
-    },
-    [flushSave],
-  );
-
-  const renameExistingComposition = useCallback(async (compositionId: string, name: string): Promise<Composition> => {
-    const updated = await renameComposition(compositionId, name);
-    const summary = compositionSummary(updated);
-    setCompositions((prev) => prev.map((c) => (c.id === compositionId ? summary : c)));
-    setComposition((prev) => {
-      if (prev.id !== compositionId) return prev;
-      const meta = { ...prev.meta };
-      if (summary.default_name_key) meta.default_name_key = summary.default_name_key;
-      else delete meta.default_name_key;
-      const next = { ...prev, name: updated.name, meta };
-      if (persistedCompositionRef.current === prev) persistedCompositionRef.current = next;
-      return next;
-    });
-    return updated;
-  }, []);
-
-  const deleteExistingComposition = useCallback(
-    async (compositionId: string): Promise<void> => {
-      const res = await deleteComposition(compositionId);
-      setCompositions(res.compositions);
-      setActiveCompositionId(res.active_composition_id);
-      setComposition(res.active_composition);
-    },
-    [],
-  );
+  const createNewComposition = useCallback((name: string) => session.create(name, newId()), [session]);
 
   const loadMoreNotifications = useCallback(async (): Promise<void> => {
     if (!backendAvailable) return;
@@ -1857,8 +1346,8 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     if (!mainViewportReadyMarkedRef.current) {
       mainViewportReadyMarkedRef.current = true;
       markToposyncPerformance("first-viewport-mounted", {
-        compositionId: compositionRef.current.id,
-        elements: compositionRef.current.elements.length,
+        compositionId: session.current.id,
+        elements: session.current.elements.length,
       });
     }
     setMainViewportReady(true);
@@ -1956,11 +1445,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
       replace("/");
       setScreen("editor");
     },
-    save: async () => {
-      const snapshot = compositionRef.current;
-      await persistComposition(snapshot);
-      if (snapshot !== compositionRef.current) throw new Error("composition_changed");
-    },
+    save: session.confirm,
     leaveEditor() {
       editorReturnPath.current = null;
       setScreen("main");
@@ -1971,7 +1456,11 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
 
   return (
     <StreamingAvailabilityContext.Provider value={streamingAvailability}>
-    <div className="appShell">
+    <ConfigurationNotice key={authUser?.id ?? authMode} />
+    <ExtensionActivationNotice {...notice} />
+    <div className="appShell" tabIndex={-1}>
+      <FileDropNotice key={authUser?.id ?? authMode} />
+      <CompositionSaveNotice session={session} />
       {normalizedPathname.startsWith("/collections/") ? (
         <main className="collectionPage">
           <header className="collectionHeader">
@@ -2050,10 +1539,10 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onOpenAccess={openAccessSettings}
           compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
-          onActivateComposition={activateCompositionById}
+          onActivateComposition={session.activate}
           onCreateComposition={createNewComposition}
-          onRenameComposition={renameExistingComposition}
-          onDeleteComposition={deleteExistingComposition}
+          onRenameComposition={session.rename}
+          onDeleteComposition={session.remove}
           onOpenCompositionEditor={openCompositionEditorFromSettings}
           canManageAccess={Boolean(authMode === "bypass" || (authUser && (authUser.role === "owner" || authUser.role === "admin")))}
           authUser={authUser}
@@ -2115,11 +1604,11 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onEditComposition={(initialAction, elementId, toolId) => { setEditorInitialToolId(toolId); editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
           onOpenPipelines={openPipelinesSettings}
           onOpenSettings={openSettings}
-          onRefreshCompositions={refreshCompositions}
-          onActivateComposition={activateCompositionById}
+          onRefreshCompositions={session.refresh}
+          onActivateComposition={session.activate}
           onCreateComposition={createNewComposition}
-          onRenameComposition={renameExistingComposition}
-          onDeleteComposition={deleteExistingComposition}
+          onRenameComposition={session.rename}
+          onDeleteComposition={session.remove}
           onViewportReady={markMainViewportReady}
         />
       ) : screen === "editor" ? (
@@ -2132,18 +1621,9 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           activeNotification={activeNotification}
           notificationRenderers={notificationRenderers}
           georeference={composition.meta?.georeference}
-          onSaveGeoreference={async (georeference, expected) => {
-            const snapshot = compositionRef.current;
-            await patchCompositionMeta(snapshot.id, { georeference }, { georeference: expected ?? null });
-            recordHistoryBeforeChange(snapshot);
-            setComposition(current => {
-              if (current.id !== snapshot.id) return current;
-              const next = { ...current, meta: { ...current.meta, georeference } };
-              if (current === snapshot) persistedCompositionRef.current = next;
-              return next;
-            });
-            setCompositionRevision(value => value + 1);
-          }}
+          compositionSession={generation}
+          transitionPending={transitionPending || saveState === "uncertain"}
+          onSaveGeoreference={(georeference, expected) => session.patchPosition(georeference, expected, drawingHistory.record)}
           compositionName={compositionLabel}
           compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
@@ -2156,8 +1636,8 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           updateElement={updateElement}
           reorderElements={reorderElements}
           removeElement={removeElement}
-          onBeginUndoGroup={beginUndoGroup}
-          onEndUndoGroup={endUndoGroup}
+          onBeginUndoGroup={drawingHistory.begin}
+          onEndUndoGroup={drawingHistory.end}
           onUndo={undo}
           onRedo={redo}
           onExit={() => {
@@ -2174,11 +1654,11 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
             setScreen("main");
             navigate(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: targetId })}`);
           }}
-          onRefreshCompositions={refreshCompositions}
-          onActivateComposition={activateCompositionById}
+          onRefreshCompositions={session.refresh}
+          onActivateComposition={session.activate}
           onCreateComposition={createNewComposition}
-          onRenameComposition={renameExistingComposition}
-          onDeleteComposition={deleteExistingComposition}
+          onRenameComposition={session.rename}
+          onDeleteComposition={session.remove}
         />
       ) : null}
     </div>

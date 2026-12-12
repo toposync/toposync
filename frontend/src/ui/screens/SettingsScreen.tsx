@@ -1,3 +1,4 @@
+import { compositionErrorKey } from "../compositionSession";
 import type { GuidedSettings } from "../firstSteps";
 import { useCompositionPositions } from "../geographic/useCompositionPositions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -781,8 +782,8 @@ export function SettingsScreen({
       setEditingCompositionId(null);
       setEditingCompositionName("");
       setConfirmDeleteCompositionId(null);
-    } catch {
-      setCompositionError("core.compositions.error.create");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.create"));
     } finally {
       setCompositionActionId(null);
     }
@@ -795,8 +796,8 @@ export function SettingsScreen({
     try {
       await onActivateComposition(compositionId);
       setConfirmDeleteCompositionId(null);
-    } catch {
-      setCompositionError("core.compositions.error.activate");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.activate"));
     } finally {
       setCompositionActionId(null);
     }
@@ -811,8 +812,8 @@ export function SettingsScreen({
       await onRenameComposition(compositionId, name);
       setEditingCompositionId(null);
       setEditingCompositionName("");
-    } catch {
-      setCompositionError("core.compositions.error.rename");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.rename"));
     } finally {
       setCompositionActionId(null);
     }
@@ -827,8 +828,8 @@ export function SettingsScreen({
       setConfirmDeleteCompositionId(null);
       setEditingCompositionId(null);
       setEditingCompositionName("");
-    } catch {
-      setCompositionError("core.compositions.error.delete");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.delete"));
     } finally {
       setCompositionActionId(null);
     }
@@ -846,8 +847,8 @@ export function SettingsScreen({
       onOpenCompositionEditor(pendingCompositionElementId.current, pendingCompositionInitialAction.current);
       pendingCompositionElementId.current = undefined;
       pendingCompositionInitialAction.current = undefined;
-    } catch {
-      setCompositionError("core.ui.settings.compositions.error.open_editor");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.ui.settings.compositions.error.open_editor"));
       setCompositionActionId(null);
     }
   }
@@ -1532,6 +1533,11 @@ export function SettingsScreen({
     </option>;
   }
 
+  // A composition is submitted separately from the extension drafts handled by saveAll.
+  const showingSpaces = activeEntry?.id === COMPOSITIONS_PANEL_ID;
+  const hasSpaceDraft = showingSpaces && (newCompositionName.trim() !== "" ||
+    (editingCompositionId !== null && editingCompositionName.trim() !== compositions.find(item => item.id === editingCompositionId)?.name));
+
   return (
     <div className="settingsRoot screenRoot">
       <div className="settingsTopbar">
@@ -1641,7 +1647,7 @@ export function SettingsScreen({
                 <span className="settingsStatusMuted">{t("core.ui.settings.backend_offline_title")}</span>
               ) : saving ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.saving")}</span>
-              ) : automaticDirty ? (
+              ) : automaticDirty || (hasSpaceDraft && !hasUnsavedChanges) ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.unsaved_changes")}</span>
               ) : hasUnsavedChanges ? (
                 <span className="settingsStatusMuted">
@@ -1649,7 +1655,8 @@ export function SettingsScreen({
                     ? t("core.ui.settings.unsaved_changes_in", { sections: unsavedSectionsLabel }, `Unsaved: ${unsavedSectionsLabel}`)
                     : t("core.ui.settings.unsaved_changes")}
                 </span>
-              ) : activeEntry?.kind === "extension" && activeEntry.panel.managesOwnPersistence ? null : (
+              ) : (showingSpaces && (compositionError || compositionActionId)) ||
+                  (activeEntry?.kind === "extension" && activeEntry.panel.managesOwnPersistence) ? null : (
                 <span className="settingsStatusMuted">{t("core.ui.settings.changes_saved")}</span>
               )}
             </div>

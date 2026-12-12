@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 
 from toposync import __version__
 from toposync.extensions import run_extension_shutdown_callbacks
-from toposync.extensions.manager import ExtensionManager
+from toposync.extensions.manager import ExtensionManager, register_extension_services
 from toposync.runtime.agent_access import install_agent_routes
 from toposync.runtime.api_catalog import (
     AGENT_READ,
@@ -53,6 +53,8 @@ from toposync.runtime.device_store import DeviceStore
 from toposync.runtime.geographic import GeographicRateLimit, GeographicSearch, GeographicSearchRequest, map_configuration
 from toposync.runtime.notifications.time_query import resolve_history_time
 from toposync.runtime.event_bus import EventBus, EventOutcome
+from toposync.runtime.config_api import install_config_error_handler
+from toposync.runtime.composition_files import register_core_package_elements
 from toposync.runtime.config_store import (
     AppConfig,
     AppSettings,
@@ -539,6 +541,12 @@ def _normalize_telemetry_aggregation(value: str | None) -> str:
 class ExtensionSettingsResponse(BaseModel):
     extension_id: str
     settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class ConfigurationDiagnostics(BaseModel):
+    state: Literal["ok", "degraded"]
+    can_manage: bool
+    last_confirmed_at: str | None
 
 
 class ExtensionInstallRequest(BaseModel):
@@ -1383,14 +1391,11 @@ async def _lifespan(app: FastAPI):
     services = ServiceRegistry()
     operator_registry = OperatorRegistry()
     register_builtin_operators(operator_registry)
+    register_core_package_elements(services)
     pipeline_compiler = PipelineGraphCompiler(operator_registry)
     config_store = ConfigStore(paths=UserDataPaths.resolve())
     await config_store.load()
-    services.register("extensions.settings.get", config_store.get_extension_settings)
-    services.register("extensions.settings.update", config_store.update_extension_settings)
-    services.register(
-        "extensions.settings.register_patch_filter", config_store.register_extension_settings_patch_filter
-    )
+    register_extension_services(services, config_store, operator_registry)
     auth = AuthRuntime(data_dir=config_store.paths.data_dir)
     logger.info(
         "Using data dir=%s config=%s files=%s",
@@ -1447,8 +1452,6 @@ async def _lifespan(app: FastAPI):
     services.register("devices.get_state", store.get_state)
     services.register("devices.set_state", store.set_state)
     services.register("devices.toggle", store.toggle)
-    services.register("pipelines.register_operator", operator_registry.register_operator)
-    services.register("pipelines.list_operators", operator_registry.list_operators)
     app.state._toposync_extension_shutdown_callbacks = []
 
     async def _default_device_action(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1699,6 +1702,8 @@ async def _lifespan(app: FastAPI):
     await automatic.prepare_config(await config_store.get_config())
     app.state.automatic = automatic
     orchestrator = PipelinesOrchestrator(
+        can_share_settings=ext_manager.can_share_settings,
+        shareable_extension_ids=ext_manager.shareable_extension_ids,
         config_store=config_store,
         operator_registry=operator_registry,
         compiler=pipeline_compiler,
@@ -1802,6 +1807,7 @@ class _NotificationStreamingResponse(StreamingResponse):
 def create_app() -> FastAPI:
     app = FastAPI(title="Toposync", version=__version__, lifespan=_lifespan)
 
+    install_config_error_handler(app)
     install_agent_routes(app)
     install_catalog_routes(app)
 
@@ -2015,6 +2021,15 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=403, detail="Authenticated ingress proxy required")
         return Response(status_code=204)
 
+    def allowed(request: Request, action: str, **resource: str) -> bool:
+        try:
+            _require(request, action=action, **resource)
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            return False
+        return True
+
     @app.get("/api/auth/status", response_model=AuthStatusResponse)
     async def auth_status(request: Request) -> AuthStatusResponse:
         auth: AuthRuntime = request.app.state.auth
@@ -2046,23 +2061,15 @@ def create_app() -> FastAPI:
             and auth.mode in {"ingress", "hybrid"}
         ):
             user = AuthUserPublic.model_validate(auth.serialize_ingress_principal(principal))
-        def allowed(action: str, **resource: str) -> bool:
-            try:
-                auth.authorize(context=context, action=action, **resource)
-            except HTTPException as error:
-                if error.status_code != 403:
-                    raise
-                return False
-            return True
 
         editor_access = None
         if principal is not None:
             editor_access = EditorAccess(
-                composition=allowed("core:compositions:write"),
+                composition=allowed(request, "core:compositions:write"),
                 settings_panels=[
                     item["id"] for item in request.app.state.extensions.public_extensions()
-                    if allowed("core:settings:read") and allowed(
-                        "core:extension:settings:write", resource_type="core:extension", resource_selector=item["id"]
+                    if allowed(request, "core:settings:read") and allowed(
+                        request, "core:extension:settings:write", resource_type="core:extension", resource_selector=item["id"]
                     )
                 ],
             )
@@ -2734,6 +2741,18 @@ def create_app() -> FastAPI:
             identifier: value for identifier, value in settings.extensions.items()
             if not manager.settings_are_private(identifier)
         }})
+
+    @app.get("/api/settings/diagnostics", response_model=ConfigurationDiagnostics)
+    async def settings_diagnostics(request: Request, response: Response) -> ConfigurationDiagnostics:
+        can_manage = allowed(request, "core:settings:read")
+        config_store: ConfigStore = request.app.state.config_store
+        await config_store.load()
+        response.headers["Cache-Control"] = "private, no-store"
+        return ConfigurationDiagnostics(
+            state="degraded" if config_store.degraded else "ok",
+            can_manage=can_manage,
+            last_confirmed_at=config_store.last_confirmed_at if can_manage else None,
+        )
 
     @app.get(
         "/api/settings",

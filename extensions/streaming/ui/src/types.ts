@@ -31,7 +31,18 @@ export type StreamingNetworkContract = {
   blocking_errors?: string[];
 };
 
-export type EngineStatusResponse = {
+export type StreamingDestinationStatus = {
+  host_server_id: string;
+  desired_revision: string;
+  applied_revision: string | null;
+  application_state: "applied" | "stopped" | "pending" | "failed";
+  application_reason: "applying" | "unconfirmed" | "port_blocked" | "engine_unavailable" | "waiting_recovery" | "apply_failed" | null;
+};
+
+export type EngineStatusResponse = StreamingDestinationStatus & {
+  remote_destinations?: StreamingDestinationStatus[];
+  pipeline_reconciliation_pending?: boolean;
+  can_write_settings?: boolean;
   running?: boolean;
   metrics_enabled?: boolean;
   metrics_reachable?: boolean;
@@ -123,8 +134,8 @@ export type Transmission = {
   arbitration?: "latest" | "priority_latest";
   camera_controls?: { enabled?: boolean; camera_id?: string | null; camera_source_id?: string | null } | null;
   outputs: TransmissionOutput[];
-  created_at?: string;
-  updated_at?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
   generated_by?: string;
   publication_id?: string;
   owner_kind?: StreamingPublicationOwnerKind;

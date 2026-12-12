@@ -19,10 +19,13 @@ export function isImageFile(file: File): boolean {
   );
 }
 
-export async function readImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
+export async function readImageDimensions(file: File, signal?: AbortSignal): Promise<{ width: number; height: number } | null> {
+  if (signal?.aborted) return null;
   const url = URL.createObjectURL(file);
+  const img = new Image();
+  const cancel = () => img.removeAttribute("src");
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const img = new Image();
     img.decoding = "async";
     img.src = url;
     await img.decode();
@@ -30,6 +33,7 @@ export async function readImageDimensions(file: File): Promise<{ width: number; 
   } catch {
     return null;
   } finally {
+    signal?.removeEventListener("abort", cancel);
     URL.revokeObjectURL(url);
   }
 }

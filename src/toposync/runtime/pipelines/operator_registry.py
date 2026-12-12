@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Literal, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator, model_validator
@@ -611,6 +611,16 @@ class OperatorRegistry:
 
     def get(self, operator_id: str) -> RegisteredOperator | None:
         return self._items.get(operator_id)
+
+    def copy_with_runtime_factory(
+        self, operator_id: str, runtime_factory: Callable[[dict[str, Any], Any], Any],
+    ) -> OperatorRegistry:
+        snapshot = dict(self._items)
+        snapshot[operator_id] = replace(snapshot[operator_id], runtime_factory=runtime_factory)
+        registry = OperatorRegistry()
+        registry._operators.committed.update(snapshot)
+        registry._operators.revision = self.revision
+        return registry
 
     def remote_config_signatures(self) -> dict[str, str]:
         return {

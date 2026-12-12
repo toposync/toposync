@@ -15,6 +15,23 @@ from toposync_ext_streaming.pipelines import register_streaming_pipeline_operato
 from toposync_ext_vision.pipelines import register_vision_pipeline_operators
 
 
+def test_preview_registry_replaces_only_its_sink_runtime() -> None:
+    from toposync.runtime.pipelines.preview import PreviewCaptureRuntime, build_preview_registry
+
+    registry = OperatorRegistry()
+    original = registry.register_operator(operator_id="core.sink")
+    registry.register_operator(operator_id="test.other")
+    preview = build_preview_registry(registry)
+
+    sink = preview.get("core.sink")
+    assert sink.definition is original
+    assert isinstance(sink.runtime_factory({}, None), PreviewCaptureRuntime)
+    assert registry.get("core.sink").runtime_factory is None
+    assert preview.get("test.other") is registry.get("test.other")
+    preview.register_operator(operator_id="test.preview")
+    assert registry.get("test.preview") is None
+
+
 def test_operator_definition_v2_defaults_are_conservative() -> None:
     registry = OperatorRegistry()
     definition = registry.register_operator(operator_id="test.default")

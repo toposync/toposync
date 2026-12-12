@@ -210,7 +210,9 @@ def test_file_producer_and_camera_optional_gestures_keep_source_scope():
             for timestamp in (0, 0.25):
                 value = packet(timestamp, "raised", camera="file:clip", actor="tracked")
                 value.payload.pop("camera_id")
-                value.payload["vision"]["poses"][0]["tracking_id"] = "track:1"
+                pose = value.payload["vision"]["poses"][0]
+                pose.pop("actor_subject_id")
+                pose["tracking_id"] = "track:1"
                 value.payload["vision"]["tracks"] = [{
                     "tracklet_id": "track:1", "label": "person", "score": 0.9,
                     "bbox01": [0.1, 0.1, 0.9, 0.9],

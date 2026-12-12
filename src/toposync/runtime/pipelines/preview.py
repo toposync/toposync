@@ -85,18 +85,12 @@ class PreviewCaptureRuntime(SinkRuntime):
 
 
 def build_preview_registry(registry: OperatorRegistry) -> OperatorRegistry:
-    preview_registry = OperatorRegistry()
-    preview_registry._items = dict(registry._items)  # type: ignore[attr-defined]
-
-    registered_sink = preview_registry.get("core.sink")
-    if registered_sink is None:
+    if registry.get("core.sink") is None:
         raise PipelinePreviewError("core.sink is not registered; temporary preview is unavailable.", code="missing_preview_sink")
 
-    preview_registry._items["core.sink"] = replace(  # type: ignore[attr-defined]
-        registered_sink,
-        runtime_factory=lambda _config, deps: PreviewCaptureRuntime(deps),
+    return registry.copy_with_runtime_factory(
+        "core.sink", lambda _config, deps: PreviewCaptureRuntime(deps),
     )
-    return preview_registry
 
 
 def prepare_preview_pipeline(*, pipeline: Pipeline, registry: OperatorRegistry,

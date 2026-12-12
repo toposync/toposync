@@ -141,16 +141,20 @@ def test_unknown_does_not_erase_cooldown_or_count_as_new_confirmation_time():
     assert reopened[0].payload["gesture_event"]["started_at"] == pytest.approx(1.0)
 
 
-def test_returning_arm_cannot_borrow_exit_threshold_from_retained_both_episode():
-    operator = runtime()
-    open_gesture(operator, "both")
-    annotation(operator, obscure(packet(0.3, "both"), "left"))
-    source = packet(0.35, "both")
+def lower_left_wrist_to_exit_threshold(source):
     for landmark in source.payload["vision"]["poses"][0]["landmarks"]:
         if landmark["name"] == "left_wrist":
             landmark["position"] = [0.2, 0.295]  # Height 0.35: exit passes, entry fails.
         if landmark["name"] == "left_elbow":
             landmark["position"] = [0.3, 0.38]
+    return source
+
+
+def test_returning_arm_cannot_borrow_exit_threshold_from_retained_both_episode():
+    operator = runtime()
+    open_gesture(operator, "both")
+    annotation(operator, obscure(packet(0.3, "both"), "left"))
+    source = lower_left_wrist_to_exit_threshold(packet(0.35, "both"))
     result = annotation(operator, source)
     assert entries(result, "both_hands_raised") == []
     assert not any(item["side"] == "left" for item in entries(result, "hand_raised"))
@@ -228,3 +232,83 @@ def test_expired_episode_cannot_lend_hysteresis_to_new_confirmation(kind, return
     assert len(reopened) == 1 and reopened[0].lifecycle == Lifecycle.OPEN
     assert reopened[0].stream_id != opened.stream_id
     assert reopened[0].payload["gesture_event"]["started_at"] == pytest.approx(returned_at + 0.05)
+
+
+def test_brief_second_raise_keeps_the_first_episode_current_until_actual_loss():
+    operator = runtime(minimum_duration_seconds=0.4, release_seconds=0.3)
+    for i in range(5):
+        result = annotation(operator, packet(i / 10, "raised"))
+    [first] = result["active"]
+    for i in range(5, 11):
+        result = annotation(operator, packet(i / 10, "both" if i < 8 else "raised"))
+        [current] = result["active"]
+        assert current["event_id"] == first["event_id"]
+        assert current["evidence_current"]
+    result = annotation(operator, obscure(packet(1.1, "both"), "left"))
+    assert not any(item["evidence_current"] for item in result["active"])
+    assert not entries(annotation(operator, packet(1.4)), "hand_raised", "active")
+
+
+@pytest.mark.parametrize("release", [0, 0.3, 0.6])
+def test_second_hand_must_complete_dwell_before_replacing_a_confirmed_raise(release):
+    operator = runtime(output_mode="events", minimum_duration_seconds=0.4, release_seconds=release)
+    for i in range(5):
+        outputs = process(operator, packet(i / 10, "raised"))
+    [first] = outputs
+    for i in range(5, 9):
+        assert process(operator, packet(i / 10, "both")) == []
+    closed, opened = process(operator, packet(0.9, "both"))
+    assert closed.lifecycle == Lifecycle.CLOSE and closed.stream_id == first.stream_id
+    assert opened.lifecycle == Lifecycle.OPEN
+    assert opened.payload["gesture_event"]["name"] == "both_hands_raised"
+    assert opened.payload["gesture_event"]["started_at"] == 0.5
+    assert process(operator, packet(1, "both")) == []
+
+
+def test_new_bilateral_raise_cannot_borrow_a_unilateral_exit_threshold():
+    operator = runtime(minimum_duration_seconds=0.4, release_seconds=0.3)
+    for i in range(5):
+        result = annotation(operator, packet(i / 10, "raised"))
+    assert entries(result, "hand_raised", "active")
+    for i in range(5, 13):
+        source = lower_left_wrist_to_exit_threshold(packet(i / 10, "both"))
+        result = annotation(operator, source)
+        assert not entries(result, "both_hands_raised", "active")
+    assert [g["side"] for g in result["active"] if g["evidence_current"]] == ["right"]
+
+
+def test_second_raise_does_not_block_recovery_during_release():
+    operator = runtime(minimum_duration_seconds=0.4, release_seconds=0.3)
+    for i in range(5):
+        first = annotation(operator, packet(i / 10, "raised"))["active"]
+    annotation(operator, obscure(packet(0.5, "raised"), "left"))
+    for i in range(6, 10):
+        result = annotation(operator, packet(i / 10, "both" if i < 8 else "raised"))
+        [current] = result["active"]
+        assert current["event_id"] == first[0]["event_id"] and current["evidence_current"]
+
+
+def test_maintained_bilateral_wrist_cannot_start_a_new_single_raise():
+    operator = runtime(release_seconds=0.6)
+    open_gesture(operator, "both")
+    for i in range(3, 10):
+        source = lower_left_wrist_to_exit_threshold(packet(i / 10, "raised"))
+        assert not entries(annotation(operator, source), "hand_raised", "active")
+
+
+def test_pending_bilateral_raise_keeps_only_the_most_recent_confirmed_side():
+    operator = runtime(release_seconds=0.8)
+    open_gesture(operator, "raised")
+    for i in range(3, 6):
+        annotation(operator, obscure(packet(i / 10, "both"), "left"))
+    result = annotation(operator, packet(0.6, "both"))
+    assert [g["side"] for g in result["active"] if g["evidence_current"]] == ["right"]
+
+    source = lower_left_wrist_to_exit_threshold(packet(0.7, "both"))
+    for point in source.payload["vision"]["poses"][0]["landmarks"]:
+        if point["name"] == "right_wrist":
+            point["position"] = [0.8, 0.295]
+        if point["name"] == "right_elbow":
+            point["position"] = [0.7, 0.38]
+    result = annotation(operator, source)
+    assert [g["side"] for g in result["active"] if g["evidence_current"]] == ["right"]

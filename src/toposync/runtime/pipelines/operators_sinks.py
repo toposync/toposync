@@ -16,6 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from toposync.runtime.config_store import ConfigStore
+from toposync.runtime.notifications.automatic_origin import automatic_rule_for_consumer, occurrence_digest
 
 from .execution import PipelineRuntimeDependencies, SinkRuntime, TransformOperatorRuntime
 from .images import (
@@ -1449,6 +1450,9 @@ class NotifyRuntime(SinkRuntime):
             **projection_envelope,
         }
 
+        automatic_rule = automatic_rule_for_consumer(packet.metadata.get("notification_consumer"))
+        if automatic_rule:
+            payload["automatic_rule_id"] = automatic_rule
         derivative = packet.metadata.get("notification_derivative")
         if isinstance(derivative, dict):
             payload["derivative_source"] = _copy_notification_projection(derivative)
@@ -1592,7 +1596,7 @@ class NotifyRuntime(SinkRuntime):
             _resolve_string(packet, "camera_id"), str(subject["type"]), str(subject["id"]),
             str(correlation), logical_key,
         ]
-        return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+        return occurrence_digest(parts)
 
     def _store_dedupe_key(self, logical_dedupe_key: str, packet: Packet) -> str:
         packet_id = str(packet.packet_id or "").strip()

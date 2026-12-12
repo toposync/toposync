@@ -6,7 +6,7 @@ import { automaticDraft, replaceAutomaticIntent, replaceAutomaticResources, same
 import type { AutomaticConfiguration, AutomaticField, AutomaticIntent, AutomaticPreview, AutomaticSnapshot, AutomaticTarget, ManagedActivity } from "../../util/automatic";
 import { automaticText, AutomaticMessage } from "./messages";
 
-export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onDirtyChange, operatorPanels }: { onOpenFlows: () => void; onOpenProcessingServers: () => void; onDirtyChange: (dirty: boolean) => void; operatorPanels: Record<string, PipelineOperatorPanel> }) {
+export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNotices, onDirtyChange, operatorPanels }: { onOpenNotices: (id: string) => void; onOpenFlows: () => void; onOpenProcessingServers: () => void; onDirtyChange: (dirty: boolean) => void; operatorPanels: Record<string, PipelineOperatorPanel> }) {
   const { locale } = i18n.useI18n();
   const t = (key: AutomaticMessage) => automaticText(locale, key);
   const title = (value: Record<string, string> | undefined, fallback: string) => value?.[locale] || value?.en || fallback;
@@ -19,6 +19,15 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onDirtyC
   const [reload, setReload] = useState(0);
   const [editing, setEditing] = useState<{ intent: AutomaticIntent; configuration: AutomaticConfiguration; activate: boolean } | null>(null);
   const [review, setReview] = useState<{ configuration: AutomaticConfiguration; preview: AutomaticPreview } | null>(null);
+  const returnRule = useRef(window.history.state?.automaticNoticeRule as string | undefined);
+  const noticeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!snapshot || !returnRule.current) return;
+    noticeButton.current?.focus();
+    returnRule.current = undefined;
+    const { automaticNoticeRule, ...state } = window.history.state || {};
+    window.history.replaceState(state, "");
+  }, [snapshot]);
   const heading = useRef<HTMLHeadingElement>(null);
   const shortcutHandled = useRef(false);
   const shortcutTarget = useRef(new URLSearchParams(window.location.search).get("automatic_target"));
@@ -146,6 +155,9 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onDirtyC
       {render ? render({ ...rule, parameters: settings.defaults[rule.capability] || {},
         preview, automatic_enabled: settings.enabled, state_label: stateLabel })
         : <p><strong>{rule.name}</strong> · {stateLabel}</p>}
+      {!preview && Boolean(rule.notice_filter) && <button type="button" className="chipButton"
+        ref={returnRule.current === rule.id ? noticeButton : undefined}
+        onClick={() => onOpenNotices(rule.id)}>{t("notices")}</button>}
     </div>;
   };
 
@@ -158,7 +170,7 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onDirtyC
       <button className="chipButton" disabled={busy || !targets.length || Boolean(editing) || Boolean(review)} onClick={() => begin()}>{t("add")}</button>
       <button className="chipButton" onClick={onOpenFlows}>{t("flows")}</button>
     </div><p>{t("pauseHint")}</p>
-    {managed.length > 0 && <details><summary>{managedCapabilities.length === 1
+    {managed.length > 0 && <details ref={node => { if (node && returnRule.current) node.open = true; }}><summary>{managedCapabilities.length === 1
       ? title(managedCapabilities[0].title, managedCapabilities[0].id) : t("managedActivities")}</summary>
       {managed.map(rule => renderManaged(rule, configuration, false))}
       {managed.some(rule => rule.action === "processing_servers") && <button className="chipButton" disabled={busy} onClick={onOpenProcessingServers}>{t("processingServers")}</button>}

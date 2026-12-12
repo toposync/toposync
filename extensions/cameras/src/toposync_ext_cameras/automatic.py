@@ -3,7 +3,7 @@
 import math
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -112,7 +112,7 @@ def resolve_sources(scope, configuration, *, project_camera=False):
     return selected, area, None if selected else ("mapping_required" if project_camera else "source_unavailable")
 
 
-def observation_preparations(*, intent, configuration):
+def observation_preparations(*, intent, configuration, legacy_view_labels=False):
     sources, area, reason = resolve_sources(intent.scope, configuration, project_camera=intent.capability == LINE_OBSERVATION)
     selected = {source["camera_id"] for source in sources}
     source_keys = {(item["camera_id"], item["source_id"]) for item in sources}
@@ -129,9 +129,17 @@ def observation_preparations(*, intent, configuration):
             locations = [urlsplit(url)._replace(netloc=urlsplit(url).netloc.rsplit("@", 1)[-1]).geturl() for url in urls]
             locators.append([camera.id, source.id, source.view_id, source.role,
                              source.origin.type, source.origin.profile_token, locations])
+
+    def view_signature(view):
+        if intent.capability == LINE_OBSERVATION and not legacy_view_labels:
+            # Older unlabeled views used the stable view ID as the display label.
+            # Keep their exact digest, even when the first edit adds a custom name.
+            view = replace(view, label=view.id)
+        return asdict(view)
+
     mapping = [
         [element.id, element.props.get("panorama_mapping"),
-         [asdict(item) for item in _parse_mapping_control_point_sets_from_props(element.props)]]
+         [view_signature(item) for item in _parse_mapping_control_point_sets_from_props(element.props)]]
         for composition in configuration.compositions if composition.id == intent.scope.composition_id
         for element in composition.elements if element.props.get("camera_id") in selected
     ]
@@ -901,6 +909,7 @@ def managed_line_rules(*, configuration):
     settings = CamerasExtensionSettings.model_validate(configuration.settings.extensions.get("com.toposync.cameras", {}))
     names = {camera.id: camera.name or camera.id for camera in settings.devices}
     rules = []
+    approved = configuration.settings.core.get("automatic", {}).get("managed_preparations", {})
     for composition in configuration.compositions:
         barriers, _ = resolve_barriers(composition)
         camera_ids = sorted({element.props["camera_id"] for element in composition.elements
@@ -915,6 +924,7 @@ def managed_line_rules(*, configuration):
             rules.append(entry)
             if not camera_id:
                 continue
+            entry["summary"]["notice_filter"] = {"line_crossing.composition_id": composition.id, "line_crossing.camera_id": camera_id}
             scope = AutomaticScope(kind="camera", camera_ids=[camera_id], composition_id=composition.id)
             sources, _, _ = resolve_sources(scope, configuration, project_camera=True)
             entry["sources"] = sources
@@ -925,6 +935,12 @@ def managed_line_rules(*, configuration):
                 capability=LINE_OBSERVATION, scope=scope, consequence={"capability": LINE_NOTICE})
             entry.update(preparation=observation_preparation(intent=intent, configuration=configuration),
                          name=intent.name)
+            if identifier in approved and approved[identifier] != entry["preparation"]:
+                # Recompute the old format on the current physical source. Only an exact
+                # match can transfer an existing approval to the label-independent format.
+                legacy, _ = observation_preparations(intent=intent, configuration=configuration, legacy_view_labels=True)
+                if legacy == approved[identifier]:
+                    entry["previous_preparation"] = legacy
             if barriers:
                 entry.update(intent=intent.model_dump(mode="json"), reason=None)
     return rules

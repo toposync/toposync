@@ -515,6 +515,45 @@ class NotificationStore:
         except (ValueError, TypeError, RecursionError):
             return {}
 
+    def backfill_automatic_rules(self, rules, owners):
+        """Persist legacy consumer proofs without changing notice content, chronology or permissions."""
+        from .automatic_origin import matches_automatic_notice
+
+        for rule, entry in rules.items():
+            try:
+                selection = parse_data_filter(entry.get("summary", {}).get("notice_filter"))
+            except ValueError:
+                continue
+            if not selection:
+                continue
+            paths = " AND ".join("json_extract(payload_json, ?) = ?" for _ in selection)
+            params = [part for key, value in selection.items() for part in (f"$.data.{key}", value)]
+            # A rule can be discovered again after an extension is re-enabled. Resume from
+            # the last examined sequence, including when the service restarts.
+            key = "automatic_notice_origin_v1:" + rule
+            with self._lock:
+                self._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    since, through = self._get_state_int_unlocked(key), self._max_seq_unlocked()
+                    if since < through:
+                        rows = self._conn.execute(
+                            "SELECT seq,payload_json FROM notification WHERE seq>? AND seq<=? AND "
+                            "CASE WHEN json_valid(payload_json) THEN "
+                            "json_type(payload_json, '$.automatic_rule_id') IS NULL AND "
+                            "json_type(payload_json, '$.notification_occurrence_id')='text' AND "
+                            + paths + " ELSE 0 END", [since, through, *params])
+                        for row in rows:
+                            payload = self._row_to_payload(row["payload_json"])
+                            if any(matches_automatic_notice(payload, rule, owner) for owner in owners):
+                                self._conn.execute(
+                                    "UPDATE notification SET payload_json=json_set(payload_json,'$.automatic_rule_id',?) "
+                                    "WHERE seq=?", (rule, row["seq"]))
+                        self._set_state_int_unlocked(key, through)
+                    self._conn.execute("COMMIT")
+                except BaseException:
+                    self._conn.execute("ROLLBACK")
+                    raise
+
     def register_derivative_policy(self, provider, identify, withdraw):
         """An extension owns its scope and the factual replacement for its learned data."""
         with self._lock:

@@ -1651,9 +1651,17 @@ async def _lifespan(app: FastAPI):
 
     config_store.register_pipeline_activation_validator(validate_pipeline_activation)
 
+    async def preserve_notice_origins(rules, previous_owner):
+        def migrate():
+            # Local accounts may have changed roles since an older notice was written.
+            owners = {previous_owner, auth.bypass_principal.user_id, *(user.id for user in auth.store.list_users())}
+            notifications.store.backfill_automatic_rules(rules, owners - {""})
+
+        await asyncio.to_thread(migrate)
+
     automatic = AutomaticController(
         store=config_store, services=services, operators=operator_registry,
-        demands=app.state.pipeline_demands, compiler=pipeline_compiler,
+        demands=app.state.pipeline_demands, compiler=pipeline_compiler, preserve_notice_origins=preserve_notice_origins,
     )
     await automatic.prepare_config(await config_store.get_config())
     app.state.automatic = automatic
@@ -5233,6 +5241,7 @@ def create_app() -> FastAPI:
         priority: list[str] | None = Query(default=None),
         notification_type: list[str] | None = Query(default=None, alias="type"),
         query: str | None = None,
+        automatic_rule_id: str | None = Query(default=None, min_length=1, max_length=128),
         data_filter: str | None = Query(default=None, max_length=8192),
         created_after: float | None = Query(default=None, ge=0, allow_inf_nan=False),
         created_before: float | None = Query(default=None, ge=0, allow_inf_nan=False),
@@ -5245,6 +5254,29 @@ def create_app() -> FastAPI:
             filters = parse_data_filter(data_filter)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        access = NotificationAccess(request)
+        read_filter = access
+        if automatic_rule_id is not None:
+            from toposync.runtime.notifications.automatic_origin import matches_automatic_notice
+
+            controller = request.app.state.automatic
+            rule = controller.managed_rules.get(automatic_rule_id, {})
+            selection = rule.get("summary", {}).get("notice_filter")
+            if not selection:
+                return {"notifications": [], "next_cursor": None}
+            if any(key in filters and filters[key] != value for key, value in selection.items()):
+                return {"notifications": [], "next_cursor": None}
+            try:
+                filters = parse_data_filter({**filters, **selection})
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            owner_id = controller._managed_owner(controller.state)
+
+            def matches_selection(payload):
+                return access(payload) and matches_automatic_notice(payload, automatic_rule_id, owner_id)
+
+            read_filter = matches_selection
+
         runtime: NotificationsRuntime = request.app.state.notifications
         interpretation = None
         if query and (created_after is not None or created_before is not None):
@@ -5269,7 +5301,7 @@ def create_app() -> FastAPI:
                 data_filter=filters,
                 created_after=created_after,
                 created_before=created_before,
-                read_filter=NotificationAccess(request),
+                read_filter=read_filter,
                 cancel_check=check_cancelled,
             )
             return {"notifications": items, "next_cursor": next_cursor,

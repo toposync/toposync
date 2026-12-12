@@ -85,7 +85,7 @@ def _withdraw(payload):
     ) if key in data}
     observed_data["line_crossing"] = facts
     clean = {key: payload[key] for key in (
-        "source", "access_scope", "notification_occurrence_id", "pipeline_name", "node_id", "stream_id",
+        "source", "access_scope", "automatic_rule_id", "notification_occurrence_id", "pipeline_name", "node_id", "stream_id",
         "packet_id", "parent_packet_id", "event", "event_id", "subject_id", "subject_type",
         "trail", "spatial_history", "spatial_status", "stored_images", "artifacts", "priority",
     ) if key in payload}

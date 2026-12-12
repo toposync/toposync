@@ -221,3 +221,92 @@ def test_legacy_enabled_mode_without_owner_requires_a_reviewed_source(tmp_path, 
         body = {"configuration": saved, "expected_revision": saved["revision"], "reviewed_preparations": {key: "view-1"}}
         approved = client.put("/api/automatic", json=body)
         assert approved.status_code == 200 and key in controller.leases
+
+
+def test_line_approval_uses_physical_view_and_recognizes_legacy_labels():
+    from copy import deepcopy
+    from toposync_ext_cameras.automatic import observation_preparations
+
+    config = configuration()
+    config.compositions[0].elements.append(wall())
+
+    def rule_for_front_camera(configuration):
+        return next(rule for rule in managed_line_rules(configuration=configuration)
+                    if rule["summary"]["camera_id"] == "a")
+
+    rule = rule_for_front_camera(config)
+    identifier = rule["id"]
+    intent = AutomaticIntent.model_validate(rule["intent"])
+    canonical = rule["preparation"]
+    # Pinned digests written by the previous format, including its fallback for an empty label.
+    assert canonical == "1b8cc2d87f7a31c57b502ca19b7acad3a43d69464482ce3d9939ab5277c171d0"
+    old_named = "3b0af0b8e333c9fc37ac5562b8a333ae9232e4ff19d816280f4b33487dd4229e"
+    qualified_source = observation_preparations(intent=intent, configuration=config)[1]
+    config.settings.core["automatic"] = {"managed_preparations": {identifier: old_named}}
+    view = config.compositions[0].elements[1].props["control_point_sets"][0]
+    view["label"] = "Vista inicial"
+    assert rule_for_front_camera(config)["previous_preparation"] == old_named
+    assert observation_preparations(intent=intent, configuration=config) == (canonical, qualified_source)
+
+    for change in ("control_point", "source_endpoint", "source_profile"):
+        modified = deepcopy(config)
+        if change == "control_point":
+            modified.compositions[0].elements[1].props["control_point_sets"][0]["control_points"][0]["world"]["x"] += 0.1
+        else:
+            field = "rtsp_url" if change == "source_endpoint" else "profile_token"
+            value = "rtsp://example.invalid/other" if change == "source_endpoint" else "profile-2"
+            modified.settings.extensions["com.toposync.cameras"]["devices"][0]["sources"][0]["origin"] = {field: value}
+        new_rule = rule_for_front_camera(modified)
+        assert new_rule["preparation"] != canonical
+        assert "previous_preparation" not in new_rule
+
+    view["label"] = "Vista alterada"
+    assert observation_preparations(intent=intent, configuration=config) == (canonical, qualified_source)
+    # Unknown old names cannot prove what the historical calibration covered.
+    assert "previous_preparation" not in rule_for_front_camera(config)
+
+
+def test_metric_lens_changes_require_a_new_line_approval():
+    from test_cameras_mapping_api import _valid_ray_ground_view
+
+    config = configuration()
+    config.compositions[0].elements.append(wall())
+    view = _valid_ray_ground_view()
+    view["stream_scope"] = {"physical_view_id": "wide", "compatible_source_ids": ["a"]}
+    view["projection_quality"]["status"] = "ready"
+    config.compositions[0].elements[1].props = {"camera_id": "a", "metric_calibrations": [view]}
+    config.settings.extensions["com.toposync.cameras"]["devices"][0]["sources"][0]["view_id"] = "wide"
+
+    def preparation():
+        return next(rule["preparation"] for rule in managed_line_rules(configuration=config)
+                    if rule["summary"]["camera_id"] == "a")
+
+    original = preparation()
+    view["projection_model"]["lens"] = {
+        "type": "rectilinear_brown_v1", "fx": 1, "fy": 1, "cx": 0.5, "cy": 0.5,
+        "coefficients": [0.01, 0, 0, 0],
+    }
+    assert preparation() != original
+
+
+def test_compatible_managed_approval_migrates_while_paused_without_enrolling_sources(tmp_path, monkeypatch):
+    from toposync.runtime.automatic import AutomaticState
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        controller = client.app.state.automatic
+        stored = client.portal.call(controller.store.get_config)
+        old = AutomaticState(enabled=False, revision=1, managed_owner_id="previous-owner",
+                             managed_preparations={"managed_current": "old-view", "managed_changed": "old-geometry"})
+        client.portal.call(partial(controller.store.commit_automatic, old, expected_config=stored, derived_pipelines=[]))
+        rules = [
+            {"id": "managed_current", "name": "Current", "preparation": "current-view", "previous_preparation": "old-view"},
+            {"id": "managed_changed", "name": "Changed", "preparation": "new-geometry", "previous_preparation": "other-view"},
+            {"id": "managed_new", "name": "New", "preparation": "unreviewed", "previous_preparation": "old-view"},
+        ]
+        controller.services.register("automatic.managed.fixture", lambda **_: rules)
+        client.portal.call(client.app.state.pipelines_orchestrator._reconcile)
+        updated = client.portal.call(controller.store.get_config).settings.core["automatic"]
+        assert updated["managed_preparations"] == {"managed_current": "current-view", "managed_changed": "old-geometry"}
+        assert not updated["enabled"]
+        assert updated["revision"] == 1
+        assert updated["managed_owner_id"] == "previous-owner"

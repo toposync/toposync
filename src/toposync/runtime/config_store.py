@@ -720,15 +720,17 @@ class ConfigStore:
             await self._persist_locked(candidate)
         return state
 
-    async def remember_managed_sources(self, expected_config: AppConfig, additions: dict[str, str]) -> None:
-        """Record the initial physical binding of newly eligible sources, once per slot."""
+    async def remember_managed_sources(
+        self, expected_config: AppConfig, additions: dict[str, str], *, upgrades: dict[str, str],
+    ) -> None:
+        """Persist initial bindings and verified format upgrades against the same configuration."""
         await self.load()
         async with self._lock:
             self._check_validated_revision(expected_config)
             state = AutomaticState.model_validate(expected_config.settings.core.get("automatic", {}))
-            if not state.enabled or not state.managed_owner_id:
-                return
-            new = {key: value for key, value in additions.items() if key not in state.managed_preparations}
+            new = {key: value for key, value in upgrades.items() if key in state.managed_preparations}
+            if state.enabled and state.managed_owner_id:
+                new.update({key: value for key, value in additions.items() if key not in state.managed_preparations})
             if not new:
                 return
             state = AutomaticState.model_validate({**state.model_dump(), "managed_preparations": {

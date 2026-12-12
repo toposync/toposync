@@ -1,4 +1,5 @@
 const messages = {
+  notices: ["View notices for this protection", "Ver avisos desta proteção"],
   sourcePreparationChanged: ["The selected sources or spatial preparation changed. Edit and review this activity before using it again.", "As fontes selecionadas ou a preparação espacial mudaram. Edite e revise esta atividade antes de usá-la novamente."],
   yes: ["Yes", "Sim"], no: ["No", "Não"],
   refinements: ["Refinements", "Refinamentos"],

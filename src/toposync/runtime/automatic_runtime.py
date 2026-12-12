@@ -20,7 +20,7 @@ from .pipelines.operators_gates import (
 
 
 class AutomaticController:
-    def __init__(self, *, store, services, operators, demands, compiler):
+    def __init__(self, *, store, services, operators, demands, compiler, preserve_notice_origins=None):
         self.store, self.services, self.operators = store, services, operators
         self.demands, self.compiler = demands, compiler
         self.config = None
@@ -29,6 +29,8 @@ class AutomaticController:
         self.leases = {}
         self.statuses = {}
         self.managed_rules = {}
+        self.preserve_notice_origins = preserve_notice_origins
+        self._checked_notice_rules = set()
         self.managed_intents = []
         self.managed_pipelines = []
         self.managed_statuses = {}
@@ -165,6 +167,11 @@ class AutomaticController:
                 if key in rules or key in existing or "automatic." + key in occupied:
                     continue
                 rules[key] = item
+        notice_rules = {key: item for key, item in rules.items()
+                        if item.get("summary", {}).get("notice_filter") and key not in self._checked_notice_rules}
+        if notice_rules and self.preserve_notice_origins:
+            await self.preserve_notice_origins(notice_rules, self._managed_owner(self.state))
+            self._checked_notice_rules.update(notice_rules)
         return rules
 
     @staticmethod
@@ -173,6 +180,15 @@ class AutomaticController:
             **rule.get("summary", {}),
             "id": rule["id"], "name": rule.get("name", ""), "capability": rule.get("capability", ""),
             "eligible": bool(rule.get("intent")), "sources": rule.get("sources", []), "reason": rule.get("reason"),
+        }
+
+    @staticmethod
+    def _managed_preparation_upgrades(state, rules):
+        return {
+            key: rule["preparation"] for key, rule in rules.items()
+            if rule.get("preparation") and rule.get("previous_preparation")
+            and rule["previous_preparation"] == state.managed_preparations.get(key)
+            and rule["preparation"] != rule["previous_preparation"]
         }
 
     @staticmethod
@@ -244,10 +260,11 @@ class AutomaticController:
         ) else float("inf"))
         self.managed_intents = self._managed_intents(self.state, self.managed_rules)
         self.managed_pipelines, self.managed_statuses = await self._plan_managed(self.state, config, self.managed_intents)
+        upgraded = self._managed_preparation_upgrades(self.state, self.managed_rules)
         for pipeline in self.managed_pipelines:
             info = pipeline.graph["meta"]["automatic"]
             identifier = info["intent_id"]
-            approved = self.state.managed_preparations.get(identifier)
+            approved = upgraded.get(identifier, self.state.managed_preparations.get(identifier))
             if not approved and not self.state.managed_owner_id and self._managed_owner(self.state):
                 # An existing, reviewed physical observation by the same owner qualifies
                 # only its own source/geometry. Other legacy installations need review.
@@ -564,7 +581,7 @@ class AutomaticController:
         if state.enabled and not previous.enabled:
             owner_id = owner
         reviewed_preparations = reviewed_preparations or {}
-        approved = dict(previous.managed_preparations)
+        approved = {**previous.managed_preparations, **self._managed_preparation_upgrades(previous, rules)}
         for identifier, item in rules.items():
             preparation = item.get("preparation")
             reviewed = reviewed_preparations.get(identifier)
@@ -575,6 +592,9 @@ class AutomaticController:
             if preparation and (reviewed == preparation or (state.enabled and not previous.enabled and identifier not in approved)):
                 if identifier in approved or len(approved) < MAX_MANAGED_PREPARATIONS:
                     approved[identifier] = preparation
+        previous_owner = self._managed_owner(previous)
+        if self.preserve_notice_origins and previous_owner and owner_id != previous_owner:
+            await self.preserve_notice_origins(rules, previous_owner)
         state = state.model_copy(update={"managed_owner_id": owner_id, "managed_preparations": approved})
         plans, statuses = await self.preview(state, config, rules=rules)
         plans = [pipeline for pipeline in plans if not pipeline.graph["meta"]["automatic"].get("managed")]
@@ -637,14 +657,16 @@ class AutomaticController:
     async def synchronize(self, config):
         await self.prepare_config(config)
         remaining_slots = MAX_MANAGED_PREPARATIONS - len(self.state.managed_preparations)
+        additions = {}
         if self.state.enabled and self.state.managed_owner_id and remaining_slots > 0:
             new_sources = {info["intent_id"]: info["preparation"] for pipeline in self.managed_pipelines
                            if (info := pipeline.graph["meta"]["automatic"]).get("preparation")
                            and info["intent_id"] not in self.state.managed_preparations}
-            if new_sources:
-                await self.store.remember_managed_sources(config, dict(list(new_sources.items())[:remaining_slots]))
-                # Bind against the accepted configuration on the next reconciliation.
-                self._preparation_fingerprint = None
+            additions = dict(list(new_sources.items())[:remaining_slots])
+        upgrades = self._managed_preparation_upgrades(self.state, self.managed_rules)
+        if additions or upgrades:
+            await self.store.remember_managed_sources(config, additions, upgrades=upgrades)
+            self._preparation_fingerprint = None
         active = set()
         by_intent = {
             p.graph["meta"]["automatic"]["intent_id"]: p

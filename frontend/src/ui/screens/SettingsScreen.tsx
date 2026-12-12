@@ -50,6 +50,7 @@ type Props = {
   onPatchExtensionSettings: (extensionId: string, patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
   extensionActivationDiagnostics: Record<string, string>;
   onOpenCollection: (id: string) => void;
+  onOpenManagedNotices: (rule: string) => void;
   onOpenPipelines: () => void;
   onOpenProcessingServers: () => void;
   onOpenAccess: () => void;
@@ -75,7 +76,7 @@ const CAMERAS_PANEL_ID = "com.toposync.cameras";
 const ACTIVE_PANEL_STORAGE_KEY = "toposync.settings.active_panel.v5";
 const PRIMARY_SETTINGS_PANEL_IDS = new Set([CORE_PANEL_ID, COMPOSITIONS_PANEL_ID, CAMERAS_PANEL_ID, AUTOMATIC_PANEL_ID]);
 
-type ExitAction = `collection:${string}` | "close" | "pipelines" | "processing_servers" | "access" | "logout" | "composition_editor";
+type ExitAction = `notices:${string}` | `collection:${string}` | "close" | "pipelines" | "processing_servers" | "access" | "logout" | "composition_editor";
 
 type SettingsEntry =
   | {
@@ -144,6 +145,7 @@ export function SettingsScreen({
   extensionActivationDiagnostics,
   operatorPanels,
   onOpenCollection,
+  onOpenManagedNotices,
   onOpenPipelines,
   onOpenProcessingServers,
   onOpenAccess,
@@ -581,7 +583,7 @@ export function SettingsScreen({
             {panel.renderAutomaticSettings?.()}
           </details>
         ))}
-        <AutomaticScreen onOpenProcessingServers={() => requestExit("processing_servers")} operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />
+        <AutomaticScreen onOpenNotices={rule => requestExit(`notices:${rule}`)} onOpenProcessingServers={() => requestExit("processing_servers")} operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty} />
       </>,
     };
     return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, viewEntry, ...otherExtEntries, extensionsEntry];
@@ -605,6 +607,7 @@ export function SettingsScreen({
     onCreateComposition,
     onDeleteComposition,
     onOpenCompositionEditor,
+    onOpenManagedNotices,
     onOpenPipelines,
     onRenameComposition,
     onSetGhostWalls,
@@ -892,7 +895,8 @@ export function SettingsScreen({
       setConfirmExitOpen(true);
       return;
     }
-    if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
+    if (action?.startsWith("notices:")) onOpenManagedNotices(action.slice("notices:".length));
+    else if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
     else if (action === "pipelines") onOpenPipelines();
     else if (action === "processing_servers") onOpenProcessingServers();
     else if (action === "access") onOpenAccess();
@@ -902,6 +906,7 @@ export function SettingsScreen({
   }
 
   const exitTitle = useMemo(() => {
+    if (pendingExitAction?.startsWith("notices:")) return automaticText(locale, "notices");
     if (pendingExitAction?.startsWith("collection:")) return t("core.ui.collection_open_title");
     if (pendingExitAction === "pipelines") return t("core.ui.settings.confirm_open_pipelines_title");
     if (pendingExitAction === "processing_servers") return t("core.ui.settings.confirm_open_processing_servers_title");
@@ -909,11 +914,11 @@ export function SettingsScreen({
     if (pendingExitAction === "logout") return t("core.ui.auth.confirm_sign_out_title");
     if (pendingExitAction === "composition_editor") return t("core.ui.settings.confirm_open_composition_editor_title");
     return t("core.ui.settings.confirm_close_title");
-  }, [pendingExitAction, t]);
+  }, [pendingExitAction, t, locale]);
 
   const exitDesc = useMemo(() => {
     if (
-      pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
+      pendingExitAction?.startsWith("notices:") || pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
       pendingExitAction === "processing_servers" ||
       pendingExitAction === "access" ||
       pendingExitAction === "logout" ||
@@ -927,7 +932,7 @@ export function SettingsScreen({
 
   const exitConfirmLabel = useMemo(() => {
     if (
-      pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
+      pendingExitAction?.startsWith("notices:") || pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
       pendingExitAction === "processing_servers" ||
       pendingExitAction === "access" ||
       pendingExitAction === "logout" ||
@@ -1685,7 +1690,8 @@ export function SettingsScreen({
 	                    setConfirmExitOpen(false);
 	                    setPendingExitAction(null);
 	                    setPendingCompositionEditorId(null);
-	                    if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
+	                    if (action?.startsWith("notices:")) onOpenManagedNotices(action.slice("notices:".length));
+	                    else if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
 	                    else if (action === "pipelines") onOpenPipelines();
 	                    else if (action === "processing_servers") onOpenProcessingServers();
 	                    else if (action === "access") onOpenAccess();

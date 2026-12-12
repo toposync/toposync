@@ -59,6 +59,11 @@ function isOpeningKind(value: unknown): value is WallOpeningKind {
   return value === "opening" || value === "door" || value === "window";
 }
 
+/** Suppress floating-point noise from drawing a cutout without changing its stored geometry. */
+export function openingDistanceForInput(meters: number): number {
+  return Number(meters.toPrecision(15));
+}
+
 export function defaultWidthForKind(kind: OpeningChoice): number {
   if (kind === "gate") return 3.0;
   if (kind === "door") return 0.9;

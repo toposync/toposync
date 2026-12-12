@@ -23,7 +23,7 @@ import {
   WALL_TOOL_ID,
 } from "./constants";
 import { distanceToPath, readBoundaryVertices } from "./boundaryGeometry";
-import { readWallOpenings, resolveWallOpenings, openingsToProps } from "./wallOpenings";
+import { openingDistanceForInput, readWallOpenings, resolveWallOpenings, openingsToProps } from "./wallOpenings";
 import { distanceBetweenPoints } from "./geometry";
 import { parsePhysicalHeightInput, readPhysicalHeightMeters } from "./wallPhysicalHeight";
 import {
@@ -42,6 +42,18 @@ import {
 const test: (name: string, fn: () => void | Promise<void>) => void =
   require("node:test").test;
 const assert: any = require("node:assert/strict");
+
+test("opening inputs omit binary tails while unrelated edits keep the measured coordinates", () => {
+  const center = 5.550000000000001;
+  const width = 2.3000000000000003;
+  const [gate] = readWallOpenings([{ id: "gate", kind: "door", passage_kind: "gate", center_m: center, width_m: width }]);
+  assert.equal(openingDistanceForInput(gate.center_m), 5.55);
+  assert.equal(openingDistanceForInput(gate.width_m), 2.3);
+  assert.equal(openingDistanceForInput(5.550123456789), 5.550123456789);
+  const [saved] = openingsToProps([{ ...gate, name: "Side gate" }]);
+  assert.equal(saved.center_m, center);
+  assert.equal(saved.width_m, width);
+});
 
 test("physical height stays unknown for old walls without modifying their properties", () => {
   const props = { width: 0.15, color: "#fff" };

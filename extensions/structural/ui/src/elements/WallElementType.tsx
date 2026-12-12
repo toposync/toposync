@@ -23,6 +23,7 @@ import {
   defaultWidthForKind,
   MIN_OPENING_WIDTH_M,
   openingsToProps,
+  openingDistanceForInput,
   readWallOpenings,
   resolveWallOpenings,
   type ResolvedWallOpening,
@@ -1050,7 +1051,8 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
                   className="input"
                   type="number"
                   step={0.05}
-                  value={centerValue}
+                  aria-label={t("ext.structural.editor.opening_center")}
+                  value={openingDistanceForInput(centerValue)}
                   onChange={(e) => {
                     const next = Number(e.target.value);
                     if (!Number.isFinite(next)) return;
@@ -1072,7 +1074,8 @@ function WallEditor({ element, update, remove, close, i18n }: WallEditorProps): 
                   step={0.05}
                   min={minWidth}
                   max={Math.max(minWidth, maxWidth)}
-                  value={widthValue}
+                  aria-label={t("ext.structural.editor.opening_width")}
+                  value={openingDistanceForInput(widthValue)}
                   onChange={(e) => {
                     const next = Number(e.target.value);
                     if (!Number.isFinite(next)) return;

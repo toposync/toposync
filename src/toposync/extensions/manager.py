@@ -154,6 +154,7 @@ class ExtensionManager:
         self._extensions: dict[str, LoadedExtension] = {}
         self._settings_authorization_extensions: dict[str, LoadedExtension] = {}
         self._auth_routes: list[ExtensionAuthRoute] = []
+        self._ready: set[str] = set()
         self._diagnostics: list[ExtensionDiagnostic] = []
 
     def get(self, extension_id: str) -> LoadedExtension | None:
@@ -244,7 +245,28 @@ class ExtensionManager:
     def auth_routes(self) -> list[ExtensionAuthRoute]:
         return list(self._auth_routes)
 
+    def matching_auth_routes(self, path: str) -> Iterable[ExtensionAuthRoute]:
+        for route in self._auth_routes:
+            prefix = route.prefix.rstrip("/")
+            if path == prefix or path.startswith(prefix + "/"):
+                yield route
+
+    def auth_route_for(self, path: str) -> ExtensionAuthRoute | None:
+        return next(iter(self.matching_auth_routes(path)), None)
+
+    def catalog_origin(self, endpoint: Callable[..., Any]) -> str | None:
+        module = getattr(endpoint, "__module__", "") or ""
+        for identifier, extension in self._extensions.items():
+            package = getattr(extension.plugin, "package", None)
+            if isinstance(package, str) and (module == package or module.startswith(package + ".")):
+                return identifier
+        return None
+
+    def is_ready(self, extension_id: str) -> bool:
+        return extension_id in self._ready
+
     async def load(self, *, app: FastAPI, bus: EventBus, services: ServiceRegistry) -> None:
+        self._ready.clear()
         self._extensions = {}
         self._settings_authorization_extensions = {}
         self._auth_routes = []
@@ -476,6 +498,7 @@ class ExtensionManager:
             )
             completed.update(ready)
             pending.difference_update(ready)
+        self._ready = succeeded
 
     def _add_diagnostic(
         self,

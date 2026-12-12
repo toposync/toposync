@@ -27,12 +27,22 @@ from toposync.runtime.pipelines.demands import ResourceDemandRegistry
 from toposync.runtime.pipelines.demand_api import install_demand_routes
 from toposync.runtime.automatic_api import install_automatic_routes
 from toposync.runtime.automatic_runtime import AutomaticController
+from starlette.routing import get_route_path
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 from pydantic import BaseModel, Field
 
+from toposync import __version__
 from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager
+from toposync.runtime.agent_access import install_agent_routes
+from toposync.runtime.api_catalog import (
+    AGENT_READ,
+    CATALOG_PATH,
+    authorize_agent_request,
+    build_catalog,
+    install_catalog_routes,
+)
 from toposync.runtime.auth import (
     AuthContext,
     AuthRuntime,
@@ -1623,8 +1633,11 @@ async def _lifespan(app: FastAPI):
         group="toposync.extensions",
         disabled_extension_ids=disabled_extension_ids,
     )
+    core_routes = {id(route) for route in app.routes}
     await ext_manager.load(app=app, bus=bus, services=services)
     app.state.extensions = ext_manager
+    app.state.api_catalog = build_catalog(app, core_routes)
+    app.openapi_schema = None
 
     async def check_compiled_activation(
         compiled: CompiledPipeline,
@@ -1787,7 +1800,10 @@ class _NotificationStreamingResponse(StreamingResponse):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Toposync", version="0.1.0", lifespan=_lifespan)
+    app = FastAPI(title="Toposync", version=__version__, lifespan=_lifespan)
+
+    install_agent_routes(app)
+    install_catalog_routes(app)
 
     @app.exception_handler(GraphCompileError)
     @app.exception_handler(PipelineValidationError)
@@ -1891,7 +1907,7 @@ def create_app() -> FastAPI:
         context = auth.resolve_request(request)
         request.state.auth_context = context
 
-        path = request.url.path
+        path = get_route_path(request.scope)
         is_api = path.startswith("/api/")
         is_auth_api = path.startswith("/api/auth/")
         is_public_api = auth.is_public_route(path)
@@ -1904,6 +1920,28 @@ def create_app() -> FastAPI:
                 return JSONResponse(
                     status_code=403,
                     content={"detail": "Ingress access is restricted to Home Assistant"},
+                )
+
+        principal = context.principal
+        agent = principal is not None and principal.is_agent
+        if context.agent_token and (principal is None or not agent or principal.role != "service"):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid agent token"},
+                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "private, no-store"},
+            )
+        if path in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}:
+            if principal is None or principal.bypass or principal.role not in {"owner", "admin"}:
+                return JSONResponse(
+                    status_code=403 if principal else 401,
+                    content={"detail": "Administrator required"},
+                )
+        if path == CATALOG_PATH or path.startswith(CATALOG_PATH + "/"):
+            if principal is None or principal.bypass:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required"},
+                    headers={"WWW-Authenticate": "Bearer", "Cache-Control": "private, no-store"},
                 )
 
         if auth.mode != "bypass":
@@ -1925,28 +1963,27 @@ def create_app() -> FastAPI:
                         status_code=401, content={"detail": "Authentication required"}
                     )
 
-            if is_api and not is_public_api:
-                ext_manager: ExtensionManager | None = getattr(
-                    request.app.state, "extensions", None
-                )
-                if ext_manager is not None:
-                    for auth_route in ext_manager.auth_routes():
-                        prefix = auth_route.prefix.rstrip("/")
-                        if path == prefix or path.startswith(prefix + "/"):
-                            try:
-                                auth.authorize(
-                                    context=context,
-                                    action=auth_route.action,
-                                    resource_type=auth_route.resource_type,
-                                    resource_selector=auth_route.extension_id,
-                                )
-                            except HTTPException as exc:
-                                return JSONResponse(
-                                    status_code=exc.status_code, content={"detail": exc.detail}
-                                )
-                            break
+            try:
+                if agent:
+                    authorize_agent_request(request)
+                elif is_api and not is_public_api:
+                    manager: ExtensionManager | None = getattr(
+                        request.app.state, "extensions", None
+                    )
+                    auth_route = manager.auth_route_for(path) if manager else None
+                    if auth_route:
+                        auth.authorize(
+                            context=context,
+                            action=auth_route.action,
+                            resource_type=auth_route.resource_type,
+                            resource_selector=auth_route.extension_id,
+                        )
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
         response = await call_next(request)
+        if agent or path.startswith(("/api/access/agents", CATALOG_PATH, "/openapi.json")):
+            response.headers["Cache-Control"] = "private, no-store"
         if path.startswith(("/api/notifications", "/api/ai/history", "/api/activity")):
             response.headers["Cache-Control"] = "private, no-store" + (", no-transform" if "no-transform" in response.headers.get("Cache-Control", "") else "")
         auth.apply_context_cookies(response, context, request=request)
@@ -1967,7 +2004,7 @@ def create_app() -> FastAPI:
         name = str(event_name or "").strip()
         return any(fnmatch.fnmatchcase(name, pattern) for pattern in event_allowlist)
 
-    @app.get("/api/health")
+    @app.get("/api/health", openapi_extra=AGENT_READ, summary="Check that the API is responding")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
@@ -2549,7 +2586,11 @@ def create_app() -> FastAPI:
             "files_dir": str(paths.files_dir),
         }
 
-    @app.get("/api/extensions")
+    @app.get(
+        "/api/extensions",
+        summary="List installed active extensions and their versions",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:extensions:list"},
+    )
     async def list_extensions(request: Request) -> JSONResponse:
         _require(request, action="core:extensions:list")
         ext_manager: ExtensionManager = request.app.state.extensions
@@ -2694,7 +2735,12 @@ def create_app() -> FastAPI:
             if not manager.settings_are_private(identifier)
         }})
 
-    @app.get("/api/settings", response_model=AppSettings)
+    @app.get(
+        "/api/settings",
+        response_model=AppSettings,
+        summary="Read raw settings, including credentials except for private extensions",
+        openapi_extra={"x-toposync-agent": "sensitive", "x-toposync-action": "core:settings:read"},
+    )
     async def get_settings(request: Request) -> AppSettings:
         _require(request, action="core:settings:read")
         config_store: ConfigStore = request.app.state.config_store
@@ -3735,6 +3781,21 @@ def create_app() -> FastAPI:
             except Exception:
                 pass
             await _close_processing_transport(transport)
+
+    @app.get(
+        "/api/pipeline-summaries",
+        summary="List pipeline names and enabled state without code or graphs",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:pipelines:read"},
+    )
+    async def pipeline_summary(request: Request) -> dict[str, list[dict[str, str | bool]]]:
+        _require(request, action="core:pipelines:read")
+        pipelines = await request.app.state.config_store.list_pipelines()
+        return {
+            "pipelines": [
+                {"name": item.name, "display_name": item.display_name, "enabled": item.enabled}
+                for item in pipelines
+            ]
+        }
 
     @app.get("/api/pipelines", response_model=PipelinesListResponse)
     async def list_pipelines(request: Request) -> PipelinesListResponse:
@@ -5034,7 +5095,13 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.get("/api/compositions", response_model=CompositionsIndexResponse, response_model_exclude_none=True)
+    @app.get(
+        "/api/compositions",
+        response_model=CompositionsIndexResponse,
+        response_model_exclude_none=True,
+        summary="List composition names and IDs without their contents",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:compositions:read"},
+    )
     async def list_compositions(request: Request) -> CompositionsIndexResponse:
         _require(request, action="core:compositions:read")
         config_store: ConfigStore = request.app.state.config_store
@@ -5346,7 +5413,11 @@ def create_app() -> FastAPI:
         return await _run_cancelable_request_work(request, build_response,
             limiter=request.app.state.notification_read_limiters["list"])
 
-    @app.get("/api/notifications/count")
+    @app.get(
+        "/api/notifications/count",
+        summary="Count visible notifications without their media or contents",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:notifications:read"},
+    )
     async def count_notifications(request: Request) -> dict[str, Any]:
         _require(request, action="core:notifications:read")
         runtime: NotificationsRuntime = request.app.state.notifications

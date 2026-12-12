@@ -6,6 +6,7 @@ import fnmatch
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import HTTPException, Request, Response
+from starlette.routing import get_route_path
 
 
 RoleName = Literal["owner", "admin", "member", "guest", "service"]
@@ -26,6 +28,11 @@ DEFAULT_ACCESS_TTL_S = 30 * 60  # 30 minutes
 DEFAULT_REFRESH_TTL_S = 90 * 24 * 3600  # 90 days
 DEFAULT_PAIRING_TTL_S = 5 * 60  # 5 minutes
 DEFAULT_REFRESH_ROTATION_GRACE_S = 30  # seconds
+AGENT_TOKEN_PREFIX = "toposync_agent_"
+AGENT_HASH_PREFIX = "agent-v1$"
+AGENT_USER_PREFIX = "agent:"
+AGENT_ACTION = "core:agent:use"
+AGENT_RESOURCE = "core:api"
 
 
 def _now() -> float:
@@ -38,6 +45,12 @@ def _uuid() -> str:
 
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", errors="ignore")).hexdigest()
+
+
+def _service_token_hash(token: str, *, agent: bool) -> str:
+    # Older cores look up bare hexadecimal digests without applying agent policy.
+    # Keep the stored representation outside their lookup space, even on rollback.
+    return (AGENT_HASH_PREFIX if agent else "") + _sha256(token)
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -293,6 +306,10 @@ class AuthPrincipal:
     bypass: bool = False
     ingress_user_id: str | None = None  # Empty for trusted ingress with only a display login.
 
+    @property
+    def is_agent(self) -> bool:
+        return self.ingress_user_id is None and self.user_id.startswith(AGENT_USER_PREFIX)
+
 
 @dataclass(frozen=True, slots=True)
 class AuthContext:
@@ -300,6 +317,7 @@ class AuthContext:
     mode: str
     requires_setup: bool
     cookies_to_set: tuple[str, str] | None = None
+    agent_token: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,6 +360,10 @@ class ServiceTokenInfo:
     created_at: float
     last_used_at: float
     expires_at: float | None
+
+
+class AgentRequestConflict(Exception):
+    """An issuance reference has already been consumed, even if later revoked."""
 
 
 class AuthStore:
@@ -438,6 +460,18 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(self._INIT_SQL)
+            # One atomic, idempotent update, including on restored development databases.
+            revoked = self._conn.execute(
+                """
+                UPDATE auth_service_token SET revoked_at = ?
+                WHERE user_id GLOB ? AND revoked_at IS NULL AND token_hash NOT GLOB ?
+                """,
+                (_now(), AGENT_USER_PREFIX + "*", AGENT_HASH_PREFIX + "*"),
+            ).rowcount
+            if revoked:
+                logging.getLogger(__name__).warning(
+                    "Revoked %d obsolete agent kits during authentication upgrade", revoked
+                )
         try:
             if os.name != "nt" and self._db_path.is_file():
                 self._db_path.chmod(0o600)
@@ -491,9 +525,11 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
             )
         return secret
 
-    def get_user_by_id(self, user_id: str) -> AuthUser | None:
+    def get_user_by_id(self, user_id: str, *, include_agent: bool = False) -> AuthUser | None:
         user_id = str(user_id or "").strip()
-        if not user_id:
+        # Agent identities can only be managed through their kit. In particular they
+        # must never acquire a password, pairing session or a different service token.
+        if not user_id or (not include_agent and user_id.startswith(AGENT_USER_PREFIX)):
             return None
         with self._lock:
             row = self._conn.execute(
@@ -561,6 +597,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         display_name: str,
         role: RoleName,
         password: str,
+        agent: bool = False,
     ) -> AuthUser:
         uname = str(username or "").strip()
         if len(uname) < 3:
@@ -568,10 +605,12 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         if role not in {"owner", "admin", "member", "guest", "service"}:
             raise ValueError("Invalid role")
         display = str(display_name or "").strip() or uname
-        pwd_hash = _hash_password(password)
+        if agent and role != "service":
+            raise ValueError("Agent accounts must have the service role")
+        pwd_hash = "" if agent else _hash_password(password)
         now = _now()
         user = AuthUser(
-            id=_uuid(),
+            id=f"{AGENT_USER_PREFIX}{_uuid()}" if agent else _uuid(),
             username=uname,
             display_name=display,
             role=role,
@@ -679,7 +718,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
 
     def verify_credentials(self, username: str, password: str) -> AuthUser | None:
         user = self.get_user_by_username(username)
-        if user is None or user.is_disabled:
+        if user is None or user.is_disabled or user.id.startswith(AGENT_USER_PREFIX):
             return None
         if not _verify_password(password, user.password_hash):
             return None
@@ -691,7 +730,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         out: list[AuthUser] = []
         for row in rows:
             user = self._row_to_user(row)
-            if user is not None:
+            if user is not None and not user.id.startswith(AGENT_USER_PREFIX):
                 out.append(user)
         return out
 
@@ -1025,15 +1064,22 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         user_id: str,
         label: str,
         ttl_s: int | None = None,
+        agent_token_id: str | None = None,
     ) -> tuple[str, ServiceTokenInfo]:
-        user = self.get_user_by_id(user_id)
+        user = self.get_user_by_id(user_id, include_agent=True)
         if user is None:
             raise KeyError("Unknown user")
         if user.is_disabled:
             raise ValueError("User is disabled")
-        raw_token = f"toposync_st_{secrets.token_urlsafe(48)}"
-        token_hash = _sha256(raw_token)
-        token_id = _uuid()
+        agent = user.id.startswith(AGENT_USER_PREFIX)
+        prefix = AGENT_TOKEN_PREFIX if agent else "toposync_st_"
+        raw_token = f"{prefix}{secrets.token_urlsafe(48)}"
+        token_hash = _service_token_hash(raw_token, agent=agent)
+        if agent_token_id is not None and (
+            not agent or not re.fullmatch(r"[0-9a-f]{32}", agent_token_id)
+        ):
+            raise ValueError("Invalid agent token identifier")
+        token_id = agent_token_id or _uuid()
         now = _now()
         expires_at = now + max(60, int(ttl_s)) if ttl_s is not None and int(ttl_s) > 0 else None
         normalized_label = str(label or "").strip()[:80] or "Service token"
@@ -1045,14 +1091,14 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
                   created_at, expires_at, last_used_at, revoked_at
                 ) VALUES(?, ?, ?, ?, ?, ?, ?, NULL)
                 """,
-                (token_id, user.id, token_hash, normalized_label, now, expires_at, now),
+                (token_id, user.id, token_hash, normalized_label, now, expires_at, 0 if agent else now),
             )
         info = ServiceTokenInfo(
             id=token_id,
             user_id=user.id,
             label=normalized_label,
             created_at=now,
-            last_used_at=now,
+            last_used_at=0 if agent else now,
             expires_at=expires_at,
         )
         return raw_token, info
@@ -1089,8 +1135,91 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
             )
         return out
 
+    def issue_agent_token(
+        self,
+        *,
+        label: str,
+        ttl_s: int,
+        grants: dict[tuple[str, str], list[str]],
+        request_id: uuid.UUID | None = None,
+    ) -> tuple[str, ServiceTokenInfo]:
+        # A separate service identity keeps two kits with the same display name
+        # independent. Publish its grants and token in a single transaction.
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                # The writer lock covers the entire check and insert across connections.
+                # Revocation preserves the row, so retries can never recreate a kit.
+                token_id = request_id.hex if request_id is not None else _uuid()
+                if self._conn.execute(
+                    "SELECT 1 FROM auth_service_token WHERE id = ?", (token_id,)
+                ).fetchone():
+                    raise AgentRequestConflict
+                user = self.create_user(
+                    username=f"agent-{_uuid()}",
+                    display_name=label,
+                    role="service",
+                    password="",
+                    agent=True,
+                )
+                for (action, resource_type), selectors in grants.items():
+                    if not selectors:  # An empty include would grant every selector.
+                        continue
+                    self.upsert_grant(
+                        user_id=user.id,
+                        action=action,
+                        resource_type=resource_type,
+                        include=selectors,
+                        exclude=[],
+                        include_agent=True,
+                    )
+                result = self.issue_service_token(
+                    user_id=user.id, label=label, ttl_s=ttl_s, agent_token_id=token_id
+                )
+                self._conn.execute("COMMIT")
+                return result
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def list_agent_tokens(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT st.id, st.label, st.created_at, st.last_used_at, st.expires_at, g.include_json
+                FROM auth_service_token st
+                LEFT JOIN auth_grant g ON g.user_id = st.user_id AND g.action = ? AND g.resource_type = ?
+                WHERE st.user_id GLOB ? AND st.revoked_at IS NULL
+                ORDER BY st.created_at DESC, st.id ASC
+                """,
+                (AGENT_ACTION, AGENT_RESOURCE, AGENT_USER_PREFIX + "*"),
+            ).fetchall()
+        agents = []
+        for row in rows:
+            item = dict(row)
+            scopes = _parse_json_list(item.pop("include_json") or "[]")
+            item.update(
+                images="images" in scopes,
+                sensitive="sensitive" in scopes,
+                last_used_at=item["last_used_at"] or None,
+            )
+            agents.append(item)
+        return agents
+
+    def revoke_agent_token(self, token_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT user_id FROM auth_service_token WHERE id = ? AND user_id GLOB ?",
+                (token_id, AGENT_USER_PREFIX + "*"),
+            ).fetchone()
+            return row is not None and self.revoke_service_token(
+                token_id=token_id, user_id=row["user_id"]
+            )
+
     def get_service_token_session(self, raw_service_token: str) -> ServiceTokenSession | None:
-        token_hash = _sha256(str(raw_service_token or ""))
+        token = str(raw_service_token or "")
+        agent = token.startswith(AGENT_TOKEN_PREFIX)
+        token_hash = _service_token_hash(token, agent=agent)
         now = _now()
         with self._lock:
             row = self._conn.execute(
@@ -1108,9 +1237,12 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
                 """,
                 (token_hash,),
             ).fetchone()
-            if row is None:
+            if row is None or row["st_revoked_at"] is not None:
                 return None
-            if row["st_revoked_at"] is not None:
+            user = self._row_to_user(row)
+            if user is None or user.is_disabled:
+                return None
+            if agent != user.id.startswith(AGENT_USER_PREFIX) or (agent and user.role != "service"):
                 return None
             expires_at_raw = row["st_expires_at"]
             expires_at = float(expires_at_raw) if expires_at_raw is not None else None
@@ -1120,9 +1252,6 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
                 "UPDATE auth_service_token SET last_used_at = ? WHERE id = ?",
                 (now, str(row["st_id"])),
             )
-        user = self._row_to_user(row)
-        if user is None or user.is_disabled:
-            return None
         return ServiceTokenSession(
             token_id=str(row["st_id"]),
             user=user,
@@ -1166,7 +1295,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
             raise ValueError("Username must have at least 3 characters")
         existing = self.get_user_by_username(uname)
         if existing is not None:
-            if existing.role != "service":
+            if existing.role != "service" or existing.id.startswith(AGENT_USER_PREFIX):
                 raise ValueError("Username already exists with a non-service role")
             if existing.is_disabled:
                 raise ValueError("Service user is disabled")
@@ -1204,8 +1333,9 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         resource_type: str,
         include: list[str],
         exclude: list[str],
+        include_agent: bool = False,
     ) -> GrantRule:
-        if self.get_user_by_id(user_id) is None:
+        if self.get_user_by_id(user_id, include_agent=include_agent) is None:
             raise KeyError("Unknown user")
         include_norm = sorted(
             {_normalize_selector(item) for item in include if _normalize_selector(item)}
@@ -1261,6 +1391,8 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         return grant
 
     def delete_grant(self, *, user_id: str, action: str, resource_type: str) -> None:
+        if user_id.strip().startswith(AGENT_USER_PREFIX):
+            return
         with self._lock:
             self._conn.execute(
                 "DELETE FROM auth_grant WHERE user_id = ? AND action = ? AND resource_type = ?",
@@ -1656,6 +1788,18 @@ class AuthRuntime:
         }
 
     def resolve_request(self, request: Request, *, refresh: bool = True) -> AuthContext:
+        bearer = self._authorization_header_token(request)
+        # A kit must never inherit a browser or trusted proxy's higher privileges.
+        if bearer.startswith(AGENT_TOKEN_PREFIX):
+            session = (
+                self.store.get_service_token_session(bearer)
+                if self.mode in {"enforced", "hybrid"}
+                else None
+            )
+            principal = self._principal_from_user(session.user) if session else None
+            return AuthContext(
+                principal=principal, mode=self.mode, requires_setup=False, agent_token=True
+            )
         if self.mode == "bypass":
             return AuthContext(
                 principal=self.bypass_principal, mode=self.mode, requires_setup=False
@@ -1676,7 +1820,7 @@ class AuthRuntime:
                 )
 
         requires_setup = self.requires_setup()
-        path = request.url.path
+        path = get_route_path(request.scope)
         if self.is_public_route(path):
             return AuthContext(principal=None, mode=self.mode, requires_setup=requires_setup)
 
@@ -1706,7 +1850,6 @@ class AuthRuntime:
                             principal=principal, mode=self.mode, requires_setup=requires_setup
                         )
 
-        bearer = self._authorization_header_token(request)
         if bearer:
             service_session = self.store.get_service_token_session(bearer)
             principal = (
@@ -1894,7 +2037,11 @@ class AuthRuntime:
         include = grant.include
         exclude = grant.exclude
 
-        if not include:
+        if action == AGENT_ACTION:
+            # Kit scopes are explicit. An empty or malformed list must not enable
+            # images or settings through the normal empty-include convention.
+            include_ok = resource_type == AGENT_RESOURCE and resource_selector in include
+        elif not include:
             include_ok = True
         else:
             include_ok = any(_selector_matches(selector, resource_selector) for selector in include)

@@ -371,6 +371,17 @@ class CameraSourceHealthResponse(BaseModel):
     sources: list[CameraSourceHealthItem] = Field(default_factory=list)
 
 
+class CameraSummary(BaseModel):
+    id: str
+    name: str
+    enabled: bool
+    video_source_ids: list[str]
+
+
+class CamerasSummaryResponse(BaseModel):
+    cameras: list[CameraSummary]
+
+
 class OnvifEventItemResponse(BaseModel):
     name: str
     type: str = ""
@@ -4019,27 +4030,56 @@ class CamerasExtension(BaseExtension):
             timeout_ms = int(body.timeout_ms if body is not None else 5000)
             return await _ffmpeg_rtsp_probe(url, timeout_ms=timeout_ms)
 
-        @app.get("/api/cameras/index")
-        async def cameras_index(request: Request) -> dict[str, Any]:
-            ext = await _read_ext_settings(request)
-            cameras: list[dict[str, Any]] = []
-            for device in iter_camera_devices(ext):
-                flattened = flatten_camera_device_for_ui(device)
-                if not isinstance(flattened, dict):
-                    continue
-                cid = str(flattened.get("id") or "").strip()
-                if not cid:
-                    continue
-                if not _is_allowed(
+        async def _readable_camera_devices(request: Request) -> list[dict[str, Any]]:
+            return [
+                device
+                for device in iter_camera_devices(await _read_ext_settings(request))
+                if device["id"]
+                and _is_allowed(
                     request,
                     action="core:camera:read",
                     resource_type="core:camera",
-                    resource_selector=cid,
-                ):
+                    resource_selector=device["id"],
+                )
+            ]
+
+        @app.get(
+            "/api/cameras/summary",
+            openapi_extra={"x-toposync-agent": "read"},
+            summary="List accessible cameras and enabled video source IDs",
+            description=(
+                "Use an enabled camera's id and one of its video_source_ids as camera_id and "
+                "source_id for a snapshot when image access is granted. No connection settings are returned."
+            ),
+        )
+        async def cameras_summary(request: Request) -> CamerasSummaryResponse:
+            return CamerasSummaryResponse(
+                cameras=[
+                    CameraSummary(
+                        id=device["id"],
+                        name=device["name"],
+                        enabled=device["enabled"],
+                        video_source_ids=[
+                            source["id"]
+                            for source in iter_camera_sources(
+                                device, kind="video", enabled_only=True
+                            )
+                        ],
+                    )
+                    for device in await _readable_camera_devices(request)
+                ]
+            )
+
+        @app.get("/api/cameras/index")
+        async def cameras_index(request: Request) -> dict[str, Any]:
+            cameras: list[dict[str, Any]] = []
+            for device in await _readable_camera_devices(request):
+                flattened = flatten_camera_device_for_ui(device)
+                if not isinstance(flattened, dict):
                     continue
                 cameras.append(
                     {
-                        "id": cid,
+                        "id": device["id"],
                         "name": str(flattened.get("name") or "").strip(),
                         "enabled": bool(flattened.get("enabled", True)),
                         "control": flattened.get("control")
@@ -5061,7 +5101,28 @@ class CamerasExtension(BaseExtension):
             )
             return Response(content=result.blob, media_type="image/jpeg", headers=headers)
 
-        @app.get("/api/cameras/cameras/{camera_id}/snapshot")
+        @app.get(
+            "/api/cameras/cameras/{camera_id}/snapshot",
+            openapi_extra={"x-toposync-agent": "images"},
+            summary="Get a camera snapshot as a JPEG image",
+            description=(
+                "Choose camera_id and source_id from GET /api/cameras/summary. Omitting source_id "
+                "requires an enabled default video source. The latest frame can be cached. "
+                "Use fresh=true with freshness=physical (default) to require a verified new capture. "
+                "With fresh=true and freshness=decoder only new decoder output is required. "
+                "Only X-Toposync-Snapshot-Freshness: verified confirms a new physical capture."
+            ),
+            response_class=Response,
+            responses={
+                200: {
+                    "description": "JPEG image bytes",
+                    "content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}},
+                },
+                403: {"description": "Image or camera access denied"},
+                404: {"description": "Camera or enabled video source unavailable"},
+                503: {"description": "Image or requested freshness unavailable"},
+            },
+        )
         async def camera_snapshot(
             request: Request,
             camera_id: str,
@@ -5069,15 +5130,66 @@ class CamerasExtension(BaseExtension):
             fresh: bool = False,
             freshness: Literal["physical", "decoder"] = "physical",
         ) -> Response:
-            requested_at = time.time()
-            capture_fence_monotonic = time.monotonic()
             cid = camera_id.strip()
             if not cid:
                 raise HTTPException(status_code=400, detail="camera_id is required")
 
+            auth = _maybe_auth(request)
+            principal = auth[1].principal if auth else None
+            # Earlier builds of the development core only expose ordinary principals.
+            if not getattr(principal, "is_agent", False):
+                return await _capture_configured_snapshot(request, cid, source_id, fresh, freshness)
+
+            _require_auth(
+                request,
+                action="core:camera:read",
+                resource_type="core:camera",
+                resource_selector=cid,
+            )
+            try:
+                snapshot = await _capture_configured_snapshot(
+                    request, cid, source_id, fresh, freshness, agent=True
+                )
+            except HTTPException as exc:
+                # Upstream camera diagnostics may contain addresses or credentials.
+                if exc.status_code == 404:
+                    raise HTTPException(404, "Camera or video source unavailable") from None
+                if (exc.headers or {}).get("X-Toposync-Snapshot-Freshness") == "unverifiable":
+                    raise HTTPException(
+                        503,
+                        "Physical capture freshness cannot be verified",
+                        headers={
+                            "X-Toposync-Snapshot-Capture-Evidence": "unverified",
+                            "X-Toposync-Snapshot-Freshness": "unverifiable",
+                        },
+                    ) from None
+                raise HTTPException(503, "Camera snapshot unavailable") from None
+            except Exception as exc:
+                _LOGGER.warning("Agent snapshot capture failed (%s)", type(exc).__name__)
+                raise HTTPException(503, "Camera snapshot unavailable") from None
+
+            # Cache entries are shared with operators. Keep only capture evidence for agents.
+            headers = {"Cache-Control": "private, no-store"}
+            for field in ("Capture-Evidence", "Freshness", "Captured-Timestamp", "Frame-Timestamp"):
+                name = f"X-Toposync-Snapshot-{field}"
+                if name in snapshot.headers:
+                    headers[name] = snapshot.headers[name]
+            return Response(content=snapshot.body, media_type="image/jpeg", headers=headers)
+
+        async def _capture_configured_snapshot(
+            request: Request,
+            cid: str,
+            source_id: str,
+            fresh: bool,
+            freshness: Literal["physical", "decoder"],
+            *,
+            agent: bool = False,
+        ) -> Response:
+            requested_at = time.time()
+            capture_fence_monotonic = time.monotonic()
             ext = await _read_ext_settings(request)
             camera = get_camera_device(ext, camera_id=cid)
-            if camera is None:
+            if camera is None or (agent and not camera["enabled"]):
                 raise HTTPException(status_code=404, detail="Unknown camera")
 
             resolved_source_id = str(source_id or "").strip()
@@ -5088,7 +5200,7 @@ class CamerasExtension(BaseExtension):
                 raise HTTPException(status_code=404, detail="Unknown camera source")
             resolved_source_id = str(source.get("id") or "").strip()
 
-            cache_key = f"cam:{cid}:source:{resolved_source_id or 'default'}"
+            cache_key = "cam:" + json.dumps([cid, resolved_source_id])
             lock = _get_lock(cache_key)
             async with lock:
                 now = time.time()

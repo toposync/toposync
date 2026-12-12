@@ -4,17 +4,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
 import subprocess
+import tarfile
 import tempfile
 import time
 import tomllib
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,13 +33,14 @@ def _load_project(path: Path) -> dict[str, object]:
 
 CORE_PROJECT = _load_project(ROOT / "pyproject.toml")
 APP_PROJECT = _load_project(ROOT / "packages" / "toposync" / "pyproject.toml")
+STREAMING_PROJECT = _load_project(ROOT / "packages" / "toposync-streaming" / "pyproject.toml")
 APP_VERSION = str(APP_PROJECT["version"])
 
 
-def _distribution_extension_names() -> tuple[str, ...]:
+def _distribution_extension_names(project: dict[str, object] = APP_PROJECT) -> tuple[str, ...]:
     extension_prefix = "toposync-ext-"
     extension_names: list[str] = []
-    for dependency in APP_PROJECT.get("dependencies", []):
+    for dependency in project.get("dependencies", []):
         match = re.match(r"\s*([A-Za-z0-9_.-]+)", str(dependency))
         if not match:
             continue
@@ -45,6 +51,7 @@ def _distribution_extension_names() -> tuple[str, ...]:
 
 
 DEFAULT_EXTENSION_NAMES = _distribution_extension_names()
+STREAMING_AI_EXTENSION_NAMES = (*_distribution_extension_names(STREAMING_PROJECT), "ai")
 
 
 def _load_extension_manifest(extension_name: str) -> dict[str, object]:
@@ -168,17 +175,37 @@ def _build_frontends() -> None:
     _run(["npm", "run", "build:extensions"])
 
 
-def _build_wheelhouse(wheelhouse_dir: Path) -> None:
+def _build_wheelhouse(wheelhouse_dir: Path, *, include_optional: bool = False) -> None:
     _print_step("Building wheelhouse")
     targets = [
         ROOT,
         ROOT / "packages" / "toposync",
         *(ROOT / "extensions" / extension_name for extension_name in DEFAULT_EXTENSION_NAMES),
     ]
+    if include_optional:
+        targets.append(ROOT / "packages" / "toposync-streaming")
+        targets.extend(
+            ROOT / "extensions" / name
+            for name in STREAMING_AI_EXTENSION_NAMES
+            if name not in DEFAULT_EXTENSION_NAMES
+        )
     for target in targets:
         _run(["uv", "build", "--wheel", "--out-dir", wheelhouse_dir, target])
     _assert_core_wheel_has_bundled_frontend(wheelhouse_dir)
     _assert_vision_wheel_publishable(wheelhouse_dir)
+
+
+def _check_package_contents(wheelhouse_dir: Path) -> None:
+    _print_step("Checking source and wheel archives for agent kits")
+    _run(["uv", "build", "--sdist", "--out-dir", wheelhouse_dir, ROOT])
+    (source,) = wheelhouse_dir.glob("toposync_core-*.tar.gz")
+    with tarfile.open(source) as archive:
+        if any(Path(name).match("toposync-agent*.json") for name in archive.getnames()):
+            raise RuntimeError("Core source distribution contains an agent kit")
+    for wheel in wheelhouse_dir.glob("*.whl"):
+        with zipfile.ZipFile(wheel) as archive:
+            if any(Path(name).match("toposync-agent*.json") for name in archive.namelist()):
+                raise RuntimeError(f"{wheel.name} contains an agent kit")
 
 
 def _assert_core_wheel_has_bundled_frontend(wheelhouse_dir: Path) -> None:
@@ -229,24 +256,23 @@ def _wheel_for_project(wheelhouse_dir: Path, project_name: object) -> Path:
     return wheels[0]
 
 
-def _install_distribution(*, wheelhouse_dir: Path, venv_dir: Path, constraints_path: Path) -> None:
+def _install_distribution(
+    *, wheelhouse_dir: Path, venv_dir: Path, streaming_and_ai: bool = False
+) -> None:
     _print_step("Creating clean virtual environment")
     _run(["uv", "venv", "--seed", venv_dir])
     python = _venv_python(venv_dir)
     _run([python, "-m", "pip", "install", "--upgrade", "pip"])
 
-    first_party_wheels = [
-        _wheel_for_project(wheelhouse_dir, CORE_PROJECT["name"]),
-        _wheel_for_project(wheelhouse_dir, APP_PROJECT["name"]),
+    extensions = STREAMING_AI_EXTENSION_NAMES if streaming_and_ai else DEFAULT_EXTENSION_NAMES
+    projects = [
+        CORE_PROJECT,
+        STREAMING_PROJECT if streaming_and_ai else APP_PROJECT,
+        *(_load_project(ROOT / "extensions" / name / "pyproject.toml") for name in extensions),
     ]
-    constraints = [
-        f"{CORE_PROJECT['name']}=={CORE_PROJECT['version']}",
-        f"{APP_PROJECT['name']}=={APP_PROJECT['version']}",
-    ]
-    for extension_name in DEFAULT_EXTENSION_NAMES:
-        project = _load_project(ROOT / "extensions" / extension_name / "pyproject.toml")
-        first_party_wheels.append(_wheel_for_project(wheelhouse_dir, project["name"]))
-        constraints.append(f"{project['name']}=={project['version']}")
+    first_party_wheels = [_wheel_for_project(wheelhouse_dir, p["name"]) for p in projects]
+    constraints = [f"{p['name']}=={p['version']}" for p in projects]
+    constraints_path = venv_dir / "constraints.txt"
     constraints_path.write_text("\n".join(constraints) + "\n", encoding="utf-8")
 
     _print_step("Installing product bundle from built wheels")
@@ -312,64 +338,188 @@ def _assert_host_frontend(base_url: str) -> None:
         raise RuntimeError("Installed server did not serve the bundled frontend at '/'.")
 
 
-def _run_playwright(*, base_url: str, remote_urls: list[str]) -> None:
+def _run_playwright(*, base_url: str, remote_urls: list[str], output_dir: Path) -> None:
     _print_step("Running distribution browser smoke test")
     env = os.environ.copy()
     env["TOPOSYNC_DISTRIBUTION_BASE_URL"] = base_url
     env["TOPOSYNC_DISTRIBUTION_EXPECTED_EXTENSIONS"] = json.dumps(sorted(EXPECTED_EXTENSION_IDS))
     env["TOPOSYNC_DISTRIBUTION_REMOTE_URLS"] = json.dumps(remote_urls)
-    _run(["npx", "playwright", "test", "--config", "playwright.distribution.config.js"], env=env)
+    _run(
+        [
+            "npx",
+            "playwright",
+            "test",
+            "--config",
+            "playwright.distribution.config.js",
+            "--output",
+            output_dir,
+        ],
+        env=env,
+    )
 
 
-def main() -> int:
-    if shutil.which("uv") is None:
-        raise RuntimeError("uv is required for the distribution smoke test")
-    if shutil.which("npm") is None:
-        raise RuntimeError("npm is required for the distribution smoke test")
-    if shutil.which("npx") is None:
-        raise RuntimeError("npx is required for the distribution smoke test")
+def _run_agent_journey(venv_dir: Path) -> None:
+    _print_step("Running the agent browser journey against the installed bundle")
+    env = os.environ.copy()
+    env["TOPOSYNC_AGENT_TEST_PYTHON"] = str(_venv_python(venv_dir))
+    env.pop("TOPOSYNC_AGENT_SCREENSHOTS", None)
+    _run(["npm", "run", "test:e2e:agents"], env=env)
 
-    with tempfile.TemporaryDirectory(prefix="toposync-dist-test-") as tmp:
-        temp_root = Path(tmp)
-        wheelhouse_dir = temp_root / "wheelhouse"
-        venv_dir = temp_root / "venv"
-        runtime_dir = temp_root / "runtime"
-        data_dir = temp_root / "data"
-        log_path = temp_root / "toposync-serve.log"
-        constraints_path = temp_root / "constraints.txt"
-        wheelhouse_dir.mkdir(parents=True, exist_ok=True)
-        runtime_dir.mkdir(parents=True, exist_ok=True)
-        data_dir.mkdir(parents=True, exist_ok=True)
 
-        _build_frontends()
-        _build_wheelhouse(wheelhouse_dir)
-        _install_distribution(
-            wheelhouse_dir=wheelhouse_dir, venv_dir=venv_dir, constraints_path=constraints_path
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _check_agent_access(base_url: str, *, streaming_and_ai: bool) -> None:
+    # Only the owner stores cookies. Send the disposable credential exclusively to
+    # the loopback server at the expected prefix, never to a proxy or redirect.
+    owner = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirects(), urllib.request.HTTPCookieProcessor()
+    )
+    agent = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects())
+
+    def request(client, path, *, method="GET", body=None, token=None, expected=200):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        http_request = urllib.request.Request(
+            base_url + path,
+            method=method,
+            headers=headers,
+            data=json.dumps(body).encode() if body is not None else None,
         )
+        try:
+            response = client.open(http_request, timeout=15)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            if response.status != expected:
+                raise RuntimeError(
+                    f"{method} {path}: expected HTTP {expected}, got {response.status}"
+                )
+            if expected != 200:
+                return {}, response.headers
+            return json.load(response), response.headers
 
-        port = _find_free_port()
-        base_url = f"http://{HOST}:{port}"
-        server_env = os.environ.copy()
-        server_env["TOPOSYNC_AUTH_MODE"] = "bypass"
-        server_env.pop("TOPOSYNC_FRONTEND_DIR", None)
-        server_env.pop("TOPOSYNC_NO_FRONTEND", None)
-        server_env.pop("PYTHONPATH", None)
+    request(
+        owner,
+        "/api/auth/setup",
+        method="POST",
+        body={
+            "username": "owner",
+            "display_name": "Owner",
+            "password": secrets.token_urlsafe(32),
+            "device_label": "distribution",
+        },
+    )
+    reference = uuid4()
+    kits = "/api/access/agents"
+    catalog = "/api/catalog"
+    request(agent, catalog, expected=401)
+    body = {
+        "label": "Distribution",
+        "request_id": str(reference),
+        "base_url": base_url,
+        "ttl_days": 1,
+    }
+    kit, headers = request(owner, kits, method="POST", body=body)
+    if (
+        kit["id"] != reference.hex
+        or headers.get("X-Toposync-Kit-Id") != reference.hex
+        or f"toposync-agent-{reference.hex}.json" not in headers.get("Content-Disposition", "")
+        or "no-store" not in headers.get("Cache-Control", "")
+        or kit["format"] != "toposync-agent/v1"
+        or kit["base_url"] != base_url
+        or kit["catalog_url"] != base_url + catalog
+        or kit["scopes"] != ["read"]
+        or not kit["token"]
+    ):
+        raise RuntimeError("Invalid agent kit, prefix or attachment headers")
+    token = kit["token"]
+    request(owner, kits, method="POST", body=body, expected=409)
+    try:
+        page, _ = request(agent, catalog, token=token)
+        operations = list(page["items"])
+        while (offset := page["next_offset"]) is not None:
+            if offset != len(operations) or offset <= page["offset"]:
+                raise RuntimeError("Catalog pagination did not advance")
+            page, _ = request(agent, f"{catalog}?offset={offset}", token=token)
+            operations.extend(page["items"])
+        if not all(op["method"] == "GET" and op["access"] == "read" for op in operations):
+            raise RuntimeError("Basic kit exposed operations outside its scope")
+        routes = {op["path"]: op for op in operations}
+        for extension, path in (
+            ("com.toposync.cameras", "/api/cameras/summary"),
+            ("com.toposync.streaming", "/api/streams/health"),
+            ("com.toposync.ai", "/api/ai/catalog"),
+        ):
+            if extension != "com.toposync.cameras" and not streaming_and_ai:
+                if path in routes:
+                    raise RuntimeError(f"Unexpected optional extension: {extension}")
+                continue
+            operation = routes.get(path)
+            if not operation or operation["extension"] != extension:
+                raise RuntimeError(f"Missing catalog entry for {extension}: {path}")
+            detail, _ = request(agent, operation["detail_path"], token=token)
+            if list(detail["schema"]["paths"]) != [path]:
+                raise RuntimeError(f"Invalid operation schema for {extension}")
+            request(agent, path, token=token)
+        request(agent, "/api/settings", token=token, expected=403)
+        request(agent, "/api/cameras/cameras/example/snapshot", token=token, expected=403)
+    finally:
+        request(owner, f"{kits}/{reference.hex}", method="DELETE")
+    request(agent, catalog, token=token, expected=401)
+    print(f"[ok] {len(operations)} read operations, prefixed discovery, 409, 403 and revoked 401")
 
-        _print_step("Starting installed Toposync server")
-        server_log = log_path.open("w", encoding="utf-8")
+
+@contextmanager
+def _installed_server(venv_dir: Path, runtime_dir: Path, *, authenticated: bool) -> Iterator[str]:
+    runtime_dir.mkdir()
+    log_path = runtime_dir / "toposync-serve.log"
+    port = _find_free_port()
+    base_url = f"http://{HOST}:{port}"
+    mode = "enforced" if authenticated else "bypass"
+    server_env = {
+        key: os.environ[key]
+        for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG")
+        if key in os.environ
+    }
+    server_env.update(
+        HOME=str(runtime_dir),
+        USERPROFILE=str(runtime_dir),
+        TOPOSYNC_DATA_DIR=str(runtime_dir / "data"),
+        TOPOSYNC_AUTH_MODE=mode,
+        TOPOSYNC_EXTENSION_AUTO_INSTALL_ON_STARTUP="0",
+    )
+    if authenticated:
+        # Serve an ASGI application mounted under a reverse proxy prefix.
+        # Isolated mode imports only the installed packages.
+        prefix = "/toposync"
+        base_url += prefix
+        command = [
+            str(_venv_python(venv_dir)),
+            "-I",
+            "-c",
+            "from toposync.app import create_app; from toposync.server import run; "
+            f"app = create_app(); app.root_path = {prefix!r}; "
+            f"run(app, host={HOST!r}, port={port}, log_level='warning')",
+        ]
+    else:
+        command = [
+            str(_venv_toposync(venv_dir)),
+            "serve",
+            "--host",
+            HOST,
+            "--port",
+            str(port),
+            "--log-level",
+            "warning",
+        ]
+    _print_step(f"Starting installed Toposync server ({mode})")
+    with log_path.open("w", encoding="utf-8") as server_log:
         process = subprocess.Popen(
-            [
-                str(_venv_toposync(venv_dir)),
-                "serve",
-                "--host",
-                HOST,
-                "--port",
-                str(port),
-                "--data-dir",
-                str(data_dir),
-                "--log-level",
-                "warning",
-            ],
+            command,
             cwd=runtime_dir,
             env=server_env,
             stdout=server_log,
@@ -378,15 +528,7 @@ def main() -> int:
         )
         try:
             _wait_for_server(base_url=base_url, process=process, log_path=log_path)
-
-            _print_step("Checking bundled frontend from installed server")
-            _assert_host_frontend(base_url)
-
-            _print_step("Checking /api/extensions from installed server")
-            payload = _read_json(f"{base_url}/api/extensions")
-            remote_urls = _assert_extensions(payload)
-
-            _run_playwright(base_url=base_url, remote_urls=remote_urls)
+            yield base_url
         finally:
             process.terminate()
             try:
@@ -394,7 +536,39 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=15)
-            server_log.close()
+
+
+def main() -> int:
+    for command in ("uv", "npm", "npx"):
+        if shutil.which(command) is None:
+            raise RuntimeError(f"{command} is required for the distribution smoke test")
+
+    with tempfile.TemporaryDirectory(prefix="toposync-dist-test-") as tmp:
+        temp_root = Path(tmp)
+        wheelhouse_dir = temp_root / "wheelhouse"
+        wheelhouse_dir.mkdir()
+        _build_frontends()
+        _build_wheelhouse(wheelhouse_dir, include_optional=True)
+        _check_package_contents(wheelhouse_dir)
+
+        for streaming_and_ai in (False, True):
+            bundle = "streaming-ai" if streaming_and_ai else "default"
+            _print_step(f"Testing installed {bundle} distribution")
+            venv_dir = temp_root / f"venv-{bundle}"
+            _install_distribution(
+                wheelhouse_dir=wheelhouse_dir, venv_dir=venv_dir, streaming_and_ai=streaming_and_ai
+            )
+            if not streaming_and_ai:
+                with _installed_server(venv_dir, temp_root / "browser", authenticated=False) as url:
+                    _assert_host_frontend(url)
+                    remotes = _assert_extensions(_read_json(f"{url}/api/extensions"))
+                    _run_playwright(
+                        base_url=url, remote_urls=remotes, output_dir=temp_root / "results"
+                    )
+                _run_agent_journey(venv_dir)
+
+            with _installed_server(venv_dir, temp_root / bundle, authenticated=True) as url:
+                _check_agent_access(url, streaming_and_ai=streaming_and_ai)
 
     print("\n[ok] Distribution smoke test passed")
     return 0

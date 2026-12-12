@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 import { type AccessUsersPayload, type AuthRole, type AuthUser } from "../../util/api";
 import { i18n } from "../../util/i18n";
+import { AgentAccessPanel, agentSession, clearAgentSession, hasPendingAgent, hasVolatileAgent } from "./AgentAccessPanel";
 
 const MVP_USER_ROLE: AuthRole = "owner";
 
@@ -47,6 +48,8 @@ export function AccessScreen({
   deleteAccessUser,
 }: Props): React.ReactElement {
   const { t } = i18n.useI18n();
+  const scope = agentSession(authMode, authUser?.id ?? "");
+  const [agentsSelected, setAgentsSelected] = useState(() => hasPendingAgent(scope));
   const [data, setData] = useState<AccessUsersPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>("");
@@ -66,8 +69,17 @@ export function AccessScreen({
   const [pairingError, setPairingError] = useState("");
 
   const canManage = authMode === "bypass" || authUser?.role === "owner";
+  const showAgents = agentsSelected && canManage;
   const formatRole = useCallback((value: AuthRole) => t(`core.ui.auth.role.${value}`, {}, value), [t]);
   const currentUserId = authUser?.id ?? "";
+
+  function leave(signOut: boolean) {
+    if (hasVolatileAgent(scope) && !window.confirm(t("core.ui.access.agents.leave"))) return;
+    if (signOut) {
+      clearAgentSession(scope);
+      void onLogout();
+    } else onClose();
+  }
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -248,20 +260,36 @@ export function AccessScreen({
   return (
     <div className="accessRoot screenRoot">
       <div className="settingsTopbar">
-        <button className="iconButton" type="button" onClick={onClose} aria-label={t("core.actions.back")}>
+        <button className="iconButton" type="button" onClick={() => leave(false)} aria-label={t("core.actions.back")}>
           <i className="fa-solid fa-arrow-left" aria-hidden="true" />
         </button>
         <div className="settingsTopbarTitle">{t("core.ui.access.title")}</div>
+        {canManage && (
+          <div className="settingsTabBar" role="group" aria-label={t("core.ui.access.title")}>
+            <button type="button" className={showAgents ? "settingsTab" : "settingsTab isSelected"}
+              aria-pressed={!showAgents} onClick={() => setAgentsSelected(false)}>
+              <i className="fa-solid fa-users" aria-hidden="true" />
+              {t("core.ui.access.users.title")}
+            </button>
+            <button type="button" className={showAgents ? "settingsTab isSelected" : "settingsTab"}
+              aria-pressed={showAgents} onClick={() => setAgentsSelected(true)}>
+              <i className="fa-solid fa-key" aria-hidden="true" />
+              {t("core.ui.access.agents.title")}
+            </button>
+          </div>
+        )}
         <div className="row accessTopbarActions">
-          <button className="chipButton" type="button" onClick={() => void loadData()} disabled={loading || busy}>
+          {!showAgents && <button className="chipButton" type="button" onClick={() => void loadData()} disabled={loading || busy}>
             {t("core.actions.refresh")}
-          </button>
-          <button className="chipButton" type="button" onClick={() => void onLogout()}>
+          </button>}
+          <button className="chipButton" type="button" onClick={() => leave(true)}>
             {t("core.actions.sign_out")}
           </button>
         </div>
       </div>
 
+      {canManage && <AgentAccessPanel authMode={authMode} ownerId={currentUserId} active={showAgents} />}
+      {!showAgents && (
       <div className="accessLayout">
         <div className="accessSidebar">
           <div className="modalSectionTitle">{t("core.ui.access.users.title")}</div>
@@ -436,6 +464,7 @@ export function AccessScreen({
           {error ? <div className="errorText">{error}</div> : null}
         </div>
       </div>
+      )}
     </div>
   );
 }

@@ -222,6 +222,104 @@ remain protected. Settings for an undiscovered or removed extension are also hid
 and preserved until its contract is available again. Existing discovered extensions
 default to public settings; this flag does not redact their individual secret fields.
 
+## API catalog for agents {/* #agent-catalog */}
+
+After extension setup, the server indexes the registered application routes.
+`GET /api/catalog` requires authentication. Owners and administrators see the
+full inventory, including pending operations. Agent tokens see only permitted
+operations. Each handler still checks individual resources. Full documentation
+at `/docs`, `/redoc` and `/openapi.json` requires administrative access.
+
+### Discover an operation {/* #discover-agent-operation */}
+
+Start with the `catalog_url` from the [access kit](../user-guide/settings.mdx#agent-access).
+Authenticate every request with `Authorization: Bearer <token>`. Append paths to
+`base_url` so a proxy prefix is preserved. Send no cookies and do not follow
+redirects. On 401 check the credential. On 403 stop the denied operation.
+
+- Search by identifier, method, path, summary or extension using `q`. Filter by
+  `method`, `extension` (full identifier or `core`) and `access` (`read`, `images`,
+  `sensitive` or `pending`). For example, `GET /api/catalog?q=camera&method=GET`.
+  Exact identifier matches come first.
+- The response contains `items`, `total`, `offset`, `limit` and `next_offset`. Pass
+  `next_offset` as `offset` until it becomes `null`. Pages default to 20 items with
+  a maximum of 100.
+- Follow `detail_path` for a `schema` containing one OpenAPI operation and its
+  components. A missing or hidden identifier returns 404. In the administrative
+  inventory, WebSockets and routes excluded from OpenAPI have `schema: null`.
+- Use `GET /api/cameras/summary` to choose an enabled camera and a member of
+  `video_source_ids`. With image access, request
+  `GET /api/cameras/cameras/{camera_id}/snapshot?source_id=main`, substituting
+  the actual identifiers and encoding each value. The `image/jpeg` response may
+  be cached. Append
+  `&fresh=true&freshness=physical` to require a verified new capture. Check
+  `X-Toposync-Snapshot-Freshness: verified` or handle unavailability (503).
+  New decoder output alone cannot establish physical capture time.
+
+### Make a route available to agents {/* #enable-agent-operation */}
+
+Register the extension's prefix in `auth.api_prefixes` as in the
+[plugin example](#plugin-class). During setup, declare a GET-only route under
+`/api/` within that prefix. Include it in OpenAPI and describe its purpose,
+parameters, response media type and typical errors.
+
+```py
+@app.get(
+    "/api/example/health",
+    summary="Check the example extension",
+    openapi_extra={"x-toposync-agent": "read"},
+)
+async def example_health() -> dict[str, bool]:
+    return {"available": True}
+```
+
+Use `read` for metadata free of images, secrets and raw settings. Reserve
+`images` for snapshots and `sensitive` for sensitive data. If a route mixes
+these, expose a separate summary with an explicit list of safe fields.
+For a core route requiring a global action, also declare `x-toposync-action`.
+Extension and resource grants still apply. Use `authorize_request` from
+`toposync.extensions` before reading data or cache entries.
+
+As an administrator, inspect `GET /api/catalog?access=pending`. Routes without
+a recognized classification or registered extension prefix, routes left by
+failed setup and operations using other methods stay closed to kits. A route
+also stays pending if its path matches prefixes from different extensions or
+if the known handler package belongs to a different extension. Give each
+extension its own prefix. Leave write and control operations pending.
+
+The server grants extension access when issuing the kit. A new extension
+requiring a new grant needs a new kit. Adding an operation within an existing
+grant may give existing kits access immediately. Test with an earlier kit and
+with each permission combination. Check the list, detail and direct call,
+including response headers and error bodies.
+
+### Issue and reconcile kits {/* #agent-kit-api */}
+
+Only a direct local owner session with `core:access:manage` can manage kits in
+`enforced` or `hybrid` mode. An agent cannot issue its own credentials.
+
+1. Send `POST /api/access/agents` with JSON fields `label` (1–80 characters)
+   and `base_url` (direct instance address, up to 1,024 characters). Optional
+   fields are `ttl_days` (1–365, default 30), `images` and `sensitive` (both
+   default to `false`), and `request_id`. To track a lost response, generate a
+   new canonical lowercase UUID version 4 with hyphens per issuance. The server
+   generates it if omitted.
+2. The public `id` is the UUID without hyphens, 32 lowercase hexadecimal digits.
+   Match it against `X-Toposync-Kit-Id` and the `id` in the downloaded
+   `toposync-agent-<id>.json`. The `toposync-agent/v1` file contains `base_url`,
+   `catalog_url`, `authentication`, `token`, `expires_at` (Unix seconds),
+   `scopes` and `instructions`. Keep the body private. It is delivered once.
+3. After an interrupted response, look up the exact `id` in `agents` from
+   `GET /api/access/agents`. The list includes active and expired kits and
+   omits revoked kits and secrets. If absent after a successful check, retry
+   the same request with the same reference. A previously issued reference
+   returns 409 even after revocation or a change in request fields. It cannot
+   recover or reactivate a token.
+4. If the kit exists but the file was lost, revoke it with
+   `DELETE /api/access/agents/{token_id}` using the full `id`. If the result is
+   uncertain, check the list again. Issue a replacement with a new reference
+   only after confirming the old kit is gone.
+
 ## Manifest {/* #manifest */}
 
 Every extension must ship `extension.json` inside the Python package.

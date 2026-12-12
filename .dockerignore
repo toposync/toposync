@@ -3,6 +3,7 @@
 .venv
 .toposync-data
 toposync-data
+**/toposync-agent*.json
 release-dist
 dist
 node_modules

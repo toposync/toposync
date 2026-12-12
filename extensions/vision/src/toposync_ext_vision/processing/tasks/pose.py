@@ -469,8 +469,9 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
         options = {}
         if len(selected) < len(neighbour_boxes):
             from ..runtime_backends.mediapipe_pose import MediaPipePoseBackend
+            from ..runtime_backends.rtmpose_halpe26 import RTMPoseHalpe26Backend
 
-            if isinstance(backend, MediaPipePoseBackend):
+            if isinstance(backend, (MediaPipePoseBackend, RTMPoseHalpe26Backend)):
                 options["neighbour_boxes"] = neighbour_boxes
         raw_poses = await context.run_blocking(
             backend.estimate_pose,

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
 from toposync.runtime.pipelines.runtime import Artifact, Packet
 from toposync_ext_vision.pipelines import ModelRegistry, PoseObject, VisionPoseEstimateRuntime
@@ -109,14 +111,18 @@ def test_vision_pose_estimate_runtime_annotates_packet_and_links_tracking_ids() 
     asyncio.run(scenario())
 
 
-def test_capped_pose_keeps_neighbours_and_selected_geometry_when_hands_fail():
+@pytest.mark.parametrize("backend", ["mediapipe", "halpe"])
+def test_capped_pose_keeps_neighbours_and_selected_geometry_when_hands_fail(backend):
     import numpy as np
     from toposync.runtime.pipelines.image_geometry import image_geometry
     from toposync_ext_vision.processing.runtime_backends.mediapipe_pose import MediaPipePoseBackend
+    from toposync_ext_vision.processing.runtime_backends.rtmpose_halpe26 import RTMPoseHalpe26Backend
 
     first, second = (.26, .15, .44, .88), (.48, .15, .66, .88)
 
-    class Body(MediaPipePoseBackend):
+    body_type = MediaPipePoseBackend if backend == "mediapipe" else RTMPoseHalpe26Backend
+
+    class Body(body_type):
         def __init__(self):
             pass
 

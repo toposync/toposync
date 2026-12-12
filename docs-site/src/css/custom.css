@@ -196,15 +196,6 @@ select:focus-visible {
   background: var(--topo-surface);
 }
 
-.navbar__brand {
-  font-weight: 800;
-  letter-spacing: -0.03em;
-}
-
-.navbar__logo img {
-  filter: drop-shadow(0 10px 20px color-mix(in srgb, var(--topo-teal) 18%, transparent));
-}
-
 .navbar__link {
   border-radius: var(--topo-radius-pill);
   transition:

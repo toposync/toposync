@@ -28,7 +28,7 @@ from toposync_ext_cameras.pipelines.postprocess import _parse_mapping_control_po
 from toposync_ext_cameras.processing.metric_camera import solve_metric_camera
 
 
-def scene(scale=1.7):
+def scene(scale=1.7, *, both_arms_extended=False):
     camera = replace(known_camera(), calibration_digest="a" * 64, check_errors_meters=(0.01, 0.01))
     coordinates = {
         11: ("left_shoulder", (-0.22, 1.394, 0)),
@@ -44,6 +44,9 @@ def scene(scale=1.7):
         31: ("left_foot_index", (-0.13, 0, 0.13)),
         32: ("right_foot_index", (0.13, 0, 0.13)),
     }
+    if both_arms_extended:
+        coordinates[13] = ("left_elbow", (-0.50, 1.394, 0))
+        coordinates[15] = ("left_wrist", (-0.80, 1.394, 0))
     relative, landmarks = [None] * 33, []
     for index, (name, world) in coordinates.items():
         relative[index] = (
@@ -327,6 +330,17 @@ def test_gesture_side_only_resolves_two_geometrically_valid_arms():
         pointing_ray(world, "auto", preferred_side="right")
 
 
+def pointing_gesture(timestamp, frame, event):
+    return {
+        "schema_version": 1, "status": "active", "coordinate_basis": "body_relative_2d",
+        "actor_subject_id": "person", "camera_id": "camera", "source_stream_id": "camera",
+        "frame_ts": timestamp, "frame_packet_id": frame,
+        "side_evidence": {"right": {"status": "available"}},
+        "active": [{"name": "pointing_candidate", "side": "right", "event_id": event,
+                    "evidence": "heuristic_2d", "evidence_current": True}],
+    }
+
+
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
@@ -344,20 +358,16 @@ def test_gesture_side_only_resolves_two_geometrically_valid_arms():
     ],
 )
 def test_gesture_arm_requires_current_evidence_for_the_same_subject_and_source(change, expected):
-    gesture = {
-        "schema_version": 1, "status": "active", "coordinate_basis": "body_relative_2d",
-        "actor_subject_id": "person", "camera_id": "camera", "source_stream_id": "stream",
-        "frame_ts": 1.0, "side_evidence": {"right": {"status": "available"}},
-        "active": [{"name": "pointing_candidate", "side": "right", "evidence": "heuristic_2d",
-                    "evidence_current": True}],
-    }
+    packet = Packet.create(stream_id="camera")
+    gesture = pointing_gesture(1.0, packet.packet_id, "point")
     change(gesture)
-    active = _current_pointing_gesture(gesture, actor="person", camera="camera", stream="stream",
-                                       timestamp=1.0)
+    vision = {"pose_frame_packet_id": packet.packet_id, "gestures": gesture}
+    active = _current_pointing_gesture(vision, packet, actor="person", camera="camera",
+                                       stream="camera", timestamp=1.0)
     assert (active and active["side"]) == expected
 
 
-async def pointing_fixture(tmp_path, config):
+async def pointing_fixture(tmp_path, config, *, both_arms_extended=False):
     store = ConfigStore(
         paths=UserDataPaths(tmp_path, tmp_path / "config.json", tmp_path / "files")
     )
@@ -370,7 +380,7 @@ async def pointing_fixture(tmp_path, config):
         Composition(id="map", name="Map", elements=[volume(), placed_camera])
     )
     runtime = PointingTargetRuntime(config, PipelineRuntimeDependencies(config_store=store))
-    _, pose, ground = scene()
+    _, pose, ground = scene(both_arms_extended=both_arms_extended)
     camera = solve_metric_camera(
         _parse_mapping_control_point_sets_from_props(placed_camera.props)[0].ground_projection
     )
@@ -423,6 +433,32 @@ async def pointing_fixture(tmp_path, config):
     return runtime, sample
 
 
+@pytest.mark.parametrize(("pose_frame", "gesture_frame", "expected_target"), [
+    ("current", "current", "target"),
+    ("parent", "parent", "target"),
+    ("foreign", "foreign", None),
+    ("current", "foreign", None),
+    (None, None, None),
+])
+def test_auto_arm_only_resolves_ambiguity_with_gesture_from_pose_frame(
+    tmp_path, pose_frame, gesture_frame, expected_target
+):
+    async def scenario():
+        runtime, sample = await pointing_fixture(tmp_path, {"arm": "auto"}, both_arms_extended=True)
+        sample = replace(sample, parent_packet_id="parent")
+        vision = sample.payload["vision"]
+        vision["pose_frame_packet_id"] = sample.packet_id if pose_frame == "current" else pose_frame
+        frame = sample.packet_id if gesture_frame == "current" else gesture_frame
+        vision["gestures"] = pointing_gesture(1.0, frame, "point")
+        result = (await runtime.process_packet(sample, None))[0].payload["spatial"]["pointing"]
+        assert result["selected_entity_id"] == expected_target
+        if expected_target is None:
+            assert result["reason"] == "pointing_arm_ambiguous"
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_gesture_target_requires_continuous_same_episode_and_frame_lineage(tmp_path):
     async def scenario():
         runtime, template = await pointing_fixture(tmp_path, {"arm": "gesture"})
@@ -451,14 +487,7 @@ def test_gesture_target_requires_continuous_same_episode_and_frame_lineage(tmp_p
             vision = sample.payload["vision"]
             vision.update(pose_media_ts=timestamp, pose_frame_packet_id=frame)
             if event:
-                vision["gestures"] = {
-                    "schema_version": 1, "status": "active", "coordinate_basis": "body_relative_2d",
-                    "actor_subject_id": "person", "camera_id": "camera", "source_stream_id": "camera",
-                    "frame_ts": timestamp, "frame_packet_id": frame if event != "foreign-frame" else "other",
-                    "side_evidence": {"right": {"status": "available"}},
-                    "active": [{"name": "pointing_candidate", "side": "right", "event_id": event,
-                                "evidence": "heuristic_2d", "evidence_current": True}],
-                }
+                vision["gestures"] = pointing_gesture(timestamp, "other" if event == "foreign-frame" else frame, event)
             decision = (await runtime.process_packet(sample, None))[0].payload["spatial"]["pointing"]
             assert decision["reason"] == expected
             assert decision["selected_entity_id"] == ("target" if timestamp == 1.5 else None)

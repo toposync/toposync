@@ -30,7 +30,9 @@ class PointingTargetConfig(BaseModel):
     maximum_frame_age_ms: float = Field(default=750, gt=0, le=5000)
 
 
-def _current_pointing_gesture(gesture, *, actor, camera, stream, timestamp):
+def _current_pointing_gesture(vision, packet, *, actor, camera, stream, timestamp):
+    gesture = vision.get("gestures")
+    pose_frame = vision.get("pose_frame_packet_id")
     if not isinstance(gesture, dict) or (
         type(gesture.get("schema_version")) is not int
         or gesture["schema_version"] != 1
@@ -39,6 +41,9 @@ def _current_pointing_gesture(gesture, *, actor, camera, stream, timestamp):
         or gesture.get("actor_subject_id") != actor
         or gesture.get("camera_id") != camera
         or gesture.get("source_stream_id") != stream
+        or not pose_frame
+        or pose_frame not in (packet.packet_id, packet.parent_packet_id)
+        or gesture.get("frame_packet_id") != pose_frame
     ):
         return None
     captured_at = gesture.get("frame_ts")
@@ -286,15 +291,11 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             _check_current_calibration(composition, record, camera, packet)
             revision = composition_revision(composition)
             arm = self.config.arm
-            gesture = vision.get("gestures")
             active = _current_pointing_gesture(
-                gesture, actor=actor, camera=camera_id, stream=source_stream, timestamp=timestamp,
+                vision, packet, actor=actor, camera=camera_id, stream=source_stream, timestamp=timestamp,
             ) if arm in ("gesture", "auto") else None
             if arm == "gesture":
-                pose_frame = vision.get("pose_frame_packet_id")
-                if (not active or not isinstance(active.get("event_id"), str) or not active["event_id"]
-                        or not pose_frame or pose_frame not in (packet.packet_id, packet.parent_packet_id)
-                        or gesture.get("frame_packet_id") != pose_frame):
+                if not active or not isinstance(active.get("event_id"), str) or not active["event_id"]:
                     raise ValueError("pointing_gesture_required")
                 arm = active["side"]
             side, origin, direction, alignment = aligned_pointing_ray(

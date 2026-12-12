@@ -120,10 +120,10 @@ git pull --ff-only
 git switch -c release/toposync-addon-vA.B.C
 ```
 
-Use annotated tags for releases:
+Tag Toposync after verifying PyPI and updating Desktop:
 
 ```bash
-git tag -a toposync-vX.Y.Z -m "Toposync X.Y.Z"
+git tag toposync-vX.Y.Z
 git push origin toposync-vX.Y.Z
 ```
 
@@ -356,21 +356,11 @@ docker build \
 
 If TestPyPI validation fails, fix the release candidate and use a new version if the failed artifact was already uploaded to production PyPI. TestPyPI artifacts may be discarded, but production PyPI artifacts are immutable.
 
-### 8. Merge, tag, and publish to production PyPI {/* #merge-tag-and-publish-to-production-pypi */}
+### 8. Merge and publish to production PyPI {/* #merge-tag-and-publish-to-production-pypi */}
 
 After TestPyPI validation and review, merge the release branch. Prefer a merge method that keeps the tested release commit as the commit on `main`. If the merge creates a new commit, rebuild and repeat TestPyPI validation from that commit.
 
-Tag the exact commit on `main`:
-
-```bash
-git switch main
-git pull --ff-only
-git tag -a toposync-vX.Y.Z -m "Toposync X.Y.Z"
-git push origin main
-git push origin toposync-vX.Y.Z
-```
-
-Build artifacts again from the tag or from a detached worktree at the tag, then publish to production PyPI:
+Publish the verified artifacts from the release commit. Wait for PyPI verification before generating Desktop hashes and tagging:
 
 ```bash
 uv publish /tmp/toposync-dist-X.Y.Z/*.whl /tmp/toposync-dist-X.Y.Z/*.tar.gz
@@ -419,6 +409,17 @@ uv pip install --python /tmp/toposync-verify-X.Y.Z-E.F.G/bin/python --refresh --
 ```
 
 If PyPI JSON has propagated but `uv` still cannot resolve the version, wait and retry with `--refresh`. The simple index can lag behind JSON briefly.
+
+#### Prepare Desktop installers and tag the release
+
+1. Align the version and exact Toposync dependency in `desktop/pyproject.toml` with the application.
+2. After verifying PyPI and **before** tagging the release, run `python desktop/install/release.py toposync-vX.Y.Z --refresh` with Python 3.12 and uv 0.7.9. Review and commit the three hash locks. Run again without `--refresh` to check them.
+
+```bash
+python desktop/install/release.py toposync-vX.Y.Z
+git tag toposync-vX.Y.Z
+git push --atomic origin main refs/tags/toposync-vX.Y.Z
+```
 
 ### 10. Publish Docker images to GHCR {/* #publish-docker-images-to-ghcr */}
 
@@ -479,7 +480,10 @@ The add-on build must show that pip installs the exact published Toposync packag
 
 ### 12. Publish release notes {/* #publish-release-notes */}
 
-Create a GitHub Release from the release tag.
+1. Publish the GitHub Release for `toposync-vX.Y.Z` using a maintainer account. The **Desktop installers** workflow tests installation, startup, authentication, persistence and single-instance behavior on Windows x64, macOS Apple Silicon and Ubuntu x64. Only after all three pass does it attach installers and SHA-256 checksums. A branch dispatch builds internal Preview artifacts only.
+2. Check all four assets against their GitHub digests. Note the lack of publisher signing and notarization, and link the [Desktop guide](../installation/desktop.mdx). For a release already published without installers, push `desktop-vX.Y.Z` on the reviewed packaging commit. Do not move the original tag or replace published assets.
+
+If a build fails before publication, fix the packaging and use a new tag such as `desktop-vX.Y.Z-build.2`.
 
 Release notes should include:
 

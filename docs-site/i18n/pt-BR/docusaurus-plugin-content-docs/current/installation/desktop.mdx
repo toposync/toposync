@@ -2,15 +2,17 @@
 title: Toposync Desktop em teste
 ---
 
-O piloto local usa o processador e uma conta pessoal em computador de usuário único. O Desktop 0.1.0 inclui o Toposync 0.11.0. Não inicia com o sistema nem instala o serviço de processamento remoto. O perfil começa vazio.
+O piloto local usa o processador e uma conta pessoal em computador de usuário único. O Desktop inclui a mesma versão do Toposync indicada na release. Não inicia com o sistema nem instala o serviço de processamento remoto. O perfil começa vazio.
 
-Os instaladores ainda são internos. Aguarde um convite com a versão verificada. Se o sistema bloquear a instalação, pare e informe a mensagem. Reserve 3 GB livres e mantenha as proteções ativas.
+Baixe o instalador e o arquivo `Toposync-Desktop-SHA256SUMS.txt` da mesma [release no GitHub](https://github.com/toposync/toposync/releases/latest). Os instaladores piloto não têm assinatura do editor nem notarização da Apple. Se o sistema bloquear a instalação, pare e informe a mensagem. Reserve 3 GB livres e mantenha as proteções ativas.
 
 | Sistema | Instalação | Como reabrir |
 |---|---|---|
-| Windows 11 x64 | Abra `Toposync-Setup.exe` | Menu Iniciar ou ícone perto do relógio, inclusive na seta de ícones ocultos |
-| macOS Apple Silicon | Na pasta do arquivo, execute `sh Toposync-mac.sh` | Aplicativos da sua conta ou barra de menus |
-| Ubuntu Desktop 24.04 x64 | Na pasta do arquivo, execute `sh Toposync-linux.sh` | Menu de aplicativos, bandeja ou janela de controle |
+| Windows 11 x64 | Abra `Toposync-Desktop.exe` | Menu Iniciar ou ícone perto do relógio, inclusive na seta de ícones ocultos |
+| macOS Apple Silicon | Na pasta do arquivo, execute `sh Toposync-Desktop-mac.sh` | Aplicativos da sua conta ou barra de menus |
+| Ubuntu Desktop 24.04 x64 | Na pasta do arquivo, execute `sh Toposync-Desktop-linux.sh` | Menu de aplicativos, bandeja ou janela de controle |
+
+Antes de instalar, compare o resultado de `Get-FileHash .\Toposync-Desktop.exe` no PowerShell, `shasum -a 256 Toposync-Desktop-mac.sh` no Mac ou `sha256sum Toposync-Desktop-linux.sh` no Ubuntu com a linha correspondente no arquivo de verificação. Se houver diferença, pare. Faça backup dos dados antes de atualizar. O Desktop não importa o perfil do Preview.
 
 ## Seu primeiro cômodo
 

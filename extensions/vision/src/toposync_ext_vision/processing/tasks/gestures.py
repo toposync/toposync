@@ -642,7 +642,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         return candidates, unknown, side_evidence
 
     def _palm_waves(self, pose, actor, timestamp, unknown, side_evidence=None):
-        confirmed = set()
+        confirmed = {}
         hands = pose.get("hands", [])
         if not hands and not actor.palm_angles:
             return confirmed
@@ -688,10 +688,10 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             if (reversals >= self._config.wave_minimum_reversals
                     and last_motion - first_motion >= self._config.minimum_duration_seconds - 1e-9
                     and timestamp - last_motion <= .5):
-                confirmed.add(name)
+                confirmed[name] = first_motion
         return confirmed
 
-    def _advance(self, actor, candidates, timestamp, unknown=(), duration_confirmed=()):
+    def _advance(self, actor, candidates, timestamp, unknown, palm_onsets):
         outputs = []
         actor.interrupted_gestures.update(unknown)
         actor.interrupted_gestures.difference_update(candidates)
@@ -732,10 +732,11 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 if gesture.candidate_since is None:
                     gesture.candidate_since = timestamp
                 if (
-                    name in duration_confirmed or timestamp - gesture.candidate_since
+                    name in palm_onsets or timestamp - gesture.candidate_since
                     >= self._config.minimum_duration_seconds - 1e-9
                 ):
-                    gesture.started_at = gesture.candidate_since
+                    onset = min(gesture.candidate_since, palm_onsets.get(name, gesture.candidate_since))
+                    gesture.started_at = max(gesture.cooldown_until, onset)
                     gesture.event_id = f"gesture:{uuid.uuid4().hex}"
                     if self._config.output_mode == "annotate":
                         label, _, side = name.partition(":")
@@ -931,7 +932,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             if source is not None and context is not None else {}
         )
         evaluation = self._candidates(points, actor, timestamp) if points else None
-        palm_waves = set()
+        palm_waves = {}
         if evaluation is None:
             actor.palm_angles.clear()
             reason = reason or "body_geometry_insufficient"

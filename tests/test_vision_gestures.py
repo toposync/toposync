@@ -891,7 +891,7 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
 
     for t, angle in [(0, 0), (.1, 20), (.2, None), (.3, -10), (.4, -10)]:
         assert not observe(t, angle, ["wave:left"] if angle is None else [])
-    assert observe(.5, 20) == {"wave:left"}
+    assert observe(.5, 20) == {"wave:left": .1}
     assert not observe(.71, -10)
 
 
@@ -912,7 +912,11 @@ def test_palm_wave_uses_elapsed_time_at_different_frame_rates(frames_per_second,
             "open_palm_angle_degrees": 0 if motion == "still" else 30 * math.sin(2 * math.pi * timestamp),
         }]
         gestures = annotation(operator, source)
-        if any(item["name"] == "wave" for item in gestures["active"]):
+        wave = next((item for item in gestures["active"] if item["name"] == "wave"), None)
+        if wave:
+            if not wave_times:
+                assert 0 < wave["started_at"] < 0.2
+                assert wave["duration_seconds"] >= 3 - 1e-9
             wave_times.append(timestamp)
 
     if motion == "wave":
@@ -921,6 +925,25 @@ def test_palm_wave_uses_elapsed_time_at_different_frame_rates(frames_per_second,
         assert wave_times[-1] == 4
     else:
         assert not wave_times
+
+
+def test_palm_event_closes_on_the_same_motion_timeline_as_its_open():
+    operator = runtime(output_mode="events")
+    events = []
+    for timestamp, angle in [(0, 0), (.1, 20), (.2, -10), (.3, 20), (.6, 0), (.9, 0)]:
+        source = packet(timestamp, "raised")
+        source.payload["vision"]["poses"][0]["hands"] = [{
+            "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
+            "association": {"status": "matched", "side": "left"}, "open_palm_angle_degrees": angle,
+        }]
+        events.extend(item for item in process(operator, source) if item.payload["gesture_event"]["name"] == "wave")
+
+    opening, closing = events
+    assert (opening.lifecycle, closing.lifecycle) == (Lifecycle.OPEN, Lifecycle.CLOSE)
+    assert opening.stream_id == closing.stream_id
+    for event, duration in ((opening, .2), (closing, .8)):
+        assert event.payload["gesture_event"]["started_at"] == .1
+        assert event.payload["gesture_event"]["duration_seconds"] == pytest.approx(duration)
 
 
 def test_foreign_pose_never_confirms_even_with_matching_timestamps():

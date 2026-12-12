@@ -18,9 +18,10 @@ TARGETS = {
 def check(tag):
     bundle = tomllib.loads((ROOT / "packages/toposync/pyproject.toml").read_text())["project"]
     version = bundle["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or tag not in {
-        f"desktop-v{version}", f"toposync-v{version}"
-    }:
+    desktop_tag = re.fullmatch(rf"desktop-v{re.escape(version)}(?:-build\.[1-9][0-9]*)?", tag)
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or (
+        tag != f"toposync-v{version}" and not desktop_tag
+    ):
         raise ValueError(f"Unexpected release tag: {tag}")
     desktop = tomllib.loads((ROOT / "desktop/pyproject.toml").read_text())["project"]
     pin = f"toposync=={version}"

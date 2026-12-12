@@ -1,7 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
-!include "${PAYLOAD}/channel.nsh"
+!include "${PAYLOAD}\channel.nsh"
 !if "${CHANNEL}" != "${EXPECTED_CHANNEL}"
 !error "Desktop channel mismatch"
 !endif

@@ -79,6 +79,7 @@ jobs:
         shell: pwsh
         run: |
           choco install nsis -y
+          Get-Item "$env:RUNNER_TEMP\payload\channel.nsh" -ErrorAction Stop
           $exe = "$env:RUNNER_TEMP\Toposync-$env:CHANNEL.exe"
           & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DEXPECTED_CHANNEL=$env:CHANNEL" "/DPAYLOAD=$env:RUNNER_TEMP\payload" "/DOUTPUT=$exe" desktop/install/windows.nsi
           if ($LASTEXITCODE) { exit 1 }
@@ -98,7 +99,9 @@ jobs:
           }
           exit $LASTEXITCODE
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxkbcommon-x11-0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-shape0 libxcb-randr0 libxcb-render-util0
       - if: runner.os != 'Windows'
         run: |
           base="$HOME/.local/opt/toposync-$(echo "$CHANNEL" | tr '[:upper:]' '[:lower:]')"

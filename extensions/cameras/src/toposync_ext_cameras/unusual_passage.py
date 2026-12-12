@@ -2,11 +2,12 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime
 from functools import lru_cache
 import logging
 import sqlite3
 import time
-from zoneinfo import ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,7 +22,7 @@ from .passage_notification_privacy import (
     passage_derivative_tag,
     register_passage_notice_privacy,
 )
-from .passage_profile import MAX_RETENTION_DAYS, WINDOW_DAYS, PassageProfileStore, initial_decision
+from .passage_profile import MAX_RETENTION_DAYS, WINDOW_DAYS, PassageProfileStore, _clock, initial_decision
 
 
 class UnusualPassageConfig(BaseModel):
@@ -37,11 +38,36 @@ def _profile(data_dir):
     return PassageProfileStore(data_dir)
 
 
+def _comparison_clock(event, decision):
+    if not (decision["unusual_time"] or decision["unusual_location_at_time"]):
+        return None
+    instant, zone, width = (
+        event.get("occurred_at"),
+        decision.get("timezone"),
+        decision.get("period_hours"),
+    )
+    if (
+        not _clock(instant)
+        or not zone
+        or type(width) is not int
+        or not 1 <= width <= 24
+        or 24 % width
+    ):
+        return None
+    try:
+        local = datetime.fromtimestamp(instant, ZoneInfo(zone))
+    except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+        return None
+    start = local.hour // width * width
+    return local, start, start + width
+
+
 def _add_context(event, decision):
     restricted = event.get("policy") == "restricted"
     label = event.get("opening_name") or event.get("barrier_name") or event.get("barrier_id")
     translations = dict(event.get("notice_translations") or {})
     support = decision["support"]
+    clock = _comparison_clock(event, decision)
     for locale in ("pt-BR", "en"):
         current = dict(translations.get(locale) or {})
         portuguese = locale == "pt-BR"
@@ -79,11 +105,27 @@ def _add_context(event, decision):
                 if decision["unusual_location_at_time"]
                 else support["period_passages"]
             )
+            prefix = ""
+            if clock:
+                local, start, end = clock
+                if portuguese:
+                    until = "meia-noite" if end == 24 else f"{end:02d}h"
+                    prefix = f"Passagem às {local:%Hh%M} (horário local). Entre {start:02d}h e {until}, houve "
+                else:
+                    until = "midnight" if end == 24 else f"{end:02d}:00"
+                    prefix = f"Passage at {local:%H:%M} local time. Between {start:02d}:00 and {until}, the record shows "
+            hours = support["period_hours"]
+            section = decision["unusual_location_at_time"]
             explanations.append(
-                (
-                    f"{count:g} passagens em {support['period_hours']:g} horas acompanhadas nessa faixa"
+                prefix
+                + (
+                    f"{count:g} {'passagem' if count == 1 else 'passagens'}"
+                    f"{' nesse trecho' if section else ''} em {hours:g} "
+                    f"{'hora' if hours == 1 else 'horas'} de observação"
                     if portuguese
-                    else f"{count:g} passages in {support['period_hours']:g} observed hours in this period"
+                    else f"{count:g} {'passage' if count == 1 else 'passages'}"
+                    f"{' in this section' if section else ''} in {hours:g} observed "
+                    f"{'hour' if hours == 1 else 'hours'}"
                 )
             )
             if "nearby_days" in support:
@@ -98,11 +140,11 @@ def _add_context(event, decision):
             if portuguese
             else f"Weighted baseline across {support['days']} days."
         )
-        summary = f"{reasons}. {', '.join(explanations)}. {totals}"
+        summary = f"{reasons.capitalize()}. {'. '.join(s[:1].upper() + s[1:] for s in explanations)}. {totals}"
         base = current.get("description") if restricted else None
         translations[locale] = {
             "title": title,
-            "description": f"{base} {summary}" if base else summary.capitalize(),
+            "description": f"{base} {summary}" if base else summary,
         }
     return {
         **event,

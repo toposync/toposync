@@ -234,6 +234,52 @@ def test_timestamp_provenance_and_daylight_saving():
     assert _local_bucket(at, zone) == _local_bucket(at + 3600, zone)
 
 
+def test_temporal_notice_uses_observed_civil_time_and_labels_the_local_reference_period():
+    from toposync_ext_cameras.unusual_passage import _add_context
+
+    signal = {
+        "timezone": "America/Sao_Paulo",
+        "period_hours": 6,
+        "unusual_time": True,
+        "unusual_location": False,
+        "unusual_location_at_time": False,
+        "reasons": ["unusual_time"],
+        "support": {"period_passages": 1, "period_hours": 9, "days": 8, "nearby_days": 7},
+    }
+    # The receipt date is the next day in UTC. The crossing occurred before local midnight.
+    at = datetime(2026, 12, 2, 2, 15, tzinfo=timezone.utc).timestamp()
+
+    def text(instant, decision=signal):
+        return _add_context(event(instant), decision)["notice_translations"]
+
+    previous = text(at)
+    assert (
+        "Passagem às 23h15 (horário local). Entre 18h e meia-noite, houve 1 passagem em 9 horas de observação"
+        in previous["pt-BR"]["description"]
+    )
+    assert (
+        "Passage at 23:15 local time. Between 18:00 and midnight, the record shows 1 passage in 9 observed hours"
+        in previous["en"]["description"]
+    )
+    following = text(at + 3600)
+    assert "Passagem às 00h15 (horário local). Entre 00h e 06h" in following["pt-BR"]["description"]
+    assert "Between 00:00 and 06:00" in following["en"]["description"]
+    for invalid in (text(at, {**signal, "timezone": None}), text(None)):
+        assert "horário local" not in invalid["pt-BR"]["description"]
+        assert "Between " not in invalid["en"]["description"]
+    spatial = text(
+        at,
+        {
+            **signal,
+            "unusual_time": False,
+            "unusual_location": True,
+            "reasons": ["unusual_location"],
+            "support": {**signal["support"], "location_passages": 1, "located_passages": 50},
+        },
+    )
+    assert "horário local" not in spatial["pt-BR"]["description"]
+
+
 def test_empty_processed_frames_accumulate_exposure_without_crossing_gaps():
     composition = Composition.model_validate(
         {

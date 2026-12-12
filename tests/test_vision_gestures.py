@@ -879,7 +879,7 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
     from types import SimpleNamespace
 
     runtime = VisionGestureRecognizeRuntime({})
-    actor = SimpleNamespace(palm_angles={})
+    actor = SimpleNamespace(palm_angles={}, gestures={})
 
     def observe(timestamp, angle, unknown=()):
         hands = [] if angle is None else [{
@@ -944,6 +944,29 @@ def test_palm_event_closes_on_the_same_motion_timeline_as_its_open():
     for event, duration in ((opening, .2), (closing, .8)):
         assert event.payload["gesture_event"]["started_at"] == .1
         assert event.payload["gesture_event"]["duration_seconds"] == pytest.approx(duration)
+
+
+@pytest.mark.parametrize("cooldown", [0, .2])
+def test_reopened_palm_wave_requires_new_motion_after_release(cooldown):
+    operator = runtime(output_mode="events", release_seconds=0, cooldown_seconds=cooldown)
+    openings = []
+    for timestamp, angle in [(0, 0), (.1, 20), (.2, -10), (.3, 20), (.35, None),
+                             (.4, -10), (.5, 20), (.6, -10), (.7, 20), (.8, -10),
+                             (.9, 20), (1., -10)]:
+        source = packet(timestamp, "raised")
+        if angle is not None:
+            source.payload["vision"]["poses"][0]["hands"] = [{
+                "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
+                "association": {"status": "matched", "side": "left"}, "open_palm_angle_degrees": angle,
+            }]
+        for output in process(operator, source):
+            event = output.payload["gesture_event"]
+            if output.lifecycle == Lifecycle.OPEN and event["name"] == "wave":
+                openings.append(event)
+    first, second = openings
+    assert first["started_at"] == .1
+    assert second["started_at"] >= .35 + cooldown
+    assert second["duration_seconds"] >= .2 - 1e-9
 
 
 def test_foreign_pose_never_confirms_even_with_matching_timestamps():

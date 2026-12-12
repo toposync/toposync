@@ -670,8 +670,14 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                     < self._config.wave_window_seconds / (history.maxlen - 2)):
                 history.pop()
             history.append((timestamp, angles[0]))
-            while timestamp - history[0][0] > self._config.wave_window_seconds:
+            cutoff = timestamp - self._config.wave_window_seconds
+            gesture = actor.gestures.get(name)
+            if gesture:
+                cutoff = max(cutoff, gesture.cooldown_until)
+            while history and history[0][0] < cutoff:
                 history.popleft()
+            if not history:
+                continue
             anchor = history[0][1]
             direction = reversals = 0
             first_motion = last_motion = None
@@ -731,12 +737,13 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                     continue
                 if gesture.candidate_since is None:
                     gesture.candidate_since = timestamp
+                onset = palm_onsets.get(name)
+                palm_confirmed = onset is not None and onset >= gesture.cooldown_until
                 if (
-                    name in palm_onsets or timestamp - gesture.candidate_since
+                    palm_confirmed or timestamp - gesture.candidate_since
                     >= self._config.minimum_duration_seconds - 1e-9
                 ):
-                    onset = min(gesture.candidate_since, palm_onsets.get(name, gesture.candidate_since))
-                    gesture.started_at = max(gesture.cooldown_until, onset)
+                    gesture.started_at = min(gesture.candidate_since, onset) if palm_confirmed else gesture.candidate_since
                     gesture.event_id = f"gesture:{uuid.uuid4().hex}"
                     if self._config.output_mode == "annotate":
                         label, _, side = name.partition(":")

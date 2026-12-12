@@ -969,6 +969,23 @@ def test_reopened_palm_wave_requires_new_motion_after_release(cooldown):
     assert second["duration_seconds"] >= .2 - 1e-9
 
 
+@pytest.mark.parametrize("cooldown", [0, .2])
+def test_reopened_wrist_wave_requires_new_reversals_after_release(cooldown):
+    operator = runtime(output_mode="events", release_seconds=0, cooldown_seconds=cooldown)
+    # Wave, hold still through release, move once, then hold the new position.
+    positions = [220, 320, 220, 320, 220, 320] + [320] * 7 + [220] * 7
+    wave_events = []
+    for index, x in enumerate(positions + [320, 220, 320, 220, 320, 220]):
+        for output in process(operator, packet(index / 10, "wave", wave_x=x)):
+            if output.payload["gesture_event"]["name"] == "wave":
+                wave_events.append((index, output))
+    first, closed, reopened = wave_events
+    assert first[1].lifecycle == reopened[1].lifecycle == Lifecycle.OPEN
+    assert closed[1].lifecycle == Lifecycle.CLOSE
+    assert closed[1].stream_id == first[1].stream_id != reopened[1].stream_id
+    assert closed[0] < 13 and reopened[0] >= len(positions) + 2
+
+
 def test_foreign_pose_never_confirms_even_with_matching_timestamps():
     operator = runtime(output_mode="annotate")
     for ts in (0, .1, .2):

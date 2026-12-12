@@ -600,7 +600,11 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 or timestamp - history[-1][0] >= min(self._config.release_seconds, 0.5)
             ):
                 history.clear()
-            while history and timestamp - history[0][0] > self._config.wave_window_seconds:
+            cutoff = timestamp - self._config.wave_window_seconds
+            wave = actor.gestures.get(f"wave:{side}")
+            if wave is not None:
+                cutoff = max(cutoff, wave.cooldown_until)
+            while history and history[0].timestamp < cutoff:
                 history.popleft()
             if len(history) >= 3:
                 anchor = history[0]

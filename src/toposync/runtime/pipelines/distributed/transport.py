@@ -117,6 +117,7 @@ class HttpProcessingTransport:
     async def _push_config(self, payload: dict[str, Any]) -> None:
         required = set(payload.get("required_capabilities") or [])
         private = "private_artifacts_v1" in required
+        contracts = payload.get("required_operator_configs") or {}
         if private:
             required.add(PRIVATE_STREAM_CAPABILITY)
             payload = {**payload, "required_capabilities": sorted(required)}
@@ -130,8 +131,13 @@ class HttpProcessingTransport:
                 raise ProcessingTransportError(
                     "Private artifacts require authenticated HTTPS (HTTP is allowed only on loopback)"
                 )
+        if private or contracts:
             status = await self.status()
-            if self._stream_instance_id is not None and status.get("stream_instance_id") != self._stream_instance_id:
+            advertised = status.get("operator_config_signatures") or {}
+            for operator_id, signature in contracts.items():
+                if not isinstance(advertised, dict) or advertised.get(operator_id) != signature:
+                    raise ProcessingTransportError(f"Processing operator unavailable or incompatible: {operator_id}")
+            if private and self._stream_instance_id is not None and status.get("stream_instance_id") != self._stream_instance_id:
                 raise ProcessingContinuityError("processing_stream_restarted")
             if not required.issubset(set(status.get("transport_capabilities") or [])):
                 raise ProcessingTransportError(

@@ -10,6 +10,14 @@ vm.createContext(context);
 vm.runInContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, context);
 const resolve = context.exports.resolveNotificationPeriod;
 
+test("custom filter labels keep the chosen local calendar days in both languages", () => {
+  const format = context.exports.formatCustomPeriod;
+  const custom = { preset: "custom", start: "2026-01-01", end: "2026-02-02" };
+  assert.match(format(custom, "pt-BR"), /1 de jan.*2026 — 2 de fev.*2026/);
+  assert.equal(format(custom, "en"), "Jan 1, 2026 — Feb 2, 2026");
+  assert.equal(format({ ...custom, start: "2026-01-32" }, "en"), "");
+});
+
 test("calendar presets cross weeks, months and years in the browser zone", () => {
   const previous = process.env.TZ; process.env.TZ = "America/Sao_Paulo";
   try {

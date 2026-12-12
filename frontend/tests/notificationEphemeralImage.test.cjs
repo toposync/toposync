@@ -239,12 +239,14 @@ test("global stream invalidation cancels stale reads and coalesces resync withou
   visit(source); assert.ok(effect);
   const reads = [new AbortController(), new AbortController(), new AbortController()];
   const listeners = new Map(), timers = new Map();
+  const dispatched = [];
   let stream, timerId = 0, abortedLists = 0, clearedPixels = 0, revision = 0;
   let state = { byId: { private: {} }, visibleIds: ["private"] }, selected = "private", history = {};
   const app = {
-    backendAvailable: true, console: { warn() {} },
+    backendAvailable: true, console: { warn() {} }, Event,
     EventSource: class { constructor() { stream = this; } close() { this.closed = true; } },
-    window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
+    window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
+      dispatchEvent(event) { dispatched.push(event.type); listeners.get(event.type)?.(event); return !event.defaultPrevented; } },
     resolveToposyncUrl: value => value,
     abortNotificationListRequests: () => { abortedLists++; },
     activeNotificationFetchAbortRef: { current: reads[0] }, activeNotificationRefreshAbortRef: { current: reads[1] }, historySourceRead: { current: reads[2] },
@@ -260,6 +262,7 @@ test("global stream invalidation cancels stale reads and coalesces resync withou
   const cleanup = app.executeEffect();
   stream.onmessage({ data: '{"op":"invalidate"}' });
   listeners.get("toposync:activity-changed")();
+  assert.deepEqual(dispatched, ["toposync:activity-update", "toposync:activity-update"]);
   assert.ok(reads.every(read => read.signal.aborted));
   assert.equal(abortedLists, 2); assert.equal(clearedPixels, 2);
   assert.equal(JSON.stringify(state), '{"byId":{},"visibleIds":[]}'); assert.equal(selected, null); assert.equal(history, null);

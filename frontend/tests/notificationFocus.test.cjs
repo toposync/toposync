@@ -15,7 +15,7 @@ assert.ok(callback);
 
 test('closing mobile details restores a surviving control once; opening and rerenders do not steal focus', () => {
   const focused = [];
-  const state = { detailsWereOpen: { current: false }, isNotificationDetailsOpen: false,
+  const state = { detailsWereOpen: { current: false }, noticeTrigger: { current: null }, isNotificationDetailsOpen: false,
     notificationsOpen: true, notificationsToggleRef: { current: { focus: options => focused.push(options) } } };
   vm.runInNewContext(ts.transpileModule(`this.effect = ${callback}`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, state);
@@ -30,6 +30,15 @@ test('closing mobile details restores a surviving control once; opening and rere
   state.isNotificationDetailsOpen = true; state.notificationsOpen = true; state.effect();
   state.isNotificationDetailsOpen = false; state.effect();
   assert.equal(focused.length, 1, 'the shared modal restores the original desktop opener');
+  const noticeFocus = [];
+  state.noticeTrigger.current = { focus: options => noticeFocus.push(options) };
+  state.isNotificationDetailsOpen = true; state.effect();
+  assert.equal(noticeFocus.length, 0);
+  state.isNotificationDetailsOpen = false; state.effect(); state.effect();
+  assert.equal(noticeFocus.length, 1, 'the activity details restore their dedicated opener only once');
+  assert.equal(noticeFocus[0].preventScroll, true);
+  assert.equal(state.noticeTrigger.current, null);
+  assert.equal(focused.length, 1);
   state.notificationsToggleRef.current = null;
   state.isNotificationDetailsOpen = true; state.effect();
   state.notificationsOpen = false; state.isNotificationDetailsOpen = false;

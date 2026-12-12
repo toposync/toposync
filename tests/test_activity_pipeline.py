@@ -47,13 +47,14 @@ def dependencies(history):
     return PipelineRuntimeDependencies(services=services)
 
 
-def test_optional_capture_records_selected_crops_without_more_notices(tmp_path):
+@pytest.mark.parametrize("notice", ["simulated", "in_app", "none"])
+def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, notice):
     from test_activity_media import media_store, image_bytes
     from toposync.runtime.pipelines.runtime import Artifact
     async def scenario():
         history = NotificationsRuntime(data_dir=tmp_path)
         history.activity_media = media_store(tmp_path)
-        sink = RecordOccurrenceRuntime(settings(captures_enabled=True, capture_rate=2), dependencies(history))
+        sink = RecordOccurrenceRuntime(settings(captures_enabled=True, capture_rate=2, notice=notice), dependencies(history))
         adapter = ActivityEvidenceRuntime()
         await sink.prepare(None)
         for index in range(8):
@@ -67,7 +68,12 @@ def test_optional_capture_records_selected_crops_without_more_notices(tmp_path):
         identifier = OccurrenceStore.identifier('garage', 'visit-1')
         images = history.activity_media.page(identifier)['images']
         assert len(images) == 4 and sink.capture_counts['persisted'] == 4
-        assert len(history.occurrences.deliveries(identifier)) == 1
+        assert len(history.occurrences.deliveries(identifier)) == (1 if notice == "simulated" else 0)
+        notifications, _ = history.list_sync()
+        assert len(notifications) == (0 if notice == "none" else 1)
+        if notice == "in_app":
+            assert notifications[0]["payload"]["priority"] == "medium"
+            assert notifications[0]["payload"]["occurrence_id"] == identifier
         assert all(item['width'] == 16 and item['available'] for item in images)
         assert [item['observed_at'] for item in images] == [1, 1.5, 2, 2.5]
     asyncio.run(scenario())
@@ -439,7 +445,8 @@ def test_admission_retains_observed_start_without_extending_time_at_close(tmp_pa
     asyncio.run(scenario())
 
 
-def test_automatic_api_records_overlapping_objectives_and_exports_the_same_events(tmp_path, monkeypatch):
+@pytest.mark.parametrize("notice", ["simulated", "in_app"])
+def test_automatic_api_records_overlapping_objectives_and_exports_the_same_events(tmp_path, monkeypatch, notice):
     import time
     from test_auth_local import _create_client, _setup_owner
     from test_automatic_api import register_capability
@@ -458,11 +465,14 @@ def test_automatic_api_records_overlapping_objectives_and_exports_the_same_event
         configuration = {"enabled": True, "intents": [
             {"id": identifier, "name": title, "capability": "test.presence",
              "scope": {"camera_ids": ["fixture"]},
-             "consequence": {"capability": "core.record", "parameters": {"notice": "simulated", "retention_days": 2}}}
+             "consequence": {"capability": "core.record", "parameters": {"notice": notice, "retention_days": 2}}}
             for identifier, title in (("garage", "Garage"), ("pool", "Pool boundary"))
         ]}
+        before = time.time()
         saved = client.put("/api/automatic", json={"expected_revision": 0, "configuration": configuration})
         assert saved.status_code == 200, saved.text
+        activation = saved.json()["activation_started_at"]
+        assert before <= activation <= time.time()
         deadline = time.monotonic() + 3
         while True:
             response = client.get("/api/activity")
@@ -477,8 +487,17 @@ def test_automatic_api_records_overlapping_objectives_and_exports_the_same_event
         for result in results:
             detail = client.get("/api/activity/" + result["id"]).json()
             assert detail["occurrence"]["revision"] == 3
-            assert len(detail["deliveries"]) == 1 and detail["deliveries"][0]["status"] == "confirmed"
-            assert detail["deliveries"][0]["simulated"]
+            if notice == "simulated":
+                assert len(detail["deliveries"]) == 1 and detail["deliveries"][0]["status"] == "confirmed"
+                assert detail["deliveries"][0]["simulated"]
+            else:
+                assert detail["deliveries"] == []
+                first = client.get("/api/activity", params={"objective_id": result["objective_id"],
+                    "created_after": activation, "order": "oldest", "limit": 1, "in_app_only": True}).json()
+                assert first["next_cursor"] is None
+                [item] = first["occurrences"]
+                assert item["id"] == result["id"] and item["show_in_app"] is True
+                assert item["in_app_notification_id"] and item["in_app_notification_id"] != item["id"]
             assert result["expires_at"] - result["created_at"] == 2 * 86400
             manifest = client.get("/api/activity/" + result["id"] + "/manifest")
             assert manifest.status_code == 200 and manifest.json()["id"] == result["id"]

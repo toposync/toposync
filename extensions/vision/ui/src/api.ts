@@ -7,7 +7,7 @@ import { validateVisualQualification, type VisualQualification } from "./visualQ
 export type Species = "person" | "cat" | "dog";
 export type Identity = { id: string; name: string; species: Species; references: number; occurrences: number; representative_id: string | null; portrait_selected?: boolean; favorite?: boolean };
 export type AlbumOrder = "name" | "favorites_first";
-export type GalleryData = { album?: { personal: boolean; order: AlbumOrder }; identities: Identity[]; revision: number; permissions: { curate: boolean; history: boolean } };
+export type GalleryData = { viewer_scope?: string | null; album?: { personal: boolean; order: AlbumOrder }; identities: Identity[]; revision: number; permissions: { curate: boolean; history: boolean } };
 export type Observation = { editable: boolean; id: string; has_image?: boolean; occurrence_id?: string; species?: Species; identity_id: string | null; eligible: boolean; confirmed: boolean; reference: boolean; cluster_id: string | null };
 export type Decision = { status: string; identity_id: string | null; candidate_ids: string[]; reason: string };
 export type Occurrence = { closed: boolean; identities: Identity[]; editable: boolean; id: string; species: Species; decision: Decision; observations: Observation[]; revision: number };

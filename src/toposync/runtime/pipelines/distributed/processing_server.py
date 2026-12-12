@@ -8,6 +8,7 @@ import logging
 import os
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -16,9 +17,11 @@ from pydantic import BaseModel, Field
 from starlette.responses import Response, StreamingResponse
 
 from toposync.extensions import run_extension_shutdown_callbacks
-from toposync.extensions.manager import ExtensionManager
+from toposync.extensions.manager import ExtensionManager, register_extension_services
+from toposync.runtime.config_api import install_config_error_handler
 from toposync.runtime.config_store import AppSettings, ConfigStore, Pipeline, UserDataPaths
 from toposync.runtime.event_bus import EventBus
+from toposync.runtime.extension_management import disabled_extension_ids_from_settings
 from toposync.runtime.notifications.events import EventBroadcaster
 from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.processing_diagnostics import collect_processing_server_diagnostics
@@ -37,7 +40,8 @@ from ..telemetry import (
     create_default_pipeline_telemetry_disk_checkpoint,
     create_default_pipeline_telemetry_store,
 )
-from .plan import build_distributed_graphs, required_transport_capabilities
+from .orchestrator import MANAGED_EXTENSION_SETTINGS_CAPABILITY
+from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .stream_contract import (
     PRIVATE_EVENT_MAX_BYTES, PRIVATE_REPLAY_MAX_BYTES, PRIVATE_STREAM_CAPABILITY,
     PRIVATE_STREAM_MAX_CONNECTIONS, ProcessingContinuityError,
@@ -77,10 +81,16 @@ def _env_int(name: str, default: int, *, min_value: int, max_value: int) -> int:
     return max(int(min_value), min(int(max_value), value))
 
 
+class ProcessingSettings(AppSettings):
+    # Missing on earlier origins. Only explicit values can then be updated.
+    managed_extension_ids: list[str] | None = None
+
+
 class ProcessingConfig(BaseModel):
+    required_operator_configs: dict[str, str] = Field(default_factory=dict, max_length=256)
     required_capabilities: list[str] = Field(default_factory=list, max_length=16)
     pipelines: list[Pipeline] = Field(default_factory=list)
-    settings: AppSettings | None = None
+    settings: ProcessingSettings | None = None
 
 
 class ProcessingConfigRelease(BaseModel):
@@ -211,8 +221,10 @@ class ProcessingServerRuntime:
         pipeline_telemetry_store: PipelineTelemetryStore | None = None,
         max_recent_events: int = 2500,
         max_replay_events: int = 500,
+        can_share_settings: Callable[[str], bool] | None = None,
     ) -> None:
         self._config_store = config_store
+        self._can_share_settings = can_share_settings
         self._services = services
         self._registry = operator_registry
         self._compiler = compiler
@@ -331,7 +343,19 @@ class ProcessingServerRuntime:
         parsed = ProcessingConfig.model_validate(payload)
         async with self._config_lock:
             if parsed.settings is not None:
-                await self._config_store.replace_settings(parsed.settings)
+                managed = parsed.settings.managed_extension_ids
+                origin_ids = set(parsed.settings.extensions if managed is None else managed)
+
+                def preserve_local(identifier: str) -> bool:
+                    return (
+                        identifier not in origin_ids
+                        or self._can_share_settings is None
+                        or not self._can_share_settings(identifier)
+                    )
+
+                await self._config_store.replace_settings(
+                    parsed.settings, preserve_extension_settings=preserve_local, preserve_local_core=True,
+                )
             desired = [p for p in parsed.pipelines if getattr(p, "enabled", True) is not False]
             await self._reconcile(desired)
 
@@ -618,6 +642,7 @@ class ProcessingServerRuntime:
 
 def create_processing_app() -> FastAPI:
     app = FastAPI(title="Toposync Processing Server", version="0.1.0")
+    install_config_error_handler(app)
     bus = EventBus()
     services = ServiceRegistry()
     operator_registry = OperatorRegistry()
@@ -631,6 +656,7 @@ def create_processing_app() -> FastAPI:
         operator_registry=operator_registry,
         compiler=pipeline_compiler,
         pipeline_telemetry_store=create_default_pipeline_telemetry_store(),
+        can_share_settings=lambda identifier: app.state.extensions.can_share_settings(identifier),
     )
     telemetry_checkpoint = None
 
@@ -670,7 +696,8 @@ def create_processing_app() -> FastAPI:
     async def _startup() -> None:
         nonlocal telemetry_checkpoint
         os.environ.setdefault("TOPOSYNC_ROLE", "processing")
-        await config_store.load()
+        config = await config_store.load()
+        register_extension_services(services, config_store, operator_registry)
         runtime.start()
         telemetry_checkpoint = create_default_pipeline_telemetry_disk_checkpoint(
             runtime.telemetry_store,
@@ -687,7 +714,10 @@ def create_processing_app() -> FastAPI:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to start telemetry checkpoint loop: %s", exc)
 
-        ext_manager = ExtensionManager(group="toposync.extensions")
+        ext_manager = ExtensionManager(
+            group="toposync.extensions",
+            disabled_extension_ids=disabled_extension_ids_from_settings(config.settings),
+        )
         app.state.bus = bus
         app.state.services = services
         app.state.config_store = config_store
@@ -710,6 +740,8 @@ def create_processing_app() -> FastAPI:
 
     @app.post("/api/processing/config")
     async def set_processing_config(body: ProcessingConfig) -> dict[str, Any]:
+        if required_operator_configs(body.pipelines, operator_registry) != body.required_operator_configs:
+            raise HTTPException(status_code=409, detail="Processing operator configuration is incompatible")
         required = required_transport_capabilities(body.pipelines, operator_registry)
         if "private_artifacts_v1" in required:
             required.add(PRIVATE_STREAM_CAPABILITY)
@@ -722,8 +754,12 @@ def create_processing_app() -> FastAPI:
                 raise HTTPException(
                     status_code=409, detail="Origin did not negotiate the private artifact protocol"
                 )
-        if set(body.required_capabilities) - {"private_artifacts_v1", PRIVATE_STREAM_CAPABILITY}:
+        supported = {"private_artifacts_v1", PRIVATE_STREAM_CAPABILITY, MANAGED_EXTENSION_SETTINGS_CAPABILITY}
+        if set(body.required_capabilities) - supported:
             raise HTTPException(status_code=409, detail="Unsupported transport capability")
+        managed = body.settings is not None and body.settings.managed_extension_ids is not None
+        if managed != (MANAGED_EXTENSION_SETTINGS_CAPABILITY in body.required_capabilities):
+            raise HTTPException(status_code=409, detail="Extension settings management contract is incomplete")
         await runtime.apply_config(body.model_dump(mode="json"))
         return {"ok": True, "stream_instance_id": runtime._stream_instance_id}
 
@@ -736,11 +772,10 @@ def create_processing_app() -> FastAPI:
     @app.get("/api/processing/status")
     async def get_processing_status() -> dict[str, Any]:
         status = runtime.status()
-        status["transport_capabilities"] = (
-            ["private_artifacts_v1", PRIVATE_STREAM_CAPABILITY]
-            if _processing_basic_auth() and all(_processing_basic_auth())
-            else []
-        )
+        status["operator_config_signatures"] = operator_registry.remote_config_signatures()
+        status["transport_capabilities"] = [MANAGED_EXTENSION_SETTINGS_CAPABILITY]
+        if _processing_basic_auth() and all(_processing_basic_auth()):
+            status["transport_capabilities"].extend(["private_artifacts_v1", PRIVATE_STREAM_CAPABILITY])
         timeout_s = _env_float("TOPOSYNC_PROCESSING_STATUS_DIAGNOSTICS_TIMEOUT", 3.5)
         try:
             status.update(

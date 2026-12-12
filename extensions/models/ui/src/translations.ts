@@ -1,5 +1,25 @@
+export const modelFileErrors = {
+  en: {
+    "ext.models.error.too_large": "The model and its files exceed 64 MiB. Choose a smaller model.",
+    "ext.models.error.invalid_model": "The model data is invalid. Export the model as GLB or glTF 2.0 and try again.",
+    "ext.models.error.unsafe_resource": "Use local files in the same folder as the model. Check file names and remove external links.",
+    "ext.models.error.ambiguous_name": "Two model files have the same name. Rename one and update the references before importing.",
+    "ext.models.error.missing_resource": "Select the model together with all its original buffers and textures.",
+    "ext.models.error.upload_failed": "Could not import the model. Check the files and your connection, then try again.",
+  },
+  "pt-BR": {
+    "ext.models.error.too_large": "O modelo e seus arquivos excedem 64 MiB. Escolha um modelo menor.",
+    "ext.models.error.invalid_model": "Os dados do modelo são inválidos. Exporte o modelo em GLB ou glTF 2.0 e tente novamente.",
+    "ext.models.error.unsafe_resource": "Use arquivos locais na mesma pasta do modelo. Confira os nomes e remova links externos.",
+    "ext.models.error.ambiguous_name": "Dois arquivos do modelo têm o mesmo nome. Renomeie um deles e atualize as referências antes de importar.",
+    "ext.models.error.missing_resource": "Selecione o modelo com todos os seus arquivos de dados e texturas originais.",
+    "ext.models.error.upload_failed": "Não foi possível importar o modelo. Confira os arquivos e a conexão e tente novamente.",
+  },
+};
+
 export const modelsTranslations = {
   en: {
+    ...modelFileErrors.en,
     "ext.models.prepare.title": "Check the object cutout",
     "ext.models.prepare.comparison": "Compare original image and cutout",
     "ext.models.prepare.full_image": "Show full image",
@@ -77,7 +97,7 @@ export const modelsTranslations = {
     "ext.models.editor.height_hint": "Uses your reference height to scale all dimensions. Geometry is not a measurement.",
     "ext.models.editor.invalid_height": "Enter a positive height within the supported scale range.",
     "ext.models.editor.advanced": "Orientation and scale",
-    "ext.models.error.too_large": "Selected model files exceed 64 MiB.",
+
     "ext.models.editor.play_animations": "Play model animations",
     "ext.models.editor.height": "Height",
     "ext.models.editor.height.floor": "Floor",
@@ -87,9 +107,10 @@ export const modelsTranslations = {
     "ext.models.editor.processing": "Processing preview…",
     "ext.models.editor.failed": "Failed to import model",
     "ext.models.editor.unavailable": "Model unavailable",
-    "ext.models.error.pick_entry": "Select a GLB/GLTF model or one image of an isolated object.",
+    "ext.models.error.pick_entry": "Select one GLB or glTF model with its files, or one image of an isolated object.",
   },
   "pt-BR": {
+    ...modelFileErrors["pt-BR"],
     "ext.models.prepare.title": "Confira o recorte do objeto",
     "ext.models.prepare.comparison": "Comparar imagem original e recorte",
     "ext.models.prepare.full_image": "Ver imagem inteira",
@@ -167,7 +188,7 @@ export const modelsTranslations = {
     "ext.models.editor.height_hint": "Usa sua altura de referência para ajustar todas as dimensões. A geometria não é uma medição.",
     "ext.models.editor.invalid_height": "Informe uma altura positiva dentro do intervalo de escala permitido.",
     "ext.models.editor.advanced": "Orientação e escala",
-    "ext.models.error.too_large": "Os arquivos selecionados excedem 64 MiB.",
+
     "ext.models.editor.play_animations": "Reproduzir animações do modelo",
     "ext.models.editor.height": "Altura",
     "ext.models.editor.height.floor": "Chão",
@@ -177,6 +198,6 @@ export const modelsTranslations = {
     "ext.models.editor.processing": "Processando prévia...",
     "ext.models.editor.failed": "Falha ao importar modelo",
     "ext.models.editor.unavailable": "Modelo indisponível",
-    "ext.models.error.pick_entry": "Selecione um modelo GLB/GLTF ou uma imagem de um objeto isolado.",
+    "ext.models.error.pick_entry": "Selecione um único modelo GLB ou glTF com seus arquivos ou uma imagem de um objeto isolado.",
   },
 } as const;

@@ -8,16 +8,11 @@ from urllib import parse as urllib_parse
 from ..api.models import (
     EXTENSION_ID,
     StreamingCameraIngestResolveResponse,
-    StreamingExtensionSettings,
-    list_engine_paths_for_host,
-    list_path_read_auth_for_host,
     normalize_server_id,
-    normalize_streaming_settings,
+    parse_streaming_settings,
 )
+from .application import StreamingApplication, StreamingPlan
 from .camera_ingest import (
-    build_camera_ingest_definitions,
-    build_camera_ingest_path_auth,
-    build_camera_ingest_path_configs,
     camera_source_credentials,
     camera_source_key,
     camera_source_rtsp_url,
@@ -27,10 +22,32 @@ from .camera_ingest import (
 from .engine_manager import MediaMtxEngineManager
 from .http_client import request_json
 from .ingest_auth import CameraIngestCredentialStore, REDACTED_PASSWORD
-from .mediamtx_config import MediaMTXPathAuth
 
 
 INTERNAL_CAMERA_INGEST_RESOLVE_PATH = "/api/streams/internal/camera-ingest/resolve"
+
+
+INGEST_BLOCKERS = {
+    "streaming_engine_disabled": "Streaming engine is disabled on the selected ingest centralizer.",
+    "camera_ingest_disabled": "Camera ingest is disabled in streaming settings.",
+}
+
+
+def ingest_blocker(settings, mode):
+    if mode != "direct":
+        if not settings.engine.enabled:
+            return "streaming_engine_disabled"
+        if not settings.camera_ingest.enabled:
+            return "camera_ingest_disabled"
+    return None
+
+
+def configured_ingest_blocker(*, configuration, camera_id, source_id):
+    context = resolve_camera_ingest_context(app_settings=configuration.settings, camera_id=camera_id, source_id=source_id)
+    if context is None:
+        return "source_unavailable"
+    settings = parse_streaming_settings(configuration.settings.extensions.get(EXTENSION_ID))
+    return ingest_blocker(settings, context[2].mode)
 
 
 class CameraIngestResolver:
@@ -41,6 +58,7 @@ class CameraIngestResolver:
         engine_manager: MediaMtxEngineManager,
         credential_store: CameraIngestCredentialStore,
         host_server_id: str,
+        application: StreamingApplication | None = None,
         logger: logging.Logger | None = None,
         core_base_url: str = "",
         bearer_token: str = "",
@@ -49,6 +67,12 @@ class CameraIngestResolver:
         timeout_s: float = 6.0,
     ) -> None:
         self._config_store = config_store
+        self._application = application or StreamingApplication(
+            config_store=config_store,
+            engine_manager=engine_manager,
+            credential_store=credential_store,
+            host_server_id=host_server_id,
+        )
         self._engine_manager = engine_manager
         self._credential_store = credential_store
         self._host_server_id = normalize_server_id(host_server_id, fallback="local")
@@ -83,11 +107,9 @@ class CameraIngestResolver:
                 blocking_errors=["camera_id is required."],
             )
 
-        app_settings = await self._config_store.get_settings()
-        raw_streaming = app_settings.extensions.get(EXTENSION_ID, None)
-        streaming_settings = StreamingExtensionSettings.model_validate(
-            normalize_streaming_settings(raw_streaming)
-        )
+        plan = await self._application.plan()
+        app_settings = plan.source
+        streaming_settings = plan.settings
         context = resolve_camera_ingest_context(
             app_settings=app_settings,
             camera_id=cid,
@@ -127,23 +149,12 @@ class CameraIngestResolver:
                 warnings=warnings,
             )
 
-        if not streaming_settings.engine.enabled:
+        blocker = ingest_blocker(streaming_settings, mode)
+        if blocker:
             return StreamingCameraIngestResolveResponse(
-                camera_id=cid,
-                source_id=resolved_source_id,
-                mode=mode,  # type: ignore[arg-type]
-                centralizer_server_id=target_server_id,
-                warnings=warnings,
-                blocking_errors=["Streaming engine is disabled on the selected ingest centralizer."],
-            )
-        if not streaming_settings.camera_ingest.enabled:
-            return StreamingCameraIngestResolveResponse(
-                camera_id=cid,
-                source_id=resolved_source_id,
-                mode=mode,  # type: ignore[arg-type]
-                centralizer_server_id=target_server_id,
-                warnings=warnings,
-                blocking_errors=["Camera ingest is disabled in streaming settings."],
+                camera_id=cid, source_id=resolved_source_id, mode=mode,
+                centralizer_server_id=target_server_id, warnings=warnings,
+                blocking_errors=[INGEST_BLOCKERS[blocker]],
             )
 
         if target_server_id != current_server_id:
@@ -157,8 +168,7 @@ class CameraIngestResolver:
             )
 
         return await self._resolve_local_ingest(
-            app_settings=app_settings,
-            settings=streaming_settings,
+            plan=plan,
             camera_id=cid,
             source_id=resolved_source_id,
             mode=mode,
@@ -199,8 +209,7 @@ class CameraIngestResolver:
     async def _resolve_local_ingest(
         self,
         *,
-        app_settings: Any,
-        settings: StreamingExtensionSettings,
+        plan: StreamingPlan,
         camera_id: str,
         source_id: str,
         mode: str,
@@ -209,12 +218,8 @@ class CameraIngestResolver:
         request_host: str,
         warnings: list[str],
     ) -> StreamingCameraIngestResolveResponse:
-        ingest_by_id = build_camera_ingest_definitions(
-            app_settings=app_settings,
-            ingest_settings=settings.camera_ingest,
-            host_server_id=centralizer_server_id,
-        )
-        ingest = ingest_by_id.get(camera_source_key(camera_id, source_id))
+        settings = plan.settings
+        ingest = plan.ingest.get(camera_source_key(camera_id, source_id))
         if ingest is None:
             return StreamingCameraIngestResolveResponse(
                 camera_id=camera_id,
@@ -225,28 +230,20 @@ class CameraIngestResolver:
                 blocking_errors=["Camera ingest path is unavailable for the configured policy."],
             )
 
-        credentials = self._credential_store.load_or_create()
-        path_auth: dict[str, tuple[str, str] | MediaMTXPathAuth] = dict(
-            list_path_read_auth_for_host(settings, host_server_id=centralizer_server_id)
-        )
-        path_auth.update(
-            build_camera_ingest_path_auth(
-                ingest_by_id,
-                credentials=credentials,
-                ingest_settings=settings.camera_ingest,
+        result = await self._application.apply()
+        status = await self._engine_manager.get_status() if result.application_state == "applied" else None
+        if status is None or not status.running or await self._application.plan() != plan:
+            return StreamingCameraIngestResolveResponse(
+                camera_id=camera_id,
+                source_id=source_id,
+                mode=mode,  # type: ignore[arg-type]
+                centralizer_server_id=centralizer_server_id,
+                warnings=warnings,
+                blocking_errors=["Camera ingest is not confirmed by the streaming engine."],
             )
-        )
-        path_configs = build_camera_ingest_path_configs(ingest_by_id)
-        engine_paths = list_engine_paths_for_host(settings, host_server_id=centralizer_server_id)
-        engine_paths.extend([item.path_slug for item in ingest_by_id.values()])
-        await self._engine_manager.ensure_running(
-            settings.engine,
-            engine_paths=engine_paths,
-            path_auth=path_auth,
-            path_configs=path_configs,
-        )
-        status = await self._engine_manager.get_status()
-        rtsp_port = int(status.ports.rtsp if status.running else settings.engine.preferred_ports.rtsp)
+
+        credentials = self._credential_store.load_or_create()
+        rtsp_port = int(status.ports.rtsp)
 
         if consumer_server_id == centralizer_server_id:
             url = await self._engine_manager.get_read_url_for_path(ingest.path_slug, host="127.0.0.1")

@@ -19,13 +19,38 @@ export type ActivityImage = ActivityEvidence & {
   selection_gap?: boolean;
 };
 export type ActivityImagePage = { images: ActivityImage[]; next_cursor: number | null };
+export type ActivityNotice = {
+  id: string; objective_id: string; title: string; created_at: number; expires_at: number;
+  status: "OPEN" | "UPDATE" | "CLOSE"; show_in_app?: boolean; in_app_notification_id: string | null;
+  observation_state?: "observing" | "interrupted";
+};
+type NoticePage = { occurrences: ActivityNotice[]; next_cursor: string | null };
+type NoticeQuery = { since: number; before?: never } | { since?: never; before?: string };
+
+export function listActivityNotices(objectiveId: string, query: NoticeQuery, signal: AbortSignal): Promise<NoticePage> {
+  const params = new URLSearchParams({ objective_id: objectiveId, in_app_only: "true" });
+  if (query.since !== undefined) {
+    params.set("created_after", String(query.since));
+    params.set("order", "oldest");
+    params.set("limit", "1");
+  } else {
+    params.set("limit", "20");
+    if (query.before) params.set("before", query.before);
+  }
+  return requestJson(resolveToposyncUrl(`/api/activity?${params}`), { signal, cache: "no-store" }, "Activity history unavailable");
+}
+
+export function matchesActivityNotice(item: ActivityNotice, objectiveId: string, since = 0): boolean {
+  return item.objective_id === objectiveId && item.show_in_app === true &&
+    item.created_at >= since && /^[a-f0-9]{64}$/.test(item.id);
+}
 export function getActivityImages(identifier: string, after: number, signal: AbortSignal): Promise<ActivityImagePage> {
   return requestJson(activityUrl(identifier, `/images?after=${after}&limit=60`), { signal, cache: "no-store" }, "Images unavailable");
 }
 export type ActivityDetail = {
   occurrence: {
     id: string; title: string; revision: number; status: "OPEN" | "UPDATE" | "CLOSE";
-    started_at: number; ended_at: number | null; last_observed_at: number;
+    started_at: number; created_at: number; ended_at: number | null; last_observed_at: number;
     duration_seconds: number | null; duration_status: string; clock_domain: string;
     observation_state?: "observing" | "interrupted";
     close_reason: string | null; expires_at: number; enrichment_allowed: boolean;
@@ -55,8 +80,16 @@ export function activityIdentifier(notification: Notification): string | null {
 export function activityUrl(identifier: string, suffix = ""): string {
   return resolveToposyncUrl(`/api/activity/${encodeURIComponent(identifier)}${suffix}`);
 }
-export function getActivity(identifier: string, signal: AbortSignal): Promise<ActivityDetail> {
-  return requestJson(activityUrl(identifier), { signal, cache: "no-store" }, "Activity unavailable");
+export async function getActivity(identifier: string, signal: AbortSignal): Promise<ActivityDetail> {
+  // A live event can advance between the two authorization checks on a read.
+  // Fetch a fresh, fully authorized snapshot. Never retry writes or access failures.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await requestJson<ActivityDetail>(activityUrl(identifier), { signal, cache: "no-store" }, "Activity unavailable");
+    } catch (error) {
+      if (signal.aborted || activityError(error) !== "changed" || attempt >= 2) throw error;
+    }
+  }
 }
 export function changeActivity(identifier: string, revision: number, action: "delete" | "revoke", signal: AbortSignal): Promise<unknown> {
   return requestJson(activityUrl(identifier, action === "revoke" ? "/revoke-enrichment" : ""), {
@@ -64,8 +97,12 @@ export function changeActivity(identifier: string, revision: number, action: "de
     headers: { "content-type": "application/json" }, body: JSON.stringify({ expected_revision: revision }),
   }, "Activity change unavailable");
 }
-export function activityError(error: unknown): "expired" | "unavailable" | "changed" | "failed" {
+export function activityError(error: unknown): "expired" | "deleted" | "timeExpired" | "unavailable" | "changed" | "failed" {
   const status = error && typeof error === "object" && "status" in error ? error.status : null;
+  if (status === 410 && error && typeof error === "object" && "message" in error) {
+    if (error.message === "deleted") return "deleted";
+    if (error.message === "expired") return "timeExpired";
+  }
   return status === 410 ? "expired" : status === 401 || status === 403 || status === 404 ? "unavailable" : status === 409 ? "changed" : "failed";
 }
 export function participantEvidence(document: ActivityDetail["occurrence"], participant: string): Array<[string, ActivityEvidence]> {

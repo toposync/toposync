@@ -301,6 +301,8 @@ def test_extension_manager_skips_setup_when_required_extension_setup_fails(
     )
 
     assert setup_calls == ["com.test.base"]
+    assert manager.public_extensions() == []
+    assert manager.get("com.test.base") is manager.get("com.test.dependent") is None
     assert any(
         item["extension_id"] == "com.test.dependent"
         and item["code"] == "required_extension_setup_failed"
@@ -339,6 +341,8 @@ def test_extension_manager_reports_setup_dependency_cycles(
     )
 
     assert setup_calls == []
+    assert manager.public_extensions() == []
+    assert manager.get("com.test.first") is manager.get("com.test.second") is None
     cycle_diagnostics = [
         item for item in manager.public_diagnostics() if item["code"] == "setup_dependency_cycle"
     ]
@@ -582,3 +586,251 @@ def test_extension_manager_reports_incompatible_extensions_in_diagnostics(
         item["extension_id"] == "com.test.future" and item["code"] == "incompatible_extension"
         for item in diagnostics
     )
+
+
+def test_failed_setup_never_publishes_resources_or_rolls_back_its_peer(monkeypatch, tmp_path):
+    from fastapi import APIRouter
+    from fastapi.testclient import TestClient
+
+    from toposync.extensions import register_extension_shutdown_callback, run_extension_shutdown_callbacks
+    from toposync.runtime.config_store import ConfigStore, UserDataPaths
+    from toposync.runtime.pipelines import OperatorRegistry
+
+    app, bus, services = FastAPI(), EventBus(), ServiceRegistry()
+    store = ConfigStore(paths=UserDataPaths(tmp_path, tmp_path / "config.json", tmp_path / "files"))
+    registry = OperatorRegistry()
+    app.state.config_store = store
+    app.state.pipeline_operator_registry = registry
+    services.register("pipelines.register_operator", registry.register_operator)
+    services.register("existing", lambda: "original")
+    closed, events, calls = [], [], []
+    entered, release = asyncio.Event(), asyncio.Event()
+    both_registered = asyncio.Barrier(2)
+    (tmp_path / "remote.js").write_text("ok")
+
+    def fixture(label):
+        class Plugin:
+            def manifest(self):
+                return ExtensionManifest(
+                    id=f"com.test.{label}", name=label, version="1", api_prefixes=[f"/api/{label}"],
+                    private_settings=label == "broken",
+                )
+
+            def static_root(self):
+                return tmp_path
+
+            async def setup(self, app, *, bus, services):
+                router = APIRouter()
+
+                @router.get(f"/api/{label}")
+                async def read():
+                    return {"value": getattr(app.state, label), "later": app.state.later}
+
+                app.include_router(router)
+                setattr(app.state, label, label)
+                register_extension_shutdown_callback(app, lambda: closed.append(label))
+                bus.on("tick", lambda *args: events.append(label))
+                bus.set_default_handler(label, lambda _: label)
+                services.register(f"{label}.get", lambda: label)
+                await services.call("pipelines.register_operator", operator_id=f"{label}.op")
+                store.register_extension_settings_patch_filter(label, lambda *args: {"owner": label})
+                assert await services.call(f"{label}.get") == label
+                assert registry.get(f"{label}.op")
+                await both_registered.wait()
+                entered.set()
+                await release.wait()
+                if label == "broken":
+                    raise RuntimeError("private fault marker")
+
+        return Plugin
+
+    child = _make_plugin(
+        {"id": "com.test.child", "name": "Child", "version": "1", "requires_extensions": ["com.test.broken"]},
+        calls,
+    )
+    entries = [
+        _FakeEntryPoint("broken", fixture("broken")),
+        _FakeEntryPoint("healthy", fixture("healthy")),
+        _FakeEntryPoint("child", child),
+    ]
+    monkeypatch.setattr(ext_manager_mod, "_iter_entry_points", lambda _: entries)
+    manager = ExtensionManager(group="test")
+
+    async def run():
+        load = asyncio.create_task(manager.load(app=app, bus=bus, services=services))
+        await asyncio.wait_for(entered.wait(), 3)
+        try:
+            assert manager.public_extensions() == []
+            assert manager.get("com.test.broken") is None
+            assert services.list_ids() == ["existing", "pipelines.register_operator"]
+            assert not registry.list_operators()
+            assert not hasattr(app.state, "healthy")
+            assert not any(r.path.startswith("/api/") for r in app.routes)
+            await bus.emit("tick", None)
+            assert not events
+        finally:
+            release.set()
+            await asyncio.wait_for(load, 3)
+
+        assert closed == ["broken"]
+        assert calls == []
+        assert [item["id"] for item in manager.public_extensions()] == ["com.test.healthy"]
+        assert [route.prefix for route in manager.auth_routes()] == ["/api/healthy"]
+        assert manager.settings_are_private("com.test.broken")
+        assert manager.get("com.test.broken") is manager.get("com.test.child") is None
+        assert manager.is_ready("com.test.healthy")
+        assert manager.shareable_extension_ids() == {"com.test.healthy"}
+        assert await manager.get("com.test.healthy").read_static_asset("remote.js") == b"ok"
+        assert not hasattr(app.state, "broken")
+        assert await services.call("existing") == "original"
+        assert services.list_ids() == ["existing", "healthy.get", "pipelines.register_operator"]
+        assert registry.get("broken.op") is None and registry.get("healthy.op")
+        assert (await bus.emit("broken", None)).result is None
+        assert (await bus.emit("healthy", None)).result == "healthy"
+        await bus.emit("tick", None)
+        assert events == ["healthy"]
+        assert await store.patch_extension_settings("broken", {"x": 1}) == {"x": 1}
+        assert await store.patch_extension_settings("healthy", {"x": 1}) == {"owner": "healthy"}
+        assert "private fault marker" not in str(manager.public_diagnostics())
+        app.state.later = "after registration"
+        with TestClient(app) as client:
+            assert client.get("/api/broken").status_code == 404
+            assert client.get("/api/healthy").json() == {"value": "healthy", "later": "after registration"}
+        await run_extension_shutdown_callbacks(app)
+        await run_extension_shutdown_callbacks(app)
+        assert closed == ["broken", "healthy"]
+
+    asyncio.run(run())
+
+
+def test_service_collision_keeps_original_binding_and_discards_other_registrations(monkeypatch):
+    app, bus, services = FastAPI(), EventBus(), ServiceRegistry()
+    services.register("original", lambda: 7)
+    plugin = _make_plugin({"id": "com.test.collision", "name": "Collision", "version": "1"}, [])
+
+    async def setup(self, app, *, bus, services):
+        services.register("staged", lambda: 0)
+        services.register("original", lambda: 8)
+
+    plugin.setup = setup
+    entries = [_FakeEntryPoint("collision", plugin)]
+    monkeypatch.setattr(ext_manager_mod, "_iter_entry_points", lambda _: entries)
+    manager = ExtensionManager(group="test")
+    asyncio.run(manager.load(app=app, bus=bus, services=services))
+    assert asyncio.run(services.call("original")) == 7
+    assert services.list_ids() == ["original"]
+    assert not manager.is_ready("com.test.collision")
+    assert any(d["code"] == "setup_failed" for d in manager.public_diagnostics())
+
+
+@pytest.mark.parametrize("failure", ["event", "handlers", "routes", "state", "late_callback"])
+def test_invalid_setup_does_not_publish_or_stop_another_owner(monkeypatch, failure):
+    from toposync.extensions import register_extension_shutdown_callback
+    from toposync.extensions.base import run_extension_shutdown_callbacks
+
+    app, bus, services = FastAPI(), EventBus(), ServiceRegistry()
+    fired, closed = [], []
+    app.state.shared = "original"
+    register_extension_shutdown_callback(app, lambda: closed.append("original"))
+    bus.on("tick", lambda *args: fired.append("original"))
+    plugin = _make_plugin({"id": "com.test.invalid", "name": "Invalid", "version": "1"}, [])
+
+    async def setup(self, app, *, bus, services):
+        app.get("/new")(lambda: "unpublished")
+        register_extension_shutdown_callback(app, lambda: closed.append("invalid"))
+        services.register("staged", lambda: None)
+        app.state.staged = True
+        if failure == "event":
+            bus.on("tick", lambda *args: fired.append("invalid"), priority="invalid")
+        elif failure == "handlers":
+            app.add_exception_handler(RuntimeError, lambda *args: None)
+        elif failure == "routes":
+            app.get("/docs")(lambda: None)
+        elif failure == "state":
+            app.state.shared = "changed"
+        elif failure == "late_callback":
+            register_extension_shutdown_callback(app, None)
+
+    plugin.setup = setup
+    monkeypatch.setattr(ext_manager_mod, "_iter_entry_points", lambda _: [_FakeEntryPoint("invalid", plugin)])
+
+    async def run():
+        manager = ExtensionManager(group="test")
+        await manager.load(app=app, bus=bus, services=services)
+        await manager.load(app=app, bus=bus, services=services)
+        assert closed == ["invalid"]
+        assert manager.public_extensions() == []
+        assert services.list_ids() == []
+        assert not hasattr(app.state, "staged") and app.state.shared == "original"
+        assert not any(r.path == "/new" for r in app.routes)
+        assert RuntimeError not in app.exception_handlers
+        await bus.emit("tick", None)
+        assert fired == ["original"]
+        await run_extension_shutdown_callbacks(app)
+        assert closed == ["invalid", "original"]
+
+    asyncio.run(run())
+
+
+def test_discovery_survives_malformed_manifest_and_unreadable_assets(monkeypatch):
+    class Invalid:
+        def manifest(self):
+            return None
+
+    class BrokenPath:
+        def joinpath(self, path):
+            raise OSError("private error")
+
+    calls = []
+    plugin = _make_plugin({
+        "id": "com.test.assets", "name": "Assets", "version": "1",
+        "frontend": {"remote_entry": "remote.js", "scope": "test", "module": "./activate"},
+    }, calls)
+    plugin.static_root = lambda self: BrokenPath()
+    healthy = _make_plugin({"id": "com.test.good", "name": "Good", "version": "1"}, calls)
+    manager = _load_manager(
+        entry_points=[_FakeEntryPoint("bad", Invalid), _FakeEntryPoint("assets", plugin),
+                      _FakeEntryPoint("good", healthy)],
+        monkeypatch=monkeypatch,
+    )
+    assert sorted(calls) == ["com.test.assets", "com.test.good"]
+    assert {d["code"] for d in manager.public_diagnostics()} == {"manifest_read_failed", "static_root_failed"}
+    assert "private error" not in str(manager.public_diagnostics())
+    assert asyncio.run(manager.get("com.test.assets").read_static_asset("remote.js")) is None
+    assert manager.is_ready("com.test.good")
+
+
+def test_failed_or_cancelled_setup_cannot_register_from_an_inherited_task():
+    from toposync.extensions import register_extension_shutdown_callback
+    from toposync.extensions.setup import extension_setup
+
+    async def run():
+        app, services = FastAPI(), ServiceRegistry()
+        closed = []
+        ready, release = asyncio.Event(), asyncio.Event()
+
+        async def late():
+            await release.wait()
+            services.register("late", lambda: None)
+
+        async def setup():
+            async with extension_setup(app, "owner") as scoped:
+                register_extension_shutdown_callback(scoped, lambda: closed.append("owner"))
+                services.register("early", lambda: None)
+                tasks.append(asyncio.create_task(late()))
+                ready.set()
+                await release.wait()
+
+        tasks = []
+        task = asyncio.create_task(setup())
+        await asyncio.wait_for(ready.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        with pytest.raises(RuntimeError, match="closed"):
+            await tasks[0]
+        assert closed == ["owner"]
+        assert not services.list_ids()
+
+    asyncio.run(run())

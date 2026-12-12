@@ -1,0 +1,45 @@
+---
+title: Your first notification
+description: "Use Automatic to find people in a marked area, get a notification in Toposync and reopen the saved image."
+sidebar_position: 6.5
+---
+
+# Your first notification {/* #first-notification */}
+
+Say you want to know when someone enters the **Garage**. In Toposync, an **activity** describes what to watch for, where and when. **Automatic** runs it even after you close the page, provided Toposync is running and the camera is connected.
+
+Start with a [camera mapped to the Garage](../cameras/camera-mapping.mdx#first-area). Keep the area in view. The detector analyzes the whole camera picture. The boundary you drew determines which people trigger a notification.
+
+## Choose what to save {/* #choose-what-to-save */}
+
+1. Continue from the mapped area to **Automatic**. If you start in **Settings → Automatic**, choose **Add activity**. To change a saved activity, edit it instead of adding a second one.
+2. Check that the activity is for people in the **Garage** and uses the camera you tested. If the entire camera view is selected, change the place to the area on your floor plan. For a first test, let it run whenever the activity is on.
+3. The guide already selects **Show in Toposync notifications**. Confirm that destination if you used **Add activity**. The notification stays inside Toposync. No message goes to your phone. **Record only** leaves the event out of the notification list.
+4. For a photo, choose **Save images with this notification**. With the initial settings, Toposync keeps cropped pictures of the person on this computer for up to 24 hours. They expire sooner if the event expires first. Choose **Text only** in the guide to skip photos.
+5. Select **Review activity**. Check the area, camera, schedule, destination and image retention time.
+
+## Prepare detection and start {/* #prepare-and-start */}
+
+Toposync chooses a detector to find people in the picture. If it's already available, skip the download. If you're asked to prepare it locally, choose **Prepare detection on this computer**. Check the file size, terms and destination. Authorize the download if you agree, leave Toposync running and wait for the activity review to confirm that detection is ready.
+
+Choose **Save and start observing**. If Automatic was paused, check which other activities would resume before agreeing. To postpone installation or activation, choose **Save for later**. Return to the saved activity in **Automatic** when ready.
+
+## Test the notification {/* #test-the-notification */}
+
+1. Wait for the activity to receive camera images. While staying in view, walk outside the marked area first. Check that this activity stays quiet.
+2. Walk into the Garage and stay there for a few seconds. Select **Open notification** on the activity. This route also works if a priority filter hides the notification in the main list.
+3. Check the place and time. If you chose photos, wait for the picture to finish saving and check that it shows the right event.
+4. Leave the area. After the event ends, return to the activity and choose **View notifications for Garage**. Find the same time and open the event again while it's still available.
+
+To try another passage, leave the area, wait for the last event to end and choose **Test notifications for Garage** when the option appears.
+
+Use **Pause activity** to stop new notifications from that activity. Existing images keep their original expiry time. **Resume activity** starts it again when Automatic is on.
+
+## If something is missing {/* #if-something-is-missing */}
+
+| What you see | What to check |
+| --- | --- |
+| An extension is unavailable | [Check extensions in Automatic](../user-guide/interface-overview.mdx#automatic-extension-check) before creating another activity. |
+| Waiting for an image | [Check the live picture](add-your-first-camera.mdx#first-validation) from the camera used by this activity. Make sure both Automatic and the activity are running. |
+| No notification, or one from the sidewalk | Confirm that the detector is ready and the activity uses the intended area. [Check another floor point](../cameras/camera-mapping.mdx#first-area), especially near the boundary. |
+| A notification without a photo | Check whether saving was enabled before the event. If the picture is still being saved, wait. If it has expired, try a new passage after checking the retention time. |

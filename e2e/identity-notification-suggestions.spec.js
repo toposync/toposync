@@ -394,3 +394,54 @@ test("a new notification retries a missing recognition once, including across fo
   await page.clock.fastForward(5000);
   expect(reads).toBe(4);
 });
+
+test("a group identification teaches only the chosen member photo, even when the save response is lost", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  const members = ["first", "second"].map(id => ({ recognition_occurrence_id: id, category: "cat" }));
+  const notification = { id: "teach-one", type: "pipelines.event", title: "Dois gatos no jardim", priority: "high",
+    payload: { data: { subject: { type: "group_event", members } } } };
+  const profile = { id: "mimi", species: "cat", name: "Mimi", references: 1, occurrences: 1 };
+  const writes = [];
+  await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [notification], next_cursor: null } }));
+  await page.route("**/api/notifications/teach-one", route => route.fulfill({ json: notification }));
+  await page.route("**/api/vision/identities", route => route.fulfill({ json: {
+    identities: writes.length ? [profile] : [], revision: 1 + writes.length, permissions: { curate: true },
+  } }));
+  await page.route("**/api/vision/identities/occurrences/*", route => {
+    const id = new URL(route.request().url()).pathname.split("/").pop();
+    const named = id === "second" && writes.length > 0;
+    return route.fulfill({ json: { id, closed: true, species: "cat", revision: 1 + writes.length, editable: true,
+      identities: named ? [profile] : [], decision: { status: named ? "recognized" : "unknown", reason: named ? "confirmed_photos" : "identity_conflict", candidate_ids: [], identity_id: named ? profile.id : null },
+      observations: [1, 2].map(index => ({ id: id + index, has_image: true, editable: true, eligible: true, reference: named && index === 2, confirmed: named && index === 2 })) } });
+  });
+  await page.route("**/api/vision/identities/observations/*/image", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>',
+  }));
+  await page.route("**/api/vision/identities/curation", route => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503 });
+  });
+  await page.goto("/#/main?notification=teach-one");
+  const card = page.getByRole("button", { name: /Dois gatos no jardim/ }).first();
+  await showNotificationCard(card, page.locator(".notificationsToggleButton:visible"));
+  await card.click();
+  const dialog = page.getByRole("dialog");
+  if (!await dialog.isVisible()) await page.getByRole("button", { name: /detalhes da notifica/i }).click();
+  const group = dialog.getByRole("region", { name: "Pessoas e pets nesta visita" });
+  await group.locator(".identityGrid").first().locator(":scope > .identityTile").nth(1).click();
+  await group.getByRole("button", { name: "Identificar", exact: true }).click();
+  const form = group.locator("form");
+  await form.getByRole("checkbox", { name: "Selecionar foto 2", exact: true }).check();
+  await form.getByRole("textbox", { name: "Nome", exact: true }).fill("Mimi");
+  const teach = form.getByRole("checkbox", { name: "Usar esta foto para reconhecer Mimi nas próximas visitas" });
+  await expect(teach).not.toBeChecked();
+  await teach.check();
+  const save = form.getByRole("button", { name: "Salvar", exact: true });
+  await save.click();
+  await expect(form.getByRole("alert")).toContainText("Não foi possível confirmar");
+  await expect(save).toBeDisabled();
+  await form.getByRole("alert").getByRole("button").click();
+  await expect(group.getByRole("heading", { name: "Mimi", exact: true })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0].values).toMatchObject({ name: "Mimi", observation_ids: ["second2"], reference_observation_ids: ["second2"] });
+});

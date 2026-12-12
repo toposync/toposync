@@ -576,6 +576,7 @@ export type OnvifStreamUriResponse = {
 
 export type OnvifDiscoverRequest = {
   timeout_ms?: number;
+  max_rounds?: number;
   force?: boolean;
   exclude_known?: boolean;
 };
@@ -593,6 +594,8 @@ export type OnvifDiscoverResponse = {
   scanned_at_unix: number;
   duration_ms: number;
   cached: boolean;
+  discovery_issue?: "access_denied" | "network_error" | "no_targets" | "partial" | null;
+  only_known?: boolean;
   targets?: string[];
   warnings?: string[];
   devices: OnvifDiscoveredDeviceInfo[];
@@ -761,7 +764,20 @@ export type CameraSourcePanoramaTelemetry = {
   stop_accepted_seconds?: number | null;
 };
 
+export type PanoramaPreparation = {
+  decision: "scan" | "confirm" | "photo" | "wait";
+  revision?: string;
+  binding?: string;
+  reason?: string;
+  unknown_fields?: ("auto_tracking" | "automatic_return" | "patrol")[];
+  temporary_return_needed?: boolean;
+};
+
 export type CameraSourcePanoramaJob = {
+  result_kind?: "none" | "photo" | "panorama" | "partial_panorama";
+  movement_attempted?: boolean;
+  can_save_initial?: boolean;
+  fallback_reason?: string;
   recognize_presets?: boolean;
   preset_recognition?: {
     status: "pending" | "deferred" | "not_applicable" | "starting" | "running" | "queued" | "completed" | "partial" | "failed" | "interrupted" | "recovery_required" | "skipped" | "unavailable";
@@ -833,6 +849,7 @@ export type CameraSourcePanoramaJob = {
 };
 
 export type CameraSourcePanorama = {
+  preparation_version?: number;
   capture_modes?: { single_frame: boolean; scan: boolean };
   camera_id: string;
   source_id: string;

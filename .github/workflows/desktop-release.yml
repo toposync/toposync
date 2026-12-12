@@ -1,0 +1,107 @@
+name: Desktop candidates
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*','desktop-preview-*']
+permissions:
+  contents: read
+jobs:
+  common:
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.choose.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: choose
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/desktop-v* ]]; then
+            echo "channel=Desktop" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=Preview" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - if: steps.choose.outputs.channel == 'Preview'
+        run: |
+          python -m pip install uv==0.7.9 tomlkit==0.15.3 packaging
+          python desktop/install/preview.py "$RUNNER_TEMP/common"
+      - if: steps.choose.outputs.channel == 'Preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-wheels
+          path: ${{ runner.temp }}/common/
+  candidate:
+    needs: common
+    env:
+      CHANNEL: ${{ needs.common.outputs.channel }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, platform: windows}
+          - {os: macos-15, platform: mac}
+          - {os: ubuntu-24.04, platform: linux}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: env.CHANNEL == 'Preview'
+        uses: actions/download-artifact@v4
+        with:
+          name: portable-wheels
+          path: ${{ runner.temp }}/common
+      - run: |
+          args=()
+          if [[ "$CHANNEL" == Preview ]]; then args=("$RUNNER_TEMP/common"); fi
+          python -m pip install uv==0.7.9 pillow==11.3.0
+          python desktop/install/build.py ${{ matrix.platform }} "$RUNNER_TEMP/payload" "${args[@]}"
+          python desktop/install/finish.py "$RUNNER_TEMP/payload" "${args[@]}"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis -y
+          $exe = "$env:RUNNER_TEMP\Toposync-$env:CHANNEL.exe"
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DEXPECTED_CHANNEL=$env:CHANNEL" "/DPAYLOAD=$env:RUNNER_TEMP\payload" "/DOUTPUT=$exe" desktop/install/windows.nsi
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Start-Process $exe /S -PassThru -Wait).ExitCode) { exit 1 }
+          $python = (Get-ChildItem "$env:LOCALAPPDATA\Programs\Toposync$env:CHANNEL\*\python\python.exe").FullName
+          & $python -I -B desktop/tests/roundtrip.py
+          if ($LASTEXITCODE) { exit 1 }
+          & $python -I -B desktop/tests/instance.py
+          if ($LASTEXITCODE) { exit 1 }
+          if ($env:CHANNEL -eq "Preview") {
+            $stable = Join-Path $env:RUNNER_TEMP 'stable'
+            python desktop/install/build.py windows $stable
+            if ($LASTEXITCODE) { exit 1 }
+            python desktop/install/finish.py $stable
+            if ($LASTEXITCODE) { exit 1 }
+            & $python -I -B desktop/tests/channels.py "$stable\python\python.exe"
+          }
+          exit $LASTEXITCODE
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxkbcommon-x11-0
+      - if: runner.os != 'Windows'
+        run: |
+          base="$HOME/.local/opt/toposync-$(echo "$CHANNEL" | tr '[:upper:]' '[:lower:]')"
+          installer="$RUNNER_TEMP/Toposync-$CHANNEL-${{ matrix.platform }}.sh"
+          python desktop/install/pack.py ${{ matrix.platform }} "$RUNNER_TEMP/payload" "$installer"
+          sh "$installer" --no-open
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/roundtrip.py
+          "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/instance.py
+          "$base"/current/remove
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internal-unsigned-${{ matrix.platform }}
+          path: ${{ runner.temp }}/Toposync-*
+          if-no-files-found: error

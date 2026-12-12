@@ -5371,3 +5371,96 @@ def test_correction_plan_rejects_direction_with_inconsistent_sign():
     navigator.direction_responses = {("pan", 1): (.12, np.array([.03, 0.]))}
     with pytest.raises(PanoramaCaptureError, match="visual_control_resolution_unverified"):
         navigator._correction_plan(["pan"], np.array([.11, 0.]), False)
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_regional_return_uses_fine_speed_on_near_reversal(monkeypatch, direction):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    scanner, frame, state, calls = _initial_fine_return_plant(monkeypatch, (direction * 23.9, 0.))
+    scanner.checkpoint["acquisition_policy"] = {"version": 4}
+    original = scanner._pulse
+
+    async def overshoot(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if len(calls) == 1:
+            state[0] = -direction * 3.8
+        return result
+
+    async def probe_direction(*_):
+        return direction
+
+    scanner._pulse = overshoot
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame},
+                                              direction_provider=probe_direction))
+    assert calls == [("pan", direction, .08, .1), ("pan", -direction, .08, .025)]
+    assert scanner.checkpoint["return_correction_state"] == "complete"
+    assert scanner.checkpoint["return_corrections"][-1]["response_qualified"] is False
+    assert np.linalg.norm(state) <= 3
+
+
+def _observed_absolute_return(scanner, **changes):
+    scanner.checkpoint.update(
+        acquisition_policy={"version": 4},
+        return_coarse_recall={
+            "epoch": "final", "kind": "absolute", "state": "observed",
+            "after_match_verified": True, "after_overlap": .98,
+            "after_shift": [0., 7.5], **changes,
+        },
+    )
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_regional_return_limits_first_fine_pulse_after_absolute_recall(monkeypatch, direction):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    scanner, frame, state, calls = _initial_fine_return_plant(monkeypatch, (0., direction * 7.63), "quantized")
+    _observed_absolute_return(scanner, after_shift=[0., direction * 7.5])
+
+    async def probe_direction(*_):
+        return direction
+
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame},
+                                             direction_provider=probe_direction))
+    assert calls == [("tilt", direction, .05, .025)]
+    entry, = scanner.checkpoint["return_correction_commands"]
+    assert entry["amount"] == direction * .05 and entry["requested_amount"] == direction * .08
+    assert entry["pulse_seconds"] == .05 and entry["response_qualified"] is False
+    assert entry["arrival_verified"] is True and np.linalg.norm(state) <= 3
+
+
+@pytest.mark.parametrize("changes", [
+    {"kind": "preset"}, {"epoch": "previous"}, {"state": "observation_failed"},
+    {"after_match_verified": False}, {"after_overlap": .84}, {"after_shift": [0., -7.5]},
+    {"after_shift": None},
+])
+def test_first_fine_pulse_keeps_original_policy_without_matching_absolute_recall(monkeypatch, changes):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    scanner, frame, _, calls = _initial_fine_return_plant(monkeypatch, (0., 7.63))
+    _observed_absolute_return(scanner, **changes)
+    asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls == [("tilt", 1, .08, .025)]
+
+
+def test_regional_return_stops_if_even_the_shortest_pulse_overshoots(monkeypatch):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    scanner, frame, state, calls = _initial_fine_return_plant(monkeypatch, (0., 7.63))
+    _observed_absolute_return(scanner)
+    original = scanner._pulse
+
+    async def fixed_step(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        state[1] = -6.09
+        result["match"].update(shift_y=-13.72, displacement=13.72)
+        return result
+
+    scanner._pulse = fixed_step
+    for _ in range(2):
+        asyncio.run(navigation.correct_reference(scanner, frame["image"], {"frame": frame}))
+    assert calls == [("tilt", 1, .05, .025)]
+    entry, = scanner.checkpoint["return_corrections"]
+    assert entry["reason"] == "visual_control_resolution_unverified"
+    assert entry["response_qualified"] is False and "arrival_verified" not in entry
+    assert scanner.checkpoint["return_correction_state"] != "complete"

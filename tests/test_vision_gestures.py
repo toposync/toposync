@@ -879,7 +879,7 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
     from types import SimpleNamespace
 
     runtime = VisionGestureRecognizeRuntime({})
-    actor = SimpleNamespace(palm_angles={})
+    actor = SimpleNamespace(palm_angles={}, gestures={})
 
     def observe(timestamp, angle, unknown=()):
         hands = [] if angle is None else [{
@@ -891,8 +891,99 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
 
     for t, angle in [(0, 0), (.1, 20), (.2, None), (.3, -10), (.4, -10)]:
         assert not observe(t, angle, ["wave:left"] if angle is None else [])
-    assert observe(.5, 20) == {"wave:left"}
+    assert observe(.5, 20) == {"wave:left": .1}
     assert not observe(.71, -10)
+
+
+@pytest.mark.parametrize("frames_per_second, motion", [
+    (12, "wave"), (60, "wave"), (60, "still"), (60, "interrupted"),
+])
+def test_palm_wave_uses_elapsed_time_at_different_frame_rates(frames_per_second, motion):
+    operator = runtime(minimum_duration_seconds=3, wave_window_seconds=4)
+    wave_times = []
+    for frame in range(4 * frames_per_second + 1):
+        timestamp = frame / frames_per_second
+        if motion == "interrupted" and 2 <= timestamp <= 2.25:
+            continue
+        source = packet(timestamp, "raised")
+        source.payload["vision"]["poses"][0]["hands"] = [{
+            "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
+            "association": {"status": "matched", "side": "left"},
+            "open_palm_angle_degrees": 0 if motion == "still" else 30 * math.sin(2 * math.pi * timestamp),
+        }]
+        gestures = annotation(operator, source)
+        wave = next((item for item in gestures["active"] if item["name"] == "wave"), None)
+        if wave:
+            if not wave_times:
+                assert 0 < wave["started_at"] < 0.2
+                assert wave["duration_seconds"] >= 3 - 1e-9
+            wave_times.append(timestamp)
+
+    if motion == "wave":
+        assert wave_times
+        assert 3 <= wave_times[0] < 3.5
+        assert wave_times[-1] == 4
+    else:
+        assert not wave_times
+
+
+def test_palm_event_closes_on_the_same_motion_timeline_as_its_open():
+    operator = runtime(output_mode="events")
+    events = []
+    for timestamp, angle in [(0, 0), (.1, 20), (.2, -10), (.3, 20), (.6, 0), (.9, 0)]:
+        source = packet(timestamp, "raised")
+        source.payload["vision"]["poses"][0]["hands"] = [{
+            "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
+            "association": {"status": "matched", "side": "left"}, "open_palm_angle_degrees": angle,
+        }]
+        events.extend(item for item in process(operator, source) if item.payload["gesture_event"]["name"] == "wave")
+
+    opening, closing = events
+    assert (opening.lifecycle, closing.lifecycle) == (Lifecycle.OPEN, Lifecycle.CLOSE)
+    assert opening.stream_id == closing.stream_id
+    for event, duration in ((opening, .2), (closing, .8)):
+        assert event.payload["gesture_event"]["started_at"] == .1
+        assert event.payload["gesture_event"]["duration_seconds"] == pytest.approx(duration)
+
+
+@pytest.mark.parametrize("cooldown", [0, .2])
+def test_reopened_palm_wave_requires_new_motion_after_release(cooldown):
+    operator = runtime(output_mode="events", release_seconds=0, cooldown_seconds=cooldown)
+    openings = []
+    for timestamp, angle in [(0, 0), (.1, 20), (.2, -10), (.3, 20), (.35, None),
+                             (.4, -10), (.5, 20), (.6, -10), (.7, 20), (.8, -10),
+                             (.9, 20), (1., -10)]:
+        source = packet(timestamp, "raised")
+        if angle is not None:
+            source.payload["vision"]["poses"][0]["hands"] = [{
+                "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
+                "association": {"status": "matched", "side": "left"}, "open_palm_angle_degrees": angle,
+            }]
+        for output in process(operator, source):
+            event = output.payload["gesture_event"]
+            if output.lifecycle == Lifecycle.OPEN and event["name"] == "wave":
+                openings.append(event)
+    first, second = openings
+    assert first["started_at"] == .1
+    assert second["started_at"] >= .35 + cooldown
+    assert second["duration_seconds"] >= .2 - 1e-9
+
+
+@pytest.mark.parametrize("cooldown", [0, .2])
+def test_reopened_wrist_wave_requires_new_reversals_after_release(cooldown):
+    operator = runtime(output_mode="events", release_seconds=0, cooldown_seconds=cooldown)
+    # Wave, hold still through release, move once, then hold the new position.
+    positions = [220, 320, 220, 320, 220, 320] + [320] * 7 + [220] * 7
+    wave_events = []
+    for index, x in enumerate(positions + [320, 220, 320, 220, 320, 220]):
+        for output in process(operator, packet(index / 10, "wave", wave_x=x)):
+            if output.payload["gesture_event"]["name"] == "wave":
+                wave_events.append((index, output))
+    first, closed, reopened = wave_events
+    assert first[1].lifecycle == reopened[1].lifecycle == Lifecycle.OPEN
+    assert closed[1].lifecycle == Lifecycle.CLOSE
+    assert closed[1].stream_id == first[1].stream_id != reopened[1].stream_id
+    assert closed[0] < 13 and reopened[0] >= len(positions) + 2
 
 
 def test_foreign_pose_never_confirms_even_with_matching_timestamps():
@@ -937,3 +1028,27 @@ def test_timeout_retains_only_finished_episodes_of_same_occurrence(new_occurrenc
         assert "episode_history" not in result
     else:
         assert result["episode_history"]["episodes"][0]["ended_at"] == .2
+
+
+@pytest.mark.parametrize("reference, expected", [
+    ({"kind": "host_observation"}, {"kind": "host_observation"}),
+    ({"kind": "video_position", "recording_id": "clip-a"}, {"kind": "video_position", "recording_id": "clip-a"}),
+    ({"kind": "video_position"}, None),
+    ({"kind": "unknown"}, None),
+])
+def test_episode_carries_only_declared_clock_and_starts_at_candidate(reference, expected):
+    operator = runtime(output_mode="annotate")
+    for timestamp in (100, 100.1, 100.21):
+        source = packet(timestamp, "raised")
+        source.payload["media"] = {"ts": timestamp, "time_reference": reference}
+        result = annotation(operator, source)
+    episode, = result["episode_history"]["episodes"]
+    assert episode["started_at"] == 100
+    assert episode["ended_at"] is None
+    assert episode.get("time_reference") == expected
+    source = packet(3, "raised")
+    source.payload["media"] = {"ts": 3, "time_reference": {"kind": "video_position", "recording_id": "clip-b"}}
+    result = annotation(operator, source)
+    assert not result["active"]
+    closed, = result["episode_history"]["episodes"]
+    assert closed["ended_at"] == 100.21

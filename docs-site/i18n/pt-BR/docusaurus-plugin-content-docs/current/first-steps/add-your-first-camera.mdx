@@ -1,6 +1,6 @@
 ---
 title: Adicione sua primeira câmera
-description: "Adicione sua primeira câmera ao Toposync, conecte-a a uma composição e prepare fluxos de visualização ou pipelines."
+description: "Conecte uma câmera da sua rede, confira o vídeo e marque a posição na planta para receber avisos de uma área."
 keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "câmera", "RTSP"]
 image: /img/social-card.png
 sidebar_position: 6
@@ -8,114 +8,76 @@ sidebar_position: 6
 
 # Adicione sua primeira câmera {/* #add-your-first-camera */}
 
-Adicione câmeras aos poucos. Uma câmera funcionando bem é mais útil que muitas
-câmeras configuradas pela metade.
+Comece pela câmera que mostra a [área que você desenhou](create-your-first-composition.mdx). Confira a imagem antes de marcar a posição da câmera na planta. Se ainda não tiver uma câmera, você pode [usar um vídeo para testar](test-without-real-camera.mdx).
 
-Comece com uma câmera, valide snapshot e acesso ao stream, publique a fonte para
-transmissão ao vivo e depois posicione e mapeie a câmera na composição. Crie
-pipelines de eventos apenas depois que a transmissão estiver estável.
+## Prepare a câmera {/* #before-you-start */}
 
-Se você ainda não tem uma câmera real pronta, use
-[Teste sem uma câmera real](test-without-real-camera.mdx) primeiro. Ele fornece
-uma fonte RTSP sintética que exercita o mesmo fluxo de câmera manual e
-transmissão ao vivo sem adicionar comportamento de teste ao produto.
+Para os menus do fabricante, siga o exemplo da [Tapo](../cameras/tapo.mdx) ou
+da [Reolink](../cameras/reolink.mdx). Para outra marca, procure estes itens
+nas configurações do dispositivo ou no manual do seu modelo:
 
-## Antes de começar {/* #before-you-start */}
+- Em **Rede**, **Integrações** ou **Acesso de terceiros**, procure **ONVIF** e **RTSP**. Habilite os serviços disponíveis e anote o endereço local da câmera e a porta de cada serviço.
+- Procure **Usuários**, **Conta da câmera** ou **Usuário ONVIF**. Use uma conta local com acesso ao vídeo e aos recursos que pretende testar.
+- Se quiser usar os **alertas de movimento da própria câmera**, ative o evento em **Detecção** e confira os horários. O Toposync também consegue detectar pessoas a partir do vídeo.
 
-Tenha estas informações disponíveis quando possível:
+Use esses serviços na rede local, sem abrir portas no roteador para a internet.
 
-- nome da câmera;
-- endereço IP ou hostname;
-- URL RTSP, se você já souber;
-- usuário e senha ONVIF, se a câmera suportar ONVIF;
-- se a câmera suporta PTZ;
-- onde a câmera está instalada fisicamente.
+Prefira começar pelo ONVIF. Ele pode encontrar os vídeos da câmera para você. Em câmeras motorizadas, também pode oferecer controles de movimento e zoom (PTZ) e posições salvas (presets). Para o primeiro aviso, o Toposync pode analisar o vídeo continuamente. Mais tarde, se a câmera informar um evento compatível, você pode usar uma receita que inicie a análise quando o sinal chegar e poupe processamento entre eventos.
 
-Use uma rede contida e evite expor credenciais de câmeras publicamente.
+## Adicione a câmera no Toposync {/* #discovery-or-manual-setup */}
 
-## Descoberta ou configuração manual {/* #discovery-or-manual-setup */}
+1. No guia ou em **Configurações → Câmeras**, escolha **Procurar câmeras na minha rede**. Se o sistema pedir acesso à rede local, permita e aguarde o fim da busca. Quando aparecerem câmeras com nomes parecidos, confira o modelo e compare o endereço com o do aplicativo da câmera antes de escolher **Adicionar**.
+2. Se acabou de autorizar e a lista veio vazia, procure novamente. Se a câmera ainda não aparecer, escolha **Adicionar ONVIF** e preencha **Endereço ONVIF** com o endereço do serviço indicado pelo fabricante. A busca pode falhar entre redes mesmo quando o acesso direto funciona.
+3. Para uma câmera encontrada pelo guia, confira se o **Endereço da câmera** coincide com o do aplicativo. Informe o usuário e a senha locais da câmera e escolha **Buscar vídeos da câmera**.
+4. Se o guia mostrar **Vídeo para conferir**, selecione a imagem que quer mapear. O Automático usa o **Vídeo principal**. A troca pode afetar atividades existentes. Confira a imagem e o mapa de novo se fizer essa mudança.
+5. Dê um nome à câmera e escolha **Salvar câmera** no guia. Fora do guia, salve as alterações em Configurações.
 
-O Toposync pode trabalhar com câmeras adicionadas manualmente e, quando
-suportado pela câmera e pela rede, descoberta ONVIF.
+**Se você já tem um endereço de vídeo**, escolha **Já tenho o endereço do vídeo**. Cole o endereço no primeiro campo **Endereço do vídeo RTSP**. Preencha os dados de acesso da câmera se forem necessários e salve. **Adicionar outro vídeo** serve para configurar uma segunda fonte da mesma câmera.
 
-Use descoberta quando funcionar, mas não dependa dela para toda câmera. Alguns
-dispositivos, VLANs, redes Wi-Fi, roteadores ou configurações de câmera podem
-bloquear descoberta mesmo quando a câmera em si funciona.
+### Vídeo do Frigate como opção
 
-Se a descoberta não encontrar a câmera, adicione manualmente com as informações
-que você já tem.
+Se a câmera já está no **Frigate** e ele já retransmite esse vídeo, você também pode usar o endereço RTSP existente, por exemplo `rtsp://frigate.example:8554/entrada`.
+Substitua o servidor e o nome do fluxo pelos da sua instalação. Esse endereço
+fornece vídeo. Para eventos, PTZ e presets, configure também a conexão ONVIF
+com a câmera, se disponível. Para usar uma detecção com o vídeo retransmitido, o Toposync
+precisa confirmar a qual perfil da câmera esse vídeo corresponde.
+[Retransmissão RTSP no Frigate](https://docs.frigate.video/configuration/restream/)
 
-## Primeira validação {/* #first-validation */}
+## Confira a imagem {/* #first-validation */}
 
-Antes de criar pipelines, confirme o básico:
+1. Confira se a câmera foi salva. Em **Configurações → Câmeras**, escolha **Testar vídeo** se o teste ainda não tiver começado.
+2. Para assistir ao vivo, escolha **Ativar vídeo e testar** se o serviço compartilhado estiver desligado. Na primeira vez, pode ser necessário baixar o serviço. Ele também disponibiliza os outros vídeos ativados no Toposync. Aguarde o estado **Ao vivo** e confira se a imagem acompanha seus movimentos.
+3. Se você escolheu usar seu servidor de vídeo diretamente no guia, escolha **Tirar foto** e confira a imagem recente. O Automático ainda precisa verificar se consegue ler o vídeo continuamente.
+4. No guia, escolha **Esta é a câmera certa** e [marque a posição na planta](#place-the-camera-in-the-composition).
 
-1. A câmera foi salva com um nome claro.
-2. Snapshot ou acesso à imagem funciona.
-3. Pelo menos uma fonte de vídeo funciona se você instalou suporte a streaming.
-4. A fonte tem o papel certo: `main`, `sub`, `zoom` ou `custom`.
-5. **Transmitir esta fonte** está habilitado para as fontes que você quer ver.
-6. A live view aparece como ao vivo, aquecendo ou com um problema acionável
-   claro.
-7. Controles PTZ funcionam apenas se a câmera suporta PTZ e as credenciais
-   permitem.
-8. A câmera está posicionada perto do local real na composição.
+Se a imagem não aparecer, reabra a câmera salva. Confira o endereço do vídeo, a conta da câmera e a fonte selecionada antes de tentar de novo. Se a câmera oferecer várias imagens, confirme que a fonte padrão mostra o chão da área onde você quer detectar pessoas.
 
-Não ajuste configurações avançadas até esse primeiro ciclo funcionar.
+### Verificação opcional dos eventos da câmera
 
-## Publique a fonte para transmissão ao vivo {/* #publish-the-source-for-live-viewing */}
+Se configurou ONVIF, abra **Informações técnicas → Recursos ONVIF → Observar
+eventos por 60 segundos**. Passe pelo campo de visão e veja se o estado de
+movimento muda. Para usar esse sinal na receita de detecção de pessoas, confira
+se ele aparece entre os sinais compatíveis da fonte selecionada.
+[Recursos ONVIF e eventos da câmera](../cameras/onvif-resources.mdx)
 
-Para visualização normal de câmera, não crie uma transmissão técnica
-manualmente. Publique a fonte da câmera e deixe o Toposync gerar a transmissão e
-o pipeline implícito contínuo.
+Se a câmera se movimentar sozinha, [confira os ajustes de movimento](../cameras/camera-mapping.mdx#unexpected-movement) antes de iniciar uma panorâmica.
 
-Configuração inicial comum:
+## Outras opções de vídeo ao vivo {/* #publish-the-source-for-live-viewing */}
 
-- stream de baixa resolução como `sub` para tiles de grid;
-- stream de alta resolução como `main` para tela cheia;
-- stream PTZ/autotrack como `zoom` quando a câmera suporta.
+Para assistir pelo painel, habilite **Transmitir esta fonte** nas **Opções avançadas** dos vídeos que deseja ver. O Toposync pode criar a transmissão para você. Se usar várias fontes, uma imagem de resolução menor pode servir para a grade de câmeras e outra de resolução maior para a tela cheia.
 
-Abra o dashboard e confirme que a câmera está visível. Um aquecimento curto é
-normal; um estado persistente de **Sem pipeline** ou **Stale** precisa de
-atenção.
-
-Veja [Transmissões ao vivo](../cameras/live-viewing.mdx) para estados de
-reprodução e transportes.
+Se o vídeo continuar aguardando conexão, consulte [Transmissões ao vivo](../cameras/live-viewing.mdx).
 
 ## Posicione a câmera na composição {/* #place-the-camera-in-the-composition */}
 
-O posicionamento não precisa ser exato no primeiro dia. Ele deve ser bom o
-bastante para responder:
+Abra a planta que contém a área **Garagem** e marque onde a câmera está instalada. Pode ser uma parede fora da área que você quer observar. No guia, escolha **Preparar imagem da câmera**. Se a câmera já estiver na planta, aproveite a posição existente.
 
-- onde essa câmera está instalada?
-- qual área ela vê principalmente?
-- quais cômodos, portões, portas ou zonas externas aparecem?
-- quais eventos deveriam pertencer a essa câmera?
+## Relacione a imagem com a área {/* #map-the-camera-when-you-need-spatial-context */}
 
-Depois de posicionar a câmera, revise suas áreas. Talvez você precise dividir ou
-renomear áreas com base no que a câmera realmente vê.
+Você pode assistir ao vídeo sem mapa. Para receber avisos só da Garagem, [marque os mesmos pontos no chão da imagem e da planta](../cameras/camera-mapping.mdx#first-area). Use a imagem atual se a câmera for fixa. Se for motorizada, confira os ajustes de movimento antes de criar a panorâmica.
 
-## Mapeie a câmera quando precisar de contexto espacial {/* #map-the-camera-when-you-need-spatial-context */}
+Em seguida, [configure o primeiro aviso](first-notification.mdx) no **Automático**.
 
-Mapeamento é opcional para transmissão ao vivo básica, mas é obrigatório para
-Visão 360 e para pipelines que usam posições de câmera para mundo.
+## Fluxos personalizados podem esperar {/* #build-pipelines-later */}
 
-Mapeie a câmera depois que a fonte e a live view estiverem estáveis. Comece com
-quatro pontos de canto, depois use pontos internos de refinamento apenas quando a
-imagem precisar de correção local.
-
-Veja [Mapeamento de câmeras](../cameras/camera-mapping.mdx) para calibração e
-comportamento da Visão 360.
-
-## Crie pipelines depois {/* #build-pipelines-later */}
-
-Depois que a transmissão ao vivo funcionar, crie pipelines para eventos e
-automação:
-
-- detecção de movimento ou objetos;
-- filtros por área;
-- imagens armazenadas ou recortes;
-- notificações;
-- ações no Home Assistant;
-- variantes ao vivo renderizadas com **Transmitir vídeo**.
-
-Use [Crie seus primeiros pipelines](first-pipelines.mdx) para o próximo passo.
+O Automático cuida do primeiro aviso. Se quiser criar outras ações, como ligar uma luz no Home Assistant ou personalizar a imagem com **Transmitir vídeo**, veja [Crie seus primeiros pipelines](first-pipelines.mdx).

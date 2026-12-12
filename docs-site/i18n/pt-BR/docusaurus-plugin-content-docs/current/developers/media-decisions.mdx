@@ -91,6 +91,33 @@ O reconciler é dono da `Transmission` gerada e pode escrever o
 `transmission_id` determinístico de volta no nó. Ao remover um pipeline manual,
 somente os artefatos gerados por aquele pipeline devem ser removidos.
 
+### Gravação e aplicação das configurações de transmissão {/* #stream-application */}
+
+Ao criar, atualizar ou excluir uma transmissão, tanto `200` quanto `202`
+confirmam a gravação. O código `200` também confirma a aplicação local.
+Com `202`, falta confirmar a aplicação em pelo menos um destino, inclusive
+quando a tentativa local falhou. Não repita a gravação. Se a resposta de
+criação se perder, consulte `GET /api/streams/transmissions` antes de tentar
+de novo. Compare o identificador da saída, o servidor, o caminho e as
+configurações enviadas.
+
+`GET /api/streams/engine/status` é somente leitura. Os campos de primeiro nível
+descrevem o motor local. Só considere a aplicação confirmada quando
+`desired_revision` e `applied_revision` forem iguais e `application_state`
+for `applied` ou `stopped`, conforme configurado. Para `pending` ou `failed`,
+consulte `application_reason`. Os destinos em `remote_destinations` seguem
+sem confirmação nessa consulta. Verifique a reprodução separadamente.
+
+Para repetir a aplicação local, envie `POST /api/streams/engine/apply` com
+`{"expected_revision":"<desired_revision>"}`, copiando a revisão local
+exatamente como veio na consulta. Isso preserva `enabled`. Repetir uma revisão
+confirmada não tem efeito enquanto o motor estiver no estado desejado.
+Se receber `409`, consulte o estado novamente e confira as novas configurações
+antes de tentar de novo.
+As duas chamadas exigem `core:settings:read`. A aplicação também exige
+`core:extension:settings:write` para `com.toposync.streaming` e uma configuração
+disponível para gravação.
+
 ## Decisão 3: liveness é frescor de frame, não processo rodando {/* #decision-3-liveness-is-frame-freshness-not-process-presence */}
 
 O Toposync não deve marcar um stream congelado como live só porque FFmpeg,

@@ -8,7 +8,6 @@ last image evidence time, and cannot bootstrap itself into fresh evidence.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import asyncio
 import math
 import time
 
@@ -21,7 +20,12 @@ from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness, 
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 
 from ..processing.metric_camera import MetricCamera, validate_pose_image_axes
-from ..processing.pose_evidence import foot_mask_conflicts, has_pixel_contrast as _has_pixel_contrast
+from ..processing.pose_evidence import (
+    foot_mask_conflicts,
+    has_pixel_contrast as _has_pixel_contrast,
+    pose_frame_error,
+    superseded_capture,
+)
 from .postprocess import CameraMappingConfig, CameraMappingRuntime
 
 
@@ -378,6 +382,7 @@ def _torso_motion_reference(
 @dataclass
 class _FootEvidence:
     observation: dict
+    published_at: float
     support_origin: tuple[float, ...] | None
     torso_reference: _TorsoMotionReference | None
 
@@ -402,6 +407,7 @@ class PersonGroundRuntime(TransformOperatorRuntime):
         self.mapping = CameraMappingRuntime(
             {**self.config.mapping.model_dump(), "attach_metric_camera": True}, dependencies
         )
+        self.read_timeout_s = min(self.read_timeout_s, self.config.maximum_history_seconds)
         self.history: dict[tuple[str, str, str], _History] = {}
         self.closed_subjects = ClosedSubjectLedger()
 
@@ -416,18 +422,14 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                 self.history.pop(key)
                 self.closed_subjects.forget_active(key)
 
-    async def run(self, context):
-        async def expire_history():
-            while True:
-                await asyncio.sleep(min(0.2, self.config.maximum_history_seconds))
-                self._prune_idle(time.monotonic())
+    async def on_idle(self, context):
+        self._prune_idle(time.monotonic())
+        return []
 
-        expiry = asyncio.create_task(expire_history(), name="person-ground-expiry")
+    async def run(self, context):
         try:
             await super().run(context)
         finally:
-            expiry.cancel()
-            await asyncio.gather(expiry, return_exceptions=True)
             self.history.clear()
             self.closed_subjects.clear()
 
@@ -515,7 +517,9 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             previous.capture_instance != capture["capture_instance"]
             or previous.capture_generation != capture["generation"]
         ):
-            if capture["published_at"] <= previous.capture_published_at:
+            if superseded_capture(
+                capture, previous.capture_instance, previous.capture_generation, previous.capture_published_at
+            ):
                 return unavailable("superseded_capture_epoch")
             self.history.pop(key, None)
             previous = None
@@ -537,18 +541,14 @@ class PersonGroundRuntime(TransformOperatorRuntime):
         if previous and (
             previous.calibration != camera.calibration_digest
             or previous.view != view
+            or time.monotonic() - previous.seen_monotonic > self.config.maximum_history_seconds
             or timestamp - previous.timestamp > self.config.maximum_history_seconds
         ):
             previous = None
             self.history.pop(key, None)
         vision = packet.payload.get("vision") or {}
-        pose_timestamp = vision.get("pose_media_ts")
-        if (
-            not isinstance(pose_timestamp, (int, float))
-            or not math.isfinite(pose_timestamp)
-            or abs(pose_timestamp - timestamp) > 0.001
-        ):
-            return unavailable("current_pose_timestamp_required")
+        if reason := pose_frame_error(packet, timestamp):
+            return unavailable(reason)
         poses = vision.get("poses") or []
         poses = [
             p
@@ -660,7 +660,9 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                     uv = camera.project(foot["position"])
                     if uv is not None and _has_pixel_contrast(artifact, uv, uv):
                         textured_anchors[side] = uv
-                image_feet[side] = _FootEvidence(dict(foot), origin, torso_reference)
+                image_feet[side] = _FootEvidence(
+                    dict(foot), capture["published_at"], origin, torso_reference
+                )
             elif (
                 old
                 and foot.get("reason")
@@ -669,17 +671,22 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                 and torso_reference is not None
                 and evidence.torso_reference is not None
                 and old.get("contact") == "stationary_support_hypothesis"
-                and old["image_evidence_timestamp"]
-                < timestamp
-                < (
-                    expires_at := old["image_evidence_timestamp"]
-                    + self.config.maximum_history_seconds
-                )
+                and old["image_evidence_timestamp"] < timestamp
+                and evidence.published_at <= capture["published_at"]
                 and all(
                     math.dist(current, observed) <= 0.25
                     for current, observed in zip(torso_reference, evidence.torso_reference)
                 )
             ):
+                # The UI counts validity from this publication. Slow media must not
+                # move the deadline beyond the original image of this foot.
+                age = timestamp - old["image_evidence_timestamp"]
+                remaining = min(
+                    old["image_evidence_timestamp"] + self.config.maximum_history_seconds - timestamp,
+                    evidence.published_at + self.config.maximum_history_seconds - capture["published_at"],
+                )
+                if remaining <= freshness.age_seconds + (time.monotonic() - now):
+                    continue
                 if _visible_endpoint_conflicts(camera, image_points, old):
                     foot["reason"] = "visible_foot_landmark_conflicts_with_prior_support"
                     continue
@@ -687,20 +694,24 @@ class PersonGroundRuntime(TransformOperatorRuntime):
                     foot["reason"] if side in textured_anchors or foot["reason"] == "foot_landmark_mask_conflict"
                     else "recent_image_support"
                 )
-                age = timestamp - old["image_evidence_timestamp"]
                 result["feet"][side] = {
                     **old,
                     "provenance": "temporal_prediction",
                     "visibility": "occluded_or_missing",
                     "contact": "retained_support_hypothesis",
                     "age_seconds": age,
-                    "valid_for_seconds": expires_at - timestamp,
+                    "valid_for_seconds": remaining,
                     "uncertainty_radius_meters": old["uncertainty_radius_meters"] + 0.6 * age,
                     "assumptions": [*old["assumptions"], "recent_stationary_support", "no_unseen_step"],
                     "reason": reason,
                 }
                 # Preserve the original evidence, never the completed output.
                 image_feet[side] = replace(evidence, support_origin=None)
+        # Mapping may wait on configuration or camera state. Never renew expired support.
+        base["frame_age_seconds"] += time.monotonic() - now
+        if base["frame_age_seconds"] * 1000 > self.config.maximum_frame_age_ms:
+            self.history.pop(key, None)
+            return unavailable("frame_too_old")
         if key not in self.history and len(self.history) >= self.config.maximum_subjects:
             oldest = min(self.history, key=lambda k: self.history[k].seen_monotonic)
             self.history.pop(oldest)

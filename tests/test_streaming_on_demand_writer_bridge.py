@@ -40,9 +40,14 @@ class _EngineManagerStub:
         engine_paths=None,
         path_auth=None,
         path_configs=None,
-    ) -> None:
+    ) -> SimpleNamespace:
         _ = engine_paths, path_auth, path_configs
         self.ensure_running_calls += 1
+        self.running = _engine_settings.enabled
+        return await self.get_status()
+
+    async def get_status(self) -> SimpleNamespace:
+        return SimpleNamespace(running=getattr(self, "running", False))
 
     async def get_urls_for_path(self, path_slug: str, *, host: str | None = None) -> dict[str, str]:
         _ = host
@@ -191,7 +196,7 @@ async def _writer_loop_clock_scenario(
     bridge = StreamWriterBridge(
         config_store=_ConfigStoreStub(payload), engine_manager=_EngineManagerStub(),
         runtime_state=runtime, publisher_manager=publisher, mediamtx_api_client=viewers,
-        logger=SimpleNamespace(exception=lambda *args, **kwargs: errors.append(args)),
+        logger=SimpleNamespace(error=lambda *args, **kwargs: errors.append(args)),
         monotonic=lambda: clock[0], viewer_refresh_s=0.2,
     )
     original_tick = bridge._tick_once
@@ -454,7 +459,14 @@ async def _on_demand_prime_scenario() -> None:
     primed_outputs = await bridge.prime_transmission_demand("transmission_prime", ttl_s=900.0)
     assert primed_outputs == 1
 
-    await bridge._tick_once(200.1)
+    snapshot = await bridge.get_transmission_demand_snapshot("transmission_prime")
+    assert snapshot["active_demand_age_seconds"] == 0.0
+    clock["now"] += 15.0
+    await bridge.prime_transmission_demand("transmission_prime", ttl_s=5)
+    snapshot = await bridge.get_transmission_demand_snapshot("transmission_prime")
+    assert snapshot["active_demand_age_seconds"] == 15.0
+
+    await bridge._tick_once(215.1)
     assert publisher_manager.start_calls == ["transmission_prime:prime-path"]
 
     await bridge._tick_once(1001.0)
@@ -643,3 +655,36 @@ async def _stale_placeholder_scenario() -> None:
     )
     assert selected.stale is True
     assert selected.placeholder_active is True
+
+
+def test_removed_publisher_stops_even_when_engine_rejects_update() -> None:
+    async def run() -> None:
+        payload = {
+            "engine": {"enabled": True},
+            "transmissions": [
+                {"id": "preview", "path": "preview"},
+                {"id": "other", "path": "other"},
+            ],
+        }
+        publisher = _PublisherManagerStub()
+        engine = _EngineManagerStub()
+        writer = StreamWriterBridge(
+            config_store=_ConfigStoreStub(payload), engine_manager=engine,
+            runtime_state=TransmissionRuntimeState(), publisher_manager=publisher,
+            logger=SimpleNamespace(), settings_refresh_s=60,
+            mediamtx_api_client=_MediaMtxApiClientStub({}),
+        )
+        await writer._tick_once(100.0)
+        publisher.started.add("preview:preview")
+        payload["transmissions"].pop(0)
+
+        async def reject_change(*args, **kwargs):
+            raise RuntimeError("sensitive engine diagnostic")
+
+        engine.ensure_running = reject_change
+        await writer._tick_once(100.1)
+        assert not publisher.started
+        assert publisher.stop_calls == ["preview:preview"]
+        assert not publisher.start_calls
+
+    asyncio.run(run())

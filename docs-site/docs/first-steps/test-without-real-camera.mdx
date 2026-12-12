@@ -80,68 +80,28 @@ Compose path.
 
 ## Start streaming {/* #start-streaming */}
 
-In Toposync:
-
-1. Open **Settings**.
-2. Open **Transmissions**.
-3. Open the **Advanced** tab.
-4. Click **Start** in **Engine (MediaMTX)**.
-5. Wait until the engine status is running.
+For the live viewing test, you can start the shared video service when the camera screen offers **Enable video and test**. If it is already running, leave it on. The direct connection option checks a photo and skips the shared service.
 
 ## Add the RTSP source {/* #add-the-rtsp-source */}
 
-In Toposync:
+1. In the guide or **Settings → Cameras**, select **I have the video address**.
+2. Name the camera, for example `Synthetic RTSP camera`.
+3. Paste the address printed by the script into the first **RTSP video address** field. The form already has a source for this video.
+4. Save the camera and [check the picture](add-your-first-camera.mdx#first-validation).
 
-1. Open **Settings**.
-2. Open **Cameras**.
-3. Select **Add manual**.
-4. Name the camera, for example `Synthetic RTSP camera`.
-5. Add an RTSP source.
-6. Paste the RTSP URL printed by the script.
-7. Set the source role to **Main**.
-8. Run **Probe**.
-9. Run **Snapshot**.
-10. Confirm **Transmit this source** is enabled. New video sources enable it by default.
-11. Save the camera.
+The sample image should show the street scene. If you check the source details, the sample uses H.264 video at `1280x720`.
 
-The source should probe as H.264 video at `1280x720`. The snapshot should show
-the placeholder street image.
+## Check live publications if video is missing {/* #generate-live-publications */}
 
-## Generate live publications {/* #generate-live-publications */}
-
-In Toposync:
-
-1. Open **Settings**.
-2. Open **Transmissions**.
-3. Open the **Live** tab.
-4. If no live publication appears, click **Reconcile streams**.
-5. Confirm the synthetic camera appears in the live publications list.
+If the camera did not appear after saving and testing live video, check **Settings → Streams → Live**. If you intended to publish the video but the list is empty, choose **Reconcile streams** and look for the test camera.
 
 ## Confirm live viewing {/* #confirm-live-viewing */}
 
-Open the render mode menu and choose **Live cameras**.
-
-Expected result:
-
-- the camera card appears;
-- the state changes through warmup if needed;
-- the card reaches **Live**;
-- the video plays in the browser.
-
-A short warmup is normal. If the card stays stale or says no pipeline is
-feeding the transmission, go back to **Settings** > **Transmissions**, confirm
-the engine is running, and click **Reconcile streams** in the **Live** tab.
+Choose **Camera Grid** in the view menu and look for the camera by name. Open **Live Camera** for a single view. Allow a few seconds for playback to start. If the picture stays unavailable, check that the video service is running in **Settings → Streams**.
 
 ## What this test proves {/* #what-this-test-proves */}
 
-The static image path proves the camera transport loop:
-
-- Toposync can reach the RTSP URL from its runtime;
-- probe and snapshot work;
-- the source can be published for live viewing;
-- browser playback works;
-- after mapping, calibration and 360 View projection can be checked against a
-  stable frame.
+When the sample street image plays in the browser, Toposync has reached the RTSP address and made the video available. You can use the still image to check the [mapping](../cameras/camera-mapping.mdx#first-area) and the 360 View projection against a stable frame.
 
 It does not prove real person detection, tracking, notifications, or pins. A
 still image may never pass a motion-gated pipeline, and it does not prove that a
@@ -241,14 +201,4 @@ Docker, use network exposure with the host LAN IP address.
 
 ## Move to a real camera {/* #move-to-a-real-camera */}
 
-After this loop works, replace the synthetic URL with your real camera, NVR,
-Frigate, or go2rtc RTSP URL.
-
-Keep the same validation order:
-
-1. Probe.
-2. Snapshot.
-3. Confirm **Transmit this source** is enabled.
-4. Reconcile live publications.
-5. Confirm **Live cameras**.
-6. Add mapping and pipelines only after live viewing is stable.
+[Add your real camera](add-your-first-camera.mdx) and check its main video. If you already use an NVR, Frigate or go2rtc, you can enter the existing RTSP address. [Map the new view](../cameras/camera-mapping.mdx#first-area) using points from the real location before testing [notifications](first-notification.mdx).

@@ -54,6 +54,7 @@ def test_static_capture_publishes_without_control_and_reopens(tmp_path, control_
         assert response.status_code == 200, response.json()
         job = wait_done(client, response.json()["job"])
         assert job["status"] == "ready", job
+        assert job["movement_attempted"] is False
         assert job["physical_state"] == "not_applicable"
         assert not any(job[key] for key in ("can_resume", "can_reconstruct", "can_cleanup", "can_return"))
         active = client.get(BASE).json()["active"]
@@ -4043,3 +4044,269 @@ def test_static_capture_interruption_preserves_reference_without_physical_stop(t
         assert client.get(BASE).json()["active"] is None
         assert scanner.stops == scanner.moves == scanner.returns == 0
         client.portal.call(service.shutdown)
+
+
+class PreparedScanner(FakeScanner):
+    manufacturer = "TP-Link"
+    tracking = None
+    return_setting = None
+    change_before_motion = False
+    fail_frame = False
+
+    def camera_factory(self, **kwargs):
+        self.settings = kwargs["settings"]
+        return self
+
+    async def discover(self):
+        return {
+            "source_identity": {"device": {"manufacturer": self.manufacturer}},
+            "motion_automation": {"auto_tracking": self.tracking, "automatic_return": self.return_setting},
+            "axes": {"pan": True, "tilt": True}, "velocity_supported": True,
+            "absolute_supported": True, "position": {"pan": 0.4, "tilt": 0.2},
+        }
+
+    async def frame(self, *_):
+        import numpy as np
+        if self.fail_frame:
+            return {}
+        return {"image": np.full((80, 120, 3), 119, dtype=np.uint8),
+                "capture_evidence": {"capture_instance": "initial", "generation": 1, "sequence": 1}}
+
+    async def scan(self, camera, output, **options):
+        assert (output / "source.png").is_file()
+        assert camera.allow_temporary_return is False
+        if self.change_before_motion:
+            self.tracking = True
+        camera.prepared_motion_guard(await self.discover(), {})
+        camera.before_control_submit(False)
+        return await super().scan(camera, output, **options)
+
+    async def reconstruct(self, captures, output, **kwargs):
+        result = await super().reconstruct(captures, output, **kwargs)
+        result["source_ids"] = [item["id"] for item in captures]
+        return result
+
+
+def prepare_capture(client, key="test-prepared"):
+    plan = client.post(BASE + "/prepare").json()
+    assert plan["decision"] == "confirm" and not plan["temporary_return_needed"]
+    assert plan["unknown_fields"] == ["auto_tracking", "automatic_return", "patrol"]
+    return {"idempotency_key": key, "recognize_presets": False,
+            "preparation": {"version": 1, "revision": plan["revision"], "confirmed_fields": plan["unknown_fields"]}}
+
+
+@pytest.mark.parametrize("case", ["success", "changed", "one_frame", "invalid_frame", "bad_quality", "uncertain_stop"])
+def test_prepared_capture_protects_original_before_motion(tmp_path, case):
+    fake = PreparedScanner()
+    fake.change_before_motion = case == "changed"
+    fake.fail_frame = case == "invalid_frame"
+    fake.stop_fail = case == "uncertain_stop"
+    if case in {"one_frame", "uncertain_stop"}:
+        fake.capture_count = 1
+    if case == "bad_quality":
+        fake.reconstruction_quality["status"] = "review"
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        body = prepare_capture(client)
+        assert not service.jobs and not fake.moves
+        assert client.post(BASE + "/jobs", json={**body, "recognize_presets": True}).status_code == 422
+        wrong = {**body, "preparation": {**body["preparation"], "confirmed_fields": []}}
+        assert client.post(BASE + "/jobs", json=wrong).status_code == 409
+        job = wait_done(client, client.post(BASE + "/jobs", json=body).json()["job"])
+        assert client.post(BASE + "/jobs", json=body).json()["job"]["id"] == job["id"]
+        assert not job["recognize_presets"]
+        assert not service._preparations
+        active = client.get(BASE).json()["active"]
+        if case == "invalid_frame":
+            assert not fake.moves and active is None and job["status"] == "failed"
+            return
+        assert active["id"] == job["artifact_id"]
+        assert job["movement_attempted"] == (case != "changed")
+        assert fake.moves == int(case != "changed")
+        if case == "success":
+            assert job["result_kind"] == "panorama" and active["projection"] == "equirectangular"
+        else:
+            assert job["result_kind"] == "photo" and active["projection"] == "image_plane"
+            assert job["status"] == "partial" and not job["can_resume"]
+            assert "outcomes" not in job and "coverage_progress" not in job
+            assert job["physical_state"] == ("not_applicable" if case == "changed" else
+                                             "stop_unconfirmed" if case == "uncertain_stop" else "restored")
+            if case == "changed":
+                assert job["fallback_reason"] == "external_automation_active"
+
+
+def test_preparation_blocks_active_and_unreadable_automation_and_expired_revision(tmp_path):
+    fake = PreparedScanner()
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        body = prepare_capture(client)
+        service._preparations[body["preparation"]["revision"]]["expires"] = 0
+        assert client.post(BASE + "/jobs", json=body).status_code == 409
+        fake.manufacturer = "Reolink"
+        assert client.post(BASE + "/prepare").json()["reason"] == "automation_read_failed"
+        fake.tracking = True
+        assert client.post(BASE + "/prepare").json()["reason"] == "external_automation_active"
+        assert not fake.moves and not service.jobs
+
+
+def test_prepared_photo_preserves_current_until_explicit_choice(tmp_path):
+    fake = PreparedScanner()
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        first = wait_done(client, client.post(BASE + "/jobs", json=prepare_capture(client)).json()["job"])
+        body = prepare_capture(client, "replacement")
+        service.max_job_bytes = 2 ** 31
+        service.max_global_bytes = 2 ** 30
+        second = wait_done(client, client.post(BASE + "/jobs", json=body).json()["job"])
+        assert not second["movement_attempted"] and second["fallback_reason"] == "panorama_storage_full"
+        data = client.get(BASE).json()
+        assert data["candidate"]["id"] == second["artifact_id"] and data["candidate_selectable"]
+        assert data["active"]["id"] == first["artifact_id"]
+        assert client.post(BASE + "/prepare").json()["decision"] == "wait"
+        kept = client.post(BASE + "/finalize", json={"artifact_id": first["artifact_id"],
+                                                    "expected_revision": data["revision"]}).json()
+        assert not kept["candidate"] and kept["active"]["id"] == first["artifact_id"]
+
+
+@pytest.mark.parametrize("action", ["recover", "tamper", "cancel"])
+def test_prepared_initial_recovery_never_uses_control(tmp_path, action):
+    fake = PreparedScanner()
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        first = wait_done(client, client.post(BASE + "/jobs", json=prepare_capture(client)).json()["job"])
+        job = service.jobs[first["id"]]
+        # Recreate a restart between the durable photo receipt and motor control.
+        job.update(status="preparing", phase="preparing", movement_attempted=False,
+                   _checkpoint=None, _captures=[], _cancel_requested=action == "cancel")
+        job.pop("artifact_id")
+        service._save(job)
+        config = asyncio.run(service.store.get_config())
+        source = config.settings.extensions["com.toposync.cameras"]["devices"][0]["sources"][0]
+        source["metadata"].pop("panorama")
+        asyncio.run(service.store.save_config(config))
+        if action == "tamper":
+            (service._job_directory(job) / "source.png").write_bytes(b"invalid")
+    reopened, new_fake, _, requirements = make_app(tmp_path)
+    with TestClient(reopened) as client:
+        assert client.get(BASE).json()["job"]["can_save_initial"] == (action != "cancel")
+        response = client.post(JOBS + "/" + first["id"] + "/save-initial")
+        if action == "recover":
+            assert response.status_code == 200
+            assert client.get(BASE).json()["active"]["projection"] == "image_plane"
+            assert response.json()["job"]["physical_state"] == "not_applicable"
+            assert client.post(JOBS + "/" + first["id"] + "/save-initial").status_code == 200
+        else:
+            assert response.status_code == 409 and client.get(BASE).json()["active"] is None
+        assert not new_fake.moves and not new_fake.calls and not new_fake.cleanup_events
+        assert not any(item[0] == "core:camera:control" for item in requirements)
+
+
+def test_preparation_respects_control_permissions_and_session(tmp_path):
+    fake = PreparedScanner()
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        denied = {"x-deny": "core:camera:control"}
+        assert client.post(BASE + "/prepare", headers=denied).json() == {
+            "decision": "photo", "reason": "control_forbidden",
+        }
+        assert fake.closed == 0
+        client.cookies.set("toposync_rt", "test-session-a")
+        body = prepare_capture(client)
+        assert client.post(BASE + "/jobs", json=body, headers=denied).status_code == 403
+        client.cookies.set("toposync_rt", "test-session-b")
+        assert client.post(BASE + "/jobs", json=body).status_code == 409
+        assert not service.jobs and not fake.moves
+        photo = client.post(BASE + "/jobs", headers=denied, json={
+            "operation": "capture_static", "recognize_presets": False, "idempotency_key": "static-denied",
+        })
+        assert wait_done(client, photo.json()["job"])["result_kind"] == "photo"
+        assert not fake.moves
+
+
+def test_prepared_capture_cancel_does_not_publish_or_retry(tmp_path):
+    fake = PreparedScanner()
+    fake.block = True
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        job = client.post(BASE + "/jobs", json=prepare_capture(client)).json()["job"]
+        for _ in range(200):
+            if fake.moves:
+                break
+            time.sleep(.01)
+        assert fake.moves == 1
+        assert client.post(JOBS + "/" + job["id"] + "/stop").status_code == 200
+        done = wait_done(client, job)
+        assert done["status"] == "interrupted" and not done["can_save_initial"]
+        assert not done["can_resume"] and not client.get(BASE).json()["active"]
+        assert len(service.jobs) == 1 and fake.moves == 1
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    ("ptz_profile_required", "ptz_profile_required"),
+    ("preset_inventory_unavailable", "preset_inventory_unavailable"),
+    ("unknown_transport_error", "camera_discovery_failed"),
+])
+def test_prepare_reports_safe_camera_errors_without_control(tmp_path, code, expected):
+    from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+
+    class UnreachableScanner(PreparedScanner):
+        async def discover(self):
+            raise PanoramaCaptureError(code)
+
+    fake = UnreachableScanner()
+    app, _, service, _ = make_app(tmp_path, fake, capture_frame=fake.frame)
+    with TestClient(app) as client:
+        assert client.post(BASE + "/prepare").json() == {"decision": "photo", "reason": expected}
+        assert fake.closed == 1 and not fake.moves and not service.jobs
+
+
+@pytest.mark.parametrize("mode,host,source_id,expected", [
+    ("centralized", "local", "main", True),
+    ("centralized", "other", "main", False),
+    ("", "", "main", False),
+    ("direct", "local", "main", False),
+    ("centralized", "local", "missing", False),
+])
+def test_panorama_photo_direct_retry_is_local_and_source_bound(tmp_path, mode, host, source_id, expected):
+    from types import SimpleNamespace
+    from toposync_ext_cameras.capture_service import CameraCaptureRequest
+    from toposync_ext_cameras.pipelines.operators import _CameraSourcePendingError
+    from toposync_ext_cameras.plugin import _open_panorama_photo
+
+    _, _, service, _ = make_app(tmp_path)
+    requests = []
+    lease = object()
+
+    async def open_capture(request, dependencies):
+        requests.append(request)
+        if not request.rtsp_url:
+            raise _CameraSourcePendingError("pending", ingest_mode=mode, centralizer_server_id=host)
+        return lease
+
+    original = CameraCaptureRequest(owner_id="panorama:test", camera_id="simulated", source_id=source_id)
+    attempt = _open_panorama_photo(SimpleNamespace(open=open_capture), original,
+                                   SimpleNamespace(config_store=service.store))
+    if not expected:
+        with pytest.raises(_CameraSourcePendingError):
+            asyncio.run(attempt)
+        assert requests == [original]
+        return
+    assert asyncio.run(attempt) == (lease, True)
+    assert len(requests) == 2
+    assert requests[1].rtsp_url.endswith("fake.invalid/no-network")
+    assert (requests[1].owner_id, requests[1].camera_id, requests[1].source_id) == ("panorama:test", "simulated", "main")
+
+
+def test_prepared_capture_with_only_a_direct_photo_never_requests_movement(tmp_path):
+    fake = PreparedScanner()
+
+    async def photo(*args):
+        return {**await fake.frame(), "photo_only": True}
+
+    app, _, _, _ = make_app(tmp_path, fake, capture_frame=photo)
+    with TestClient(app) as client:
+        job = wait_done(client, client.post(BASE + "/jobs", json=prepare_capture(client)).json()["job"])
+        assert not fake.moves and job["movement_attempted"] is False
+        assert job["physical_state"] == "not_applicable"
+        assert job["result_kind"] == "photo" and job["fallback_reason"] == "stream_unavailable"
+        assert client.get(BASE).json()["active"]["projection"] == "image_plane"

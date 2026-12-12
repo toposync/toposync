@@ -27,3 +27,28 @@ test("ready panoramas open the same mapping screen regardless of control count",
   assert.equal(context.globalThis.initialScreen(job), "mapping");
   assert.equal(context.globalThis.initialScreen({ ...job, points: fitPoints(3) }), "mapping");
 });
+
+test("the guided notification uses the exact active, validated mapping and requires live framing", () => {
+  const code = source.statements
+    .filter(node => ts.isFunctionDeclaration(node) && ["supportsLiveMapping", "matchesActiveMapping"].includes(node.name?.text))
+    .map(node => node.getText(source)).join("\n");
+  const context = {};
+  vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
+  const reference = { compatible: true, geometry: { framing: "fixed" } };
+  const job = {
+    id: "map", revision: 6, active: true, permissions: { map_validated: true },
+    camera_id: "camera", element_id: "element", composition_id: "ground", source_id: "wide",
+    source_panorama: reference, solution: { type: "panorama_image_plane_v1" },
+  };
+  const matches = change => context.matchesActiveMapping(
+    { ...job, ...change }, { job_id: "map", revision: 6 }, "ground", "element", "camera", "wide",
+  );
+  assert.equal(matches({}), true);
+  assert.equal(matches({ solution: { type: "panorama_ray_plane_v1" }, source_panorama: { compatible: true } }), true);
+  for (const change of [
+    { id: "other" }, { revision: 7 }, { active: false }, { permissions: { map_validated: false } },
+    { camera_id: "other" }, { source_id: "other" }, { composition_id: "other" }, { element_id: "other" },
+    { source_panorama: { ...reference, compatible: false } }, { source_panorama: { compatible: true } },
+    { source_panorama: { ...reference, geometry: { framing: "movable" } } },
+  ]) assert.equal(matches(change), false, JSON.stringify(change));
+});

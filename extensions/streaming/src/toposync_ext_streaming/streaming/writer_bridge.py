@@ -6,25 +6,14 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable, Literal
 
 import numpy
 
-from ..api.models import (
-    EXTENSION_ID,
-    StreamingEngineSettings,
-    StreamingExtensionSettings,
-    list_path_read_auth_for_host,
-    normalize_server_id,
-    normalize_streaming_settings,
-)
-from .engine_manager import MediaMtxEngineManager
+from ..api.models import StreamingEngineSettings, list_path_read_auth_for_host, normalize_server_id
+from .application import StreamingApplication, StreamingPlan
 from .camera_ingest import (
     CameraIngestDefinition,
-    build_camera_ingest_definitions,
-    build_camera_ingest_path_auth,
-    build_camera_ingest_path_configs,
     camera_source_credentials,
     camera_source_key,
     camera_source_rtsp_url,
@@ -32,9 +21,9 @@ from .camera_ingest import (
     resolve_camera_video_source,
     rtsp_url_with_auth,
 )
-from .ingest_auth import CameraIngestCredentialStore
+from .engine_manager import MediaMtxEngineManager
 from .mediamtx_api_client import MediaMtxApiClient
-from .mediamtx_config import MediaMTXPathAuth, normalize_path_slug
+from .mediamtx_config import normalize_path_slug
 from .placeholder import get_placeholder_frame
 from .publisher_manager import (
     PublisherEncodingSettings,
@@ -99,8 +88,12 @@ class StreamWriterBridge:
         host_server_id: str = "local",
         mediamtx_api_client: MediaMtxApiClient | None = None,
         services: Any | None = None,
+        application: StreamingApplication | None = None,
     ) -> None:
         self._config_store = config_store
+        self._application = application or StreamingApplication(
+            config_store=config_store, engine_manager=engine_manager, host_server_id=host_server_id,
+        )
         self._engine_manager = engine_manager
         self._runtime_state = runtime_state
         self._publisher_manager = publisher_manager
@@ -121,17 +114,16 @@ class StreamWriterBridge:
         self._next_due_by_publisher: dict[str, float] = {}
         self._idle_since_by_publisher: dict[str, float] = {}
         self._last_settings_load_monotonic = 0.0
-        self._cached_engine: StreamingEngineSettings | None = None
+        self._cached_plan: StreamingPlan | None = None
+        self._checked_plan: StreamingPlan | None = None
+        self._last_engine_check = 0.0
         self._cached_targets: tuple[ResolvedOutputTarget, ...] = ()
-        self._cached_path_auth_by_path: dict[str, tuple[str, str] | MediaMTXPathAuth] = {}
-        self._cached_camera_ingest_by_id: dict[str, CameraIngestDefinition] = {}
-        self._cached_camera_ingest_path_configs: dict[str, dict[str, Any]] = {}
-        self._ingest_credential_store: CameraIngestCredentialStore | None = None
         self._enable_bypass = bool(int(str(os.getenv("TOPOSYNC_STREAMING_ENABLE_BYPASS", "0") or "0").strip() or "0"))
         self._cached_bypass_by_writer: dict[str, WriterBypassCandidate] = {}
         self._cached_viewer_count_by_path: dict[str, int] = {}
         self._last_viewer_load_monotonic = 0.0
         self._bypass_mode_by_publisher: dict[str, str] = {}
+        self._demand_started_by_publisher: dict[str, float] = {}
         self._primed_demand_until_by_publisher: dict[str, float] = {}
         # Synthetic demand derived from MediaMTX logs for external RTSP clients that get 404 when there is no
         # publisher yet. Keep a short window to allow client retries to succeed.
@@ -140,8 +132,6 @@ class StreamWriterBridge:
         self._mediamtx_log_offset: int = 0
         self._mediamtx_log_remainder: str = ""
         self._last_log_scan_monotonic: float = 0.0
-        self._last_engine_start_error_key: str = ""
-        self._last_engine_start_error_monotonic: float = 0.0
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
@@ -167,6 +157,7 @@ class StreamWriterBridge:
         self._cached_viewer_count_by_path.clear()
         self._last_viewer_load_monotonic = 0.0
         self._bypass_mode_by_publisher.clear()
+        self._demand_started_by_publisher.clear()
         self._primed_demand_until_by_publisher.clear()
         self._no_stream_hint_until_by_path.clear()
         self._mediamtx_log_path = None
@@ -177,6 +168,9 @@ class StreamWriterBridge:
         await self._publisher_manager.stop_all()
 
     async def snapshot(self) -> dict[str, Any]:
+        plan, targets, bypass = await self._load_settings(self._monotonic())
+        protected = set(list_path_read_auth_for_host(plan.settings, host_server_id=self._host_server_id))
+        protected.update(item.path_slug for item in plan.ingest.values())
         return {
             "targets": [
                 {
@@ -198,9 +192,9 @@ class StreamWriterBridge:
                     "stale_after_seconds": target.stale_after_seconds,
                     "placeholder_after_seconds": target.placeholder_after_seconds,
                 }
-                for target in self._cached_targets
+                for target in targets
             ],
-            "path_auth_by_path": sorted(self._cached_path_auth_by_path.keys()),
+            "path_auth_by_path": sorted(protected),
             "bypass_writers": {
                 writer_id: {
                     "transmission_id": candidate.transmission_id,
@@ -211,7 +205,7 @@ class StreamWriterBridge:
                     "source_fps": candidate.source_fps,
                     "bypass_mode": candidate.bypass_mode,
                 }
-                for writer_id, candidate in self._cached_bypass_by_writer.items()
+                for writer_id, candidate in bypass.items()
             },
             "publisher": await self._publisher_manager.snapshot(),
             "runtime": await self._runtime_state.snapshot(),
@@ -239,7 +233,7 @@ class StreamWriterBridge:
 
         now_monotonic = self._monotonic()
         ttl = self._on_demand_prime_ttl_s if ttl_s is None else min(1800.0, max(1.0, float(ttl_s)))
-        _engine_settings, targets, _path_auth, _bypass, _ingest, _ingest_configs = await self._load_settings(now_monotonic)
+        _, targets, _ = await self._load_settings(now_monotonic)
 
         primed_publishers: set[str] = set()
         until_monotonic = now_monotonic + ttl
@@ -252,6 +246,8 @@ class StreamWriterBridge:
                 continue
             publisher_id = _publisher_id_for_target(target)
             previous_until = float(self._primed_demand_until_by_publisher.get(publisher_id, 0.0))
+            if previous_until <= now_monotonic:
+                self._demand_started_by_publisher[publisher_id] = now_monotonic
             if until_monotonic > previous_until:
                 self._primed_demand_until_by_publisher[publisher_id] = until_monotonic
             primed_publishers.add(publisher_id)
@@ -280,11 +276,12 @@ class StreamWriterBridge:
         selected_output_id = _as_str(output_id)
         selected_profile_id = _as_str(quality_profile_id)
         now_monotonic = self._monotonic()
-        _engine_settings, targets, _path_auth, _bypass, _ingest, _ingest_configs = await self._load_settings(now_monotonic)
+        _, targets, _ = await self._load_settings(now_monotonic)
         viewer_count_by_output = await self._runtime_state.get_viewer_count_by_output()
 
         outputs: list[dict[str, Any]] = []
         viewer_count_total = 0
+        oldest_demand_age: float | None = None
         primed = False
         hint_active = False
         matched_outputs = 0
@@ -305,6 +302,9 @@ class StreamWriterBridge:
             hint_until = float(self._no_stream_hint_until_by_path.get(target.publish_path, 0.0))
             output_primed = primed_until > now_monotonic
             output_hint = hint_until > now_monotonic
+            if output_primed:
+                age = now_monotonic - self._demand_started_by_publisher[publisher_id]
+                oldest_demand_age = max(oldest_demand_age or 0.0, age)
             primed = primed or output_primed
             hint_active = hint_active or output_hint
             outputs.append(
@@ -342,12 +342,14 @@ class StreamWriterBridge:
             "reason": reason,
             "viewer_count_total": viewer_count_total,
             "primed": primed,
+            "active_demand_age_seconds": oldest_demand_age,
             "hint_active": hint_active,
             "matched_outputs": matched_outputs,
             "outputs": outputs,
         }
 
     async def _run_loop(self) -> None:
+        last_error_class: str | None = None
         while not self._stop_event.is_set():
             tick_started = self._monotonic()
             next_tick = tick_started + self._tick_interval_s
@@ -355,9 +357,15 @@ class StreamWriterBridge:
                 await self._tick_once(tick_started)
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                self._logger.exception("Streaming writer bridge tick failed")
+            except Exception as exc:
+                error_class = type(exc).__name__
+                if last_error_class != error_class:
+                    self._logger.error("Streaming writer bridge tick failed. error_class=%s", error_class)
+                    last_error_class = error_class
             else:
+                if last_error_class:
+                    self._logger.info("Streaming writer bridge recovered.")
+                    last_error_class = None
                 # The maintenance interval must not cap a live output's cadence.
                 # Wake for its next frame deadline, while idle and RTSP-pull outputs
                 # retain ordinary polling. Late work never queues a catch-up burst.
@@ -374,11 +382,19 @@ class StreamWriterBridge:
                 continue
 
     async def _tick_once(self, now_monotonic: float) -> None:
-        engine_settings, targets, path_auth_by_path, bypass_by_writer, camera_ingest_by_id, camera_ingest_path_configs = (
-            await self._load_settings(now_monotonic)
-        )
+        plan, targets, bypass_by_writer = await self._load_settings(now_monotonic)
+        engine_settings = plan.settings.engine
+        camera_ingest_by_id = plan.ingest
 
-        if not engine_settings.enabled:
+        # Use the existing cadence for retries. A new commit bypasses the timer.
+        if self._checked_plan != plan or now_monotonic - self._last_engine_check >= self._settings_refresh_s:
+            await self._application.apply()
+            self._checked_plan = plan
+            self._last_engine_check = now_monotonic
+            if await self._application.plan(runtime=True) != plan:
+                return
+
+        if not engine_settings.enabled or not targets:
             await self._publisher_manager.stop_all()
             self._next_due_by_publisher.clear()
             self._idle_since_by_publisher.clear()
@@ -397,59 +413,15 @@ class StreamWriterBridge:
         desired_publisher_ids = {_publisher_id_for_target(target) for target in targets}
         desired_transmission_ids = {target.transmission_id for target in targets}
         await self._runtime_state.prune_transmissions(desired_transmission_ids)
+        # Retire removed outputs even if the previous engine is still running
+        # after it rejected a new configuration.
+        await self._publisher_manager.stop_missing(desired_publisher_ids)
+        await self._runtime_state.prune_output_viewers(desired_output_keys)
 
-        desired_engine_paths: list[str] = []
-        for target in targets:
-            desired_engine_paths.append(target.publish_path)
-        for item in camera_ingest_by_id.values():
-            desired_engine_paths.append(item.path_slug)
-
-        try:
-            engine_status = await self._engine_manager.ensure_running(
-                engine_settings,
-                engine_paths=desired_engine_paths,
-                path_auth=path_auth_by_path,
-                path_configs=camera_ingest_path_configs,
-            )
-        except Exception as exc:
-            # Don't spam stack traces for a common operational error (ports in use, stale processes).
-            # Surface a clear hint on stdout and keep the bridge loop running.
-            last_error = ""
-            log_path = ""
-            try:
-                status = await self._engine_manager.get_status()
-                last_error = str(getattr(status, "last_error", "") or "").strip()
-                log_path = str(getattr(status, "log_path", "") or "").strip()
-            except Exception:
-                status = None  # noqa: F841
-
-            hint = last_error or str(exc)
-            key = f"{hint}|{log_path}"
-            now_monotonic = float(now_monotonic)
-            if key != self._last_engine_start_error_key or (now_monotonic - self._last_engine_start_error_monotonic) > 10.0:
-                self._last_engine_start_error_key = key
-                self._last_engine_start_error_monotonic = now_monotonic
-                suffix = f" (log: {log_path})" if log_path else ""
-                self._logger.error("Streaming engine (MediaMTX) failed to start%s: %s", suffix, hint)
-                self._logger.error(
-                    "This is usually caused by stale instances or ports already in use. "
-                    "If you recently restarted/crashed, check for old processes and stop them. "
-                    "You can also try the Engine -> Reclaim action in the Streaming settings UI.",
-                )
+        if not self._application.confirmed_for(plan):
             return
-
-        if not desired_output_keys:
-            await self._publisher_manager.stop_all()
-            self._next_due_by_publisher.clear()
-            self._idle_since_by_publisher.clear()
-            self._bypass_mode_by_publisher.clear()
-            self._no_stream_hint_until_by_path.clear()
-            self._mediamtx_log_path = None
-            self._mediamtx_log_offset = 0
-            self._mediamtx_log_remainder = ""
-            self._last_log_scan_monotonic = 0.0
-            await self._runtime_state.prune_transmissions(set())
-            await self._runtime_state.prune_output_viewers(set())
+        engine_status = await self._engine_manager.get_status()
+        if not engine_status.running or not self._application.confirmed_for(plan):
             return
 
         arbitration_by_transmission: dict[str, str] = {}
@@ -559,6 +531,8 @@ class StreamWriterBridge:
             else:
                 self._maybe_log_bypass_state(publisher_id, mode="off", details=bypass_block_reason)
 
+            if not self._application.confirmed_for(plan):
+                return
             await self._publisher_manager.start_publisher(
                 output=PublisherOutput(
                     output_id=publisher_id,
@@ -592,9 +566,6 @@ class StreamWriterBridge:
             await self._publisher_manager.submit_frame(publisher_id, frame)
             self._next_due_by_publisher[publisher_id] = now_monotonic + (1.0 / max(1.0, target.fps))
 
-        await self._publisher_manager.stop_missing(desired_publisher_ids)
-        await self._runtime_state.prune_output_viewers(desired_output_keys)
-
         for publisher_id in list(self._next_due_by_publisher.keys()):
             if publisher_id not in desired_publisher_ids:
                 self._next_due_by_publisher.pop(publisher_id, None)
@@ -606,6 +577,7 @@ class StreamWriterBridge:
             until_monotonic = float(self._primed_demand_until_by_publisher.get(publisher_id, 0.0))
             if publisher_id not in desired_publisher_ids or until_monotonic <= now_monotonic:
                 self._primed_demand_until_by_publisher.pop(publisher_id, None)
+                self._demand_started_by_publisher.pop(publisher_id, None)
 
         for path_slug in list(self._no_stream_hint_until_by_path.keys()):
             until_monotonic = float(self._no_stream_hint_until_by_path.get(path_slug, 0.0))
@@ -680,81 +652,34 @@ class StreamWriterBridge:
         return resize_frame_contain(source, target.width, target.height)
 
     async def _load_settings(
-        self,
-        now_monotonic: float,
-    ) -> tuple[
-        StreamingEngineSettings,
-        tuple[ResolvedOutputTarget, ...],
-        dict[str, tuple[str, str] | MediaMTXPathAuth],
-        dict[str, WriterBypassCandidate],
-        dict[str, CameraIngestDefinition],
-        dict[str, dict[str, Any]],
-    ]:
+        self, now_monotonic: float,
+    ) -> tuple[StreamingPlan, tuple[ResolvedOutputTarget, ...], dict[str, WriterBypassCandidate]]:
+        plan = await self._application.plan(runtime=True)
         if (
-            self._cached_engine is not None
-            and self._cached_targets is not None
-            and (now_monotonic - self._last_settings_load_monotonic) < self._settings_refresh_s
+            self._cached_plan == plan
+            and (not self._enable_bypass or self._cached_plan.source == plan.source)
+            and now_monotonic - self._last_settings_load_monotonic < self._settings_refresh_s
         ):
-            return (
-                self._cached_engine,
-                self._cached_targets,
-                dict(self._cached_path_auth_by_path),
-                dict(self._cached_bypass_by_writer),
-                dict(self._cached_camera_ingest_by_id),
-                dict(self._cached_camera_ingest_path_configs),
-            )
+            return plan, self._cached_targets, self._cached_bypass_by_writer
 
-        settings = await self._config_store.get_settings()
-        raw = settings.extensions.get(EXTENSION_ID, None)
-        normalized = normalize_streaming_settings(raw)
-        normalized_settings = StreamingExtensionSettings.model_validate(normalized)
-
-        engine_settings = StreamingEngineSettings.model_validate(normalized_settings.engine.model_dump(mode="python"))
-        transmissions = [item.model_dump(mode="python") for item in normalized_settings.transmissions]
-        stale_policy = normalized_settings.stale_policy
+        bypass = await self._resolve_bypass_candidates(plan.source) if self._enable_bypass else {}
+        if self._enable_bypass:
+            current = await self._application.plan(runtime=True)
+            if current != plan or current.source != plan.source:
+                # A changed source must never be paired with the old bypass URL.
+                plan, bypass = current, {}
+        stale_policy = plan.settings.stale_policy
         targets = _resolve_output_targets(
-            transmissions,
+            [item.model_dump(mode="python") for item in plan.settings.transmissions],
             host_server_id=self._host_server_id,
             stale_after_s=stale_policy.stale_after_seconds,
             placeholder_after_s=stale_policy.placeholder_after_seconds,
         )
-
-        path_auth_by_path: dict[str, tuple[str, str] | MediaMTXPathAuth] = dict(
-            list_path_read_auth_for_host(normalized_settings, host_server_id=self._host_server_id)
-        )
-        camera_ingest_by_id = build_camera_ingest_definitions(
-            app_settings=settings,
-            ingest_settings=normalized_settings.camera_ingest,
-            host_server_id=self._host_server_id,
-        )
-        if camera_ingest_by_id:
-            path_auth_by_path.update(
-                build_camera_ingest_path_auth(
-                    camera_ingest_by_id,
-                    credentials=self._get_ingest_credential_store().load_or_create(),
-                    ingest_settings=normalized_settings.camera_ingest,
-                )
-            )
-        camera_ingest_path_configs = build_camera_ingest_path_configs(camera_ingest_by_id)
-        bypass_by_writer: dict[str, WriterBypassCandidate] = {}
-        if self._enable_bypass:
-            bypass_by_writer = await self._resolve_bypass_candidates(settings)
-
-        self._cached_engine = engine_settings
+        self._cached_plan = plan
         self._cached_targets = tuple(targets)
-        self._cached_path_auth_by_path = dict(path_auth_by_path)
-        self._cached_bypass_by_writer = dict(bypass_by_writer)
-        self._cached_camera_ingest_by_id = dict(camera_ingest_by_id)
-        self._cached_camera_ingest_path_configs = dict(camera_ingest_path_configs)
+        self._cached_bypass_by_writer = bypass
         self._last_settings_load_monotonic = now_monotonic
-        return (
-            self._cached_engine,
-            self._cached_targets,
-            dict(self._cached_path_auth_by_path),
-            dict(self._cached_bypass_by_writer),
-            dict(self._cached_camera_ingest_by_id),
-            dict(self._cached_camera_ingest_path_configs),
-        )
+        return plan, self._cached_targets, bypass
 
     async def _load_viewer_count_by_path(self, now_monotonic: float) -> dict[str, int]:
         if (now_monotonic - self._last_viewer_load_monotonic) < self._viewer_refresh_s:
@@ -774,16 +699,6 @@ class StreamWriterBridge:
             self._last_viewer_load_monotonic = now_monotonic
 
         return self._cached_viewer_count_by_path
-
-    def _get_ingest_credential_store(self) -> CameraIngestCredentialStore:
-        if self._ingest_credential_store is not None:
-            return self._ingest_credential_store
-        paths = getattr(self._config_store, "paths", None)
-        data_dir = getattr(paths, "data_dir", None)
-        if data_dir is None:
-            data_dir = Path(os.getenv("TOPOSYNC_DATA_DIR") or ".toposync-data")
-        self._ingest_credential_store = CameraIngestCredentialStore(data_dir=Path(data_dir))
-        return self._ingest_credential_store
 
     async def _scan_engine_logs_for_no_stream_demand(self, engine_status: Any, now_monotonic: float) -> None:
         """Update synthetic demand by scanning the MediaMTX logs.

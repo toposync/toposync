@@ -31,6 +31,8 @@ Install `uv` if you do not have it yet:
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
+To prepare RF-DETR on this server, install the [model build prerequisites](python-linux-macos.mdx#preparing-rf-detr-models).
+
 ## Installation
 
 Create a directory for the processing server:
@@ -144,6 +146,8 @@ curl http://127.0.0.1:8000/api/processing-servers/remote_gpu/status
 In pipelines, set `processing_server_id` to the registered id, for example `remote_gpu`.
 
 ## How to update
+
+Update each processing server before updating the origin. Check that `GET /api/processing/status` lists `managed_extension_settings_v1` in `transport_capabilities`. A server without this capability can reject the configuration with HTTP 409 when the origin sends extension settings or its time zone.
 
 The command below updates the CPU bundle. For a CUDA or DirectML environment, use only the selected [runtime recipe](runtime-variants.mdx); do not install `toposync` in the GPU environment.
 

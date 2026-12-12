@@ -34,11 +34,10 @@ Na inicialização, o backend:
 1. descobre entry points Python no grupo `toposync.extensions`;
 2. importa e instancia cada plugin;
 3. lê `extension.json` via `importlib.resources`;
-4. rejeita extensões desativadas, duplicadas ou incompatíveis;
-5. registra metadados de autorização da extensão;
-6. executa `setup(app, bus, services)` para extensões compatíveis;
-7. expõe metadados públicos em `GET /api/extensions`;
-8. serve arquivos estáticos empacotados em `/extensions/<extension_id>/<path>`.
+4. verifica quais extensões estão habilitadas e são compatíveis;
+5. chama `setup(app, bus=bus, services=services)` quando todas as dependências declaradas em `requires_extensions` estão prontas;
+6. publica os registros validados e os prefixos de autorização e marca a extensão como pronta;
+7. lista as extensões prontas em `GET /api/extensions` e serve seus arquivos em `/extensions/<extension_id>/<path>`.
 
 O frontend host então chama `GET /api/extensions`, carrega cada remote entry de Module Federation, obtém o módulo configurado e chama `activate(host)`.
 
@@ -149,13 +148,26 @@ class ExampleExtension(BaseExtension):
         }
 ```
 
-Use `setup()` para registrar recursos em runtime:
+Extensões independentes podem iniciar em paralelo. Em `setup()`, use os objetos
+`app`, `bus` e `services` recebidos. O host só publica serviços, operadores de
+pipeline, rotas, manipuladores de eventos, novos nomes em `app.state` e
+callbacks de encerramento após concluir a inicialização e validar os registros.
+Se já existir um serviço ou operador com o mesmo nome, uma rota com o mesmo
+método e caminho ou um nome de estado igual, o host recusa a tentativa e
+preserva o registro anterior.
 
-- rotas FastAPI;
-- handlers no event bus;
-- entradas no service registry;
-- operadores de pipeline;
-- recursos de background que precisam de shutdown callbacks.
+Adquira os recursos em `setup()`. Assim que adquirir cada recurso, chame
+`register_extension_shutdown_callback(app, cleanup)`. O host executa esses
+callbacks em ordem inversa se a inicialização falhar ou durante o encerramento
+normal. Desfaça explicitamente as alterações internas em objetos compartilhados
+e os efeitos externos, como iniciar um processo auxiliar. Descartar os registros
+não desfaz esses efeitos. Deixe os manipuladores globais de exceções, os
+middlewares e o ciclo de vida do FastAPI sob controle do host.
+
+Se a inicialização falhar, as extensões dependentes ficam inativas e as
+independentes podem continuar. Consulte `GET /api/extensions/diagnostics`,
+corrija a causa e reinicie o Toposync. Uma extensão compatível desativada pode
+usar `setup_retention()` para cuidar dos dados retidos sem ativar a extensão.
 
 Use `capabilities()` quando o core precisa de metadados sobre a extensão. Hoje isso é usado para prefixos de autorização de APIs da extensão.
 
@@ -183,6 +195,128 @@ deve ser síncrono e fornecer strings completas em `action`, `resource_type` e
 configurações não são persistidas. O contrato continua ativo para uma extensão
 instalada mesmo quando seu runtime está desabilitado, impedindo que configurações
 protegidas sejam preparadas para uma reativação posterior.
+
+## Arquivos do pacote de composição {/* #composition-package-files */}
+
+Em `setup()`, chame `register_package_element` de
+`toposync.runtime.composition_files` uma vez por tipo exato de elemento.
+Passe `services`, `owner=self.manifest().id` e `element_type`. Omita `resolve`
+para declarar um tipo sem arquivos. O registro é recusado se o tipo já estiver
+registrado ou o proprietário divergir. As duas instalações precisam do provedor.
+
+Para um tipo com arquivos, passe uma função assíncrona `resolve(props, read)`
+que retorne `ElementFiles`. Monte os caminhos com `package_file(directory, filename)`
+e separe os obrigatórios em `required` e os opcionais em `optional`. Use
+`await read(path)` apenas para os arquivos necessários ao elemento. Não faça
+varreduras de pastas, consultas remotas ou buscas por propriedades arbitrárias
+em objetos aninhados. A mesma função roda na exportação, na prévia e na
+importação. No destino, ela só lê o conteúdo do pacote. Consulte
+[transferência de composições](../reference/composition-packages.mdx#element-files).
+
+## Catálogo da API para agentes {/* #agent-catalog */}
+
+O servidor registra as operações após carregar as extensões.
+`GET /api/catalog` exige autenticação. Proprietários e administradores veem o
+inventário completo das rotas da aplicação, inclusive as pendentes. Agentes
+recebem apenas as operações permitidas pelo perfil. A verificação de cada
+recurso continua a cargo da rota. A documentação completa em `/docs`,
+`/redoc` e `/openapi.json` exige uma sessão administrativa.
+
+### Descobrir uma operação {/* #discover-agent-operation */}
+
+Comece por `catalog_url` do [kit de acesso](../user-guide/settings.mdx#agent-access).
+Autentique cada chamada com `Authorization: Bearer <token>`. Concatene os caminhos
+a `base_url` para preservar o prefixo do proxy. Não envie cookies nem siga
+redirecionamentos. Em caso de 401, confira a credencial. Em caso de 403,
+interrompa a operação recusada.
+
+- Use `q` para pesquisar identificador, método, caminho, resumo ou extensão.
+  Filtre por `method`, `extension` (identificador completo ou `core`) e `access`
+  (`read`, `images`, `sensitive` ou `pending`). Por exemplo,
+  `GET /api/catalog?q=camera&method=GET`. Uma correspondência exata do
+  identificador aparece primeiro.
+- O resultado traz `items`, `total`, `offset`, `limit` e `next_offset`. Passe
+  `next_offset` como `offset` até receber `null`. Cada página traz 20 itens por
+  padrão e aceita até 100.
+- Consulte `detail_path` para obter `schema` com uma operação OpenAPI e seus
+  componentes. Um identificador inexistente ou oculto retorna 404. No inventário
+  administrativo, WebSockets e rotas fora do esquema aparecem com `schema: null`.
+- Em `GET /api/cameras/summary`, escolha uma câmera habilitada e um dos
+  `video_source_ids`. Com acesso a imagens, use
+  `GET /api/cameras/cameras/{camera_id}/snapshot?source_id=main`, substituindo
+  os identificadores e codificando cada valor. A resposta é `image/jpeg` e
+  pode vir do cache.
+  Acrescente `&fresh=true&freshness=physical` para exigir uma captura nova
+  comprovada. Confira `X-Toposync-Snapshot-Freshness: verified` ou trate a
+  indisponibilidade (503). Uma saída nova do decodificador não comprova o
+  instante da captura física.
+
+### Habilitar uma rota para agentes {/* #enable-agent-operation */}
+
+Registre o prefixo da extensão em `auth.api_prefixes`, como no
+[exemplo de plugin](#plugin-class). Durante a inicialização, declare uma rota
+exclusiva para GET em `/api/` dentro desse prefixo. Inclua a rota no OpenAPI e
+descreva sua finalidade, os parâmetros, o tipo de mídia da resposta e os erros
+mais comuns.
+
+```py
+@app.get(
+    "/api/example/health",
+    summary="Check the example extension",
+    openapi_extra={"x-toposync-agent": "read"},
+)
+async def example_health() -> dict[str, bool]:
+    return {"available": True}
+```
+
+Escolha `read` para metadados sem imagens, segredos ou configuração bruta.
+Reserve `images` para fotos e `sensitive` para dados sensíveis. Se uma rota
+misturar esses dados, ofereça um resumo separado com uma lista explícita de
+campos seguros. Em rotas do núcleo que exigem ação global, declare também
+`x-toposync-action`. A autorização da extensão e as regras por recurso
+continuam valendo. Use `authorize_request` de `toposync.extensions` antes de
+acessar dados ou cache.
+
+Como administrador, consulte `GET /api/catalog?access=pending`. Rotas sem
+classificação reconhecida, fora do prefixo registrado, de extensões que
+falharam ao iniciar ou com outros métodos permanecem fechadas aos kits.
+A rota também fica pendente se o caminho corresponder a prefixos de extensões
+diferentes ou se o pacote conhecido da função pertencer a outra extensão.
+Reserve um prefixo por extensão. Mantenha operações de escrita e controle pendentes.
+
+O servidor concede acesso às extensões ao emitir o kit. Uma extensão nova que
+exija outra permissão requer novo kit. Incluir uma operação em uma permissão
+já concedida pode liberar acesso imediato para kits existentes. Teste com um
+kit anterior e com cada combinação de permissões. Confira a lista, o detalhe
+e a chamada direta, inclusive cabeçalhos e corpos de erro.
+
+### Emitir kits e conferir o resultado {/* #agent-kit-api */}
+
+Apenas uma sessão direta de proprietário local com `core:access:manage` pode
+gerenciar kits, em modo `enforced` ou `hybrid`. O agente não pode emitir as
+próprias credenciais.
+
+1. Envie `POST /api/access/agents` com os campos JSON `label` (1 a 80 caracteres)
+   e `base_url` (endereço direto da instância, até 1.024 caracteres). Os campos
+   opcionais são `ttl_days` (1 a 365, padrão 30), `images` e `sensitive` (ambos
+   com padrão `false`) e `request_id`. Para acompanhar uma emissão mesmo se
+   perder a resposta, gere um UUID versão 4 no formato canônico, em minúsculas
+   e com hífens, para cada emissão. Se omitido, o servidor o gera.
+2. O `id` público é o UUID sem hífens, com 32 dígitos hexadecimais em minúsculas.
+   Confira se corresponde a `X-Toposync-Kit-Id` e ao `id` do arquivo
+   `toposync-agent-<id>.json`. O arquivo `toposync-agent/v1` contém `base_url`,
+   `catalog_url`, `authentication`, `token`, `expires_at` (tempo Unix em segundos),
+   `scopes` e `instructions`. Proteja o corpo da resposta. A entrega é única.
+3. Se a resposta for interrompida, procure o `id` exato em `agents` de
+   `GET /api/access/agents`. A lista inclui kits ativos e expirados e omite
+   revogados e segredos. Se o kit não aparecer após uma consulta bem-sucedida,
+   repita a mesma solicitação com a mesma referência. Uma referência já usada
+   retorna 409 mesmo após revogação ou alteração dos campos. Repetir a
+   solicitação não recupera nem reativa o token.
+4. Se o kit existir e o arquivo se perder, use
+   `DELETE /api/access/agents/{token_id}` com o `id` completo para revogá-lo.
+   Em caso de dúvida, consulte a lista de novo. Emita o substituto com uma
+   nova referência somente depois de confirmar a ausência do kit anterior.
 
 ## Manifesto {/* #manifest */}
 
@@ -215,7 +349,7 @@ Campos:
 - `requires_extensions`: lista opcional de ids de extensões exigidas, com specifier de versão opcional;
 - `frontend`: descrição opcional de remote Module Federation.
 
-Compatibilidade é aplicada antes de `setup()`. Se a versão do core ou das extensões exigidas não bater, a extensão é ignorada em vez de ser carregada parcialmente. Extensões exigidas executam `setup()` antes de suas dependentes; por consequência, callbacks de desligamento registrados no `setup()` rodam na ordem inversa das dependências.
+Declare em `requires_extensions` todas as extensões necessárias. Dependências ausentes ou incompatíveis e ciclos de dependências impedem a inicialização. No encerramento, as dependentes liberam os recursos antes das extensões que usam.
 
 ## Assets estáticos {/* #static-assets */}
 

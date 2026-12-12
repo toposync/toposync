@@ -91,6 +91,14 @@ class _RunningEngineManagerStub(MediaMtxEngineManager):
         return f"rtsp://{host or '127.0.0.1'}:{self.ports.rtsp}/{path_slug}"
 
 
+def _enable_test_engine(client: TestClient) -> None:
+    store = client.app.state.config_store
+    asyncio.run(store.patch_extension_settings(
+        streaming_routes.EXTENSION_ID, {"engine": {"enabled": True, "mse_sidecar": {"enabled": False}}}
+    ))
+    client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=store.paths.data_dir)
+
+
 class _RunningMseSidecarStub(Go2RtcSidecarManager):
     def __init__(self, *, data_dir: Path) -> None:
         super().__init__(data_dir=data_dir)
@@ -347,7 +355,7 @@ def test_transmission_playback_plan_keeps_webrtc_contextual_for_web(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
-        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
+        _enable_test_engine(client)
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -642,7 +650,7 @@ def test_transmission_playback_plan_prefers_hls_for_native_app(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
-        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
+        _enable_test_engine(client)
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -679,7 +687,7 @@ def test_transmission_playback_plan_ha_ingress_blocks_direct_webrtc(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
-        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
+        _enable_test_engine(client)
         created_res = client.post(
             "/api/streams/transmissions",
             json={
@@ -743,7 +751,7 @@ def test_transmission_playback_plan_respects_multi_stream_selection(
     tmp_path: Path,
 ) -> None:
     with _create_client(tmp_path) as client:
-        client.app.state.streaming_engine_manager = _RunningEngineManagerStub(data_dir=tmp_path / "data")
+        _enable_test_engine(client)
         created_res = client.post(
             "/api/streams/transmissions",
             json={

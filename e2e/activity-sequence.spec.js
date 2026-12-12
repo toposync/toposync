@@ -94,6 +94,89 @@ test("permission loss removes the loaded image", async ({ page }) => {
   await expect(page.locator(".activityMapImage")).toHaveCount(0);
 });
 
+test("the visible notification action opens a photo by keyboard without changing map selection behavior", async ({ page }) => {
+  await fixture(page, 1, false);
+  await page.goto("/#/main?notification=capture-notice");
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  const dock = page.locator(".activityPlaybackDock");
+  await expect(dock).toHaveCount(0);
+  const button = page.getByRole("button", { name: "Open notification", exact: true });
+  await button.press("Enter");
+  await expect(dock.locator(".activitySequenceFrame img")).toHaveCount(1);
+  await dock.getByRole("button", { name: "Close", exact: true }).press("Escape");
+  await expect(button).toBeFocused();
+  await page.setViewportSize({width: 390, height: 844});
+  await button.click();
+  await expect(dock.locator(".activitySequenceFrame img")).toHaveCount(1);
+  await expect(page.locator(".railNotifications")).toHaveCount(0);
+  expect(await dock.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+test("an in-app test keeps the high filter and reopens the same stored image in activity history", async ({ page }, info) => {
+  const { writes, images } = await fixture(page, 2, false);
+  const scope = { kind: "physical_area", composition_id: "space", area_id: "area", camera_ids: ["camera"], excluded_camera_ids: [] };
+  const intent = { id: "first", name: "Garage", requested: true, scope, capability: "vision.presence", condition: {}, customizations: {}, consents: [],
+    consequence: { capability: "core.record", parameters: { notice: "in_app", captures_enabled: true } } };
+  const marker = Date.now() / 1000 - 2;
+  const item = { id: identifier, objective_id: intent.id, show_in_app: true, status: "CLOSE", title: intent.name,
+    created_at: marker, expires_at: marker + 1000, in_app_notification_id: "medium-notice" };
+  let passage = false, projected = false, photo = false;
+  await page.route("**/api/automatic", route => route.fulfill({ json: {
+    captured_at: marker, configuration: { enabled: true, revision: 1, intents: [intent], defaults: {}, blocked_camera_ids: [] },
+    activities: { first: { state: "active", last_result: { at: marker, received: 1 }, sources: [] } }, targets: [{ name: "Ground · Garage", id: "place", scope, sources: [] }], catalog: [],
+  } }));
+  await page.route(/\/api\/activity\?.*/, route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("objective_id")).toBe(intent.id);
+    expect(query.get("in_app_only")).toBe("true");
+    if (query.has("created_after")) {
+      expect(query.get("created_after")).toBe(String(marker));
+      expect(query.get("order")).toBe("oldest");
+      expect(query.get("limit")).toBe("1");
+      passage = true;
+    }
+    return route.fulfill({ json: { occurrences: passage ? [{ ...item, in_app_notification_id: projected ? item.in_app_notification_id : null }] : [], next_cursor: null } });
+  });
+  await page.route("**/api/notifications/medium-notice", route => route.fulfill({ json: {
+    id: item.in_app_notification_id, title: intent.name, type: "occurrences.activity", priority: "medium", payload: { occurrence_id: identifier },
+  } }));
+  await page.route(`**/api/activity/${identifier}/images?*`, route => route.fulfill({ json: { images: photo ? images : [], next_cursor: null } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings?panel=__automatic__");
+  const card = page.locator(".automaticNotice");
+  const open = card.getByRole("button", { name: "Open notification", exact: true });
+  const filter = () => page.evaluate(() => JSON.parse(localStorage.getItem("toposync.notifications_filter.v2")).priorities);
+  const detail = card.locator(`.activityView[data-occurrence-id="${identifier}"][data-notification-id="medium-notice"]`);
+  await card.getByRole("button", { name: "Test notifications for Garage" }).click();
+  await expect(card.getByText("Activity recorded. Waiting for the notification.")).toBeVisible();
+  await expect(open).toHaveCount(0);
+  projected = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("toposync:activity-update")));
+  await open.press("Enter");
+  await expect(card.getByText("This notification is outside your current filter.")).toBeVisible();
+  await expect(detail.getByText("Waiting for the image to be saved…")).toBeVisible();
+  photo = true;
+  await expect(detail.locator(".activitySequenceFrame img")).toHaveAttribute("data-image-id", "0");
+  expect(await filter()).toEqual(["high"]);
+  expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath("notification-mobile.png") });
+  await page.reload();
+  await card.getByRole("button", { name: "View notifications for Garage" }).click();
+  // Simulate an observation arriving while the server assembles the detail.
+  let conflicts = 0;
+  await page.route(`**/api/activity/${identifier}`, route => {
+    conflicts += 1;
+    return route.fulfill({ status: 409, json: { detail: "Occurrence changed" } });
+  }, { times: 1 });
+  await card.locator(`.automaticNoticeHistory [data-occurrence-id="${identifier}"] button`).press("Enter");
+  await expect(detail.locator(".activitySequenceFrame img")).toHaveAttribute("data-image-id", "0");
+  expect(conflicts).toBe(1);
+  await card.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(card.locator(".automaticNoticeHistory")).toBeVisible();
+  expect(await filter()).toEqual(["high"]);
+  expect(writes).toEqual([]);
+});
+
 test("synchronized group remains available while switching between plan and three-dimensional view", async ({ page }, info) => {
   await fixture(page, 2, true);
   await page.goto("/#/main?notification=capture-notice");

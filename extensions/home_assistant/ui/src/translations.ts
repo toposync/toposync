@@ -1,5 +1,8 @@
+import { modelFileErrors } from "../../../models/ui/src/translations";
+
 export const homeAssistantTranslations = {
   en: {
+    ...modelFileErrors.en,
     "core.ui.pipelines.alerts.home_assistant_visual_state_incompatible.message": "This boolean publisher does not preserve visual sensor uncertainty and observation expiry.",
     "core.ui.pipelines.alerts.home_assistant_visual_state_incompatible.suggestion": "Configure native Home Assistant publication on the visual sensor. This lifecycle path is not qualified for visual alarms.",
     "core.ui.pipelines.operator_name.home_assistant.speak": "Read event aloud",
@@ -77,6 +80,7 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.editor.model.replace": "Replace model…",
     "ext.home_assistant.editor.model.clear": "Clear model",
     "ext.home_assistant.editor.model.uploading": "Uploading…",
+    "ext.home_assistant.editor.model.cancel": "Cancel import",
     "ext.home_assistant.editor.model.processing": "Processing preview…",
     "ext.home_assistant.editor.model.error.pick_entry": "Pick a .glb or .gltf entry file.",
     "ext.home_assistant.editor.model.scale": "Scale",
@@ -93,6 +97,7 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.action.no_items": "No entities/devices selected.",
   },
   "pt-BR": {
+    ...modelFileErrors["pt-BR"],
     "core.ui.pipelines.alerts.home_assistant_visual_state_incompatible.message": "Este publicador booleano não preserva os estados desconhecidos e a validade da observação do sensor visual.",
     "core.ui.pipelines.alerts.home_assistant_visual_state_incompatible.suggestion": "Configure a publicação nativa no próprio sensor visual. Este caminho por ciclo de eventos é incompatível com a qualificação para alarmes visuais.",
     "core.ui.pipelines.operator_name.home_assistant.speak": "Ler ocorrência em voz alta",
@@ -174,6 +179,7 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.editor.model.replace": "Trocar modelo…",
     "ext.home_assistant.editor.model.clear": "Remover modelo",
     "ext.home_assistant.editor.model.uploading": "Enviando…",
+    "ext.home_assistant.editor.model.cancel": "Cancelar importação",
     "ext.home_assistant.editor.model.processing": "Processando preview…",
     "ext.home_assistant.editor.model.error.pick_entry": "Selecione um arquivo de entrada .glb ou .gltf.",
     "ext.home_assistant.editor.model.scale": "Escala",

@@ -81,12 +81,12 @@ def test_file_write_failure_preserves_both_previous_and_reserved_images(tmp_path
         await store.create_pipeline(pipeline(first))
         original = store.paths.config_path.read_bytes()
 
-        def fail_write(*_args):
+        def fail_write(*_args, **_kwargs):
             raise OSError("simulated disk failure")
 
         with monkeypatch.context() as patch:
             patch.setattr(storage, "_atomic_write_json", fail_write)
-            with pytest.raises(OSError, match="disk failure"):
+            with pytest.raises(storage.ConfigWriteError, match="Could not save configuration"):
                 await store.replace_pipeline("sensor", pipeline(second))
         assert store.paths.config_path.read_bytes() == original
         references._clock.now += 86401

@@ -6,7 +6,7 @@ const path = require("node:path");
 const typescript = require("typescript");
 
 const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "toposync-panorama-translations-"));
-for (const relative of ["translations.ts", "live/livePanoramaTranslations.ts", "settings/sourcePanoramaTranslations.ts", "settings/catActivityTranslations.ts", "settings/audioTranslations.ts", "settings/onvifTranslations.ts"]) {
+for (const relative of ["translations.ts", "live/livePanoramaTranslations.ts", "settings/sourcePanoramaTranslations.ts", "settings/catActivityTranslations.ts", "settings/audioTranslations.ts", "settings/onvifTranslations.ts", "settings/cameraVideoTranslations.ts"]) {
   const target = path.join(temporaryDirectory, relative.replace(/\.ts$/, ".js"));
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, typescript.transpileModule(fs.readFileSync(path.resolve(__dirname, "../src", relative), "utf8"), {
@@ -34,6 +34,25 @@ test("mapping API errors have localized messages without interpreting server pro
   assert.ok(codes.has("visual_control_unavailable"));
   for (const code of codes) {
     for (const locale of ["en", "pt-BR"]) assert.ok(camerasTranslations[locale][`ext.cameras.panorama.error_${code}`], `${locale}: ${code}`);
+  }
+});
+
+test("source capture errors and guided mapping labels resolve in both dictionaries", () => {
+  const source = fs.readFileSync(path.resolve(__dirname, "../../src/toposync_ext_cameras/source_panorama.py"), "utf8");
+  const codes = new Set([...source.matchAll(/_error\(\s*"([a-z_]+)"/g)].map(match => match[1]));
+  assert.ok(codes.has("initial_unavailable"));
+  assert.ok(codes.has("preparation_changed"));
+  const modal = fs.readFileSync(path.resolve(__dirname, "../src/elements/CameraPanoramaMappingModal.tsx"), "utf8");
+  const labels = [...modal.matchAll(/\b(text|guidance)\("([a-z_]+)"/g)];
+  for (const locale of ["en", "pt-BR"]) {
+    const translations = camerasTranslations[locale];
+    for (const code of codes) {
+      assert.ok(translations[`ext.cameras.source_panorama.diagnostic_${code}`] || translations[`ext.cameras.panorama.error_${code}`], `${locale}: ${code}`);
+    }
+    for (const [, helper, key] of labels) {
+      const group = helper === "guidance" ? "source_panorama" : "panorama";
+      assert.ok(translations[`ext.cameras.${group}.${key}`]?.trim(), `${locale}: ${group}.${key}`);
+    }
   }
 });
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from collections import deque
 import hashlib
 import json
+import logging
 from pathlib import Path
 import time
 from typing import Callable, Literal
@@ -15,7 +16,7 @@ import weakref
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from toposync.runtime.config_store import Pipeline, _atomic_write_json
+from toposync.runtime.config_store import ConfigRevisionConflictError, Pipeline, _atomic_write_json, _path_stamp
 from toposync.runtime.notifications.occurrences import OccurrenceStore
 
 from .result_references import ResultContract, ResultFieldName, ResultOutput, _ancestors
@@ -61,6 +62,7 @@ class ResourceDemand:
     timer: asyncio.TimerHandle | None = None
     result_timer: asyncio.TimerHandle | None = None
     last_packet_id: str = ""
+    last_received_at: float | None = None
     consequence: dict | None = None
     enrichment: dict | None = None
     resources: list[weakref.ReferenceType] = field(default_factory=list)
@@ -76,12 +78,14 @@ class FlowResultBinding(BaseModel):
 def append_consequence(graph: dict, consequence: dict, *, source: str, enrichment: dict | None = None,
                        demand_id: str = "") -> dict:
     durable = consequence["operator"] == "core.record_occurrence"
+    preserve_events = durable or (consequence["operator"] == "core.notify"
+                                 and consequence["config"].get("dedupe_by_occurrence"))
     nodes = [*graph["nodes"], {"id": "consequence", **consequence}]
     edges = [*graph["edges"], {
         "from": {"node": source, "port": "out"}, "to": {"node": "consequence", "port": "in"},
         "maxsize": 16, "drop_policy": "drop_oldest",
         **({"queue": {"max_items": 16, "drop_policy": "block"}, "backpressure": {"mode": "block"},
-            "lifecycle": {"compact_updates": False}} if durable else {}),
+            "lifecycle": {"compact_updates": False}} if preserve_events else {}),
     }]
     if enrichment:
         if not durable or not consequence["config"].get("enrich"):
@@ -106,6 +110,18 @@ def append_consequence(graph: dict, consequence: dict, *, source: str, enrichmen
         limits=graph.get("limits"), meta=graph.get("meta"))
 
 
+def _read_revocations(path: Path) -> set[tuple[str, str, str]]:
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict) or saved.get("version") != 2 or not isinstance(saved.get("blocked"), list):
+        raise ValueError("Invalid result revocation ledger")
+    blocked = set()
+    for item in saved["blocked"]:
+        if not isinstance(item, list) or len(item) != 3 or not all(isinstance(value, str) for value in item):
+            raise ValueError("Invalid result revocation ledger")
+        blocked.add(tuple(item))
+    return blocked
+
+
 class ResourceDemandRegistry:
     maximum_demands = 128
     maximum_image_bytes = 8 * 1024 * 1024
@@ -124,20 +140,12 @@ class ResourceDemandRegistry:
         self.demands: dict[str, ResourceDemand] = {}
         self.outputs: dict[str, tuple[Pipeline, ResultOutput, str]] = {}
         self.dependencies: dict[str, set[str]] = {}
-        self.blocked: set[tuple[str, str, str]] = set()
         self.revocations_path = revocations_path
-        if revocations_path is not None and revocations_path.exists():
-            saved = json.loads(revocations_path.read_text())
-            if saved.get("version") != 2 or not isinstance(saved.get("blocked"), list):
-                raise ValueError("Invalid result revocation ledger")
-            for item in saved["blocked"]:
-                if (
-                    not isinstance(item, list)
-                    or len(item) != 3
-                    or not all(isinstance(value, str) for value in item)
-                ):
-                    raise ValueError("Invalid result revocation ledger")
-                self.blocked.add(tuple(item))
+        self.blocked = (
+            _read_revocations(revocations_path)
+            if revocations_path is not None and _path_stamp(revocations_path) is not None
+            else set()
+        )
         self.revision = 0
         self.events = deque(maxlen=128)
         self.pipeline_allowed: Callable[[Pipeline], bool] = lambda _pipeline: True
@@ -385,12 +393,13 @@ class ResourceDemandRegistry:
         self.revision += 1
         self.changed()
 
-    def revoke(self, owner: str, result_key: str) -> None:
+    def revoke(self, owner: str, result_key: str) -> bool:
+        """Block immediately and report whether the revocation was saved."""
         self.blocked.add((owner, result_key, "*"))
         for demand in list(self.demands.values()):
             if self.is_blocked(demand.owner, demand.request.result_key, demand.request.purpose):
                 self.release(demand.id, "access_revoked")
-        self._persist_revocations()
+        return self._persist_revocations()
 
     def is_blocked(self, owner: str, result_key: str, purpose: str = "*") -> bool:
         seen, pending = set(), [result_key]
@@ -435,11 +444,22 @@ class ResourceDemandRegistry:
             pending.extend(self.dependencies.get(key, ()))
         return True
 
-    def _persist_revocations(self) -> None:
-        if self.revocations_path is not None:
-            _atomic_write_json(
-                self.revocations_path, {"version": 2, "blocked": sorted(self.blocked)}
+    def _persist_revocations(self) -> bool:
+        path = self.revocations_path
+        if path is None:
+            return True
+        try:
+            # Additions only. A retry also saves any revocations still pending in memory.
+            stamp = _path_stamp(path)
+            if stamp is not None:
+                self.blocked.update(_read_revocations(path))
+            _atomic_write_json(path, {"version": 2, "blocked": sorted(self.blocked)}, expected_stamp=stamp)
+        except (ConfigRevisionConflictError, OSError, ValueError, RecursionError):
+            logging.getLogger(__name__).warning(
+                "Result access revoked in memory only. Check storage and retry before restarting."
             )
+            return False
+        return True
 
     def pipeline_blocked(self, pipeline: Pipeline) -> bool:
         if not self.pipeline_allowed(pipeline):
@@ -518,6 +538,19 @@ class ResourceDemandRegistry:
             return None
         metadata = {"frame": frame_reference(packet)}
         effect = demand.consequence or {}
+        if "notification_derivative" in packet.metadata:
+            metadata["notification_derivative"] = packet.metadata["notification_derivative"]
+        scope = packet.payload.get("access_scope")
+        if packet.metadata.get("requires_composition_read") or (
+            isinstance(scope, dict) and scope.get("requires_composition_read")
+        ):
+            metadata["requires_composition_read"] = True
+        if "composition_evidence" in packet.payload or "composition_evidence" in packet.metadata:
+            metadata["composition_evidence"] = packet.payload.get("composition_evidence", packet.metadata.get("composition_evidence"))
+        if effect.get("operator") == "core.notify":
+            metadata["notification_demand_id"] = identifier
+            if demand.request.purpose == "automatic" and effect["config"].get("dedupe_by_occurrence"):
+                metadata["notification_consumer"] = [demand.owner, demand.request.consumer_id, demand.request.result_key]
         observation = packet.payload.get("activity_observation")
         if effect.get("operator") == "core.record_occurrence" and isinstance(observation, dict):
             objective = effect.get("config", {}).get("objective_id")
@@ -636,7 +669,10 @@ class ConsumerChannel:
             self.channel.revoke()
             return ChannelGetResult(status=QueueOperationStatus.CANCELED)
         if result.status == QueueOperationStatus.ACCEPTED:
-            self.registry.demands[self.identifier].received += 1
+            demand = self.registry.demands[self.identifier]
+            demand.received += 1
+            if isinstance(result.item, Packet):
+                demand.last_received_at = result.item.created_at
         return result
 
 

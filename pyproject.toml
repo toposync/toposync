@@ -67,6 +67,9 @@ toposync-ext-spatial-video = { path = "extensions/spatial_video", editable = tru
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+exclude = ["toposync-agent*.json"]
+
 [tool.hatch.build.hooks.custom]
 path = "hatch_build.py"
 

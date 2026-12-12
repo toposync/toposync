@@ -35,6 +35,56 @@ def test_composition_meta_roundtrips_via_config_store(tmp_path: Path) -> None:
     assert loaded.meta.get("geo") == {"latitude": -23.55, "longitude": -46.63}
 
 
+def test_only_the_system_ground_name_is_translatable_until_explicitly_renamed(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        ground = {"id": "ground", "name": "Térreo", "default_name_key": "ground"}
+        custom = {"id": "other", "name": "Térreo"}
+        assert client.get("/api/compositions").json()["compositions"] == [ground]
+        assert client.post("/api/compositions", json=custom).json()["meta"] == {}
+        assert client.get("/api/compositions").json()["compositions"] == [ground, custom]
+        deleted = client.delete("/api/compositions/other").json()
+        assert deleted["compositions"] == [ground]
+        assert deleted["active_composition"]["meta"] == {"default_name_key": "ground"}
+
+        client.patch("/api/compositions/ground/meta", json={
+            "changes": {"source": "floorplan"}, "expected": {"source": None},
+        }).raise_for_status()
+        draft = {"id": "ground", "name": "Térreo", "elements": [{"id": "wall", "type": "wall"}]}
+        saved = client.put("/api/composition", json=draft).json()
+        assert saved["meta"] == {"default_name_key": "ground", "source": "floorplan"}
+
+        renamed = client.patch("/api/compositions/ground", json={"name": "Térreo"}).json()
+        assert renamed["meta"] == {"source": "floorplan"}
+        assert renamed["elements"] == saved["elements"]
+        # Neither an older editor snapshot nor an arbitrary metadata patch can restore the label.
+        assert client.put("/api/composition", json=saved).json()["meta"] == renamed["meta"]
+        patched = client.patch("/api/compositions/ground/meta", json={
+            "changes": {"default_name_key": "ground"}, "expected": {"default_name_key": None},
+        })
+        assert patched.json()["meta"] == renamed["meta"]
+        assert client.get("/api/compositions").json()["compositions"] == [{"id": "ground", "name": "Térreo"}]
+
+
+def test_ground_name_edit_clears_the_label_without_inferring_it_from_legacy_text(tmp_path):
+    store = _create_store(tmp_path)
+    initial = asyncio.run(store.get_active_composition())
+    edited = initial.model_copy(update={"name": "Main", "meta": {**initial.meta, "source": "import"}})
+    saved = asyncio.run(store.set_active_composition(edited))
+    assert saved.meta == {"source": "import"}
+    assert asyncio.run(_create_store(tmp_path).get_active_composition()) == saved
+
+    for name, meta in [("Térreo", {}), ("Custom", {"default_name_key": "ground"})]:
+        config = asyncio.run(store.get_config()).model_copy(deep=True)
+        config.compositions[0] = Composition(id="ground", name=name, meta={**meta, "source": "import"})
+        store.paths.config_path.write_text(config.model_dump_json(), encoding="utf-8")
+        loaded = asyncio.run(_create_store(tmp_path).get_active_composition())
+        assert loaded.name == name
+        assert loaded.meta == {"source": "import"}
+
+
 
 def test_georeference_preserves_internal_coordinates_and_camera_calibration(tmp_path: Path) -> None:
     store = _create_store(tmp_path)

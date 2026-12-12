@@ -9,15 +9,12 @@ import {
   fetchCamerasIndex,
   fetchCameraSnapshotDetails,
   fetchCameraSourceHealth,
-  fetchProcessingServerStatus,
   fetchProcessingServers,
   fetchRtspSnapshot,
   fetchStreamPublications,
-  installProcessingServerVisionModel,
   inspectOnvif,
   probeCameraRtsp,
   probeRtsp,
-  reconcileStreamPublications,
   updateCameraSourcePublication,
 } from "../api/camerasApi";
 import { CAMERAS_EXTENSION_ID } from "../constants";
@@ -50,7 +47,9 @@ import type {
 } from "../types";
 import { CameraPipelinePresetModal } from "./CameraPipelinePresetModal";
 import { CameraObservationPresetModal } from "./CameraObservationPresetModal";
-import { VisionModelConsentModal } from "./VisionModelConsentModal";
+import { useDetectionModelStatus } from "./useDetectionModelStatus";
+import { PrepareDetectionModelButton } from "./DetectionModelPreparation";
+import { detectorFailureKey, detectorProgress, detectorReason } from "./detectorTranslations";
 import {
   DEFAULT_DETECTION_MODEL_ID,
   DEFAULT_DETECTION_MODEL_NAME,
@@ -59,23 +58,23 @@ import {
   isActiveDetectionModelInstall,
   isDetectionModelReady,
   readDetectionModelCatalog,
-  type DetectionModelCatalogItem,
 } from "./visionModelCatalog";
 import { CameraOnvifResourcesModal } from "./CameraOnvifResourcesModal";
 import { SubModal } from "../ui/SubModal";
 import { CameraSourcePanoramaSection } from "./CameraSourcePanoramaSection";
+import { CameraVideoCheck } from "./CameraVideoCheck";
+import { probeOutcome, reconcileSavedVideos, safeVideoAddress, savedVideoMatches, videoAddressValid, videoFailure } from "./cameraVideoSetup";
 
 type TranslateFn = ReturnType<HostI18n["useI18n"]>["t"];
 
 export function createCamerasSettingsPanel(ui: HostUi): SettingsPanel {
   return {
     id: CAMERAS_EXTENSION_ID,
+    emptyCompositionAction: "camera",
     icon: "video",
     name: { key: "ext.cameras.settings.name", fallback: "Cameras" },
     description: { key: "ext.cameras.settings.desc" },
-    render: ({ i18n, settings, updateSettings }) => (
-      <CamerasSettingsPanelContent ui={ui} i18n={i18n} settings={settings} updateSettings={updateSettings} />
-    ),
+    render: (props) => <CamerasSettingsPanelContent ui={ui} {...props} />,
   };
 }
 
@@ -93,21 +92,6 @@ function serverDisplayName(serverId: string | null | undefined, servers: Process
   const server = servers.find((item) => normalizeServerId(item.id) === normalized);
   const name = String(server?.name || "").trim();
   return name ? `${name} (${normalized})` : normalized;
-}
-
-function modelSetupReasonLabel(reason: string, t: TranslateFn): string {
-  const clean = String(reason || "").trim().toLowerCase();
-  if (!clean) return t("ext.cameras.pipeline_preset.model.reason.unsupported", {}, "automatic preparation is unavailable");
-  return t(`ext.cameras.pipeline_preset.model.reason.${clean}`, {}, clean.replace(/_/g, " "));
-}
-
-function modelSetupProgressLabel(item: DetectionModelCatalogItem, t: TranslateFn): string {
-  const job = item.installJob;
-  if (!job) return "";
-  const phase = job.phase || job.status;
-  if (job.progressPct === null) return phase;
-  const pct = Math.max(0, Math.min(100, job.progressPct));
-  return t("ext.cameras.pipeline_preset.model.progress", { phase, pct: pct.toFixed(0) }, "{{phase}} - {{pct}}%");
 }
 
 function useDelayedStatusText(active: boolean, initialText: string, delayedText: string, delayMs: number): string {
@@ -143,8 +127,7 @@ function ingestSelectValue(source: CameraSourceConfig): string {
   return ingest.mode;
 }
 
-function ingestModeLabel(source: CameraSourceConfig, t: TranslateFn): string {
-  const mode = normalizeIngestConfig(source.ingest).mode;
+function ingestModeLabel(mode: CameraIngestConfig["mode"], t: TranslateFn): string {
   if (mode === "direct") return t("ext.cameras.settings.ingest.mode.direct", {}, "Direto");
   if (mode === "runtime_local") return t("ext.cameras.settings.ingest.mode.runtime_local", {}, "Por servidor");
   return t("ext.cameras.settings.ingest.mode.centralized", {}, "Centralizado");
@@ -191,16 +174,16 @@ function sourceRtspRequest(source: CameraSourceConfig): { url: string; username:
   };
 }
 
-function sourceResolutionLabel(source: CameraSourceConfig): string {
+function sourceResolutionLabel(source: CameraSourceConfig, locale: string): string {
   const width = source.video.width;
   const height = source.video.height;
   const fps = source.video.fps;
   const codec = source.video.codec?.trim();
   const parts: string[] = [];
-  if (typeof width === "number" && typeof height === "number") parts.push(`${width}x${height}`);
-  if (typeof fps === "number") parts.push(`${fps} fps`);
+  if (typeof width === "number" && typeof height === "number") parts.push(`${width}×${height}`);
+  if (typeof fps === "number") parts.push(`${fps.toLocaleString(locale)} fps`);
   if (codec) parts.push(codec);
-  return parts.join(" / ") || "n/a";
+  return parts.join(" / ");
 }
 
 const CAMERA_PIPELINE_PRESET_CARDS: {
@@ -365,6 +348,14 @@ function suggestedCameraName(device: OnvifDiscoveredDeviceInfo, t: TranslateFn):
   return t("ext.cameras.settings.camera_type_onvif", {}, "ONVIF");
 }
 
+function discoverySummary(result: OnvifDiscoverResponse, t: TranslateFn): string {
+  if (result.devices.length === 1) return t("ext.cameras.settings.suggestions.found_one");
+  if (result.devices.length) return t("ext.cameras.settings.suggestions.found", { count: result.devices.length });
+  if (result.only_known) return t("ext.cameras.settings.suggestions.known");
+  const none = t("ext.cameras.settings.suggestions.none", {}, t("ext.cameras.video.none"));
+  return result.only_known === false ? `${none} ${t("ext.cameras.settings.suggestions.retry")}` : none;
+}
+
 function suggestedCameraXaddr(device: OnvifDiscoveredDeviceInfo): string {
   return (
     String(device.xaddr || "").trim() ||
@@ -380,12 +371,12 @@ function roleFromProfile(profile: OnvifProfileInfo, index: number): CameraSource
   return index === 0 ? "main" : "custom";
 }
 
-function sourceFromOnvifProfile(profile: OnvifProfileInfo, index: number): CameraSourceConfig {
+function sourceFromOnvifProfile(profile: OnvifProfileInfo, index: number, t: TranslateFn): CameraSourceConfig {
   const role = roleFromProfile(profile, index);
   const id = slugSourceId(profile.token || profile.name || `source_${index + 1}`, `source_${index + 1}`);
   return createDefaultCameraSource(index, {
     id,
-    name: profile.name?.trim() || (role === "sub" ? "Baixa resolução" : role === "zoom" ? "Zoom" : "Principal"),
+    name: profile.name?.trim() || sourceRoleLabel(role, t),
     is_default: index === 0,
     role,
     view_id: role === "zoom" ? "zoom" : "main",
@@ -405,8 +396,8 @@ function sourceFromOnvifProfile(profile: OnvifProfileInfo, index: number): Camer
   });
 }
 
-function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfileInfo[]): CameraSourceConfig[] {
-  const discovered = profiles.map((profile, index) => sourceFromOnvifProfile(profile, index));
+function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfileInfo[], t: TranslateFn): CameraSourceConfig[] {
+  const discovered = profiles.map((profile, index) => sourceFromOnvifProfile(profile, index, t));
   const byToken = new Map(
     discovered.map((source) => [String(source.origin.profile_token || "").trim(), source] as const).filter(([token]) => token),
   );
@@ -416,6 +407,9 @@ function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfil
     const next = token ? byToken.get(token) : null;
     if (!next) return source;
     usedTokens.add(token);
+    if (source.origin.type === "rtsp") {
+      return { ...source, origin: { ...source.origin, profile_name: next.origin.profile_name, has_ptz: next.origin.has_ptz } };
+    }
     return {
       ...source,
       name: source.name || next.name,
@@ -437,34 +431,90 @@ function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfil
   return merged.map((source, index) => ({ ...source, is_default: hasDefault ? source.is_default : index === 0 }));
 }
 
+function RelayProfileSelector({ camera, source, t, onChange }: {
+  camera: CameraConfig;
+  source: CameraSourceConfig;
+  t: TranslateFn;
+  onChange: (profile: OnvifProfileInfo | null) => void;
+}): React.ReactElement {
+  const [profiles, setProfiles] = useState<OnvifProfileInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const selected = source.origin.profile_token || "";
+
+  async function loadProfiles() {
+    if (!camera.onvif?.xaddr) return;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const result = await inspectOnvif({
+        xaddr: camera.onvif.xaddr, username: camera.onvif.username || "",
+        password: camera.onvif.password || "", timeout_ms: 5000,
+      });
+      setProfiles(result.profiles);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <div className="field">
+    <label className="label">
+      {t("ext.cameras.settings.sources.relay_profile")}
+      <select className="input" value={selected} onChange={(event) => {
+        onChange(profiles.find((profile) => profile.token === event.target.value) || null);
+      }}>
+        <option value="">{t("ext.cameras.settings.sources.onvif_profile_unset")}</option>
+        {selected && !profiles.some((profile) => profile.token === selected) && <option value={selected}>{selected}</option>}
+        {profiles.map((profile) => <option key={profile.token} value={profile.token}>
+          {profile.name || profile.token}{profile.name && profile.name !== profile.token ? ` (${profile.token})` : ""}
+          {profile.width && profile.height ? ` · ${profile.width}×${profile.height}` : ""}
+        </option>)}
+      </select>
+    </label>
+    <button className="chipButton" type="button" disabled={loading} onClick={() => void loadProfiles()}>
+      {t(loading ? "ext.cameras.settings.onvif_discovering" : "ext.cameras.settings.sources.list_profiles")}
+    </button>
+    {failed && <div role="alert" className="errorText">{t("ext.cameras.settings.sources.profile_lookup_failed")}</div>}
+  </div>;
+}
+
 function CamerasSettingsPanelContent({
   ui,
   i18n,
   settings,
   updateSettings,
-}: {
-  ui: HostUi;
-  i18n: HostI18n;
-  settings: Record<string, unknown>;
-  updateSettings: (patch: Record<string, unknown>) => void;
-}): React.ReactElement {
+  savedSettings,
+  saveRevision = 0,
+  saveSettings,
+  dirty,
+  saving,
+  firstSteps,
+}: Parameters<SettingsPanel["render"]>[0] & { ui: HostUi }): React.ReactElement {
   const { t, locale } = i18n.useI18n();
   const cameras = useMemo(() => parseCameras(settings), [settings]);
+  const savedCameras = useMemo(() => parseCameras(savedSettings ?? {}), [savedSettings]);
+  const previousSaved = useRef<CameraConfig[] | null>(null);
+  const [preparedRevision, setPreparedRevision] = useState(0);
+  const [publicationFailure, setPublicationFailure] = useState<ReturnType<typeof videoFailure>>();
   const readLocation = () => {
     const parameters = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
     return {
       cameraId: parameters.get("camera_id") || "", sourceId: parameters.get("source_id") || "",
       returnCompositionId: parameters.get("return_composition_id") || "",
       returnElementId: parameters.get("return_element_id") || "",
+      guided: parameters.get("guided") === "1",
     };
   };
   const [requestedLocation, setRequestedLocation] = useState(readLocation);
   const appliedLocation = useRef<typeof requestedLocation | null>(null);
   const panoramaSection = useRef<HTMLDivElement>(null);
   const [scrollToPanorama, setScrollToPanorama] = useState(false);
-  const [activeCameraId, setActiveCameraId] = useState<string>(() => requestedLocation.cameraId);
-  const [activeSourceByCamera, setActiveSourceByCamera] = useState<Record<string, string>>(() => requestedLocation.cameraId && requestedLocation.sourceId
-    ? { [requestedLocation.cameraId]: requestedLocation.sourceId }
+  const [activeCameraId, setActiveCameraId] = useState<string>(() => firstSteps?.cameraId || requestedLocation.cameraId);
+  const [activeSourceByCamera, setActiveSourceByCamera] = useState<Record<string, string>>(() =>
+    firstSteps?.cameraId && firstSteps.sourceId ? { [firstSteps.cameraId]: firstSteps.sourceId }
+    : requestedLocation.cameraId && requestedLocation.sourceId ? { [requestedLocation.cameraId]: requestedLocation.sourceId }
     : {});
   const [query, setQuery] = useState("");
   const [sourceHealth, setSourceHealth] = useState<CameraSourceHealthResponse | null>(null);
@@ -485,21 +535,18 @@ function CamerasSettingsPanelContent({
     reviewButton.current?.scrollIntoView({ block: "center" });
   }, [createdPipeline]);
   const [pipelineNotice, setPipelineNotice] = useState<string | null>(null);
-  const [presetModelStatusPayload, setPresetModelStatusPayload] = useState<unknown>(null);
-  const [presetModelStatusLoading, setPresetModelStatusLoading] = useState(false);
-  const [presetModelStatusError, setPresetModelStatusError] = useState<string | null>(null);
-  const [presetModelConsentOpen, setPresetModelConsentOpen] = useState(false);
-  const [presetModelConsentChecked, setPresetModelConsentChecked] = useState(false);
-  const [presetModelInstallSubmitting, setPresetModelInstallSubmitting] = useState(false);
-  const [presetModelInstallError, setPresetModelInstallError] = useState<string | null>(null);
   const [streamPublications, setStreamPublications] = useState<StreamPublication[]>([]);
   const [streamPublicationError, setStreamPublicationError] = useState<string | null>(null);
   const [streamPublicationBusyByKey, setStreamPublicationBusyByKey] = useState<Record<string, boolean>>({});
   const [processingServers, setProcessingServers] = useState<ProcessingServer[]>([]);
   const [discoveryBusy, setDiscoveryBusy] = useState(false);
+  const discoveryRequest = useRef<AbortController | null>(null);
   const [discoveryResult, setDiscoveryResult] = useState<OnvifDiscoverResponse | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const discoveryIssue = discoveryResult?.discovery_issue;
+  const discoveryBlocked = discoveryIssue && discoveryIssue !== "partial";
   const [inspectBusy, setInspectBusy] = useState(false);
+  const inspectionRequest = useRef<AbortController | null>(null);
   const [inspectResult, setInspectResult] = useState<OnvifInspectResponse | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [probeBusy, setProbeBusy] = useState(false);
@@ -547,7 +594,7 @@ function CamerasSettingsPanelContent({
   }, []);
 
   useEffect(() => {
-    if (!requestedLocation.cameraId || !cameras.length || appliedLocation.current === requestedLocation) return;
+    if (firstSteps || !requestedLocation.cameraId || !cameras.length || appliedLocation.current === requestedLocation) return;
     const camera = cameras.find((item) => item.id === requestedLocation.cameraId);
     if (!camera) return;
     appliedLocation.current = requestedLocation;
@@ -556,7 +603,7 @@ function CamerasSettingsPanelContent({
       setActiveSourceByCamera((previous) => ({ ...previous, [camera.id]: requestedLocation.sourceId }));
     }
     setScrollToPanorama(true);
-  }, [cameras, requestedLocation]);
+  }, [cameras, requestedLocation, firstSteps]);
 
   useEffect(() => {
     if (!scrollToPanorama || activeCameraId !== requestedLocation.cameraId) return;
@@ -594,7 +641,7 @@ function CamerasSettingsPanelContent({
         if (!controller.signal.aborted) setSavedCameraIds(new Set());
       });
     return () => controller.abort();
-  }, [settings]);
+  }, [savedSettings, saveRevision]);
 
   const reloadStreamPublications = useCallback((signal?: AbortSignal) => {
     void fetchStreamPublications(undefined, signal)
@@ -604,15 +651,43 @@ function CamerasSettingsPanelContent({
       })
       .catch((error) => {
         if (signal?.aborted) return;
-        setStreamPublicationError(error instanceof Error ? error.message : String(error));
+        setStreamPublicationError("ext.cameras.video." + videoFailure(error));
       });
   }, []);
 
   useEffect(() => {
+    if (saving) return;
     const controller = new AbortController();
-    reloadStreamPublications(controller.signal);
+    const previous = previousSaved.current;
+    previousSaved.current = savedCameras;
+    setPublicationFailure(undefined);
+    const pending = savedSettings ? reconcileSavedVideos(savedSettings, saveRevision, previous, savedCameras) : Promise.resolve();
+    void pending.then(() => {
+      if (!controller.signal.aborted) reloadStreamPublications(controller.signal);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      const failure = videoFailure(error);
+      setPublicationFailure(failure);
+      setStreamPublicationError("ext.cameras.video." + failure);
+    }).finally(() => {
+      if (!controller.signal.aborted) setPreparedRevision(saveRevision);
+    });
     return () => controller.abort();
-  }, [reloadStreamPublications]);
+  }, [reloadStreamPublications, savedSettings, saveRevision, savedCameras, saving]);
+
+  React.useLayoutEffect(() => () => {
+    discoveryRequest.current?.abort();
+    inspectionRequest.current?.abort();
+  }, []);
+
+  // Inspection merges profiles into the entire captured draft. Invalidate it
+  // before a changed selection or replacement draft can accept that response.
+  React.useLayoutEffect(() => {
+    if (!inspectionRequest.current) return;
+    inspectionRequest.current.abort();
+    inspectionRequest.current = null;
+    setInspectBusy(false);
+  }, [activeCameraId, settings, saving]);
 
   useEffect(() => {
     setInspectResult(null);
@@ -630,12 +705,19 @@ function CamerasSettingsPanelContent({
   }, [snapshotUrl]);
 
   const activeCamera = cameras.find((camera) => camera.id === activeCameraId) ?? null;
+  const guidedDiscovery = Boolean(firstSteps && activeCamera?.onvif?.device_id);
+  const inspectionIssue = inspectResult?.warnings?.length
+    ? videoFailure(new Error(inspectResult.warnings.join(" ")), "connection") : null;
   const activeSourceId =
     (activeCamera ? activeSourceByCamera[activeCamera.id] : "") ||
     activeCamera?.sources.find((source) => source.is_default)?.id ||
     activeCamera?.sources[0]?.id ||
     "";
   const activeSource = activeCamera?.sources.find((source) => source.id === activeSourceId) ?? activeCamera?.sources[0] ?? null;
+  const savedCamera = savedCameras.find(camera => camera.id === activeCameraId);
+  const videoSaved = Boolean(activeCamera && activeSource && savedVideoMatches(activeCamera, activeSource, savedCamera));
+  const invalidAddress = activeSource?.origin.type === "rtsp" && !videoAddressValid(activeSource.origin.rtsp_url);
+  const singleGuidedCamera = firstSteps && cameras.length === 1;
   useEffect(() => {
     if (!activeCamera || !activeSource) return;
     // A draft toggle can change the default source. Keep the operator's selected
@@ -655,6 +737,8 @@ function CamerasSettingsPanelContent({
     [cameraContexts],
   );
   const hasMappedComposition = mappedCompositions.length > 0;
+  const { payload: presetModelStatusPayload, error: presetModelStatusError, loading: presetModelStatusLoading, refresh: refreshPresetModels } =
+    useDetectionModelStatus(activeCameraPersisted ? "local" : null);
   const presetDetectionModels = useMemo(() => readDetectionModelCatalog(presetModelStatusPayload), [presetModelStatusPayload]);
   const presetDefaultDetectionModel =
     findDetectionModel(presetDetectionModels, DEFAULT_DETECTION_MODEL_ID) ?? presetDetectionModels[0] ?? null;
@@ -680,10 +764,6 @@ function CamerasSettingsPanelContent({
       setCameraPipelines(null);
       setCameraPipelinesLoading(false);
       setCameraPipelinesError(null);
-      setPresetModelStatusPayload(null);
-      setPresetModelStatusLoading(false);
-      setPresetModelStatusError(null);
-      setPresetModelInstallError(null);
       return undefined;
     }
 
@@ -694,10 +774,10 @@ function CamerasSettingsPanelContent({
       .then((contexts) => {
         if (!controller.signal.aborted) setCameraContexts(contexts);
       })
-      .catch((error) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
         setCameraContexts(null);
-        setCameraContextsError(error instanceof Error ? error.message : String(error));
+        setCameraContextsError("ext.cameras.video.mappingUnavailable");
       })
       .finally(() => {
         if (!controller.signal.aborted) setCameraContextsLoading(false);
@@ -729,7 +809,7 @@ function CamerasSettingsPanelContent({
             ...previous,
             pipelines: previous.pipelines.map(pipeline => ({ ...pipeline, activation_blocked: null, execution: null })),
           } : null);
-          setCameraPipelinesError(t("ext.cameras.pipelines.read_unavailable"));
+          setCameraPipelinesError("ext.cameras.pipelines.read_unavailable");
         }
       } finally {
         loading = false;
@@ -750,38 +830,6 @@ function CamerasSettingsPanelContent({
     };
   }, [activeCamera?.id, activeCameraPersisted]);
 
-  async function loadPresetModelStatus(showLoading: boolean, signal?: AbortSignal): Promise<void> {
-    if (!activeCameraPersisted) return;
-    if (showLoading) setPresetModelStatusLoading(true);
-    setPresetModelStatusError(null);
-    try {
-      const payload = await fetchProcessingServerStatus("local", signal);
-      setPresetModelStatusPayload(payload);
-    } catch (error) {
-      if (signal?.aborted) return;
-      setPresetModelStatusError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (!signal?.aborted && showLoading) setPresetModelStatusLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!activeCameraPersisted) return;
-    const controller = new AbortController();
-    void loadPresetModelStatus(true, controller.signal);
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCameraPersisted]);
-
-  useEffect(() => {
-    if (!activeCameraPersisted || !presetDefaultModelPreparing) return;
-    const timer = window.setInterval(() => {
-      void loadPresetModelStatus(false);
-    }, 1500);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCameraPersisted, presetDefaultDetectionModel?.modelId, presetDefaultDetectionModel?.installJob?.status, presetDefaultModelPreparing]);
-
   const publicationBySourceKey = useMemo(() => {
     const byKey = new Map<string, StreamPublication>();
     for (const publication of streamPublications) {
@@ -801,7 +849,7 @@ function CamerasSettingsPanelContent({
   function sourcePublicationEnabled(cameraId: string, source: CameraSourceConfig): boolean {
     if (!source.enabled || source.kind !== "video") return false;
     const publication = sourcePublication(cameraId, source.id);
-    return publication?.enabled !== false;
+    return Boolean(publication && publication.enabled !== false);
   }
 
   function patchPublicationState(publication: StreamPublication): void {
@@ -830,36 +878,12 @@ function CamerasSettingsPanelContent({
       patchPublicationState(publication);
       reloadStreamPublications();
     } catch (error) {
-      setStreamPublicationError(error instanceof Error ? error.message : String(error));
+      const current = await fetchStreamPublications(cameraId).catch(() => []);
+      const actual = current.find(item => item.camera_id === cameraId && item.camera_source_id === source.id);
+      if (actual) patchPublicationState(actual);
+      if (!actual || actual.enabled !== patch.enabled) setStreamPublicationError("ext.cameras.video." + videoFailure(error));
     } finally {
       setStreamPublicationBusyByKey((previous) => ({ ...previous, [key]: false }));
-    }
-  }
-
-  function schedulePublicationReconcile(): void {
-    window.setTimeout(() => {
-      void reconcileStreamPublications()
-        .then(() => reloadStreamPublications())
-        .catch((error) => setStreamPublicationError(error instanceof Error ? error.message : String(error)));
-    }, 150);
-  }
-
-  async function confirmPresetDefaultModelInstall(): Promise<void> {
-    if (!presetDefaultDetectionModel || presetModelInstallSubmitting) return;
-    setPresetModelInstallSubmitting(true);
-    setPresetModelInstallError(null);
-    try {
-      await installProcessingServerVisionModel("local", presetDefaultDetectionModel.modelId, {
-        mode: "local_build",
-        acknowledge_upstream_terms: true,
-      });
-      setPresetModelConsentOpen(false);
-      setPresetModelConsentChecked(false);
-      await loadPresetModelStatus(false);
-    } catch (error) {
-      setPresetModelInstallError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setPresetModelInstallSubmitting(false);
     }
   }
 
@@ -870,8 +894,8 @@ function CamerasSettingsPanelContent({
       const haystack = [
         camera.id,
         camera.name,
-        camera.onvif?.xaddr ?? "",
-        ...camera.sources.map((source) => `${source.name} ${source.id} ${source.origin.rtsp_url}`),
+        safeVideoAddress(camera.onvif?.xaddr ?? ""),
+        ...camera.sources.map((source) => `${source.name} ${source.id} ${safeVideoAddress(source.origin.rtsp_url)}`),
       ]
         .join(" ")
         .toLowerCase();
@@ -895,17 +919,22 @@ function CamerasSettingsPanelContent({
   }
 
   function addCamera(controlType: CameraControlType): void {
+    discoveryRequest.current?.abort();
+    discoveryRequest.current = null;
+    setDiscoveryBusy(false);
+    setDiscoveryError(null);
+    setDiscoveryResult(null);
     const id = slugSourceId(`camera_${cameras.length + 1}_${createUniqueId().slice(0, 6)}`, `camera_${cameras.length + 1}`);
     const camera: CameraConfig = {
       id,
-      name: controlType === "onvif" ? "Nova câmera ONVIF" : "Nova câmera manual",
+      name: t("ext.cameras.video.new"),
       enabled: true,
       clock_domain: `device:${id}`,
       control: {
         type: controlType,
       },
       onvif: controlType === "onvif" ? { xaddr: "", username: "", password: "" } : null,
-      sources: controlType === "none" ? [createDefaultCameraSource(0)] : [],
+      sources: controlType === "none" ? [createDefaultCameraSource(0, { name: sourceRoleLabel("main", t) })] : [],
       metadata: {},
     };
     commit([...cameras, camera]);
@@ -949,21 +978,35 @@ function CamerasSettingsPanelContent({
       if (!previous) return previous;
       return {
         ...previous,
+        only_known: previous.devices.length === 1,
         devices: previous.devices.filter((item) => item !== device),
       };
     });
   }
 
-  async function scanOnvifDevices(force = true): Promise<void> {
+  async function scanOnvifDevices(): Promise<void> {
+    discoveryRequest.current?.abort();
+    const request = new AbortController();
+    discoveryRequest.current = request;
     setDiscoveryBusy(true);
     setDiscoveryError(null);
+    setDiscoveryResult(null);
     try {
-      const result = await discoverOnvifDevices({ timeout_ms: 1600, force, exclude_known: true });
-      setDiscoveryResult(result);
+      const result = await discoverOnvifDevices(
+        { timeout_ms: 6400, max_rounds: 4, force: true, exclude_known: true }, request.signal,
+      );
+      if (!request.signal.aborted) setDiscoveryResult(result);
     } catch (error) {
-      setDiscoveryError(error instanceof Error ? error.message : String(error));
+      if (request.signal.aborted) return;
+      const status = error instanceof Error && "status" in error ? error.status : undefined;
+      setDiscoveryError(status === 401 || status === 403
+        ? "ext.cameras.settings.suggestions.account_denied"
+        : "ext.cameras.settings.suggestions.request_failed");
     } finally {
-      setDiscoveryBusy(false);
+      if (!request.signal.aborted) {
+        discoveryRequest.current = null;
+        setDiscoveryBusy(false);
+      }
     }
   }
 
@@ -976,7 +1019,6 @@ function CamerasSettingsPanelContent({
     });
     updateCamera(camera.id, (current) => ({ ...current, sources: [...current.sources, next] }));
     setActiveSourceByCamera((prev) => ({ ...prev, [camera.id]: next.id }));
-    schedulePublicationReconcile();
   }
 
   function removeSource(cameraId: string, sourceId: string): void {
@@ -990,7 +1032,6 @@ function CamerasSettingsPanelContent({
         })),
       };
     });
-    schedulePublicationReconcile();
   }
 
   function makeDefaultSource(cameraId: string, sourceId: string): void {
@@ -1010,16 +1051,19 @@ function CamerasSettingsPanelContent({
         ingest: { mode: "centralized", host_server_id: normalizeServerId(hostServerId) },
       };
     });
-    schedulePublicationReconcile();
   }
 
   async function discoverSources(camera: CameraConfig): Promise<void> {
     const xaddr = camera.onvif?.xaddr?.trim() ?? "";
     if (!xaddr) {
-      setInspectError(t("ext.cameras.settings.onvif_xaddr_required", {}, "Informe o endereço ONVIF."));
+      setInspectError("ext.cameras.video.accessPoint");
       return;
     }
+    inspectionRequest.current?.abort();
+    const request = new AbortController();
+    inspectionRequest.current = request;
     setInspectBusy(true);
+    setInspectResult(null);
     setInspectError(null);
     try {
       const result = await inspectOnvif({
@@ -1027,7 +1071,8 @@ function CamerasSettingsPanelContent({
         username: camera.onvif?.username ?? "",
         password: camera.onvif?.password ?? "",
         timeout_ms: 5000,
-      });
+      }, request.signal);
+      if (request.signal.aborted) return;
       setInspectResult(result);
       updateCamera(camera.id, (current) => ({
         ...current,
@@ -1039,13 +1084,15 @@ function CamerasSettingsPanelContent({
           media_xaddr: result.media_xaddr ?? current.onvif?.media_xaddr,
           ptz_xaddr: result.ptz_xaddr ?? current.onvif?.ptz_xaddr,
         },
-        sources: mergeOnvifSources(current.sources, result.profiles ?? []),
+        sources: mergeOnvifSources(current.sources, result.profiles ?? [], t),
       }));
-      schedulePublicationReconcile();
     } catch (error) {
-      setInspectError(error instanceof Error ? error.message : String(error));
+      if (!request.signal.aborted) setInspectError("ext.cameras.video." + videoFailure(error, "connection"));
     } finally {
-      setInspectBusy(false);
+      if (!request.signal.aborted) {
+        inspectionRequest.current = null;
+        setInspectBusy(false);
+      }
     }
   }
 
@@ -1054,11 +1101,12 @@ function CamerasSettingsPanelContent({
     setProbeError(null);
     setProbeResult(null);
     try {
-      const cameraPersisted = savedCameraIds?.has(camera.id) === true;
+      const cameraPersisted = videoSaved || (!savedSettings && savedCameraIds?.has(camera.id) === true);
       if (!cameraPersisted) {
         const request = sourceRtspRequest(source);
         if (!request) {
-          throw new Error(t("ext.cameras.settings.sources.rtsp_url_required", {}, "Informe a URL RTSP antes de testar."));
+          setProbeError("ext.cameras.video.invalid");
+          return;
         }
         const result = await probeRtsp({ ...request, timeout_ms: 5000 });
         setProbeResult(result);
@@ -1067,7 +1115,7 @@ function CamerasSettingsPanelContent({
       const result = await probeCameraRtsp(camera.id, { source_id: source.id, timeout_ms: 5000 });
       setProbeResult(result);
     } catch (error) {
-      setProbeError(error instanceof Error ? error.message : String(error));
+      setProbeError("ext.cameras.video." + videoFailure(error, "connection"));
     } finally {
       setProbeBusy(false);
     }
@@ -1098,7 +1146,7 @@ function CamerasSettingsPanelContent({
     setSnapshotDetails(null);
     setSnapshotUrl(null);
     try {
-      const cameraPersisted = savedCameraIds?.has(camera.id) === true;
+      const cameraPersisted = videoSaved || (!savedSettings && savedCameraIds?.has(camera.id) === true);
       let blob: Blob;
       let headers = new Headers();
       if (cameraPersisted) {
@@ -1107,7 +1155,10 @@ function CamerasSettingsPanelContent({
         headers = result.headers;
       } else {
         const request = sourceRtspRequest(source);
-        if (!request) throw new Error(t("ext.cameras.settings.sources.rtsp_url_required"));
+        if (!request) {
+          setSnapshotError("ext.cameras.video.invalid");
+          return;
+        }
         blob = await fetchRtspSnapshot(request, controller.signal);
       }
       if (controller.signal.aborted) return;
@@ -1123,7 +1174,7 @@ function CamerasSettingsPanelContent({
       });
       setSnapshotUrl(URL.createObjectURL(blob));
     } catch (error) {
-      if (!controller.signal.aborted) setSnapshotError(error instanceof Error ? error.message : String(error));
+      if (!controller.signal.aborted) setSnapshotError("ext.cameras.video." + videoFailure(error, "connection"));
     } finally {
       if (!controller.signal.aborted) setSnapshotBusy(false);
     }
@@ -1135,8 +1186,8 @@ function CamerasSettingsPanelContent({
     setCameraPipelinesError(null);
     try {
       setCameraPipelines(await fetchCameraPipelines(activeCamera.id));
-    } catch (error) {
-      setCameraPipelinesError(error instanceof Error ? error.message : String(error));
+    } catch {
+      setCameraPipelinesError("ext.cameras.pipelines.read_unavailable");
     } finally {
       setCameraPipelinesLoading(false);
     }
@@ -1150,82 +1201,91 @@ function CamerasSettingsPanelContent({
 
   function handlePipelineCreated(pipelineName: string): void {
     setCreatedPipeline(pipelineName);
-    setPipelineNotice(t("ext.cameras.pipelines.created", {}, "Pipeline created and disabled"));
+    setPipelineNotice("ext.cameras.pipelines.created");
     void reloadActiveCameraPipelines();
+  }
+
+  if (requestedLocation.guided && requestedLocation.returnCompositionId && requestedLocation.returnElementId
+    && activeCamera && activeSource && requestedLocation.cameraId === activeCamera.id && requestedLocation.sourceId === activeSource.id) {
+    return <div className="settingsPanel cameraSettingsPanel">
+      <div ref={panoramaSection}>
+        <CameraSourcePanoramaSection ui={ui} i18n={i18n} cameraId={activeCamera.id} sourceId={activeSource.id}
+          cameraName={activeCamera.name || activeCamera.id} sourceName={activeSource.name || activeSource.id}
+          enabled={activeCameraPersisted && activeSource.enabled && activeSource.kind === "video" && !dirty && !saving}
+          persisted={activeCameraPersisted}
+          onContinueMapping={() => openCompositionEditor(requestedLocation.returnCompositionId,
+            requestedLocation.returnElementId, "panorama-mapping")} />
+      </div>
+    </div>;
   }
 
   return (
     <div className="settingsPanel cameraSettingsPanel">
-      {requestedLocation.returnCompositionId ? <div className="rowWrap" style={{ marginBottom: "var(--space-4)" }}>
+      {requestedLocation.returnCompositionId && !requestedLocation.guided ? <div className="rowWrap" style={{ marginBottom: "var(--space-4)" }}>
         <button className="chipButton" type="button" onClick={() => openCompositionEditor(requestedLocation.returnCompositionId, requestedLocation.returnElementId)}>
           {t("ext.cameras.panorama.return_composition")}
         </button>
       </div> : null}
-      <div className="settingsHeaderRow">
-        <div>
-          <div className="settingsTitle">{t("ext.cameras.settings.name", {}, "Câmeras")}</div>
-          <div className="settingsDescription">
-            {t("ext.cameras.settings.multi_source_help", {}, "Cada câmera representa um dispositivo físico; fluxos escolhem uma fonte da câmera.")}
-          </div>
-        </div>
-        <div className="rowWrap">
-          <button className="primaryButton" type="button" onClick={() => addCamera("onvif")}>
-            {t("ext.cameras.settings.add_onvif", {}, "Adicionar ONVIF")}
-          </button>
-          <button className="chipButton" type="button" onClick={() => addCamera("none")}>
-            {t("ext.cameras.settings.add_manual", {}, "Adicionar manual")}
-          </button>
-        </div>
-      </div>
-
-      <div className="card">
+      <details className="card" open={!firstSteps || !activeCamera}>
+        <summary hidden={!firstSteps || !activeCamera} style={{ cursor: "pointer", padding: "var(--space-3)" }}>
+          {t("ext.cameras.video.anotherCamera")}
+        </summary>
         <div className="cardBody">
-          <div className="settingsSectionHeader">
-            <div>
-              <div className="modalSectionTitle">{t("ext.cameras.settings.suggestions.title", {}, "Câmeras sugeridas")}</div>
-              <div className="settingsDescription">
-                {t("ext.cameras.settings.suggestions.desc", {}, "Procure câmeras ONVIF na rede e adicione com um clique.")}
-              </div>
-            </div>
-            <button className="chipButton" type="button" disabled={discoveryBusy} onClick={() => void scanOnvifDevices(true)}>
-              {discoveryBusy
-                ? t("ext.cameras.settings.suggestions.scanning", {}, "Procurando...")
-                : t("ext.cameras.settings.suggestions.scan", {}, "Procurar na rede")}
+          <div className="settingsDescription">{t("ext.cameras.video.intro")}</div>
+          <div className="rowWrap">
+            <button className={activeCamera ? "chipButton" : "primaryButton"} type="button" style={{ display: "inline-grid" }}
+              disabled={discoveryBusy || saving} onClick={() => void scanOnvifDevices()}>
+              <span style={{ gridArea: "1 / 1", visibility: discoveryBusy ? "hidden" : "visible" }}>{t("ext.cameras.video.scan")}</span>
+              {discoveryBusy && <span style={{ gridArea: "1 / 1" }}>{t("ext.cameras.settings.suggestions.scanning", {}, "Procurando...")}</span>}
+            </button>
+            <button className="chipButton" type="button" disabled={saving} onClick={() => addCamera("none")}>
+              {t("ext.cameras.video.manual")}
+            </button>
+            <button className="chipButton" type="button" disabled={saving} onClick={() => addCamera("onvif")}>
+              {t("ext.cameras.video.addOnvif")}
             </button>
           </div>
-
-          {discoveryError ? <div className="errorText">{discoveryError}</div> : null}
-          {discoveryResult?.warnings?.length ? <div className="settingsStatusMuted">{discoveryResult.warnings.join(" ")}</div> : null}
-          {discoveryResult?.targets?.length ? (
-            <div className="settingsStatusMuted">
-              {t("ext.cameras.settings.suggestions.targets", {}, "Destinos de descoberta")}: {discoveryResult.targets.join(", ")}
-            </div>
+          <div role="status" aria-atomic="true" className={discoveryError || discoveryBlocked ? "errorText" : "settingsStatusMuted"}>
+            {discoveryBusy && t("ext.cameras.settings.suggestions.waiting")}
+            {discoveryError && t(discoveryError)}
+            {discoveryIssue && <div>{t(`ext.cameras.settings.suggestions.${discoveryIssue}`)}</div>}
+            {discoveryResult && !discoveryBlocked && discoverySummary(discoveryResult, t)}
+          </div>
+          {(discoveryIssue !== "no_targets" && discoveryResult?.warnings?.length) || discoveryResult?.targets?.length ? (
+            <details>
+              <summary>{t("ext.cameras.video.searchDetails")}</summary>
+              {discoveryResult.warnings?.map((warning, index) => (
+                <div className="settingsStatusMuted" key={index}>
+                  {t(warning.includes("Home Assistant") ? "ext.cameras.video.noNetworkAddress"
+                    : discoveryIssue === "no_targets" ? "ext.cameras.settings.suggestions.no_targets" : "ext.cameras.settings.suggestions.partial")}
+                </div>
+              ))}
+              {discoveryResult.targets?.length ? <div className="settingsStatusMuted">
+                {t("ext.cameras.settings.suggestions.targets")} · {discoveryResult.targets.join(", ")}
+              </div> : null}
+            </details>
           ) : null}
-
-          {discoveryResult && discoveryResult.devices.length === 0 ? (
-            <div className="settingsStatusMuted">{t("ext.cameras.settings.suggestions.none", {}, "Nenhuma câmera nova encontrada.")}</div>
-          ) : null}
-
           {discoveryResult?.devices.length ? (
             <div className="settingsList">
+              {discoveryResult.devices.length > 1 && <div className="settingsDescription">{t("ext.cameras.video.identify")}</div>}
               {discoveryResult.devices.map((device) => {
                 const xaddr = suggestedCameraXaddr(device);
                 const label = suggestedCameraName(device, t);
+                const model = device.hardware?.trim();
                 const key = String(device.device_id || xaddr || device.source_ip || label);
                 return (
                   <button
                     key={key}
                     className="settingsListItem"
                     type="button"
-                    disabled={!xaddr}
+                    disabled={!xaddr || saving}
                     onClick={() => addDiscoveredCamera(device)}
                   >
                     <span className="settingsListTitle">
-                      {label} · {t("ext.cameras.settings.suggestions.add", {}, "Adicionar")}
+                      {label}{model && model !== label ? ` · ${model}` : ""} · {t("ext.cameras.settings.suggestions.add", {}, "Adicionar")}
                     </span>
                     <span className="settingsListMeta">
-                      {xaddr || device.source_ip || device.device_id}
-                      {device.hardware ? ` · ${device.hardware}` : ""}
+                      {safeVideoAddress(xaddr) || device.source_ip || (xaddr ? device.device_id : t("ext.cameras.video.noAddress"))}
                     </span>
                   </button>
                 );
@@ -1233,17 +1293,19 @@ function CamerasSettingsPanelContent({
             </div>
           ) : null}
         </div>
-      </div>
+      </details>
 
-      <div className="settingsTwoColumn">
-        <aside className="settingsSidebar">
+      {cameras.length > 0 ? <div className="settingsTwoColumn" style={singleGuidedCamera ? { gridTemplateColumns: "minmax(0, 1fr)" } : undefined}>
+        {!singleGuidedCamera ? <aside className="settingsSidebar">
           <input
             className="input"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("ext.cameras.settings.search", {}, "Buscar câmera ou fonte")}
+            aria-label={t("ext.cameras.video.filter")}
+            placeholder={t("ext.cameras.video.filter")}
           />
           <div className="settingsList">
+            {!filteredCameras.length ? <div role="status">{t("ext.cameras.video.noMatches")}</div> : null}
             {filteredCameras.map((camera) => {
               const selected = camera.id === activeCameraId;
               const defaultSource = camera.sources.find((source) => source.is_default) ?? camera.sources[0];
@@ -1252,19 +1314,19 @@ function CamerasSettingsPanelContent({
                   key={camera.id}
                   className={`settingsListItem${selected ? " isActive" : ""}`}
                   type="button"
-                  onClick={() => setActiveCameraId(camera.id)}
+                  aria-pressed={selected} onClick={() => setActiveCameraId(camera.id)}
                 >
                   <span className="settingsListTitle">{camera.name || camera.id}</span>
                   <span className="settingsListMeta">
                     {camera.control.type === "onvif" ? "ONVIF" : t("ext.cameras.settings.control.none", {}, "Manual")} ·{" "}
-                    {camera.sources.length} {t("ext.cameras.settings.sources.short", {}, "fontes")}
+                    {camera.sources.length} {t(camera.sources.length === 1 ? "ext.cameras.settings.sources.single" : "ext.cameras.settings.sources.short")}
                     {defaultSource ? ` · ${defaultSource.name}` : ""}
                   </span>
                 </button>
               );
             })}
           </div>
-        </aside>
+        </aside> : null}
 
         <main className="settingsMain">
           {!activeCamera ? (
@@ -1272,27 +1334,30 @@ function CamerasSettingsPanelContent({
           ) : (
             <>
               <div className="card" data-testid="camera-device-settings">
-                <div className="cardBody">
-                  <h2 className="modalSectionTitle">{t("ext.cameras.settings.device", {}, "Câmera")}</h2>
-                  <button className="chipButton" type="button" disabled={!activeCameraPersisted}
+                <fieldset className="cardBody" style={{ border: 0, margin: 0 }} disabled={saving || inspectBusy}
+                  aria-labelledby="camera-settings-title" aria-busy={saving || inspectBusy}>
+                  <h2 className="modalSectionTitle" id="camera-settings-title">{t("ext.cameras.settings.device", {}, "Câmera")}</h2>
+                  {!firstSteps ? <><button className="chipButton" type="button" disabled={!activeCameraPersisted}
                     title={!activeCameraPersisted ? t("ext.cameras.automatic.save_first") : undefined}
                     onClick={() => navigateInApp(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: `camera:${activeCamera.id}` })}`)}>
                     {t("ext.cameras.automatic.add")}
                   </button>
-                  <p className="settingsDescription">{t("ext.cameras.automatic.scope")}</p>
+                  <p className="settingsDescription">{t("ext.cameras.automatic.scope")}</p></> : null}
                   <div className="rowWrap">
-                    <div className="field" style={{ flex: 2, minWidth: 220 }}>
-                      <label className="label">{t("ext.cameras.settings.camera_name", {}, "Nome da câmera")}</label>
+                    <div className="field" style={{ flex: 2, minWidth: 180 }}>
+                      <label className="label" htmlFor="camera-name">{t("ext.cameras.settings.camera_name", {}, "Nome da câmera")}</label>
                       <input
                         className="input"
+                        id="camera-name"
                         value={activeCamera.name}
                         onChange={(event) => updateCamera(activeCamera.id, (camera) => ({ ...camera, name: event.target.value }))}
                       />
                     </div>
-                    <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                      <label className="label">{t("ext.cameras.settings.control_protocol", {}, "Controle / descoberta")}</label>
+                    {!guidedDiscovery && <div className="field" style={{ flex: 1, minWidth: 180 }}>
+                      <label className="label" htmlFor="camera-control">{t("ext.cameras.settings.control_protocol", {}, "Controle / descoberta")}</label>
                       <select
                         className="input"
+                        id="camera-control"
                         value={activeCamera.control.type}
                         onChange={(event) => {
                           const type = event.target.value === "onvif" ? "onvif" : "none";
@@ -1309,23 +1374,29 @@ function CamerasSettingsPanelContent({
                         <option value="onvif">ONVIF</option>
                         <option value="none">{t("ext.cameras.settings.control.none", {}, "Manual / sem ONVIF")}</option>
                       </select>
-                    </div>
-                    <button
+                    </div>}
+                    {!firstSteps && <button
                       className="dangerButton"
                       type="button"
                       onClick={() => commit(cameras.filter((camera) => camera.id !== activeCamera.id))}
                     >
                       {t("core.actions.delete", {}, "Excluir")}
-                    </button>
+                    </button>}
                   </div>
 
                   {activeCamera.control.type === "onvif" ? (
                     <div className="sectionDivider">
+                      <div id="camera-account-help" className="settingsDescription">{t("ext.cameras.video.inspectHelp")}</div>
                       <div className="rowWrap">
                         <div className="field" style={{ flex: 2, minWidth: 240 }}>
-                          <label className="label">{t("ext.cameras.settings.onvif_xaddr", {}, "Endereço ONVIF")}</label>
+                          <label className="label" htmlFor="camera-onvif-address">{guidedDiscovery ? t("ext.cameras.video.cameraAddress") : t("ext.cameras.settings.onvif_xaddr", {}, "Endereço ONVIF")}</label>
                           <input
                             className="input"
+                            id="camera-onvif-address"
+                            aria-invalid={inspectError === "ext.cameras.video.accessPoint"}
+                            aria-describedby={inspectError ? "camera-inspection-error" : undefined}
+                            type={/[@?#]/.test(activeCamera.onvif?.xaddr || "") ? "password" : "text"}
+                            autoComplete="off"
                             value={activeCamera.onvif?.xaddr ?? ""}
                             onChange={(event) =>
                               updateCamera(activeCamera.id, (camera) => ({
@@ -1339,9 +1410,11 @@ function CamerasSettingsPanelContent({
                           />
                         </div>
                         <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                          <label className="label">{t("ext.cameras.settings.onvif_username", {}, "Usuário ONVIF")}</label>
+                          <label className="label" htmlFor="camera-onvif-username">{guidedDiscovery ? t("ext.cameras.video.cameraUser") : t("ext.cameras.settings.onvif_username", {}, "Usuário ONVIF")}</label>
                           <input
                             className="input"
+                            id="camera-onvif-username"
+                            aria-describedby="camera-account-help"
                             value={activeCamera.onvif?.username ?? ""}
                             onChange={(event) =>
                               updateCamera(activeCamera.id, (camera) => ({
@@ -1352,10 +1425,13 @@ function CamerasSettingsPanelContent({
                           />
                         </div>
                         <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                          <label className="label">{t("ext.cameras.settings.onvif_password", {}, "Senha ONVIF")}</label>
+                          <label className="label" htmlFor="camera-onvif-password">{guidedDiscovery ? t("ext.cameras.video.cameraPassword") : t("ext.cameras.settings.onvif_password", {}, "Senha ONVIF")}</label>
                           <input
                             className="input"
+                            id="camera-onvif-password"
+                            aria-describedby="camera-account-help"
                             type="password"
+                            autoComplete="new-password"
                             value={activeCamera.onvif?.password ?? ""}
                             onChange={(event) =>
                               updateCamera(activeCamera.id, (camera) => ({
@@ -1365,14 +1441,17 @@ function CamerasSettingsPanelContent({
                             }
                           />
                         </div>
-                        <button className="primaryButton" type="button" disabled={inspectBusy} onClick={() => void discoverSources(activeCamera)}>
+                        <button className={activeSource ? "chipButton" : "primaryButton"} type="button" disabled={inspectBusy || saving} onClick={() => void discoverSources(activeCamera)}>
                           {inspectBusy
                             ? t("ext.cameras.settings.onvif_discovering", {}, "Descobrindo...")
-                            : t("ext.cameras.settings.onvif_discover", {}, "Descobrir fontes")}
+                            : t("ext.cameras.settings.onvif_discover", {}, "Buscar vídeos da câmera")}
                         </button>
                       </div>
-                      {inspectError ? <div className="errorText">{inspectError}</div> : null}
-                      {inspectResult?.warnings?.length ? <div className="settingsStatusMuted">{inspectResult.warnings.join(" ")}</div> : null}
+                      {inspectError ? <div id="camera-inspection-error" className="errorText" role="alert">{t(inspectError)}</div> : null}
+                      {inspectResult && (!inspectResult.profiles?.length || inspectionIssue) ? <div role="status">
+                        {t(inspectionIssue && inspectionIssue !== "connection" ? "ext.cameras.video." + inspectionIssue
+                          : inspectResult.profiles?.length ? "ext.cameras.video.profileWarning" : "ext.cameras.video.noProfiles")}
+                      </div> : null}
                       <div className="field cameraAutomationConfirmation">
                         <label className="cameraAutomationLabel">
                           <input
@@ -1408,6 +1487,122 @@ function CamerasSettingsPanelContent({
                       </div>
                     </div>
                   ) : null}
+                  {firstSteps && activeCamera.sources.filter(item => item.kind === "video").length > 1 ? (
+                    <div className="field">
+                      <label className="label" htmlFor="camera-video-selection">{t("ext.cameras.video.selection")}</label>
+                      <span className="settingsDescription" id="camera-selection-help">{t("ext.cameras.video.selectionHelp")}</span>
+                      <select className="input" id="camera-video-selection" aria-describedby="camera-selection-help" value={activeSource?.id || ""}
+                        onChange={event => {
+                          const id = event.target.value;
+                          setActiveSourceByCamera(previous => ({ ...previous, [activeCamera.id]: id }));
+                        }}>
+                        {activeCamera.sources.filter(item => item.kind === "video").map(item => (
+                          <option key={item.id} value={item.id}>
+                            {item.name || item.id}{item.is_default ? " · " + t("ext.cameras.video.main") : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+                  {activeSource?.origin.type === "rtsp" ? (
+                    <div className="sectionDivider">
+                      <div className="field" style={{ flex: 1, minWidth: 200 }}>
+                        <label htmlFor="camera-video-address" className="label">{t("ext.cameras.video.address")}</label>
+                        <input
+                          className="input"
+                          id="camera-video-address"
+                          aria-describedby="camera-video-address-help"
+                          type={/[@?#]/.test(activeSource.origin.rtsp_url) ? "password" : "text"}
+                          autoComplete="off"
+                          placeholder="rtsp://…"
+                          aria-invalid={invalidAddress && !!activeSource.origin.rtsp_url}
+                          value={activeSource.origin.rtsp_url}
+                          onChange={(event) =>
+                            updateSource(activeCamera.id, activeSource.id, (source) => ({
+                              ...source,
+                              origin: { ...source.origin, rtsp_url: event.target.value },
+                            }))
+                          }
+                        />
+                      </div>
+                      <div id="camera-video-address-help" role="status" className={invalidAddress && activeSource.origin.rtsp_url ? "errorText" : "settingsDescription"}>
+                        {t(invalidAddress && activeSource.origin.rtsp_url ? "ext.cameras.video.invalid" : "ext.cameras.video.hint")}
+                      </div>
+                      <div className="rowWrap">
+                        <div className="field" style={{ flex: 1, minWidth: 180 }}>
+                          <label className="label" htmlFor="camera-video-username">{t("ext.cameras.settings.stream_username", {}, "Usuário do stream")}</label>
+                          <input
+                            className="input"
+                            id="camera-video-username"
+                            value={activeSource.origin.stream_username ?? ""}
+                            onChange={(event) =>
+                              updateSource(activeCamera.id, activeSource.id, (source) => ({
+                                ...source,
+                                origin: { ...source.origin, stream_username: event.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="field" style={{ flex: 1, minWidth: 180 }}>
+                          <label className="label" htmlFor="camera-video-password">{t("ext.cameras.settings.stream_password", {}, "Senha do stream")}</label>
+                          <input
+                            className="input"
+                            type="password"
+                            id="camera-video-password"
+                            autoComplete="new-password"
+                            value={activeSource.origin.stream_password ?? ""}
+                            onChange={(event) =>
+                              updateSource(activeCamera.id, activeSource.id, (source) => ({
+                                ...source,
+                                origin: { ...source.origin, stream_password: event.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+                      {firstSteps && (activeSource.ingest.mode === "direct" ||
+                        (activeSource.ingest.mode === "centralized" && activeSource.ingest.host_server_id === "local")) ? (
+                        <label className="cameraAutomationLabel">
+                          <input type="checkbox" checked={activeSource.ingest.mode === "direct"}
+                            onChange={event => applyIngestSelection(activeCamera.id, activeSource.id,
+                              event.target.checked ? "direct" : "centralized:local")} />
+                          {t("ext.cameras.video.useDirect")}
+                        </label>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {activeSource && activeSource.kind === "video" ? <>
+                    {!activeCamera.enabled || !activeSource.enabled ? (
+                      <div>
+                        <p className="settingsDescription">{t("ext.cameras.video.sourceOff")}</p>
+                        <button type="button" className="chipButton" onClick={() => {
+                          if (!activeCamera.enabled) updateCamera(activeCamera.id, camera => ({ ...camera, enabled: true }));
+                          else updateSource(activeCamera.id, activeSource.id, source => ({ ...source, enabled: true }));
+                        }}>{t(activeCamera.enabled ? "ext.cameras.video.enableSource" : "ext.cameras.video.enableCamera")}</button>
+                      </div>
+                    ) : !activeSource.is_default ? (
+                      <div>
+                        <p className="settingsDescription">{t("ext.cameras.video.defaultHelp")}</p>
+                        <button type="button" className="chipButton" onClick={() => makeDefaultSource(activeCamera.id, activeSource.id)}>
+                          {t("ext.cameras.video.makeDefault", { source: activeSource.name })}
+                        </button>
+                      </div>
+                    ) : null}
+                    {firstSteps && saveSettings && (dirty || !videoSaved || saving) ? (
+                      <button type="button" className="primaryButton" disabled={saving || inspectBusy || invalidAddress ||
+                        !activeCamera.enabled || !activeSource.enabled || !activeSource.is_default}
+                        onClick={() => void saveSettings()}>
+                        {t(saving ? "ext.cameras.video.saving" : "ext.cameras.video.save")}
+                      </button>
+                    ) : preparedRevision !== saveRevision ? (
+                      <div role="status" className="settingsDescription">{t("ext.cameras.video.inspect")}</div>
+                    ) : videoSaved && activeCamera.enabled && activeSource.enabled && activeSource.is_default && !invalidAddress &&
+                      !streamPublicationBusyByKey[`${activeCamera.id}:${activeSource.id}`] ? (
+                      <CameraVideoCheck key={`${activeCamera.id}:${activeSource.id}:${saveRevision}`}
+                        ui={ui} t={t} cameraId={activeCamera.id} source={activeSource}
+                        firstSteps={firstSteps} publicationFailure={publicationFailure} onPublished={reloadStreamPublications} />
+                    ) : null}
+                  </> : null}
                   <details className="cameraTechnicalDetails">
                     <summary>{t("ext.cameras.settings.technical.title")}</summary>
                     <dl className="settingsMetricGrid">
@@ -1429,9 +1624,11 @@ function CamerasSettingsPanelContent({
                     </div>
                     <button className="chipButton" type="button" onClick={() => setOnvifResourcesCameraId(activeCamera.id)}>{t("ext.cameras.onvif.title")}</button>
                   </details>
-                </div>
+                </fieldset>
               </div>
 
+              <details style={{ minWidth: 0 }} open={!firstSteps}>
+              <summary style={{ cursor: "pointer", minHeight: 44 }}>{t("ext.cameras.video.advanced")}</summary>
               <section className="cameraSettingsSection" aria-labelledby="camera-sources-heading">
               <div className="settingsSectionHeader">
                 <div>
@@ -1441,7 +1638,7 @@ function CamerasSettingsPanelContent({
                   </div>
                 </div>
                 <button className="chipButton" type="button" onClick={() => addRtspSource(activeCamera)}>
-                  {t("ext.cameras.settings.sources.add_rtsp", {}, "Adicionar RTSP")}
+                  {t("ext.cameras.video.addAnother")}
                 </button>
               </div>
 
@@ -1462,15 +1659,16 @@ function CamerasSettingsPanelContent({
                           key={source.id}
                           type="button"
                           className={`card settingsSourceItem${selected ? " isActive" : ""}`}
+                          aria-pressed={selected}
                           onClick={() => setActiveSourceByCamera((prev) => ({ ...prev, [activeCamera.id]: source.id }))}
                         >
                           <span className="cardBody">
                             <span className="settingsListTitle">
-                              {source.name || source.id} {source.is_default ? "· padrão" : ""}
+                              {source.name || source.id} {source.is_default ? "· " + t("ext.cameras.video.main") : ""}
                             </span>
-                            <span className="settingsListMeta">{sourceRoleLabel(source.role, t)} · {sourceResolutionLabel(source)}</span>
+                            <span className="settingsListMeta">{[sourceRoleLabel(source.role, t), sourceResolutionLabel(source, locale)].filter(Boolean).join(" · ")}</span>
                             <span className="settingsListMeta">{sourceOriginLabel(source, t)}</span>
-                            {health?.status ? <span className="settingsListMeta">Saúde: {health.status}</span> : null}
+                            {health?.status ? <span className="settingsListMeta">{t("ext.cameras.video.status")} · {t(`ext.cameras.settings.source_health.status.${health.status}`)}</span> : null}
                           </span>
                         </button>
                       );
@@ -1483,35 +1681,26 @@ function CamerasSettingsPanelContent({
                       <div className="cardBody">
                         <div className="rowWrap">
                           <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                            <label className="label">{t("ext.cameras.settings.sources.name", {}, "Nome da fonte")}</label>
+                            <label className="label" htmlFor="camera-source-name">{t("ext.cameras.settings.sources.name", {}, "Nome da fonte")}</label>
                             <input
                               className="input"
-                              value={activeSource.name}
+                              id="camera-source-name" value={activeSource.name}
                               onChange={(event) =>
                                 updateSource(activeCamera.id, activeSource.id, (source) => ({ ...source, name: event.target.value }))
                               }
-                              onBlur={(event) => {
-                                if (!sourcePublicationEnabled(activeCamera.id, activeSource)) return;
-                                void updateSourcePublication(activeCamera.id, activeSource, {
-                                  label: event.target.value || activeSource.id,
-                                });
-                              }}
                             />
                           </div>
                           <div className="field" style={{ width: 180 }}>
-                            <label className="label">{t("ext.cameras.settings.sources.role", {}, "Papel")}</label>
+                            <label className="label" htmlFor="camera-source-role">{t("ext.cameras.settings.sources.role", {}, "Papel")}</label>
                             <select
                               className="input"
-                              value={activeSource.role}
+                              id="camera-source-role" value={activeSource.role}
                               onChange={(event) => {
                                 const role = event.target.value as CameraSourceConfig["role"];
                                 updateSource(activeCamera.id, activeSource.id, (source) => ({
                                   ...source,
                                   role,
                                 }));
-                                if (sourcePublicationEnabled(activeCamera.id, activeSource)) {
-                                  void updateSourcePublication(activeCamera.id, { ...activeSource, role }, { role });
-                                }
                               }}
                             >
                               <option value="main">{sourceRoleLabel("main", t)}</option>
@@ -1522,10 +1711,10 @@ function CamerasSettingsPanelContent({
                           </div>
                           <details className="field" style={{ width: 160 }}>
                             <summary>{t("ext.cameras.settings.sources.optical_identity")}</summary>
-                            <label className="label">{t("ext.cameras.settings.sources.view", {}, "Visão")}</label>
+                            <label className="label" htmlFor="camera-source-view">{t("ext.cameras.settings.sources.view", {}, "Visão")}</label>
                             <input
                               className="input"
-                              value={activeSource.view_id}
+                              id="camera-source-view" value={activeSource.view_id}
                               onChange={(event) =>
                                 updateSource(activeCamera.id, activeSource.id, (source) => ({ ...source, view_id: event.target.value }))
                               }
@@ -1541,11 +1730,6 @@ function CamerasSettingsPanelContent({
                               onChange={(event) => {
                                 const enabled = event.target.checked;
                                 updateSource(activeCamera.id, activeSource.id, (source) => ({ ...source, enabled }));
-                                if (!enabled && sourcePublication(activeCamera.id, activeSource.id)?.enabled !== false) {
-                                  void updateSourcePublication(activeCamera.id, activeSource, { enabled: false });
-                                } else {
-                                  schedulePublicationReconcile();
-                                }
                               }}
                             />
                             {t("ext.cameras.settings.sources.enabled", {}, "Ativa")}
@@ -1555,7 +1739,8 @@ function CamerasSettingsPanelContent({
                               <input
                                 type="checkbox"
                                 checked={sourcePublicationEnabled(activeCamera.id, activeSource)}
-                                disabled={Boolean(streamPublicationBusyByKey[`${activeCamera.id}:${activeSource.id}`]) || !activeSource.enabled}
+                                disabled={Boolean(streamPublicationBusyByKey[`${activeCamera.id}:${activeSource.id}`]) ||
+                                  !activeSource.enabled || !videoSaved || saving || preparedRevision !== saveRevision}
                                 onChange={(event) => {
                                   void updateSourcePublication(activeCamera.id, activeSource, {
                                     enabled: event.target.checked,
@@ -1574,15 +1759,15 @@ function CamerasSettingsPanelContent({
                             {t("core.actions.delete", {}, "Excluir")}
                           </button>
                         </div>
-                        {streamPublicationError ? <div className="errorText">{streamPublicationError}</div> : null}
+                        {streamPublicationError ? <div className="errorText" role="alert">{t(streamPublicationError)}</div> : null}
 
                         <div className="sectionDivider">
                           <div className="rowWrap">
                             <div className="field" style={{ width: 190 }}>
-                              <label className="label">{t("ext.cameras.settings.sources.origin", {}, "Origem")}</label>
+                              <label className="label" htmlFor="camera-source-origin">{t("ext.cameras.settings.sources.origin", {}, "Origem")}</label>
                               <select
                                 className="input"
-                                value={activeSource.origin.type}
+                                id="camera-source-origin" value={activeSource.origin.type}
                                 onChange={(event) =>
                                   updateSource(activeCamera.id, activeSource.id, (source) => ({
                                     ...source,
@@ -1594,21 +1779,7 @@ function CamerasSettingsPanelContent({
                                 <option value="onvif_profile">ONVIF</option>
                               </select>
                             </div>
-                            {activeSource.origin.type === "rtsp" ? (
-                              <div className="field" style={{ flex: 1, minWidth: 240 }}>
-                                <label className="label">{t("ext.cameras.settings.sources.rtsp_url", {}, "URL RTSP")}</label>
-                                <input
-                                  className="input"
-                                  value={activeSource.origin.rtsp_url}
-                                  onChange={(event) =>
-                                    updateSource(activeCamera.id, activeSource.id, (source) => ({
-                                      ...source,
-                                      origin: { ...source.origin, rtsp_url: event.target.value },
-                                    }))
-                                  }
-                                />
-                              </div>
-                            ) : (
+                            {activeSource.origin.type !== "rtsp" && (
                               <div className="field" style={{ flex: 1, minWidth: 240 }}>
                                 <label className="label">{t("ext.cameras.settings.onvif_profile", {}, "Perfil de stream")}</label>
                                 <div className="settingsStatusMuted">
@@ -1619,42 +1790,21 @@ function CamerasSettingsPanelContent({
                               </div>
                             )}
                           </div>
-                          {activeSource.origin.type === "rtsp" ? (
-                            <div className="rowWrap">
-                              <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                                <label className="label">{t("ext.cameras.settings.stream_username", {}, "Usuário do stream")}</label>
-                                <input
-                                  className="input"
-                                  value={activeSource.origin.stream_username ?? ""}
-                                  onChange={(event) =>
-                                    updateSource(activeCamera.id, activeSource.id, (source) => ({
-                                      ...source,
-                                      origin: { ...source.origin, stream_username: event.target.value },
-                                    }))
-                                  }
-                                />
-                              </div>
-                              <div className="field" style={{ flex: 1, minWidth: 180 }}>
-                                <label className="label">{t("ext.cameras.settings.stream_password", {}, "Senha do stream")}</label>
-                                <input
-                                  className="input"
-                                  type="password"
-                                  value={activeSource.origin.stream_password ?? ""}
-                                  onChange={(event) =>
-                                    updateSource(activeCamera.id, activeSource.id, (source) => ({
-                                      ...source,
-                                      origin: { ...source.origin, stream_password: event.target.value },
-                                    }))
-                                  }
-                                />
-                              </div>
-                            </div>
-                          ) : (
+                          {activeSource.origin.type === "rtsp" && activeCamera.onvif?.xaddr && (
+                            <RelayProfileSelector key={JSON.stringify([activeCamera.id, activeCamera.onvif.xaddr, activeSource.id])}
+                              camera={activeCamera} source={activeSource} t={t}
+                              onChange={(profile) => updateSource(activeCamera.id, activeSource.id, (source) => ({
+                                ...source, origin: { ...source.origin, profile_token: profile?.token || null,
+                                  profile_name: profile?.name || null, has_ptz: Boolean(profile?.has_ptz) },
+                              }))}
+                            />
+                          )}
+                          {activeSource.origin.type !== "rtsp" && (
                             <div className="settingsStatusMuted">
                               {activeSource.origin.rtsp_url ? (
                                 <>
                                   {t("ext.cameras.settings.sources.onvif_resolved_stream_uri", {}, "Endereço de stream resolvido")}:{" "}
-                                  <code>{activeSource.origin.rtsp_url}</code>
+                                  <code>{safeVideoAddress(activeSource.origin.rtsp_url)}</code>
                                 </>
                               ) : (
                                 t(
@@ -1668,18 +1818,18 @@ function CamerasSettingsPanelContent({
                         </div>
 
                         <div className="sectionDivider">
-                          <label className="label">{t("ext.cameras.settings.ingest.title", {}, "Entrada da câmera")}</label>
+                          <label className="label" htmlFor="camera-source-input">{t("ext.cameras.settings.ingest.title", {}, "Entrada da câmera")}</label>
                           <div className="settingsDescription">
                             {t("ext.cameras.settings.ingest.help", {}, "Centralizar reduz conexões simultâneas com a câmera.")}
                           </div>
-                          <select className="input" value={ingestSelectValue(activeSource)} onChange={(event) => applyIngestSelection(activeCamera.id, activeSource.id, event.target.value)}>
+                          <select id="camera-source-input" className="input" value={ingestSelectValue(activeSource)} onChange={(event) => applyIngestSelection(activeCamera.id, activeSource.id, event.target.value)}>
                             <option value="centralized:local">{t("ext.cameras.settings.ingest.option.main", {}, "Centralizar no ambiente principal")}</option>
                             {processingServers.map((server) => {
                               const serverId = normalizeServerId(server.id);
                               if (serverId === "local") return null;
                               return (
                                 <option key={serverId} value={`centralized:${serverId}`}>
-                                  {t("ext.cameras.settings.ingest.option.processing", { server: serverDisplayName(serverId, processingServers, t) }, `Centralizar em servidor de processamento: ${serverDisplayName(serverId, processingServers, t)}`)}
+                                  {t("ext.cameras.settings.ingest.option.processing", { server: serverDisplayName(serverId, processingServers, t) })}
                                 </option>
                               );
                             })}
@@ -1687,7 +1837,7 @@ function CamerasSettingsPanelContent({
                             <option value="direct">{t("ext.cameras.settings.ingest.option.direct", {}, "Não centralizar pelo Toposync")}</option>
                           </select>
                           <div className="settingsMetricGrid">
-                            <div><span className="label">{t("ext.cameras.settings.ingest.summary.mode", {}, "Modo")}</span><div>{ingestModeLabel(activeSource, t)}</div></div>
+                            <div><span className="label">{t("ext.cameras.settings.ingest.summary.mode", {}, "Modo")}</span><div>{ingestModeLabel(activeSource.ingest.mode, t)}</div></div>
                             <div><span className="label">{t("ext.cameras.settings.ingest.summary.centralizer", {}, "Centralizador efetivo")}</span><div>{ingestCentralizerLabel(activeSource, processingServers, t)}</div></div>
                             <div><span className="label">{t("ext.cameras.settings.ingest.summary.path", {}, "Caminho")}</span><div>{ingestPathLabel(activeSource, t)}</div></div>
                           </div>
@@ -1704,35 +1854,27 @@ function CamerasSettingsPanelContent({
                         <div className="sectionDivider">
                           <div className="rowWrap">
                             <button className="chipButton" type="button" disabled={probeBusy} onClick={() => void runProbe(activeCamera, activeSource)}>
-                              {probeBusy ? t("ext.cameras.settings.probe_testing", {}, "Testando RTSP") : t("ext.cameras.settings.probe", {}, "Probe")}
+                              {probeBusy ? t("ext.cameras.settings.probe_testing", {}, "Testando RTSP") : t("ext.cameras.settings.rtsp_probe.action")}
                             </button>
                             <button className="chipButton" type="button" disabled={snapshotBusy} onClick={() => void openSnapshot(activeCamera, activeSource)}>
                               {t("ext.cameras.settings.snapshot", {}, "Snapshot")}
                             </button>
                           </div>
                           {probeBusy ? <div className="settingsStatusMuted" role="status">{probeBusyMessage}</div> : null}
-                          {probeResult ? <div className="settingsStatusMuted">Probe: {probeResult.status} · {probeResult.latency_ms} ms</div> : null}
-                          {probeError ? (
-                            <>
-                              <div className="errorText">{probeError}</div>
-                              <div className="settingsStatusMuted">
-                                {t(
-                                  "ext.cameras.settings.probe_error_hint",
-                                  {},
-                                  "Teste RTSP novamente depois de revisar URL, credenciais e acesso de rede.",
-                                )}
-                              </div>
-                            </>
-                          ) : null}
+                          {probeResult ? <div role="status" className="settingsStatusMuted">
+                            {probeResult.status === "ok" ? t("ext.cameras.video.testSuccess", { latency: probeResult.latency_ms.toLocaleString(locale) })
+                              : t("ext.cameras.video." + probeOutcome(probeResult.status))}
+                          </div> : null}
+                          {probeError ? <div className="errorText" role="alert">{t(probeError)}</div> : null}
                           {activeHealth ? (
                             <div className="settingsMetricGrid">
-                              <div><span className="label">{t("ext.cameras.settings.source_health.mode", {}, "Modo")}</span><div>{activeHealth.ingest_mode}</div></div>
+                              <div><span className="label">{t("ext.cameras.settings.source_health.ingest_mode")}</span><div>{activeHealth.ingest_mode ? ingestModeLabel(activeHealth.ingest_mode, t) : t("ext.cameras.settings.technical.unknown")}</div></div>
                               <div><span className="label">{t("ext.cameras.settings.source_health.centralizer", {}, "Centralizador")}</span><div>{serverDisplayName(activeHealth.centralizer_server_id, processingServers, t)}</div></div>
-                              <div><span className="label">{t("ext.cameras.settings.source_health.current_read", {}, "Leitura atual")}</span><div>{activeHealth.used_ingest ? "Ingest" : "Direta"}</div></div>
-                              <div><span className="label">Status</span><div>{activeHealth.status}</div></div>
+                              <div><span className="label">{t("ext.cameras.settings.source_health.current_read", {}, "Leitura atual")}</span><div>{t(activeHealth.used_ingest ? "ext.cameras.video.relay" : "ext.cameras.video.directRead")}</div></div>
+                              <div><span className="label">{t("ext.cameras.video.status")}</span><div>{t(`ext.cameras.settings.source_health.status.${activeHealth.status}`)}</div></div>
                             </div>
                           ) : null}
-                          {activeHealth?.ingest_blocking_errors?.length ? <div className="errorText">{activeHealth.ingest_blocking_errors.join(" ")}</div> : null}
+                          {activeHealth?.ingest_blocking_errors?.length ? <div role="alert" className="errorText">{t("ext.cameras.video.inputBlocked")}</div> : null}
                         </div>
                       </div>
                     </div>
@@ -1790,7 +1932,7 @@ function CamerasSettingsPanelContent({
                 </div>
               ) : cameraContextsError ? (
                 <div className="card">
-                  <div className="cardBody errorText">{cameraContextsError}</div>
+                  <div className="cardBody errorText" role="alert">{t(cameraContextsError)}</div>
                 </div>
               ) : (cameraContexts?.compositions ?? []).length === 0 ? (
                 <div className="card">
@@ -1882,9 +2024,9 @@ function CamerasSettingsPanelContent({
               ) : (
                 <div className="card">
                   <div className="cardBody">
-                    {pipelineNotice ? <div role="status" className="settingsDescription">{pipelineNotice}</div> : null}
+                    {pipelineNotice ? <div role="status" className="settingsDescription">{t(pipelineNotice)}</div> : null}
                     {createdPipeline ? <button ref={reviewButton} className="primaryButton" style={{ marginBottom: 16 }} type="button" onClick={() => openPipelineEditor(createdPipeline)}>{t("ext.cameras.recipe.review")}</button> : null}
-                    {cameraPipelinesError ? <div className="errorText" role="status">{cameraPipelinesError}</div> : null}
+                    {cameraPipelinesError ? <div className="errorText" role="status">{t(cameraPipelinesError)}</div> : null}
                     {cameraPipelinesLoading ? <div>{t("core.ui.loading", {}, "Carregando...")}</div> : null}
 
                     {!cameraPipelinesLoading && !cameraPipelinesError && (cameraPipelines?.pipelines ?? []).length === 0 ? (
@@ -1925,7 +2067,7 @@ function CamerasSettingsPanelContent({
                             {pipeline.enabled !== false && !pipeline.activation_blocked ? (sourceHealth?.sources ?? []).filter(source => source.pipeline_name === pipeline.name && source.camera_id === activeCamera.id).map(source => (
                               <span className="settingsDescription" key={source.source_id}>
                                 {source.camera_source_name || source.camera_source_id}: {t(`ext.cameras.settings.source_health.status.${source.status}`)}
-                                {source.last_frame_at_unix ? ` · ${t("ext.cameras.settings.source_health.last_frame")}: ${new Date(source.last_frame_at_unix * 1000).toLocaleString()}` : ""}
+                                {source.last_frame_at_unix ? ` · ${t("ext.cameras.settings.source_health.last_frame")}: ${new Date(source.last_frame_at_unix * 1000).toLocaleString(locale)}` : ""}
                               </span>
                             )) : null}
                           </button>
@@ -1989,7 +2131,7 @@ function CamerasSettingsPanelContent({
                                           "ext.cameras.pipeline_preset.model.preparing_status",
                                           {
                                             model: presetDefaultDetectionModel.displayName,
-                                            progress: modelSetupProgressLabel(presetDefaultDetectionModel, t),
+                                            progress: detectorProgress(presetDefaultDetectionModel.installJob, t, locale),
                                           },
                                           "{{model}} is being prepared. {{progress}}",
                                         )
@@ -2003,18 +2145,18 @@ function CamerasSettingsPanelContent({
                                             "ext.cameras.pipeline_preset.model.default_missing_manual",
                                             {
                                               model: presetDefaultDetectionModel?.displayName || DEFAULT_DETECTION_MODEL_NAME,
-                                              reason: modelSetupReasonLabel(presetDefaultDetectionModel?.localBuildReason ?? "", t),
+                                              reason: detectorReason(presetDefaultDetectionModel?.localBuildReason ?? "", t),
                                             },
                                             "{{model}} is not ready on the main server. Automatic preparation is unavailable: {{reason}}.",
                                           )}
                               </div>
                             </div>
                           </div>
-                          {presetModelStatusError ? <div className="errorText">{presetModelStatusError}</div> : null}
+                          {presetModelStatusError ? <div className="errorText">{t(`ext.cameras.detector.${presetModelStatusError}`)}</div> : null}
                           {presetDefaultDetectionModel?.installJob?.error ? (
-                            <div className="errorText">{presetDefaultDetectionModel.installJob.error}</div>
+                            <div className="errorText">{t(`ext.cameras.detector.${detectorFailureKey(presetDefaultDetectionModel.installJob.error)}`)}</div>
                           ) : null}
-                          {!presetDefaultModelReady && !canPrepareDetectionModel(presetDefaultDetectionModel) && !presetDefaultModelPreparing ? (
+                          {presetDefaultModelStatusHasPayload && !presetDefaultModelReady && !canPrepareDetectionModel(presetDefaultDetectionModel) && !presetDefaultModelPreparing ? (
                             <div className="settingsStatusMuted">
                               {t(
                                 "ext.cameras.pipeline_preset.model.manual_next_step",
@@ -2024,26 +2166,22 @@ function CamerasSettingsPanelContent({
                             </div>
                           ) : null}
                           <div className="rowWrap">
-                            {canPrepareDetectionModel(presetDefaultDetectionModel) ? (
-                              <button
-                                className="primaryButton"
-                                type="button"
-                                disabled={presetModelInstallSubmitting}
-                                onClick={() => {
-                                  setPresetModelInstallError(null);
-                                  setPresetModelConsentChecked(false);
-                                  setPresetModelConsentOpen(true);
-                                }}
-                              >
-                                {t("ext.cameras.pipeline_preset.model.prepare_auto", {}, "Baixar e preparar automaticamente")}
-                              </button>
+                            {presetDefaultDetectionModel && canPrepareDetectionModel(presetDefaultDetectionModel) ? (
+                              <PrepareDetectionModelButton
+                                model={presetDefaultDetectionModel}
+                                serverId="local"
+                                refresh={refreshPresetModels}
+                                locale={locale}
+                                t={t}
+                                label={t("ext.cameras.pipeline_preset.model.prepare_auto", {}, "Baixar e preparar automaticamente")}
+                              />
                             ) : null}
                             {!presetDefaultModelChecking ? (
                               <button
                                 className="chipButton"
                                 type="button"
                                 disabled={presetModelStatusLoading}
-                                onClick={() => void loadPresetModelStatus(true)}
+                                onClick={refreshPresetModels}
                               >
                                 {t("ext.cameras.pipeline_preset.model.refresh", {}, "Atualizar modelos")}
                               </button>
@@ -2093,28 +2231,18 @@ function CamerasSettingsPanelContent({
                 </div>
               )}
               </section>
+              </details>
             </>
           )}
         </main>
-      </div>
+      </div> : null}
 
       {activeCamera && onvifResourcesCameraId === activeCamera.id ? <CameraOnvifResourcesModal camera={activeCamera} open={true} t={t} onClose={() => setOnvifResourcesCameraId(null)} /> : null}
-      <SubModal open={snapshotOpen} title={t("ext.cameras.settings.snapshot", {}, "Snapshot")} onClose={closeSnapshot}>
-        {snapshotError ? (
-          <>
-            <div className="errorText">{snapshotError}</div>
-            <div className="settingsStatusMuted">
-              {t(
-                "ext.cameras.settings.snapshot_error_hint",
-                {},
-                "Se a captura falhar de novo, teste RTSP e revise a URL da fonte.",
-              )}
-            </div>
-          </>
-        ) : null}
+      <SubModal open={snapshotOpen} closeLabel={t("core.actions.close")} title={t("ext.cameras.settings.snapshot", {}, "Snapshot")} onClose={closeSnapshot}>
+        {snapshotError ? <div className="errorText" role="alert">{t(snapshotError)}</div> : null}
         {snapshotDetails ? <div className="settingsStatusMuted" role="status" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
           <p>{snapshotDetails.source}</p>
-          <p>{t("ext.cameras.settings.snapshot_age", { age: snapshotDetails.age === null ? t("ext.cameras.settings.snapshot_age_unknown") : `${(snapshotDetails.age + Math.max(0, snapshotNow - snapshotDetails.receivedAt) / 1000).toFixed(1)} s` })}</p>
+          <p>{t("ext.cameras.settings.snapshot_age", { age: snapshotDetails.age === null ? t("ext.cameras.settings.snapshot_age_unknown") : `${(snapshotDetails.age + Math.max(0, snapshotNow - snapshotDetails.receivedAt) / 1000).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s` })}</p>
           <p>{t(snapshotDetails.freshness === "verified" ? "ext.cameras.settings.snapshot_physical" : snapshotDetails.freshness === "decoder" ? "ext.cameras.settings.snapshot_decoder" : "ext.cameras.settings.snapshot_unverified")}</p>
           <p>{t("ext.cameras.settings.snapshot_result_hint")}</p>
         </div> : null}
@@ -2146,24 +2274,6 @@ function CamerasSettingsPanelContent({
         />
       ) : null}
 
-      <VisionModelConsentModal
-        open={presetModelConsentOpen}
-        serverLabel={serverDisplayName("local", processingServers, t)}
-        modelName={presetDefaultDetectionModel?.displayName || DEFAULT_DETECTION_MODEL_NAME}
-        runtimeLabel={presetDefaultDetectionModel?.localBuildRuntime ?? ""}
-        sourceLabel={presetDefaultDetectionModel?.localBuildSourceLabel ?? ""}
-        checked={presetModelConsentChecked}
-        submitting={presetModelInstallSubmitting}
-        error={presetModelInstallError}
-        t={t}
-        onToggleChecked={setPresetModelConsentChecked}
-        onClose={() => {
-          setPresetModelConsentOpen(false);
-          setPresetModelConsentChecked(false);
-          setPresetModelInstallError(null);
-        }}
-        onConfirm={() => void confirmPresetDefaultModelInstall()}
-      />
     </div>
   );
 }

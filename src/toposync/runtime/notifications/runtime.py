@@ -111,10 +111,10 @@ class NotificationsRuntime:
                 include_global=record.priority_bucket != "silent")
 
     async def record_occurrence(self, contribution: Contribution, *, retention_seconds: float,
-                                request_notice: bool = False, now: float | None = None,
+                                request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
                                 return_change: bool = False, admit_live_update: bool = False) -> dict | OccurrenceChange:
         change = await asyncio.to_thread(self.occurrences.record, contribution,
-            retention_seconds=retention_seconds, request_notice=request_notice, now=now,
+            retention_seconds=retention_seconds, request_notice=request_notice, show_in_app=show_in_app, now=now,
             admit_live_update=admit_live_update)
         if change.changed:
             await self._publish_occurrence(change.document["id"], now=now)
@@ -321,8 +321,8 @@ class NotificationsRuntime:
         dedupe_key: str | None = None,
         ephemeral_image: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        rec, created = await asyncio.to_thread(
-            self.store.upsert,
+        rec, operation = await asyncio.to_thread(
+            self.store.upsert_for_delivery,
             type=type,
             title=title,
             description=description,
@@ -331,12 +331,22 @@ class NotificationsRuntime:
             dedupe_key=dedupe_key,
         )
         public = _to_public(rec)
+        if operation in {"unchanged", "archived"}:
+            return public
         self.broadcaster.publish(
-            {"op": "insert" if created else "update", "notification": public},
+            {"op": operation, "notification": public},
             ephemeral_image=ephemeral_image,
             include_global=rec.priority_bucket != "silent",
         )
         return public
+
+    async def erase_derivatives(self, provider: str, scope: str, through: float) -> int:
+        changed = await asyncio.to_thread(self.store.erase_derivatives, provider, scope, through)
+        self.broadcaster.discard(changed)
+        for identifier in changed:
+            # The stream checks access to the surviving record before requesting a reload.
+            self.broadcaster.publish({"op": "resync", "notification_id": identifier})
+        return len(changed)
 
     async def close_open_pipeline_notifications(
         self,

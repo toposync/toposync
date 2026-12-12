@@ -19,7 +19,7 @@ from toposync_ext_cameras.panorama_region import COVERAGE_REGION_POLICY, acquire
 from toposync_ext_cameras.panorama_coverage import decision, required_captures
 
 
-def environment(tmp_path, monkeypatch, *, mirrored=False, rejection=None, recovery=True, uncertain=None, small_steps=False, recall_offset=(0.0, 0.0)):
+def environment(tmp_path, monkeypatch, *, mirrored=False, rejection=None, recovery=True, uncertain=None, fixed_step=None, recall_offset=(0.0, 0.0)):
     positions = {0: (0.0, 0.0)}
     moves, recalls = [], []
     rejected = set()
@@ -66,7 +66,7 @@ def environment(tmp_path, monkeypatch, *, mirrored=False, rejection=None, recove
             scanner._stop_failed = uncertain == "stop_unconfirmed"
             raise PanoramaCaptureError(uncertain)
         x, y = positions[len(positions) - 1]
-        amount = .025 if small_steps else duration
+        amount = fixed_step if fixed_step is not None else duration
         if axis == "pan":
             x -= direction * amount * (-1 if mirrored else 1)
         else:
@@ -90,7 +90,9 @@ def environment(tmp_path, monkeypatch, *, mirrored=False, rejection=None, recove
         commands.append({"id": f"synthetic-{len(commands)}", "state": "uncertain"})
         await command()
         index = len(positions)
-        positions[index] = recall_offset if recovery else (0.55, 0.55)
+        target = kwargs.get("target") or {"pan": 0., "tilt": 0.}
+        positions[index] = ((target["pan"] + recall_offset[0], target["tilt"] + recall_offset[1])
+                            if recovery else (0.55, 0.55))
         commands[-1].update(state="observed", outcome="capture_stable")
         scanner.checkpoint.setdefault("diagnostics", {}).setdefault("attempts", []).append({
             "kind": "movement", "command_receipt": {"command_id": f"recall-{len(recalls)}"},
@@ -137,6 +139,83 @@ def test_real_policy_preserves_reference_and_covers_both_sides_and_below(tmp_pat
     assert len(scanner.checkpoint["region_commands"]) == len(moves) + len(recalls) <= 25
     assert all(p["physical_timestamp_verified"] is False for p in scanner.captures)
     assert all(Path(p["path"]).exists() and p["sha256"] for p in scanner.captures)
+
+
+def enable_seed_recall(scanner):
+    scanner.capabilities.update(absolute_supported=True, limits={
+        axis: {"min": -1., "max": 1.} for axis in ("pan", "tilt")
+    })
+
+    async def absolute(**target):
+        return await scanner.camera.return_to({"kind": "absolute", **target})
+
+    scanner.camera.move_absolute = absolute
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+@pytest.mark.parametrize("offset", [0., .12, -.12])
+def test_extension_starts_at_verified_seed_without_counting_recall(tmp_path, monkeypatch, mirrored, offset):
+    scanner, moves, recalls, _ = environment(tmp_path, monkeypatch, mirrored=mirrored, recall_offset=(offset, 0.))
+    enable_seed_recall(scanner)
+    original = copy.deepcopy(scanner.saved_return)
+    asyncio.run(acquire_region(scanner))
+    region = scanner.checkpoint["continuous_cursor"]["region"]
+    _, seed, opposite, extension = region["visits"]
+    source = next(p for p in scanner.captures if p["id"] == extension["seed_capture_id"])
+    assert scanner.saved_return == original
+    assert len(recalls) == 3 and recalls[-1]["pan"] == source["pose"]["pan"] != 0
+    assert seed["observed_region"] == extension["observed_region"] == ("right" if mirrored else "left")
+    assert opposite["state"] == "acquired"
+    if offset:
+        assert extension["localization"]["reference_id"] == source["id"]
+        assert extension["localization_offset"] == pytest.approx(abs(offset))
+    progress = sum(duration for _, _, duration in moves[-extension["attempts"]:])
+    assert extension["progress"] == pytest.approx(seed["progress"] - abs(offset) + progress)
+    assert decision(scanner.checkpoint)["route_complete"]
+    assert len(scanner.checkpoint["region_commands"]) == len(moves) + len(recalls) <= 30
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_last_three_commands_extend_first_side_only_with_confirmed_seed(tmp_path, monkeypatch, absolute):
+    scanner, _, recalls, _ = environment(tmp_path, monkeypatch, fixed_step=.05)
+    if absolute:
+        enable_seed_recall(scanner)
+    with pytest.raises(PanoramaCaptureError, match="region_budget_exhausted"):
+        asyncio.run(acquire_region(scanner))
+    region = scanner.checkpoint["continuous_cursor"]["region"]
+    assert region["extents"]["right"] >= .8
+    assert region["extents"]["left"] == pytest.approx(.35 if absolute else .2)
+    assert len(recalls) == 3 and len(scanner.checkpoint["region_commands"]) == 30
+    assert not decision(scanner.checkpoint)["route_complete"]
+
+
+def test_seed_recall_without_a_visual_connection_stops_before_next_pulse(tmp_path, monkeypatch):
+    scanner, moves, recalls, positions = environment(tmp_path, monkeypatch)
+    enable_seed_recall(scanner)
+    move = scanner._absolute
+
+    async def lost(*args, **kwargs):
+        result = await move(*args, **kwargs)
+        positions[len(positions) - 1] = (-.95, .55)
+        return result
+
+    scanner._absolute = lost
+    with pytest.raises(PanoramaCaptureError, match="relocalization_required"):
+        asyncio.run(acquire_region(scanner))
+    extension = scanner.checkpoint["continuous_cursor"]["region"]["visits"][-1]
+    assert len(recalls) == 3 and moves[-1][1] == 1
+    assert extension["recovery"]["state"] == "unlocalized"
+    assert extension["attempts"] == extension["progress"] == 0
+
+
+def test_missing_seed_position_uses_center_without_inheriting_progress(tmp_path, monkeypatch):
+    scanner, moves, recalls, _ = environment(tmp_path, monkeypatch)
+    enable_seed_recall(scanner)
+    scanner.capabilities["limits"]["pan"]["max"] = .01
+    asyncio.run(acquire_region(scanner))
+    extension = scanner.checkpoint["continuous_cursor"]["region"]["visits"][-1]
+    assert "seed_capture_id" not in extension and recalls[-1] == scanner.saved_return
+    assert extension["progress"] == pytest.approx(sum(d for _, _, d in moves[-extension["attempts"]:]))
 
 
 @pytest.mark.parametrize("rejection", [-1, 1])
@@ -334,7 +413,7 @@ def test_policy_budget_and_old_version_are_immutable():
 
 
 def test_confirmed_small_advances_exhaust_cumulative_budget(tmp_path, monkeypatch):
-    scanner, moves, recalls, _ = environment(tmp_path, monkeypatch, small_steps=True)
+    scanner, moves, recalls, _ = environment(tmp_path, monkeypatch, fixed_step=.025)
     with pytest.raises(PanoramaCaptureError, match="region_budget_exhausted"):
         asyncio.run(acquire_region(scanner))
     assert len(scanner.checkpoint["region_commands"]) == len(moves) + len(recalls) == 30
@@ -551,3 +630,31 @@ def test_available_garage_pair_is_positive_not_the_missing_historical_negative()
     assert baseline["sequence"] == 289
     match = scan._match(cv2.imread(str(directory / "capture-0004.jpg")), cv2.imread(baseline["path"]))
     assert match["verified"] is True and match["overlap"] > .99
+
+
+def test_region_brakes_when_the_next_view_has_weak_support():
+    from toposync_ext_cameras.panorama_coverage import _supported_duration
+
+    # Observations from the final qualified link on the right and the
+    # off-center recall before the last left visit. No rejected link is reused.
+    link = {"analysis_size": [960, 540], "shift_x": -141.78, "shift_y": 17.89,
+            "inliers": 30, "source_features": 2000, "target_features": 2000}
+    assert _supported_duration(2., 1.52, link, "pan") == pytest.approx(.76)
+    assert _supported_duration(1.52, 1.52, {**link, "inliers": 54}, "pan") == pytest.approx(.76)
+    assert _supported_duration(2., 1.52, {**link, "inliers": 146}, "pan") == 2.
+    assert _supported_duration(.18, .12, link, "tilt") == .12
+
+
+def test_prepared_region_requires_a_useful_connected_view_and_the_reference(tmp_path, monkeypatch):
+    from toposync_ext_cameras.source_panorama import _usable_panorama
+
+    scanner, *_ = environment(tmp_path, monkeypatch)
+    asyncio.run(acquire_region(scanner))
+    checkpoint = scanner.checkpoint
+    region = checkpoint["continuous_cursor"]["region"]
+    reconstruction = {"_quality_approved": True, "source_ids": [item["id"] for item in scanner.captures]}
+    assert _usable_panorama(checkpoint, reconstruction)
+    without_reference = [identifier for identifier in reconstruction["source_ids"] if identifier != region["reference_id"]]
+    assert not _usable_panorama(checkpoint, {**reconstruction, "source_ids": without_reference})
+    region["views"] = []
+    assert not _usable_panorama(checkpoint, reconstruction)

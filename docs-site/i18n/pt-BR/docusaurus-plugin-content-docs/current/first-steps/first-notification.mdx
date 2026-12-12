@@ -1,0 +1,45 @@
+---
+title: Seu primeiro aviso
+description: "Use o Automático para detectar pessoas em uma área, receber um aviso no Toposync e reencontrar a imagem salva."
+sidebar_position: 6.5
+---
+
+# Seu primeiro aviso {/* #first-notification */}
+
+Imagine que você quer saber quando alguém entra na **Garagem**. No Toposync, uma **atividade** define o que observar, onde e quando. O **Automático** continua executando a atividade com a página fechada, desde que o Toposync esteja funcionando e a câmera esteja conectada.
+
+Comece com uma [câmera mapeada na Garagem](../cameras/camera-mapping.mdx#first-area). Mantenha a área à vista. O detector analisa a imagem inteira da câmera. O contorno que você desenhou define quais presenças geram aviso.
+
+## Escolha o que guardar {/* #choose-what-to-save */}
+
+1. Continue da área mapeada para o **Automático**. Se começar em **Configurações → Automático**, escolha **Adicionar atividade**. Se já tiver salvo a atividade, abra a existente para editar.
+2. Confira se a atividade procura pessoas na **Garagem** com a câmera que você testou. Se estiver selecionada a imagem inteira da câmera, troque o local pela área da planta. Para o primeiro teste, deixe a observação funcionar sempre que a atividade estiver ligada.
+3. O guia já seleciona **Mostrar nas notificações do Toposync**. Confira esse destino se usou **Adicionar atividade**. O aviso fica dentro do Toposync. Nenhuma mensagem vai para o celular. **Somente registrar** deixa o evento fora da lista de notificações.
+4. Para receber uma foto, escolha **Guardar imagens deste aviso**. Com os ajustes iniciais, o Toposync guarda recortes da pessoa neste computador por até 24 horas. Se o evento expirar antes, as imagens também expiram. Para dispensar as fotos no guia, escolha **Receber apenas texto**.
+5. Selecione **Revisar atividade**. Confira a área, a câmera, o horário, o destino do aviso e por quanto tempo as imagens ficarão guardadas.
+
+## Prepare a detecção e comece {/* #prepare-and-start */}
+
+O Toposync escolhe um detector para encontrar pessoas na imagem. Se ele já estiver disponível, pule o download. Se a revisão pedir para prepará-lo localmente, escolha **Preparar detecção neste computador**. Confira o tamanho do arquivo, os termos de uso e o destino. Autorize o download se concordar, mantenha o Toposync ligado e aguarde a confirmação na revisão da atividade.
+
+Escolha **Salvar e começar a observar**. Se o Automático estava pausado, confira quais outras atividades voltariam a funcionar antes de concordar. Para adiar a instalação ou o início, escolha **Salvar para depois**. Quando quiser continuar, volte à atividade salva no **Automático**.
+
+## Teste o aviso {/* #test-the-notification */}
+
+1. Aguarde a atividade receber imagens da câmera. Passe primeiro por fora da área marcada, ainda à vista da câmera. Confira se a atividade permanece sem avisos.
+2. Entre na Garagem e fique ali por alguns segundos. Na atividade, escolha **Abrir aviso**. Esse caminho funciona mesmo que o filtro de prioridade esconda o aviso na lista principal.
+3. Confira o lugar e o horário. Se escolheu guardar fotos, aguarde a imagem ser salva e confirme que é a passagem certa.
+4. Saia da área. Depois que o evento terminar, volte à atividade e escolha **Ver avisos de Garagem**. Procure o mesmo horário e reabra o evento enquanto ele ainda estiver disponível.
+
+Para testar outra passagem, saia da área, aguarde o fim do evento anterior e escolha **Testar o aviso de Garagem** quando aparecer essa opção.
+
+Use **Pausar atividade** para interromper os novos avisos dessa atividade. As imagens anteriores mantêm o prazo original. **Retomar atividade** volta a observar quando o Automático está ligado.
+
+## Se algo estiver faltando {/* #if-something-is-missing */}
+
+| O que você vê | O que conferir |
+| --- | --- |
+| Extensão indisponível | [Verifique as extensões no Automático](../user-guide/interface-overview.mdx#automatic-extension-check) antes de criar outra atividade. |
+| Aguardando imagem | [Confira o vídeo ao vivo](add-your-first-camera.mdx#first-validation) da câmera usada pela atividade. Veja se o Automático e a atividade estão ligados. |
+| Nenhum aviso ou aviso de alguém na calçada | Confira se a detecção está pronta e se a atividade usa a área certa. [Teste outro ponto no piso](../cameras/camera-mapping.mdx#first-area), principalmente perto do limite da área. |
+| Aviso sem foto | Confira se a opção de guardar imagens estava ligada antes do evento. Se a foto ainda estiver sendo salva, aguarde. Se já expirou, confira o prazo e faça uma nova passagem. |

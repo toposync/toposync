@@ -27,7 +27,8 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   await gallery.getByRole("checkbox", { name: "Para revisar", exact: true }).check();
   await gallery.getByRole("checkbox", { name: "Selecionar as 2 fotos exibidas do grupo 1", exact: true }).check();
   await expect(gallery.getByText("2 fotos selecionadas", { exact: true })).toBeVisible();
-  await gallery.getByRole("button", { name: "Identificar ou mover seleção" }).click();
+  await gallery.getByRole("button", { name: "Identificar seleção" }).click();
+  await expect(gallery.getByRole("button", { name: "Remover associações selecionadas" })).toHaveCount(0);
   const editor = gallery.locator("form");
   const save = editor.getByRole("button", { name: "Salvar", exact: true });
   await editor.getByRole("radio", { name: "Nina" }).check();
@@ -80,7 +81,7 @@ test("gallery retains authorized selection on refresh and clears removed or revo
   expect(values.reference_observation_ids).toEqual(["first"]);
   await expect(editor.getByRole("alert")).toBeVisible();
   await editor.getByRole("button", { name: "Cancelar" }).click();
-  await expect(gallery.getByRole("button", { name: "Identificar ou mover seleção" })).toBeFocused();
+  await expect(gallery.getByRole("button", { name: "Identificar seleção" })).toBeFocused();
   await expect(gallery.getByRole("checkbox", { name: "Selecionar as 2 fotos exibidas do grupo 1", exact: true })).toBeChecked();
   const refresh = gallery.getByRole("button", { name: "Atualizar", exact: true });
   await refresh.click();
@@ -364,4 +365,65 @@ test("album exposes distinct namesakes, restores focus and keeps favorites perso
   await page.getByRole("button", { name: "Voltar à galeria" }).click();
   await expect(profile).toBeFocused();
   await expect(page.getByRole("button", { name: "Excluir identidade e fotos" })).toHaveCount(0);
+});
+
+test("profile draft recovers only for the same authorized viewer and revision", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  let viewer = "first";
+  let revision = 3;
+  let unavailable = false;
+  const writes = [];
+  await page.route("**/api/vision/identities", route => route.fulfill(unavailable ? { status: 503 } : { json: {
+    identities: [{ id: "cat", name: "Mimi", species: "cat", references: 1, occurrences: 2 }],
+    viewer_scope: viewer, revision, permissions: { curate: true, history: false },
+  } }));
+  await page.route("**/api/vision/identities/observations?*", route => route.fulfill({ json: { revision, observations: [] } }));
+  page.on("request", request => { if (request.url().endsWith("/curation")) writes.push(request.method()); });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Pessoas e pets", exact: true }).click();
+  const gallery = page.locator(".identityAlbum");
+  const search = gallery.getByPlaceholder("Buscar por nome");
+  const card = gallery.locator("[data-profile=cat]");
+  await gallery.getByRole("button", { name: "Buscar e filtrar" }).click();
+  await search.fill("Mi");
+  await card.click();
+  const startRename = async () => {
+    await gallery.locator("summary", { hasText: "Editar perfil" }).click();
+    await gallery.getByRole("button", { name: "Renomear" }).click();
+    await gallery.getByRole("textbox", { name: "Nome", exact: true }).fill("Rascunho de Mimi");
+  };
+  await startRename();
+  const name = gallery.getByRole("textbox", { name: "Nome", exact: true });
+  const interrupt = async () => {
+    unavailable = true;
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+    await expect(name).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect(gallery.getByRole("alert")).toBeVisible();
+    await expect(page.locator('input[value="Rascunho de Mimi"]')).toHaveCount(0);
+    unavailable = false;
+  };
+  await interrupt();
+  await gallery.getByRole("alert").getByRole("button").click();
+  await expect(name).toHaveValue("Rascunho de Mimi");
+  await expect(name).toBeFocused();
+  await page.goBack();
+  await expect(card).toBeFocused();
+  await expect(search).toHaveValue("Mi");
+  await page.goForward();
+  await expect(gallery.getByRole("heading", { name: "Mimi" })).toBeVisible();
+  await startRename();
+  await interrupt();
+  revision++;
+  await gallery.getByRole("alert").getByRole("button").click();
+  await expect(gallery.getByText("O contexto da edição mudou. Abra o item novamente para continuar.")).toBeVisible();
+  await expect(name).toHaveCount(0);
+  await startRename();
+  await interrupt();
+  viewer = "second";
+  await gallery.getByRole("alert").getByRole("button").click();
+  await expect(card).toBeVisible();
+  await expect(search).toHaveValue("");
+  await expect(name).toHaveCount(0);
+  expect(writes).toEqual([]);
 });

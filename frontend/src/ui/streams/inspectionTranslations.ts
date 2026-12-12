@@ -1,5 +1,9 @@
 export const inspectionTranslations = {
   en: {
+    "inspection.waiting_image": "Waiting for image",
+    "inspection.frame_expired": "Frame expired",
+    "inspection.image_failed": "Failed to load image",
+    "inspection.access_lost": "Inspection access unavailable",
     "inspection.view_stage": "View this stage's result",
     "inspection.return_overview": "Return to the pipeline overview",
     "inspection.stage_image_unavailable": "No current image observed for this stage. Check whether it receives frames. Inspection does not run the model or enable image storage.",
@@ -237,6 +241,10 @@ export const inspectionTranslations = {
     "inspection.execution_stopped": "Execution stopped",
   },
   "pt-BR": {
+    "inspection.waiting_image": "Aguardando imagem",
+    "inspection.frame_expired": "Quadro expirado",
+    "inspection.image_failed": "Falha ao carregar imagem",
+    "inspection.access_lost": "Acesso à inspeção indisponível",
     "inspection.view_stage": "Ver resultado desta etapa",
     "inspection.return_overview": "Voltar à visão do fluxo",
     "inspection.stage_image_unavailable": "Nenhuma imagem atual observada nesta etapa. Confira se ela recebe quadros. A inspeção não executa o modelo nem ativa armazenamento de imagens.",

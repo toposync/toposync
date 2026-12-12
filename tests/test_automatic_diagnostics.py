@@ -184,6 +184,13 @@ def test_diagnostics_api_batches_active_intents_excludes_paused_and_caches_failu
             assert response.json()["activities"]["one"]["diagnostics_unavailable"]
             assert "private diagnostic error" not in response.text
         assert attempts == [["one", "two"], ["one", "two"]]
+        expected = "invalid_descriptor" if failure == "schema" else "provider_unavailable"
+        assert response.json()["provider_error_reasons"] == {"automatic.diagnostics.fixture": expected}
+        broken = False
+        recovered = client.post("/api/automatic/providers/retry").json()
+        assert recovered["provider_errors"] == []
+        assert recovered["activities"]["one"]["diagnostics"]["fixture"]["state"] == "unknown"
+        assert attempts == [["one", "two"]] * 3
         state = result["configuration"]
         state["blocked_camera_ids"] = ["fixture"]
         blocked = client.put(
@@ -192,4 +199,4 @@ def test_diagnostics_api_batches_active_intents_excludes_paused_and_caches_failu
         assert blocked.status_code == 200, blocked.text
         result = client.get("/api/automatic").json()
         assert "diagnostics" not in result["activities"]["one"]
-        assert attempts == [["one", "two"], ["one", "two"]]
+        assert attempts == [["one", "two"]] * 3

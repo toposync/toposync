@@ -200,7 +200,7 @@ def install_demand_routes(app: FastAPI, principal, manage) -> None:
         registry = request.app.state.pipeline_demands
         pipelines = {pipeline.name: pipeline for pipeline in await request.app.state.config_store.list_pipelines()}
         manage(request)
-        registry.revoke(body.owner_id, key)
+        saved = registry.revoke(body.owner_id, key)
         inspection = request.app.state.pipeline_inspection
         for token, session in list(inspection.sessions.items()):
             pipeline = pipelines.get(session.pipeline)
@@ -212,4 +212,9 @@ def install_demand_routes(app: FastAPI, principal, manage) -> None:
             ):
                 inspection.close(token)
         await request.app.state.pipelines_orchestrator._reconcile()
+        if not saved:
+            raise HTTPException(
+                503, "Access revoked in memory only. Check storage and retry before restarting.",
+                headers={"Cache-Control": "no-store"},
+            )
         return Response(status_code=204, headers={"Cache-Control": "no-store"})

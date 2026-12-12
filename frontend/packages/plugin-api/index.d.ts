@@ -192,9 +192,36 @@ export type NotificationDetailPanel = {
   renderSummary?: (notification: Notification) => import("react").ReactNode;
 };
 
+/** Context for a panel opened from a guided area setup. All identifiers refer to saved resources. */
+export type FirstStepsContext = {
+  areaName: string;
+  cameraId?: string;
+  sourceId?: string;
+  onVideoConfirmed: (cameraId: string, sourceId: string) => void;
+};
+
+export type FirstStepsProvider = {
+  hasDevices: (settings: Record<string, unknown>) => boolean;
+  areaTool: string;
+  areaType: string;
+  placementTool: string;
+  placementType: string;
+  mappingAction: string;
+  placement: (settings: Record<string, unknown>, cameraId: string, sourceId: string) =>
+    { name: string; props: Record<string, unknown> } | null;
+  matches: (element: CompositionElement, cameraId: string) => boolean;
+  mappingSource: (element: CompositionElement) => string | undefined;
+};
+
 export type SettingsPanel = {
+  firstSteps?: FirstStepsProvider;
+  renderAutomaticPreparation?: (props: {
+    issue: {code: string; severity: "error" | "warning"; operator: string; processing_server_id: string; model_id?: string};
+    onRefresh: () => void;
+  }) => import("react").ReactNode;
   /** Expose this self-persisting panel as a collection on the main screen. */
   standalone?: boolean;
+  emptyCompositionAction?: "camera";
   /** Optional independent settings, saved by the extension outside the activity draft. */
   renderAutomaticSettings?: () => import("react").ReactNode;
   id: string;
@@ -210,6 +237,13 @@ export type SettingsPanel = {
     api: HostApi;
     settings: Record<string, unknown>;
     updateSettings: (patch: Record<string, unknown>) => void;
+    /** Confirmed version, separate from the panel's editable draft. */
+    savedSettings?: Record<string, unknown>;
+    saveRevision?: number;
+    saving?: boolean;
+    dirty?: boolean;
+    saveSettings?: () => Promise<void>;
+    firstSteps?: FirstStepsContext;
   }) => import("react").ReactNode;
 };
 
@@ -318,6 +352,10 @@ export type ElementType = {
   name: LocalizedString;
   description?: LocalizedString;
   layerGroup?: string;
+  /** Treat props.vertices as an open path in the composition editor. */
+  editorPath?: "open";
+  /** Maximum number of vertices the editor can insert through a midpoint handle. */
+  maxEditorVertices?: number;
   placeable?: boolean;
   defaultProps?: Record<string, unknown>;
   primaryAction?: (args: {
@@ -327,6 +365,10 @@ export type ElementType = {
   }) => Promise<boolean> | boolean;
   create3D?: (ctx: Scene3DContext, element: CompositionElement) => Element3DInstance;
   render2D?: (args: {
+    /** True on the editable composition canvas. Other map views can reuse this renderer. */
+    editing?: boolean;
+    /** True while this element is selected in the composition editor. */
+    selected?: boolean;
     ctx: CanvasRenderingContext2D;
     element: CompositionElement;
     elements: CompositionElement[];
@@ -357,6 +399,7 @@ export type ElementType = {
     compositionId?: string;
     /** Transient action selected by the extension when opening this editor. */
     initialAction?: string;
+    onMappingConfirmed?: () => void | Promise<void>;
     element: CompositionElement;
     elements: CompositionElement[];
     elementTypesById: Record<string, ElementType>;
@@ -432,7 +475,14 @@ export type EditorToolPointerEvent = {
   ctrlKey: boolean;
 };
 
-export type EditorToolContext = {
+export type EditorFileContext = {
+  /** Aborted when leaving this editor session, including a switch back to the same composition. */
+  signal?: AbortSignal;
+  /** Report a possible or confirmed upload without an attached element. Never include file data. */
+  reportFileIssue?: (issue: "interrupted" | "unlinked") => void;
+};
+
+export type EditorToolContext = EditorFileContext & {
   i18n: HostI18n;
   getElements: () => CompositionElement[];
   createElement: (
@@ -461,7 +511,7 @@ export type EditorFileDropEvent = {
   viewport: Viewport2DContext;
 };
 
-export type FileDropHandlerContext = {
+export type FileDropHandlerContext = EditorFileContext & {
   i18n: HostI18n;
   api: HostApi;
   compositionId?: string;
@@ -473,6 +523,7 @@ export type FileDropHandlerContext = {
 export type FileDropHandler = {
   id: string;
   canHandle?: (event: EditorFileDropEvent) => boolean;
+  /** Only false (including an awaited false) delegates to the next handler. Exceptions stop the drop. */
   handle: (ctx: FileDropHandlerContext, event: EditorFileDropEvent) => boolean | void | Promise<boolean | void>;
 };
 
@@ -706,6 +757,8 @@ export type RenderViewToolbarSelector = {
 };
 
 export type RenderViewDefinition = {
+  /** Set false when the view can operate on an empty composition. */
+  requiresCompositionElements?: boolean;
   group?: "space" | "cameras" | "panorama";
   /** Preconditions only: an available view still validates its sources when opened. */
   availability?: (context: { elements: CompositionElement[] }) => {
@@ -732,6 +785,7 @@ export type EditorToolGroup = {
 };
 
 export type EditorTool = {
+  emptyCompositionAction?: "room";
   id: string;
   name: LocalizedString;
   description?: LocalizedString;
@@ -769,8 +823,16 @@ export type NotificationHistoryAssistant = {
   }) => import("react").ReactNode;
 };
 
+/** A contextual contribution to an existing composition element editor. */
+export type ElementEditorPanel = {
+  id: string;
+  elementType: string;
+  render: (context: { compositionId: string; element: CompositionElement; elements: CompositionElement[] }) => import("react").ReactNode;
+};
+
 export type ToposyncHost = {
   registerElementType: (elementType: ElementType) => void;
+  registerElementEditorPanel?: (panel: ElementEditorPanel) => void;
   registerNotificationRenderer: (renderer: NotificationRenderer) => void;
   registerNotificationHistoryFilter?: (filter: NotificationHistoryFilter) => void;
   registerNotificationHistoryAssistant?: (assistant: NotificationHistoryAssistant) => void;

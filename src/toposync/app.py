@@ -27,12 +27,22 @@ from toposync.runtime.pipelines.demands import ResourceDemandRegistry
 from toposync.runtime.pipelines.demand_api import install_demand_routes
 from toposync.runtime.automatic_api import install_automatic_routes
 from toposync.runtime.automatic_runtime import AutomaticController
+from starlette.routing import get_route_path
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 from pydantic import BaseModel, Field
 
+from toposync import __version__
 from toposync.extensions import run_extension_shutdown_callbacks
-from toposync.extensions.manager import ExtensionManager
+from toposync.extensions.manager import ExtensionManager, register_extension_services
+from toposync.runtime.agent_access import install_agent_routes
+from toposync.runtime.api_catalog import (
+    AGENT_READ,
+    CATALOG_PATH,
+    authorize_agent_request,
+    build_catalog,
+    install_catalog_routes,
+)
 from toposync.runtime.auth import (
     AuthContext,
     AuthRuntime,
@@ -43,6 +53,8 @@ from toposync.runtime.device_store import DeviceStore
 from toposync.runtime.geographic import GeographicRateLimit, GeographicSearch, GeographicSearchRequest, map_configuration
 from toposync.runtime.notifications.time_query import resolve_history_time
 from toposync.runtime.event_bus import EventBus, EventOutcome
+from toposync.runtime.config_api import install_config_error_handler
+from toposync.runtime.composition_files import register_core_package_elements
 from toposync.runtime.config_store import (
     AppConfig,
     AppSettings,
@@ -90,7 +102,11 @@ from toposync.runtime.pipelines.python_dsl import (
     PythonDslCompileError,
     compile_python_source_to_graph,
 )
-from toposync.runtime.pipelines.recommendations import PipelineAlert, analyze_compiled_pipeline
+from toposync.runtime.pipelines.recommendations import (
+    PipelineActivationError,
+    PipelineAlert,
+    analyze_compiled_pipeline,
+)
 from toposync.runtime.pipelines.safe_expression import SafeExpression, SafeExpressionError
 from toposync.runtime.pipelines.stats import PipelineStatsStore
 from toposync.runtime.pipelines.storage import (
@@ -469,6 +485,12 @@ class EmitEventResponse(BaseModel):
 class CompositionSummary(BaseModel):
     id: str
     name: str
+    default_name_key: str | None = None
+
+    @classmethod
+    def from_composition(cls, composition: Composition) -> CompositionSummary:
+        return cls(id=composition.id, name=composition.name,
+                   default_name_key=composition.meta.get("default_name_key"))
 
 
 class CompositionsIndexResponse(BaseModel):
@@ -519,6 +541,12 @@ def _normalize_telemetry_aggregation(value: str | None) -> str:
 class ExtensionSettingsResponse(BaseModel):
     extension_id: str
     settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class ConfigurationDiagnostics(BaseModel):
+    state: Literal["ok", "degraded"]
+    can_manage: bool
+    last_confirmed_at: str | None
 
 
 class ExtensionInstallRequest(BaseModel):
@@ -1043,7 +1071,14 @@ class AuthUserPublic(BaseModel):
     updated_at: float = 0.0
 
 
+class EditorAccess(BaseModel):
+    composition: bool
+    settings_panels: list[str]
+
+
 class AuthStatusResponse(BaseModel):
+    editor_access: EditorAccess | None = None
+    desktop_channel: Literal["preview"] | None = None
     mode: str
     requires_setup: bool
     authenticated: bool
@@ -1356,14 +1391,11 @@ async def _lifespan(app: FastAPI):
     services = ServiceRegistry()
     operator_registry = OperatorRegistry()
     register_builtin_operators(operator_registry)
+    register_core_package_elements(services)
     pipeline_compiler = PipelineGraphCompiler(operator_registry)
     config_store = ConfigStore(paths=UserDataPaths.resolve())
     await config_store.load()
-    services.register("extensions.settings.get", config_store.get_extension_settings)
-    services.register("extensions.settings.update", config_store.update_extension_settings)
-    services.register(
-        "extensions.settings.register_patch_filter", config_store.register_extension_settings_patch_filter
-    )
+    register_extension_services(services, config_store, operator_registry)
     auth = AuthRuntime(data_dir=config_store.paths.data_dir)
     logger.info(
         "Using data dir=%s config=%s files=%s",
@@ -1420,8 +1452,6 @@ async def _lifespan(app: FastAPI):
     services.register("devices.get_state", store.get_state)
     services.register("devices.set_state", store.set_state)
     services.register("devices.toggle", store.toggle)
-    services.register("pipelines.register_operator", operator_registry.register_operator)
-    services.register("pipelines.list_operators", operator_registry.list_operators)
     app.state._toposync_extension_shutdown_callbacks = []
 
     async def _default_device_action(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1500,10 +1530,28 @@ async def _lifespan(app: FastAPI):
         principal = auth._principal_from_user(user)
         if purpose == "inspection" and principal.role != "owner":
             return False
+        context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False)
+        entry = app.state.pipeline_demands.outputs.get(key)
+        info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
+        if info.get("managed"):
+            if not info.get("sources") or (purpose == "automatic" and principal.role != "owner"):
+                return False
+            # Managed observations inherit access to the underlying physical space.
+            # Check again on every delivery, including manual consumers of this result.
+            try:
+                if info.get("composition_id"):
+                    auth.authorize(context=context, action="core:compositions:read")
+                for source in info["sources"]:
+                    auth.authorize(context=context, action="core:camera:read",
+                                   resource_type="core:camera", resource_selector=source["camera_id"])
+            except HTTPException as error:
+                if error.status_code in (401, 403):
+                    return False
+                raise
         purposes = ("read", "manual", "automatic", "player", "publication", "inspection") if purpose == "catalog" else (purpose,)
         for selected in purposes:
             try:
-                auth.authorize(context=AuthContext(principal=principal, mode=auth.mode, requires_setup=False),
+                auth.authorize(context=context,
                                action=f"core:pipeline_results:{selected}", resource_type="core:pipeline_result", resource_selector=key)
                 return True
             except HTTPException as error:
@@ -1588,12 +1636,36 @@ async def _lifespan(app: FastAPI):
         group="toposync.extensions",
         disabled_extension_ids=disabled_extension_ids,
     )
+    core_routes = {id(route) for route in app.routes}
     await ext_manager.load(app=app, bus=bus, services=services)
     app.state.extensions = ext_manager
+    app.state.api_catalog = build_catalog(app, core_routes)
+    app.openapi_schema = None
+
+    async def check_compiled_activation(
+        compiled: CompiledPipeline,
+        processing_server_id: str,
+        config: AppConfig,
+        contexts: dict[str, dict[str, Any]],
+    ) -> None:
+        if processing_server_id not in contexts:
+            contexts[processing_server_id] = await _build_pipeline_diagnostics_context(
+                config_store, processing_server_id=processing_server_id, config=config
+            )
+        alerts = await asyncio.to_thread(
+            analyze_compiled_pipeline, pipeline=compiled, registry=operator_registry,
+            context=contexts[processing_server_id],
+        )
+        blocking = [alert for alert in alerts if alert.severity == "error"
+                    or alert.code == "operator_diagnostics_failed"]
+        if blocking:
+            raise PipelineActivationError(blocking, processing_server_id)
 
     async def validate_pipeline_activation(pipeline: Pipeline, config: AppConfig) -> None:
         try:
-            catalog = [item for item in config.pipelines if item.name != pipeline.name] + [pipeline]
+            automatic = getattr(app.state, "automatic", None)
+            available = [*config.pipelines, *automatic.managed_pipelines] if automatic else config.pipelines
+            catalog = [item for item in available if item.name != pipeline.name] + [pipeline]
             compiled = pipeline_compiler.compile_many([pipeline], catalog=catalog).pipelines[0]
             bound_node = None
             if pipeline.graph.get("meta", {}).get("result_consumer"):
@@ -1605,32 +1677,33 @@ async def _lifespan(app: FastAPI):
                    and not (node.operator_id == "core.demand_required" and node.node_id == bound_node)
                    for node in compiled.nodes):
                 raise PipelineValidationError("Reusable results require an explicit consumer demand")
-            context = await _build_pipeline_diagnostics_context(
-                config_store, processing_server_id=pipeline.processing_server_id, config=config
-            )
-            alerts = await asyncio.to_thread(
-                analyze_compiled_pipeline, pipeline=compiled,
-                registry=operator_registry, context=context
-            )
+            await check_compiled_activation(compiled, pipeline.processing_server_id, config, {})
         except GraphCompileError as exc:
             raise PipelineValidationError(str(exc)) from exc
         except HTTPException as exc:
             raise PipelineValidationError(str(exc.detail)) from exc
-        blocking = [alert for alert in alerts if alert.severity == "error"
-                    or alert.code == "operator_diagnostics_failed"]
-        if blocking:
-            details = "; ".join(f"{alert.node_id}: {alert.message}" for alert in blocking)
-            raise PipelineValidationError(f"Pipeline cannot be enabled: {details}")
 
     config_store.register_pipeline_activation_validator(validate_pipeline_activation)
+
+    async def preserve_notice_origins(rules, previous_owner):
+        def migrate():
+            # Local accounts may have changed roles since an older notice was written.
+            owners = {previous_owner, auth.bypass_principal.user_id, *(user.id for user in auth.store.list_users())}
+            notifications.store.backfill_automatic_rules(rules, owners - {""})
+
+        await asyncio.to_thread(migrate)
 
     automatic = AutomaticController(
         store=config_store, services=services, operators=operator_registry,
         demands=app.state.pipeline_demands, compiler=pipeline_compiler,
+        check_compiled_activation=check_compiled_activation,
+        preserve_notice_origins=preserve_notice_origins,
     )
     await automatic.prepare_config(await config_store.get_config())
     app.state.automatic = automatic
     orchestrator = PipelinesOrchestrator(
+        can_share_settings=ext_manager.can_share_settings,
+        shareable_extension_ids=ext_manager.shareable_extension_ids,
         config_store=config_store,
         operator_registry=operator_registry,
         compiler=pipeline_compiler,
@@ -1732,7 +1805,11 @@ class _NotificationStreamingResponse(StreamingResponse):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Toposync", version="0.1.0", lifespan=_lifespan)
+    app = FastAPI(title="Toposync", version=__version__, lifespan=_lifespan)
+
+    install_config_error_handler(app)
+    install_agent_routes(app)
+    install_catalog_routes(app)
 
     @app.exception_handler(GraphCompileError)
     @app.exception_handler(PipelineValidationError)
@@ -1836,7 +1913,7 @@ def create_app() -> FastAPI:
         context = auth.resolve_request(request)
         request.state.auth_context = context
 
-        path = request.url.path
+        path = get_route_path(request.scope)
         is_api = path.startswith("/api/")
         is_auth_api = path.startswith("/api/auth/")
         is_public_api = auth.is_public_route(path)
@@ -1849,6 +1926,28 @@ def create_app() -> FastAPI:
                 return JSONResponse(
                     status_code=403,
                     content={"detail": "Ingress access is restricted to Home Assistant"},
+                )
+
+        principal = context.principal
+        agent = principal is not None and principal.is_agent
+        if context.agent_token and (principal is None or not agent or principal.role != "service"):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid agent token"},
+                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "private, no-store"},
+            )
+        if path in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}:
+            if principal is None or principal.bypass or principal.role not in {"owner", "admin"}:
+                return JSONResponse(
+                    status_code=403 if principal else 401,
+                    content={"detail": "Administrator required"},
+                )
+        if path == CATALOG_PATH or path.startswith(CATALOG_PATH + "/"):
+            if principal is None or principal.bypass:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required"},
+                    headers={"WWW-Authenticate": "Bearer", "Cache-Control": "private, no-store"},
                 )
 
         if auth.mode != "bypass":
@@ -1870,28 +1969,27 @@ def create_app() -> FastAPI:
                         status_code=401, content={"detail": "Authentication required"}
                     )
 
-            if is_api and not is_public_api:
-                ext_manager: ExtensionManager | None = getattr(
-                    request.app.state, "extensions", None
-                )
-                if ext_manager is not None:
-                    for auth_route in ext_manager.auth_routes():
-                        prefix = auth_route.prefix.rstrip("/")
-                        if path == prefix or path.startswith(prefix + "/"):
-                            try:
-                                auth.authorize(
-                                    context=context,
-                                    action=auth_route.action,
-                                    resource_type=auth_route.resource_type,
-                                    resource_selector=auth_route.extension_id,
-                                )
-                            except HTTPException as exc:
-                                return JSONResponse(
-                                    status_code=exc.status_code, content={"detail": exc.detail}
-                                )
-                            break
+            try:
+                if agent:
+                    authorize_agent_request(request)
+                elif is_api and not is_public_api:
+                    manager: ExtensionManager | None = getattr(
+                        request.app.state, "extensions", None
+                    )
+                    auth_route = manager.auth_route_for(path) if manager else None
+                    if auth_route:
+                        auth.authorize(
+                            context=context,
+                            action=auth_route.action,
+                            resource_type=auth_route.resource_type,
+                            resource_selector=auth_route.extension_id,
+                        )
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
         response = await call_next(request)
+        if agent or path.startswith(("/api/access/agents", CATALOG_PATH, "/openapi.json")):
+            response.headers["Cache-Control"] = "private, no-store"
         if path.startswith(("/api/notifications", "/api/ai/history", "/api/activity")):
             response.headers["Cache-Control"] = "private, no-store" + (", no-transform" if "no-transform" in response.headers.get("Cache-Control", "") else "")
         auth.apply_context_cookies(response, context, request=request)
@@ -1912,7 +2010,7 @@ def create_app() -> FastAPI:
         name = str(event_name or "").strip()
         return any(fnmatch.fnmatchcase(name, pattern) for pattern in event_allowlist)
 
-    @app.get("/api/health")
+    @app.get("/api/health", openapi_extra=AGENT_READ, summary="Check that the API is responding")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
@@ -1922,6 +2020,15 @@ def create_app() -> FastAPI:
         if not auth.is_authenticated_ingress_proxy_request(request):
             raise HTTPException(status_code=403, detail="Authenticated ingress proxy required")
         return Response(status_code=204)
+
+    def allowed(request: Request, action: str, **resource: str) -> bool:
+        try:
+            _require(request, action=action, **resource)
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            return False
+        return True
 
     @app.get("/api/auth/status", response_model=AuthStatusResponse)
     async def auth_status(request: Request) -> AuthStatusResponse:
@@ -1954,7 +2061,21 @@ def create_app() -> FastAPI:
             and auth.mode in {"ingress", "hybrid"}
         ):
             user = AuthUserPublic.model_validate(auth.serialize_ingress_principal(principal))
+
+        editor_access = None
+        if principal is not None:
+            editor_access = EditorAccess(
+                composition=allowed(request, "core:compositions:write"),
+                settings_panels=[
+                    item["id"] for item in request.app.state.extensions.public_extensions()
+                    if allowed(request, "core:settings:read") and allowed(
+                        request, "core:extension:settings:write", resource_type="core:extension", resource_selector=item["id"]
+                    )
+                ],
+            )
         return AuthStatusResponse(
+            editor_access=editor_access,
+            desktop_channel=getattr(request.app.state, "desktop_channel", None),
             mode=auth.mode,
             requires_setup=context.requires_setup,
             authenticated=principal is not None,
@@ -2472,7 +2593,11 @@ def create_app() -> FastAPI:
             "files_dir": str(paths.files_dir),
         }
 
-    @app.get("/api/extensions")
+    @app.get(
+        "/api/extensions",
+        summary="List installed active extensions and their versions",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:extensions:list"},
+    )
     async def list_extensions(request: Request) -> JSONResponse:
         _require(request, action="core:extensions:list")
         ext_manager: ExtensionManager = request.app.state.extensions
@@ -2617,7 +2742,24 @@ def create_app() -> FastAPI:
             if not manager.settings_are_private(identifier)
         }})
 
-    @app.get("/api/settings", response_model=AppSettings)
+    @app.get("/api/settings/diagnostics", response_model=ConfigurationDiagnostics)
+    async def settings_diagnostics(request: Request, response: Response) -> ConfigurationDiagnostics:
+        can_manage = allowed(request, "core:settings:read")
+        config_store: ConfigStore = request.app.state.config_store
+        await config_store.load()
+        response.headers["Cache-Control"] = "private, no-store"
+        return ConfigurationDiagnostics(
+            state="degraded" if config_store.degraded else "ok",
+            can_manage=can_manage,
+            last_confirmed_at=config_store.last_confirmed_at if can_manage else None,
+        )
+
+    @app.get(
+        "/api/settings",
+        response_model=AppSettings,
+        summary="Read raw settings, including credentials except for private extensions",
+        openapi_extra={"x-toposync-agent": "sensitive", "x-toposync-action": "core:settings:read"},
+    )
     async def get_settings(request: Request) -> AppSettings:
         _require(request, action="core:settings:read")
         config_store: ConfigStore = request.app.state.config_store
@@ -3658,6 +3800,21 @@ def create_app() -> FastAPI:
             except Exception:
                 pass
             await _close_processing_transport(transport)
+
+    @app.get(
+        "/api/pipeline-summaries",
+        summary="List pipeline names and enabled state without code or graphs",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:pipelines:read"},
+    )
+    async def pipeline_summary(request: Request) -> dict[str, list[dict[str, str | bool]]]:
+        _require(request, action="core:pipelines:read")
+        pipelines = await request.app.state.config_store.list_pipelines()
+        return {
+            "pipelines": [
+                {"name": item.name, "display_name": item.display_name, "enabled": item.enabled}
+                for item in pipelines
+            ]
+        }
 
     @app.get("/api/pipelines", response_model=PipelinesListResponse)
     async def list_pipelines(request: Request) -> PipelinesListResponse:
@@ -4957,14 +5114,20 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.get("/api/compositions", response_model=CompositionsIndexResponse)
+    @app.get(
+        "/api/compositions",
+        response_model=CompositionsIndexResponse,
+        response_model_exclude_none=True,
+        summary="List composition names and IDs without their contents",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:compositions:read"},
+    )
     async def list_compositions(request: Request) -> CompositionsIndexResponse:
         _require(request, action="core:compositions:read")
         config_store: ConfigStore = request.app.state.config_store
         active_id, compositions = await config_store.list_compositions()
         return CompositionsIndexResponse(
             active_composition_id=active_id,
-            compositions=[CompositionSummary(id=c.id, name=c.name) for c in compositions],
+            compositions=[CompositionSummary.from_composition(c) for c in compositions],
         )
 
     @app.get("/api/maps/compositions", response_model=list[Composition])
@@ -5037,7 +5200,7 @@ def create_app() -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Unknown composition") from exc
 
-    @app.delete("/api/compositions/{composition_id}", response_model=DeleteCompositionResponse)
+    @app.delete("/api/compositions/{composition_id}", response_model=DeleteCompositionResponse, response_model_exclude_none=True)
     async def delete_composition(
         request: Request, composition_id: str
     ) -> DeleteCompositionResponse:
@@ -5055,7 +5218,7 @@ def create_app() -> FastAPI:
         )
         return DeleteCompositionResponse(
             active_composition_id=cfg.active_composition_id,
-            compositions=[CompositionSummary(id=c.id, name=c.name) for c in cfg.compositions],
+            compositions=[CompositionSummary.from_composition(c) for c in cfg.compositions],
             active_composition=active,
         )
 
@@ -5184,6 +5347,7 @@ def create_app() -> FastAPI:
         priority: list[str] | None = Query(default=None),
         notification_type: list[str] | None = Query(default=None, alias="type"),
         query: str | None = None,
+        automatic_rule_id: str | None = Query(default=None, min_length=1, max_length=128),
         data_filter: str | None = Query(default=None, max_length=8192),
         created_after: float | None = Query(default=None, ge=0, allow_inf_nan=False),
         created_before: float | None = Query(default=None, ge=0, allow_inf_nan=False),
@@ -5196,6 +5360,29 @@ def create_app() -> FastAPI:
             filters = parse_data_filter(data_filter)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        access = NotificationAccess(request)
+        read_filter = access
+        if automatic_rule_id is not None:
+            from toposync.runtime.notifications.automatic_origin import matches_automatic_notice
+
+            controller = request.app.state.automatic
+            rule = controller.managed_rules.get(automatic_rule_id, {})
+            selection = rule.get("summary", {}).get("notice_filter")
+            if not selection:
+                return {"notifications": [], "next_cursor": None}
+            if any(key in filters and filters[key] != value for key, value in selection.items()):
+                return {"notifications": [], "next_cursor": None}
+            try:
+                filters = parse_data_filter({**filters, **selection})
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            owner_id = controller._managed_owner(controller.state)
+
+            def matches_selection(payload):
+                return access(payload) and matches_automatic_notice(payload, automatic_rule_id, owner_id)
+
+            read_filter = matches_selection
+
         runtime: NotificationsRuntime = request.app.state.notifications
         interpretation = None
         if query and (created_after is not None or created_before is not None):
@@ -5220,7 +5407,7 @@ def create_app() -> FastAPI:
                 data_filter=filters,
                 created_after=created_after,
                 created_before=created_before,
-                read_filter=NotificationAccess(request),
+                read_filter=read_filter,
                 cancel_check=check_cancelled,
             )
             return {"notifications": items, "next_cursor": next_cursor,
@@ -5245,7 +5432,11 @@ def create_app() -> FastAPI:
         return await _run_cancelable_request_work(request, build_response,
             limiter=request.app.state.notification_read_limiters["list"])
 
-    @app.get("/api/notifications/count")
+    @app.get(
+        "/api/notifications/count",
+        summary="Count visible notifications without their media or contents",
+        openapi_extra={**AGENT_READ, "x-toposync-action": "core:notifications:read"},
+    )
     async def count_notifications(request: Request) -> dict[str, Any]:
         _require(request, action="core:notifications:read")
         runtime: NotificationsRuntime = request.app.state.notifications

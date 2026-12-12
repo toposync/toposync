@@ -1,0 +1,60 @@
+---
+title: Adicionar uma câmera Reolink
+description: Habilite ONVIF e RTSP na Reolink, conecte a câmera ao Toposync e confira qual imagem cada perfil fornece.
+sidebar_position: 1.2
+---
+
+Este exemplo usa uma **Reolink TrackMix PoE (P760)** com endereço próprio na rede local. Confira no
+manual do modelo se ele oferece ONVIF e RTSP diretamente, especialmente nas
+versões a bateria.
+
+## Configure a câmera no aplicativo Reolink
+
+1. Na imagem ao vivo do aplicativo Reolink, toque na engrenagem no canto superior direito, ao lado dos três pontos. Na tela de configurações da TrackMix, você verá **Detecção inteligente** e **Definições de PTZ**.
+
+   ![Atalhos Detecção inteligente e Definições de PTZ](/img/cameras/reolink/pt-BR/settings.png)
+
+2. Role as configurações e abra **Informação do dispositivo**.
+
+   ![Opções Informação do dispositivo e Geral](/img/cameras/reolink/pt-BR/device-info.png)
+
+3. Confira **Modelo** e **Item nº**. Nessa mesma tela, anote o valor de **Endereço IP** para usar no Toposync.
+
+   ![Modelo Reolink TrackMix PoE e item P760](/img/cameras/reolink/pt-BR/model.png)
+
+4. Volte às configurações da câmera e abra **Geral**. Aqui ficam os dois menus de rede.
+
+   ![Opções de informações e configurações avançadas de rede](/img/cameras/reolink/pt-BR/network-menu.png)
+
+5. Se ainda precisar do endereço, abra **Informação de Rede** e consulte **Endereço IP**. Pode manter **DHCP** selecionado para usar o endereço atribuído pelo roteador. Volte a **Geral**.
+
+   ![DHCP selecionado e campo Endereço IP](/img/cameras/reolink/pt-BR/network-information.png)
+
+6. Abra **Definições avançadas da rede → Definições do Servidor**.
+
+   ![Opção Definições do Servidor](/img/cameras/reolink/pt-BR/server-settings.png)
+
+7. Role para baixo até **RTSP**. A primeira porta exibida, em **Serviço Básico**, é usada pelo serviço próprio da Reolink.
+
+   ![Primeira seção da lista de serviços](/img/cameras/reolink/pt-BR/basic-service.png)
+
+8. Ative **RTSP** primeiro e depois **ONVIF**, dentro do mesmo bloco. Anote a porta de cada serviço. Neste exemplo, o vídeo usa RTSP na porta **554** e a descoberta dos perfis e a consulta de eventos usam ONVIF na porta **8000**.
+
+   ![RTSP e ONVIF ativos, com as respectivas portas](/img/cameras/reolink/pt-BR/protocols.png)
+
+No computador, o **Reolink Client** em inglês usa o caminho **Device Settings → Network → Advanced → Server Settings**. [Configuração de portas da Reolink](https://support.reolink.com/articles/900000621783-How-to-Configure-Reolink-Ports-Settings/)
+
+## Conecte e teste no Toposync
+
+1. No Toposync, abra **Configurações → Câmeras → Procurar câmeras na minha rede** e adicione a câmera encontrada. Se a busca vier vazia, use **Adicionar ONVIF**. Um exemplo de endereço é `http://camera.example:8000/onvif/device_service`. Substitua o nome e a porta pelos da câmera.
+2. Informe o usuário e a senha locais do dispositivo e selecione **Buscar vídeos da câmera**. Em uma câmera de duas lentes, confira se deseja a grande-angular ou a imagem aproximada como vídeo principal.
+3. Salve a câmera e [confira a imagem](../first-steps/add-your-first-camera.mdx#first-validation). Na TrackMix, [confira os movimentos automáticos](camera-mapping.mdx#unexpected-movement) antes de iniciar uma panorâmica.
+
+Para testar os eventos da câmera, abra **Informações técnicas → Recursos ONVIF → Observar eventos por 60 segundos** e passe diante da lente. Confira se o estado de movimento muda.
+
+### Se precisar informar o vídeo por RTSP
+
+Em uma câmera independente de canal único, experimente
+`rtsp://camera.example:554/Preview_01_sub` para o painel ou
+`rtsp://camera.example:554/Preview_01_main` para a imagem principal. Escolha **Já tenho o endereço do vídeo** e preencha o endereço e os dados de acesso na primeira fonte de vídeo. Se o caminho variar no seu modelo, use o endereço devolvido pela descoberta ONVIF.
+[Formatos de endereço RTSP da Reolink](https://support.reolink.com/articles/900000630706-Introduction-to-RTSP/)

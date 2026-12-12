@@ -193,6 +193,8 @@ curl http://127.0.0.1:8000/api/processing-servers/docker_processing/status
 
 ## How to update
 
+Update each processing server before updating the origin. Check that `GET /api/processing/status` lists `managed_extension_settings_v1` in `transport_capabilities`. A server without this capability can reject the configuration with HTTP 409 when the origin sends extension settings or its time zone.
+
 Pull the new image and recreate the processing server:
 
 ```bash

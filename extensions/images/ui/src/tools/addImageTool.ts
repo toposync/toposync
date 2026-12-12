@@ -1,16 +1,8 @@
 import type { EditorTool, HostI18n } from "@toposync/plugin-api";
 
-import { uploadToFilesDir } from "../api/filesApi";
-import {
-  ADD_OVERLAY_IMAGE_TOOL_ID,
-  ADD_TRACING_IMAGE_TOOL_ID,
-  DEFAULT_IMAGE_OPACITY_OVERLAY,
-  DEFAULT_IMAGE_OPACITY_TRACING,
-  DEFAULT_IMAGE_WIDTH_METERS,
-  IMAGE_ELEMENT_TYPE_ID,
-} from "../constants";
+import { ADD_OVERLAY_IMAGE_TOOL_ID, ADD_TRACING_IMAGE_TOOL_ID } from "../constants";
 import { debugLog } from "../debug";
-import { filenameStem, readImageDimensions } from "../imageUtils";
+import { placeImageFile } from "../placeImageFile";
 
 type Mode = "overlay" | "tracing";
 
@@ -33,7 +25,7 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
     icon,
     group: TOOL_GROUP_REFERENCES,
     order: mode === "tracing" ? 10 : 20,
-    createSession: ({ createElement, openEditor }) => {
+    createSession: context => {
       const input = document.createElement("input");
       input.type = "file";
       input.multiple = false;
@@ -48,7 +40,12 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
       let picking = false;
       let pendingDownAt: { x: number; y: number } | null = null;
       let status: "idle" | "uploading" | "error" = "idle";
-      let errorMessage: string | null = null;
+      let upload: AbortController | null = null;
+      function cancelUpload() {
+        upload?.abort();
+        upload = null;
+      }
+      context.signal?.addEventListener("abort", cancelUpload, { once: true });
       let invalidateCanvas: HTMLCanvasElement | null = null;
 
       const t = i18n.t;
@@ -60,55 +57,24 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
       input.addEventListener("change", () => {
         const file = input.files?.[0] ?? null;
         input.value = "";
-        if (!file) return;
-        void (async () => {
-          try {
-            if (!pendingPlacementPoint) throw new Error("No placement point selected");
-
-            status = "uploading";
-            errorMessage = null;
-            invalidate();
-
-            const dims = await readImageDimensions(file);
-            const upload = await uploadToFilesDir(file, { filename: file.name });
-
-            const aspect = dims && dims.height > 0 ? dims.width / dims.height : null;
-            const widthM = DEFAULT_IMAGE_WIDTH_METERS;
-            const depthM = aspect ? widthM / aspect : widthM;
-
-            const opacity = mode === "tracing" ? DEFAULT_IMAGE_OPACITY_TRACING : DEFAULT_IMAGE_OPACITY_OVERLAY;
-            const blend = mode === "tracing" ? "multiply" : "normal";
-
-            const createdElementId = createElement(IMAGE_ELEMENT_TYPE_ID, {
-              name:
-                filenameStem(file.name) ||
-                (mode === "tracing" ? t("ext.images.editor.mode.tracing") : t("ext.images.editor.mode.overlay")),
-              position: { x: pendingPlacementPoint.x, y: 0, z: pendingPlacementPoint.z },
-              props: {
-                dir: upload.dir,
-                file: upload.filename,
-                width_m: widthM,
-                depth_m: depthM,
-                opacity,
-                mode,
-                blend,
-                pixel_width: dims?.width ?? null,
-                pixel_height: dims?.height ?? null,
-              },
-            });
-
-            if (createdElementId) openEditor(createdElementId);
-
-            status = "idle";
+        if (!file || !pendingPlacementPoint || context.signal?.aborted || upload) return;
+        const controller = new AbortController();
+        upload = controller;
+        status = "uploading";
+        invalidate();
+        void placeImageFile({ ...context, signal: controller.signal }, file, pendingPlacementPoint, mode)
+          .then(() => {
+            if (!controller.signal.aborted) status = "idle";
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) status = "error";
+          })
+          .finally(() => {
+            if (upload !== controller) return;
+            upload = null;
             pendingPlacementPoint = null;
             invalidate();
-          } catch (err) {
-            status = "error";
-            errorMessage = err instanceof Error ? err.message : String(err);
-            console.error("[images:tool] import failed", err);
-            invalidate();
-          }
-        })();
+          });
       });
 
       return {
@@ -122,7 +88,8 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
 
           if (event.kind === "down") {
             if (event.button !== 0) return;
-            if (status !== "idle") return;
+            if (status === "uploading") return;
+            status = "idle";
             pendingPlacementPoint = { x: event.world.x, z: event.world.z };
             picking = true;
             pendingDownAt = { x: event.screen.x, y: event.screen.y };
@@ -158,7 +125,7 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
             picking = false;
             pendingDownAt = null;
             status = "idle";
-            errorMessage = null;
+            cancelUpload();
             invalidate();
           }
         },
@@ -169,7 +136,7 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
             status === "uploading"
               ? t("ext.images.editor.uploading")
               : status === "error"
-                ? `${t("ext.images.editor.failed")}${errorMessage ? `: ${errorMessage}` : ""}`
+                ? t("ext.images.editor.failed")
                 : null;
 
           if (!message) return;
@@ -190,8 +157,10 @@ function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {
           ctx.fillText(message, x + 10, y + 8);
           ctx.restore();
         },
-        getCursor: () => (status === "idle" ? "copy" : "wait"),
+        getCursor: () => (status === "uploading" ? "wait" : "copy"),
         dispose: () => {
+          context.signal?.removeEventListener("abort", cancelUpload);
+          cancelUpload();
           debugLog("[images:tool] disposed");
           input.remove();
         },

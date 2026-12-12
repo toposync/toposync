@@ -1607,12 +1607,27 @@ def test_single_frame_reference_maps_activates_and_reopens_without_motor(environ
         reopened.portal.call(app.state.camera_panorama.shutdown)
     assert not reopened_controller.commands
     response = client.post(source_path + "/jobs", json={"operation": "capture_static", "idempotency_key": "replacement-frame"})
+    assert response.status_code == 200, response.text
     replacement_id = response.json()["job"]["id"]
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if client.get(f"/api/cameras/panorama-jobs/{replacement_id}").json()["job"]["status"] == "ready":
+        captured = client.get(f"/api/cameras/panorama-jobs/{replacement_id}").json()["job"]
+        if captured["status"] in {"ready", "failed"}:
             break
         time.sleep(.01)
+    assert captured["status"] == "ready", captured
+    # A new photo must not invalidate the mapping until the user selects it.
+    pending = client.get(source_path).json()
+    assert pending["active"]["id"] == artifact["id"]
+    assert pending["candidate_selectable"] and pending["candidate"]["id"] == captured["artifact_id"]
+    active = client.portal.call(lambda: service.get_active(camera_id="simulated", source_id="main", composition_id="yard"))
+    assert active["applies"] and active["job"]["id"] == job["id"]
+    response = client.post(source_path + "/finalize", json={
+        "artifact_id": pending["candidate"]["id"], "expected_revision": pending["revision"],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["active"]["id"] == captured["artifact_id"]
+    assert response.json()["previous"]["id"] == artifact["id"]
     active = client.portal.call(lambda: service.get_active(camera_id="simulated", source_id="main", composition_id="yard"))
     assert active["applies"] and active.get("job") is None
     assert active["reason"] == "source_panorama_changed"
@@ -1623,6 +1638,7 @@ def test_single_frame_reference_maps_activates_and_reopens_without_motor(environ
         "source_artifact_id": replacement["id"], "source_artifact_revision": replacement["revision"]})
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "source_panorama_geometry_incompatible"
+    assert not controller.commands and controller.snapshot_calls == 0
     client.portal.call(source_service.shutdown)
 
 

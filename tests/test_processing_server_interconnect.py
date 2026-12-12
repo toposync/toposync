@@ -833,6 +833,20 @@ def test_processing_server_syncs_settings_updates_to_running_remote_pipeline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from toposync.extensions.manifest import ExtensionManifest
+
+    class SyncExtension:
+        def manifest(self):
+            return ExtensionManifest(id="test.sync", name="Sync", version="1.0")
+
+    monkeypatch.setattr("toposync.extensions.manager._iter_entry_points", lambda _: [
+        SimpleNamespace(name="sync", value="tests:SyncExtension", load=lambda: SyncExtension)
+    ])
+    # System and camera discovery are independent of configuration synchronization.
+    monkeypatch.setattr(processing_module, "collect_processing_server_diagnostics", AsyncMock(return_value={}))
     processing_counters: dict[str, Any] = {}
 
     monkeypatch.setenv("TOPOSYNC_DATA_DIR", str(tmp_path / "processing-data"))
@@ -892,6 +906,8 @@ def test_processing_server_syncs_settings_updates_to_running_remote_pipeline(
 
             notifications = NotificationsRuntime(data_dir=tmp_path / "origin-notifications")
             orchestrator = PipelinesOrchestrator(
+                can_share_settings=lambda identifier: identifier == "test.sync",
+                shareable_extension_ids=lambda: {"test.sync"},
                 config_store=config_store,
                 operator_registry=origin_registry,
                 compiler=PipelineGraphCompiler(origin_registry),
@@ -929,6 +945,7 @@ def test_processing_server_syncs_settings_updates_to_running_remote_pipeline(
                     await remote_transport.push_config({"pipelines": []})
                     cleared_status = await remote_transport.status()
                     assert cleared_status.get("active") is False
+                    assert "managed_extension_settings_v1" in cleared_status["transport_capabilities"]
 
                     await orchestrator._reconcile()
                     restored_status = await remote_transport.status()

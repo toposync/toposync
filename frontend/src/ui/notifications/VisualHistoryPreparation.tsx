@@ -14,7 +14,8 @@ export function VisualHistoryPreparation({ onReady }: { onReady: () => void }) {
   const awaitingReady = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const t = (key: string) => i18n.t(`core.ui.notifications.prepare.${key}`);
+  const { t: translate } = i18n.useI18n();
+  const t = (key: string) => translate(`core.ui.notifications.prepare.${key}`);
 
   useEffect(() => {
     const controller = new AbortController();

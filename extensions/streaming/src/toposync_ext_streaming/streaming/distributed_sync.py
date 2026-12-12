@@ -5,30 +5,19 @@ import logging
 from typing import Any
 from urllib import parse
 
-from ..api.models import (
-    EXTENSION_ID,
-    StreamingExtensionSettings,
-    list_engine_paths_for_host,
-    list_path_read_auth_for_host,
-    normalize_server_id,
-    normalize_streaming_settings,
-)
-from .engine_manager import MediaMtxEngineManager
+from toposync.runtime.config_store import ConfigRevisionConflictError, ConfigStore
+
+from ..api.models import EXTENSION_ID, StreamingExtensionSettings, normalize_server_id, parse_streaming_settings
+from .application import StreamingApplication, settings_for_host
 from .http_client import request_json
-from .camera_ingest import (
-    build_camera_ingest_definitions,
-    build_camera_ingest_path_auth,
-    build_camera_ingest_path_configs,
-)
-from .ingest_auth import CameraIngestCredentialStore
 
 
 class DistributedSettingsSync:
     def __init__(
         self,
         *,
-        config_store,
-        engine_manager: MediaMtxEngineManager,
+        config_store: ConfigStore,
+        application: StreamingApplication,
         logger: logging.Logger,
         host_server_id: str,
         core_base_url: str,
@@ -39,7 +28,7 @@ class DistributedSettingsSync:
         password: str = "",
     ) -> None:
         self._config_store = config_store
-        self._engine_manager = engine_manager
+        self._application = application
         self._logger = logger
         self._host_server_id = normalize_server_id(host_server_id)
         self._core_base_url = str(core_base_url or "").strip().rstrip("/")
@@ -48,7 +37,7 @@ class DistributedSettingsSync:
         self._bearer_token = str(bearer_token or "").strip()
         self._username = str(username or "").strip()
         self._password = str(password or "").strip()
-        self._ingest_credential_store = CameraIngestCredentialStore(data_dir=config_store.paths.data_dir)
+        self._last_error_class: str | None = None
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -75,63 +64,52 @@ class DistributedSettingsSync:
             await task
         except asyncio.CancelledError:
             pass
-        except Exception:
-            self._logger.exception("Streaming distributed settings sync stopped with error")
+        except Exception as exc:
+            self._logger.error("Streaming settings sync stopped. error_class=%s", type(exc).__name__)
 
     async def sync_once(self) -> StreamingExtensionSettings:
         if not self.enabled:
             raise RuntimeError("Distributed settings sync is not enabled")
 
+        # Processing also receives full snapshots from the core. A delayed poll must
+        # neither overwrite those newer settings nor repeatedly rewrite other hosts.
+        original = await self._config_store.get_config()
         payload = await self._fetch_remote_settings()
-        remote_settings = StreamingExtensionSettings.model_validate(payload)
-        remote_dump = remote_settings.model_dump(mode="json")
-
-        local_settings = await self._config_store.get_settings()
-        local_raw = local_settings.extensions.get(EXTENSION_ID, None)
-        local_normalized = normalize_streaming_settings(local_raw)
-        if local_normalized != remote_dump:
-            await self._config_store.patch_extension_settings(EXTENSION_ID, remote_dump)
-
-        camera_ingest_by_id = build_camera_ingest_definitions(
-            app_settings=local_settings,
-            ingest_settings=remote_settings.camera_ingest,
-            host_server_id=self._host_server_id,
+        remote = settings_for_host(parse_streaming_settings(payload), self._host_server_id)
+        local = settings_for_host(
+            parse_streaming_settings(original.settings.extensions.get(EXTENSION_ID)), self._host_server_id,
         )
-        path_auth = dict(list_path_read_auth_for_host(remote_settings, host_server_id=self._host_server_id))
-        if camera_ingest_by_id:
-            path_auth.update(
-                build_camera_ingest_path_auth(
-                    camera_ingest_by_id,
-                    credentials=self._ingest_credential_store.load_or_create(),
-                    ingest_settings=remote_settings.camera_ingest,
+        if local != remote:
+            projection = remote.model_dump(mode="json")
+            try:
+                await self._config_store.update_extension_settings(
+                    EXTENSION_ID, lambda _: projection, expected_config=original,
                 )
-            )
-        await self._engine_manager.ensure_running(
-            remote_settings.engine,
-            engine_paths=list_engine_paths_for_host(remote_settings, host_server_id=self._host_server_id)
-            + [item.path_slug for item in camera_ingest_by_id.values()],
-            path_auth=path_auth,
-            path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-        )
-        return remote_settings
+            except ConfigRevisionConflictError:
+                pass  # Apply the winning commit, never the stale network response.
+
+        await self._application.apply()
+        return (await self._application.plan()).settings
 
     async def _run_loop(self) -> None:
+        # Startup already performs the first synchronization.
         while not self._stop_event.is_set():
             try:
-                await self.sync_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self._logger.warning(
-                    "Failed to sync streaming settings from core for host_server_id='%s': %s",
-                    self._host_server_id,
-                    exc,
-                )
-
-            try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval_s)
+                return
             except TimeoutError:
-                continue
+                pass
+            try:
+                await self.sync_once()
+            except Exception as exc:
+                error_class = type(exc).__name__
+                if self._last_error_class != error_class:
+                    self._logger.warning("Streaming settings sync failed. error_class=%s", error_class)
+                    self._last_error_class = error_class
+            else:
+                if self._last_error_class:
+                    self._logger.info("Streaming settings sync recovered.")
+                    self._last_error_class = None
 
     async def _fetch_remote_settings(self) -> dict[str, Any]:
         server_id = parse.quote(self._host_server_id, safe="")
@@ -145,4 +123,4 @@ class DistributedSettingsSync:
                 password=self._password,
             )
         except Exception as exc:
-            raise RuntimeError(f"Core sync request failed: {exc}") from exc
+            raise RuntimeError("Core sync request failed") from exc

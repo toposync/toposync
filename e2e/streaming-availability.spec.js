@@ -82,3 +82,54 @@ for (const catalogStatus of [200, 403]) {
     await expect(page.getByText(/stream access revoked/)).toBeVisible();
   });
 }
+
+test("one grid action recovers a stopped engine, including a failed first start", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("toposync.locale", "en");
+    localStorage.setItem("toposync.render_mode.v1", "streams");
+  });
+  await page.route("**/api/extensions", route => route.fulfill({ json: [
+    { id: "com.toposync.streaming", api_prefixes: ["/api/streams"] },
+  ] }));
+  await page.route("**/api/streams/live-views", route => route.fulfill({ json: [] }));
+  let starts = 0;
+  await page.route("**/api/streams/engine/readiness", route => route.fulfill({
+    json: { enabled: starts > 0, running: starts >= 2, can_start: true, ffmpeg_available: true },
+  }));
+  await page.route("**/api/streams/engine/start", route => {
+    expect(route.request().method()).toBe("POST");
+    starts++;
+    return starts === 1
+      ? route.fulfill({ status: 500, json: { detail: "Streaming engine permission denied" } })
+      : route.fulfill({ json: { running: true } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Enable streaming" }).click();
+  await expect(page.getByRole("alert")).toContainText("service account");
+  await page.getByRole("button", { name: "Retry startup" }).click();
+  await expect(page.locator(".streamSetupNotice")).toHaveCount(0);
+  expect(starts).toBe(2);
+});
+
+test("a configured camera presents fresh frames on both grid visits", async ({ page }) => {
+  const url = process.env.TOPOSYNC_TEST_CAMERA_GRID_URL;
+  test.skip(!url, "Requires an isolated installation with one synthetic camera.");
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("toposync.locale", "en");
+    localStorage.setItem("toposync.render_mode.v1", "streams");
+  });
+  for (let visit = 1; visit <= 2; visit++) {
+    const started = Date.now();
+    await page.goto(url);
+    const tile = page.locator(".streamsPlayerFrame").first();
+    await expect(tile).toBeVisible();
+    await expect.poll(() => tile.locator("video").evaluate(video =>
+      video.videoWidth > 0 && video.getVideoPlaybackQuality().totalVideoFrames >= 2
+    ), { timeout: 35_000 }).toBe(true);
+    await expect(tile.locator(".streamsTileOverlayMeta")).not.toHaveText(/^offline$/i);
+    test.info().annotations.push({ type: "decoded", description: `Visit ${visit}, ${Date.now() - started} ms` });
+    await page.goto("about:blank");
+    if (visit === 1) await page.waitForTimeout(15_000);
+  }
+});

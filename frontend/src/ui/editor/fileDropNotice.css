@@ -1,0 +1,22 @@
+.fileDropNotice.card {
+  position: absolute;
+  z-index: var(--z-dropdown);
+  top: 32%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: max-content;
+  max-width: min(28rem, calc(100% - 2rem));
+  max-height: 45%;
+  overflow: auto;
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-text-primary);
+  background: var(--color-surface-solid);
+  box-shadow: var(--shadow-elevation-3);
+}
+
+.fileDropNotice .iconButton {
+  flex-shrink: 0;
+}

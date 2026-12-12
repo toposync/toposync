@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from collections import deque
 from typing import Any, Callable
 
+from ..config_store import PipelineValidationError
 from .compiler import CompiledPipeline
 from .flow_analysis import PipelineAlert, analyze_pipeline_flow
 from .images import MAIN_ARTIFACT_NAME, normalize_artifact_name
@@ -11,6 +13,34 @@ from .runtime import DropPolicy
 
 
 CancelCheck = Callable[[], None]
+
+
+class PipelineActivationError(PipelineValidationError):
+    """Keep detailed editor feedback separate from the public activity issues."""
+
+    def __init__(self, alerts: list[PipelineAlert], processing_server_id: str):
+        details = "; ".join(f"{alert.node_id}: {alert.message}" for alert in alerts)
+        super().__init__(f"Pipeline cannot be enabled: {details}")
+        self.issues: list[dict[str, str]] = []
+        for alert in alerts:
+            # Extension messages and details may contain paths, URLs or exceptions.
+            issue = {
+                "code": self._identifier(alert.code) or "activation_failed",
+                "severity": "error",
+                "operator": self._identifier(alert.operator_id),
+                "processing_server_id": self._identifier(processing_server_id),
+            }
+            model_id = self._identifier(alert.details.get("model_id"))
+            if model_id:
+                issue["model_id"] = model_id
+            if issue not in self.issues:
+                self.issues.append(issue)
+
+    @staticmethod
+    def _identifier(value: object) -> str:
+        if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", value):
+            return value
+        return ""
 
 
 def _check_cancelled(cancel_check: CancelCheck | None) -> None:

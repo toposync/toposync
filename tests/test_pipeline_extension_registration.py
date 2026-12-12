@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field
 import pytest
 
 from toposync.app import create_app
-from toposync.runtime.pipelines.execution import SourceOperatorRuntime
 from toposync.extensions.manifest import ExtensionManifest
 from toposync.runtime.pipelines import SourceOperatorRuntime
 import toposync.extensions.manager as ext_manager_mod

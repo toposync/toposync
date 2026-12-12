@@ -1,5 +1,6 @@
 """Owner-managed intentions; runtime mutations share the existing reconciliation lock."""
 
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
@@ -17,7 +18,7 @@ class AutomaticUpdate(AutomaticValue):
     expected_revision: int = Field(ge=0)
     configuration: AutomaticState
     reviewed_preparations: dict[Annotated[str, Field(min_length=1, max_length=64)],
-                                Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=dict, max_length=128)
+                                Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=dict, max_length=4096)
 
 
 class AutomaticFlowRequest(AutomaticValue):
@@ -46,6 +47,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
     router = APIRouter(route_class=AutomaticRoute)
 
     @router.get("/api/automatic")
+    @router.post("/api/automatic/providers/retry")
     async def status(request: Request, response: Response):
         owner(request)
         response.headers["Cache-Control"] = "no-store"
@@ -53,15 +55,17 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
         orchestrator = request.app.state.pipelines_orchestrator
         async with orchestrator._reconcile_lock:
             config = await controller.store.get_config()
+            if request.method == "POST":
+                controller.retry_failed_providers()
             await controller.prepare_config(config)
             snapshot = controller.snapshot(
-                orchestrator._activation_errors, orchestrator._last_error
+                orchestrator._activation_errors, orchestrator._last_error,
+                activation_issues=orchestrator._activation_issues,
             )
-            snapshot["catalog"] = await controller.catalog(config)
+            snapshot["catalog"] = list(controller.capabilities.values())
             snapshot["targets"] = await controller.targets(config)
             await controller.add_diagnostics(snapshot)
-            snapshot["provider_errors"] = sorted(controller.provider_failures)
-            snapshot["activation_errors"] = dict(orchestrator._activation_errors)
+            snapshot.update(controller.provider_status())
             snapshot["manual_flows"] = dict(controller.demands.flow_status)
             return snapshot
 
@@ -81,7 +85,8 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             if intent is None:
                 raise HTTPException(404, "Activity unavailable")
             registry = controller.demands
-            registry.bind(config.pipelines)
+            # Binding a partial catalog would revoke unrelated managed demands.
+            registry.bind([*config.pipelines, *controller.managed_pipelines])
             key = "automatic." + intent_id
             current = registry.outputs.get(key)
             if current is None:
@@ -159,13 +164,16 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             if previous.revision != body.expected_revision:
                 raise HTTPException(409, "Automatic revision changed; refresh before saving")
             try:
-                pipelines, activities = await controller.preview(body.configuration, config)
+                managed = await controller.discover_managed(config)
+                pipelines, activities = await controller.preview(body.configuration, config, rules=managed)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
             return {
                 "activities": activities,
-                "preparations": {pipeline.graph["meta"]["automatic"]["intent_id"]: pipeline.graph["meta"]["automatic"]["preparation"]
-                                 for pipeline in pipelines if pipeline.graph["meta"]["automatic"].get("preparation")},
+                "managed": [controller.managed_summary(rule) for rule in managed.values()],
+                "preparations": {**{key: rule["preparation"] for key, rule in managed.items() if rule.get("preparation")},
+                                 **{pipeline.graph["meta"]["automatic"]["intent_id"]: pipeline.graph["meta"]["automatic"]["preparation"]
+                                 for pipeline in pipelines if pipeline.graph["meta"]["automatic"].get("preparation")}},
                 "pipelines": [pipeline.model_dump(mode="json") for pipeline in pipelines],
             }
 
@@ -177,6 +185,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
         orchestrator = request.app.state.pipelines_orchestrator
         async with orchestrator._reconcile_lock:
             try:
+                activation_started_at = time.time()
                 await controller.apply(
                     body.configuration, expected_revision=body.expected_revision, owner=actor,
                     reviewed_preparations=body.reviewed_preparations,
@@ -185,11 +194,12 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
                 raise HTTPException(409, str(error)) from error
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
-            await orchestrator._reconcile_plan()
+            await orchestrator._reconcile_plan(reviewed_activities=set(body.reviewed_preparations))
             snapshot = controller.snapshot(
-                orchestrator._activation_errors, orchestrator._last_error
+                orchestrator._activation_errors, orchestrator._last_error,
+                activation_issues=orchestrator._activation_issues,
             )
-            snapshot["activation_errors"] = dict(orchestrator._activation_errors)
+            snapshot["activation_started_at"] = activation_started_at
             return snapshot
 
     app.include_router(router)

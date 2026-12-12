@@ -8,22 +8,40 @@ sidebar_position: 3
 
 # Mapeamento de câmeras {/* #camera-mapping */}
 
-Mapeamento de câmera conecta a imagem da câmera ao mundo da composição. No
-Toposync, esse conceito de produto é **Spatial Camera Mapping**: a visão da
-câmera, a posição da câmera, as áreas mapeadas e os pontos da imagem ficam
-alinhados no mesmo modelo da casa.
+O mapeamento mostra onde um ponto da imagem da câmera fica na planta. Isso ajuda o Toposync a distinguir uma pessoa dentro da garagem de outra na calçada. O mesmo mapeamento também permite projetar o vídeo na planta na Visão 360.
 
-Ele permite que o Toposync entenda onde a câmera está instalada, qual área ela
-vê e como pontos da imagem se relacionam com o mundo.
+## Mapeie sua primeira área {/* #first-area */}
 
-Mapeamento também é o que torna a Visão 360 possível: vídeo ao vivo mapeado pode
-ser projetado sobre a composição.
+Use a [câmera que você posicionou na planta](../first-steps/add-your-first-camera.mdx#place-the-camera-in-the-composition). O guia abre a preparação da imagem. Para voltar ao mapeamento depois, abra **Mapear na composição** nessa câmera. Confira se a imagem é a mesma que você testou.
+
+1. **Escolha a imagem.** Se a câmera for fixa, escolha **Usar imagem atual**. Se for motorizada, [confira os ajustes de movimento abaixo](#unexpected-movement) antes de escolher **Gerar panorâmica**. Uma foto da câmera móvel permite mostrar a imagem salva na planta. Para localizar pessoas no vídeo ao vivo, o Toposync também precisa de uma referência mais ampla e da verificação do enquadramento atual.
+2. **Relacione quatro lugares no chão.** Marque o pé do portão na imagem e depois o mesmo lugar na planta. Repita com mais três lugares espalhados pelo piso. Use referências fixas, como um ralo ou cantos onde as paredes encontram o chão. Evite sombras, carros estacionados e pontos todos na mesma linha.
+3. **Confira outro lugar.** Conclua o ajuste dos pares e use a prévia para apontar para outro lugar do chão. Ele aparece no lugar certo na planta? Se cair na calçada quando deveria ficar dentro do portão, ajuste os pares e confira de novo. Você pode fazer essa verificação sem salvar um quinto par.
+4. Quando a prévia estiver correta, escolha **Usar este mapeamento**. No guia, selecione **Configurar aviso nesta área**. Siga as instruções de [Seu primeiro aviso](../first-steps/first-notification.mdx) para testar os dois lados do limite da área.
+
+Se mudar o ângulo ou o zoom de uma câmera fixa, refaça a imagem e o mapeamento. Mesmo uma panorâmica concluída pode mostrar apenas a região inicial. Confira se o chão que pretende observar aparece, principalmente na parte de baixo da imagem. A cada momento, só é possível observar a parte que aparece no vídeo atual.
+
+## Quando a câmera se move sozinha {/* #unexpected-movement */}
+
+Antes de iniciar a varredura de uma câmera motorizada (PTZ), desligue o **rastreamento automático**, a **patrulha** (ou ronda) e o **retorno automático** no aplicativo da própria câmera. Durante a captura, só o Toposync deve movimentá-la.
+
+- Se aparecer **Confirmar e gerar**, confira no aplicativo da câmera os movimentos que a tela indica. Só confirme depois de desativá-los. Essa confirmação vale para a tentativa atual.
+- Se algum movimento automático estiver ligado, desligue-o no aplicativo da câmera e escolha **Verificar novamente**. Um movimento automático ativo impede a varredura mesmo que você já tenha confirmado o controle antes.
+- Se o Toposync não conseguir verificar o controle ou uma posição de retorno, ele pode oferecer apenas **Usar imagem atual**. A falta de confirmação por si só não prova que o rastreamento esteja ligado.
+
+A opção **Rastreamento e movimentos automáticos da câmera estão desativados** no cadastro registra sua confirmação para essa câmera. Ela não desliga esses recursos. Deixe a opção desmarcada até conferir os ajustes na própria câmera.
+
+Durante a panorâmica, o Toposync muda de direção para reunir várias fotos e pode tentar voltar ao enquadramento inicial. Você pode deixar o mapeamento de posições salvas para depois.
+
+:::warning[A câmera começou a seguir alguém?]
+Se ela acompanhar uma pessoa, mudar de direção de forma inesperada ou voltar antes da hora, escolha **Parar captura e conferir** ou **Parar**, conforme a opção na tela. Algum movimento automático pode continuar ligado. Sair da tela não interrompe a captura. Aguarde a confirmação da parada. Se não conseguir confirmá-la, confira a imagem ao vivo no aplicativo da câmera antes de tentar de novo. Parar e voltar ao enquadramento inicial são ações separadas.
+:::
 
 ## Referência de imagem única
 
 Toda fonte de vídeo habilitada pode usar **Usar imagem atual** nas configurações da panorâmica, inclusive sem ONVIF ou controle de movimento. O Toposync salva uma imagem recente do decodificador, sua identificação e uma máscara de cobertura integral. Selecione a área útil e use o mesmo editor de mapeamento da composição, com pelo menos quatro correspondências no chão. As coordenadas permanecem relativas à imagem completa; o recorte estático não atravessa uma borda para reaparecer na outra.
 
-Fontes com controle de movimento também oferecem aquisição de uma região maior. Usar a imagem atual continua sendo uma alternativa explícita; uma varredura que falha não troca o modo automaticamente. Referências estáticas não oferecem apontamento nem panorâmica ao vivo.
+Uma câmera com controle de movimento também pode capturar uma panorâmica mais ampla. Se a varredura não terminar, confira se o Toposync salvou apenas a foto inicial. Quando a opção **Usar foto salva** aparecer, você pode recuperar essa imagem sem mover a câmera. Se o retorno não tiver sido confirmado, confira a posição atual pelo vídeo ao vivo. Uma referência estática não oferece apontamento nem panorâmica ao vivo.
 
 O mapeamento estático vale para o enquadramento capturado. Movimentar, aplicar zoom ou reposicionar fisicamente a câmera exige nova referência e novo mapeamento. Detecções ao vivo de uma fonte fixa usam a transformação plana com a identificação do quadro e a geometria da fonte. Uma referência estática de uma fonte marcada como móvel permite mapear e projetar a imagem salva; projetar detecções ao vivo exige uma referência ampliada com verificação visual do enquadramento. A imagem única não fornece pose nem parâmetros de lente.
 
@@ -73,7 +91,7 @@ Primeiro posicione o elemento de câmera perto da posição real na composição
 posicionamento não precisa resolver a projeção sozinho. Ele deve deixar a câmera
 fácil de encontrar e explicar o que ela enxerga.
 
-Depois do posicionamento, escolha **Calibrar câmera** para abrir o assistente.
+Depois do posicionamento, escolha **Mapear na composição** para conferir a imagem de referência e começar a marcar os pontos.
 
 ## Modelo legado: correspondências no chão {/* #ground-correspondence-mapping */}
 
@@ -118,9 +136,7 @@ espelhado ou outra lente precisam de calibração própria.
 ## Preparar pontos de navegação {/* #navigation-points */}
 
 Em **Configurações → Câmeras**, escolha a câmera e a transmissão. Gere uma
-panorâmica ou abra a imagem salva. **Mapear presets após a captura (pode movimentar a câmera)**
-acrescenta uma etapa de preparação física depois da reconstrução;
-você pode adiá-la. Presets localizados aparecem como marcadores na imagem.
+panorâmica ou abra a imagem salva. Se aparecer **Mapear presets após a captura (pode movimentar a câmera)**, você pode deixar essa opção desmarcada. Visitar essas posições movimenta a câmera e pode ficar para depois. Presets localizados aparecem como marcadores na imagem.
 Os que ainda não têm localização confirmada permanecem na lista, com seu
 resultado ou motivo.
 
@@ -140,7 +156,7 @@ continuar usando os pontos verificados na região coberta sem descartar a panor�
    detalhes. Nomes são opcionais; nomes locais não renomeiam presets na câmera.
 2. Use **Salvar rascunho** para guardar as edições sem movimentar a câmera.
    **Aplicar configuração** salva a área útil sem iniciar a preparação.
-3. Escolha **Preparar pontos** quando quiser que o Toposync se movimente até os
+3. Escolha a ação que indica a quantidade de pontos, como **Preparar 2 pontos**, quando quiser que o Toposync se movimente até os
    destinos pendentes, confira as imagens e salve as posições solicitadas.
    Acompanhe o ponto atual, a fase e os resultados individuais. Você pode sair
    da tela e voltar enquanto o trabalho continua no servidor.
@@ -187,7 +203,7 @@ ponto da panorâmica. Mesmo um movimento absoluto pode precisar de refinamento
 pela imagem. Câmeras com controles limitados podem demorar mais na preparação.
 
 Em **Atualizar panorâmica e pontos da câmera**, **Consultar presets da câmera**
-apenas atualiza o inventário. **Movimentar câmera e mapear presets** visita os
+apenas atualiza o inventário. A ação que mostra a quantidade, como **Movimentar câmera e mapear 2 presets**, visita os
 destinos existentes para localizá-los. Importar presets não os sobrescreve nem
 os apaga. Se a consulta falhar, o último inventário permanece visível como
 desatualizado. Mudanças de fonte, óptica ou panorâmica podem exigir nova
@@ -195,9 +211,9 @@ verificação antes de usar um ponto novamente.
 
 ## Preparar uma panorâmica e revisar mapeamentos existentes {/* #panorama-mapping */}
 
-Abra **Configurações → Câmeras**, escolha a câmera e a transmissão e selecione
-**Gerar panorâmica**. Não é necessário preencher lente, ângulos ou limites da
-varredura. O Toposync descobre os controles disponíveis, explora os dois sentidos
+Abra **Configurações → Câmeras**, escolha a câmera e a transmissão e [confira os ajustes de movimento](#unexpected-movement). Escolha **Gerar panorâmica** quando a opção estiver disponível. Se a câmera oferecer apenas uma foto, confira a explicação na tela. Você não precisa preencher lente, ângulos ou limites da varredura.
+
+Durante a captura, o Toposync descobre os controles disponíveis, explora os dois sentidos
 horizontais e as faixas verticais disponíveis, observa quando a imagem estabiliza
 e reúne as fotografias automaticamente. A orientação da apresentação é conferida
 pelos movimentos horizontais confirmados. A câmera se movimenta

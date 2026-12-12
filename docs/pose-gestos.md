@@ -10,7 +10,7 @@ no servidor selecionado e prepara câmera, detecção contínua, pose, acompanha
 gestos e notificação textual. Escolha a câmera na primeira etapa ou abra **Observar pose e gestos** nas propriedades de um elemento de câmera para criar o fluxo já vinculado. A prévia de imagem e o registro das coordenadas têm controles separados na etapa de notificação.
 Se faltar detector compatível ou pose, o rascunho permanece intacto e o editor
 oferece preparar os modelos. Também é possível partir somente de uma etapa de câmera.
-Para uma vista calibrada, selecione **Incluir e registrar corpo, pés e alvos apontados no mapa calibrado** antes de aplicar o preset. Ele usa MediaPipe Pose 33, vincula o estimador à composição e acrescenta hipóteses de pé oculto. A seleção de alvo usa o braço de um único gesto de apontar confirmado. O raio precisa intersectar a mesma entidade durante 0,3 segundo. Uma mudança de episódio, vista ou revisão do mapa reinicia essa confirmação. Sem a calibração correspondente, os componentes espaciais informam o motivo da indisponibilidade. As filas após o rastreador conservam a última atualização de cada pessoa.
+Para uma vista calibrada, selecione **Incluir e registrar corpo, pés e alvos apontados no mapa calibrado** antes de aplicar o preset. Ele usa MediaPipe Pose 33, vincula o estimador à composição e acrescenta hipóteses de pé oculto. A seleção de alvo usa o braço de um único gesto de apontar confirmado. O raio precisa intersectar a mesma entidade durante 0,3 segundo. Uma mudança de episódio, vista ou revisão do mapa reinicia essa confirmação. O mesmo ocorre se faltar a evidência de captura, se a imagem vencer ou se o intervalo sem receber quadros da pessoa ultrapassar a idade máxima configurada. Sem a calibração correspondente, os componentes espaciais informam o motivo da indisponibilidade. As filas após o rastreador conservam a última atualização de cada pessoa.
 
 No editor de fluxos, escolha o servidor de processamento antes de preparar os modelos. Adicione as etapas nesta ordem:
 
@@ -57,7 +57,7 @@ As saídas espaciais distinguem:
 - Projeção corporal no chão: hipótese geométrica obtida do tronco e de um intervalo amplo de estatura, não a posição exata de um pé.
 - Pé esquerdo e direito: hipóteses individuais de apoio. A combinação de calcanhar e ponta do pé não comprova contato físico.
 - O raio de incerteza do pé é uma estimativa geométrica. Quando o modelo estima os dois marcos, ele corresponde à metade da distância projetada entre calcanhar e ponta, com mínimo de 6 cm. O campo `uncertainty_radius_calibrated` vale `false`. A cobertura probabilística desse raio ainda precisa de validação com contatos medidos. Durante a oclusão, a hipótese retida conserva as premissas da projeção inicial e acrescenta a de que o pé permaneceu apoiado sem dar outro passo.
-- Pé oculto: previsão curta a partir de um apoio anterior com pose 3D compatível. Para formar a hipótese de apoio, o pé deve ficar por pelo menos 200 ms a até 4 cm da primeira posição da janela, com deslocamento de até 4 cm entre observações. A retenção limita a 25 cm o deslocamento projetado de quadris e ombros desde a última evidência, comparando-os às mesmas alturas plausíveis. Se o pé voltar a aparecer, começa uma nova janela. A incerteza cresce a partir da última observação visível e a previsão expira.
+- Pé oculto: previsão curta a partir de um apoio anterior com pose 3D compatível. Para formar a hipótese de apoio, o pé deve ficar por pelo menos 200 ms a até 4 cm da primeira posição da janela, com deslocamento de até 4 cm entre observações. A retenção limita a 25 cm o deslocamento projetado de quadris e ombros desde a última evidência, comparando-os às mesmas alturas plausíveis. Se o pé voltar a aparecer, começa uma nova janela. A incerteza cresce a partir da última observação visível. O prazo da previsão é contado desde essa imagem, tanto pelo tempo do vídeo quanto pelo da publicação. Vale o que vencer primeiro.
 - Se a imagem perde todo o detalhe entre o apoio anterior e um ponto do pé inferido pelo modelo, o operador mantém apenas a previsão temporária enquanto ela for válida. Ao vencer o prazo, o pé fica sem posição. O detalhe da notificação indica a perda de informação visual.
 - Alvo apontado: seleção espacial separada da localização corporal. Não substitui a âncora da pessoa.
 
@@ -68,7 +68,7 @@ O prior de estatura não identifica idade, gênero ou outro atributo demográfic
 | Campo | Semântica |
 |---|---|
 | `vision.poses` | Poses de imagem, esqueleto explícito, landmarks identificados, unidades e referencial. |
-| `vision.pose_frame_packet_id`, `vision.pose_media_ts` | Quadro e instante que originaram a inferência; o rastreador pode criar outro envelope sem refazer a pose. |
+| `vision.pose_frame_packet_id`, `vision.pose_media_ts` | A localização e o apontamento exigem o identificador do pacote atual ou do pacote pai que originou a trilha, com diferença de até 1 ms entre o instante da pose e o da imagem. Sem esse vínculo, o operador não estima posição nem seleciona alvo. |
 | `subject.id` | Identidade do evento individual do rastreador; não é reconhecimento biométrico. |
 | `spatial.person_ground` | Corpo, hipóteses de cada pé, procedência, incerteza, prazo e motivos de indisponibilidade. |
 | `vision.gestures` | Estado temporal, ator e evidência atual. O modo de eventos cria ciclo próprio do gesto, não confunde sua duração com a presença da pessoa. |
@@ -294,3 +294,11 @@ A opção **Estimar mãos para reconhecer acenos** (`estimate_hands`) vem deslig
 Com a opção ligada e pesos ausentes, a pose corporal continua disponível e `vision.hand_status` informa `models_unavailable`. Se um arquivo falhar na validação, a pose corporal continua disponível com `vision.hand_status=models_invalid`. Reinstale o modelo pelo editor. O pipeline volta a estimar mãos ao receber um quadro com pessoa após o reparo. O estado `empty` indica que aquele quadro terminou sem uma mão associada.
 
 As mãos associadas aparecem em `vision.poses[].hands`, com lado corporal e 21 marcos em coordenadas normalizadas da imagem original. A associação exige um único punho compatível na cena. O operador de gestos pode confirmar um aceno por inversões sucessivas da orientação de uma palma aberta. Ele aplica o tempo mínimo configurado e usa o mesmo evento por pessoa e lado que o reconhecimento pelo braço.
+
+Ao montar a receita, o editor verifica os dois modelos no servidor escolhido. Quando um deles exige preparo, é possível instalá-lo ou repará-lo ali, verificar novamente e aplicar a receita. **Continuar somente com pose corporal** mantém o reconhecimento por braço. Para uma fonte nova com estimativa de mãos, a receita pede 12 quadros por segundo. Fontes existentes conservam a cadência configurada.
+
+### Ocorrências e relógio dos episódios
+
+Na lista, **Agora** identifica um gesto confirmado com evidência vigente da pessoa naquela câmera. Após a expiração, o cartão pode mostrar o último gesto confirmado da ocorrência. No detalhe, cada episódio mostra sua duração e, quando a fonte identifica o relógio, seu início e fim.
+
+A fonte pode declarar em `media.time_reference` que `media.ts` é o horário Unix observado no servidor (`kind: host_observation`) ou uma posição em segundos desde o início de uma gravação identificada (`kind: video_position`, com `recording_id`). O horário do servidor corresponde à observação local do quadro. A extensão conserva a referência em `vision.gestures.episode_history.episodes[]`. Episódios legados continuam legíveis pela duração.

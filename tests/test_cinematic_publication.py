@@ -19,11 +19,7 @@ from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
 from toposync_ext_cinematic.constants import OPERATOR_ID_DIRECTOR_SOURCE
 from toposync_ext_cinematic.pipelines import register_cinematic_pipeline_operators
 from toposync_ext_streaming.api.models import EXTENSION_ID as STREAMING_EXTENSION_ID
-from toposync_ext_streaming.pipelines import (
-    StreamingRuntimeBindings,
-    register_streaming_pipeline_operators,
-    set_streaming_runtime_bindings,
-)
+from toposync_ext_streaming.pipelines import register_streaming_pipeline_operators
 from toposync_ext_streaming.pipelines.operators import PublishVideoRuntime
 from toposync_ext_streaming.streaming.publisher_manager import (
     PublisherEncodingSettings,
@@ -42,6 +38,12 @@ class _ConfigStoreStub:
 
 
 class _EngineManagerStub:
+    def __init__(self) -> None:
+        self.running = False
+
+    async def get_status(self) -> SimpleNamespace:
+        return SimpleNamespace(running=self.running)
+
     async def ensure_running(  # noqa: ANN001
         self,
         _engine_settings,
@@ -51,6 +53,7 @@ class _EngineManagerStub:
         path_configs=None,
     ) -> None:
         _ = engine_paths, path_auth, path_configs
+        self.running = _engine_settings.enabled
 
     async def get_urls_for_path(self, path_slug: str, *, host: str | None = None) -> dict[str, str]:
         _ = host
@@ -295,14 +298,10 @@ def test_publish_video_receives_cinematic_main_artifact_and_writer_priority() ->
 async def _run_publish_video_receives_cinematic_main_artifact_and_writer_priority() -> None:
     state = TransmissionRuntimeState()
     frame = numpy.full((90, 160, 3), 180, dtype=numpy.uint8)
-    runtime = PublishVideoRuntime({"transmission_id": "tx-cinematic", "writer_priority": 7})
+    runtime = PublishVideoRuntime({"transmission_id": "tx-cinematic", "writer_priority": 7}, runtime_state=state)
     context = SimpleNamespace(pipeline_name="cinematic_pipeline", node_id="publish")
 
-    set_streaming_runtime_bindings(StreamingRuntimeBindings(runtime_state=state))
-    try:
-        await runtime.process_packet(_cinematic_packet(frame, frame_ts=44.0), context)
-    finally:
-        set_streaming_runtime_bindings(None)
+    await runtime.process_packet(_cinematic_packet(frame, frame_ts=44.0), context)
 
     selected = await state.get_selected_writer_frame(
         "tx-cinematic", stale_after_s=5.0, placeholder_after_s=10.0
@@ -318,20 +317,16 @@ async def _run_publish_video_receives_cinematic_main_artifact_and_writer_priorit
 def test_private_image_is_not_selected_for_video_publication() -> None:
     async def scenario() -> None:
         state = TransmissionRuntimeState()
-        runtime = PublishVideoRuntime({"transmission_id": "private-frame-test"})
+        runtime = PublishVideoRuntime({"transmission_id": "private-frame-test"}, runtime_state=state)
         frame = numpy.full((8, 8, 3), 180, dtype=numpy.uint8)
         packet = _cinematic_packet(frame).with_artifact(
             Artifact(name=MAIN_ARTIFACT_NAME, data=frame, mime_type="image/raw", private=True)
         )
-        set_streaming_runtime_bindings(StreamingRuntimeBindings(runtime_state=state))
-        try:
-            await runtime.process_packet(packet, SimpleNamespace(pipeline_name="test", node_id="publish"))
-            selected = await state.get_selected_writer_frame(
-                "private-frame-test", stale_after_s=5.0, placeholder_after_s=10.0
-            )
-            assert selected.frame is None
-        finally:
-            set_streaming_runtime_bindings(None)
+        await runtime.process_packet(packet, SimpleNamespace(pipeline_name="test", node_id="publish"))
+        selected = await state.get_selected_writer_frame(
+            "private-frame-test", stale_after_s=5.0, placeholder_after_s=10.0
+        )
+        assert selected.frame is None
 
     asyncio.run(scenario())
 
@@ -374,16 +369,12 @@ async def _run_cinematic_publication_resize_contain_through_writer_bridge() -> N
     )
     publisher = bridge._publisher_manager
     frame = numpy.full((100, 200, 3), 220, dtype=numpy.uint8)
-    runtime = PublishVideoRuntime({"transmission_id": "tx-cinematic", "writer_priority": 3})
+    runtime = PublishVideoRuntime({"transmission_id": "tx-cinematic", "writer_priority": 3}, runtime_state=state)
 
-    set_streaming_runtime_bindings(StreamingRuntimeBindings(runtime_state=state))
-    try:
-        await runtime.process_packet(
-            _cinematic_packet(frame, frame_ts=10.0),
-            SimpleNamespace(pipeline_name="cinematic", node_id="publish"),
-        )
-    finally:
-        set_streaming_runtime_bindings(None)
+    await runtime.process_packet(
+        _cinematic_packet(frame, frame_ts=10.0),
+        SimpleNamespace(pipeline_name="cinematic", node_id="publish"),
+    )
     await bridge._tick_once(1.0)
 
     output_id = "tx-cinematic:cinematic-path"

@@ -1,35 +1,6 @@
 const { test, expect } = require("@playwright/test");
 
-async function compositionFixture(page) {
-  const composition = { id: "persistence-fixture", name: "Persistence fixture", elements: [] };
-  const writes = [];
-  const unexpectedWrites = [];
-  await page.addInitScript(() => {
-    localStorage.setItem("toposync.locale", "en");
-    localStorage.setItem("toposync.render_mode.v1", "2d");
-  });
-  await page.route("**/api/**", route => {
-    const request = route.request();
-    if (!["GET", "HEAD"].includes(request.method())) {
-      unexpectedWrites.push(`${request.method()} ${new URL(request.url()).pathname}`);
-      return route.abort();
-    }
-    return route.continue();
-  });
-  await page.route("**/api/extensions", route => route.fulfill({ json: [] }));
-  await page.route("**/api/compositions", route => route.fulfill({ json: {
-    active_composition_id: composition.id, compositions: [{ id: composition.id, name: composition.name }],
-  } }));
-  await page.route("**/api/composition", route => {
-    if (route.request().method() === "PUT") {
-      const updated = route.request().postDataJSON();
-      writes.push(updated);
-      return route.fulfill({ json: updated });
-    }
-    return route.fulfill({ json: composition });
-  });
-  return { composition, writes, unexpectedWrites };
-}
+const { editAndDraw, compositionFixture, deferred, selector, otherSpace } = require("./fixtures/composition");
 
 test("opening settings does not write the composition loaded from the server", async ({ page }) => {
   const fixture = await compositionFixture(page);
@@ -45,18 +16,7 @@ test("opening settings does not write the composition loaded from the server", a
 
 test("measurement edits, undo and redo still save after composition hydration", async ({ page }, testInfo) => {
   const fixture = await compositionFixture(page);
-  await page.goto("/");
-  await expect(page.getByRole("button", { name: "Composition: Persistence fixture", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByRole("button", { name: "Measure", exact: true }).click();
-  const canvas = page.locator("canvas.viewportCanvas");
-  const box = await canvas.boundingBox();
-  expect(box).not.toBeNull();
-  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.65, { steps: 5 });
-  await page.mouse.up();
-  await expect(canvas).toBeFocused();
+  const canvas = await editAndDraw(page);
   await expect.poll(() => fixture.writes.at(-1)?.elements.length).toBe(1);
   expect(fixture.writes).toHaveLength(1);
   expect(fixture.writes[0].id).toBe(fixture.composition.id);
@@ -78,4 +38,210 @@ test("measurement edits, undo and redo still save after composition hydration", 
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(false);
     await page.screenshot({ path: testInfo.outputPath(`canvas-focus-${width}.png`), animations: "disabled" });
   }
+});
+
+for (const action of ["activate", "create"]) {
+  test(`${action} waits for the same save and retains the draft, focus and retry on failure`, async ({ page }) => {
+    const fixture = await compositionFixture(page);
+    const held = deferred();
+    fixture.put = async route => {
+      await held.promise;
+      await route.fulfill({ status: 500, json: { detail: "private-backend-error" } });
+      return true;
+    };
+    await editAndDraw(page);
+    await expect.poll(() => fixture.writes.length).toBe(1);
+    await selector(page).click();
+    const dialog = page.getByRole("dialog");
+    const create = dialog.getByRole("button", { name: "Create composition", exact: true });
+    const target = action === "activate" ? otherSpace(page) : create;
+    if (action === "create") await dialog.locator(".compositionCreateRow input").fill("New space");
+    await target.click();
+    held.resolve();
+    await expect(dialog.getByRole("alert")).toHaveText("Could not save. Your changes are still in this editor.");
+    await expect(dialog).not.toContainText("private-backend-error");
+    await expect(target).toBeFocused();
+    expect(fixture.actions).toEqual([]);
+    expect(fixture.writes).toHaveLength(1);
+    expect(fixture.writes[0].elements).toHaveLength(1);
+    fixture.put = null;
+    await target.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    const name = action === "activate" ? "Other space" : "New space";
+    await expect(page.getByRole("button", { name: "Composition: " + name, exact: true })).toBeVisible();
+    await page.waitForTimeout(650);
+    expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
+    expect(fixture.actions).toHaveLength(1);
+    expect(fixture.unexpectedWrites).toEqual([]);
+  });
+}
+
+test("a newer edit during the save cancels the switch and remains undoable", async ({ page }) => {
+  const fixture = await compositionFixture(page);
+  const held = deferred();
+  fixture.put = async () => { await held.promise; };
+  const canvas = await editAndDraw(page);
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  await selector(page).click();
+  await otherSpace(page).click();
+  await page.keyboard.press("Escape");
+  await canvas.focus();
+  await page.keyboard.press("Control+z");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  held.resolve();
+  await expect(selector(page)).toBeVisible();
+  await expect.poll(() => fixture.writes.length).toBe(2);
+  expect(fixture.writes[1].elements).toEqual([]);
+  expect(fixture.actions).toEqual([]);
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(() => fixture.writes.length).toBe(3);
+  expect(fixture.writes[2].elements).toEqual(fixture.writes[0].elements);
+  expect(fixture.actions).toEqual([]);
+});
+
+test("a failed autosave is visible, does not loop and can be retried without navigating", async ({ page }) => {
+  const fixture = await compositionFixture(page);
+  fixture.put = async route => {
+    await route.fulfill({ status: 500, json: { detail: "private-backend-error" } });
+    return true;
+  };
+  const canvas = await editAndDraw(page);
+  const notice = page.locator(".compositionSaveNotice");
+  await expect(notice.getByRole("alert")).toHaveText("Could not save. Your changes are still in this editor.");
+  await expect(canvas).toBeFocused();
+  await page.waitForTimeout(650);
+  expect(fixture.writes).toHaveLength(1);
+  fixture.put = null;
+  await notice.getByRole("button", { name: "Save again" }).click();
+  await expect(notice).toHaveCount(0);
+  expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
+  expect(fixture.actions).toEqual([]);
+});
+
+for (const action of ["activate", "create"]) {
+  test(`a lost ${action} response is reconciled without replaying the command`, async ({ page }) => {
+    const fixture = await compositionFixture(page);
+    await page.goto("/");
+    await selector(page).click();
+    fixture.afterOperation = route => route.abort();
+    if (action === "create") {
+      await page.locator(".compositionCreateRow input").fill("New space");
+      await page.getByRole("button", { name: "Create composition", exact: true }).click();
+    } else await otherSpace(page).click();
+    const name = action === "create" ? "New space" : "Other space";
+    await expect(page.getByRole("button", { name: "Composition: " + name, exact: true })).toBeVisible();
+    await page.waitForTimeout(650);
+    expect(fixture.actions).toHaveLength(1);
+    expect(fixture.writes).toEqual([]);
+  });
+}
+
+test("a lost creation and unavailable confirmation survive a second attempt without a second POST", async ({ page }) => {
+  const fixture = await compositionFixture(page);
+  await page.goto("/");
+  await selector(page).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator(".compositionCreateRow input").fill("Studio");
+  const create = dialog.getByRole("button", { name: "Create composition" });
+  fixture.afterOperation = route => route.abort();
+  fixture.read = route => route.abort();
+  await create.click();
+  await expect(dialog.getByRole("alert")).toContainText("Could not confirm the active space");
+  await expect(create).toBeFocused();
+  fixture.read = null;
+  await create.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Composition: Studio" })).toBeVisible();
+  expect(fixture.actions).toEqual(["POST /api/compositions"]);
+  expect(fixture.writes).toEqual([]);
+});
+
+for (const operation of ["rename", "delete"]) {
+  test(`${operation} of the current space waits for a saved draft and does not cause a stale PUT`, async ({ page }) => {
+    const fixture = await compositionFixture(page);
+    const held = deferred();
+    fixture.put = async route => {
+      await held.promise;
+      await route.fulfill({ status: 500, json: { detail: "private-backend-error" } });
+      return true;
+    };
+    await editAndDraw(page);
+    await expect.poll(() => fixture.writes.length).toBe(1);
+    await selector(page).click();
+    const dialog = page.getByRole("dialog");
+    const active = dialog.locator(".compositionRow").filter({ has: page.locator(".isActive") });
+    if (operation === "rename") {
+      await active.getByRole("button", { name: "Rename composition" }).click();
+      await dialog.locator(".compositionRow input").fill("Studio");
+    } else await active.getByRole("button", { name: "Delete composition" }).click();
+    const apply = dialog.getByRole("button", { name: operation === "rename" ? "Save name" : "Confirm delete" });
+    await apply.click();
+    held.resolve();
+    await expect(dialog.getByRole("alert")).toContainText("Could not save.");
+    expect(fixture.actions).toEqual([]);
+    fixture.put = null;
+    await apply.click();
+    const name = operation === "rename" ? "Studio" : "Other space";
+    await expect(dialog.locator(".compositionSelectButton.isActive")).toContainText(name);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Composition: " + name })).toBeVisible();
+    await page.waitForTimeout(600);
+    expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
+    expect(fixture.actions).toEqual([(operation === "rename" ? "PATCH" : "DELETE") + " /api/compositions/" + fixture.composition.id]);
+    if (operation === "rename") {
+      await page.locator("canvas.viewportCanvas").focus();
+      await page.keyboard.press("Control+z");
+      await expect.poll(() => fixture.writes.length).toBe(3);
+      expect(fixture.writes[2].name).toBe("Studio");
+      expect(fixture.writes[2].elements).toEqual([]);
+    }
+  });
+}
+
+test("a timed out write releases the queue, preserves the draft, and allows an explicit retry", async ({ page }) => {
+  // Shorten only the composition request deadline. The real transport must attach an abort signal.
+  await page.addInitScript(() => {
+    const deadline = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => deadline(ms === 30_000 ? 300 : ms);
+  });
+  const fixture = await compositionFixture(page);
+  const held = deferred();
+  fixture.put = async route => {
+    await held.promise;
+    await route.abort();
+    return true;
+  };
+  const canvas = await editAndDraw(page);
+  const notice = page.locator(".compositionSaveNotice");
+  try {
+    await expect(notice.getByRole("alert")).toContainText("Could not save.");
+    expect(fixture.writes).toHaveLength(1);
+    fixture.put = null;
+    await notice.getByRole("button", { name: "Save again" }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(canvas).toBeFocused();
+    expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
+  } finally {
+    held.resolve();
+  }
+});
+
+test("an incomplete activation response is checked against the server before entering the new space", async ({ page }) => {
+  const fixture = await compositionFixture(page);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  let checks = 0;
+  await page.goto("/");
+  await selector(page).click();
+  fixture.afterOperation = (route, response) => route.fulfill({ json: { id: response.id } });
+  fixture.read = (route, current) => {
+    checks++;
+    return route.fulfill({ json: current });
+  };
+  await otherSpace(page).click();
+  await expect(page.getByRole("button", { name: "Composition: Other space" })).toBeVisible();
+  expect(checks).toBe(1);
+  expect(fixture.actions).toHaveLength(1);
+  expect(fixture.writes).toEqual([]);
+  expect(errors).toEqual([]);
 });

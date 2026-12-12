@@ -10,6 +10,16 @@ function civilDate(value: string | undefined): Date {
   return date;
 }
 
+export function formatCustomPeriod(period: NotificationPeriod, locale: string): string {
+  if (period.preset !== "custom") return "";
+  try {
+    const date = new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric" });
+    return [period.start, period.end].map(value => date.format(civilDate(value))).join(" — ");
+  } catch {
+    return "";
+  }
+}
+
 export function resolveNotificationPeriod(period?: NotificationPeriod, now = new Date()): NotificationTimeRange | undefined {
   if (!period || period.preset === "all") return undefined;
   if (!NOTIFICATION_PERIODS.includes(period.preset)) throw new Error("invalid_period");

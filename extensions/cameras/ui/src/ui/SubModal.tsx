@@ -4,6 +4,7 @@ import { activateModalFocus } from "@toposync/plugin-api";
 
 export function SubModal({
   title,
+  closeLabel = "Close",
   open,
   onClose,
   children,
@@ -11,6 +12,7 @@ export function SubModal({
   bodyStyle,
 }: {
   title: string;
+  closeLabel?: string;
   open: boolean;
   onClose: () => void;
   children: React.ReactNode;
@@ -65,7 +67,7 @@ export function SubModal({
       >
         <div className="modalHeader">
           <div className="modalTitle">{title}</div>
-          <button className="iconButton" type="button" onClick={onClose} aria-label="Close">
+          <button className="iconButton" type="button" onClick={onClose} aria-label={closeLabel}>
             <i className="fa-solid fa-xmark" aria-hidden="true" />
           </button>
         </div>

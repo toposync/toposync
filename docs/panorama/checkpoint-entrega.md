@@ -1,5 +1,13 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Vínculo de controle em fontes RTSP retransmitidas — 09/12/2026
+
+A fonte RTSP pode conservar o endereço do retransmissor e usar o perfil ONVIF
+da câmera que produz aquela imagem. Em uma câmera com vários perfis de movimento,
+a pré-verificação pede o vínculo antes de criar a captura. Uma falha ao listar
+presets tem diagnóstico próprio. A confirmação do retorno continua sendo uma
+etapa posterior da aquisição.
+
 ## Navegação independente do vídeo do navegador — 07/11/2026
 
 O vídeo apresentado no navegador orienta a sobreposição, mas não é pré-requisito
@@ -2028,3 +2036,74 @@ e a demonstração de economia em ocorrências naturais com sondagem.
 ### 10/11/2026 — escolha da aproximação nativa
 
 A seleção compartilhada passa a preferir a referência nativa qualificada mais próxima do alvo sem exigir redução de 50% ou ganho de 2 graus. Mantém margem angular equivalente a um pixel de análise e evita recall quando a posição atual já está dentro da tolerância final. Parada, validade da referência e comprovação visual da chegada permanecem obrigatórias. Validação: 1226 testes de navegação/referências/atenção passaram; retorno físico observado com parada confirmada. O ganho de tempo em aproximações pequenas permanece em avaliação; isso não certifica cobertura da panorâmica.
+
+
+## Geração assistida por fonte — 12/12/2026
+
+O preparo consulta a câmera sem comandar movimento. A confirmação de funções
+sem leitura vale para uma tentativa e a aplicação consulta as condições outra
+vez antes de mover. Uma automação ativa bloqueia o giro. Cada tentativa nova
+guarda a foto inicial antes do movimento. A foto pode ser usada se a captura
+ou a montagem falhar, preservando uma imagem em uso até a escolha explícita.
+Cancelar interrompe a publicação. O mapeamento de posições é opcional.
+
+Uma instalação isolada com a Tapo da Garagem produziu uma panorâmica parcial
+com 17 originais conectados. Centro e expansão inferior foram preservados e
+houve avanço nos dois lados, aquém das duas metas laterais. A montagem passou
+na validação geométrica. Imagem, máscara e miniatura foram reabertas. A câmera
+parou e os oito presets permaneceram iguais. A verificação de retorno falhou
+com erro visual final de 5,43 pixels. A cobertura integral, a prontidão do
+controlador e a calibração de apontamento seguem sem aprovação.
+
+Após essa captura, o executor regional passou a encurtar o próximo passo
+quando diminui o suporte visual e a usar velocidade fina em inversões curtas
+perto do destino, se disponível. A primeira ligação recusada continuou
+recusada na reprodução local.
+
+No reteste da Garagem, a montagem usou os 28 originais e passou na verificação
+geométrica. A direita avançou de 0,419 para 0,866, a esquerda caiu de 0,310
+para 0,220 e a extensão inferior chegou a 0,243. As medidas são deslocamentos
+na imagem de análise. As posições iniciais das duas rodadas diferiram em pan.
+A captura consumiu os 30 comandos de aquisição e dois de retorno. A câmera
+parou e os oito presets ficaram intactos. O pulso fino de 80 ms cruzou a
+referência vertical e o erro final foi de 6,19 pixels. A panorâmica segue
+parcial e o retorno permanece sem confirmação.
+
+A extensão da primeira lateral passou a aproveitar a posição da última foto
+estável dessa faixa quando há posição absoluta válida e localização visual.
+O primeiro pulso fino pode cair para 50 ms após retorno absoluto confirmado
+por duas observações coerentes. Essas duas mudanças foram testadas em
+simulação e ainda precisam de validação física. A Frente ficou fora da rodada.
+
+Com o vídeo centralizado local indisponível, é possível obter uma foto da
+mesma fonte habilitada. Essa foto encerra a geração antes de mover a câmera.
+A captura estática isolada salvou e reabriu a imagem da Garagem em 2880 × 1620
+com o serviço de transmissão desligado e sem comandos de movimento.
+
+### Integração ao primeiro uso — 12/12/2026
+
+Uma instalação limpa de desenvolvimento em `a26256cb`, com a lógica de
+varredura de `f67eed1c` integrada localmente, recebeu autorização para uma
+única varredura da Garagem. A descoberta, a escolha do vídeo e a confirmação
+de controle pela interface precederam a captura. Sem reconhecimento de
+posições. As oito posições salvas foram conferidas antes e depois.
+
+O trabalho `24cc12d4f6fa440e9ff48aa2e3a304a1` preservou a imagem central e
+publicou uma referência parcial com 24 originais conectados. A montagem foi
+aprovada geometricamente. A imagem, a máscara e a miniatura abriram.
+O avanço medido foi de 0,232 à esquerda, 0,859 à direita e 0,227 abaixo.
+A região esquerda ficou aquém da meta. A cobertura integral, o controlador
+e a calibração de apontamento continuam sem aprovação.
+
+O comando 26 procurou a última posição estável da esquerda. A câmera informou
+essa posição, mas houve uma lacuna de 1,065 s entre os quadros 2717 e 2718.
+A perda de continuidade invalidou a transição visual. A reprodução local
+confirmou a recusa. Não há diagnóstico da origem da lacuna. O sistema parou,
+sem novo deslocamento nem tentativa de retorno. A leitura final confirmou
+a posição lateral. O pulso fino de 50 ms não foi exercitado nessa captura.
+A autorização foi consumida. Não houve outra varredura.
+
+O roteiro de primeiro uso distingue essa parada de uma tentativa de retorno
+com erro visual. O próximo passo técnico é reproduzir a perda da transição
+durante o deslocamento absoluto em simulação, com o mesmo limite de continuidade.
+A posição informada isoladamente não autoriza novo movimento.

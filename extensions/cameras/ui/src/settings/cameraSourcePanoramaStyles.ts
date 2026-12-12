@@ -13,6 +13,10 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaReconstruct > button { justify-self: start; }
 .sourcePanoramaFooter { justify-content: space-between; gap: var(--space-4); border-top: 1px solid var(--color-border-subtle); padding-top: var(--space-4); }
 .sourcePanoramaFooter > p { max-width: 60ch; flex: 1 1 260px; }
+.sourcePanoramaPreparation { display: grid; gap: var(--space-3); flex: 1 0 100%; min-width: 0; font-size: var(--font-size-14); }
+.sourcePanoramaFooter:has(> .sourcePanoramaPreparation) { justify-content: flex-start; }
+.sourcePanoramaGuidance { max-width: 76ch; border-inline-start: 3px solid var(--color-accent-border); padding-inline-start: var(--space-3); font-size: var(--font-size-14); line-height: var(--line-height-relaxed); }
+.sourcePanoramaGuidance > strong { display: block; font-size: var(--font-size-16); margin-bottom: var(--space-1); }
 .sourcePanorama button, .sourcePanorama a.chipButton, .sourcePanorama summary { min-width: 44px; min-height: 44px; box-sizing: border-box; }
 .sourcePanorama button, .sourcePanorama a.chipButton { white-space: normal; }
 .sourcePanorama a.chipButton { display: inline-flex; justify-content: center; align-items: center; text-decoration: none; }

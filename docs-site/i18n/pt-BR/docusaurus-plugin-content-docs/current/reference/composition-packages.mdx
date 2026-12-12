@@ -3,17 +3,26 @@ title: Transferir uma composição
 description: Exporte um pacote seletivo, revise suas dependências e importe preservando os dados existentes.
 ---
 
-Abra o seletor de composições e expanda **Transferir composição**. Baixe a composição selecionada como pacote ZIP. Ele contém manifesto JSON versionado, composição, arquivos referenciados e registros salvos de panoramas das câmeras.
+Abra o seletor de composições e expanda **Transferir composição**. Baixe a composição selecionada em ZIP. O pacote usa o formato `toposync-composition`, versão `1`. Ele contém um manifesto JSON, a composição, os arquivos referenciados e os registros salvos de panoramas das câmeras.
 
-Esse fluxo transfere um mapa e suas dependências. Use [backup e recuperação](./backup-recovery.mdx) para preservar a instalação inteira, autenticação, histórico, modelos instalados e configuração privada.
+Use [backup e recuperação](./backup-recovery.mdx) para preservar a instalação inteira, inclusive autenticação, histórico, modelos de inferência instalados e configurações privadas.
 
 ## Escolher o conteúdo
 
-Nomes de pipelines são opcionais. Deixe o campo vazio para excluir todos. Ao informar nomes, somente esses pipelines entram no pacote e permanecem desativados após a importação. Revise os vínculos de fontes antes de ativá-los.
+Deixe o campo de nomes vazio para transferir o mapa sem pipelines. Só entram os pipelines JSON indicados e os arquivos que eles referenciam explicitamente. As cópias chegam desativadas. Revise as fontes e os vínculos antes de ativá-las. Selecionar um pipeline Python bloqueia a exportação. Para preservá-lo, faça um backup integral privado.
 
-Pipelines Python não entram nessa transferência seletiva. Preserve-os por backup integral privado. O pacote exclui configuração global, bancos de autenticação e credenciais. Campos de credenciais e credenciais/parâmetros de URLs são removidos dos metadados da composição e registros JSON; a prévia identifica registros alterados nessa sanitização. As assinaturas originais de identidade são preservadas.
+Configure o destino separadamente. O ZIP exclui as configurações globais, as configurações privadas das extensões e os bancos de autenticação. O Toposync remove do manifesto e dos registros JSON os campos de credenciais reconhecidos, além de credenciais, parâmetros de consulta e fragmentos de URLs. Confira os registros sinalizados na prévia. Imagens e arquivos de modelos ainda podem conter dados privados. Revise-os antes de compartilhar o ZIP.
 
-Uma imagem de fundo ausente aparece como `missing_source_file`, acompanhada do caminho relativo. A exportação não recria uma imagem inexistente. Preserve a instalação original até conferir o mapa e os panoramas transferidos.
+## Transferir imagens e modelos 3D {/* #element-files */}
+
+Ative as extensões responsáveis pelos elementos **nas duas instalações**. Um item do Home Assistant com modelo 3D também precisa da extensão **Models** para identificar os arquivos. Se faltar um provedor, ative ou atualize a extensão na instalação em que a verificação falhou e tente de novo.
+
+Para [modelos 3D](../first-steps/add-a-3d-model.mdx#supported-formats), o Toposync lê o documento glTF ou a seção JSON do GLB para identificar os arquivos locais de dados e texturas referenciados. Os dados embutidos seguem no próprio modelo. Selecionar o modelo não inclui arquivos alheios na pasta. Novos envios registram os nomes dos arquivos referenciados em `props.resources`. O Toposync confere a lista com o documento. Para elementos antigos sem a lista, lê as referências no próprio modelo.
+
+- O ZIP precisa conter o modelo e todos os arquivos externos referenciados. Isso vale também para pacotes antigos da versão 1. O Toposync recusa pacotes incompletos mesmo que já exista um arquivo de mesmo nome no destino. Se faltar um arquivo obrigatório ou não for possível conferir as referências, restaure os arquivos ou importe o modelo novamente na origem e exporte um novo ZIP.
+- Se faltar a imagem de prévia do modelo ou uma imagem de fundo opcional, aparece um aviso. É possível continuar sem essa imagem.
+
+A prévia de importação confere as dependências. Depois de importar, abra a composição no destino e confira a geometria, as texturas, as imagens e os panoramas antes de desativar a instalação original.
 
 ## Revisar antes de importar
 
@@ -39,7 +48,9 @@ Quando a prévia indicar reinício necessário, reinicie **somente o Toposync** 
 
 ## Contrato HTTP
 
-Todas as operações exigem usuário autenticado com permissão para gerenciar composições. Dependências de câmera também passam pelas verificações de permissão existentes; aplicar referências de fontes exige escrita nas configurações.
+Todas as operações exigem autenticação e permissão para gerenciar composições. Exportar pipelines exige `core:pipelines:read` e importá-los exige `core:pipelines:write`. Ler um arquivo de usuário na origem ou comparar um arquivo existente no destino exige `core:files:read` e acesso ao arquivo. Aplicar um pacote com arquivos de usuário exige `core:files:write`. As permissões de câmera continuam valendo. Atualizar referências das fontes também exige permissão de escrita nas configurações.
+
+`required_file_missing`, `invalid_element_resources` e `element_provider_required` identificam o elemento afetado. Na prévia, `missing_source_file` e `optional_file_missing` sinalizam arquivos ausentes para revisão. Arquivos extras sem dependência declarada em `files/` bloqueiam a importação (`undeclared_package_file`).
 
 - `GET /api/compositions/{id}/package` baixa o ZIP. O parâmetro opcional `pipelines=nome_um,nome_dois` seleciona cópias desativadas dos pipelines.
 - `GET /api/compositions/package/sources` lista fontes do destino que o usuário pode gerenciar.

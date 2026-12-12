@@ -9,6 +9,8 @@ from typing import Any, Callable, Literal, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator, model_validator
 
+from ..registrations import RegistrationTable
+
 
 OPERATOR_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,127}$")
 PORT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -421,9 +423,28 @@ class RegisteredOperator:
         return self.split_stream_when({**self.definition.defaults, **config})
 
 
+def _check_metrics(existing: dict[str, RegisteredOperator], proposed: dict[str, RegisteredOperator]) -> None:
+    for operator in proposed.values():
+        for metric in operator.definition.telemetry_metrics:
+            for installed in existing.values():
+                for previous in installed.definition.telemetry_metrics:
+                    if previous.id == metric.id and (
+                        previous.minimum, previous.maximum, previous.unit
+                    ) != (metric.minimum, metric.maximum, metric.unit):
+                        raise OperatorRegistrationError(f"Conflicting telemetry metric definition: {metric.id}")
+
+
 class OperatorRegistry:
     def __init__(self) -> None:
-        self._items: dict[str, RegisteredOperator] = {}
+        self._operators = RegistrationTable[RegisteredOperator](_check_metrics)
+
+    @property
+    def revision(self) -> int:
+        return self._operators.revision
+
+    @property
+    def _items(self) -> dict[str, RegisteredOperator]:
+        return self._operators.visible
 
     def register_operator(
         self,
@@ -574,13 +595,7 @@ class OperatorRegistry:
             ui=parsed_ui,
         )
 
-        for metric in definition.telemetry_metrics:
-            for existing in self._items.values():
-                for previous in existing.definition.telemetry_metrics:
-                    if previous.id == metric.id and (previous.minimum, previous.maximum, previous.unit) != (metric.minimum, metric.maximum, metric.unit):
-                        raise OperatorRegistrationError(f"Conflicting telemetry metric definition: {metric.id}")
-
-        self._items[definition.id] = RegisteredOperator(
+        registered = RegisteredOperator(
             definition=definition,
             config_model=cfg_model,
             config_signature=config_signature,
@@ -590,10 +605,19 @@ class OperatorRegistry:
             split_stream_when=split_stream_when,
             duplicate_config=duplicate_config,
         )
+        _check_metrics(self._items, {definition.id: registered})
+        self._operators.register(definition.id, registered)
         return definition
 
     def get(self, operator_id: str) -> RegisteredOperator | None:
         return self._items.get(operator_id)
+
+    def remote_config_signatures(self) -> dict[str, str]:
+        return {
+            identifier: operator.config_signature
+            for identifier, operator in self._items.items()
+            if "versioned_remote_config" in operator.definition.capabilities
+        }
 
     def list_operators(self) -> list[OperatorDefinition]:
         return [item.definition for _, item in sorted(self._items.items(), key=lambda pair: pair[0])]
@@ -613,7 +637,22 @@ class OperatorRegistry:
         context: dict[str, Any] | None = None,
     ) -> list[OperatorDiagnostic]:
         registered = self._items.get(operator_id)
-        if registered is None or registered.diagnostics_factory is None:
+        if registered is None:
+            return []
+        if (
+            context and context.get("processing_server_id", "local") != "local"
+            and "versioned_remote_config" in registered.definition.capabilities
+        ):
+            remote = context.get("processing_server_status") or {}
+            contracts = remote.get("operator_config_signatures") or {}
+            if not isinstance(contracts, dict) or contracts.get(operator_id) != registered.config_signature:
+                return [OperatorDiagnostic(
+                    severity="error",
+                    code="processing_operator_incompatible",
+                    message=f"The processing server does not advertise a compatible {operator_id} operator.",
+                    suggestion="Update the processing server and its extensions, or select local processing.",
+                )]
+        if registered.diagnostics_factory is None:
             return []
         try:
             raw_items = registered.diagnostics_factory(dict(config or {}), context if context is not None else {})

@@ -249,6 +249,80 @@ def test_fast_path_finishes_before_slow_enrichment(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('lifecycle', ['OPEN', 'UPDATE'])
+def test_in_app_notice_waits_for_publication_and_survives_concurrent_revisions(tmp_path, lifecycle):
+    runtime = NotificationsRuntime(data_dir=tmp_path)
+    store = runtime.occurrences
+    first = record(store, contribution(lifecycle=lifecycle), show_in_app=True, admit_live_update=True)
+    identifier = first.document['id']
+    assert first.requested_delivery is None
+    assert first.document['show_in_app'] is True
+    [pending], _ = store.list(read_filter=lambda _: True, in_app_only=True)
+    assert pending['id'] == identifier and pending['in_app_notification_id'] is None
+    notification, created = store.publish(identifier)
+    assert created and notification.priority_bucket == 'medium'
+    assert notification.dedupe_key == 'occurrence:' + identifier
+
+    def update(index):
+        record(store, contribution(f'update-{index}', frame_sequence=index, lifecycle='UPDATE', observed_at=10 + index))
+        return store.publish(identifier)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        revisions = list(executor.map(update, range(2, 10)))
+    assert all(item.id == notification.id and not created for item, created in revisions)
+    restored = NotificationsRuntime(data_dir=tmp_path)
+    assert restored.occurrences.recover() == 1
+    restored.occurrences.publish(identifier)
+    [visible], _ = restored.list_sync()
+    assert visible['id'] == notification.id
+    assert visible['payload']['occurrence_revision'] == 10
+    assert visible['payload']['status'] == 'closed'
+    assert restored.occurrences.deliveries(identifier) == []
+    [linked], _ = restored.occurrences.list(read_filter=lambda _: True, in_app_only=True)
+    assert linked['in_app_notification_id'] == notification.id
+    [restricted], _ = restored.occurrences.list(read_filter=lambda row: row.get('source') != 'occurrences')
+    assert restricted['in_app_notification_id'] is None
+
+
+def test_live_notice_does_not_reclassify_legacy_or_replayed_occurrences(tmp_path):
+    runtime = NotificationsRuntime(data_dir=tmp_path)
+    store = runtime.occurrences
+    for episode in ('silent', 'simulated', 'replay'):
+        first = record(store, contribution(episode_id=episode, replay=episode == 'replay'),
+                       show_in_app=episode == 'replay', request_notice=episode == 'simulated')
+        updated = record(store, contribution('new-frame', episode_id=episode, lifecycle='UPDATE',
+                         observed_at=12.0, frame_sequence=2), show_in_app=True)
+        assert 'show_in_app' not in updated.document
+        notification, _ = store.publish(first.document['id'])
+        assert notification.priority_bucket == ('medium' if episode == 'simulated' else 'silent')
+    assert store.list(read_filter=lambda _: True, in_app_only=True) == ([], None)
+    with pytest.raises(ValueError):
+        record(store, show_in_app=True, request_notice=True)
+
+
+def test_first_in_app_occurrence_applies_scope_and_filters_before_stable_order(tmp_path):
+    store = NotificationsRuntime(data_dir=tmp_path).occurrences
+    def create(episode, created, **changes):
+        event = contribution(episode_id=episode, **changes)
+        return store.record(event, retention_seconds=60, show_in_app=True, now=created).document['id']
+
+    create('old', 990)
+    create('other', 991, objective_id='different')
+    create('restricted', 992, scope={'camera_ids': ['front', 'private']})
+    expected = sorted([create('tie-one', 993), create('tie-two', 993)])
+    latest = create('latest', 994)
+    filters = dict(read_filter=lambda doc: 'private' not in doc['access_scope']['camera_ids'],
+                   objective_id='presence-garage', in_app_only=True, limit=1, created_after=991)
+    [first], cursor = store.list(**filters, order='oldest')
+    assert cursor is None and first['id'] == expected[0]
+    [newest], cursor = store.list(**filters)
+    assert newest['id'] == cursor == latest
+    [second], cursor = store.list(**filters, before=cursor)
+    assert second['id'] == cursor == expected[1]
+    [last], cursor = store.list(**filters, before=cursor)
+    assert last['id'] == expected[0] and cursor is None
+
+
 def test_concurrent_duplicate_records_request_only_one_effect(tmp_path):
     store = NotificationsRuntime(data_dir=tmp_path).occurrences
     with ThreadPoolExecutor(max_workers=4) as executor:

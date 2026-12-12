@@ -17,6 +17,7 @@ export type HumanAnchor = {
   provenance: string;
   reason: string;
   contact?: string;
+  supportConsistency?: "relative_3d_compatible" | "not_checked";
   radius?: number;
   expiresAt?: number;
   imageEvidenceAgeSeconds?: number;
@@ -53,6 +54,7 @@ export type HumanObservation = {
     status: string;
     reason: string;
     selected: string | null;
+    supportSides?: ("left" | "right")[];
     expiresAt?: number;
     mapRevision: string | null;
     candidates: { id: string; distance: number | null; occlusion: string }[];
@@ -73,6 +75,14 @@ function empty(state: HumanObservation["state"], reason: string): HumanObservati
     pose2D: [], pointing: { status: "unavailable", reason, selected: null, mapRevision: null, candidates: [], ray: null } };
 }
 
+export function permitsGestureText(notification: Notification, actor: string, camera: string, stream?: string) {
+  const payload = record(notification.payload), data = record(payload.data), scope = record(payload.access_scope);
+  return notification.type === HUMAN_OBSERVATION_TYPE && !!actor && !!camera && !!(stream ?? text(data.source_stream_id))
+    && scope.complete === true && Array.isArray(scope.camera_ids) && scope.camera_ids.includes(camera)
+    && [payload.subject_id, record(payload.subject).id, record(data.subject).id].every(id => id == null || id === actor)
+    && (data.camera_id == null || data.camera_id === camera) && (stream === undefined || data.source_stream_id == null || data.source_stream_id === stream);
+}
+
 /** Historical text is isolated from live geometry and capture timers. */
 export function readHumanGestureHistory(notification: Notification) {
   if (notification.type !== HUMAN_OBSERVATION_TYPE) return [];
@@ -80,17 +90,22 @@ export function readHumanGestureHistory(notification: Notification) {
   const saved = record(data.historical_evidence), history = record(record(record(saved.vision).gestures).episode_history);
   const actor = text(history.actor_subject_id), camera = text(history.camera_id), stream = text(history.source_stream_id);
   if (!actor || !camera || !stream || !Array.isArray(history.episodes) || history.episodes.length > 7) return [];
-  const scope = record(payload.access_scope);
-  if (scope.complete !== true || !Array.isArray(scope.camera_ids) || !scope.camera_ids.includes(camera)) return [];
-  if ([payload.subject_id, record(payload.subject).id, record(data.subject).id].some(id => id != null && id !== actor)
-    || (data.camera_id != null && data.camera_id !== camera) || (data.source_stream_id != null && data.source_stream_id !== stream)) return [];
+  if (!permitsGestureText(notification, actor, camera, stream)) return [];
   return history.episodes.flatMap(raw => {
     const episode = record(raw), name = text(episode.name), side = text(episode.side);
     if (!["hand_raised", "wave", "both_hands_raised", "pointing_candidate"].includes(name)
       || !(name === "both_hands_raised" ? side === "both" : ["left", "right"].includes(side))
       || !text(episode.event_id) || !finite(episode.started_at)
       || !(episode.ended_at === null || (finite(episode.ended_at) && episode.ended_at >= episode.started_at))) return [];
-    return [{ actor, name, side, id: text(episode.event_id), started: episode.started_at, ended: episode.ended_at as number | null }];
+    const reference = record(episode.time_reference), end = episode.ended_at as number | null;
+    const clock = reference.kind === "host_observation" && episode.started_at > 0 && (end ?? episode.started_at) < 253402300800
+      ? "host_observation" : reference.kind === "video_position" && text(reference.recording_id).length > 0
+        && text(reference.recording_id).length <= 128 && episode.started_at >= 0 && Number.isSafeInteger(Math.floor((end ?? episode.started_at) * 1000))
+        ? "video_position" : null;
+    return [{ actor, name, side, id: text(episode.event_id), started: episode.started_at, ended: end,
+      clock, recording: clock === "video_position" ? text(reference.recording_id) : null,
+      order: Number.isSafeInteger(episode.confirmation_order) && Number(episode.confirmation_order) > 0
+        ? Number(episode.confirmation_order) : null }];
   });
 }
 
@@ -131,6 +146,9 @@ function anchor(raw: unknown, body: boolean, timestamp: number): HumanAnchor {
     if (value.physical_contact_verified !== false || !finite(value.uncertainty_radius_meters) || value.uncertainty_radius_meters <= 0
       || !Number.isFinite(Math.fround(value.uncertainty_radius_meters))
       || !finite(value.valid_for_seconds) || value.valid_for_seconds <= 0) return unavailableAnchor("invalid_foot_evidence");
+    if (value.support_consistency === "relative_3d_compatible" || value.support_consistency === "not_checked") {
+      result.supportConsistency = value.support_consistency;
+    }
     result.radius = value.uncertainty_radius_meters;
     if (provenance === "temporal_prediction") {
       if (!finite(value.age_seconds) || value.age_seconds < 0 || !finite(value.image_evidence_timestamp)
@@ -266,7 +284,10 @@ function parseHumanObservation(notification: Notification, now: number, composit
     result.pointing.reason = text(pointing.reason) || result.reason;
     return result;
   }
-  if (!Object.keys(pointing).length) return result;
+  if (!Object.keys(pointing).length) {
+    result.pointing.reason = "pointing_not_reported";
+    return result;
+  }
   if (pointing.status !== "unavailable" && (pointing.actions_authorized !== false || pointing.provenance !== "image_3d_geometric_alignment"
     || pointing.calibration_digest !== calibration || pointing.composition_id !== composition || !text(pointing.map_revision))) {
     result.pointing.reason = "pointing_geometry_unverified";
@@ -278,12 +299,12 @@ function parseHumanObservation(notification: Notification, now: number, composit
     result.pointing.reason = "pointing_geometry_unverified";
     return result;
   }
-  const supportDeadlines = Array.isArray(supportSides)
-    ? supportSides.map((side: "left" | "right") => result[side].expiresAt ?? published)
-    : [finite(ground.valid_for_seconds) ? published + ground.valid_for_seconds * 1000 : published];
-  const pointingDeadline = Math.min(expiresAt, result.body.expiresAt ?? published, ...supportDeadlines);
+  // Older producers only reported a single deadline for the whole ground estimate.
+  const pointingDeadline = Array.isArray(supportSides) ? expiresAt
+    : finite(ground.valid_for_seconds) ? published + ground.valid_for_seconds * 1000 : published;
   const candidateValues = Array.isArray(pointing.candidates) ? pointing.candidates.map(record) : [];
   result.pointing = { status: text(pointing.status) || "unavailable", reason: text(pointing.reason), selected: null,
+    supportSides: Array.isArray(supportSides) ? supportSides : undefined,
     expiresAt: pointingDeadline, mapRevision: text(pointing.map_revision) || null, ray: null,
     candidates: candidateValues.filter((value) => text(value.entity_id) && (value.central_ray_distance_meters === null
       || (finite(value.central_ray_distance_meters) && value.central_ray_distance_meters > 0)))
@@ -294,14 +315,14 @@ function parseHumanObservation(notification: Notification, now: number, composit
   // Older observations carry the verified revision only in pointing. New ground
   // estimates remain independently displayable when that operator is absent.
   result.mapRevision ??= result.pointing.mapRevision;
-  if (pointing.status === "candidate" && result.pointing.candidates.some((value) => value.id === pointing.selected_entity_id && value.distance !== null)) {
-    result.pointing.selected = text(pointing.selected_entity_id);
-  }
+  const [hit] = result.pointing.candidates;
+  const singleHit = candidateValues.length === 1 && hit && hit.id === pointing.selected_entity_id
+    && hit.distance !== null && hit.occlusion === "clear_in_supported_map_geometry";
   const origin = position(pointing.origin), direction = position(pointing.direction), uncertainty = record(pointing.uncertainty), alignment = record(pointing.alignment);
   const lengths = result.pointing.candidates.map((value) => value.distance).filter((value): value is number => value !== null);
   // Extent must come from actual intersections, never an invented world target.
   if (["candidate", "ambiguous", "none"].includes(text(pointing.status)) && pointing.actions_authorized === false
-    && (pointing.status !== "candidate" || result.pointing.selected !== null)
+    && (pointing.status !== "candidate" || singleHit)
     && pointing.provenance === "image_3d_geometric_alignment" && pointing.calibration_digest === calibration && pointing.composition_id === composition
     && result.pointing.mapRevision && alignment.metric_accuracy_qualified === false && alignment.global_elevation_ambiguity_resolved === false
     && alignment.method === "image_rays_and_current_metric_support" && finite(alignment.scale) && alignment.scale > 0
@@ -311,9 +332,12 @@ function parseHumanObservation(notification: Notification, now: number, composit
     && finite(uncertainty.half_angle_degrees) && uncertainty.half_angle_degrees >= 5 && uncertainty.half_angle_degrees <= 30
     && finite(uncertainty.origin_radius_meters) && uncertainty.origin_radius_meters >= 0 && uncertainty.origin_radius_meters <= 0.75
     && lengths.every((value) => value <= 100)) {
+    if (pointing.status === "candidate") result.pointing.selected = hit.id;
     const method = pointing.ray_method === undefined ? "forearm" : pointing.ray_method;
     result.pointing.ray = { method: method === "forearm" || method === "head_index" ? method : null, origin, direction, length: lengths.length ? Math.max(...lengths) : null,
       halfAngle: uncertainty.half_angle_degrees, radius: uncertainty.origin_radius_meters };
+  } else if (pointing.status === "candidate") {
+    result.pointing = empty("unavailable", "pointing_geometry_unverified").pointing;
   }
   return result;
 }
@@ -329,13 +353,22 @@ function expireAnchors(model: HumanObservation, now: number, deadlines: AnchorDe
     const earliest = Math.min(deadlines[part] ?? Infinity, deadline, model.expiresAt);
     deadlines[part] = earliest;
     if (now >= earliest) model[part] = unavailableAnchor("evidence_expired");
-    else model.nextChangeAt = Math.min(model.nextChangeAt, earliest);
+    else {
+      model[part].expiresAt = earliest;
+      model.nextChangeAt = Math.min(model.nextChangeAt, earliest);
+    }
   }
-  if (model.pointing.expiresAt !== undefined && model.pointing.status !== "unavailable") {
-    const deadline = Math.min(deadlines.pointing ?? Infinity, model.pointing.expiresAt);
+  const pointing = model.pointing;
+  if (pointing.expiresAt !== undefined && (pointing.status !== "unavailable" || pointing.candidates.length)) {
+    // A later update may add a ray after an earlier one shortened a foot's lifetime.
+    const deadline = Math.min(deadlines.pointing ?? Infinity, pointing.expiresAt, model.body.expiresAt ?? now,
+      ...(pointing.supportSides ?? []).map(side => model[side].expiresAt ?? now));
     deadlines.pointing = deadline;
     if (now >= deadline) model.pointing = empty("expired", "evidence_expired").pointing;
-    else model.nextChangeAt = Math.min(model.nextChangeAt, deadline);
+    else {
+      pointing.expiresAt = deadline;
+      model.nextChangeAt = Math.min(model.nextChangeAt, deadline);
+    }
   }
   return model;
 }
@@ -371,7 +404,7 @@ export function createHumanObservationReader(compositionId?: string) {
         if (instance === latestInstance && generation === latestGeneration) {
           if (result.timestamp <= latestTimestamp) return empty("unavailable", "superseded_frame");
           if (sequence <= latestSequence) return empty("unavailable", "superseded_capture_sequence");
-        } else if (published <= latestPublished || (instance === latestInstance && generation < latestGeneration)) {
+        } else if (instance === latestInstance ? generation < latestGeneration : published <= latestPublished) {
           return empty("unavailable", "superseded_capture_epoch");
         }
         latestTimestamp = result.timestamp;

@@ -7,10 +7,13 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
+
+from packaging.tags import sys_tags
 
 from .manifests import ModelManifest
 
@@ -305,6 +308,44 @@ _RFDETR_BUILD_TOOL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+# RF-DETR exports on CPU. PyPI's generic Linux torch wheel also installs CUDA.
+_RFDETR_CPU_WHEELS = {
+    "manylinux_2_28_aarch64": (
+        ("torch", "2.14.1", "2af649994b36dffc627175c3f306d9e513a309b58d4619ac7107577613336454"),
+        ("torchvision", "0.29.1", "3058f855e65089330ec987b8cac1ccf5e7a26cd475f8cab20597b5577ddc8767"),
+    ),
+    "manylinux_2_28_x86_64": (
+        ("torch", "2.14.1", "5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f"),
+        ("torchvision", "0.29.1", "ef220d4b21878c58947851beb7337382897159105f012f0c9c07bf7e84174d7e"),
+    ),
+}
+
+
+def _fresh_rfdetr_requirements(python_executable: str) -> list[str]:
+    requirements = [_rfdetr_pip_spec()]
+    if (requirements[0] != _DEFAULT_RFDETR_PIP_SPEC or sys.platform != "linux"
+            or os.path.realpath(python_executable) != os.path.realpath(sys.executable)):
+        return requirements
+    for tag in sys_tags():
+        if tag.interpreter == tag.abi == "cp312" and tag.platform in _RFDETR_CPU_WHEELS:
+            for name, version, checksum in _RFDETR_CPU_WHEELS[tag.platform]:
+                filename = f"{name}-{version}%2Bcpu-{tag}.whl"
+                requirements.append(f"{name} @ https://download.pytorch.org/whl/cpu/{filename}#sha256={checksum}")
+            break
+    return requirements
+
+
+def _windows_rfdetr_wheels(python_executable: str) -> bool:
+    # The qualified CPython 3.12 x64 recipe has wheels for the full export stack.
+    return (
+        sysconfig.get_platform() == "win-amd64"
+        and sys.implementation.name == "cpython"
+        and sys.version_info[:2] == (3, 12)
+        and os.path.realpath(python_executable) == os.path.realpath(sys.executable)
+        and _rfdetr_pip_spec() == _DEFAULT_RFDETR_PIP_SPEC
+    )
+
+
 def _missing_rfdetr_build_tools() -> list[str]:
     missing: list[str] = []
     for label, candidates in _RFDETR_BUILD_TOOL_GROUPS:
@@ -506,12 +547,16 @@ def update_local_build_provenance(provenance_path: str | Path, patch: dict[str, 
 
 
 def _python_version_text(python_executable: str) -> str:
+    if sys.executable and not getattr(sys, "frozen", False):
+        if os.path.realpath(python_executable) == os.path.realpath(sys.executable):
+            return ".".join(map(str, sys.version_info[:3]))
     try:
         completed = subprocess.run(
             [python_executable, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"],
             capture_output=True,
             text=True,
             check=False,
+            timeout=5,
         )
     except Exception:
         return ""
@@ -521,7 +566,10 @@ def _python_version_text(python_executable: str) -> str:
 
 
 def _python_version_tuple(python_executable: str) -> tuple[int, int, int] | None:
-    text = _python_version_text(python_executable)
+    return _parse_python_version(_python_version_text(python_executable))
+
+
+def _parse_python_version(text: str) -> tuple[int, int, int] | None:
     parts = text.split(".")
     if len(parts) < 2:
         return None
@@ -607,14 +655,14 @@ def probe_local_builder(
         return result
     if backend == "host_python":
         result["container_runtime"] = f"Python {python_version}" if python_version else "Python"
-        if not host_python_path:
+        version_tuple = _parse_python_version(python_version)
+        if version_tuple is None:
             result["reason"] = "python_runtime_missing"
             return result
-        version_tuple = _python_version_tuple(host_python_path)
-        if version_tuple is None or version_tuple < (3, 10, 0):
+        if version_tuple < (3, 10, 0):
             result["reason"] = "python_version_unsupported"
             return result
-        if _builder_family(manifest) == "rfdetr":
+        if _builder_family(manifest) == "rfdetr" and not _windows_rfdetr_wheels(host_python_path):
             missing_tools = _missing_rfdetr_build_tools()
             result["missing_tools"] = missing_tools
             if missing_tools:
@@ -813,9 +861,10 @@ def _ensure_host_python_env(
         on_progress=on_progress,
     )
     inventory_path = env_dir.parent / f"{env_dir.name}.requirements.txt"
-    requirements = ["-r", str(inventory_path)] if inventory_path.is_file() else [_rfdetr_pip_spec()]
+    requirements = ["-r", str(inventory_path)] if inventory_path.is_file() else _fresh_rfdetr_requirements(python_executable)
+    binary_options = ["--only-binary=:all:"] if _windows_rfdetr_wheels(python_executable) else []
     _run_logged_command(
-        [str(venv_python), "-m", "pip", "install", *requirements],
+        [str(venv_python), "-m", "pip", "install", *binary_options, *requirements],
         cwd=None,
         log_path=log_path,
         cancel_check=cancel_check,

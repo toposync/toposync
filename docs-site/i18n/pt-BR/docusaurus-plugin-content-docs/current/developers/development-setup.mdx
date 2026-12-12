@@ -308,13 +308,8 @@ npm run docs:build
 
 O diretório de dados padrão de desenvolvimento é `.toposync-data`.
 
-Edições manuais em `.toposync-data/config.json` são suportadas enquanto o Toposync está rodando: o runtime recarrega o arquivo quando seu tamanho ou hora de modificação muda. Prefira a UI ou a API quando possível, porque elas validam e normalizam dados antes de escrever.
+Prefira a interface ou a API para alterações de rotina. Em desenvolvimento, o processo em execução verifica mudanças de identidade, tamanho ou data de modificação de `.toposync-data/config.json`. Evite edições simultâneas. Mantenha o JSON e o esquema do grafo de pipelines válidos.
 
-Se editar config manualmente:
-
-- mantenha o JSON válido;
-- mantenha válidos os campos de schema do grafo de pipelines;
-- evite edições concorrentes pela UI e pelo seu editor;
-- espere que arquivos de config inválidos sejam movidos de lado como corrompidos e substituídos pelos padrões.
+Um arquivo incompleto ou inválido permanece no lugar. O processo mantém em memória a última configuração validada e bloqueia novas gravações da configuração. Após corrigir o arquivo, selecione **Verificar novamente** antes de repetir a operação. Consulte a [recuperação da configuração](../reference/configuration.mdx#troubleshooting).
 
 Use um `TOPOSYNC_DATA_DIR` separado para cada instância local.

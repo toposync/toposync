@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,14 +34,16 @@ from ..observability import (
     PROJECTED_PACKET_EVENT_TYPE,
     apply_observability_batch,
 )
+from ..recommendations import PipelineActivationError
 from ..runtime import BoundedChannel, DropPolicy
 from ..shared_runtime import PipelineBundleRuntime, SharedRuntimeBuildError
-from .plan import build_distributed_graphs, required_transport_capabilities
+from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .transport import HttpProcessingTransport, PROCESSING_READY_EVENT_TYPE
 from .stream_contract import PRIVATE_INBOX_MAX_ITEMS, ProcessingContinuityError
 
 
 logger = logging.getLogger("toposync.pipelines.orchestrator")
+MANAGED_EXTENSION_SETTINGS_CAPABILITY = "managed_extension_settings_v1"
 
 
 @dataclass(slots=True)
@@ -72,12 +75,23 @@ class _ServerHandle:
     observability_skipped_records: int = 0
 
 
-def _processing_settings_payload(settings: AppSettings) -> dict[str, Any]:
-    core = dict(settings.core)
-    core.pop(PROCESSING_SERVERS_KEY, None)
-    core.pop(EXTENSION_MANAGEMENT_KEY, None)
-    core.pop("automatic", None)
-    return AppSettings(core=core, extensions=dict(settings.extensions)).model_dump(mode="json")
+def _processing_settings_payload(
+    settings: AppSettings,
+    *,
+    can_share_settings: Callable[[str], bool] | None = None,
+    shareable_extension_ids: Callable[[], set[str]] | None = None,
+) -> dict[str, Any]:
+    """Only the origin's ready public extensions can authorize a remote update or removal."""
+    candidates = shareable_extension_ids() if shareable_extension_ids else settings.extensions.keys()
+    managed = sorted(identifier for identifier in candidates if can_share_settings and can_share_settings(identifier))
+    timezone = settings.core.get("timezone")
+    if not managed and timezone is None:
+        return {}
+    projected = AppSettings(
+        core={"timezone": timezone} if timezone is not None else {},
+        extensions={key: settings.extensions[key] for key in managed if key in settings.extensions},
+    )
+    return {**projected.model_dump(mode="json"), "managed_extension_ids": managed}
 
 
 def _remote_config_payload(
@@ -86,12 +100,15 @@ def _remote_config_payload(
     settings_payload: dict[str, Any],
     registry: OperatorRegistry | None = None,
 ) -> dict[str, Any]:
+    contracts = required_operator_configs(pipelines, registry) if registry else {}
+    required = required_transport_capabilities(pipelines, registry) if registry else set()
+    if "managed_extension_ids" in settings_payload:
+        required.add(MANAGED_EXTENSION_SETTINGS_CAPABILITY)
     return {
-        "required_capabilities": sorted(required_transport_capabilities(pipelines, registry))
-        if registry
-        else [],
+        **({"required_operator_configs": contracts} if contracts else {}),
+        "required_capabilities": sorted(required),
         "pipelines": [p.model_dump(mode="json") for p in pipelines],
-        "settings": settings_payload,
+        **({"settings": settings_payload} if settings_payload else {}),
     }
 
 
@@ -107,8 +124,12 @@ class PipelinesOrchestrator:
         poll_interval_s: float = 1.0,
         runtime_dependencies: PipelineRuntimeDependencies | None = None,
         automatic_controller=None,
+        can_share_settings: Callable[[str], bool] | None = None,
+        shareable_extension_ids: Callable[[], set[str]] | None = None,
     ) -> None:
         self._config_store = config_store
+        self._can_share_settings = can_share_settings
+        self._shareable_extension_ids = shareable_extension_ids
         self._automatic = automatic_controller
         self._registry = operator_registry
         self._compiler = compiler
@@ -130,9 +151,11 @@ class PipelinesOrchestrator:
         self._last_sig: str = ""
         self._failed_local_plan: tuple[str, str] | None = None
         self._last_settings_sig: str = ""
+        self._last_shared_settings: dict[str, Any] | None = None
         self._last_remote_sig: str = ""
         self._last_error: str | None = None
         self._activation_errors: dict[str, str] = {}
+        self._activation_issues: dict[str, list[dict[str, str]]] = {}
         self._activation_retry_requested = False
         self._last_activation_compositions: list[Composition] = []
         self._reconcile_lock = asyncio.Lock()
@@ -290,15 +313,22 @@ class PipelinesOrchestrator:
         async with self._reconcile_lock:
             await self._reconcile_plan()
 
-    async def _reconcile_plan(self) -> None:
+    async def _reconcile_plan(self, *, reviewed_activities: set[str] | None = None) -> None:
         config = await self._config_store.get_config()
         if self._automatic is not None:
             await self._automatic.prepare_config(config)
-        pipelines = config.pipelines
+        pipelines = [*config.pipelines, *self._automatic.managed_pipelines] if self._automatic else config.pipelines
         servers = await self._config_store.list_processing_servers()
         settings = config.settings
-        settings_payload = _processing_settings_payload(settings)
-        settings_sig = json.dumps(settings_payload, sort_keys=True, separators=(",", ":"))
+        settings_payload = _processing_settings_payload(
+            settings, can_share_settings=self._can_share_settings, shareable_extension_ids=self._shareable_extension_ids,
+        )
+        # Local activation can depend on private settings. Only the shared projection
+        # controls updates to running processing servers.
+        local_settings = settings.model_dump(
+            mode="json", exclude={"core": {PROCESSING_SERVERS_KEY, EXTENSION_MANAGEMENT_KEY, "automatic"}},
+        )
+        settings_sig = json.dumps(local_settings, sort_keys=True, separators=(",", ":"))
 
         desired = [p for p in pipelines if getattr(p, "enabled", True) is not False]
         demands = self._runtime_deps_base.demand_registry
@@ -311,10 +341,27 @@ class PipelinesOrchestrator:
             await self._prune_revoked_local_demands()
             desired = [pipeline for pipeline in desired if not demands.pipeline_blocked(pipeline)]
             desired.extend(demands.pipelines())
+        services = self._runtime_deps_base.services
+        preparation_errors: dict[str, str] = {}
+        if services is not None:
+            providers = services.list_ids("pipelines.prepare_remote.")
+            if providers:
+                prepared = []
+                for pipeline in desired:
+                    if pipeline.processing_server_id != "local":
+                        try:
+                            for provider in providers:
+                                pipeline = await services.call(provider, pipeline=pipeline, configuration=config)
+                        except Exception:
+                            preparation_errors[pipeline.name] = "Remote geometry preparation unavailable"
+                            continue
+                    prepared.append(pipeline)
+                desired = prepared
         desired_sig = json.dumps(
             {
                 "pipelines": [p.model_dump(mode="json") for p in desired],
                 "servers": [s.model_dump(mode="json") for s in servers],
+                "preparation_errors": preparation_errors,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -323,8 +370,21 @@ class PipelinesOrchestrator:
         if self._failed_local_plan == (desired_sig, settings_sig):
             return
 
+        # Retrying a reviewed activity after installing a dependency may leave
+        # the compiled graph unchanged. Do not restart other failed activities
+        # just because they share that dependency.
+        leases = self._automatic.leases if self._automatic is not None else {}
+        automatic_demands = {"demand_" + lease: activity for activity, lease in leases.items()}
+        retry, deferred = set(), set()
+        if reviewed_activities is not None:
+            for name in self._activation_issues.keys() & automatic_demands.keys():
+                if automatic_demands[name] in reviewed_activities:
+                    retry.add(name)
+                else:
+                    deferred.add(name)
         preflight_required = (
             desired_sig != self._last_sig
+            or bool(retry)
             or self._activation_retry_requested
             or (bool(self._activation_errors) and (
                 settings_sig != self._last_settings_sig
@@ -333,15 +393,26 @@ class PipelinesOrchestrator:
         )
         if preflight_required:
             self._activation_retry_requested = False
-            activation_errors: dict[str, str] = {}
+            activation_errors: dict[str, str] = dict(preparation_errors)
+            activation_issues: dict[str, list[dict[str, str]]] = {}
             for pipeline in desired:
+                if pipeline.name in deferred:
+                    activation_errors[pipeline.name] = self._activation_errors[pipeline.name]
+                    activation_issues[pipeline.name] = self._activation_issues[pipeline.name]
+                    continue
                 try:
                     await self._config_store.validate_pipeline_activation(pipeline, config=config)
                 except Exception as exc:  # noqa: BLE001
-                    message = str(exc) if isinstance(exc, PipelineValidationError) else "Activation checks unavailable"
+                    if isinstance(exc, PipelineActivationError):
+                        activation_issues[pipeline.name] = exc.issues
+                    if pipeline.name in automatic_demands:
+                        message = "Pipeline cannot be enabled"
+                        detail = activation_issues.get(pipeline.name) or message
+                    else:
+                        message = str(exc) if isinstance(exc, PipelineValidationError) else "Activation checks unavailable"
+                        detail = message
                     activation_errors[pipeline.name] = message
-                    logger.warning("pipeline activation blocked name=%s: %s", pipeline.name, message)
-            self._activation_errors = activation_errors
+                    logger.warning("pipeline activation blocked name=%s: %s", pipeline.name, detail)
             if demands is not None:
                 for pipeline in pipelines:
                     if pipeline.name in activation_errors and pipeline.graph.get("meta", {}).get("result_consumer"):
@@ -351,6 +422,8 @@ class PipelinesOrchestrator:
                 # Reconcile the new snapshot before starting any of its predecessors.
                 self._activation_retry_requested = True
                 return
+            self._activation_errors = activation_errors
+            self._activation_issues = activation_issues
             self._last_activation_compositions = [item.model_copy(deep=True) for item in config.compositions]
         # Keep rejected configurations out of both origins and remote config sync.
         # Failed preflight is retried only after a relevant edit or explicit reload.
@@ -372,13 +445,9 @@ class PipelinesOrchestrator:
                 remote_groups.setdefault(sid, []).append(p)
 
         if desired_sig == self._last_sig and not preflight_required:
-            if settings_sig != self._last_settings_sig:
-                synced = await self._sync_remote_settings(
-                    remote_groups=remote_groups,
-                    settings_payload=settings_payload,
-                )
-                if synced:
-                    self._last_settings_sig = settings_sig
+            self._last_settings_sig = settings_sig
+            if settings_payload != self._last_shared_settings:
+                await self._sync_remote_settings(remote_groups=remote_groups, settings_payload=settings_payload)
             else:
                 await self._ensure_remote_configs(
                     remote_groups=remote_groups,
@@ -403,10 +472,13 @@ class PipelinesOrchestrator:
             "servers": [server.model_dump(mode="json") for server in servers],
         }, sort_keys=True)
         if remote_sig == self._last_remote_sig:
+            if settings_payload != self._last_shared_settings:
+                await self._sync_remote_settings(remote_groups=remote_groups, settings_payload=settings_payload)
             return
         retained_urls = {server.url.rstrip("/") for server in servers if server.id in remote_groups}
         await self._stop_remote(retained_urls=retained_urls)
         self._last_remote_sig = remote_sig
+        self._last_shared_settings = settings_payload
 
         for sid, group in remote_groups.items():
             server = servers_by_id.get(sid)
@@ -427,7 +499,7 @@ class PipelinesOrchestrator:
         *,
         remote_groups: dict[str, list[Pipeline]],
         settings_payload: dict[str, Any],
-    ) -> bool:
+    ) -> None:
         ok = True
         for sid, group in remote_groups.items():
             handle = self._servers.get(sid)
@@ -444,7 +516,8 @@ class PipelinesOrchestrator:
             except Exception as exc:  # noqa: BLE001
                 ok = False
                 logger.warning("processing settings sync failed server=%s: %s", sid, exc)
-        return ok
+        if ok:
+            self._last_shared_settings = settings_payload
 
     async def _ensure_remote_configs(
         self,

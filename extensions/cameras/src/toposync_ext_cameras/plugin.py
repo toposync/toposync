@@ -15,7 +15,7 @@ import time
 import unicodedata
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from starlette.datastructures import UploadFile
 
 from toposync.extensions import BaseExtension, register_extension_shutdown_callback
+from toposync.runtime.composition_files import register_package_element
 from toposync.runtime.auth import AuthContext, AuthRuntime
 from toposync.runtime.config_store import (
     ConfigStore,
@@ -43,7 +44,9 @@ from toposync.runtime.pipelines.templates import safe_pipeline_name
 from toposync.runtime.services import ServiceRegistry
 
 from .capture_service import (
+    CameraCaptureLease,
     CameraCaptureRequest,
+    CameraCaptureService,
     CameraCaptureTransientError,
     camera_capture_lease_as_dict,
     camera_capture_resolved_as_dict,
@@ -51,8 +54,10 @@ from .capture_service import (
 from .pipelines.operators import (
     CameraSourceConfig,
     ResolvedCameraSource,
+    _CameraSourcePendingError,
     _camera_hub_key,
     _resolve_camera_source,
+    _resolve_camera_stream,
     get_global_camera_capture_service,
     register_camera_pipeline_operators,
 )
@@ -89,6 +94,7 @@ from .pipelines.postprocess import (  # noqa: PLC2701
 from .processing.visual_calibration import propagate_visual_calibration
 from .panorama import register_panorama_routes
 from .panorama_capture import PanoramaCamera
+from .ptz_availability import PtzAvailabilityError
 from .panorama_reference import PanoramaReferenceCoordinator
 from .source_panorama import register_source_panorama_routes
 from .panorama_region import COVERAGE_REGION_POLICY as REGION_POLICY
@@ -103,6 +109,7 @@ from .settings import (
     get_camera_onvif_credentials,
     get_camera_source,
     get_camera_source_credentials,
+    get_camera_source_ingest_settings,
     get_camera_source_origin,
     get_camera_source_origin_type,
     iter_camera_devices,
@@ -113,12 +120,10 @@ from .onvif import (
     OnvifAmbiguousMutationError,
     OnvifCameraEventContext,
     OnvifClient,
-    OnvifDiscoveredDevice,
     OnvifEventStateManager,
     OnvifError,
     OnvifProfile,
     OnvifPtzPreset,
-    discover_onvif_devices,
     normalize_onvif_xaddr,
     onvif_xaddr_candidates,
     resolve_onvif_discovery_targets,
@@ -126,6 +131,7 @@ from .onvif import (
 
 
 from .onvif.capabilities import OnvifCapabilitiesCatalog
+from .onvif.discovery import DiscoveryIssue, OnvifDiscoveryResult, discover_onvif_devices_with_status
 from .onvif.recipe_optimization import CameraOnvifOptimization, RECIPE_OPTIMIZATION, add_onvif_optimization
 
 
@@ -366,6 +372,17 @@ class CameraSourceHealthResponse(BaseModel):
     sources: list[CameraSourceHealthItem] = Field(default_factory=list)
 
 
+class CameraSummary(BaseModel):
+    id: str
+    name: str
+    enabled: bool
+    video_source_ids: list[str]
+
+
+class CamerasSummaryResponse(BaseModel):
+    cameras: list[CameraSummary]
+
+
 class OnvifEventItemResponse(BaseModel):
     name: str
     type: str = ""
@@ -439,6 +456,7 @@ class OnvifStreamUriResponse(BaseModel):
 
 
 class OnvifDiscoverRequest(BaseModel):
+    max_rounds: int = Field(default=1, ge=1, le=4)
     timeout_ms: int = Field(default=1200, ge=200, le=20000)
     force: bool = False
     exclude_known: bool = True
@@ -454,6 +472,8 @@ class OnvifDiscoveredDeviceInfo(BaseModel):
 
 
 class OnvifDiscoverResponse(BaseModel):
+    discovery_issue: DiscoveryIssue | None = None
+    only_known: bool = False
     scanned_at_unix: float = 0.0
     duration_ms: int = 0
     cached: bool = False
@@ -1504,6 +1524,33 @@ def _classify_rtsp_probe_error(
     return "probe_error"
 
 
+async def _open_panorama_photo(
+    capture_service: CameraCaptureService,
+    request: CameraCaptureRequest,
+    dependencies: PipelineRuntimeDependencies,
+) -> tuple[CameraCaptureLease, bool]:
+    """A direct frame can rescue a still, but cannot authorize a scan."""
+    try:
+        return await capture_service.open(request, dependencies), False
+    except _CameraSourcePendingError as error:
+        if error.ingest_mode not in {"centralized", "runtime_local"} or error.centralizer_server_id != "local":
+            raise
+        settings = await dependencies.config_store.get_settings()
+        devices = normalize_cameras_settings(settings.extensions.get(EXTENSION_ID, {}))
+        camera = get_camera_device(devices, camera_id=request.camera_id)
+        if not camera or not camera.get("enabled", True) or not request.source_id:
+            raise
+        source = get_camera_source(camera, source_id=request.source_id, kind="video", enabled_only=True)
+        if source is None:
+            raise
+        ingest = get_camera_source_ingest_settings(source)
+        if ingest["host_server_id"] != "local" or ingest["mode"] != error.ingest_mode:
+            raise
+        stream = await _resolve_camera_stream(camera_id=request.camera_id, camera=camera, source=source)
+        direct = replace(request, rtsp_url=stream.rtsp_url, username=stream.username, password=stream.password)
+        return await capture_service.open(direct, dependencies), True
+
+
 class CamerasExtension(BaseExtension):
     def __init__(self) -> None:
         super().__init__(package="toposync_ext_cameras")
@@ -1536,16 +1583,24 @@ class CamerasExtension(BaseExtension):
         ]
 
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
+        register_package_element(
+            services, owner=self.manifest().id, element_type="com.toposync.cameras.camera",
+        )
         from .audio_api import install_audio_routes, install_audio_clip_routes
         from .audio_pipeline import register_audio_operator
+        from .passage_exposure import register_passage_exposure
+        from .unusual_passage import install_passage_profiles, register_unusual_passage
         from .pipelines.visual_region import register_visual_region_operator
         from .pipelines.region_occurrence import register_region_occurrence_operator
         from .pipelines.frame_occurrence import register_frame_occurrence_operator
         from .automatic import register_automatic_planner
+        from .distributed_crossings import register_crossing_preparation
 
+        register_crossing_preparation(services, app)
         register_automatic_planner(services)
         install_audio_routes(app)
         install_audio_clip_routes(app)
+        install_passage_profiles(app, services)
         registry = getattr(app.state, "pipeline_operator_registry", None)
         if isinstance(registry, OperatorRegistry):
             register_camera_pipeline_operators(registry)
@@ -1553,6 +1608,8 @@ class CamerasExtension(BaseExtension):
             register_region_occurrence_operator(registry)
             register_frame_occurrence_operator(registry)
             register_audio_operator(registry)
+            register_unusual_passage(registry)
+            register_passage_exposure(registry)
             register_area_occurrence_operator(registry)
             register_recent_onvif_event_operator(registry)
 
@@ -1965,7 +2022,7 @@ class CamerasExtension(BaseExtension):
 
         onvif_discover_lock = asyncio.Lock()
         onvif_discover_cache_at = 0.0
-        onvif_discover_cache: list[OnvifDiscoveredDevice] = []
+        onvif_discover_cache: OnvifDiscoveryResult | None = None
         onvif_discover_cache_ttl_s = float(
             os.getenv("TOPOSYNC_ONVIF_DISCOVERY_TTL_S", "60") or "60"
         )
@@ -2366,9 +2423,10 @@ class CamerasExtension(BaseExtension):
                         ptz_xaddr = str(cap_ptz or "").strip()
 
                 if not ptz_xaddr:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=502,
                         detail="ONVIF did not report a PTZ service address (ptz_xaddr)",
+                        issue_code="movement_not_available",
                     )
 
                 if not profile_token:
@@ -2388,8 +2446,9 @@ class CamerasExtension(BaseExtension):
                     ]
                     if len(candidates) != 1:
                         source_label = source_id or "<default>"
-                        raise HTTPException(
+                        raise PtzAvailabilityError(
                             status_code=409,
+                            issue_code="ptz_profile_required" if candidates else "movement_not_available",
                             detail=(
                                 f"Camera source '{source_label}' has no explicit ONVIF profile "
                                 f"binding and discovery found {len(candidates)} PTZ candidates; "
@@ -2447,9 +2506,10 @@ class CamerasExtension(BaseExtension):
                     if not context.ptz_xaddr:
                         context.ptz_xaddr = str(ptz_xaddr or "").strip()
                 if not context.ptz_xaddr:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=502,
                         detail="ONVIF did not report a PTZ service address (ptz_xaddr)",
+                        issue_code="movement_not_available",
                     )
                 if context.profile_token:
                     return
@@ -2472,8 +2532,9 @@ class CamerasExtension(BaseExtension):
                     if bool(item.has_ptz) and str(item.token or "").strip()
                 ]
                 if len(candidates) != 1:
-                    raise HTTPException(
+                    raise PtzAvailabilityError(
                         status_code=409,
+                        issue_code="ptz_profile_required" if candidates else "movement_not_available",
                         detail=(
                             "Camera source has no explicit ONVIF profile binding and discovery "
                             f"found {len(candidates)} PTZ candidates; PTZ control is unavailable"
@@ -3973,27 +4034,56 @@ class CamerasExtension(BaseExtension):
             timeout_ms = int(body.timeout_ms if body is not None else 5000)
             return await _ffmpeg_rtsp_probe(url, timeout_ms=timeout_ms)
 
-        @app.get("/api/cameras/index")
-        async def cameras_index(request: Request) -> dict[str, Any]:
-            ext = await _read_ext_settings(request)
-            cameras: list[dict[str, Any]] = []
-            for device in iter_camera_devices(ext):
-                flattened = flatten_camera_device_for_ui(device)
-                if not isinstance(flattened, dict):
-                    continue
-                cid = str(flattened.get("id") or "").strip()
-                if not cid:
-                    continue
-                if not _is_allowed(
+        async def _readable_camera_devices(request: Request) -> list[dict[str, Any]]:
+            return [
+                device
+                for device in iter_camera_devices(await _read_ext_settings(request))
+                if device["id"]
+                and _is_allowed(
                     request,
                     action="core:camera:read",
                     resource_type="core:camera",
-                    resource_selector=cid,
-                ):
+                    resource_selector=device["id"],
+                )
+            ]
+
+        @app.get(
+            "/api/cameras/summary",
+            openapi_extra={"x-toposync-agent": "read"},
+            summary="List accessible cameras and enabled video source IDs",
+            description=(
+                "Use an enabled camera's id and one of its video_source_ids as camera_id and "
+                "source_id for a snapshot when image access is granted. No connection settings are returned."
+            ),
+        )
+        async def cameras_summary(request: Request) -> CamerasSummaryResponse:
+            return CamerasSummaryResponse(
+                cameras=[
+                    CameraSummary(
+                        id=device["id"],
+                        name=device["name"],
+                        enabled=device["enabled"],
+                        video_source_ids=[
+                            source["id"]
+                            for source in iter_camera_sources(
+                                device, kind="video", enabled_only=True
+                            )
+                        ],
+                    )
+                    for device in await _readable_camera_devices(request)
+                ]
+            )
+
+        @app.get("/api/cameras/index")
+        async def cameras_index(request: Request) -> dict[str, Any]:
+            cameras: list[dict[str, Any]] = []
+            for device in await _readable_camera_devices(request):
+                flattened = flatten_camera_device_for_ui(device)
+                if not isinstance(flattened, dict):
                     continue
                 cameras.append(
                     {
-                        "id": cid,
+                        "id": device["id"],
                         "name": str(flattened.get("name") or "").strip(),
                         "enabled": bool(flattened.get("enabled", True)),
                         "control": flattened.get("control")
@@ -4111,35 +4201,36 @@ class CamerasExtension(BaseExtension):
                         known_hosts.add(host)
 
             async with onvif_discover_lock:
-                now = time.time()
+                now = time.monotonic()
                 cached = False
                 duration_ms = 0
-                devices: list[OnvifDiscoveredDevice] = []
-                targets, warnings = resolve_onvif_discovery_targets()
+                targets, warnings = await asyncio.to_thread(resolve_onvif_discovery_targets)
 
                 if (
                     not bool(body.force)
-                    and onvif_discover_cache
+                    and targets
+                    and onvif_discover_cache is not None
                     and onvif_discover_cache_at > 0.0
                     and (now - onvif_discover_cache_at) <= onvif_discover_cache_ttl_s
                 ):
                     cached = True
-                    devices = list(onvif_discover_cache)
+                    result = onvif_discover_cache
                 else:
-                    started = time.time()
-                    devices = await asyncio.to_thread(
-                        discover_onvif_devices,
+                    started = time.monotonic()
+                    result = await asyncio.to_thread(
+                        discover_onvif_devices_with_status,
                         timeout_s=timeout_s,
+                        max_rounds=body.max_rounds,
                         attempts=2,
                         max_results=128,
                         targets=targets,
                     )
-                    duration_ms = int(max(0.0, (time.time() - started) * 1000.0))
-                    onvif_discover_cache_at = time.time()
-                    onvif_discover_cache = list(devices)
+                    duration_ms = int(max(0.0, (time.monotonic() - started) * 1000.0))
+                    onvif_discover_cache_at = time.monotonic()
+                    onvif_discover_cache = result if result.devices else None
 
             out: list[OnvifDiscoveredDeviceInfo] = []
-            for item in devices:
+            for item in result.devices:
                 xaddr = str(item.xaddr or "").strip()
                 host = (
                     _normalized_host(xaddr) if xaddr else str(item.source_ip or "").strip().lower()
@@ -4166,6 +4257,8 @@ class CamerasExtension(BaseExtension):
                 cached=bool(cached),
                 targets=[target.label for target in targets],
                 warnings=list(warnings),
+                discovery_issue=result.issue,
+                only_known=bool(result.devices) and not out,
                 devices=out,
             )
 
@@ -5012,7 +5105,28 @@ class CamerasExtension(BaseExtension):
             )
             return Response(content=result.blob, media_type="image/jpeg", headers=headers)
 
-        @app.get("/api/cameras/cameras/{camera_id}/snapshot")
+        @app.get(
+            "/api/cameras/cameras/{camera_id}/snapshot",
+            openapi_extra={"x-toposync-agent": "images"},
+            summary="Get a camera snapshot as a JPEG image",
+            description=(
+                "Choose camera_id and source_id from GET /api/cameras/summary. Omitting source_id "
+                "requires an enabled default video source. The latest frame can be cached. "
+                "Use fresh=true with freshness=physical (default) to require a verified new capture. "
+                "With fresh=true and freshness=decoder only new decoder output is required. "
+                "Only X-Toposync-Snapshot-Freshness: verified confirms a new physical capture."
+            ),
+            response_class=Response,
+            responses={
+                200: {
+                    "description": "JPEG image bytes",
+                    "content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}},
+                },
+                403: {"description": "Image or camera access denied"},
+                404: {"description": "Camera or enabled video source unavailable"},
+                503: {"description": "Image or requested freshness unavailable"},
+            },
+        )
         async def camera_snapshot(
             request: Request,
             camera_id: str,
@@ -5020,15 +5134,66 @@ class CamerasExtension(BaseExtension):
             fresh: bool = False,
             freshness: Literal["physical", "decoder"] = "physical",
         ) -> Response:
-            requested_at = time.time()
-            capture_fence_monotonic = time.monotonic()
             cid = camera_id.strip()
             if not cid:
                 raise HTTPException(status_code=400, detail="camera_id is required")
 
+            auth = _maybe_auth(request)
+            principal = auth[1].principal if auth else None
+            # Earlier builds of the development core only expose ordinary principals.
+            if not getattr(principal, "is_agent", False):
+                return await _capture_configured_snapshot(request, cid, source_id, fresh, freshness)
+
+            _require_auth(
+                request,
+                action="core:camera:read",
+                resource_type="core:camera",
+                resource_selector=cid,
+            )
+            try:
+                snapshot = await _capture_configured_snapshot(
+                    request, cid, source_id, fresh, freshness, agent=True
+                )
+            except HTTPException as exc:
+                # Upstream camera diagnostics may contain addresses or credentials.
+                if exc.status_code == 404:
+                    raise HTTPException(404, "Camera or video source unavailable") from None
+                if (exc.headers or {}).get("X-Toposync-Snapshot-Freshness") == "unverifiable":
+                    raise HTTPException(
+                        503,
+                        "Physical capture freshness cannot be verified",
+                        headers={
+                            "X-Toposync-Snapshot-Capture-Evidence": "unverified",
+                            "X-Toposync-Snapshot-Freshness": "unverifiable",
+                        },
+                    ) from None
+                raise HTTPException(503, "Camera snapshot unavailable") from None
+            except Exception as exc:
+                _LOGGER.warning("Agent snapshot capture failed (%s)", type(exc).__name__)
+                raise HTTPException(503, "Camera snapshot unavailable") from None
+
+            # Cache entries are shared with operators. Keep only capture evidence for agents.
+            headers = {"Cache-Control": "private, no-store"}
+            for field in ("Capture-Evidence", "Freshness", "Captured-Timestamp", "Frame-Timestamp"):
+                name = f"X-Toposync-Snapshot-{field}"
+                if name in snapshot.headers:
+                    headers[name] = snapshot.headers[name]
+            return Response(content=snapshot.body, media_type="image/jpeg", headers=headers)
+
+        async def _capture_configured_snapshot(
+            request: Request,
+            cid: str,
+            source_id: str,
+            fresh: bool,
+            freshness: Literal["physical", "decoder"],
+            *,
+            agent: bool = False,
+        ) -> Response:
+            requested_at = time.time()
+            capture_fence_monotonic = time.monotonic()
             ext = await _read_ext_settings(request)
             camera = get_camera_device(ext, camera_id=cid)
-            if camera is None:
+            if camera is None or (agent and not camera["enabled"]):
                 raise HTTPException(status_code=404, detail="Unknown camera")
 
             resolved_source_id = str(source_id or "").strip()
@@ -5039,7 +5204,7 @@ class CamerasExtension(BaseExtension):
                 raise HTTPException(status_code=404, detail="Unknown camera source")
             resolved_source_id = str(source.get("id") or "").strip()
 
-            cache_key = f"cam:{cid}:source:{resolved_source_id or 'default'}"
+            cache_key = "cam:" + json.dumps([cid, resolved_source_id])
             lock = _get_lock(cache_key)
             async with lock:
                 now = time.time()
@@ -5202,17 +5367,16 @@ class CamerasExtension(BaseExtension):
             )
 
         async def _source_panorama_frame(camera_id: str, source_id: str, job_id: str) -> dict[str, Any]:
-            from .capture_service import CameraCaptureRequest
-
             request = CameraCaptureRequest(owner_id=f"panorama:{job_id}", camera_id=camera_id, source_id=source_id)
             started_at = time.time()
-            lease = await capture_service.open(request, _capture_dependencies())
+            lease, photo_only = await _open_panorama_photo(capture_service, request, _capture_dependencies())
             try:
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     sample = await capture_service.get_latest(lease.lease_id, min_frame_ts=started_at)
                     if sample.fresh and not sample.released and sample.frame is not None:
-                        return {"image": sample.frame.copy(), "capture_evidence": sample.capture_evidence}
+                        return {"image": sample.frame.copy(), "capture_evidence": sample.capture_evidence,
+                                "photo_only": photo_only}
                     await asyncio.sleep(0.025)
                 raise HTTPException(status_code=503, detail={"code": "fresh_frame_unavailable", "message": "Não foi possível obter uma imagem recente."})
             finally:
@@ -5237,6 +5401,37 @@ class CamerasExtension(BaseExtension):
         live_panorama_service = register_live_panorama_routes(app, panorama_service, source_panorama_service)
         register_extension_shutdown_callback(app, live_panorama_service.shutdown)
         register_extension_shutdown_callback(app, source_panorama_service.shutdown)
+
+        @app.get("/api/cameras/passage-barriers")
+        async def passage_barriers(request: Request, composition_id: str) -> dict[str, Any]:
+            from .line_barriers import BARRIER_TYPES, resolve_barriers
+
+            _require_auth(request, action="core:compositions:read")
+            configuration = await _config_store(request).get_config()
+            composition = next((item for item in configuration.compositions if item.id == composition_id), None)
+            if composition is None:
+                raise HTTPException(status_code=404, detail="Unknown composition")
+            candidates = [element for element in composition.elements if element.type in BARRIER_TYPES]
+            barriers, _ = resolve_barriers(composition, [element.id for element in candidates])
+            available = {barrier.id for barrier in barriers}
+            elements = []
+            seen = set()
+            for element in candidates:
+                if element.id in seen:
+                    continue
+                seen.add(element.id)
+                openings = element.props.get("openings")
+                elements.append({
+                    "id": element.id, "name": element.name, "type": element.type,
+                    "automatic": element.props.get("crossing_automatic", True) is True,
+                    "available": element.id in available,
+                    "openings": [
+                        {"id": item["id"], "name": item["name"]}
+                        for item in openings if isinstance(item, dict)
+                        and isinstance(item.get("id"), str) and isinstance(item.get("name"), str)
+                    ] if isinstance(openings, list) else [],
+                })
+            return {"elements": elements}
 
         @app.get("/api/cameras/cameras/{camera_id}/contexts")
         async def camera_contexts(request: Request, camera_id: str) -> dict[str, Any]:

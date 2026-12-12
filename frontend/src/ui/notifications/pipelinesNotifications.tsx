@@ -109,11 +109,22 @@ function cameraLabel(payload: Record<string, unknown>, data: Record<string, unkn
   );
 }
 
+export function notificationTitle(notification: Notification): string {
+  return translatedText(asRecord(notification.payload), "title") || notification.title;
+}
+
+function translatedText(payload: Record<string, unknown>, field: "title" | "description"): string {
+  const localized = asRecord(asRecord(payload.localized_text)[i18n.getLocale()]);
+  return asString(localized[field], "").trim();
+}
+
 export function notificationDescription(
   notification: Notification,
   payload: Record<string, unknown> = asRecord(notification.payload),
   data: Record<string, unknown> = asRecord(payload.data),
 ): string {
+  const translated = translatedText(payload, "description");
+  if (translated) return translated;
   const description = asString(notification.description, "").trim();
   const resolvedSubjectType = subjectType(payload, data);
   const isPipelinesNotification = asString(payload.source, "").trim() === "pipelines";
@@ -636,7 +647,7 @@ function createPipelines3DOverlay(
       if (event.kind !== "click") return false;
       const url = notificationThumbnailUrl(event.notification);
       if (!url) return false;
-      actions.openImage({ url, title: event.notification.title });
+      actions.openImage({ url, title: notificationTitle(event.notification) });
       return true;
     },
     dispose: () => {

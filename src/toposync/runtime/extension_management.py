@@ -246,6 +246,7 @@ async def ensure_desired_extensions_installed(
         upgrade = _tracks_updates_requirement(item.pip_spec)
         if package and _installed_distribution_version(package) is not None and not upgrade:
             continue
+        await config_store.require_writable()
         result = await run_pip_install(item.pip_spec, upgrade=upgrade, editable=item.editable)
         results.append(result)
     return results
@@ -262,6 +263,7 @@ async def install_recommended_extension(
     result = PipOperationResult(ok=True)
     upgrade = _tracks_updates_requirement(rec.pip_spec)
     if _installed_distribution_version(rec.package) is None or upgrade:
+        await config_store.require_writable()
         result = await run_pip_install(rec.pip_spec, upgrade=upgrade)
         if not result.ok:
             return result
@@ -299,6 +301,7 @@ async def install_manual_extension(
     if not package:
         raise ValueError("Invalid package spec")
 
+    await config_store.require_writable()
     result = await run_pip_install(
         spec,
         upgrade=_tracks_updates_requirement(spec),
@@ -384,8 +387,8 @@ async def remove_extension(config_store: ConfigStore, extension_id: str) -> PipO
     if not eid:
         raise ValueError("extension_id is required")
 
-    settings = await config_store.get_settings()
-    config = get_extension_management_config(settings)
+    current = await config_store.require_writable()
+    config = get_extension_management_config(current.settings)
     desired = _desired_by_extension_id(config).get(eid)
     if desired is None:
         raise ValueError("Only extensions installed through extension management can be removed")

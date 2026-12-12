@@ -17,7 +17,7 @@ from .activity_capture import CaptureSelector, encode_capture, reserve_capture_b
 
 class RecordActivityParameters(CaptureSettings):
     retention_days: float = Field(default=1, ge=1 / 24, le=366)
-    notice: Literal["none", "simulated"] = "none"
+    notice: Literal["none", "in_app", "simulated"] = "none"
 
 
 class RecordOccurrenceConfig(RecordActivityParameters):
@@ -101,6 +101,7 @@ class RecordOccurrenceRuntime(SinkRuntime):
             self._pending_record = asyncio.create_task(self.services.call("occurrences.record", contribution=value,
                 retention_seconds=float(self.config.retention_days * 86400),
                 request_notice=self.config.notice == "simulated", admit_live_update=True,
+                show_in_app=self.config.notice == "in_app",
                 **({"return_change": True} if self.config.enrich else {})))
             result = await asyncio.shield(self._pending_record)
         except OccurrenceConflict as error:
@@ -261,7 +262,7 @@ class EnrichOccurrenceRuntime(EnrichmentGateRuntime):
 def register_occurrence_sink(registry):
     registry.register_operator(
         operator_id="core.record_occurrence", config_model=RecordOccurrenceConfig,
-        description="Record observed activity and optionally a local simulated delivery receipt.",
+        description="Record observed activity, optionally showing a local notification or simulating a delivery receipt.",
         inputs=[{"name": "in", "required": True}], outputs=[{"name": "out"}],
         requires_payload_keys=["activity_observation"],
         produces_payload_keys=["occurrence_reference"],

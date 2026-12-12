@@ -32,22 +32,23 @@ export async function checkImportCancellation(ui: HostUi) {
       openEditor: () => { throw new Error("Cancelled import opened editor"); },
     } as any);
   }
-  function select(filename: string | string[] = "test.glb", place = true) {
+  function select(filename: string | string[] = "test.gltf", place = true) {
     if (place) session.onPointerEvent({ kind: "down", button: 0, world: { x: 1, z: 2 }, screen: { x: 1, y: 2 } });
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     const transfer = new DataTransfer();
-    for (const name of Array.isArray(filename) ? filename : [filename]) transfer.items.add(new File([name.endsWith(".png") ? image : "delayed"], name));
+    const model = JSON.stringify({ asset: { version: "2.0" }, images: Array.isArray(filename) ? [{ uri: "texture.png" }] : [] });
+    for (const name of Array.isArray(filename) ? filename : [filename]) transfer.items.add(new File([name.endsWith(".png") ? image : model], name));
     input.files = transfer.files; input.dispatchEvent(new Event("change"));
   }
   try {
-    begin(); select(); assert(pending.length === 1, "Upload not started");
+    begin(); select(); await until(() => pending.length === 1);
     session.onKeyDown({ key: "Escape" }); assert(pending[0].signal.aborted, "Escape did not abort upload");
-    select(); assert(pending.length === 2, "Could not start a new operation");
+    select(); await until(() => pending.length === 2);
     pending[0].finish(); await settle();
     assert(session.getCursor() === "wait", "Old operation reset the new operation");
     session.onKeyDown({ key: "Escape" }); pending[1].finish(); await settle();
     assert(session.getCursor() === "copy", "Cancelled state did not reset");
-    session.dispose(); begin(); select(); session.dispose();
+    session.dispose(); begin(); select(); await until(() => pending.length === 3); session.dispose();
     assert(pending[2].signal.aborted, "Disposal did not abort upload");
     pending[2].finish(); await settle();
     begin(); select("object.png");
@@ -57,7 +58,7 @@ export async function checkImportCancellation(ui: HostUi) {
     assert(pending[3].signal.aborted, "Cancel button did not abort preparation");
     pending[3].finish(prepared()); await settle();
     assert(!generate(), "Cancelled preparation opened a review"); session.dispose();
-    begin(); select(["scene.gltf", "texture.png"]);
+    begin(); select(["scene.gltf", "texture.png"]); await until(() => pending.length === 5);
     assert(pending[4].url.endsWith("/api/files/upload"), "Texture selection started generation instead of model import");
     session.dispose(); pending[4].finish(); await settle();
     begin(); select(["front.png", "back.png"]); await settle();

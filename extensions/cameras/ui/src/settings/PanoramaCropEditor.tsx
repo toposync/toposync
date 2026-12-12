@@ -314,6 +314,7 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
   const segments = panoramaCropSegments(crop, seamOffset, periodic);
   const displayedStart = periodic ? crop.u_width === 1 ? 0 : wrapPanoramaCoordinate(crop.u_start - seamOffset) : crop.u_start;
   const percentage = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format;
+  const linkedPresets = deleting?.filter((point) => point.resource_present === true).length ?? 0;
   const selectionLabel = text("selection_description", { width: percentage(crop.u_width), height: percentage(crop.v_height) });
   const title = text(points ? "editor_title" : "crop_title");
   const pending = visiblePoints.filter((item) => ["draft", "pending"].includes(item.status) && item.persistence !== "visual");
@@ -372,8 +373,10 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
     {points ? <div>
       {deleting ? <section className="sourcePanoramaNotice" role="group" aria-label={text("points_delete_confirmation")} aria-busy={submitting === "delete"}>
         <h3>{text("points_delete_confirmation")}</h3>
-        <p>{text("points_delete_explanation", { count: deleting.length, camera: contextLabel })}</p>
-        <p>{text(deleting.some((point) => point.resource_present === true) ? "points_delete_presets" : "points_delete_no_presets", { count: deleting.filter((point) => point.resource_present === true).length })}</p>
+        <p>{text(deleting.length === 1 ? "point_delete_explanation" : "points_delete_explanation", { count: deleting.length.toLocaleString(locale), camera: contextLabel })}</p>
+        <p>{linkedPresets
+          ? text(linkedPresets === 1 ? "points_delete_preset" : "points_delete_presets", { count: linkedPresets.toLocaleString(locale) })
+          : text(deleting.length === 1 ? "point_delete_no_presets" : "points_delete_no_presets")}</p>
         <p className="cardMeta">{text("points_delete_keep_panorama")}</p>
         <div className="sourcePanoramaActions">
           <button ref={cancelDelete} type="button" className="chipButton" disabled={Boolean(submitting)} onClick={closeDeletion}>{text("points_delete_cancel")}</button>

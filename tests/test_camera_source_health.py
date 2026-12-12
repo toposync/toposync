@@ -705,6 +705,14 @@ def test_onvif_ptz_control_rejects_ambiguous_source_profile_binding(
         assert status_tokens == ["000", "001"]
         assert goto_tokens == []
 
+        panorama = client.post(
+            "/api/cameras/cameras/cam1/sources/zoom_main/panorama/jobs",
+            json={"idempotency_key": "ambiguous-profile-test", "operation": "capture"},
+        )
+        assert panorama.json()["detail"]["code"] == "ptz_profile_required"
+        assert goto_tokens == []
+
+
 
 @pytest.mark.parametrize(
     "movement_mode",

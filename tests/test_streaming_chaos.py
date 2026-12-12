@@ -76,8 +76,13 @@ class _BridgeEngineManagerStub:
         engine_paths=None,
         path_auth=None,
         path_configs=None,
-    ) -> None:
+    ) -> SimpleNamespace:
         _ = engine_paths, path_auth, path_configs
+        self.running = _engine_settings.enabled
+        return await self.get_status()
+
+    async def get_status(self) -> SimpleNamespace:
+        return SimpleNamespace(running=getattr(self, "running", False))
 
     async def get_publish_url_for_path(self, path_slug: str, *, host: str | None = None) -> str:
         _ = host
@@ -614,6 +619,21 @@ def test_runtime_summary_prefers_fresh_working_state_over_old_technical_error() 
     assert summarized.outputs[0].technical_status == "source_stale"
 
 
+def test_missing_first_frame_warms_only_while_startup_is_pending() -> None:
+    health = _health(status="offline", stale=True)
+    health.classification = "source_pipeline_stale"
+    health.awaiting_first_frame = True
+    assert _summarize_runtime_health(health).summary_message == "Waiting for the first frame."
+    health.classification = "source_stale"
+    health.source_health = StreamingRuntimeSourceHealth(source_id="front", status="unreachable")
+    assert _summarize_runtime_health(health).summary_status == "warming"
+    health.source_health.last_error = "Connection refused"
+    assert _summarize_runtime_health(health).summary_status == "action_required"
+    health.source_health.last_error = None
+    health.awaiting_first_frame = False
+    assert _summarize_runtime_health(health).summary_status == "action_required"
+
+
 def test_runtime_summary_marks_source_stale_unreachable_as_action_required() -> None:
     source = StreamingRuntimeSourceHealth(
         source_id="camera.source:front",
@@ -824,3 +844,26 @@ def _make_publisher_runtime(tmp_path: Path) -> _PublisherRuntime:
             quarantine_duration_seconds=3600,
         ),
     )
+
+
+def test_engine_readiness_preserves_read_only_scope(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from toposync_ext_streaming.api import routes
+
+    client = _create_client(tmp_path)
+    monkeypatch.setenv("TOPOSYNC_STREAMING_FFMPEG_PATH", str(tmp_path / "missing"))
+    def read_only(request, *, action, **scope):
+        if action == "core:extension:settings:write":
+            assert scope["resource_selector"] == EXTENSION_ID
+            raise HTTPException(status_code=403)
+        assert action == "core:settings:read"
+
+    monkeypatch.setattr(routes, "_require_auth", read_only)
+    assert client.get("/api/streams/engine/readiness").json() == {
+        "enabled": False, "running": False, "can_start": False, "ffmpeg_available": False,
+    }
+    assert client.get("/api/streams/engine/status").json()["can_write_settings"] is False
+    assert client.post("/api/streams/reconcile").status_code == 403
+    assert client.post("/api/streams/engine/start").status_code == 403
+    assert client.post("/api/streams/engine/apply", json={"expected_revision": "x"}).status_code == 403
+    assert client.get("/api/streams/engine/readiness").json()["enabled"] is False

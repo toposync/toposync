@@ -445,3 +445,20 @@ def test_detector_and_stationary_queues_preserve_total_absence_once(monkeypatch,
         remaining = 20. - forwarded.payload["event_end"]["unobserved_seconds"] - (clock[0] - forwarded.created_at)
         assert remaining == 8., "Detector and both queues count once from the last observation at 1001"
     asyncio.run(scenario())
+
+def test_observation_index_distinguishes_an_empty_detection_frame_from_idle_polling():
+    async def scenario():
+        runtime = _runtime({"default_interval_seconds": 0})
+        track = [_track("one")]
+        first = (await runtime.process_packet(_packet(1, track), None))[0]
+        idle = _packet(1, [])
+        idle.metadata["vision_track_idle_flush"] = True
+        assert await runtime.process_packet(idle, None) == []
+        second = (await runtime.process_packet(_packet(1.25, track), None))[0]
+        assert second.payload["track_observation_index"] == first.payload["track_observation_index"] + 1
+        assert await runtime.process_packet(_packet(1.5, []), None) == []
+        third = (await runtime.process_packet(_packet(1.75, track), None))[0]
+        assert third.payload["tracklet_id"] == second.payload["tracklet_id"]
+        assert third.payload["track_observation_index"] > second.payload["track_observation_index"] + 1
+
+    asyncio.run(scenario())

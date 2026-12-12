@@ -7,7 +7,11 @@ export type AutomaticScope = {
   region?: Record<string, unknown> | null;
 };
 export type AutomaticSource = { camera_id: string; camera_name: string; source_id: string; source_name: string; clock_domain: string; coverage: string };
-export type AutomaticTarget = { id: string; name: string; scope: AutomaticScope; sources: AutomaticSource[]; reason: string | null; scope_operator?: string; preparations?: Record<string, Record<string, unknown>> };
+export type AutomaticTarget = {
+  id: string; name: string; scope: AutomaticScope; sources: AutomaticSource[]; reason: string | null;
+  composition?: { name: string; default_name_key?: string | null }; area_name?: string;
+  scope_operator?: string; preparations?: Record<string, Record<string, unknown>>;
+};
 export type AutomaticIntent = {
   id: string; revision: number; name: string; capability: string; scope: AutomaticScope;
   requested: boolean; owner_id: string; condition: Record<string, any>;
@@ -26,18 +30,31 @@ export type AutomaticCapability = {
   id: string; kind: "observation" | "consequence"; extension_id: string;
   title: Record<string, string>; scopes?: AutomaticScope["kind"][];
   available: boolean; required_consents: string[]; advanced?: boolean;
-  missing_operators: string[]; fields?: AutomaticField[];
+  managed_status_operator?: string;
+  managed_only?: boolean; missing_operators: string[]; fields?: AutomaticField[];
   resource_fields?: AutomaticField[]; resource_hint?: Record<string, string>; resource_operator?: string;
   resource_consent_fields?: string[];
   configuration_panels?: Array<{ operator: string; field: string; minimum_sources: number; title?: Record<string, string> }>;
 };
-export type AutomaticActivity = { state: string; reason: string | null; requested?: boolean; sources: AutomaticSource[]; limitations?: string[]; last_result?: { at: number; received: number }; diagnostics?: Record<string, Record<string, unknown>>; diagnostics_unavailable?: boolean };
+export type AutomaticIssue = {
+  code: string; severity: "error" | "warning"; operator: string; processing_server_id: string; model_id?: string;
+};
+export type AutomaticActivity = { state: string; reason: string | null; requested?: boolean; sources: AutomaticSource[]; issues?: AutomaticIssue[]; limitations?: string[]; last_result?: { at: number; received: number }; diagnostics?: Record<string, Record<string, unknown>>; diagnostics_unavailable?: boolean };
+export type ManagedRule = {
+  id: string; name: string; capability: string; eligible: boolean; sources: AutomaticSource[];
+  composition?: AutomaticTarget["composition"]; camera_name?: string;
+  reason: string | null; show_in_review?: boolean; [providerField: string]: unknown;
+};
+export type ManagedActivity = ManagedRule & AutomaticActivity;
 export type AutomaticSnapshot = {
+  activation_started_at?: number; captured_at?: number;
   configuration: AutomaticConfiguration; catalog: AutomaticCapability[]; targets: AutomaticTarget[];
   activities: Record<string, AutomaticActivity>; provider_errors: string[];
+  provider_error_reasons?: Record<string, "invalid_descriptor" | "provider_unavailable">;
+  managed?: ManagedActivity[];
   manual_flows?: Record<string, { state: string; reason: string | null; received?: number; production_revision?: string }>;
 };
-export type AutomaticPreview = { activities: Record<string, AutomaticActivity>; pipelines: Array<{ name: string; display_name: string }>; preparations: Record<string, string> };
+export type AutomaticPreview = { managed?: ManagedRule[]; activities: Record<string, AutomaticActivity>; pipelines: Array<{ name: string; display_name: string }>; preparations: Record<string, string> };
 
 export function replaceAutomaticIntent(configuration: AutomaticConfiguration, intent: AutomaticIntent): AutomaticConfiguration {
   const exists = configuration.intents.some(item => item.id === intent.id);
@@ -56,17 +73,88 @@ export function sameAutomaticTarget(scope: AutomaticScope, target: AutomaticTarg
     : scope.camera_ids[0] === target.scope.camera_ids[0]);
 }
 
-export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targetId?: string): AutomaticIntent | null {
+export type ConfirmedCamera = { cameraId: string; sourceId: string };
+
+export function sourceInScope(scope: AutomaticScope, source: AutomaticSource) {
+  return (!scope.camera_ids.length || scope.camera_ids.includes(source.camera_id))
+    && !scope.excluded_camera_ids.includes(source.camera_id);
+}
+
+export function confirmedSource(sources: AutomaticSource[], camera: ConfirmedCamera) {
+  return sources.length === 1 && sources[0].camera_id === camera.cameraId && sources[0].source_id === camera.sourceId;
+}
+
+export function placeLabel(place: AutomaticTarget) {
+  return place.scope.kind === "physical_area" ? place.area_name || place.name.replace(/^.*? · /, "") : place.name;
+}
+
+export function suggestedActivityName(place: AutomaticTarget, observation: AutomaticCapability, locale: string) {
+  const title = observation.title[locale] || observation.title.en || observation.id;
+  return (`${title} · ${placeLabel(place)}`).slice(0, 160).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+export function localizedDraft(intent: AutomaticIntent, named: boolean, place: AutomaticTarget | undefined,
+  observation: AutomaticCapability | undefined, locale: string) {
+  if (named || !place || !observation) return intent;
+  const name = suggestedActivityName(place, observation, locale);
+  return intent.name === name ? intent : { ...intent, name };
+}
+
+export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targetId?: string, camera?: ConfirmedCamera): AutomaticIntent | null {
   const place = targetId ? snapshot.targets.find(item => item.id === targetId) : snapshot.targets[0];
   if (!place) return null;
-  const observations = snapshot.catalog.filter(item => item.kind === "observation" && item.available && item.scopes?.includes(place.scope.kind));
-  const observation = observations.find(item => !item.advanced && item.required_consents.length === 0) || observations[0];
+  if (camera && (!targetId || !camera.cameraId || !camera.sourceId || place.scope.kind !== "physical_area"
+    || !confirmedSource(place.sources.filter(source => source.camera_id === camera.cameraId), camera))) return null;
+  const observations = snapshot.catalog.filter(item => item.kind === "observation" && !item.managed_only && item.available && item.scopes?.includes(place.scope.kind));
+  const observation = camera ? observations.find(item => item.id === "vision.presence")
+    : observations.find(item => !item.advanced && item.required_consents.length === 0) || observations[0];
   if (!observation) return null;
+  const scope = structuredClone(place.scope);
+  if (camera) {
+    if (!snapshot.catalog.some(item => item.id === "core.record" && !item.managed_only && item.available
+      && item.fields?.some(field => field.name === "notice" && field.choices?.some(choice => choice.value === "in_app")))) return null;
+    scope.camera_ids = [camera.cameraId];
+    scope.excluded_camera_ids = [];
+  }
   return {
     id: crypto.randomUUID().replace(/-/g, ""), revision: 1,
-    name: `${observation.title[locale] || observation.title.en || observation.id} · ${place.name}`,
-    capability: observation.id, scope: structuredClone(place.scope), requested: true,
-    owner_id: "", condition: {}, consequence: { capability: "core.record", parameters: {} },
+    name: suggestedActivityName(place, observation, locale),
+    capability: observation.id, scope, requested: true,
+    owner_id: "", condition: camera ? { categories: ["person"], schedule: null } : {},
+    consequence: { capability: "core.record", parameters: camera ? { notice: "in_app", captures_enabled: false } : {} },
     customizations: {}, consents: [],
   };
+}
+
+export function matchingNotice(snapshot: AutomaticSnapshot, place: AutomaticTarget, camera: ConfirmedCamera) {
+  return snapshot.configuration.intents.find(intent => sameAutomaticTarget(intent.scope, place)
+    && intent.capability === "vision.presence" && intent.consequence.capability === "core.record"
+    && (intent.customizations.categories ?? intent.condition.categories
+      ?? snapshot.configuration.defaults[intent.capability]?.categories ?? ["person"]).includes("person")
+    && intent.consequence.parameters.notice === "in_app"
+    && confirmedSource(place.sources.filter(source => sourceInScope(intent.scope, source)), camera));
+}
+
+export function configureActivity(configuration: AutomaticConfiguration, intent: AutomaticIntent, start: boolean) {
+  return { ...replaceAutomaticIntent(configuration, { ...intent, requested: start }), enabled: start || configuration.enabled };
+}
+
+export function otherActivitiesResuming(configuration: AutomaticConfiguration, intentId?: string) {
+  return configuration.enabled ? [] : configuration.intents.filter(intent => intent.requested && intent.id !== intentId);
+}
+
+export function canStartActivity(activity?: AutomaticActivity) {
+  return !!activity && ["preparing", "waiting", "active", "outside_schedule"].includes(activity.state)
+    && !activity.issues?.some(issue => issue.severity === "error");
+}
+
+export function isObserving(activity: AutomaticActivity | undefined, capturedAt?: number) {
+  if (activity?.state !== "active" || !activity.last_result || !capturedAt) return false;
+  // The demand registry discards observations after one second. Both times come from the same server.
+  const age = capturedAt - activity.last_result.at;
+  return age >= 0 && age < 1;
+}
+
+export function effectivePhotoHours(parameters: Record<string, unknown>) {
+  return Math.min(Number(parameters.capture_retention_hours ?? 24), Number(parameters.retention_days ?? 1) * 24);
 }

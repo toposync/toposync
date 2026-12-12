@@ -445,10 +445,11 @@ export function createCameraElementType(host: ToposyncHost): ElementType {
         },
       };
     },
-    renderEditorModal: ({ compositionId, initialAction, element, elements, elementTypesById, update, remove, close }) => (
+    renderEditorModal: ({ compositionId, initialAction, onMappingConfirmed, element, elements, elementTypesById, update, remove, close }) => (
       <CameraEditor
         compositionId={compositionId}
         initialAction={initialAction}
+        onMappingConfirmed={onMappingConfirmed}
         element={element}
         elements={elements}
         elementTypesById={elementTypesById}
@@ -466,6 +467,7 @@ export function createCameraElementType(host: ToposyncHost): ElementType {
 function CameraEditor({
   compositionId,
   initialAction,
+  onMappingConfirmed,
   element,
   elements,
   elementTypesById,
@@ -477,6 +479,7 @@ function CameraEditor({
 }: {
   compositionId?: string;
   initialAction?: string;
+  onMappingConfirmed?: () => void | Promise<void>;
   element: CompositionElement;
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
@@ -806,7 +809,10 @@ function CameraEditor({
         onActivate={(views) => update({ props: { metric_calibrations: views } })}
       />}
       <CameraPanoramaMappingModal
+        key={JSON.stringify([compositionId, element.id, selectedCameraId])}
         open={isPanoramaMappingOpen}
+        compositionId={compositionId}
+        onMappingConfirmed={onMappingConfirmed}
         onClose={() => setIsPanoramaMappingOpen(false)}
         onOpenSettings={openPanoramaSettings}
         host={host}

@@ -54,3 +54,22 @@ export function selectHumanMotionModels(input: {
   const pose = ["mediapipe_pose_33", "rtmpose_halpe26"].map(id => poses.find(item => item.modelId === id)).find(Boolean);
   return detection && pose ? { detection: detection.modelId, pose: pose.modelId } : null;
 }
+
+
+export function isVisionModelPreparationActive(status?: string): boolean {
+  return ["queued", "downloading", "verifying", "installing", "canceling"].includes(status ?? "");
+}
+
+const palmModels = { palm_detection: "mediapipe_palm_detection", hand_landmarks: "mediapipe_hand_21" } as const;
+type PalmTask = keyof typeof palmModels;
+
+export function selectPalmModels<T extends CatalogModel & { installJob?: { status: string } | null }>(
+  catalog: (task: PalmTask) => readonly T[] | undefined,
+) {
+  return (Object.keys(palmModels) as PalmTask[]).map(task => {
+    const modelId = palmModels[task];
+    const item = catalog(task)?.find(value => value.modelId === modelId && value.availabilityReason !== "fallback");
+    const installing = isVisionModelPreparationActive(item?.installJob?.status);
+    return { modelId, item, installing, ready: !installing && item?.availability === "available" && item.artifactExists };
+  });
+}

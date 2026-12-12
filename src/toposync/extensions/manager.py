@@ -9,7 +9,7 @@ from importlib import metadata as importlib_metadata
 from importlib.metadata import EntryPoint, entry_points
 from importlib.resources.abc import Traversable
 from pathlib import PurePosixPath
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from fastapi import FastAPI
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -17,10 +17,28 @@ from packaging.version import InvalidVersion, Version
 
 from toposync import __version__ as TOPOSYNC_VERSION
 from toposync.extensions.manifest import ExtensionManifest
+from toposync.extensions.setup import extension_setup
 from toposync.runtime.event_bus import EventBus
 from toposync.runtime.services import ServiceRegistry
 
+if TYPE_CHECKING:
+    from toposync.runtime.config_store import ConfigStore
+    from toposync.runtime.pipelines.operator_registry import OperatorRegistry
+
 logger = logging.getLogger("toposync.extensions")
+
+
+def register_extension_services(
+    services: ServiceRegistry, config_store: ConfigStore, operator_registry: OperatorRegistry,
+) -> None:
+    """Expose the same registration contracts at the origin and the processing server."""
+    services.register("extensions.settings.get", config_store.get_extension_settings)
+    services.register("extensions.settings.update", config_store.update_extension_settings)
+    services.register(
+        "extensions.settings.register_patch_filter", config_store.register_extension_settings_patch_filter
+    )
+    services.register("pipelines.register_operator", operator_registry.register_operator)
+    services.register("pipelines.list_operators", operator_registry.list_operators)
 
 
 def _iter_entry_points(group: str) -> Iterable[EntryPoint]:
@@ -94,10 +112,12 @@ class LoadedExtension:
             return None
         if not _is_safe_asset_path(path):
             return None
-        asset = self.static_root.joinpath(path)
-        if not asset.is_file():
+        try:
+            asset = self.static_root.joinpath(path)
+            return asset.read_bytes() if asset.is_file() else None
+        except OSError as error:
+            logger.warning("Cannot read asset for %s (%s)", self.manifest.id, type(error).__name__)
             return None
-        return asset.read_bytes()
 
     def public_dict(self) -> dict[str, Any]:
         data = self.manifest.model_dump()
@@ -155,9 +175,21 @@ class ExtensionManager:
         self._settings_authorization_extensions: dict[str, LoadedExtension] = {}
         self._auth_routes: list[ExtensionAuthRoute] = []
         self._diagnostics: list[ExtensionDiagnostic] = []
+        self._ready: set[str] = set()
+        self._load_lock = asyncio.Lock()
+        self._started = False
 
     def get(self, extension_id: str) -> LoadedExtension | None:
-        return self._extensions.get(extension_id)
+        return self._extensions.get(extension_id) if self.is_ready(extension_id) else None
+
+    def is_ready(self, extension_id: str) -> bool:
+        return extension_id in self._ready
+
+    def can_share_settings(self, extension_id: str) -> bool:
+        return self.is_ready(extension_id) and not self.settings_are_private(extension_id)
+
+    def shareable_extension_ids(self) -> set[str]:
+        return {identifier for identifier in self._ready if self.can_share_settings(identifier)}
 
     def settings_are_private(self, extension_id: str) -> bool:
         # Keep retained settings private when their extension cannot be discovered.
@@ -236,6 +268,7 @@ class ExtensionManager:
         return [
             ext.public_dict()
             for ext in sorted(self._extensions.values(), key=lambda e: e.manifest.id)
+            if self.is_ready(ext.manifest.id)
         ]
 
     def public_diagnostics(self) -> list[dict[str, str]]:
@@ -244,11 +277,31 @@ class ExtensionManager:
     def auth_routes(self) -> list[ExtensionAuthRoute]:
         return list(self._auth_routes)
 
+    def matching_auth_routes(self, path: str) -> Iterable[ExtensionAuthRoute]:
+        for route in self._auth_routes:
+            prefix = route.prefix.rstrip("/")
+            if path == prefix or path.startswith(prefix + "/"):
+                yield route
+
+    def auth_route_for(self, path: str) -> ExtensionAuthRoute | None:
+        return next(iter(self.matching_auth_routes(path)), None)
+
+    def catalog_origin(self, endpoint: Callable[..., Any]) -> str | None:
+        module = getattr(endpoint, "__module__", "") or ""
+        for identifier, extension in self._extensions.items():
+            package = getattr(extension.plugin, "package", None)
+            if isinstance(package, str) and (module == package or module.startswith(package + ".")):
+                return identifier
+        return None
+
     async def load(self, *, app: FastAPI, bus: EventBus, services: ServiceRegistry) -> None:
-        self._extensions = {}
-        self._settings_authorization_extensions = {}
-        self._auth_routes = []
-        self._diagnostics = []
+        async with self._load_lock:
+            if self._started:
+                return
+            self._started = True
+            await self._load_once(app=app, bus=bus, services=services)
+
+    async def _load_once(self, *, app: FastAPI, bus: EventBus, services: ServiceRegistry) -> None:
         discovered: dict[str, LoadedExtension] = {}
 
         for ep in _iter_entry_points(self._group):
@@ -290,7 +343,11 @@ class ExtensionManager:
                 )
                 continue
 
-            if not hasattr(plugin_obj, "manifest"):
+            try:
+                read_manifest = getattr(plugin_obj, "manifest", None)
+            except Exception:
+                read_manifest = None
+            if not callable(read_manifest):
                 self._add_diagnostic(
                     extension_id=f"entrypoint:{ep.name}",
                     level="error",
@@ -305,7 +362,9 @@ class ExtensionManager:
                 continue
 
             try:
-                manifest: ExtensionManifest = plugin_obj.manifest()
+                manifest = ExtensionManifest.model_validate(read_manifest())
+                if not manifest.id.strip():
+                    raise ValueError("An extension requires a non-empty identifier")
             except Exception:
                 self._add_diagnostic(
                     extension_id=f"entrypoint:{ep.name}",
@@ -321,25 +380,12 @@ class ExtensionManager:
                 continue
 
             static_root: Traversable | None = None
-            if hasattr(plugin_obj, "static_root"):
-                try:
-                    static_root = plugin_obj.static_root()
-                except Exception:
-                    self._add_diagnostic(
-                        extension_id=manifest.id,
-                        level="warning",
-                        code="static_root_failed",
-                        message=f"Failed to read static assets for extension '{manifest.id}'.",
-                        entry_point_name=ep.name,
-                        entry_point_value=ep.value,
-                    )
-                    logger.warning(
-                        "Failed to read static_root for '%s' (%s).",
-                        ep.name,
-                        ep.value,
-                        exc_info=True,
-                    )
-                    static_root = None
+            try:
+                read_static_root = getattr(plugin_obj, "static_root", None)
+                if read_static_root is not None:
+                    static_root = read_static_root()
+            except Exception as error:
+                self._static_root_failed(manifest.id, error)
 
             if manifest.id in discovered:
                 self._add_diagnostic(
@@ -382,39 +428,52 @@ class ExtensionManager:
             )
             logger.info("Skipping extension '%s': disabled by local configuration", extension_id)
             ext = discovered[extension_id]
-            retention = getattr(ext.plugin, "setup_retention", None)
-            if callable(retention) and self._compatibility_error(manifest=ext.manifest,
-                    loaded_extensions=discovered, core_version=_current_core_version()) is None:
-                try:
-                    maybe = retention(app)
-                    if inspect.isawaitable(maybe):
-                        await maybe
-                except Exception:
-                    self._add_diagnostic(extension_id=extension_id, level="error", code="retention_setup_failed",
-                        message=f"Extension '{extension_id}' retained-data maintenance failed.")
-                    logger.error("Extension '%s' retained-data maintenance failed.", extension_id, exc_info=True)
+            try:
+                retention = getattr(ext.plugin, "setup_retention", None)
+                if callable(retention) and self._compatibility_error(
+                    manifest=ext.manifest, loaded_extensions=discovered, core_version=_current_core_version()
+                ) is None:
+                    async with extension_setup(app, extension_id, retention=True) as scoped:
+                        maybe = retention(scoped)
+                        if inspect.isawaitable(maybe):
+                            await maybe
+            except Exception as error:
+                self._add_diagnostic(
+                    extension_id=extension_id,
+                    level="error",
+                    code="retention_setup_failed",
+                    message=f"Extension '{extension_id}' retained-data maintenance failed.",
+                )
+                logger.error("Retention setup failed for %s (%s)", extension_id, type(error).__name__)
 
         self._extensions = self._filter_compatible_extensions(enabled_discovered)
-        for ext in self._extensions.values():
-            self._check_frontend_assets(ext)
-            self._register_auth_routes(ext)
 
-        async def _setup(ext: LoadedExtension) -> bool:
-            if hasattr(ext.plugin, "setup"):
-                try:
-                    maybe = ext.plugin.setup(app, bus=bus, services=services)
-                    if inspect.isawaitable(maybe):
-                        await maybe
-                except Exception:
-                    self._add_diagnostic(
-                        extension_id=ext.manifest.id,
-                        level="error",
-                        code="setup_failed",
-                        message=f"Extension '{ext.manifest.id}' setup failed.",
-                    )
-                    logger.error("Extension '%s' setup failed.", ext.manifest.id, exc_info=True)
-                    return False
-            return True
+        async def _setup(ext: LoadedExtension) -> None:
+            identifier = ext.manifest.id
+            try:
+                self._check_frontend_assets(ext)
+            except Exception as error:
+                ext.static_root = None
+                self._static_root_failed(identifier, error)
+            try:
+                async with extension_setup(app, identifier) as scoped:
+                    setup = getattr(ext.plugin, "setup", None)
+                    if setup is not None:
+                        result = setup(scoped, bus=bus, services=services)
+                        if inspect.isawaitable(result):
+                            await result
+                    routes = self._extension_auth_routes(ext)
+            except Exception as error:
+                self._add_diagnostic(
+                    extension_id=identifier,
+                    level="error",
+                    code="setup_failed",
+                    message=f"Extension '{identifier}' setup failed. Check the extension and restart Toposync.",
+                )
+                logger.error("Extension setup failed for %s (%s)", identifier, type(error).__name__)
+                return
+            self._auth_routes.extend(routes)
+            self._ready.add(identifier)
 
         dependencies = {
             extension_id: {
@@ -425,7 +484,6 @@ class ExtensionManager:
         }
         pending = set(self._extensions)
         completed: set[str] = set()
-        succeeded: set[str] = set()
 
         while pending:
             ready = sorted(
@@ -448,7 +506,7 @@ class ExtensionManager:
 
             runnable: list[tuple[str, LoadedExtension]] = []
             for extension_id in ready:
-                failed_dependencies = sorted(dependencies[extension_id] - succeeded)
+                failed_dependencies = sorted(dependencies[extension_id] - self._ready)
                 if failed_dependencies:
                     dependency_list = ", ".join(failed_dependencies)
                     self._add_diagnostic(
@@ -468,12 +526,7 @@ class ExtensionManager:
                     continue
                 runnable.append((extension_id, self._extensions[extension_id]))
 
-            results = await asyncio.gather(*(_setup(ext) for _, ext in runnable))
-            succeeded.update(
-                extension_id
-                for (extension_id, _ext), setup_succeeded in zip(runnable, results, strict=True)
-                if setup_succeeded
-            )
+            await asyncio.gather(*(_setup(ext) for _, ext in runnable))
             completed.update(ready)
             pending.difference_update(ready)
 
@@ -497,6 +550,15 @@ class ExtensionManager:
                 entry_point_value=str(entry_point_value or "").strip(),
             )
         )
+
+    def _static_root_failed(self, identifier: str, error: Exception) -> None:
+        self._add_diagnostic(
+            extension_id=identifier,
+            level="warning",
+            code="static_root_failed",
+            message=f"Failed to read static assets for extension '{identifier}'.",
+        )
+        logger.warning("Cannot inspect assets for %s (%s)", identifier, type(error).__name__)
 
     def _check_frontend_assets(self, ext: LoadedExtension) -> None:
         frontend = ext.manifest.frontend
@@ -619,7 +681,8 @@ class ExtensionManager:
             return None
         return "; ".join(errors)
 
-    def _register_auth_routes(self, ext: LoadedExtension) -> None:
+    def _extension_auth_routes(self, ext: LoadedExtension) -> list[ExtensionAuthRoute]:
+        routes: list[ExtensionAuthRoute] = []
         manifest = ext.manifest
         caps = {}
         if hasattr(ext.plugin, "capabilities"):
@@ -649,7 +712,7 @@ class ExtensionManager:
             if not prefix or not prefix.startswith("/api/") or prefix in seen_prefixes:
                 continue
             seen_prefixes.add(prefix)
-            self._auth_routes.append(
+            routes.append(
                 ExtensionAuthRoute(
                     extension_id=manifest.id,
                     prefix=prefix,
@@ -657,3 +720,4 @@ class ExtensionManager:
                     resource_type=route_resource_type,
                 )
             )
+        return routes

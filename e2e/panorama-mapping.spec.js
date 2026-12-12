@@ -986,6 +986,7 @@ test("i18n preserves point drafts and localizes errors, help and pair progress",
   await page.getByRole("button", { name: /^(Mapear na composição|Continuar mapeamento|Ver mapeamento)$/, exact: true }).click();
   wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard.getByRole("navigation", { name: "Pontos", exact: true })).toBeVisible();
+  await expect(wizard.locator("xpath=ancestor::*[@role='dialog']").getByRole("button", { name: "Fechar", exact: true })).toBeVisible();
   await expect(wizard.getByRole("group", { name: /^Panorâmica: use as setas/ })).toBeVisible();
   await expect(wizard.getByRole("group", { name: /^Composição: use as setas/ })).toBeVisible();
   await expect(wizard.getByRole("button", { name: "Confirmar par", exact: true })).toBeEnabled();
@@ -1004,14 +1005,15 @@ test("i18n preserves point drafts and localizes errors, help and pair progress",
   await expect(alert.locator(":scope > span")).toHaveText("Não foi possível concluir esta ação. Tente novamente.");
   await page.unroute("**/panorama/*/points");
   await wizard.getByRole("button", { name: "Tentar salvar novamente", exact: true }).click();
-  await expect(wizard.getByText("1 locais marcados · prévia a partir de 4", { exact: true })).toBeVisible();
+  await expect(wizard.getByText("1 local marcado · prévia a partir de 4", { exact: true })).toBeVisible();
   await expect(wizard).not.toContainText("coordenadas abaixo");
   await expect(wizard).not.toContainText("ext.cameras.");
   await screenshot(page, "i18n-01-points-pt-BR");
 
   await page.evaluate(() => localStorage.setItem("toposync.locale", "en"));
   wizard = await openWizard(page);
-  await expect(wizard.getByText("1 places marked · preview from 4", { exact: true })).toBeVisible();
+  await expect(wizard.getByText("1 place marked · preview from 4", { exact: true })).toBeVisible();
+  await expect(wizard.locator("xpath=ancestor::*[@role='dialog']").getByRole("button", { name: "Close", exact: true })).toBeVisible();
   await expect(wizard).not.toContainText("coordinates below");
   await expect(wizard).not.toContainText("ext.cameras.");
   expect((await currentJob(request)).points[0]).toMatchObject(pending);

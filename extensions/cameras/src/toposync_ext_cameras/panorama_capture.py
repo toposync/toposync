@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Literal
 
 import numpy as np
 
+from .ptz_availability import PtzAvailabilityError
 from .capture_service import CameraCaptureRequest, navigation_capture_fps
 from .onvif.client import NORMALIZED_ZOOM_POSITION_SPACE
 from .onvif.reolink_cgi import ReolinkCgiClient
@@ -61,11 +62,26 @@ class PresetOpticsRejected(PanoramaCaptureError):
     """The preset was rejected before its movement could be dispatched."""
 
 
+def unknown_motion_settings(automation: dict[str, bool | None]) -> list[str]:
+    return [key for key in ("auto_tracking", "automatic_return") if automation.get(key) is not False]
+
+
+def absolute_return_available(capabilities: dict, pose: dict) -> bool:
+    return bool(
+        capabilities.get("absolute_supported")
+        and pose.get("pan_tilt_space", "") in {"", capabilities.get("defaults", {}).get("absolute")}
+        and all(_finite(pose.get(axis)) is not None and -1 <= pose[axis] <= 1 for axis in ("pan", "tilt"))
+        and all(not capabilities.get("limits", {}).get(axis) or
+                capabilities["limits"][axis]["min"] <= pose[axis] <= capabilities["limits"][axis]["max"]
+                for axis in ("pan", "tilt"))
+    )
+
+
 def require_motion_automation(automation: dict[str, bool | None], camera: dict[str, Any]) -> None:
     if any(value is True for value in automation.values()):
         raise PanoramaCaptureError("external_automation_active")
-    if not (all(automation.get(key) is False for key in ("auto_tracking", "automatic_return"))
-            or camera.get("control", {}).get("automation_exclusive_control_confirmed") is True):
+    if (unknown_motion_settings(automation)
+            and camera.get("control", {}).get("automation_exclusive_control_confirmed") is not True):
         raise PanoramaCaptureError("motion_automation_unqualified")
 
 
@@ -177,6 +193,12 @@ class PanoramaCamera:
         self._reference_destination: dict[str, Any] | None = None
         self._reference_visual_model_sha256: str | None = None
         self._return_may_change_zoom = False
+        # Only a single prepared acquisition can supply these guards. They
+        # are never copied into camera settings, discovery or another lease.
+        self.prepared_motion_guard: Callable[[dict, dict], None] | None = None
+        self.before_control_submit: Callable[[bool], None] | None = None
+        self.allow_temporary_return = True
+        self._automation_read_at = 0.0
         self._automation: dict[str, bool | None] = {"auto_tracking": None, "automatic_return": None}
         self._continuous_preparation: asyncio.Task | None = None
         self.dispatch_guard: Callable[[], None] | None = None
@@ -345,6 +367,8 @@ class PanoramaCamera:
             return capabilities
         except PanoramaCaptureError:
             raise
+        except PtzAvailabilityError as error:
+            raise PanoramaCaptureError(error.issue_code) from None
         except Exception:
             raise PanoramaCaptureError("camera_discovery_failed") from None
 
@@ -402,7 +426,11 @@ class PanoramaCamera:
 
     async def acquire(self) -> dict[str, Any]:
         await self.refresh_discovery_observations()
-        require_motion_automation(self._automation, self._camera)
+        if self.prepared_motion_guard is None:
+            require_motion_automation(self._automation, self._camera)
+        else:
+            self.prepared_motion_guard(self._capabilities or {}, self._camera)
+            self._automation_read_at = time.monotonic()
         if self.lease is not None:
             await self._guard()
             return self.lease
@@ -577,7 +605,19 @@ class PanoramaCamera:
         guard = dispatch_guard if dispatch_guard is not None else self.dispatch_guard
         await self._guard(stopping=stopping)
         if not stopping:
+            if self.prepared_motion_guard is not None:
+                # Never delay Stop. A failed refresh must not silently turn a
+                # previously readable setting into permission to move.
+                if self._reolink is not None and time.monotonic() - self._automation_read_at >= 5:
+                    self._automation = await self._read_motion_automation()
+                    self._automation_read_at = time.monotonic()
+                    await self._guard()
+                self.prepared_motion_guard(
+                    {**(self._capabilities or {}), "motion_automation": self._automation}, self._camera,
+                )
             await self.renew()
+        if self.before_control_submit is not None:
+            self.before_control_submit(stopping)
         lease = dict(self.lease or {})
         command_id = f"panorama_{uuid.uuid4().hex}"
         try:
@@ -812,6 +852,8 @@ class PanoramaCamera:
         # Service errors can contain authenticated URLs. Expose only known codes.
         if isinstance(error, PanoramaCaptureError):
             return error
+        if isinstance(error, PtzAvailabilityError):
+            return PanoramaCaptureError(error.issue_code)
         status = getattr(error, "status_code", None)
         detail = str(getattr(error, "detail", error)).lower()
         if status in {401, 403} or any(value in detail for value in ("notauthorized", "not authorized", "unauthorized", "failedauthentication")):
@@ -834,11 +876,11 @@ class PanoramaCamera:
                 camera_source_id=self.source_id,
             )
         except Exception as error:
-            raise self._return_error(error, "return_preset_unverified") from None
+            raise self._return_error(error, "preset_inventory_unavailable") from None
         if not isinstance(inventory, list) or any(
             not isinstance(item, dict) or not str(item.get("token") or "") for item in inventory
         ):
-            raise PanoramaCaptureError("return_preset_unverified")
+            raise PanoramaCaptureError("preset_inventory_unavailable")
         tokens = [str(item["token"]) for item in inventory]
         if len(tokens) != len(set(tokens)):
             raise PanoramaCaptureError("return_preset_ambiguous")
@@ -920,15 +962,7 @@ class PanoramaCamera:
                 if error.code != "position_unavailable":
                     raise
                 pose = {"pan": None, "tilt": None, "zoom": None}
-            if (
-                destination_kind != "preset"
-                and self._capabilities and self._capabilities.get("absolute_supported")
-                and pose.get("pan_tilt_space", "") in {"", self._capabilities.get("defaults", {}).get("absolute")}
-                and all(_finite(pose.get(axis)) is not None and -1 <= pose[axis] <= 1 for axis in ("pan", "tilt"))
-                and all(not self._capabilities.get("limits", {}).get(axis) or
-                        self._capabilities["limits"][axis]["min"] <= pose[axis] <= self._capabilities["limits"][axis]["max"]
-                        for axis in ("pan", "tilt"))
-            ):
+            if destination_kind != "preset" and absolute_return_available(self._capabilities or {}, pose):
                 saved = {
                     "kind": "absolute", "role": role, "binding": binding,
                     "pan": pose["pan"], "tilt": pose["tilt"], "zoom": pose["zoom"],
@@ -945,7 +979,7 @@ class PanoramaCamera:
                         saved.update(await self._reference_optical_fields(visual_model_sha256))
                 self._return_destinations[role] = saved
                 return dict(saved)
-            if destination_kind == "absolute":
+            if destination_kind == "absolute" or not self.allow_temporary_return:
                 raise PanoramaCaptureError("return_absolute_unavailable")
             optical_fields = (await self._reference_optical_fields(visual_model_sha256)
                               if preserve_zoom else {})

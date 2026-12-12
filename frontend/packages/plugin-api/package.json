@@ -1,6 +1,6 @@
 {
   "name": "@toposync/plugin-api",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Public TypeScript contract for Toposync frontend extensions.",
   "license": "MIT",
   "sideEffects": false,

@@ -72,6 +72,19 @@ def _length(vector):
     return math.hypot(*vector)
 
 
+def _episode_clock(media, timestamp):
+    """Only the producer can identify what its media timestamp measures."""
+    if _number(media.get("ts")) != timestamp or timestamp is None or timestamp < 0:
+        return None
+    reference = _mapping(media.get("time_reference"))
+    if reference.get("kind") == "host_observation" and 0 < timestamp < 253402300800:
+        return {"kind": "host_observation"}
+    recording = reference.get("recording_id")
+    if reference.get("kind") == "video_position" and isinstance(recording, str) and recording.strip() and len(recording) <= 128 and timestamp <= 9_007_199_254_740:
+        return {"kind": "video_position", "recording_id": recording}
+    return None
+
+
 class _WristSample(NamedTuple):
     timestamp: float
     lateral: float
@@ -129,6 +142,7 @@ class _Actor:
     last_frame_id: str
     capture: _CaptureSample
     packet: Packet
+    time_reference: dict[str, str] | None = None
     gestures: dict[str, _Gesture] = field(default_factory=dict)
     episodes: dict[str, dict] = field(default_factory=dict)
     interrupted_gestures: set[str] = field(default_factory=set)
@@ -586,7 +600,11 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 or timestamp - history[-1][0] >= min(self._config.release_seconds, 0.5)
             ):
                 history.clear()
-            while history and timestamp - history[0][0] > self._config.wave_window_seconds:
+            cutoff = timestamp - self._config.wave_window_seconds
+            wave = actor.gestures.get(f"wave:{side}")
+            if wave is not None:
+                cutoff = max(cutoff, wave.cooldown_until)
+            while history and history[0].timestamp < cutoff:
                 history.popleft()
             if len(history) >= 3:
                 anchor = history[0]
@@ -628,7 +646,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
         return candidates, unknown, side_evidence
 
     def _palm_waves(self, pose, actor, timestamp, unknown, side_evidence=None):
-        confirmed = set()
+        confirmed = {}
         hands = pose.get("hands", [])
         if not hands and not actor.palm_angles:
             return confirmed
@@ -650,9 +668,20 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 continue
             if sampling_gap and side_evidence is not None:
                 side_evidence[side]["palm_sampling_gap"] = True
+            # Keep the latest observation for gap detection and enough time in the
+            # bounded history for long gestures, even when the input is high-rate.
+            if (len(history) >= 2 and history[-1][0] - history[-2][0]
+                    < self._config.wave_window_seconds / (history.maxlen - 2)):
+                history.pop()
             history.append((timestamp, angles[0]))
-            while timestamp - history[0][0] > self._config.wave_window_seconds:
+            cutoff = timestamp - self._config.wave_window_seconds
+            gesture = actor.gestures.get(name)
+            if gesture:
+                cutoff = max(cutoff, gesture.cooldown_until)
+            while history and history[0][0] < cutoff:
                 history.popleft()
+            if not history:
+                continue
             anchor = history[0][1]
             direction = reversals = 0
             first_motion = last_motion = None
@@ -669,10 +698,10 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             if (reversals >= self._config.wave_minimum_reversals
                     and last_motion - first_motion >= self._config.minimum_duration_seconds - 1e-9
                     and timestamp - last_motion <= .5):
-                confirmed.add(name)
+                confirmed[name] = first_motion
         return confirmed
 
-    def _advance(self, actor, candidates, timestamp, unknown=(), duration_confirmed=()):
+    def _advance(self, actor, candidates, timestamp, unknown, palm_onsets):
         outputs = []
         actor.interrupted_gestures.update(unknown)
         actor.interrupted_gestures.difference_update(candidates)
@@ -712,16 +741,23 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                     continue
                 if gesture.candidate_since is None:
                     gesture.candidate_since = timestamp
+                onset = palm_onsets.get(name)
+                palm_confirmed = onset is not None and onset >= gesture.cooldown_until
                 if (
-                    name in duration_confirmed or timestamp - gesture.candidate_since
+                    palm_confirmed or timestamp - gesture.candidate_since
                     >= self._config.minimum_duration_seconds - 1e-9
                 ):
-                    gesture.started_at = gesture.candidate_since
+                    gesture.started_at = min(gesture.candidate_since, onset) if palm_confirmed else gesture.candidate_since
                     gesture.event_id = f"gesture:{uuid.uuid4().hex}"
                     if self._config.output_mode == "annotate":
                         label, _, side = name.partition(":")
-                        actor.episodes[name] = {"name": label, "side": side or "both",
-                            "event_id": gesture.event_id, "started_at": gesture.started_at, "ended_at": None}
+                        order = max((item["confirmation_order"] for item in actor.episodes.values()), default=0) + 1
+                        actor.episodes[name] = {
+                            "name": label, "side": side or "both", "event_id": gesture.event_id,
+                            "started_at": gesture.started_at, "ended_at": None, "confirmation_order": order,
+                        }
+                        if actor.time_reference:
+                            actor.episodes[name]["time_reference"] = actor.time_reference
                     if self._config.output_mode == "events":
                         outputs.append(
                             self._event(
@@ -816,6 +852,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             timestamp = _number(packet.payload.get("frame_ts"))
         if timestamp is None:
             timestamp = _number(vision.get("pose_media_ts"))
+        clock = _episode_clock(_mapping(packet.payload.get("media")), timestamp)
         fingerprint = self._fingerprint(packet)
         frame_id = str(vision.get("pose_frame_packet_id") or packet.packet_id)
         reason = ""
@@ -860,6 +897,9 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             # Close on the old media clock; the first new frame can start its own dwell.
             outputs.extend(self._retire(previous, transition, annotation_lifecycle=None))
             actor = None
+        elif actor and clock != actor.time_reference:
+            outputs.extend(self._retire(actor, "time_reference_changed", annotation_lifecycle=None))
+            actor = None
         elif actor and (timestamp <= actor.last_timestamp or frame_id == actor.last_frame_id):
             reason = "out_of_order_frame"
         elif actor and (
@@ -891,6 +931,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 actor.episodes = summary.episodes
             self._actors[key] = actor
         actor.last_timestamp, actor.last_seen, actor.last_frame_id = timestamp, now, frame_id
+        actor.time_reference = clock
         actor.capture = capture
         actor.fingerprint = fingerprint
         actor.packet = self._snapshot(packet)
@@ -902,7 +943,7 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             if source is not None and context is not None else {}
         )
         evaluation = self._candidates(points, actor, timestamp) if points else None
-        palm_waves = set()
+        palm_waves = {}
         if evaluation is None:
             actor.palm_angles.clear()
             reason = reason or "body_geometry_insufficient"

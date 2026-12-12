@@ -47,13 +47,35 @@ function isDraftPoint(value: unknown, incomplete: boolean): value is PendingPoin
     && (incomplete && world === null || Boolean(world && Number.isFinite(world.x) && Number.isFinite(world.z)));
 }
 
-export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onActivate, host, i18n, element, cameraId }: {
+// A photo of a movable source is useful for editing, but it cannot locate live detections.
+function supportsLiveMapping(job: CameraPanoramaJob): boolean {
+  const reference = job.source_panorama;
+  if (!reference?.compatible) return false;
+  if (job.solution?.type === "panorama_ray_plane_v1") return true;
+  const geometry = "geometry" in reference ? reference.geometry : null;
+  return job.solution?.type === "panorama_image_plane_v1"
+    && Boolean(geometry && typeof geometry === "object" && "framing" in geometry && geometry.framing === "fixed");
+}
+
+function matchesActiveMapping(job: CameraPanoramaJob, active: CameraPanoramaContext["active"] | undefined,
+  compositionId: string | undefined, elementId: string, cameraId: string, sourceId: string): boolean {
+  return job.active && job.permissions?.map_validated === true && job.id === active?.job_id && job.revision === active.revision
+    && job.composition_id === compositionId && job.element_id === elementId
+    && job.camera_id === cameraId && job.source_id === sourceId && supportsLiveMapping(job);
+}
+
+export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onActivate, onMappingConfirmed, compositionId, host, i18n, element, cameraId }: {
   open: boolean; onClose: () => void; host: ToposyncHost; i18n: HostI18n; element: CompositionElement; cameraId: string;
   onActivate: (job: CameraPanoramaJob) => void;
   onOpenSettings: (sourceId: string) => void;
+  onMappingConfirmed?: () => void | Promise<void>;
+  compositionId?: string;
 }): React.ReactElement | null {
   const { t, locale } = i18n.useI18n();
   const text = useCallback((key: string, parameters?: Record<string, unknown>) => t(`ext.cameras.panorama.${key}`, parameters), [t]);
+  const guidance = (key: string, parameters?: Record<string, unknown>) => t(`ext.cameras.source_panorama.${key}`, parameters);
+  const coordinate = new Intl.NumberFormat(locale, { minimumFractionDigits: 3, maximumFractionDigits: 3, useGrouping: false }).format;
+  const guidedSource = onMappingConfirmed && typeof element.props?.source_id === "string" ? element.props.source_id : "";
   const [context, setContext] = useState<CameraPanoramaContext | null>(null);
   const [job, setJob] = useState<CameraPanoramaJob | null>(null);
   const [mobileView, setMobileView] = useState<"image" | "plan">("image");
@@ -76,7 +98,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const [checkImageReadyId, setCheckImageReadyId] = useState<string | null>(null);
   const [imageZoom, setImageZoom] = useState(1);
   const [planRotation, setPlanRotation] = useState<0 | 90 | 180 | 270>(0);
-  const [planFit, setPlanFit] = useState<"camera" | "content">("camera");
+  const [planFit, setPlanFit] = useState<"camera" | "content">(onMappingConfirmed ? "content" : "camera");
   const [keyboardImage, setKeyboardImage] = useState<ImagePoint | null>(null);
   const [keyboardWorld, setKeyboardWorld] = useState<WorldPoint | null>(null);
   const [aimTarget, setAimTarget] = useState<WorldPoint | null>(null);
@@ -222,7 +244,10 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
       const invalidJob = response.blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
       let returnSourceId: string | null = null;
       try { returnSourceId = sessionStorage.getItem(`toposync.panorama-source.${cameraId}.${element.id}`); } catch { /* Browser storage can be unavailable. */ }
-      const returnSource = response.sources.find(source => source.id === returnSourceId);
+      if (guidedSource && !response.sources.some(source => source.id === guidedSource)) {
+        throw new CameraPanoramaRequestError("camera_configuration_changed", "", 409);
+      }
+      const returnSource = response.sources.find(source => source.id === (guidedSource || returnSourceId));
       const source = returnSource ?? response.sources.find((item) => item.id === response.job?.source_id && item.panorama?.compatible) ?? response.sources.find((item) => item.panorama?.compatible);
       // Resume an existing calibration even if another panorama has since been published.
       if ((!response.job || invalidJob || response.job.state !== "ready" || returnSource && response.job.source_id !== returnSource.id) && source?.panorama?.compatible) {
@@ -254,7 +279,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     } catch (failure) {
       if (!signal?.aborted) setError(failure ?? "request_failed");
     } finally { if (!signal?.aborted) setLoading(false); }
-  }, [acceptJob, cameraId, draftKey, element.id]);
+  }, [acceptJob, cameraId, draftKey, element.id, guidedSource]);
 
   useEffect(() => {
     if (!open || !cameraId) return;
@@ -363,7 +388,10 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     if (editingLocked || recoveryDraft || (!existing && navigationPoints.length >= 64)) return;
     setScreen("mapping");
     if (existing) setSelectedPointId(existing.id);
-    else setPending({ id: createUniqueId(), panorama: null, world: null });
+    else {
+      setMobileView("image");
+      setPending({ id: createUniqueId(), panorama: null, world: null });
+    }
     setKeyboardImage(null); setKeyboardWorld(null); setBrowserDraftSaved(false); setNotice(""); setError(null);
   }
 
@@ -560,7 +588,11 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   if (!open) return null;
   const blockers = context?.blockers ?? [];
   const outdated = blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
-  const instruction = screen === "prepare" ? text(captureRunning ? "preparing_title" : "prepare_title")
+  const preparingReference = onMappingConfirmed && !captureRunning && screen === "prepare";
+  const imageLabel = onMappingConfirmed ? guidance("mapping_image") : text("panorama");
+  const planLabel = onMappingConfirmed ? guidance("mapping_plan") : text("composition");
+  const instruction = preparingReference ? guidance("mapping_prepare")
+    : screen === "prepare" ? text(captureRunning ? "preparing_title" : "prepare_title")
     : screen === "active" ? text("active_title")
     : exploring ? text(completePoints.length >= MINIMUM_FIT_POINTS ? "explore_title" : "link_title")
     : pending ? text(pending.panorama && pending.world ? "confirm_pair" : pending.panorama ? "choose_plan" : pending.world ? "choose_panorama" : "choose_either", { number: pointNumber })
@@ -579,7 +611,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const reasons = quality?.reasons ?? [];
   const degrees = (radians: number) => (radians * 180 / Math.PI).toLocaleString(locale, { maximumFractionDigits: 2 });
   const incomplete = navigationPoints.some((point) => !point.panorama || !point.world);
-  const activationStatus = incomplete ? text("complete_or_remove") : calculating ? text("preview_pending_changes") : reasons.length ? reasons.map((reason) => t(`ext.cameras.panorama.reason_${reason}`, {}, text("diagnostic_unknown"))).join(" ") : dirty ? text("save_and_accept_help") : canActivate ? text("ready_to_activate") : text("preview_unavailable");
+  const activationStatus = incomplete ? text("complete_or_remove") : calculating ? text("preview_pending_changes") : reasons.length ? reasons.map((reason) => t(`ext.cameras.panorama.reason_${reason}`, {}, text("diagnostic_unknown"))).join(" ") : dirty ? text("save_and_accept_help") : canActivate ? guidance("mapping_check") : text("preview_unavailable");
   const diagnostics = screen !== "prepare" && !job?.active && (reasons.length || quality?.warnings?.length) ? <section className="cameraPanoramaDiagnostics" aria-label={text("diagnostic_title")}>
     {reasons.length ? <ul>{reasons.map((reason) => <li key={reason}>{t(`ext.cameras.panorama.reason_${reason}`, {}, text("diagnostic_unknown"))}</li>)}</ul> : <p>{text("approximate_fit")}</p>}
     {quality?.point_errors?.some((entry) => pointError(entry.id)) ? <details><summary>{text("diagnostic_title")}</summary><ul className="cameraPanoramaResiduals">{quality.point_errors.filter((entry) => pointError(entry.id)).map((entry) => {
@@ -591,6 +623,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   async function activateMapping(): Promise<void> {
     if (incomplete) return;
     if (dirty && !await savePoints(completePoints)) return;
+    if (!jobRef.current?.permissions?.can_activate) return;
     await operate("activating", async () => {
       const activated = await mutate("activate");
       setContext((value) => value ? { ...value, previous: value.active, active: { job_id: activated.id, revision: activated.revision } } : value);
@@ -598,18 +631,38 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     });
   }
 
+  const canContinue = (current: CameraPanoramaJob) => matchesActiveMapping(
+    current, context?.active, compositionId ?? context?.composition_id, element.id, cameraId, guidedSource || sourceId,
+  );
+  const offerNotification = onMappingConfirmed && job && !outdated && !dirty && previewCurrent && canContinue(job);
+
+  async function configureNotification(): Promise<void> {
+    if (!offerNotification || !onMappingConfirmed || !job) return;
+    await operate("loading", async () => {
+      const current = await fetchCameraPanoramaJob(cameraId, job.id);
+      if (!canContinue(current)) throw new CameraPanoramaRequestError("active_changed", "", 409);
+      await onMappingConfirmed();
+    });
+  }
+
   const footer = screen !== "prepare" ? <div className="cameraPanoramaFooter">
     {!job?.active ? <>
       <p id="panorama-activation-status" className="cameraPanoramaActivationStatus" role="status">{activationStatus}</p>
-      <button className="primaryButton" aria-describedby="panorama-activation-status" disabled={incomplete || calculating || !projector || Boolean(loading || busy || recoveryDraft)} onClick={() => void activateMapping()}>{text("activate")}</button>
-    </> : <><button className="chipButton" disabled={Boolean(busy)} onClick={() => void beginMapping(true)}>{text("edit_points")}</button><button className="primaryButton" onClick={close}>{text("return_camera_options")}</button></>}
+      <button className="primaryButton" aria-describedby="panorama-activation-status" disabled={incomplete || calculating || !projector || (!dirty && !canActivate) || Boolean(loading || busy || recoveryDraft)} onClick={() => void activateMapping()}>{text("activate")}</button>
+    </> : <>
+      <button className="chipButton" disabled={Boolean(busy)} onClick={() => void beginMapping(true)}>{onMappingConfirmed ? guidance("mapping_correct") : text("edit_points")}</button>
+      <button className={offerNotification ? "chipButton" : "primaryButton"} onClick={close}>{text("return_camera_options")}</button>
+      {offerNotification ? <button className="primaryButton" disabled={Boolean(busy || loading || recoveryDraft)} onClick={() => void configureNotification()}>{guidance("mapping_configure_notification")}</button> : null}
+    </>}
   </div> : null;
 
-  return <SubModal open={open} onClose={close} title={text("title", { camera: element.name || cameraId })} panelStyle={{ width: "min(1240px, calc(100vw - 24px))", maxHeight: "calc(100dvh - 24px)" }} bodyStyle={{ overflow: "hidden", display: "flex", minHeight: 0 }}>
+  const progress = { count: completePoints.length, total: MINIMUM_FIT_POINTS };
+  const captureProgress = { captured: (job?.progress?.captured ?? 0).toLocaleString(locale), total: (job?.progress?.total ?? 0).toLocaleString(locale) };
+  return <SubModal open={open} onClose={close} closeLabel={t("core.actions.close")} title={text("title", { camera: element.name || cameraId })} panelStyle={{ width: "min(1240px, calc(100vw - 24px))", maxHeight: "calc(100dvh - 24px)" }} bodyStyle={{ overflow: "hidden", display: "flex", minHeight: 0 }}>
     <style>{cameraPanoramaStyles}</style>
     <div className="cameraPanoramaMapping" style={{ minHeight: 0, flex: 1, gap: 0 }} ref={bodyRef} data-testid="camera-panorama-mapping" onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
       <div className="cameraPanoramaInstruction">
-        <div>{screen === "mapping" ? <p className="cameraPanoramaSaved">{text("fit_progress", { count: completePoints.length, total: MINIMUM_FIT_POINTS })}</p> : null}<h2>{instruction}</h2><p className="cardMeta">{screen === "prepare" ? text(captureRunning ? "prepare_help" : "saved_panorama_visual_help") : screen === "active" ? text("active_help") : null}</p></div>
+        <div>{screen === "mapping" ? <p className="cameraPanoramaSaved">{progress.count === 1 ? guidance("mapping_fit_one", progress) : text("fit_progress", progress)}</p> : null}<h2>{instruction}</h2><p className="cardMeta">{preparingReference ? guidance("mapping_prepare_help") : screen === "prepare" ? text(captureRunning ? "prepare_help" : "saved_panorama_visual_help") : screen === "active" ? text("active_help") : null}</p></div>
         <span className="cameraPanoramaSaved" role="status" aria-live="polite">{loading ? text("loading") : busy ? text(busy) : unsavedPoints ? text("save_pending") : changedDrafts.length ? text(browserDraftSaved ? "pair_draft" : "pair_unsaved") : job && !job.active ? text("draft_saved") : ""}</span>
       </div>
       {screen !== "prepare" && !job?.active ? <nav aria-label={text("point_navigation")} className="cameraPanoramaPointNavigation">
@@ -653,32 +706,38 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
       {job?.stop_confirmed === false ? <div className="cameraPanoramaError" role="alert">{text("stop_unconfirmed")}</div> : null}
       {notice && notice !== "place_saved" ? <p className="cardMeta" role="status" aria-live="polite">{text(notice)}</p> : null}
       {loading ? <div className="cameraPanoramaEmpty"><span>{text("loading")}</span></div> : screen === "prepare" ? <>
-        {captureRunning ? <section className="card"><div className="cardBody cameraPanoramaMapping"><strong>{text(job?.state === "processing" ? "processing" : "capture_progress", { captured: job?.progress.captured ?? 0, total: job?.progress.total ?? 0 })}</strong><progress className="cameraPanoramaProgress" max={job?.progress.total || 1} value={job?.state === "processing" ? undefined : job?.progress.captured ?? 0} /><p className="cardMeta">{text("capture_background")}</p><button className="chipButton" disabled={Boolean(busy)} onClick={() => void operate("cancelling", async () => { await mutate("cancel"); })}>{text("stop_capture")}</button></div></section> : <section className="card"><div className="cardBody cameraPanoramaMapping">
+        {captureRunning ? <section className="card"><div className="cardBody cameraPanoramaMapping"><strong>{job?.state === "processing" ? text("processing") : job?.progress.total === 1 ? guidance("mapping_single_capture", captureProgress) : text("capture_progress", captureProgress)}</strong><progress className="cameraPanoramaProgress" max={job?.progress.total || 1} value={job?.state === "processing" ? undefined : job?.progress.captured ?? 0} /><p className="cardMeta">{text("capture_background")}</p><button className="chipButton" disabled={Boolean(busy)} onClick={() => void operate("cancelling", async () => { await mutate("cancel"); })}>{text("stop_capture")}</button></div></section> : <section className="card"><div className="cardBody cameraPanoramaMapping">
           {(context?.sources.length ?? 0) > 1 ? <label className="label">{text("source")}<select className="input" value={sourceId} onChange={(event) => setSourceId(event.target.value)}>{context?.sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}</select></label> : null}
           {availableSource?.panorama?.compatible ? <button className="primaryButton" disabled={Boolean(busy || recoveryDraft)} onClick={() => void beginMapping()}>{text("continue_calibration")}</button> : availableSource ? <>
             {availableSource.panorama ? <p role="status">{text("source_geometry_unavailable")}</p> : null}
-            {!availableSource.panorama ? <p role="status">{text(sourceStatus)}</p> : null}
-            <button className="primaryButton" disabled={Boolean(busy)} onClick={() => onOpenSettings(sourceId)}>{text("prepare_in_camera")}</button>
-          </> : <p role="status">{text("error_video_source_required")}</p>}
-          {job?.points.length ? <details><summary>{text("preserved_points", { count: job.points.length })}</summary>
+            {!availableSource.panorama ? <p role="status">{preparingReference && sourceStatus === "source_panorama_missing" ? guidance("mapping_reference_missing") : text(sourceStatus)}</p> : null}
+            <button className="primaryButton" disabled={Boolean(busy)} onClick={() => onOpenSettings(sourceId)}>{preparingReference ? guidance("mapping_prepare") : text("prepare_in_camera")}</button>
+          </> : <p role="status">{text("blocker_video_source_required")}</p>}
+          {job?.points.length ? <details><summary>{job.points.length === 1 ? guidance("mapping_preserved_point", { count: 1 }) : text("preserved_points", { count: job.points.length.toLocaleString(locale) })}</summary>
             <p className="cardMeta">{text("preserved_points_help")}</p>
             <ol>{job.points.map((point, index) => <li key={point.id}>
-              {index + 1} · {text("point_fit")} · {text("panorama")} ({point.panorama.x.toFixed(3)}, {point.panorama.y.toFixed(3)}) · {text("composition")} ({point.world.x.toFixed(3)}, {point.world.z.toFixed(3)})
+              {index + 1} · {text("point_fit")} · {imageLabel} ({coordinate(point.panorama.x)}, {coordinate(point.panorama.y)}) · {planLabel} ({coordinate(point.world.x)}, {coordinate(point.world.z)})
             </li>)}</ol>
           </details> : null}
         </div></section>}
       </> : <>
         <div className="cameraPanoramaExploration" aria-label={text("check_stage")}>
-          <p>{text(pending ? "adjust_help" : job?.active ? "active_explore_help" : navigationPoints.length ? "explore_help" : "start_help")}</p>
+          <p>{pending
+            ? pending.panorama && pending.world ? text("adjust_help")
+              : guidance(pending.panorama ? "mapping_mark_plan" : pending.world ? "mapping_mark_image" : "mapping_mark_example")
+            : job?.active ? text("active_explore_help")
+            : completePoints.length < MINIMUM_FIT_POINTS ? guidance("mapping_spread") : text("explore_help")}</p>
+          {job?.active && job.solution?.type === "panorama_image_plane_v1" && !supportsLiveMapping(job)
+            ? <p role="status">{guidance("static_movable_help")}</p> : null}
         </div>
         <div className="cameraPanoramaViewSwitch" role="group" aria-label={text("check_stage")}>
-          <button type="button" className="chipButton" aria-pressed={mobileView === "image"} onClick={() => setMobileView("image")}>{text("panorama")}</button>
-          <button type="button" className="chipButton" aria-pressed={mobileView === "plan"} onClick={() => setMobileView("plan")}>{text("composition")}</button>
+          <button type="button" className="chipButton" aria-pressed={mobileView === "image"} onClick={() => setMobileView("image")}>{imageLabel}</button>
+          <button type="button" className="chipButton" aria-pressed={mobileView === "plan"} onClick={() => setMobileView("plan")}>{planLabel}</button>
           {selectedPointId && <span className="cardMeta">{text("edit_place", { number: pointNumber })}</span>}
         </div>
         <div className={`cameraPanoramaViews mobile-${mobileView} ${calculating ? "isCalculating" : ""}`}>
           <section className={`cameraPanoramaView ${pending && !pending.panorama ? "isAwaiting" : ""}`} aria-labelledby="panorama-image-title">
-            <div className="cameraPanoramaViewHeader"><h3 id="panorama-image-title">{text("panorama")}</h3><div className="cameraPanoramaActions"><button className="iconButton" aria-label={text("image_zoom_out")} disabled={imageZoom <= 0.5} onClick={() => changeImageZoom(imageZoom / 1.25)}><i className="fa-solid fa-minus" aria-hidden="true" /></button><span className="cardMeta">{Math.round(imageZoom * 100)}%</span><button className="iconButton" aria-label={text("image_zoom_in")} disabled={imageZoom >= 16} onClick={() => changeImageZoom(imageZoom * 1.25)}><i className="fa-solid fa-plus" aria-hidden="true" /></button><button className="iconButton" aria-label={t("ext.cameras.source_panorama.fit_view")} onClick={() => panoramaNavigation.current?.fit()}><i className="fa-solid fa-expand" aria-hidden="true" /></button><button className="iconButton" aria-label={text("center_image_target")} title={text("center_image_target")} disabled={!projector || !pinnedImage} onClick={() => { if (pinnedImage) centerPanoramaAt(pinnedImage); }}><i className="fa-solid fa-crosshairs" aria-hidden="true" /></button></div></div>
+            <div className="cameraPanoramaViewHeader"><h3 id="panorama-image-title">{imageLabel}</h3><div className="cameraPanoramaActions"><button className="iconButton" aria-label={text("image_zoom_out")} disabled={imageZoom <= 0.5} onClick={() => changeImageZoom(imageZoom / 1.25)}><i className="fa-solid fa-minus" aria-hidden="true" /></button><span className="cardMeta">{Math.round(imageZoom * 100)}%</span><button className="iconButton" aria-label={text("image_zoom_in")} disabled={imageZoom >= 16} onClick={() => changeImageZoom(imageZoom * 1.25)}><i className="fa-solid fa-plus" aria-hidden="true" /></button><button className="iconButton" aria-label={t("ext.cameras.source_panorama.fit_view")} onClick={() => panoramaNavigation.current?.fit()}><i className="fa-solid fa-expand" aria-hidden="true" /></button><button className="iconButton" aria-label={text("center_image_target")} title={text("center_image_target")} disabled={!projector || !pinnedImage} onClick={() => { if (pinnedImage) centerPanoramaAt(pinnedImage); }}><i className="fa-solid fa-crosshairs" aria-hidden="true" /></button></div></div>
             {job?.panorama_url && imageLoadedUrl !== job.panorama_url ? <p className="cardMeta" role="status">{text("loading_image")}</p> : null}
             <host.ui.NavigableViewport className="cameraPanoramaViewport" viewportRef={panoramaViewportRef}
               contentSize={imageSize} contentKey={job?.panorama_url ?? undefined} initialBounds={initialImageBounds} controllerRef={panoramaNavigation}
@@ -698,7 +757,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
             </host.ui.NavigableViewport>
           </section>
           <section className={`cameraPanoramaView ${pending && !pending.world ? "isAwaiting" : ""}`} aria-labelledby="panorama-plan-title">
-            <div className="cameraPanoramaViewHeader"><h3 id="panorama-plan-title">{text("composition")}</h3><div className="cameraPanoramaActions"><button className="iconButton" aria-label={text("rotate_plan")} onClick={() => { setPlanRotation((value) => ((value + 90) % 360) as 0 | 90 | 180 | 270); }}><i className="fa-solid fa-rotate-right" aria-hidden="true" /></button><button className="chipButton" onClick={() => { setPlanPreviewCenter(null); setPlanFit((value) => value === "content" ? "camera" : "content"); }}>{text(planFit === "content" ? "focus_camera" : "whole_plan")}</button><button className="iconButton" aria-label={text("center_plan_target")} title={text("center_plan_target")} disabled={!projector || !pinnedWorld} onClick={() => { if (pinnedWorld) viewportRef.current?.centerOn?.(pinnedWorld); }}><i className="fa-solid fa-crosshairs" aria-hidden="true" /></button></div></div>
+            <div className="cameraPanoramaViewHeader"><h3 id="panorama-plan-title">{planLabel}</h3><div className="cameraPanoramaActions"><button className="iconButton" aria-label={text("rotate_plan")} onClick={() => { setPlanRotation((value) => ((value + 90) % 360) as 0 | 90 | 180 | 270); }}><i className="fa-solid fa-rotate-right" aria-hidden="true" /></button><button className="chipButton" onClick={() => { setPlanPreviewCenter(null); setPlanFit((value) => value === "content" ? "camera" : "content"); }}>{text(planFit === "content" ? "focus_camera" : "whole_plan")}</button><button className="iconButton" aria-label={text("center_plan_target")} title={text("center_plan_target")} disabled={!projector || !pinnedWorld} onClick={() => { if (pinnedWorld) viewportRef.current?.centerOn?.(pinnedWorld); }}><i className="fa-solid fa-crosshairs" aria-hidden="true" /></button></div></div>
             <div className="cameraPanoramaViewport" tabIndex={0} role="group" aria-label={text(consulting ? "plan_inspect_keyboard" : "plan_keyboard")} onKeyDown={onPlanKey} onPointerDownCapture={() => previewAt(null)} onWheelCapture={() => previewAt(null)} onPointerLeave={(event) => { if (event.pointerType !== "touch" || !exploring) previewAt(null); }} onBlur={() => previewAt(null)}><host.ui.Viewport2DReplica initialFit={!planPreviewCenter && planFit === "content" ? "content" : undefined} initialCenter={planPreviewCenter ?? (planFit === "camera" ? { x: element.position.x, z: element.position.z } : undefined)} initialSpan={planPreviewCenter ? initialControlBounds?.span ?? 24 : planFit === "camera" ? 24 : undefined} minScale={4} interactionMode="navigate" displayRotationDegrees={planRotation} session={session} style={{ width: "100%", height: "100%" }} /><span key={`plan-probe-${probePulse}`} data-testid="plan-probe" className={`cameraPanoramaGhost ${probePulse ? "hasPulse" : ""}`} aria-hidden="true" style={{ display: planProbe && projector ? "block" : "none", left: planProbe?.x, top: planProbe?.y }} /></div>
           </section>
         </div>

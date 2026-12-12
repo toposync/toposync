@@ -11,31 +11,20 @@ from toposync.runtime.event_bus import EventBus
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry
 from toposync.runtime.services import ServiceRegistry
 
-from .api.models import (
-    StreamingExtensionSettings,
-    list_engine_paths_for_host,
-    list_path_read_auth_for_host,
-    normalize_server_id,
-)
+from .api.models import normalize_server_id
 from .api.routes import (
     create_streaming_router,
     ensure_streaming_settings_defaults,
     reconcile_streaming_publications_for_app,
 )
-from .pipelines import StreamingRuntimeBindings, register_streaming_pipeline_operators, set_streaming_runtime_bindings
-from .streaming.camera_ingest import (
-    CameraIngestDefinition,
-    build_camera_ingest_definitions,
-    build_camera_ingest_path_auth,
-    build_camera_ingest_path_configs,
-)
+from .pipelines import register_streaming_pipeline_operators
+from .streaming.application import StreamingApplication, application_for
 from .streaming.distributed_sync import DistributedSettingsSync
 from .streaming.engine_manager import MediaMtxEngineManager
 from .streaming.go2rtc_manager import Go2RtcSidecarManager
 from .streaming.ingest_auth import CameraIngestCredentialStore
-from .streaming.ingest_resolver import CameraIngestResolver
+from .streaming.ingest_resolver import CameraIngestResolver, configured_ingest_blocker
 from .streaming.jsmpeg_manager import JsmpegSessionManager
-from .streaming.mediamtx_config import MediaMTXPathAuth
 from .streaming.playback_events import PlaybackEventStore
 from .streaming.publisher_manager import PublisherManager
 from .streaming.runtime_state import TransmissionRuntimeState
@@ -72,6 +61,7 @@ class StreamingExtension(BaseExtension):
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
         app.include_router(create_streaming_router())
 
+        runtime_state = None
         config_store = getattr(app.state, "config_store", None)
         if isinstance(config_store, ConfigStore):
             server_id = _resolve_streaming_server_id()
@@ -81,21 +71,22 @@ class StreamingExtension(BaseExtension):
                     "Streaming extension is running on processing role with server_id='local'. "
                     "Set TOPOSYNC_PROCESSING_SERVER_ID to enable distributed host routing."
                 )
-            current = await ensure_streaming_settings_defaults(config_store)
-            settings = StreamingExtensionSettings.model_validate(current)
+            await ensure_streaming_settings_defaults(config_store)
 
             engine_manager = MediaMtxEngineManager(data_dir=config_store.paths.data_dir)
+            register_extension_shutdown_callback(app, engine_manager.stop)
             mse_sidecar_manager = Go2RtcSidecarManager(data_dir=config_store.paths.data_dir)
+            register_extension_shutdown_callback(app, mse_sidecar_manager.stop)
             ingest_credential_store = CameraIngestCredentialStore(data_dir=config_store.paths.data_dir)
             runtime_state = TransmissionRuntimeState()
-            jsmpeg_session_manager = JsmpegSessionManager(
-                data_dir=config_store.paths.data_dir,
-                runtime_state=runtime_state,
-                logger=logger,
-            )
             playback_event_store = PlaybackEventStore(retention_seconds=900.0, max_events=500)
             publisher_manager = PublisherManager(data_dir=config_store.paths.data_dir, logger=logger, host_id=server_id)
+            app.state.streaming_engine_manager = engine_manager
+            app.state.streaming_ingest_credential_store = ingest_credential_store
+            application = application_for(app)
+            register_extension_shutdown_callback(app, application.close)
             writer_bridge = StreamWriterBridge(
+                application=application,
                 config_store=config_store,
                 engine_manager=engine_manager,
                 runtime_state=runtime_state,
@@ -104,10 +95,15 @@ class StreamingExtension(BaseExtension):
                 host_server_id=server_id,
                 services=services,
             )
+            register_extension_shutdown_callback(app, writer_bridge.stop)
+            jsmpeg_session_manager = JsmpegSessionManager(
+                data_dir=config_store.paths.data_dir,
+                runtime_state=runtime_state,
+                logger=logger,
+            )
+            register_extension_shutdown_callback(app, jsmpeg_session_manager.stop_all)
 
-            app.state.streaming_engine_manager = engine_manager
             app.state.streaming_mse_sidecar_manager = mse_sidecar_manager
-            app.state.streaming_ingest_credential_store = ingest_credential_store
             app.state.streaming_runtime_state = runtime_state
             app.state.streaming_jsmpeg_session_manager = jsmpeg_session_manager
             app.state.streaming_playback_event_store = playback_event_store
@@ -115,22 +111,22 @@ class StreamingExtension(BaseExtension):
             app.state.streaming_writer_bridge = writer_bridge
             app.state.streaming_settings_sync = None
 
-            set_streaming_runtime_bindings(StreamingRuntimeBindings(runtime_state=runtime_state))
-
             distributed_sync = _build_distributed_settings_sync(
                 config_store=config_store,
-                engine_manager=engine_manager,
+                application=application,
                 logger=logger,
                 server_id=server_id,
             )
             if distributed_sync is not None and distributed_sync.enabled:
+                register_extension_shutdown_callback(app, distributed_sync.stop)
                 app.state.streaming_settings_sync = distributed_sync
                 try:
                     await distributed_sync.sync_once()
-                    synced = await ensure_streaming_settings_defaults(config_store)
-                    settings = StreamingExtensionSettings.model_validate(synced)
-                except Exception:
-                    logger.warning("Streaming distributed settings sync failed on startup.", exc_info=True)
+                except Exception as exc:
+                    logger.warning("Streaming settings sync failed on startup. error_class=%s", type(exc).__name__)
+                    await application.apply()
+            else:
+                await application.apply()
 
             await writer_bridge.start()
 
@@ -144,6 +140,7 @@ class StreamingExtension(BaseExtension):
                 if not cid:
                     return None
                 resolver = CameraIngestResolver(
+                    application=application,
                     config_store=config_store,
                     engine_manager=engine_manager,
                     credential_store=ingest_credential_store,
@@ -178,61 +175,26 @@ class StreamingExtension(BaseExtension):
                     quality_profile_id=quality_profile_id,
                 )
 
+            services.register("streaming.ingest.config_blocker", configured_ingest_blocker)
             services.register("streaming.ingest.resolve_camera_source", _resolve_camera_ingest_source)
             services.register("streaming.ingest.resolve_rtsp_url", _resolve_camera_ingest_rtsp_url)
             services.register("streaming.demand.snapshot", _streaming_demand_snapshot)
 
-            try:
-                app_settings = await config_store.get_settings()
-                camera_ingest_by_id = build_camera_ingest_definitions(
-                    app_settings=app_settings,
-                    ingest_settings=settings.camera_ingest,
-                    host_server_id=server_id,
-                )
-                camera_ingest_paths = [item.path_slug for item in camera_ingest_by_id.values()]
-                await engine_manager.ensure_running(
-                    settings.engine,
-                    engine_paths=list_engine_paths_for_host(settings, host_server_id=server_id) + camera_ingest_paths,
-                    path_auth=_path_auth_with_camera_ingest(
-                        settings=settings,
-                        host_server_id=server_id,
-                        camera_ingest_by_id=camera_ingest_by_id,
-                        credential_store=ingest_credential_store,
-                    ),
-                    path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-                )
-            except Exception:
-                logger.warning("Streaming engine failed to apply settings during extension setup.", exc_info=True)
-
             if distributed_sync is not None and distributed_sync.enabled:
                 await distributed_sync.start()
-
-            async def _shutdown_streaming() -> None:
-                set_streaming_runtime_bindings(None)
-                sync_manager = getattr(app.state, "streaming_settings_sync", None)
-                if isinstance(sync_manager, DistributedSettingsSync):
-                    await sync_manager.stop()
-                await jsmpeg_session_manager.stop_all()
-                await writer_bridge.stop()
-                await mse_sidecar_manager.stop()
-                await engine_manager.stop()
-
-            register_extension_shutdown_callback(app, _shutdown_streaming)
-        else:
-            set_streaming_runtime_bindings(None)
 
         async def _reconcile_after_pipeline_change(_payload: object, _context: dict[str, object]) -> None:
             try:
                 await reconcile_streaming_publications_for_app(app)
-            except Exception:
-                logger.warning("Streaming publication reconciliation after pipeline change failed.", exc_info=True)
+            except Exception as exc:
+                logger.warning("Streaming publication reconciliation failed. error_class=%s", type(exc).__name__)
 
         bus.on("core.pipeline.saved", _reconcile_after_pipeline_change, priority=0)
         bus.on("core.pipeline.deleted", _reconcile_after_pipeline_change, priority=0)
 
         registry = getattr(app.state, "pipeline_operator_registry", None)
         if isinstance(registry, OperatorRegistry):
-            register_streaming_pipeline_operators(registry)
+            register_streaming_pipeline_operators(registry, runtime_state=runtime_state)
 
 
 def _resolve_streaming_server_id() -> str:
@@ -245,31 +207,10 @@ def _resolve_streaming_server_id() -> str:
     return "local"
 
 
-def _path_auth_with_camera_ingest(
-    *,
-    settings: StreamingExtensionSettings,
-    host_server_id: str,
-    camera_ingest_by_id: dict[str, CameraIngestDefinition],
-    credential_store: CameraIngestCredentialStore,
-) -> dict[str, tuple[str, str] | MediaMTXPathAuth]:
-    path_auth: dict[str, tuple[str, str] | MediaMTXPathAuth] = dict(
-        list_path_read_auth_for_host(settings, host_server_id=host_server_id)
-    )
-    if camera_ingest_by_id:
-        path_auth.update(
-            build_camera_ingest_path_auth(
-                camera_ingest_by_id,
-                credentials=credential_store.load_or_create(),
-                ingest_settings=settings.camera_ingest,
-            )
-        )
-    return path_auth
-
-
 def _build_distributed_settings_sync(
     *,
     config_store: ConfigStore,
-    engine_manager: MediaMtxEngineManager,
+    application: StreamingApplication,
     logger: logging.Logger,
     server_id: str,
 ) -> DistributedSettingsSync | None:
@@ -289,7 +230,7 @@ def _build_distributed_settings_sync(
 
     return DistributedSettingsSync(
         config_store=config_store,
-        engine_manager=engine_manager,
+        application=application,
         logger=logger,
         host_server_id=server_id,
         core_base_url=core_url,

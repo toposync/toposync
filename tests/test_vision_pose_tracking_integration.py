@@ -134,6 +134,29 @@ def test_pose_tracks_original_detection_index_through_sort_crossing_and_subject_
         assert all("actor_subject_id" not in item for item in source.payload["vision"]["poses"])
 
 
+@pytest.mark.parametrize("conflict", ["tracking_id", "actor_subject_id", "metadata"])
+def test_detection_index_cannot_overwrite_contradictory_pose_identity(conflict):
+    tracker = runtime()  # ByteWorld assigns the real tracklet and event identifiers.
+    items = [detection("one", (.1, .1, .3, .9)), detection("two", (.6, .1, .8, .9))]
+    opened = process(tracker, packet(items, poses=[pose_for(item, i) for i, item in enumerate(items)]))
+    actors = {p.payload["vision"]["poses"][0]["metadata"]["fixture_identity"]: p.payload for p in opened}
+    poses = [pose_for(item, i) for i, item in enumerate(items)]
+    for pose, key in zip(poses, ("one", "two"), strict=True):
+        pose["tracking_id"] = actors[key]["tracklet_id"]
+        pose["actor_subject_id"] = actors[key]["subject"]["id"]
+        pose["metadata"]["actor_subject_id"] = pose["actor_subject_id"]
+    if conflict == "metadata":
+        poses[0]["metadata"]["actor_subject_id"] = poses[1]["actor_subject_id"]
+    else:
+        poses[0][conflict] = poses[1][conflict]
+
+    outputs = process(tracker, packet(items, poses=poses, ts=1.1))
+    by_actor = {p.payload["subject"]["id"]: p.payload["vision"]["poses"] for p in outputs}
+    assert by_actor[actors["one"]["subject"]["id"]] == []
+    surviving, = by_actor[actors["two"]["subject"]["id"]]
+    assert surviving["metadata"]["fixture_identity"] == "two"
+
+
 def test_two_cameras_with_same_tracker_id_have_isolated_pose_and_close():
     backend = MeasuredTracker()
     operator = runtime(backend)

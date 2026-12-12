@@ -1,3 +1,4 @@
+import { StreamingSetupNotice } from "./StreamingSetupNotice";
 import { StreamingAvailabilityBoundary } from "./StreamingAvailability";
 import { playbackEndpointIdentity } from './playbackEndpointIdentity';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1002,14 +1003,14 @@ async function collectWebRtcStats(peerConnection: RTCPeerConnection): Promise<We
 function formatRuntimeAge(seconds: number | null | undefined): string {
   if (!Number.isFinite(seconds ?? NaN)) return "-";
   const value = Math.max(0, Number(seconds));
-  if (value < 10) return `${value.toFixed(1)}s`;
-  return `${Math.round(value)}s`;
+  const decimals = value < 10 ? 1 : 0;
+  return `${value.toLocaleString(i18n.getLocale(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals })} s`;
 }
 
 function formatLastLiveTime(unixSeconds: number | null | undefined): string {
   if (!Number.isFinite(unixSeconds ?? NaN) || !unixSeconds) return "";
   try {
-    return new Date(Number(unixSeconds) * 1000).toLocaleTimeString([], {
+    return new Date(Number(unixSeconds) * 1000).toLocaleTimeString(i18n.getLocale(), {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -1022,7 +1023,7 @@ function formatLastLiveTime(unixSeconds: number | null | undefined): string {
 function formatUnixDateTime(unixSeconds: number | null | undefined): string {
   if (!Number.isFinite(unixSeconds ?? NaN) || !unixSeconds) return "-";
   try {
-    return new Date(Number(unixSeconds) * 1000).toLocaleString([], {
+    return new Date(Number(unixSeconds) * 1000).toLocaleString(i18n.getLocale(), {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -1036,14 +1037,14 @@ function formatUnixDateTime(unixSeconds: number | null | undefined): string {
 }
 
 function formatTechnicalBoolean(value: boolean | null | undefined): string {
-  if (value === true) return "yes";
-  if (value === false) return "no";
+  if (value === true) return i18n.t("core.ui.streams.advanced.yes");
+  if (value === false) return i18n.t("core.ui.streams.advanced.no");
   return "-";
 }
 
 function formatTechnicalNumber(value: number | null | undefined, suffix = "", maximumFractionDigits = 1): string {
   if (!Number.isFinite(value ?? NaN)) return "-";
-  return `${Number(value).toLocaleString([], { maximumFractionDigits })}${suffix}`;
+  return `${Number(value).toLocaleString(i18n.getLocale(), { maximumFractionDigits })}${suffix}`;
 }
 
 function formatResolution(resolution: { width?: number; height?: number } | null | undefined): string {
@@ -3655,6 +3656,8 @@ export function StreamTilePlayer({
     webrtcOutputId,
   ]);
 
+  const warmingOfflineSource = runtimeHealth?.summary_status === "warming" && runtimeHealth.status === "offline"
+    && !runtimeHealth.demand_idle && !runtimeHealth.event_gated_idle;
   const playbackStatusLabel = useMemo(() => {
     const onlineLabel = t("core.ui.streams.status.online", {}, "online");
     const waitingLabel = t("core.ui.streams.status.waiting", {}, "waiting");
@@ -3680,6 +3683,7 @@ export function StreamTilePlayer({
           ? t("core.ui.streams.transport.hls", {}, "HLS")
           : onlineLabel;
 
+    if (warmingOfflineSource && status !== "error" && status !== "unsupported") return runtimeSummaryStatusLabel("warming", t);
     const healthLabel = runtimeStatusLabel(runtimeHealth?.status, t, Boolean(runtimeHealth?.event_gated_idle), Boolean(runtimeHealth?.demand_idle));
     if (status === "playing") {
       return healthLabel ?? (transport === "none" ? onlineLabel : transportLabel);
@@ -3690,16 +3694,16 @@ export function StreamTilePlayer({
       { status: statusLabel, transport: transportLabel },
       `${statusLabel} (${transportLabel})`,
     );
-  }, [runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status, t, transport]);
+  }, [warmingOfflineSource, runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status, t, transport]);
 
   const playbackDotStatus = useMemo<TilePlaybackStatus>(() => {
     if (status === "error" || status === "unsupported") return "error";
-    if (runtimeHealth?.demand_idle) return "loading";
+    if (warmingOfflineSource || runtimeHealth?.demand_idle) return "loading";
     if (runtimeHealth?.event_gated_idle) return "loading";
     if (runtimeHealth?.status === "stale" || runtimeHealth?.status === "offline") return "error";
     if (runtimeHealth?.status === "degraded") return "loading";
     return status;
-  }, [runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status]);
+  }, [warmingOfflineSource, runtimeHealth?.demand_idle, runtimeHealth?.event_gated_idle, runtimeHealth?.status, status]);
 
   const toggleFullscreen = async () => {
     const el = frameRef.current;
@@ -4003,13 +4007,14 @@ function AvailableStreamsDashboard({
   }, [transportPreferenceByTransmissionId]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    // A camera-specific preview must not overwrite dashboard preferences.
+    if (sourceId || typeof window === "undefined") return;
     try {
       localStorage.setItem(LIVE_VARIANT_OVERRIDE_STORAGE_KEY, JSON.stringify(variantOverrideByLiveViewId));
     } catch {
       // ignore
     }
-  }, [variantOverrideByLiveViewId]);
+  }, [sourceId, variantOverrideByLiveViewId]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -4334,6 +4339,7 @@ function AvailableStreamsDashboard({
 
   return (
     <div className={["viewportRoot", "streamsRoot", embedded ? "isEmbedded" : ""].filter(Boolean).join(" ")}>
+      {!embedded && <StreamingSetupNotice />}
       {error ? (
         <div className="main2dCenterHint">
           <div className="card">

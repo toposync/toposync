@@ -45,9 +45,11 @@ versão congelada. Os testes locais não aprovam a cobertura física.
 
 ## Limites congelados
 
-`initial_region`, versão **4**, sem ajustes por câmera. Até 24 fotografias integrais,
-288 MiB de originais, 30 comandos no ledger: até 25 de aquisição (incluindo
-recuperações intermediárias) e 5 reservados ao encerramento. Até 420 s ativos:
+`initial_region`, versão **4**, sem ajustes por câmera. A política atual em
+`COVERAGE_REGION_POLICY` permite até 32 fotografias da varredura, 288 MiB de
+originais e 35 comandos. Até 30 comandos são de aquisição, incluindo recuperações
+intermediárias, e 5 ficam reservados ao encerramento. Os trabalhos históricos
+com 24 fotografias e 30 comandos conservam os limites originais. Até 420 s ativos:
 270 s de aquisição e 150 s reservados ao encerramento. Montagem até 180 s;
 fila até 30 s. Stop é operação de segurança do executor existente; não representa
 uma licença para mais deslocamentos quando o ledger estiver esgotado.
@@ -56,10 +58,24 @@ Metas experimentais: extensão lateral 0,8, semente lateral 0,2 e inferior 0,2
 em unidades da imagem analisada. Não são ângulos nem aceite visual. Pulsos usam
 a velocidade qualificada pelo executor; duração inicial 0,3 s, adaptação existente
 por observação, teto 2 s. Ausência de efeito qualificada admite aumento ×1,5,
-até três ocorrências por visita; avanço confirmado consome orçamento global.
-Uma chamada ao destino salvo por visita, seguida de localização visual; não
-repetir recall para procurar coincidência. Os custos históricos justificam usar
-o orçamento v3, mas não garantem que baste para a nova trajetória.
+até três ocorrências por visita. Avanço confirmado consome orçamento global.
+Com poucos pontos correspondentes ou perda de detalhes entre as vistas, a
+próxima etapa usa o redutor de duração do executor. O mesmo vale para a volta
+a uma referência conectada antes de iniciar outra visita. Na inversão de uma
+correção perto do destino, verificar suporte à velocidade reduzida, parada e
+erro visual final. O limite de aceitação da posição inicial permanece em 3 pixels.
+Cada visita admite um único reposicionamento, seguido de localização visual.
+Para estender a primeira lateral, quando há retorno absoluto e a última foto
+estável da faixa tem posição válida, usar essa posição como referência da
+visita. Preservar o destino de retorno original. Só aproveitar o avanço
+anterior após confirmar a ligação visual e descontar o desvio de uma chegada
+conectada. Se faltar posição válida, partir do centro sem somar o avanço anterior.
+Se faltar ligação, interromper a visita sem repetir o comando.
+
+Após retorno absoluto observado, conferir se a primeira correção fina usa
+o pulso mínimo de 50 ms quando a nova comparação confirma o mesmo desvio
+e a câmera está parada. Conferir a imagem depois do pulso. Uma resposta
+incerta ou um erro acima de 3 pixels impedem confirmar o retorno.
 
 Preservação da primeira ligação recusada: duas matrizes exatas, até 64 MiB
 somadas com cabeçalhos; metadados até 1 MiB. Excesso ou erro de escrita fica

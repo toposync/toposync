@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 import { App } from "../App";
 import {
@@ -18,7 +18,7 @@ function defaultDeviceLabel(): string {
 }
 
 export function AuthGate(): React.ReactElement {
-  const { t } = i18n.useI18n();
+  const { t, locale, setLocale } = i18n.useI18n();
   const [stage, setStage] = useState<AuthStage>("loading");
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState<string>("");
@@ -27,8 +27,8 @@ export function AuthGate(): React.ReactElement {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
 
-  const [setupUsername, setSetupUsername] = useState("owner");
-  const [setupDisplayName, setSetupDisplayName] = useState("Owner");
+  const [setupUsername, setSetupUsername] = useState("");
+  const [setupDisplayName, setSetupDisplayName] = useState("");
   const [setupPassword, setSetupPassword] = useState("");
   const [setupConfirm, setSetupConfirm] = useState("");
   const [setupBusy, setSetupBusy] = useState(false);
@@ -40,9 +40,8 @@ export function AuthGate(): React.ReactElement {
       const next = await getAuthStatus();
       setStatus(next);
       setStage("ready");
-    } catch (err) {
+    } catch {
       setStage("error");
-      setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -54,6 +53,10 @@ export function AuthGate(): React.ReactElement {
     async (ev: React.FormEvent) => {
       ev.preventDefault();
       if (loginBusy) return;
+      if (!loginUsername.trim() || !loginPassword) {
+        setError("core.ui.auth.error.credentials");
+        return;
+      }
       setLoginBusy(true);
       setError("");
       try {
@@ -65,7 +68,8 @@ export function AuthGate(): React.ReactElement {
         setLoginPassword("");
         await loadStatus();
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const invalid = err instanceof Error && "status" in err && err.status === 401;
+        setError(invalid ? "core.ui.auth.error.credentials" : "core.ui.auth.error.login");
       } finally {
         setLoginBusy(false);
       }
@@ -77,8 +81,16 @@ export function AuthGate(): React.ReactElement {
     async (ev: React.FormEvent) => {
       ev.preventDefault();
       if (setupBusy) return;
+      if (Array.from(setupUsername.trim()).length < 3) {
+        setError("core.ui.auth.error.username_length");
+        return;
+      }
+      if (Array.from(setupPassword).length < 8) {
+        setError("core.ui.auth.error.password_length");
+        return;
+      }
       if (setupPassword !== setupConfirm) {
-        setError(t("core.ui.auth.error.password_mismatch"));
+        setError("core.ui.auth.error.password_mismatch");
         return;
       }
       setSetupBusy(true);
@@ -86,7 +98,7 @@ export function AuthGate(): React.ReactElement {
       try {
         await setupOwner({
           username: setupUsername.trim(),
-          display_name: setupDisplayName.trim(),
+          display_name: setupDisplayName.trim() || setupUsername.trim(),
           password: setupPassword,
           device_label: defaultDeviceLabel(),
         });
@@ -94,7 +106,8 @@ export function AuthGate(): React.ReactElement {
         setSetupConfirm("");
         await loadStatus();
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const configured = err instanceof Error && "status" in err && err.status === 409;
+        setError(configured ? "core.ui.auth.error.configured" : "core.ui.auth.error.setup");
       } finally {
         setSetupBusy(false);
       }
@@ -107,16 +120,21 @@ export function AuthGate(): React.ReactElement {
     await loadStatus();
   }, [loadStatus]);
 
-  const title = useMemo(() => {
-    if (status?.requires_setup) return t("core.ui.auth.setup.title");
-    return t("core.ui.auth.login.title");
-  }, [status]);
+  const otherLocale = locale === "en" ? "pt-BR" : "en";
+  const heading = (
+    <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+      <div className="authTitle">Toposync</div>
+      <button type="button" className="chipButton" lang={otherLocale} onClick={() => setLocale(otherLocale)}>
+        {t(otherLocale === "en" ? "core.ui.settings.language.en" : "core.ui.settings.language.pt")}
+      </button>
+    </div>
+  );
 
   if (stage === "loading") {
     return (
       <div className="authRoot">
         <div className="authCard">
-          <div className="authTitle">Toposync</div>
+          {heading}
           <div className="authSubtitle">{t("core.ui.auth.loading_state")}</div>
         </div>
       </div>
@@ -127,9 +145,8 @@ export function AuthGate(): React.ReactElement {
     return (
       <div className="authRoot">
         <div className="authCard">
-          <div className="authTitle">Toposync</div>
+          {heading}
           <div className="authSubtitle">{t("core.ui.auth.backend_unreachable")}</div>
-          {error ? <div className="errorText">{error}</div> : null}
           <button className="primaryButton" type="button" onClick={() => void loadStatus()}>
             {t("core.actions.retry")}
           </button>
@@ -142,25 +159,30 @@ export function AuthGate(): React.ReactElement {
     return (
       <div className="authRoot">
         <div className="authCard">
-          <div className="authTitle">Toposync</div>
+          {heading}
           <div className="authSubtitle">{t("core.ui.auth.missing_status")}</div>
+          <button className="primaryButton" type="button" onClick={() => void loadStatus()}>
+            {t("core.actions.retry")}
+          </button>
         </div>
       </div>
     );
   }
 
   if (status.mode === "bypass" || status.authenticated) {
-    return <App authUser={status.user} authMode={status.mode} onLogout={handleLogout} />;
+    return <App authUser={status.user} authMode={status.mode} editorAccess={status.editor_access} onLogout={handleLogout} />;
   }
 
   return (
     <div className="authRoot">
-      <form className="authCard" onSubmit={status.requires_setup ? onSetup : onLogin}>
-        <div className="authTitle">Toposync</div>
-        <div className="authSubtitle">{title}</div>
+      <form className="authCard" noValidate onSubmit={status.requires_setup ? onSetup : onLogin}>
+        {heading}
+        <div className="authSubtitle">{t(status.requires_setup ? "core.ui.auth.setup.title" : "core.ui.auth.login.title")}</div>
+        {status.requires_setup && status.desktop_channel === "preview" && <p>{t("core.ui.auth.setup.preview")}</p>}
 
         {status.requires_setup ? (
           <>
+            <p className="cardBody">{t("core.ui.auth.setup.help")}</p>
             <label className="authLabel" htmlFor="setupUsername">
               {t("core.ui.auth.field.username")}
             </label>
@@ -170,6 +192,7 @@ export function AuthGate(): React.ReactElement {
               value={setupUsername}
               onChange={(e) => setSetupUsername(e.target.value)}
               autoComplete="username"
+              minLength={3}
               required
             />
 
@@ -249,7 +272,7 @@ export function AuthGate(): React.ReactElement {
           </>
         )}
 
-        {error ? <div className="errorText">{error}</div> : null}
+        {error ? <div className="errorText" role="alert">{t(error)}</div> : null}
       </form>
     </div>
   );

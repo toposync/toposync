@@ -1,23 +1,28 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import type { Notification } from "@toposync/plugin-api";
 import { i18n } from "../../util/i18n";
 import { isAbortError } from "../../util/api";
 import { activityError, activityIdentifier, activityUrl, changeActivity, getActivity, participantEvidence, type ActivityDetail } from "../../util/activity";
 import { ActivitySequence } from "./ActivitySequence";
+import { activityDate, activityMeasure, activityNumber, activitySourceLabel, activityState, type RecordedSource } from "./activityLabels";
 
 type View = { key: string; data: ActivityDetail | null; error: string | null };
 const pageSize = 30;
-const activityStatus = (document?: ActivityDetail["occurrence"]) => document?.status !== "CLOSE" && document?.observation_state === "interrupted" ? "interrupted" : document?.status || "OPEN";
 
 export function ActivitySummary({ notification }: { notification: Notification }) {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   const payload = notification.payload as { data?: { occurrence?: ActivityDetail["occurrence"] } } | undefined;
   const document = payload?.data?.occurrence;
   const count = document?.participants && typeof document.participants === "object" ? Object.keys(document.participants).length : 0;
-  return <span className="notificationCardDesc">{t("activity.card", { count, status: t(`activity.${activityStatus(document)}`) })}</span>;
+  const status = activityState(t, document);
+  return <span className="notificationCardDesc">{count ? t(count === 1 ? "activity.one" : "activity.card", {
+    count: activityNumber(locale, count), status,
+  }) : status}</span>;
 }
 
-export function ActivityView({ notification }: { notification: Notification }) {
+export function ActivityView({ notification, expectPhoto, sources }: {
+  notification: Notification; expectPhoto?: boolean; sources?: RecordedSource[];
+}) {
   const { t, locale } = i18n.useI18n();
   const identifier = activityIdentifier(notification);
   const revision = (notification.payload as { occurrence_revision?: number } | undefined)?.occurrence_revision;
@@ -31,6 +36,7 @@ export function ActivityView({ notification }: { notification: Notification }) {
   const [mutationError, setMutationError] = useState<string | null>(null);
   const mutation = useRef<AbortController | null>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
+  const confirmationId = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);
   const data = view.key === key ? view.data : null;
   const error = view.key === key ? view.error : null;
@@ -94,8 +100,10 @@ export function ActivityView({ notification }: { notification: Notification }) {
       }
     } finally { if (!controller.signal.aborted) { setBusy(false); setConfirmation(null); } }
   };
-  const date = (value: number) => new Date(value * 1000).toLocaleString(locale);
-  const number = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 });
+  const date = (value: number) => activityDate(locale, value);
+  const number = (value: number) => activityNumber(locale, value);
+  const seconds = (value: number) => activityMeasure(t, locale, value, "second");
+  const days = (value: number) => activityMeasure(t, locale, value, "day");
   if (error) return <section className="activityView" aria-label={t("activity.title")}><p role="alert">{t(`activity.${error}`)}</p><button className="chipButton" type="button" onClick={reload}>{t("activity.refresh")}</button></section>;
   if (!data) return <p role="status">{t("activity.loading")}</p>;
   const occurrence = data.occurrence;
@@ -105,52 +113,73 @@ export function ActivityView({ notification }: { notification: Notification }) {
   const start = Math.min(page, Math.max(0, Math.ceil(samples.length / pageSize) - 1)) * pageSize;
   const name = (item: (typeof participants)[number], index: number) => item.identification.status === "recognized" && item.identification.name
     ? item.identification.name : t("activity.anonymous", { number: index + 1 });
-  return <section className="activityView" aria-label={t("activity.title")}>
-    <h3>{t("activity.title")} · {t(`activity.${activityStatus(occurrence)}`)}</h3>
+  const cameras = [...new Set(Object.values(occurrence.evidence).map(sample =>
+    sample.camera_name || sources?.find(source => source.camera_id === sample.camera_id)?.camera_name).filter(Boolean))];
+  return <section className="activityView" lang={locale} aria-label={t("activity.title")} data-occurrence-id={identifier} data-notification-id={notification.id}>
+    <h3>{t("activity.title")} · {activityState(t, occurrence)}</h3>
+    {cameras.length > 0 && <p>{t(cameras.length > 1 ? "activity.camerasList" : "activity.cameraList", {names: cameras.join(", ")})}</p>}
+    {Number.isFinite(occurrence.created_at) && <p>{t("activity.when", { date: date(occurrence.created_at) })}</p>}
     {data.maintenance_error && <p role="alert">{t("activity.maintenance_error")}</p>}
-    <p className="muted">{t("activity.coverage")}</p>
-    <div className="notificationDetailsGrid">
-      <div className="notificationDetailField">{occurrence.duration_seconds === null ? t(occurrence.duration_status === "interrupted" ? "activity.duration_interrupted" : "activity.incomparable") : t("activity.duration", { seconds: number(occurrence.duration_seconds) })}</div>
-      <div className="notificationDetailField">{t("activity.expires", { date: date(occurrence.expires_at) })}</div>
-      <div className="notificationDetailField">{t("activity.revision", { number: occurrence.revision })}</div>
-    </div>
+    {identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""}
+      observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} expectPhoto={expectPhoto}
+      evidence={occurrence.evidence} sources={sources} />}
     {occurrence.coverage.gaps && <p>{t("activity.gap")}</p>}
     {!occurrence.enrichment_allowed && <p>{t("activity.revoked")}</p>}
+    <details open={participants.length > 1 || undefined}><summary>{t("activity.moreDetails")}</summary>
+    <p className="muted">{t("activity.coverage")}</p>
+    <div className="notificationDetailsGrid">
+      <div className="notificationDetailField">{occurrence.duration_seconds === null ? t(occurrence.duration_status === "interrupted" ? "activity.duration_interrupted" : "activity.incomparable")
+        : occurrence.duration_seconds === 0 ? t("activity.singleObservation") : t("activity.duration", { seconds: seconds(occurrence.duration_seconds) })}</div>
+      <div className="notificationDetailField">{t("activity.expires", { date: date(occurrence.expires_at) })}</div>
+      <div className="notificationDetailField">{t("activity.revision", { number: number(occurrence.revision) })}</div>
+    </div>
     <h4>{t("activity.participants")}</h4>
     {!participants.length && <p>{t("activity.empty")}</p>}
     <div className="activityParticipants">{participants.length > 1 && <button type="button" className="notificationDetailField" aria-pressed={selected === "__group__"} onClick={() => setSelected("__group__")}>{t("activity.group")}</button>}{participants.map((item, index) => <button key={item.id} type="button" className="notificationDetailField" aria-pressed={participant?.id === item.id} onClick={() => setSelected(item.id)}>
-      <strong>{name(item, index)}</strong><span>{t(`activity.${item.identification.status === "recognized" ? item.identification.provenance === "human" ? "human" : "automatic" : item.identification.status === "unavailable" ? "identity_unavailable" : item.identification.status}`)}</span>
+      <strong>{name(item, index)}</strong><span>{t(`activity.${item.identification.status === "recognized" ? item.identification.provenance === "human" ? "human" : "automatic" : item.identification.status === "unavailable" ? "identity_unavailable" : item.identification.status}`, {}, t("activity.unknown"))}</span>
     </button>)}</div>
-    {identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""} observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} />}
     <h4>{t("activity.trajectory")}{participant ? ` · ${name(participant, participants.indexOf(participant))}` : ""}</h4>
     {!samples.length ? <p>{t("activity.no_evidence")}</p> : <>
       <ol className="activityObservations" start={start + 1}>{samples.slice(start, start + pageSize).map(([identifier, sample]) => <li key={identifier}>
-        <strong>{t("activity.source", { camera: sample.camera_name || sample.camera_id, source: sample.source_name || sample.source_id })}</strong>
-        <span>{t("activity.observed", { seconds: number(sample.observed_at) })} · {t("activity.clock", { clock: sample.clock_domain })}</span>
+        <strong>{activitySourceLabel(t, sample, sources)}</strong>
         {sample.gap && <span>{t("activity.gap")}</span>}
         <span>{sample.position ? t("activity.position", { x: number(sample.position[0]), z: number(sample.position[1]) }) : t("activity.no_position")}</span>
-        {sample.position && <span>{sample.position_error_metres === null ? t("activity.unknown_uncertainty") : t("activity.uncertainty", { metres: number(sample.position_error_metres) })}</span>}
+        {sample.position && <span>{sample.position_error_metres === null ? t("activity.unknown_uncertainty") : t("activity.uncertainty", { metres: activityMeasure(t, locale, sample.position_error_metres, "metre") })}</span>}
         {occurrence.artifacts.filter(item => item.evidence_id === identifier && item.image_href).map(item => <a key={item.id} href={item.image_href!} download>{t("activity.retained_image", { name: item.name })} · {t("activity.expires", { date: date(item.expires_at) })}</a>)}
-        <details><summary>{t("activity.details")}</summary><small>{identifier}<br />{sample.camera_id} · {sample.source_id}<br />{t("activity.coordinates", { reference: sample.coordinate_reference || "—", revision: sample.mapping_revision || "—" })}</small></details>
+        <details><summary>{t("activity.details")}</summary><small>{identifier}<br />{sample.camera_id} · {sample.source_id}<br />{t("activity.observed", { seconds: seconds(sample.observed_at) })} · {t("activity.clock", { clock: sample.clock_domain })}<br />{t("activity.coordinates", { reference: sample.coordinate_reference || "—", revision: sample.mapping_revision || "—" })}</small></details>
       </li>)}</ol>
-      <div className="activityActions"><button className="chipButton" type="button" disabled={!start} onClick={() => setPage(value => value - 1)}>{t("activity.previous")}</button><span role="status">{t("activity.page", { start: start + 1, end: Math.min(start + pageSize, samples.length), total: samples.length })}</span><button className="chipButton" type="button" disabled={start + pageSize >= samples.length} onClick={() => setPage(value => value + 1)}>{t("activity.next")}</button></div>
+      <div className="activityActions"><button className="chipButton" type="button" disabled={!start} onClick={() => setPage(value => value - 1)}>{t("activity.previous")}</button><span role="status">{samples.length === 1 ? t("activity.pageOne") : t("activity.page", { start: number(start + 1), end: number(Math.min(start + pageSize, samples.length)), total: number(samples.length) })}</span><button className="chipButton" type="button" disabled={start + pageSize >= samples.length} onClick={() => setPage(value => value + 1)}>{t("activity.next")}</button></div>
     </>}
     <details><summary>{t("activity.retention")}</summary>
-      <ul>{(["event_text", "images", "private_identity", "diagnostics", "video"] as const).map(kind => <li key={kind}>{t(`activity.class_${kind}`)}: {t(`activity.retention_${occurrence.retention[kind].state}`)}</li>)}</ul>
-      <p>{t("activity.diagnostic_retention", { sample: occurrence.retention.diagnostics.sample_maximum_age_seconds, session: occurrence.retention.diagnostics.session_lease_seconds })}</p>
+      <ul>{(["event_text", "images", "private_identity", "diagnostics", "video"] as const).map(kind => <li key={kind}>{t(`activity.class_${kind}`)} · {t(`activity.retention_${occurrence.retention[kind].state}`, {}, t("activity.unknownState"))}</li>)}</ul>
+      <p>{t("activity.diagnostic_retention", { sample: seconds(occurrence.retention.diagnostics.sample_maximum_age_seconds), session: seconds(occurrence.retention.diagnostics.session_lease_seconds) })}</p>
       {occurrence.retention.private_identity.gallery_retention && <p>{occurrence.retention.private_identity.gallery_retention.enabled
-        ? t("activity.gallery_retention", { transient: occurrence.retention.private_identity.gallery_retention.transient_days, references: occurrence.retention.private_identity.gallery_retention.reference_days, history: occurrence.retention.private_identity.gallery_retention.curation_history_days })
+        ? t("activity.gallery_retention", { transient: days(occurrence.retention.private_identity.gallery_retention.transient_days), references: days(occurrence.retention.private_identity.gallery_retention.reference_days), history: days(occurrence.retention.private_identity.gallery_retention.curation_history_days) })
         : t("activity.gallery_retention_disabled")}</p>}
       <p>{t("activity.shared_retention")}</p>
       {occurrence.retention.private_identity.maintenance_error && <p role="alert">{t("activity.maintenance_error")}</p>}
     </details>
-    <details><summary>{t("activity.context")}</summary>{occurrence.enrichments.filter(item => item.kind === "context" && item.participant_id === participant?.id).map((item, index) => <p key={index}><strong>{t(`activity.context_${item.status}`)}</strong><br />{item.text}<br /><small>{t("activity.observed", { seconds: number(item.observed_at) })} · {t("activity.recorded", { date: date(item.recorded_at) })}</small></p>)}{!occurrence.enrichments.some(item => item.kind === "context" && item.participant_id === participant?.id) && <p>{t("activity.no_context")}</p>}</details>
-    <details><summary>{t("activity.revisions")}</summary><ol>{data.revisions.map(item => <li key={item.revision}>{t("activity.revision", { number: item.revision })} · {t(`activity.${item.kind}`)} · {t("activity.recorded", { date: date(item.recorded_at) })}</li>)}</ol>{occurrence.close_reason && <p>{t("activity.reason")}: {t(`activity.reason_${occurrence.close_reason}`, {}, t("activity.reason_other"))}</p>}</details>
-    <details><summary>{t("activity.receipts")}</summary>{!data.deliveries.length && <p>{t("activity.no_receipts")}</p>}<ul>{data.deliveries.map(item => <li key={item.id}>{t(`activity.${item.status === "failed" ? "failed_receipt" : item.status === "unknown" ? "unknown_receipt" : item.status}`)} · {t("activity.simulated")}</li>)}</ul></details>
+    <details><summary>{t("activity.context")}</summary>
+      {occurrence.enrichments.filter(item => item.kind === "context" && item.participant_id === participant?.id).map((item, index) => <p key={index}>
+        <strong>{t(`activity.context_${item.status}`, {}, t("activity.context_unknown"))}</strong><br />{item.text}<br />
+        <small>{t("activity.observed", { seconds: seconds(item.observed_at) })} · {t("activity.recorded", { date: date(item.recorded_at) })}</small>
+      </p>)}
+      {!occurrence.enrichments.some(item => item.kind === "context" && item.participant_id === participant?.id) && <p>{t("activity.no_context")}</p>}
+    </details>
+    <details><summary>{t("activity.revisions")}</summary>
+      <ol>{data.revisions.map(item => {
+        const revision = item.kind === "OPEN" ? "newObservation" : item.kind === "UPDATE" ? "nextObservation"
+          : item.kind === "CLOSE" ? "lastObservation" : item.kind;
+        return <li key={item.revision}>{t("activity.revision", { number: number(item.revision) })} · {t(`activity.${revision}`, {}, t("activity.unknownRevision"))} · {t("activity.recorded", { date: date(item.recorded_at) })}</li>;
+      })}</ol>
+      {occurrence.close_reason && <p>{t("activity.reason")} · {t(`activity.reason_${occurrence.close_reason}`, {}, t("activity.reason_other"))}</p>}
+    </details>
+    {!!data.deliveries.length && <details><summary>{t("activity.receipts")}</summary><ul>{data.deliveries.map(item => <li key={item.id}>{t(`activity.${item.status === "failed" ? "failed_receipt" : item.status === "unknown" ? "unknown_receipt" : item.status}`, {}, t("activity.unknown_receipt"))} · {t("activity.simulated")}</li>)}</ul></details>}
+    </details>
     <div className="activityActions"><button className="chipButton" type="button" disabled={busy} onClick={reload}>{t("activity.refresh")}</button><a className="chipButton" href={activityUrl(occurrence.id, "/manifest")} download>{t("activity.export")}</a>
       {data.permissions.manage ? (["revoke", "delete"] as const).map(action => <button key={action} className="chipButton" type="button" disabled={busy || action === "revoke" && !occurrence.enrichment_allowed} onClick={event => { trigger.current = event.currentTarget; setConfirmation(action); }}>{t(`activity.${action}`)}</button>) : <span>{t("activity.read_only")}</span>}
     </div>
     {mutationError && <p role="alert">{t(`activity.${mutationError}`)}</p>}
-    {confirmation && <div className="notificationDetailField" role="alertdialog" aria-label={t(`activity.${confirmation}`)}><p>{t(`activity.confirm_${confirmation}`)}</p><div className="activityActions"><button ref={confirmButton} type="button" className="chipButton" disabled={busy} onClick={() => void apply()}>{t(busy ? "activity.saving" : "activity.confirm")}</button><button type="button" className="chipButton" disabled={busy} onClick={() => { setConfirmation(null); trigger.current?.focus(); }}>{t("activity.cancel")}</button></div></div>}
+    {confirmation && <div className="notificationDetailField" role="alertdialog" aria-label={t(`activity.${confirmation}`)} aria-describedby={confirmationId}><p id={confirmationId}>{t(`activity.confirm_${confirmation}`)}</p><div className="activityActions"><button ref={confirmButton} type="button" className="chipButton" disabled={busy} onClick={() => void apply()}>{t(busy ? "activity.saving" : "activity.confirm")}</button><button type="button" className="chipButton" disabled={busy} onClick={() => { setConfirmation(null); trigger.current?.focus(); }}>{t("activity.cancel")}</button></div></div>}
   </section>;
 }

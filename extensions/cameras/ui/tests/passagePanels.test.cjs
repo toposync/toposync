@@ -135,6 +135,32 @@ test("preserves explicit scope on removal, delayed catalog and switching composi
   } finally { await page.close(); }
 });
 
+test("retention only commits a valid completed edit and preserves the previous policy on an error", async () => {
+  const page = await mount("UnusualPassagePanel", { retention_days: 56 }, route => route.abort());
+  const field = page.getByLabel("Profile retention (days)");
+  const saved = () => page.evaluate(() => window.saved.retention_days);
+  try {
+    await field.fill("");
+    await field.pressSequentially("120");
+    assert.equal(await saved(), 56);
+    await field.press("Tab");
+    await expect(field).toHaveValue("120");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByRole("status")).toContainText("Current retention is 56 days");
+    assert.equal(await saved(), 56);
+    await field.press("Escape");
+    await expect(field).toHaveValue("56");
+    await field.fill("");
+    await field.pressSequentially("60");
+    assert.equal(await saved(), 56);
+    await field.press("Enter");
+    assert.equal(await saved(), 60);
+    await field.fill("90");
+    await field.press("Tab");
+    assert.equal(await saved(), 90);
+  } finally { await page.close(); }
+});
+
 test("learns silently by default, opens profiles on demand and confirms deletion of the selected scope", async () => {
   const calls = [];
   let count = 12;

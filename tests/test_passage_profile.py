@@ -136,7 +136,15 @@ def test_replaying_a_legacy_temporal_decision_cannot_recreate_unqualified_alert(
     import sqlite3
 
     store = PassageProfileStore(tmp_path)
-    decision = store.decide(event(BASE), "UTC", 56, now=BASE)
+    for day in range(6):
+        at = BASE + day * 86400
+        expose(store, at, 3600)
+        for i in range(16):
+            store.decide(event(at + i, f"{day}-{i}"), "UTC", 56, now=at + i)
+    at = BASE + 7 * 86400
+    candidate = event(at, location_bin="side")
+    decision = store.decide(candidate, "UTC", 56, now=at)
+    assert decision["unusual_location"]
     for spatial, expected in ((False, []), (True, ["unusual_location"])):
         legacy = {
             **decision,
@@ -146,11 +154,11 @@ def test_replaying_a_legacy_temporal_decision_cannot_recreate_unqualified_alert(
             "reasons": ["unusual_time", *expected],
         }
         with sqlite3.connect(store.path) as db:
-            db.execute("UPDATE seen SET decision=?", (json.dumps(legacy),))
-        first = store.decide(event(BASE), "UTC", 56, now=BASE + 1)
-        second = store.decide(event(BASE), "UTC", 56, now=BASE + 2)
+            db.execute("UPDATE seen SET decision=? WHERE instant=?", (json.dumps(legacy), at))
+        first = store.decide(candidate, "UTC", 56, now=at + 1)
+        second = store.decide(candidate, "UTC", 56, now=at + 2)
         assert first == second and first["reasons"] == expected and not first["unusual_time"]
-    assert store.describe("front", "house", now=BASE + 2)["event_count"] == 1
+    assert store.describe("front", "house", now=at + 2)["event_count"] == 97
 
 
 def test_exposure_is_union_and_erase_fences_replay(tmp_path):

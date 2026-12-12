@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import math
@@ -13,11 +13,12 @@ from pathlib import Path
 import sqlite3
 from threading import Lock
 import time
+from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 
 
 PROFILE_VERSION = 1
-DECISION_VERSION = 2
+DECISION_VERSION = 3
 WINDOW_DAYS = 56
 MAX_RETENTION_DAYS = 90
 MIN_DAYS = 4
@@ -91,6 +92,13 @@ def initial_decision(state="learning"):
     )
 
 
+_EXPOSURE_TABLE = """
+CREATE TABLE IF NOT EXISTS exposure(
+ scope TEXT NOT NULL REFERENCES scope(id) ON DELETE CASCADE, hour INTEGER NOT NULL, day TEXT NOT NULL,
+ period INTEGER NOT NULL, seconds BLOB NOT NULL, n INTEGER NOT NULL, expires REAL NOT NULL
+)
+"""
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS scope(
  id TEXT PRIMARY KEY, camera TEXT NOT NULL, composition TEXT NOT NULL, barrier TEXT NOT NULL,
@@ -104,6 +112,8 @@ CREATE TABLE IF NOT EXISTS seen(
  place TEXT NOT NULL, hint TEXT NOT NULL, decision TEXT NOT NULL, eligible INTEGER NOT NULL DEFAULT 0, policy TEXT NOT NULL DEFAULT '', hint_start REAL, hint_end REAL, PRIMARY KEY(scope,id)
 );
 CREATE INDEX IF NOT EXISTS seen_expiry ON seen(expires);
+CREATE INDEX IF NOT EXISTS seen_section_days ON seen(scope,place,day);
+CREATE INDEX IF NOT EXISTS seen_clock ON seen(scope,instant);
 CREATE INDEX IF NOT EXISTS seen_pending ON seen(scope,instant) WHERE eligible=0;
 CREATE TABLE IF NOT EXISTS counts(
  scope TEXT NOT NULL REFERENCES scope(id) ON DELETE CASCADE, day TEXT NOT NULL, period INTEGER NOT NULL,
@@ -117,12 +127,9 @@ CREATE TRIGGER IF NOT EXISTS remove_count AFTER DELETE ON seen WHEN OLD.eligible
  UPDATE counts SET n=n-1 WHERE scope=OLD.scope AND day=OLD.day AND period=OLD.period AND place=OLD.place;
  DELETE FROM counts WHERE scope=OLD.scope AND day=OLD.day AND period=OLD.period AND place=OLD.place AND n=0;
 END;
-CREATE TABLE IF NOT EXISTS exposure(
- scope TEXT NOT NULL REFERENCES scope(id) ON DELETE CASCADE, hour INTEGER NOT NULL, day TEXT NOT NULL,
- period INTEGER NOT NULL, seconds BLOB NOT NULL, n INTEGER NOT NULL, expires REAL NOT NULL,
- PRIMARY KEY(scope,hour,day,period)
+CREATE TABLE IF NOT EXISTS retention_limit(
+ scope TEXT NOT NULL, place_key TEXT NOT NULL, days INTEGER NOT NULL, through REAL NOT NULL, PRIMARY KEY(scope,days)
 );
-CREATE INDEX IF NOT EXISTS exposure_expiry ON exposure(expires);
 CREATE TABLE IF NOT EXISTS reset(
  camera TEXT NOT NULL, composition TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(camera,composition)
 );
@@ -135,6 +142,8 @@ class PassageProfileStore:
         self._initialized = False
         self._initialize_lock = Lock()
         self._next_cleanup = 0.0
+        self._writer_lock = Lock()
+        self._writers = WeakKeyDictionary()
 
     @contextmanager
     def _transaction(self, now):
@@ -174,9 +183,54 @@ class PassageProfileStore:
             connection.execute(
                 "ALTER TABLE scope ADD COLUMN rule_version INTEGER NOT NULL DEFAULT 1"
             )
+        # Different seconds of the same UTC hour can have different retention deadlines.
+        # Keep existing masks and expirations when upgrading the single-bucket format.
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_EXPOSURE_TABLE)
+        legacy_exposure = any(
+            column[5] for column in connection.execute("PRAGMA table_info(exposure)")
+        )
+        if legacy_exposure:
+            connection.execute("ALTER TABLE exposure RENAME TO old_exposure")
+            connection.execute(_EXPOSURE_TABLE)
+            connection.execute("INSERT INTO exposure SELECT * FROM old_exposure")
+            connection.execute("DROP TABLE old_exposure")
+        connection.execute("CREATE INDEX IF NOT EXISTS exposure_expiry ON exposure(expires)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS exposure_bucket ON exposure(scope,hour,day,period)"
+        )
+        if legacy_exposure:
+            for key, camera, composition, days in connection.execute(
+                "SELECT id,camera,composition,retention FROM scope WHERE retention<?",
+                (MAX_RETENTION_DAYS,),
+            ):
+                through = self._last_observation(connection, key)
+                if through:
+                    connection.execute(
+                        "INSERT INTO retention_limit VALUES(?,?,?,?)",
+                        (key, _digest([camera, composition]), days, through),
+                    )
+        connection.commit()
         self._initialized = True
 
+    @staticmethod
+    def _last_observation(db, key):
+        instant = (
+            db.execute("SELECT MAX(instant) FROM seen WHERE scope=?", (key,)).fetchone()[0] or 0
+        )
+        newest = db.execute(
+            "SELECT hour,seconds FROM exposure WHERE scope=? AND hour=(SELECT MAX(hour) FROM exposure WHERE scope=?)",
+            (key, key),
+        )
+        for hour, bits in newest:
+            instant = max(instant, hour * 3600 + int.from_bytes(bits, "little").bit_length() - 1)
+        return instant
+
     def _expire(self, db, now):
+        # Opaque limits fence delayed replays, including after the last observation expires.
+        db.execute(
+            "DELETE FROM retention_limit WHERE through<=?", (now - MAX_RETENTION_DAYS * 86400,)
+        )
         db.execute("DELETE FROM seen WHERE expires<=?", (now,))
         db.execute("DELETE FROM exposure WHERE expires<=?", (now,))
         db.execute(
@@ -198,8 +252,40 @@ class PassageProfileStore:
         ).fetchone()
         return not row or instant > row[0]
 
-    @staticmethod
-    def _ensure_scope(db, scope, key, category, zone_name, retention_days):
+    def release_writer(self, writer):
+        with self._writer_lock:
+            # One cancelled asyncio.to_thread operation may still enter the store.
+            # Keep its weak owner marked closed until that operation has returned.
+            self._writers[writer] = None
+
+    def _ensure_scope(
+        self, db, scope, key, category, zone_name, retention_days, writer, now, observed_at
+    ):
+        # Live learners own policy for the physical scope they actually observe. Replacing
+        # a geometry revision replaces that writer's participation in the previous revision.
+        if writer is not None:
+            target = (
+                scope.composition_id,
+                scope.camera_id,
+                scope.source_id,
+                scope.view_id,
+                scope.barrier_id,
+                category,
+            )
+            with self._writer_lock:
+                targets = self._writers.setdefault(writer, {})
+                if targets is None:
+                    return None
+                targets[target] = (key, retention_days)
+                participants = (
+                    targets[target]
+                    for targets in self._writers.values()
+                    if targets and target in targets
+                )
+                retention_days = min(
+                    days for observed_key, days in participants if observed_key == key
+                )
+
         db.execute(
             "INSERT INTO scope(id,camera,composition,barrier,category,revision,mapping,source,view,retention,timezone,rule_version) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET timezone=excluded.timezone "
@@ -220,8 +306,10 @@ class PassageProfileStore:
             ),
         )
         previous_days = db.execute("SELECT retention FROM scope WHERE id=?", (key,)).fetchone()[0]
-        if retention_days < previous_days:
+        if retention_days != previous_days:
             db.execute("UPDATE scope SET retention=? WHERE id=?", (retention_days, key))
+        if retention_days < previous_days:
+            observed_at = max(observed_at, self._last_observation(db, key))
             db.execute(
                 "UPDATE seen SET expires=MIN(expires, instant+?) WHERE scope=?",
                 (retention_days * 86400, key),
@@ -230,9 +318,55 @@ class PassageProfileStore:
                 "UPDATE exposure SET expires=MIN(expires, hour*3600+?) WHERE scope=?",
                 (retention_days * 86400, key),
             )
-        return min(retention_days, previous_days)
+            db.execute("DELETE FROM seen WHERE scope=? AND expires<=?", (key, now))
+            db.execute("DELETE FROM exposure WHERE scope=? AND expires<=?", (key, now))
+        if retention_days < MAX_RETENTION_DAYS:
+            db.execute(
+                "INSERT INTO retention_limit(scope,place_key,days,through) VALUES(?,?,?,?) "
+                "ON CONFLICT(scope,days) DO UPDATE SET through=MAX(through,excluded.through)",
+                (
+                    key,
+                    _digest([scope.camera_id, scope.composition_id]),
+                    retention_days,
+                    observed_at,
+                ),
+            )
+        return retention_days
 
-    def record_exposure(self, value, zone_name, retention_days, *, now=None):
+    @staticmethod
+    def _deadlines(db, key, days, start):
+        # At most one cutoff per allowed duration. An increase applies prospectively,
+        # including when a second consumer later replays an already expired observation.
+        return db.execute(
+            "SELECT days,through FROM retention_limit WHERE scope=? AND days<? AND through>=? ORDER BY days",
+            (key, days, start),
+        ).fetchall()
+
+    @staticmethod
+    def _record_seconds(db, token, position, stop, expires):
+        # Keep masks disjoint even across a change mid-hour. Never renew a
+        # previous deadline by OR-ing old seconds into a longer-lived row.
+        remaining = ((1 << (stop - position)) - 1) << (position % 3600)
+        destination, mask = None, 0
+        for rowid, stored, deadline in db.execute(
+            "SELECT rowid,seconds,expires FROM exposure WHERE scope=? AND hour=? AND day=? AND period=?",
+            token,
+        ):
+            existing = int.from_bytes(stored, "little")
+            remaining &= ~existing
+            if deadline == expires:
+                destination, mask = rowid, existing
+        if remaining:
+            mask |= remaining
+            values = (mask.to_bytes((mask.bit_length() + 7) // 8, "little"), mask.bit_count())
+            if destination is None:
+                db.execute("INSERT INTO exposure VALUES(?,?,?,?,?,?,?)", (*token, *values, expires))
+            else:
+                db.execute(
+                    "UPDATE exposure SET seconds=?,n=? WHERE rowid=?", (*values, destination)
+                )
+
+    def record_exposure(self, value, zone_name, retention_days, *, now=None, writer=None):
         if not value.get("qualified") or value.get("location_bins") != ["*"]:
             return
         scope = PassageScope.read(value)
@@ -257,28 +391,29 @@ class PassageProfileStore:
                 return
             for category in set(categories):
                 key = scope.key(category, zone_name)
-                days = self._ensure_scope(db, scope, key, category, zone_name, retention_days)
+                days = self._ensure_scope(
+                    db, scope, key, category, zone_name, retention_days, writer, now, end - 1
+                )
+                if days is None:
+                    return
+                limits = self._deadlines(db, key, days, start)
                 position = math.ceil(start)
                 while position < math.floor(end):
                     stop = min(math.floor(end), (position // 60 + 1) * 60)
                     hour = position // 3600
                     day, period, _ = _local_bucket(position, zone)
                     token = (key, hour, day, period)
-                    row = db.execute(
-                        "SELECT seconds,expires FROM exposure WHERE scope=? AND hour=? AND day=? AND period=?",
-                        token,
-                    ).fetchone()
-                    mask = int.from_bytes(row[0], "little") if row else 0
-                    mask |= ((1 << (stop - position)) - 1) << (position % 3600)
-                    db.execute(
-                        "INSERT OR REPLACE INTO exposure VALUES(?,?,?,?,?,?,?)",
-                        (
-                            *token,
-                            mask.to_bytes((mask.bit_length() + 7) // 8, "little"),
-                            mask.bit_count(),
-                            hour * 3600 + days * 86400,
-                        ),
-                    )
+                    keep = days
+                    for limit_days, through in limits:
+                        if position <= through:
+                            keep = limit_days
+                            stop = min(stop, math.floor(through) + 1)
+                            break
+                    expires = hour * 3600 + keep * 86400
+                    if expires <= now:
+                        position = stop
+                        continue
+                    self._record_seconds(db, token, position, stop, expires)
                     # A crossing can arrive before this short interval gets flushed.
                     # Promote only the observed UTC seconds, once, in the same transaction.
                     db.execute(
@@ -288,49 +423,54 @@ class PassageProfileStore:
                     )
                     position = stop
 
-    def _evaluate(self, db, key, place, instant, civil, zone, cutoff):
+    def _evaluate(self, db, key, place, instant, civil, zone, cutoff, *, retained_at=0):
         day, period, weekend = _local_bucket(instant, zone)
         cutoff_day = _local_bucket(cutoff, zone)[0]
         # Exclude the current day, protecting both causal ordering and a burst in progress.
         exposure = {
             (d, p): seconds / 3600
             for d, p, seconds in db.execute(
-                "SELECT day,period,SUM(n) FROM exposure WHERE scope=? AND day>? AND day<? GROUP BY day,period",
-                (key, cutoff_day, day),
+                "SELECT day,period,SUM(n) FROM exposure WHERE scope=? AND day>? AND day<? AND expires>? GROUP BY day,period",
+                (key, cutoff_day, day, retained_at),
             )
         }
-        counts = list(
-            db.execute(
+        if retained_at:
+            # A replay must give the same answer immediately before and after cleanup.
+            # Reconstruct the historical sample from observations still retained now.
+            counts = db.execute(
+                "SELECT day,period,place,COUNT(*) FROM seen WHERE scope=? AND day>? AND day<? "
+                "AND eligible=1 AND expires>? GROUP BY day,period,place",
+                (key, cutoff_day, day, retained_at),
+            )
+        else:
+            counts = db.execute(
                 "SELECT day,period,place,n FROM counts WHERE scope=? AND day>? AND day<?",
                 (key, cutoff_day, day),
             )
-        )
         days = {d for d, _ in exposure}
         same_type = {d for d in days if (datetime.fromisoformat(d).weekday() >= 5) == weekend}
         if len(same_type) >= 2 * MIN_DAYS:
             exposure = {k: v for k, v in exposure.items() if k[0] in same_type}
             days = same_type
         # Give a busy day at most one ordinary day's influence, retaining its spatial mix.
+        observed = [(d, p, loc, n) for d, p, loc, n in counts if (d, p) in exposure]
         totals = defaultdict(int)
-        for d, p, _, n in counts:
-            if (d, p) in exposure:
-                totals[d] += n
-        observed = [
-            (d, p, loc, n * min(1.0, DAILY_PASSAGE_CAP / totals[d]))
-            for d, p, loc, n in counts
-            if (d, p) in exposure
+        for d, _, _, n in observed:
+            totals[d] += n
+        weighted = [
+            (p, loc, n * min(1.0, DAILY_PASSAGE_CAP / totals[d])) for d, p, loc, n in observed
         ]
         result = initial_decision()
-        total = sum(n for _, _, _, n in observed)
+        total = sum(n for _, _, n in weighted)
         hours = sum(exposure.values())
         period_hours = sum(value for (_, p), value in exposure.items() if p == period)
-        period_count = sum(n for _, p, _, n in observed if p == period)
+        period_count = sum(n for p, _, n in weighted if p == period)
         result["support"] = dict(
             days=len(days),
             hours=round(hours, 2),
-            passages=round(total, 2),
+            passages=sum(totals.values()),
             period_hours=round(period_hours, 2),
-            period_passages=round(period_count, 2),
+            period_passages=sum(n for _, p, _, n in observed if p == period),
         )
         if (
             len(totals) < MIN_DAYS
@@ -340,19 +480,35 @@ class PassageProfileStore:
         ):
             return result
         result.update(state="ready", mature=True)
-        precise = [(d, p, loc, n) for d, p, loc, n in observed if loc]
-        n_place = sum(n for _, _, loc, n in precise if loc == place)
-        n_precise = sum(n for *_, n in precise)
+        n_place = sum(n for _, loc, n in weighted if loc and loc == place)
+        n_precise = sum(n for _, loc, n in weighted if loc)
         result["support"].update(
-            location_passages=round(n_place, 2),
-            located_passages=round(n_precise, 2),
-            location_period_passages=round(
-                sum(n for _, p, loc, n in precise if loc == place and p == period), 2
+            location_passages=sum(n for _, _, loc, n in observed if loc and loc == place),
+            located_passages=sum(n for _, _, loc, n in observed if loc),
+            location_period_passages=sum(
+                n for _, p, loc, n in observed if loc and loc == place and p == period
             ),
         )
         spatial = bool(
             place and n_precise >= MIN_PASSAGES and _upper_fraction(n_place, n_precise) < 0.12
         )
+
+        def comparable_date(date):
+            return (
+                len(same_type) < 2 * MIN_DAYS
+                or (datetime.fromisoformat(date).weekday() >= 5) == weekend
+            )
+
+        if spatial:
+            # Individually located crossings can refute rarity even when the full barrier
+            # was not visible. They never add unobserved time to the comparison.
+            dates = db.execute(
+                "SELECT DISTINCT day FROM seen WHERE scope=? AND place=? AND day>? AND day<? AND period>=0 AND expires>?",
+                (key, place, cutoff_day, day, retained_at),
+            )
+            location_days = sum(1 for (date,) in dates if comparable_date(date))
+            result["support"]["location_days"] = location_days
+            spatial = location_days < MIN_DAYS
 
         # The time rate compares passages with hours actually observed in this window.
         def time_rare(in_window, all_events):
@@ -378,30 +534,27 @@ class PassageProfileStore:
         joint = bool(
             place
             and supported_time
-            and time_rare(
-                sum(n for _, p, loc, n in precise if loc == place and p == period), n_place
-            )
+            and time_rare(sum(n for p, loc, n in weighted if loc == place and p == period), n_place)
         )
         if temporal or joint:
-            nearby_dates = {d for d, p in exposure if p == period}
-            # A valid crossing can be visible while another part of the barrier is hidden.
-            # Such positives cannot train a rate, but repeated positives refute a rarity claim.
-            for (d,) in db.execute(
-                "SELECT DISTINCT day FROM seen WHERE scope=? AND eligible=0 AND period=? AND day>? AND day<?",
-                (key, period, cutoff_day, day),
-            ):
-                if (
-                    len(same_type) < 2 * MIN_DAYS
-                    or (datetime.fromisoformat(d).weekday() >= 5) == weekend
-                ):
-                    nearby_dates.add(d)
-            nearby = self._nearby_history(db, key, nearby_dates, period, local, place)
+            # Include comparable dates without full coverage: positive observations
+            # can refute a habitual hour, even on the other side of a period boundary.
+            nearby_dates = (
+                date.fromordinal(ordinal).isoformat()
+                for ordinal in range(
+                    date.fromisoformat(cutoff_day).toordinal() + 1, local.date().toordinal()
+                )
+            )
+            nearby_dates = [d for d in nearby_dates if comparable_date(d)]
+            nearby = self._nearby_history(
+                db, key, nearby_dates, period, local, place, retained_at=retained_at
+            )
             result["support"].update(nearby)
             if nearby["nearby_days"] < MIN_DAYS:
                 temporal = joint = False
             else:
-                temporal = temporal and nearby["partial_passage_days"] < MIN_DAYS
-                joint = joint and nearby["partial_location_days"] < MIN_DAYS
+                temporal = temporal and nearby["nearby_passage_days"] < MIN_DAYS
+                joint = joint and nearby["nearby_location_days"] < MIN_DAYS
         result.update(
             unusual_location=spatial, unusual_time=temporal, unusual_location_at_time=joint
         )
@@ -413,7 +566,7 @@ class PassageProfileStore:
         return result
 
     @staticmethod
-    def _nearby_history(db, key, dates, period, local, place):
+    def _nearby_history(db, key, dates, period, local, place, *, retained_at=0):
         """Require repeated opportunities around this local time within its wider comparison period."""
         masks = {}
         intervals = set()
@@ -434,7 +587,12 @@ class PassageProfileStore:
                     token = (day, hour)
                     masks[token] = masks.get(token, 0) | (((1 << (hi - lo)) - 1) << lo)
         result = dict(
-            nearby_days=0, nearby_hours=0.0, partial_passage_days=0, partial_location_days=0
+            nearby_days=0,
+            nearby_hours=0.0,
+            nearby_passage_days=0,
+            nearby_location_days=0,
+            partial_passage_days=0,
+            partial_location_days=0,
         )
         if not masks:
             return result
@@ -442,29 +600,43 @@ class PassageProfileStore:
         placeholders = ",".join("?" for _ in hours)
         by_day = defaultdict(int)
         for day, hour, bits in db.execute(
-            f"SELECT day,hour,seconds FROM exposure WHERE scope=? AND period=? AND hour IN ({placeholders})",
-            (key, period, *hours),
+            f"SELECT day,hour,seconds FROM exposure WHERE scope=? AND period=? AND expires>? AND hour IN ({placeholders})",
+            (key, period, retained_at, *hours),
         ):
             by_day[day] += (masks.get((day, hour), 0) & int.from_bytes(bits, "little")).bit_count()
-        partial, localized = set(), set()
-        for day, lo, hi in intervals:
-            row = db.execute(
-                "SELECT MAX(place=?) FROM seen WHERE scope=? AND eligible=0 AND day=? AND period=? AND instant>=? AND instant<?",
-                (place, key, day, period, lo, hi),
-            ).fetchone()
-            if row[0] is not None:
-                partial.add(day)
-                if place and row[0]:
-                    localized.add(day)
+        passage_days, location_days = set(), set()
+        partial_days, partial_location_days = set(), set()
+        # Restrict opportunities to the comparison period, but a positive observation
+        # at 05:55 still counts towards a habit evaluated at 06:10. Exclude the current
+        # day from overnight windows so a later replay cannot depend on today's events.
+        placeholders = ",".join("(?,?,?)" for _ in intervals)
+        bounds = [value for window in intervals for value in window]
+        rows = db.execute(
+            f"WITH windows(day,start,end) AS (VALUES {placeholders}) "
+            "SELECT windows.day, MAX(seen.place=?), MAX(eligible=0), MAX(eligible=0 AND seen.place=?) "
+            "FROM windows JOIN seen ON seen.scope=? AND seen.instant>=windows.start AND seen.instant<windows.end "
+            "WHERE seen.period>=0 AND seen.day>=? AND seen.day<? AND seen.expires>? GROUP BY windows.day",
+            (*bounds, place, place, key, min(dates), local.date().isoformat(), retained_at),
+        )
+        for day, matched_place, partial, partial_place in rows:
+            passage_days.add(day)
+            if place and matched_place:
+                location_days.add(day)
+            if partial:
+                partial_days.add(day)
+            if place and partial_place:
+                partial_location_days.add(day)
         result.update(
             nearby_days=sum(n >= MIN_NEARBY_SECONDS_PER_DAY for n in by_day.values()),
             nearby_hours=round(sum(by_day.values()) / 3600, 2),
-            partial_passage_days=len(partial),
-            partial_location_days=len(localized),
+            nearby_passage_days=len(passage_days),
+            nearby_location_days=len(location_days),
+            partial_passage_days=len(partial_days),
+            partial_location_days=len(partial_location_days),
         )
         return result
 
-    def decide(self, value, zone_name, retention_days, *, learn=True, now=None):
+    def decide(self, value, zone_name, retention_days, *, learn=True, now=None, writer=None):
         scope = PassageScope.read(value)
         category, identifier = value.get("category"), value.get("occurrence_id")
         if not all(isinstance(v, str) and 0 < len(v) <= 256 for v in (category, identifier)):
@@ -474,7 +646,8 @@ class PassageProfileStore:
         civil = _clock(value.get("occurred_at"))
         instant = value["occurred_at"] if civil else now
         cutoff = now - retention_days * 86400
-        if not cutoff < instant <= now + 2:
+        earliest_replay = cutoff if learn else now - MAX_RETENTION_DAYS * 86400
+        if not earliest_replay < instant <= now + 2:
             return initial_decision("outside_window")
         key, identifier = (
             scope.key(category, zone_name),
@@ -491,25 +664,66 @@ class PassageProfileStore:
                 return initial_decision("reset")
             if learn:
                 retention_days = self._ensure_scope(
-                    db, scope, key, category, zone_name, retention_days
+                    db, scope, key, category, zone_name, retention_days, writer, now, instant
                 )
+                if retention_days is None:
+                    return initial_decision("history_unavailable")
+                limits = self._deadlines(db, key, retention_days, instant)
+                observation_days = limits[0][0] if limits else retention_days
                 cutoff = now - retention_days * 86400
-                if instant <= cutoff:
+                if instant + observation_days * 86400 <= now:
                     return initial_decision("outside_window")
             prior = db.execute(
-                "SELECT decision FROM seen WHERE scope=? AND id=? AND expires>?",
+                "SELECT seen.decision,seen.place,seen.instant,seen.period,seen.expires,scope.retention "
+                "FROM seen JOIN scope ON scope.id=seen.scope WHERE seen.scope=? AND seen.id=? AND seen.expires>?",
                 (key, identifier, now),
             ).fetchone()
             if prior:
                 previous = json.loads(prior[0])
                 if previous.get("version", 1) < DECISION_VERSION:
-                    # Earlier decisions did not verify nearby clock-time coverage.
-                    # A retransmission cannot substantiate their temporal conclusions.
-                    previous["unusual_time"] = previous["unusual_location_at_time"] = False
-                    previous["reasons"] = [
-                        r for r in previous["reasons"] if r == "unusual_location"
-                    ]
+                    # Old decisions used weighted counts in their explanations and could
+                    # label a daily habit unusual. Only retain reasons still supported by
+                    # evidence from before this occurrence, never add a reason on replay.
+                    eligible_reasons = previous["reasons"]
+                    if previous.get("version", 1) == 1:
+                        eligible_reasons = [r for r in eligible_reasons if r == "unusual_location"]
+                    _, prior_place, prior_instant, prior_period, expires, scope_days = prior
+                    original_days = previous.get("window_days", WINDOW_DAYS)
+                    # Neither a paused reader's settings nor a later increase in retention
+                    # can enlarge the original window or shorten another consumer's replay.
+                    allowed_days = min(scope_days, round((expires - prior_instant) / 86400))
+                    window_days = min(original_days, allowed_days)
+                    replay_cutoff = max(
+                        prior_instant - original_days * 86400, now - allowed_days * 86400
+                    )
+                    previous.update(
+                        self._evaluate(
+                            db,
+                            key,
+                            prior_place,
+                            prior_instant,
+                            prior_period >= 0 and zone_name,
+                            zone,
+                            replay_cutoff,
+                            retained_at=now,
+                        ),
+                        window_days=window_days,
+                    )
+                    for reason in previous["reasons"]:
+                        previous[reason] = reason in eligible_reasons
+                    previous["reasons"] = [r for r in previous["reasons"] if previous[r]]
+                    if learn:
+                        db.execute(
+                            "UPDATE seen SET decision=? WHERE scope=? AND id=?",
+                            (json.dumps(previous, separators=(",", ":")), key, identifier),
+                        )
                 return previous
+            if not learn:
+                # A caller may read a retained decision without being a learner. Its own
+                # window and the historical retention fence still apply to a new evaluation.
+                limits = self._deadlines(db, key, retention_days, instant)
+                if instant <= cutoff or (limits and instant + limits[0][0] * 86400 <= now):
+                    return initial_decision("outside_window")
             decision = self._evaluate(db, key, place, instant, civil and zone_name, zone, cutoff)
             decision.update(
                 window_days=retention_days,
@@ -544,7 +758,7 @@ class PassageProfileStore:
                         key,
                         identifier,
                         instant,
-                        instant + retention_days * 86400,
+                        instant + observation_days * 86400,
                         day,
                         period if civil else -1,
                         place,
@@ -559,10 +773,9 @@ class PassageProfileStore:
                     coverage = db.execute(
                         "SELECT seconds FROM exposure WHERE scope=? AND hour=? AND day=? AND period=? AND expires>?",
                         (key, hour, day, period, now),
-                    ).fetchone()
-                    if coverage and int.from_bytes(coverage[0], "little") & (
-                        1 << (int(instant) % 3600)
-                    ):
+                    )
+                    second = 1 << (int(instant) % 3600)
+                    if any(int.from_bytes(bits, "little") & second for (bits,) in coverage):
                         db.execute(
                             "UPDATE seen SET eligible=1 WHERE scope=? AND id=?", (key, identifier)
                         )
@@ -710,6 +923,7 @@ class PassageProfileStore:
     def erase(self, camera, composition, *, now=None):
         now = time.time() if now is None else now
         with self._transaction(now) as db:
+            db.execute("DELETE FROM retention_limit WHERE place_key=?", (_digest([camera, composition]),))
             db.execute("DELETE FROM scope WHERE camera=? AND composition=?", (camera, composition))
             db.execute("INSERT OR REPLACE INTO reset VALUES(?,?,?)", (camera, composition, now))
         return now

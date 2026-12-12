@@ -94,9 +94,11 @@ def _add_context(event, decision):
         if decision["unusual_location"]:
             explanations.append(
                 (
-                    f"{support['location_passages']:g} de {support['located_passages']:g} passagens localizadas nesse trecho"
+                    f"Em períodos com cobertura de toda a barreira, {support['location_passages']} "
+                    f"de {support['located_passages']} passagens localizadas usaram esse trecho"
                     if portuguese
-                    else f"{support['location_passages']:g} of {support['located_passages']:g} located passages used this section"
+                    else f"During full barrier coverage, {support['location_passages']} "
+                    f"of {support['located_passages']} located passages used this section"
                 )
             )
         if decision["unusual_time"] or decision["unusual_location_at_time"]:
@@ -119,11 +121,11 @@ def _add_context(event, decision):
             explanations.append(
                 prefix
                 + (
-                    f"{count:g} {'passagem' if count == 1 else 'passagens'}"
+                    f"{count} {'passagem' if count == 1 else 'passagens'}"
                     f"{' nesse trecho' if section else ''} em {hours:g} "
                     f"{'hora' if hours == 1 else 'horas'} de observação"
                     if portuguese
-                    else f"{count:g} {'passage' if count == 1 else 'passages'}"
+                    else f"{count} {'passage' if count == 1 else 'passages'}"
                     f"{' in this section' if section else ''} in {hours:g} observed "
                     f"{'hour' if hours == 1 else 'hours'}"
                 )
@@ -158,6 +160,13 @@ class UnusualPassageRuntime(TransformOperatorRuntime):
     def __init__(self, config, dependencies):
         self.config = UnusualPassageConfig.model_validate(config)
         self.dependencies = dependencies
+        self._store = None
+        self._closed = False
+
+    async def shutdown(self):
+        self._closed = True
+        if self._store is not None:
+            self._store.release_writer(self)
 
     async def run(self, context):
         if "exposure" not in context.inputs:
@@ -214,9 +223,11 @@ class UnusualPassageRuntime(TransformOperatorRuntime):
             return []
         evaluated_at = time.time()
         try:
+            if self._closed:
+                return []
             config_store = self.dependencies.config_store
+            store = self._store = _profile(config_store.paths.data_dir)
             zone = (await config_store.get_settings()).core.get("timezone")
-            store = _profile(config_store.paths.data_dir)
             if isinstance(exposure, dict):
                 if self.config.categories:
                     exposure = {
@@ -228,7 +239,7 @@ class UnusualPassageRuntime(TransformOperatorRuntime):
                     if not exposure["categories"]:
                         return []
                 await asyncio.to_thread(
-                    store.record_exposure, exposure, zone, self.config.retention_days
+                    store.record_exposure, exposure, zone, self.config.retention_days, writer=self
                 )
                 return []
             decision = await asyncio.to_thread(
@@ -236,7 +247,7 @@ class UnusualPassageRuntime(TransformOperatorRuntime):
                 event,
                 zone,
                 self.config.retention_days,
-                learn=self.config.learning_enabled,
+                learn=self.config.learning_enabled, writer=self,
             )
         except (sqlite3.Error, OSError, ValueError, ZoneInfoNotFoundError) as error:
             if getattr(context, "metrics", None) is not None:

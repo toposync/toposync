@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 import { PassageGeometryReview, type GeometrySuggestion } from "./PassageGeometryReview";
 import { requestJson } from "@toposync/plugin-api";
 import { LoadStatus, PassageCategories, PlaceSelect, usePassageResource,
@@ -138,22 +138,35 @@ export function UnusualPassagePanel({ config, updateConfig, i18n, cameraId }: Pa
   const { t, locale } = i18n.useI18n();
   const label = (key: string) => t(`ext.cameras.passage.${key}`);
   const retention = Number(config.retention_days ?? 56);
+  const retentionHint = useId();
   const [typed, setTyped] = useState<string | null>(null);
   const invalid = typed !== null && (!/^\d+$/.test(typed) || Number(typed) < 1 || Number(typed) > 90);
+  function commitRetention() {
+    if (typed === null || invalid) return;
+    const days = Number(typed);
+    if (days !== retention) updateConfig({ retention_days: days });
+    setTyped(null);
+  }
   return <div className="pipelinesOperatorConfigCard">
     <label className="formChoice"><input type="checkbox" checked={config.learning_enabled !== false}
       onChange={event => updateConfig({ learning_enabled: event.target.checked })} />{label("learn")}</label>
     <label className="formChoice"><input type="checkbox" checked={config.behavioral_alerts_enabled === true}
       onChange={event => updateConfig({ behavioral_alerts_enabled: event.target.checked })} />{label("alerts")}</label>
     <label className="pipelinesLabel"><span>{label("retention")}</span>
-      <input className="pipelinesInput" type="number" min={1} max={90} step={1} value={typed ?? String(retention)} aria-invalid={invalid}
-        onChange={event => {
-          const next = event.target.value;
-          setTyped(next);
-          if (/^\d+$/.test(next) && Number(next) >= 1 && Number(next) <= 90) updateConfig({ retention_days: Number(next) });
-        }} onBlur={() => setTyped(null)} />
+      <input className="pipelinesInput" type="number" min={1} max={90} step={1} value={typed ?? String(retention)}
+        aria-invalid={invalid || undefined} aria-describedby={invalid ? retentionHint : undefined}
+        onChange={event => setTyped(event.target.value)} onBlur={commitRetention}
+        onKeyDown={event => {
+          if (event.key === "Enter") {
+            event.preventDefault(); event.currentTarget.blur();
+          } else if (event.key === "Escape" && typed !== null) {
+            event.stopPropagation(); setTyped(null);
+          }
+        }} />
     </label>
-    <div className="pipelinesStepHint" role="status" style={{ minHeight: "1.4em" }}>{invalid && label("retentionBounds")}</div>
+    <div className="pipelinesStepHint" id={retentionHint} role="status" style={{ visibility: invalid ? "visible" : "hidden" }}>
+      {t("ext.cameras.passage.retentionBounds", { duration: new Intl.NumberFormat(locale, { style: "unit", unit: "day", unitDisplay: "long" }).format(retention) })}
+    </div>
     <PassageCategories config={config} update={updateConfig} t={t} maximum={64} inherit />
     <p className="pipelinesStepHint">{label("incoming")}</p>
     <details><summary>{label("reasons")}</summary>

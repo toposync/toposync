@@ -35,7 +35,7 @@ const en = {
   suggestion: "Review the opening {{opening}} in {{barrier}}. Repeated passages near its edge occurred on {{days}} days.",
   erase: "Erase this profile", eraseQuestion: "Erase passage history, learned patterns and derived behavioral information for the selected camera and composition?",
   confirm: "Confirm deletion", cancel: "Cancel", erased: "Profile erased.", eraseFailed: "Could not erase this profile.",
-  retentionBounds: "Enter a whole number from 1 to 90.", accessDenied: "Access unavailable.",
+  retentionBounds: "Enter a whole number from 1 to 90. Current retention is {{duration}}.", accessDenied: "Access unavailable.",
   car: "Cars", truck: "Trucks", motorcycle: "Motorcycles", bicycle: "Bicycles", bus: "Buses",
 };
 
@@ -76,7 +76,7 @@ const pt: Record<keyof typeof en, string> = {
   suggestion: "Confira a abertura {{opening}} em {{barrier}}. Houve passagens recorrentes perto do batente em {{days}} dias.",
   erase: "Apagar este perfil", eraseQuestion: "Apagar o histórico de passagens, os padrões aprendidos e as informações comportamentais derivadas para a câmera e a composição selecionadas?",
   confirm: "Confirmar exclusão", cancel: "Cancelar", erased: "Perfil apagado.", eraseFailed: "Não foi possível apagar este perfil.",
-  retentionBounds: "Informe um número inteiro de 1 a 90.", accessDenied: "Acesso indisponível.",
+  retentionBounds: "Informe um número inteiro de 1 a 90. O prazo atual é de {{duration}}.", accessDenied: "Acesso indisponível.",
   car: "Carros", truck: "Caminhões", motorcycle: "Motocicletas", bicycle: "Bicicletas", bus: "Ônibus",
 };
 

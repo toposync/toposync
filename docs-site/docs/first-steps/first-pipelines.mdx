@@ -69,6 +69,8 @@ After camera mapping and tracking, add **Line crossing**. Choose the composition
 
 Connect the `out` port to a notification to report restricted crossings. Use `passages` to receive all observed crossings, including those through doors and gates. To compare them with previous activity, use **Unusual passage** with qualified observation time as its `exposure` input. Its **Local passage history** panel shows passage counts and observed hours for the camera and composition.
 
+While several flows or Automatic learn from the same mapped barrier, view and category, their shortest retention period applies. Reducing it shortens existing deadlines. Increasing it lets new observations build a longer history while earlier observations keep their deadlines.
+
 [Draw and name barriers](add-walls-and-areas.mdx#mark-permitted-crossings)
 
 For the `exposure` input, enable passage coverage in the camera mapping operator. Branch its output to **Passage observation coverage** before tracking. Select the same composition, barriers and categories in both branches. An analyzed empty frame counts toward exposure when both sides of the barrier are visible. A barrier extending beyond the camera's view can have recorded crossings while its comparable observation time stays at zero.

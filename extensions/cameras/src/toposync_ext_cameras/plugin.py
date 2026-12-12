@@ -113,12 +113,10 @@ from .onvif import (
     OnvifAmbiguousMutationError,
     OnvifCameraEventContext,
     OnvifClient,
-    OnvifDiscoveredDevice,
     OnvifEventStateManager,
     OnvifError,
     OnvifProfile,
     OnvifPtzPreset,
-    discover_onvif_devices,
     normalize_onvif_xaddr,
     onvif_xaddr_candidates,
     resolve_onvif_discovery_targets,
@@ -126,6 +124,7 @@ from .onvif import (
 
 
 from .onvif.capabilities import OnvifCapabilitiesCatalog
+from .onvif.discovery import DiscoveryIssue, OnvifDiscoveryResult, discover_onvif_devices_with_status
 from .onvif.recipe_optimization import CameraOnvifOptimization, RECIPE_OPTIMIZATION, add_onvif_optimization
 
 
@@ -439,6 +438,7 @@ class OnvifStreamUriResponse(BaseModel):
 
 
 class OnvifDiscoverRequest(BaseModel):
+    max_rounds: int = Field(default=1, ge=1, le=4)
     timeout_ms: int = Field(default=1200, ge=200, le=20000)
     force: bool = False
     exclude_known: bool = True
@@ -454,6 +454,8 @@ class OnvifDiscoveredDeviceInfo(BaseModel):
 
 
 class OnvifDiscoverResponse(BaseModel):
+    discovery_issue: DiscoveryIssue | None = None
+    only_known: bool = False
     scanned_at_unix: float = 0.0
     duration_ms: int = 0
     cached: bool = False
@@ -1965,7 +1967,7 @@ class CamerasExtension(BaseExtension):
 
         onvif_discover_lock = asyncio.Lock()
         onvif_discover_cache_at = 0.0
-        onvif_discover_cache: list[OnvifDiscoveredDevice] = []
+        onvif_discover_cache: OnvifDiscoveryResult | None = None
         onvif_discover_cache_ttl_s = float(
             os.getenv("TOPOSYNC_ONVIF_DISCOVERY_TTL_S", "60") or "60"
         )
@@ -4110,35 +4112,36 @@ class CamerasExtension(BaseExtension):
                         known_hosts.add(host)
 
             async with onvif_discover_lock:
-                now = time.time()
+                now = time.monotonic()
                 cached = False
                 duration_ms = 0
-                devices: list[OnvifDiscoveredDevice] = []
-                targets, warnings = resolve_onvif_discovery_targets()
+                targets, warnings = await asyncio.to_thread(resolve_onvif_discovery_targets)
 
                 if (
                     not bool(body.force)
-                    and onvif_discover_cache
+                    and targets
+                    and onvif_discover_cache is not None
                     and onvif_discover_cache_at > 0.0
                     and (now - onvif_discover_cache_at) <= onvif_discover_cache_ttl_s
                 ):
                     cached = True
-                    devices = list(onvif_discover_cache)
+                    result = onvif_discover_cache
                 else:
-                    started = time.time()
-                    devices = await asyncio.to_thread(
-                        discover_onvif_devices,
+                    started = time.monotonic()
+                    result = await asyncio.to_thread(
+                        discover_onvif_devices_with_status,
                         timeout_s=timeout_s,
+                        max_rounds=body.max_rounds,
                         attempts=2,
                         max_results=128,
                         targets=targets,
                     )
-                    duration_ms = int(max(0.0, (time.time() - started) * 1000.0))
-                    onvif_discover_cache_at = time.time()
-                    onvif_discover_cache = list(devices)
+                    duration_ms = int(max(0.0, (time.monotonic() - started) * 1000.0))
+                    onvif_discover_cache_at = time.monotonic()
+                    onvif_discover_cache = result if result.devices else None
 
             out: list[OnvifDiscoveredDeviceInfo] = []
-            for item in devices:
+            for item in result.devices:
                 xaddr = str(item.xaddr or "").strip()
                 host = (
                     _normalized_host(xaddr) if xaddr else str(item.source_ip or "").strip().lower()
@@ -4165,6 +4168,8 @@ class CamerasExtension(BaseExtension):
                 cached=bool(cached),
                 targets=[target.label for target in targets],
                 warnings=list(warnings),
+                discovery_issue=result.issue,
+                only_known=bool(result.devices) and not out,
                 devices=out,
             )
 

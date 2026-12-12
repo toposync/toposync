@@ -576,6 +576,7 @@ export type OnvifStreamUriResponse = {
 
 export type OnvifDiscoverRequest = {
   timeout_ms?: number;
+  max_rounds?: number;
   force?: boolean;
   exclude_known?: boolean;
 };
@@ -593,6 +594,8 @@ export type OnvifDiscoverResponse = {
   scanned_at_unix: number;
   duration_ms: number;
   cached: boolean;
+  discovery_issue?: "access_denied" | "network_error" | "no_targets" | "partial" | null;
+  only_known?: boolean;
   targets?: string[];
   warnings?: string[];
   devices: OnvifDiscoveredDeviceInfo[];

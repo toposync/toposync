@@ -364,6 +364,13 @@ function suggestedCameraName(device: OnvifDiscoveredDeviceInfo, t: TranslateFn):
   return t("ext.cameras.settings.camera_type_onvif", {}, "ONVIF");
 }
 
+function discoverySummary(result: OnvifDiscoverResponse, t: TranslateFn): string {
+  if (result.devices.length) return t("ext.cameras.settings.suggestions.found", { count: result.devices.length });
+  if (result.only_known) return t("ext.cameras.settings.suggestions.known");
+  const none = t("ext.cameras.settings.suggestions.none");
+  return result.only_known === false ? `${none} ${t("ext.cameras.settings.suggestions.retry")}` : none;
+}
+
 function suggestedCameraXaddr(device: OnvifDiscoveredDeviceInfo): string {
   return (
     String(device.xaddr || "").trim() ||
@@ -498,6 +505,8 @@ function CamerasSettingsPanelContent({
   const [discoveryBusy, setDiscoveryBusy] = useState(false);
   const [discoveryResult, setDiscoveryResult] = useState<OnvifDiscoverResponse | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const discoveryIssue = discoveryResult?.discovery_issue;
+  const discoveryBlocked = discoveryIssue && discoveryIssue !== "partial";
   const [inspectBusy, setInspectBusy] = useState(false);
   const [inspectResult, setInspectResult] = useState<OnvifInspectResponse | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
@@ -945,19 +954,24 @@ function CamerasSettingsPanelContent({
       if (!previous) return previous;
       return {
         ...previous,
+        only_known: previous.devices.length === 1,
         devices: previous.devices.filter((item) => item !== device),
       };
     });
   }
 
-  async function scanOnvifDevices(force = true): Promise<void> {
+  async function scanOnvifDevices(): Promise<void> {
     setDiscoveryBusy(true);
     setDiscoveryError(null);
+    setDiscoveryResult(null);
     try {
-      const result = await discoverOnvifDevices({ timeout_ms: 1600, force, exclude_known: true });
+      const result = await discoverOnvifDevices({ timeout_ms: 6400, max_rounds: 4, force: true, exclude_known: true });
       setDiscoveryResult(result);
     } catch (error) {
-      setDiscoveryError(error instanceof Error ? error.message : String(error));
+      const status = error instanceof Error && "status" in error ? error.status : undefined;
+      setDiscoveryError(status === 401 || status === 403
+        ? t("ext.cameras.settings.suggestions.account_denied")
+        : t("ext.cameras.settings.suggestions.request_failed"));
     } finally {
       setDiscoveryBusy(false);
     }
@@ -1156,23 +1170,24 @@ function CamerasSettingsPanelContent({
                 {t("ext.cameras.settings.suggestions.desc", {}, "Procure câmeras ONVIF na rede e adicione com um clique.")}
               </div>
             </div>
-            <button className="chipButton" type="button" disabled={discoveryBusy} onClick={() => void scanOnvifDevices(true)}>
+            <button className="chipButton" type="button" disabled={discoveryBusy} onClick={() => void scanOnvifDevices()}>
               {discoveryBusy
                 ? t("ext.cameras.settings.suggestions.scanning", {}, "Procurando...")
                 : t("ext.cameras.settings.suggestions.scan", {}, "Procurar na rede")}
             </button>
           </div>
 
-          {discoveryError ? <div className="errorText">{discoveryError}</div> : null}
-          {discoveryResult?.warnings?.length ? <div className="settingsStatusMuted">{discoveryResult.warnings.join(" ")}</div> : null}
+          <div role="status" className={discoveryError || discoveryBlocked ? "errorText" : "settingsStatusMuted"}>
+            {discoveryBusy && t("ext.cameras.settings.suggestions.waiting")}
+            {discoveryError}
+            {discoveryIssue && <div>{t(`ext.cameras.settings.suggestions.${discoveryIssue}`)}</div>}
+            {discoveryResult && !discoveryBlocked && discoverySummary(discoveryResult, t)}
+          </div>
+          {discoveryIssue !== "no_targets" && discoveryResult?.warnings?.length ? <div className="settingsStatusMuted">{discoveryResult.warnings.join(" ")}</div> : null}
           {discoveryResult?.targets?.length ? (
             <div className="settingsStatusMuted">
               {t("ext.cameras.settings.suggestions.targets", {}, "Destinos de descoberta")}: {discoveryResult.targets.join(", ")}
             </div>
-          ) : null}
-
-          {discoveryResult && discoveryResult.devices.length === 0 ? (
-            <div className="settingsStatusMuted">{t("ext.cameras.settings.suggestions.none", {}, "Nenhuma câmera nova encontrada.")}</div>
           ) : null}
 
           {discoveryResult?.devices.length ? (

@@ -21,7 +21,11 @@ from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness, 
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 
 from ..processing.metric_camera import MetricCamera, validate_pose_image_axes
-from ..processing.pose_evidence import foot_mask_conflicts, has_pixel_contrast as _has_pixel_contrast
+from ..processing.pose_evidence import (
+    foot_mask_conflicts,
+    has_pixel_contrast as _has_pixel_contrast,
+    pose_frame_error,
+)
 from .postprocess import CameraMappingConfig, CameraMappingRuntime
 
 
@@ -542,13 +546,8 @@ class PersonGroundRuntime(TransformOperatorRuntime):
             previous = None
             self.history.pop(key, None)
         vision = packet.payload.get("vision") or {}
-        pose_timestamp = vision.get("pose_media_ts")
-        if (
-            not isinstance(pose_timestamp, (int, float))
-            or not math.isfinite(pose_timestamp)
-            or abs(pose_timestamp - timestamp) > 0.001
-        ):
-            return unavailable("current_pose_timestamp_required")
+        if reason := pose_frame_error(packet, timestamp):
+            return unavailable(reason)
         poses = vision.get("poses") or []
         poses = [
             p

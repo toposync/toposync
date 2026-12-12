@@ -14,6 +14,7 @@ from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts, resolve_source_id
 from toposync.runtime.pipelines.runtime import Lifecycle
 from ..processing.metric_camera import MetricCamera, validate_pose_image_axes as _check_image_axes
+from ..processing.pose_evidence import pose_frame_error
 from ..processing.person_pointing import aligned_pointing_ray, select_target
 from ..processing.composition_revision import composition_revision
 
@@ -261,14 +262,8 @@ class PointingTargetRuntime(TransformOperatorRuntime):
             ):
                 raise ValueError("current_person_ground_required")
             vision = payload.get("vision") or {}
-            pose_time = vision.get("pose_media_ts")
-            if (
-                isinstance(pose_time, bool)
-                or not isinstance(pose_time, (float, int))
-                or not math.isfinite(pose_time)
-                or abs(pose_time - timestamp) > 0.001
-            ):
-                raise ValueError("current_pose_timestamp_required")
+            if reason := pose_frame_error(packet, timestamp):
+                raise ValueError(reason)
             poses = [
                 p
                 for p in vision.get("poses", [])

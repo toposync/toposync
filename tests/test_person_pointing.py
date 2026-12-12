@@ -417,6 +417,7 @@ async def pointing_fixture(tmp_path, config, *, both_arms_extended=False):
         units="meters",
         world_axes="x_y_up_z",
     )
+    sample.payload["vision"]["pose_frame_packet_id"] = sample.packet_id
     sample.payload["spatial"] = {
         "person_ground": ground,
         "camera": {
@@ -431,6 +432,21 @@ async def pointing_fixture(tmp_path, config, *, both_arms_extended=False):
         },
     }
     return runtime, sample
+
+
+@pytest.mark.parametrize("frame", ["foreign", None])
+@pytest.mark.parametrize("arm", ["auto", "right"])
+def test_single_arm_cannot_target_with_unverified_pose_frame(tmp_path, arm, frame):
+    async def scenario():
+        runtime, sample = await pointing_fixture(tmp_path, {"arm": arm})
+        sample.payload["vision"]["pose_frame_packet_id"] = frame
+        result, = await runtime.process_packet(sample, None)
+        pointing = result.payload["spatial"]["pointing"]
+        assert pointing["selected_entity_id"] is None
+        assert pointing["reason"] == "current_pose_frame_required"
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(("pose_frame", "gesture_frame", "expected_target"), [
@@ -452,7 +468,9 @@ def test_auto_arm_only_resolves_ambiguity_with_gesture_from_pose_frame(
         vision["gestures"] = pointing_gesture(1.0, frame, "point")
         result = (await runtime.process_packet(sample, None))[0].payload["spatial"]["pointing"]
         assert result["selected_entity_id"] == expected_target
-        if expected_target is None:
+        if pose_frame in ("foreign", None):
+            assert result["reason"] == "current_pose_frame_required"
+        elif expected_target is None:
             assert result["reason"] == "pointing_arm_ambiguous"
         await runtime.shutdown()
 
@@ -732,6 +750,7 @@ def test_runtime_preserves_subject_world_and_invalidates_time_map_and_close(
             units="meters",
             world_axes="x_y_up_z",
         )
+        packet.payload["vision"]["pose_frame_packet_id"] = packet.packet_id
         packet.payload["spatial"] = {
             "person_ground": ground,
             "camera": {

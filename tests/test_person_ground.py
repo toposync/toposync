@@ -146,7 +146,7 @@ def packet(
         "published_at": time.time(),
         "physical_timestamp_verified": False,
     }
-    return Packet.create(
+    sample = Packet.create(
         stream_id=camera,
         lifecycle=lifecycle,
         artifacts={
@@ -169,6 +169,8 @@ def packet(
             },
         },
     )
+    sample.payload["vision"]["pose_frame_packet_id"] = sample.packet_id
+    return sample
 
 
 def test_separate_body_and_feet_estimates_preserve_model_uncertainty():
@@ -334,6 +336,26 @@ def test_no_instantaneous_hidden_feet_are_fabricated_from_height_prior():
     )
     assert result["body"]["status"] == "estimated"
     assert all(foot["position"] is None for foot in result["feet"].values())
+
+
+@pytest.mark.parametrize("frame", ["foreign", None])
+def test_unverified_pose_frame_cannot_establish_hidden_support(frame):
+    async def scenario():
+        runtime = PersonGroundRuntime(
+            {"mapping": mapping_config(), "complete_hidden_feet": True},
+            PipelineRuntimeDependencies(),
+        )
+        await runtime.process_packet(packet(0.0), None)
+        incoming = packet(0.25)
+        incoming.payload["vision"]["pose_frame_packet_id"] = frame
+        rejected, = await runtime.process_packet(incoming, None)
+        hidden, = await runtime.process_packet(packet(0.35, hidden=("left",)), None)
+        assert hidden.payload["spatial"]["person_ground"]["feet"]["left"]["position"] is None
+        ground = rejected.payload["spatial"]["person_ground"]
+        assert ground["status"] == "unavailable" and ground["reason"] == "current_pose_frame_required"
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
 
 
 def test_temporal_hidden_feet_keep_original_evidence_and_expire():

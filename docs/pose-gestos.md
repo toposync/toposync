@@ -68,7 +68,7 @@ O prior de estatura não identifica idade, gênero ou outro atributo demográfic
 | Campo | Semântica |
 |---|---|
 | `vision.poses` | Poses de imagem, esqueleto explícito, landmarks identificados, unidades e referencial. |
-| `vision.pose_frame_packet_id`, `vision.pose_media_ts` | Quadro e instante que originaram a inferência; o rastreador pode criar outro envelope sem refazer a pose. |
+| `vision.pose_frame_packet_id`, `vision.pose_media_ts` | A localização e o apontamento exigem o identificador do pacote atual ou do pacote pai que originou a trilha, com diferença de até 1 ms entre o instante da pose e o da imagem. Sem esse vínculo, o operador não estima posição nem seleciona alvo. |
 | `subject.id` | Identidade do evento individual do rastreador; não é reconhecimento biométrico. |
 | `spatial.person_ground` | Corpo, hipóteses de cada pé, procedência, incerteza, prazo e motivos de indisponibilidade. |
 | `vision.gestures` | Estado temporal, ator e evidência atual. O modo de eventos cria ciclo próprio do gesto, não confunde sua duração com a presença da pessoa. |

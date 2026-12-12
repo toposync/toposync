@@ -1,8 +1,26 @@
 """Shared image-pose evidence for spatial estimates."""
 
+import math
+
 import numpy as np
 
 from toposync.runtime.pipelines.image_geometry import inspection_geometry, source_pixels
+
+
+def pose_frame_error(packet, timestamp: float) -> str | None:
+    """Tracking emits a child packet while keeping the source frame's pose."""
+    vision = packet.payload.get("vision") or {}
+    pose_time = vision.get("pose_media_ts")
+    if (
+        type(pose_time) not in (int, float)
+        or not math.isfinite(pose_time)
+        or abs(pose_time - timestamp) > 0.001
+    ):
+        return "current_pose_timestamp_required"
+    frame = vision.get("pose_frame_packet_id")
+    if not frame or frame not in (packet.packet_id, packet.parent_packet_id):
+        return "current_pose_frame_required"
+    return None
 
 
 def foot_mask_conflicts(pose: dict) -> set[str]:

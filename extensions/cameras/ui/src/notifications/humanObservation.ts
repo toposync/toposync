@@ -17,6 +17,7 @@ export type HumanAnchor = {
   provenance: string;
   reason: string;
   contact?: string;
+  supportConsistency?: "relative_3d_compatible" | "not_checked";
   radius?: number;
   expiresAt?: number;
   imageEvidenceAgeSeconds?: number;
@@ -144,6 +145,9 @@ function anchor(raw: unknown, body: boolean, timestamp: number): HumanAnchor {
     if (value.physical_contact_verified !== false || !finite(value.uncertainty_radius_meters) || value.uncertainty_radius_meters <= 0
       || !Number.isFinite(Math.fround(value.uncertainty_radius_meters))
       || !finite(value.valid_for_seconds) || value.valid_for_seconds <= 0) return unavailableAnchor("invalid_foot_evidence");
+    if (value.support_consistency === "relative_3d_compatible" || value.support_consistency === "not_checked") {
+      result.supportConsistency = value.support_consistency;
+    }
     result.radius = value.uncertainty_radius_meters;
     if (provenance === "temporal_prediction") {
       if (!finite(value.age_seconds) || value.age_seconds < 0 || !finite(value.image_evidence_timestamp)

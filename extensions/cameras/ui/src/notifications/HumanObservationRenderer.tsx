@@ -7,6 +7,8 @@ import { HumanObservationPreview } from "./HumanObservationPreview";
 
 function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: string; i18n: HostI18n }) {
   const { t, locale } = i18n.useI18n();
+  const contactLabel = anchor.contact === "candidate" && anchor.supportConsistency
+    ? `candidate_${anchor.supportConsistency}` : anchor.contact;
   return <section className="card">
     <div className="cardBody">
       <strong>{label}</strong>
@@ -18,7 +20,7 @@ function AnchorDetails({ anchor, label, i18n }: { anchor: HumanAnchor; label: st
       {anchor.imageEvidenceAgeSeconds !== undefined ? <p className="cardMeta">{t("ext.cameras.human.foot_evidence_age", {
         age: anchor.imageEvidenceAgeSeconds.toLocaleString(locale, { maximumSignificantDigits: 2 }),
       })}</p> : null}
-      {anchor.contact ? <p className="cardMeta">{t(`ext.cameras.human.contact_${anchor.contact}`, {}, t("ext.cameras.human.contact_unknown"))}</p> : null}
+      {contactLabel ? <p className="cardMeta">{t(`ext.cameras.human.contact_${contactLabel}`, {}, t("ext.cameras.human.contact_unknown"))}</p> : null}
       {anchor.reason ? <p className="cardMeta">{t(`ext.cameras.human.anchor_reason_${anchor.reason}`, {}, anchor.reason)}</p> : null}
     </div>
   </section>;

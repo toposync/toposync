@@ -934,6 +934,26 @@ test("foot details distinguish current, retained and unknown support in both lan
   }
 });
 
+test("candidate feet distinguish planar projection from relative 3D support in each locale", () => {
+  const runtime = loadModules(), input = notification();
+  const { createHumanObservationRenderer } = runtime.load("HumanObservationRenderer");
+  const { humanObservationTranslations: locales } = runtime.load("humanObservationTranslations");
+  const { left, right } = input.payload.data.spatial.person_ground.feet;
+  left.support_consistency = "not_checked";
+  right.support_consistency = "relative_3d_compatible";
+  for (const messages of Object.values(locales)) {
+    const t = (key, params, fallback) => messages[key] ?? fallback ?? key;
+    const renderer = createHumanObservationRenderer({ i18n: { useI18n: () => ({ t }), t } });
+    const html = renderToStaticMarkup(renderer.renderDetails(input));
+    for (const side of ["left", "right"]) {
+      const foot = input.payload.data.spatial.person_ground.feet[side];
+      const label = messages[`ext.cameras.human.contact_candidate_${foot.support_consistency}`];
+      const section = html.split(`<strong>${messages["ext.cameras.human." + side]}</strong>`)[1]?.split("</section>")[0];
+      assert.ok(label && section?.includes(label), side);
+    }
+  }
+});
+
 test("a current image preserves ground rejection reasons without displaying rejected positions", () => {
   const input = pairedNotification();
   const ground = input.payload.data.spatial.person_ground;

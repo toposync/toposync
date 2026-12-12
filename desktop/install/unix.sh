@@ -9,7 +9,7 @@ esac
 [ "$platform" = "@PLATFORM@" ] || exit 1
 base="$HOME/.local/opt/toposync-desktop"
 mkdir -p "$base"
-stage=$(mktemp -d "$base/0.1.0.XXXXXXXX")
+stage=$(mktemp -d "$base/@STAGE@.XXXXXXXX")
 echo 'Preparing Toposync / Preparando Toposync'
 tail -n +@LINE@ "$0" >"$stage/payload.tgz"
 if [ "$platform" = mac ]; then sum=$(shasum -a 256 <"$stage/payload.tgz")

@@ -11,9 +11,9 @@ CORE = version("toposync-core")
 manifest = Path(__file__).with_name("manifest.json")
 PREVIEW = manifest.exists()
 BUILD = json.loads(manifest.read_text()) if PREVIEW else {}
-if CORE != BUILD.get("version", "0.11.0") or (PREVIEW and BUILD["channel"] != "preview"):
+if CORE != version("toposync") or (PREVIEW and (CORE != BUILD["version"] or BUILD["channel"] != "preview")):
     raise RuntimeError("Desktop channel mismatch")
-VERSION = BUILD.get("desktop", "0.1.0")
+VERSION = BUILD.get("desktop", CORE)
 CHANNEL = "Preview" if PREVIEW else "Desktop"
 TITLE = "Toposync " + CHANNEL
 HOST = "localhost" if PREVIEW else "127.0.0.1"

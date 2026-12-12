@@ -1,27 +1,35 @@
-name: Desktop candidates
+name: Desktop installers
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
     tags: ['desktop-v*','desktop-preview-*']
 permissions:
   contents: read
 jobs:
   common:
+    if: github.event_name != 'release' || startsWith(github.ref, 'refs/tags/toposync-v')
     runs-on: ubuntu-24.04
     outputs:
       channel: ${{ steps.choose.outputs.channel }}
+      version: ${{ steps.choose.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - id: choose
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/desktop-v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/desktop-v* || "$GITHUB_REF" == refs/tags/toposync-v* ]]; then
+            version=$(python desktop/install/release.py "$GITHUB_REF_NAME")
+            echo "version=$version" >> "$GITHUB_OUTPUT"
             echo "channel=Desktop" >> "$GITHUB_OUTPUT"
           else
             echo "channel=Preview" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -51,6 +59,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -102,6 +112,31 @@ jobs:
           "$base"/current/remove
       - uses: actions/upload-artifact@v4
         with:
-          name: internal-unsigned-${{ matrix.platform }}
+          name: unsigned-${{ matrix.platform }}
           path: ${{ runner.temp }}/Toposync-*
           if-no-files-found: error
+  publish:
+    needs: [common, candidate]
+    if: needs.common.outputs.channel == 'Desktop' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unsigned-*
+          merge-multiple: true
+          path: installers
+      - name: Attach tested installers to the existing Toposync release
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.common.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="toposync-v$VERSION"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY"
+          files=(Toposync-Desktop.exe Toposync-Desktop-mac.sh Toposync-Desktop-linux.sh)
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > Toposync-Desktop-SHA256SUMS.txt
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "${files[@]}" Toposync-Desktop-SHA256SUMS.txt

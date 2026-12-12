@@ -2,6 +2,7 @@
 
 import sys
 import shutil
+import tomllib
 from pathlib import Path
 from PIL import Image
 
@@ -88,7 +89,7 @@ if manifest.exists():
         '!define CHANNEL "Preview"\n!define VERSION "' + build["version"] + '"\n'
     )
 
-if manifest.exists():
-    shutil.copy(root / 'preview.nsh',root / 'channel.nsh')
+    shutil.copy(root / "preview.nsh", root / "channel.nsh")
 else:
-    (root/'channel.nsh').write_text('!define CHANNEL "Desktop"\n!define VERSION "0.1.0"\n')
+    version = tomllib.loads((here.parent / "pyproject.toml").read_text())["project"]["version"]
+    (root / "channel.nsh").write_text(f'!define CHANNEL "Desktop"\n!define VERSION "{version}"\n')

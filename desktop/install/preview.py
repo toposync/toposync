@@ -23,7 +23,8 @@ def git(*args):
 
 def build(output):
     revision = git("rev-parse", "HEAD")
-    version = "0.12.0.dev" + git("show", "-s", "--format=%ct", revision) + "+g" + revision[:12]
+    base = tomlkit.loads(git("show", revision + ":packages/toposync/pyproject.toml"))["project"]["version"]
+    version = base + ".dev" + git("show", "-s", "--format=%ct", revision) + "+g" + revision[:12]
     output.mkdir()
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         tree = Path(temp) / "source"

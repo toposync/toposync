@@ -5,14 +5,17 @@ import subprocess
 import tempfile
 import sys
 import tarfile
+import tomllib
 from pathlib import Path
 
 platform, source, output = sys.argv[1:]
 here = Path(__file__).parent
+preview = (Path(source) / "preview.nsh").exists()
+version = tomllib.loads((here.parent / "pyproject.toml").read_text())["project"]["version"]
 archive = Path(output).with_suffix(".tar.gz")
 with tempfile.TemporaryDirectory() as temp, tarfile.open(archive, "w:gz", compresslevel=2) as payload:
     if platform == "mac":
-        channel = "Preview" if (Path(source) / "preview.nsh").exists() else "Desktop"
+        channel = "Preview" if preview else "Desktop"
         title = f"Toposync {channel}"
         bundle = Path(temp) / f"{title}.app"
         contents = bundle / "Contents"
@@ -22,7 +25,8 @@ with tempfile.TemporaryDirectory() as temp, tarfile.open(archive, "w:gz", compre
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "Toposync", "CFBundleIdentifier": f"com.toposync.{channel.lower()}",
             "CFBundleName": title, "CFBundleDisplayName": title, "CFBundlePackageType": "APPL",
-            "CFBundleIconFile": "icon.icns", "CFBundleVersion": "0.2.0" if channel == "Preview" else "0.1.0",
+            "CFBundleIconFile": "icon.icns", "CFBundleVersion": "0.2.0" if preview else version,
+            "CFBundleShortVersionString": "0.2.0" if preview else version,
             "LSUIElement": True,
         }))
         subprocess.run(["xcrun", "clang", "-arch", "arm64", "-framework", "Foundation",
@@ -31,12 +35,11 @@ with tempfile.TemporaryDirectory() as temp, tarfile.open(archive, "w:gz", compre
         payload.add(bundle, arcname=bundle.name)
     payload.add(source, arcname=".")
     payload.add(here / "setup.py", arcname="setup.py")
-header = (here / "unix.sh").read_text()
-if (Path(source) / "preview.nsh").exists():
+header = (here / "unix.sh").read_text().replace("@STAGE@", "preview" if preview else version)
+if preview:
     header = (
         header.replace("toposync-desktop", "toposync-preview")
         .replace("Toposync Desktop", "Toposync Preview")
-        .replace("0.1.0.", "preview.")
     )
 with archive.open("rb") as payload, open(output, "wb") as installer:
     digest = hashlib.file_digest(payload, "sha256").hexdigest()

@@ -158,3 +158,29 @@ def test_capped_pose_keeps_neighbours_and_selected_geometry_when_hands_fail(back
         assert vision["hand_status"] == "inference_failed"
         pose, = vision["poses"]
         assert "tracking_id" not in pose and "hands" not in pose
+
+
+def test_extrapolated_wrist_inside_stream_remains_outside_the_selected_image():
+    from toposync_ext_vision.processing.pose_landmarks import PoseLandmark
+
+    registry = _build_registry()
+    operator = VisionPoseEstimateRuntime(
+        {"model_id": "fake.pose"}, PipelineRuntimeDependencies(vision_model_registry=registry)
+    )
+    packet = Packet.create(stream_id="camera:test", payload={
+        "frame_crop": {"output_artifact_name": "main", "bbox01": [0, 0.1, 1, 1]},
+    })
+    points = [
+        PoseLandmark(0, "right_wrist", (0.7, -0.04), 0.95),
+        PoseLandmark(1, "left_wrist", (0.3, 0), 0.95),
+    ]
+    pose = PoseObject("person", 0.98, (0.1, 0, 0.9, 0.9), [], "fake.pose", landmarks=points)
+    [projected] = operator._normalize_poses(
+        [pose], packet=packet, manifest=registry.get_manifest("fake.pose"),
+        track_hints=[], selected_artifact_name="main",
+    )
+    right, left = projected.landmarks
+    assert right.position == pytest.approx((0.7, 0.064))
+    assert right.visibility == "outside_image"
+    assert left.visibility == "unknown"
+    assert projected.metadata["image_estimate"]["landmarks"] == [p.to_dict() for p in points]

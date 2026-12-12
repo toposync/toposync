@@ -27,6 +27,18 @@ from ..runtime_backends import build_pose_backend
 from .event_assembler import _bbox_iou
 
 
+def _project_estimates(landmarks, packet, artifact_name):
+    # Inverting a crop can put an extrapolated point back inside the stream.
+    # Preserve its coordinates without treating unseen pixels as evidence.
+    estimates = [
+        replace(point, visibility="outside_image")
+        if point.position is not None and any(v < 0 or v > 1 for v in point.position)
+        else point
+        for point in landmarks
+    ]
+    return project_pose_landmarks(estimates, packet, selected_artifact_name=artifact_name)
+
+
 def _unique_best(scores):
     if not scores:
         return None
@@ -266,9 +278,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             landmarks = (
                 pose.landmarks
                 if already_stream
-                else project_pose_landmarks(
-                    pose.landmarks, packet, selected_artifact_name=selected_artifact_name
-                )
+                else _project_estimates(pose.landmarks, packet, selected_artifact_name)
             )
             metadata = dict(pose.metadata)
             metadata["image_estimate"] = {
@@ -420,7 +430,7 @@ class VisionPoseEstimateRuntime(TransformOperatorRuntime):
             self._invalid_hand_artifacts = None
         hands = [
             replace(hand, landmark_reference="stream_image", landmarks=tuple(
-                project_pose_landmarks(hand.landmarks, packet, selected_artifact_name=artifact_name)
+                _project_estimates(hand.landmarks, packet, artifact_name)
             ))
             for hand in self._hands_backend.estimate_person_hands(frame, detections)
         ]

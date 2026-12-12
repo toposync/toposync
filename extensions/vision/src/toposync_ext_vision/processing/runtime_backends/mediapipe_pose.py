@@ -298,7 +298,11 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
             left, top, right, bottom = crop
             xy = raw[:, :2] / 256.0 * [right - left, bottom - top] + [left, top]
             xy /= [width - 1, height - 1]
-            visibility_presence = 1 / (1 + np.exp(-np.clip(raw[:, 3:5], -80, 80)))
+            logits = raw[:, 3:5]
+            visibility_presence = 1 / (1 + np.exp(-np.clip(logits, -80, 80)))
+            # Clipping infinities must not turn missing evidence into a valid score.
+            visibility_presence[~np.isfinite(logits)] = np.nan
+            landmark_scores = visibility_presence.min(axis=1).tolist()
             # The square crop can include a neighbour. A confident torso outside
             # the requested person cannot inherit that person's detector identity.
             x1, y1, x2, y2 = detection.bbox01
@@ -311,11 +315,11 @@ class MediaPipePoseBackend(_OnnxRuntimeSessionBackend):
             if any(not (x1 <= x <= x2 and y1 <= y <= y2) for x, y in torso_centers):
                 continue
             keypoints = [
-                (float(x), float(y), float(min(visibility_presence[i])))
+                (float(x), float(y), landmark_scores[i])
                 for i, (x, y) in enumerate(xy)
             ]
             landmarks = [
-                PoseLandmark(i, name, tuple(xy[i]), float(min(visibility_presence[i])))
+                PoseLandmark(i, name, tuple(xy[i]), landmark_scores[i])
                 for i, name in enumerate(MEDIAPIPE_NAMES)
             ]
             if "Identity_2" in output_names:

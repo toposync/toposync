@@ -1,6 +1,7 @@
 """A second launch reuses the first. Killing the controller releases the server."""
 
 import subprocess
+import shutil
 import socket
 import tempfile
 import time
@@ -59,4 +60,16 @@ with tempfile.TemporaryDirectory() as directory:
                 return False
 
     until(released)
+    if sys.platform == "win32":
+        # The server lock is released before Windows closes the last SQLite handles.
+        def remove_profile():
+            try:
+                shutil.rmtree(root)
+            except PermissionError as error:
+                if error.winerror != 32:
+                    raise
+                return False
+            return True
+
+        until(remove_profile)
     print("Reopen and controller loss passed")

@@ -1105,3 +1105,61 @@ def test_old_close_does_not_remove_new_ground_capture(source_wide):
         await runtime.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_ground_expires_during_mapping_without_renewing_support(monkeypatch):
+    async def scenario():
+        runtime = PersonGroundRuntime({"mapping": mapping_config()}, PipelineRuntimeDependencies())
+        now = 1000.0
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        monkeypatch.setattr(time, "time", lambda: now)
+        project = runtime.mapping.process_packet
+
+        async def delayed_mapping(incoming, context):
+            nonlocal now
+            now += 0.2
+            return await project(incoming, context)
+
+        monkeypatch.setattr(runtime.mapping, "process_packet", delayed_mapping)
+        first = packet(1.0)
+        now += 0.6
+        output, = await runtime.process_packet(first, None)
+        ground = output.payload["spatial"]["person_ground"]
+        assert ground["status"] == "unavailable" and ground["reason"] == "frame_too_old"
+        assert ground["frame_age_seconds"] == pytest.approx(0.8)
+        assert ground["body"] is None and not runtime.history
+        fresh, = await runtime.process_packet(packet(1.1), None)
+        assert fresh.payload["spatial"]["person_ground"]["status"] == "estimated"
+        assert runtime.history
+        now += 1
+        assert await runtime.on_idle(None) == []
+        assert not runtime.history
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_slow_media_cannot_extend_publication_deadline_of_hidden_foot(monkeypatch):
+    async def scenario():
+        runtime = PersonGroundRuntime(
+            {"mapping": mapping_config(), "complete_hidden_feet": True},
+            PipelineRuntimeDependencies(),
+        )
+        now = 1000.0
+        monkeypatch.setattr(time, "time", lambda: now)
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        for timestamp in (0.0, 0.25):
+            await runtime.process_packet(packet(timestamp), None)
+        now += 0.6
+        first, = await runtime.process_packet(packet(0.35, hidden=("left",)), None)
+        left = first.payload["spatial"]["person_ground"]["feet"]["left"]
+        assert left["age_seconds"] == pytest.approx(0.1)
+        assert left["valid_for_seconds"] == pytest.approx(0.2)
+        now += 0.3
+        second, = await runtime.process_packet(packet(0.45, hidden=("left",)), None)
+        feet = second.payload["spatial"]["person_ground"]["feet"]
+        assert feet["left"]["position"] is None
+        assert feet["right"]["position"] is not None
+        await runtime.shutdown()
+
+    asyncio.run(scenario())

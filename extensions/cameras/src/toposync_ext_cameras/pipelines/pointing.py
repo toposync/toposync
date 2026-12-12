@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 import hashlib
 import math
+import time
 from typing import Literal
 
 import numpy as np
@@ -74,6 +75,7 @@ class _PointingSample:
     epoch: tuple
     sequence: int
     published_at: float
+    seen_monotonic: float
     target: tuple | None = None
     since: float = 0.0
 
@@ -163,6 +165,18 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 self._remember_closed_subject(ended)
         return True
 
+    def _prune_idle(self, now):
+        cutoff = now - self.config.maximum_frame_age_ms / 1000
+        expired = [key for key, sample in self.timestamps.items() if sample.seen_monotonic < cutoff]
+        if expired:
+            for key in expired:
+                del self.timestamps[key]
+            self.closed_subjects.retain_active(key[0] for key in self.timestamps)
+
+    async def on_idle(self, context):
+        self._prune_idle(time.monotonic())
+        return []
+
     async def shutdown(self):
         self.timestamps.clear()
         self.closed_subjects.clear()
@@ -177,6 +191,8 @@ class PointingTargetRuntime(TransformOperatorRuntime):
     async def process_packet(self, packet, context):
         from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness
 
+        now = time.monotonic()
+        self._prune_idle(now)
         payload, timestamp = packet.payload, resolve_media_ts(packet)
         actor = (payload.get("subject") or {}).get("id")
         source = payload.get("source") or {}
@@ -221,11 +237,14 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 or not math.isfinite(timestamp)
             ):
                 raise ValueError("tracked_subject_and_timestamp_required")
+            related = [k for k in self.timestamps if k[0] == subject_key]
             freshness = resolve_frame_freshness(packet)
-            if freshness.age_seconds is None:
-                raise ValueError(freshness.reason)
-            if freshness.age_seconds * 1000 > self.config.maximum_frame_age_ms:
-                raise ValueError("frame_too_old")
+            age = freshness.age_seconds
+            if age is None or age * 1000 > self.config.maximum_frame_age_ms:
+                # Break dwell without losing ordering for later replayed packets.
+                for scope in related:
+                    self.timestamps[scope].target = None
+                raise ValueError(freshness.reason if age is None else "frame_too_old")
             evidence = payload["capture_evidence"]
             epoch = (evidence.get("capture_instance"), evidence.get("generation"))
             previous = self.timestamps.get(key)
@@ -235,7 +254,6 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 raise ValueError("non_increasing_timestamp")
             # Ordering is per view. Capture restarts and target continuity
             # apply to the whole subject, even when it returns to a prior view.
-            related = [k for k in self.timestamps if k[0] == subject_key]
             for scope in related:
                 prior = self.timestamps[scope]
                 if superseded_capture(evidence, *prior.epoch, prior.published_at):
@@ -257,6 +275,7 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 epoch,
                 evidence["sequence"],
                 evidence["published_at"],
+                now,
             )
             result.update(frame_age_seconds=freshness.age_seconds, freshness_basis=freshness.basis)
             record, ground = spatial.get("camera") or {}, spatial.get("person_ground") or {}
@@ -328,6 +347,10 @@ class PointingTargetRuntime(TransformOperatorRuntime):
                 self.config.maximum_distance_meters,
                 camera,
             )
+            # Reading the composition and solving the ray consume the same frame budget.
+            result["frame_age_seconds"] = age + (time.monotonic() - now)
+            if result["frame_age_seconds"] * 1000 > self.config.maximum_frame_age_ms:
+                raise ValueError("frame_too_old")
             if self.config.arm == "gesture" and selection["selected_entity_id"]:
                 target = (active["event_id"], side, composition.id, revision, camera.calibration_digest,
                           record.get("physical_view_id"), selection["selected_entity_id"])

@@ -1210,3 +1210,68 @@ def test_old_close_does_not_remove_new_pointing_capture(tmp_path, source_wide):
         await runtime.shutdown()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("interruption", ["idle", "pause", "stale", "missing"])
+def test_interrupted_target_needs_a_new_dwell(tmp_path, monkeypatch, interruption):
+    async def scenario():
+        runtime, template = await pointing_fixture(tmp_path, {"arm": "gesture"})
+        now = 1000.0
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        monkeypatch.setattr(time, "time", lambda: now)
+
+        async def decision(sequence, timestamp):
+            sample = gesture_sample(template, sequence, timestamp, "one")
+            output, = await runtime.process_packet(sample, None)
+            return output.payload["spatial"]["pointing"]["selected_entity_id"]
+
+        assert await decision(1, 1.0) is None
+        assert await decision(2, 1.15) is None
+        if interruption in ("idle", "pause"):
+            now += 1.0
+            if interruption == "idle":
+                assert await runtime.on_idle(None) == []
+                assert not runtime.timestamps
+        else:
+            invalid = gesture_sample(template, 3, 1.2, "one")
+            if interruption == "missing":
+                invalid.payload.pop("capture_evidence")
+            else:
+                invalid.payload["capture_evidence"]["published_at"] -= 1
+            rejected, = await runtime.process_packet(invalid, None)
+            assert rejected.payload["spatial"]["pointing"]["status"] == "unavailable"
+        assert await decision(4, 1.30) is None
+        assert await decision(5, 1.45) is None
+        assert await decision(6, 1.60) == "target"
+        await runtime.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_target_expires_while_reading_composition(tmp_path, monkeypatch):
+    async def scenario():
+        runtime, sample = await pointing_fixture(tmp_path, {})
+        now = 1000.0
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        monkeypatch.setattr(time, "time", lambda: now)
+        read = runtime.store.get_config
+
+        async def delayed_read():
+            nonlocal now
+            now += 0.2
+            return await read()
+
+        monkeypatch.setattr(runtime.store, "get_config", delayed_read)
+        first = gesture_sample(sample, 1, 1.0, None)
+        now += 0.6
+        output, = await runtime.process_packet(first, None)
+        result = output.payload["spatial"]["pointing"]
+        assert result["reason"] == "frame_too_old"
+        assert result["frame_age_seconds"] == pytest.approx(0.8)
+        assert result["selected_entity_id"] is None
+        assert "direction" not in result
+        fresh, = await runtime.process_packet(gesture_sample(sample, 2, 1.1, None), None)
+        assert fresh.payload["spatial"]["pointing"]["selected_entity_id"] == "target"
+        await runtime.shutdown()
+
+    asyncio.run(scenario())

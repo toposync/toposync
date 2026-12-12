@@ -424,6 +424,7 @@ export async function discoverOnvifDevices(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       timeout_ms: body.timeout_ms,
+      max_rounds: body.max_rounds,
       force: body.force ?? false,
       exclude_known: body.exclude_known ?? true,
     }),

@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from typing import Literal
 
 
 MULTICAST_HOST = "239.255.255.250"
@@ -42,6 +43,15 @@ class OnvifDiscoveryTarget:
         if self.port == MULTICAST_PORT:
             return self.host
         return f"{self.host}:{self.port}"
+
+
+DiscoveryIssue = Literal["no_targets", "network_error", "access_denied", "partial"]
+
+
+@dataclass(frozen=True, slots=True)
+class OnvifDiscoveryResult:
+    devices: list[OnvifDiscoveredDevice]
+    issue: DiscoveryIssue | None = None
 
 
 def _safe_text(value: str | None) -> str:
@@ -281,28 +291,9 @@ def parse_ws_discovery_probe_matches(payload: bytes, *, source_ip: str = "") -> 
     return out
 
 
-def discover_onvif_devices(
-    *,
-    timeout_s: float = 1.2,
-    attempts: int = 2,
-    max_results: int = 64,
-    targets: list[OnvifDiscoveryTarget] | None = None,
-) -> list[OnvifDiscoveredDevice]:
-    """Broadcast WS-Discovery probe and collect ONVIF devices.
-
-    Responses are typically unicast back to the source port of the probe.
-    """
-    timeout_s = max(0.2, float(timeout_s))
-    attempts = max(1, min(6, int(attempts)))
-    max_results = max(1, min(512, int(max_results)))
-    if targets is None:
-        targets, _ = resolve_onvif_discovery_targets()
-    targets = list(targets or [])
-    if not targets:
-        return []
-
+def _discovery_probe() -> bytes:
     message_id = f"uuid:{uuid.uuid4()}"
-    probe = (
+    return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" '
         'xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
@@ -321,59 +312,138 @@ def discover_onvif_devices(
         "</e:Envelope>"
     ).encode("utf-8")
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-        sock.settimeout(0.18)
-        sock.bind(("", 0))
 
-        for _ in range(attempts):
-            for target in targets:
-                try:
-                    sock.sendto(probe, (target.host, target.port))
-                except Exception:
-                    pass
+def _send_probe(
+    sock: socket.socket,
+    probe: bytes,
+    targets: list[OnvifDiscoveryTarget],
+    deadline: float,
+    denied: set[OnvifDiscoveryTarget],
+) -> set[OnvifDiscoveryTarget]:
+    sent = set()
+    for target in targets:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sock.settimeout(min(remaining, 0.18))
+        try:
+            sock.sendto(probe, (target.host, target.port))
+            sent.add(target)
+        except PermissionError:
+            denied.add(target)
+        except OSError:
+            denied.discard(target)
+    return sent
 
-        results_by_key: dict[str, OnvifDiscoveredDevice] = {}
-        deadline = time.time() + timeout_s
-        while time.time() < deadline and len(results_by_key) < max_results:
-            try:
-                data, addr = sock.recvfrom(1024 * 64)
-            except socket.timeout:
-                continue
-            except Exception:
-                break
 
-            ip = addr[0] if isinstance(addr, tuple) and addr else ""
-            for item in parse_ws_discovery_probe_matches(data, source_ip=ip):
-                key = item.device_id or item.xaddr or item.source_ip
-                if not key:
-                    continue
-                existing = results_by_key.get(key)
-                if existing is None:
-                    results_by_key[key] = item
-                    continue
+def _collect_replies(
+    sock: socket.socket,
+    deadline: float,
+    devices: dict[str, OnvifDiscoveredDevice],
+    max_results: int,
+) -> None:
+    while len(devices) < max_results:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        sock.settimeout(remaining)
+        try:
+            data, addr = sock.recvfrom(64 * 1024)
+        except socket.timeout:
+            return
 
-                # Best-effort merge: keep richer fields and union addresses.
-                merged_xaddrs = list(dict.fromkeys([*existing.xaddrs, *item.xaddrs]))
-                merged_scopes = list(dict.fromkeys([*existing.scopes, *item.scopes]))
-                name = existing.name or item.name
-                hardware = existing.hardware or item.hardware
-                source_ip = existing.source_ip or item.source_ip
-                results_by_key[key] = OnvifDiscoveredDevice(
-                    device_id=existing.device_id or item.device_id,
-                    xaddrs=merged_xaddrs,
-                    scopes=merged_scopes,
-                    source_ip=source_ip,
-                    name=name,
-                    hardware=hardware,
+        for item in parse_ws_discovery_probe_matches(data, source_ip=addr[0]):
+            existing = devices.get(item.device_id)
+            if existing is None:
+                devices[item.device_id] = item
+                if len(devices) >= max_results:
+                    return
+            else:
+                devices[item.device_id] = OnvifDiscoveredDevice(
+                    device_id=item.device_id,
+                    xaddrs=list(dict.fromkeys([*existing.xaddrs, *item.xaddrs])),
+                    scopes=list(dict.fromkeys([*existing.scopes, *item.scopes])),
+                    name=existing.name or item.name,
+                    hardware=existing.hardware or item.hardware,
+                    source_ip=existing.source_ip or item.source_ip,
                 )
 
-        return list(results_by_key.values())
-    finally:
+
+def discover_onvif_devices_with_status(
+    *,
+    timeout_s: float = 1.2,
+    attempts: int = 2,
+    max_results: int = 64,
+    targets: list[OnvifDiscoveryTarget] | None = None,
+    max_rounds: int = 1,
+) -> OnvifDiscoveryResult:
+    """Share one time budget across rounds. Finish the first round with replies."""
+    if targets is None:
+        targets, _ = resolve_onvif_discovery_targets()
+    if not targets:
+        return OnvifDiscoveryResult([], "no_targets")
+
+    timeout_s = max(0.2, float(timeout_s))
+    attempts = max(1, min(6, int(attempts)))
+    max_results = max(1, min(512, int(max_results)))
+    # Preserve at least 200 ms per round for callers with a short time budget.
+    rounds = max(1, min(4, int(max_rounds), int(timeout_s * 1000) // 200))
+    interval = timeout_s / (rounds * attempts)
+    devices: dict[str, OnvifDiscoveredDevice] = {}
+    completed: set[OnvifDiscoveryTarget] = set()
+    denied: set[OnvifDiscoveryTarget] = set()
+    started = time.monotonic()
+
+    for index in range(rounds):
+        first_slot = index * attempts
+        # A failed socket may return immediately while the system prompt is open.
+        delay = started + first_slot * interval - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        if time.monotonic() >= started + (first_slot + attempts) * interval:
+            continue
+        probe = _discovery_probe()
         try:
-            sock.close()
-        except Exception:
-            pass
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                sock.bind(("", 0))
+                for slot in range(first_slot, first_slot + attempts):
+                    deadline = started + (slot + 1) * interval
+                    sent = _send_probe(sock, probe, targets, deadline, denied)
+                    # Keep listening for late replies even if a resend failed.
+                    _collect_replies(sock, deadline, devices, max_results)
+                    completed.update(sent)
+                    if len(devices) >= max_results:
+                        break
+        except PermissionError:
+            denied.update(targets)
+        except OSError:
+            denied.clear()
+        if devices:
+            break
+
+    # A completed send/listen window supersedes a transient error on that path.
+    issue: DiscoveryIssue | None = None
+    if not completed.issuperset(targets):
+        if devices or completed:
+            issue = "partial"
+        elif denied.issuperset(targets):
+            issue = "access_denied"
+        else:
+            issue = "network_error"
+    return OnvifDiscoveryResult(list(devices.values()), issue)
+
+
+def discover_onvif_devices(
+    *,
+    timeout_s: float = 1.2,
+    attempts: int = 2,
+    max_results: int = 64,
+    targets: list[OnvifDiscoveryTarget] | None = None,
+) -> list[OnvifDiscoveredDevice]:
+    """Broadcast WS-Discovery probes and collect ONVIF devices."""
+    return discover_onvif_devices_with_status(
+        timeout_s=timeout_s, attempts=attempts, max_results=max_results, targets=targets
+    ).devices

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   Notification,
@@ -9,6 +9,7 @@ import type {
   EditorTool,
   EditorToolSession,
   ElementType,
+  ElementEditorPanel,
   FileDropHandler,
   HostApi,
   PlanePoint,
@@ -42,6 +43,7 @@ type Props = {
   fileDropHandlers: FileDropHandler[];
   createElement: (typeId: string, init?: Partial<Omit<CompositionElement, "id" | "type">>) => string | null;
   editorTools: EditorTool[];
+  elementEditorPanels?: ElementEditorPanel[];
   updateElement: (elementId: string, patch: CompositionElementPatch) => void;
   reorderElements: (nextElements: CompositionElement[]) => void;
   removeElement: (elementId: string) => void;
@@ -238,6 +240,7 @@ export function CompositionEditorScreen({
   fileDropHandlers,
   createElement,
   editorTools,
+  elementEditorPanels = [],
   updateElement,
   reorderElements,
   removeElement,
@@ -1544,6 +1547,10 @@ export function CompositionEditorScreen({
             </>
           )
         ) : null}
+        {editingElement && elementEditorPanels.filter(panel => panel.elementType === editingElement.type).map(panel =>
+          <Fragment key={JSON.stringify([activeCompositionId, editingElement.id, panel.id])}>
+            {panel.render({ compositionId: activeCompositionId, element: editingElement, elements })}
+          </Fragment>)}
       </Modal>
     </div>
   );

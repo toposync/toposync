@@ -1,0 +1,34 @@
+{
+  "composition": {
+    "id": "home",
+    "name": "Casa",
+    "elements": [
+      {
+        "id": "front-wall",
+        "type": "com.toposync.structural.wall",
+        "name": "Muro da frente",
+        "position": {"x": 5, "y": 0, "z": 1},
+        "props": {
+          "a": {"x": 1, "z": 1}, "b": {"x": 9, "z": 1}, "width": 0.12,
+          "drawing_tolerance_m": 0.4,
+          "openings": [
+            {"id": "door", "kind": "door", "center_m": 0.1, "width_m": 1},
+            {"id": "gate", "kind": "door", "passage_kind": "gate", "name": "Portão lateral", "center_m": 3.5, "width_m": 2, "drawing_tolerance_m": 0.1},
+            {"id": "window", "kind": "window", "center_m": 6, "width_m": 1},
+            {"id": "void", "kind": "opening", "center_m": 7.5, "width_m": 1}
+          ]
+        }
+      },
+      {
+        "id": "virtual-boundary", "type": "com.toposync.structural.boundary", "name": "Divisa do pátio",
+        "props": {"vertices": [{"x": 1, "z": 0}, {"x": 1, "z": 3}, {"x": 3, "z": 3}]}
+      }
+    ]
+  },
+  "expected": {
+    "wall_length_m": 8,
+    "wall_permitted_intervals_m": [[0, 1], [2.5, 4.5]],
+    "wall_restricted_intervals_m": [[1, 2.5], [4.5, 8]],
+    "boundary_segments": [[{"x": 1, "z": 0}, {"x": 1, "z": 3}], [{"x": 1, "z": 3}, {"x": 3, "z": 3}]]
+  }
+}

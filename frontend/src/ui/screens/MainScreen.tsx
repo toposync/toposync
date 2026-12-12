@@ -37,6 +37,7 @@ import { MainGeographicViewport } from "../geographic/MainGeographicViewport";
 import {
   notificationImageItems,
   notificationDescription,
+  notificationTitle,
   notificationPriority,
   notificationThumbnailUrl,
   renderNotificationSpatialStatus,
@@ -67,6 +68,7 @@ type Props = {
   historyAssistants?: NotificationHistoryAssistant[];
   historyRequest?: { selection: { id: string; value: string }; returnToNotification?: string } | null;
   onHistoryRequestHandled: () => void;
+  onReturnToAutomatic?: () => void;
   onOpenHistoryNotification: (id: string) => Promise<void>;
   notificationsError?: boolean;
   notifications: Notification[];
@@ -230,6 +232,7 @@ export type Priority = "low" | "medium" | "high";
 const ALL_PRIORITIES: Priority[] = ["high", "medium", "low"];
 
 export type NotificationsFilter = {
+  automaticRuleId?: string;
   period?: NotificationPeriod;
   timeRange?: NotificationTimeRange;
   extension?: { id: string; value: string };
@@ -409,6 +412,7 @@ export function MainScreen({
   historyAssistants = [],
   historyRequest,
   onHistoryRequestHandled,
+  onReturnToAutomatic,
   onOpenHistoryNotification,
   notificationsError = false,
   notifications,
@@ -489,7 +493,7 @@ export function MainScreen({
   const [fullscreenNotificationImageIndex, setFullscreenNotificationImageIndex] = useState(0);
   const selectedNotificationRef = useRef<HTMLButtonElement | null>(null);
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(() => loadNotificationsOpen());
+  const [notificationsOpen, setNotificationsOpen] = useState(() => Boolean(onReturnToAutomatic) || loadNotificationsOpen());
   const notificationsToggleRef = useRef<HTMLButtonElement | null>(null);
   const detailsWereOpen = useRef(false);
   useEffect(() => {
@@ -907,7 +911,7 @@ export function MainScreen({
   }, [renderMode, routeCameraLiveViewId]);
 
   useEffect(() => {
-    if (renderMode !== "camera-live" || routeCameraLiveViewId !== null || cameraLiveViewsLoading) return;
+    if (onReturnToAutomatic || renderMode !== "camera-live" || routeCameraLiveViewId !== null || cameraLiveViewsLoading) return;
     const rememberedLiveViewId = readLastCameraLiveViewId();
     const rememberedEnabled = rememberedLiveViewId
       ? enabledCameraLiveViews.find((item) => String(item.id || "").trim() === rememberedLiveViewId)
@@ -920,21 +924,22 @@ export function MainScreen({
     if (!nextLiveViewId) return;
     if (selectedCameraLiveViewId !== nextLiveViewId) setSelectedCameraLiveViewId(nextLiveViewId);
     replace(buildCameraLivePath(nextLiveViewId));
-  }, [cameraLiveViewsLoading, enabledCameraLiveViews, renderMode, routeCameraLiveViewId, selectedCameraLiveViewId]);
+  }, [cameraLiveViewsLoading, enabledCameraLiveViews, onReturnToAutomatic, renderMode, routeCameraLiveViewId, selectedCameraLiveViewId]);
 
   useEffect(() => {
+    if (onReturnToAutomatic) return;
     try {
       localStorage.setItem(NOTIFICATIONS_OPEN_STORAGE_KEY, notificationsOpen ? "1" : "0");
     } catch {
       // ignore
     }
-  }, [notificationsOpen]);
+  }, [notificationsOpen, onReturnToAutomatic]);
 
   useEffect(() => {
-    if (!notificationsOpen) return;
+    if (onReturnToAutomatic || !notificationsOpen) return;
     if (notificationsCount.unread_total <= 0) return;
     onNotificationsViewed();
-  }, [notificationsOpen, notificationsCount.unread_total, onNotificationsViewed]);
+  }, [notificationsOpen, notificationsCount.unread_total, onNotificationsViewed, onReturnToAutomatic]);
 
   useEffect(() => {
     notificationPaginationUserEngagedRef.current = false;
@@ -1320,7 +1325,7 @@ export function MainScreen({
             <div className="railHeader">
               {renderMode === "geographic" && <button type="button" className="iconButton geographicListToggle" aria-expanded={notificationsExpanded}
                 aria-label={t(notificationsExpanded ? "core.map.events_compact" : "core.map.events_expand")} onClick={() => setNotificationsExpanded(value => !value)}><Icon name={notificationsExpanded ? "chevron-down" : "chevron-up"} /></button>}
-              <div className="railTitle">{t("core.ui.notifications")}</div>
+              <div className="railTitle">{t(onReturnToAutomatic ? "core.ui.notifications.managed_title" : "core.ui.notifications")}</div>
               <div className="row">
                 <button
                   className={["iconButton", isNotificationDetailsOpen ? "iconButtonPrimary" : ""].filter(Boolean).join(" ")}
@@ -1331,7 +1336,7 @@ export function MainScreen({
                     if (!activeNotification) return;
                     setNotificationImageIndex(0);
                     setIsNotificationDetailsOpen(true);
-                    if (activeNotification.type === "occurrences.activity") setNotificationsOpen(false);
+                    if (!onReturnToAutomatic && activeNotification.type === "occurrences.activity") setNotificationsOpen(false);
                   }}
                   disabled={!activeNotification}
                 >
@@ -1340,7 +1345,7 @@ export function MainScreen({
 
 
 
-                <button
+                {!onReturnToAutomatic && <button
                   ref={filterButtonRef}
                   className={["iconButton", filterRestrictive ? "iconButtonPrimary" : ""].filter(Boolean).join(" ")}
                   type="button"
@@ -1350,13 +1355,13 @@ export function MainScreen({
                   onClick={openNotificationSearch}
                 >
                   <Icon name="magnifying-glass" />
-                </button>
+                </button>}
                 <button
                   className="iconButton notificationsCollapseButton"
                   type="button"
-                  aria-label={t("core.ui.notifications.aria_close", {}, "Close notifications")}
-                  title={t("core.ui.notifications.aria_close", {}, "Close notifications")}
-                  onClick={() => setNotificationsOpen(false)}
+                  aria-label={t(onReturnToAutomatic ? "core.ui.notifications.return_to_automatic" : "core.ui.notifications.aria_close")}
+                  title={t(onReturnToAutomatic ? "core.ui.notifications.return_to_automatic" : "core.ui.notifications.aria_close")}
+                  onClick={onReturnToAutomatic ?? (() => setNotificationsOpen(false))}
                 >
                   <Icon name="chevron-left" />
                 </button>
@@ -1497,7 +1502,7 @@ export function MainScreen({
               {activeNotification ? <>
                 <button type="button" className="geographicSelectionDetails" onClick={() => setIsNotificationDetailsOpen(true)}>
                   {selectedThumbnail && !failedNotificationImageUrls.has(selectedThumbnail.trim()) && <img src={selectedThumbnail} alt="" onError={() => setFailedNotificationImageUrls(previous => new Set([...previous, selectedThumbnail.trim()]))} />}
-                  <span><strong>{activeNotification.title}</strong><time>{formatDateTimeShort(locale, activeNotification.createdAt ?? activeNotification.updatedAt)}</time>
+                  <span><strong>{notificationTitle(activeNotification)}</strong><time>{formatDateTimeShort(locale, activeNotification.createdAt ?? activeNotification.updatedAt)}</time>
                     <small>{t(visibleNotifications.some(item => item.id === activeNotification.id) ? "core.map.selected_event" : "core.map.selected_outside_results")}</small></span>
                 </button>
                 {renderNotificationSpatialStatus(activeNotification)}
@@ -1560,7 +1565,7 @@ export function MainScreen({
               {visibleNotifications.map((n) => {
                 const renderer = notificationRenderers.find((r) => r.type === n.type);
                 const time = formatDateTimeShort(locale, n.createdAt ?? n.updatedAt);
-                const title = n.title;
+                const title = notificationTitle(n);
                 const priority = notificationPriority(n);
                 const priorityClass =
                   priority === "high" ? "isHigh" : priority === "low" ? "isLow" : "isMedium";
@@ -1577,7 +1582,7 @@ export function MainScreen({
                       onSelectNotification(n.id);
                       if (renderMode === "geographic") { setNotificationsExpanded(false); }
                       else if (shouldAutoCloseNotificationsAfterSelect()) {
-                        setNotificationsOpen(false);
+                        if (!onReturnToAutomatic) setNotificationsOpen(false);
                         setNotificationImageIndex(0);
                         setIsNotificationDetailsOpen(true);
                       }
@@ -1790,7 +1795,7 @@ export function MainScreen({
       </Modal> : null}
 
       {isNotificationDetailsOpen && activeNotification?.type === "occurrences.activity" && <aside className="activityPlaybackDock" aria-label={t("core.ui.notifications.details.title", {}, "Notification details")} onKeyDown={event => { if (event.key === "Escape") closeNotificationDetails(); }}>
-        <div className="modalHeader"><strong>{activeNotification.title}</strong><button className="iconButton" type="button" autoFocus onClick={closeNotificationDetails} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button></div>
+        <div className="modalHeader"><strong>{notificationTitle(activeNotification)}</strong><button className="iconButton" type="button" autoFocus onClick={closeNotificationDetails} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button></div>
         <div className="modalBody">
           {activeNotificationRenderer?.renderDetails?.(activeNotification)}
           {activeNotificationExtensionDetails}
@@ -1806,7 +1811,7 @@ export function MainScreen({
         {activeNotification ? (
           <div className="notificationDetailsRoot">
             <div className="notificationDetailsHeader">
-              <div className="notificationDetailsTitle">{activeNotification.title}</div>
+              <div className="notificationDetailsTitle">{notificationTitle(activeNotification)}</div>
               {activeNotificationSubtitle ? <div className="notificationDetailsSubtitle">{activeNotificationSubtitle}</div> : null}
               {activeNotification.description ? <div className="notificationDetailsDescription">{notificationDescription(activeNotification)}</div> : null}
               {renderNotificationSpatialStatus(activeNotification, "header")}

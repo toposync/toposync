@@ -34,6 +34,15 @@ class DistributedGraphs:
     cross_edges: tuple[dict[str, Any], ...]
 
 
+def required_operator_configs(pipelines: list[Pipeline], registry: OperatorRegistry) -> dict[str, str]:
+    signatures = registry.remote_config_signatures()
+    return {
+        node["operator"]: signatures[node["operator"]]
+        for pipeline in pipelines for node in pipeline.graph.get("nodes", [])
+        if node.get("operator") in signatures
+    }
+
+
 def required_transport_capabilities(
     pipelines: list[Pipeline], registry: OperatorRegistry
 ) -> set[str]:

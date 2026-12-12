@@ -12,7 +12,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 
 from .access import ReadFilter, retained
@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS notification (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_dedupe_key ON notification(dedupe_key);
 CREATE INDEX IF NOT EXISTS idx_notification_seq_desc ON notification(seq DESC);
 
+CREATE TABLE IF NOT EXISTS notification_derivative_cutoff(
+  provider TEXT NOT NULL, scope TEXT NOT NULL, through REAL NOT NULL, PRIMARY KEY(provider, scope)
+);
+
 CREATE TABLE IF NOT EXISTS notification_state (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -85,6 +89,10 @@ END
 _VISIBLE_PRIORITY_BUCKETS = {"low", "medium", "high"}
 _VALID_PRIORITY_BUCKETS = {*_VISIBLE_PRIORITY_BUCKETS, "silent"}
 _CancelCheck = Callable[[], None]
+
+
+def _evaluated_before(evaluated, cutoff):
+    return type(evaluated) not in (int, float) or not math.isfinite(evaluated) or evaluated <= cutoff
 
 
 def _normalize_search_text(value: Any) -> str:
@@ -174,6 +182,7 @@ class NotificationStore:
         self.path = path
         self._lock = threading.RLock()
         self._conn = _connect(self.path)
+        self._derivative_policies = {}
         self._init_db()
 
     def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
@@ -428,7 +437,9 @@ class NotificationStore:
         # ponytail: varredura linear; usar índice textual se a latência medida exigir.
         searchable = "title || ' ' || description || ' ' || CASE WHEN json_valid(payload_json) THEN " + " || ' ' || ".join(
             f"CASE WHEN json_type(payload_json, '{path}') = 'text' THEN json_extract(payload_json, '{path}') ELSE '' END"
-            for path in ("$.data.camera_name", "$.data.area_label", "$.data.source.source_name")
+            for path in ("$.data.camera_name", "$.data.area_label", "$.data.source.source_name",
+                         "$.localized_text.en.title", "$.localized_text.en.description",
+                         "$.localized_text.pt-BR.title", "$.localized_text.pt-BR.description")
         ) + " ELSE '' END"
         for term in dict.fromkeys(_normalize_search_text(query).split()):
             where_sql.append(f"notification_search_text({searchable}) LIKE ? ESCAPE '\\'")
@@ -504,6 +515,83 @@ class NotificationStore:
         except (ValueError, TypeError, RecursionError):
             return {}
 
+    def backfill_automatic_rules(self, rules, owners):
+        """Persist legacy consumer proofs without changing notice content, chronology or permissions."""
+        from .automatic_origin import matches_automatic_notice
+
+        for rule, entry in rules.items():
+            try:
+                selection = parse_data_filter(entry.get("summary", {}).get("notice_filter"))
+            except ValueError:
+                continue
+            if not selection:
+                continue
+            paths = " AND ".join("json_extract(payload_json, ?) = ?" for _ in selection)
+            params = [part for key, value in selection.items() for part in (f"$.data.{key}", value)]
+            # A rule can be discovered again after an extension is re-enabled. Resume from
+            # the last examined sequence, including when the service restarts.
+            key = "automatic_notice_origin_v1:" + rule
+            with self._lock:
+                self._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    since, through = self._get_state_int_unlocked(key), self._max_seq_unlocked()
+                    if since < through:
+                        rows = self._conn.execute(
+                            "SELECT seq,payload_json FROM notification WHERE seq>? AND seq<=? AND "
+                            "CASE WHEN json_valid(payload_json) THEN "
+                            "json_type(payload_json, '$.automatic_rule_id') IS NULL AND "
+                            "json_type(payload_json, '$.notification_occurrence_id')='text' AND "
+                            + paths + " ELSE 0 END", [since, through, *params])
+                        for row in rows:
+                            payload = self._row_to_payload(row["payload_json"])
+                            if any(matches_automatic_notice(payload, rule, owner) for owner in owners):
+                                self._conn.execute(
+                                    "UPDATE notification SET payload_json=json_set(payload_json,'$.automatic_rule_id',?) "
+                                    "WHERE seq=?", (rule, row["seq"]))
+                        self._set_state_int_unlocked(key, through)
+                    self._conn.execute("COMMIT")
+                except BaseException:
+                    self._conn.execute("ROLLBACK")
+                    raise
+
+    def register_derivative_policy(self, provider, identify, withdraw):
+        """An extension owns its scope and the factual replacement for its learned data."""
+        with self._lock:
+            self._derivative_policies[provider] = (identify, withdraw)
+
+    def erase_derivatives(self, provider: str, scope: str, through: float) -> tuple[str, ...]:
+        if not scope or type(through) not in (int, float) or not math.isfinite(through):
+            raise ValueError("A derivation scope and finite evaluation cutoff are required")
+        changed = []
+        with self._lock:
+            identify, withdraw = self._derivative_policies[provider]
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "INSERT INTO notification_derivative_cutoff VALUES(?,?,?) ON CONFLICT(provider,scope) "
+                    "DO UPDATE SET through=MAX(through,excluded.through)", (provider, scope, through))
+                # Replay/future writes check the same cutoff while holding the write lock.
+                rows = self._conn.execute("SELECT id,payload_json,created_at FROM notification ORDER BY seq")
+                for row in rows:
+                    payload = self._row_to_payload(row["payload_json"])
+                    reference = identify(payload)
+                    if reference is None or reference[0] != scope:
+                        continue
+                    evaluated = reference[1]
+                    if not _evaluated_before(evaluated if evaluated is not None else row["created_at"], through):
+                        continue
+                    title, description, clean = withdraw(payload)
+                    self._conn.execute(
+                        "UPDATE notification SET title=?,description=?,payload_json=?,priority_bucket=?,updated_at=? WHERE id=?",
+                        (title, description, json.dumps(clean, ensure_ascii=False, separators=(",", ":")),
+                         _normalize_priority_bucket(clean.get("priority")), time.time(), row["id"]))
+                    changed.append(row["id"])
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+        return tuple(changed)
+
     def upsert(
         self,
         *,
@@ -515,6 +603,21 @@ class NotificationStore:
         dedupe_key: str | None = None,
         now: float | None = None,
     ) -> tuple[NotificationRecord, bool]:
+        record, operation = self.upsert_for_delivery(type=type, title=title, description=description,
+            image_path=image_path, payload=payload, dedupe_key=dedupe_key, now=now)
+        return record, operation in {"insert", "archived"}
+
+    def upsert_for_delivery(
+        self,
+        *,
+        type: str,
+        title: str,
+        description: str = "",
+        image_path: str | None = None,
+        payload: dict[str, Any] | None = None,
+        dedupe_key: str | None = None,
+        now: float | None = None,
+    ) -> tuple[NotificationRecord, Literal["insert", "update", "unchanged", "archived"]]:
         ntype = type.strip()
         if not ntype:
             raise ValueError("type is required")
@@ -525,19 +628,30 @@ class NotificationStore:
         desc = description.strip()
         dedupe = dedupe_key.strip() if dedupe_key else ""
         incoming_payload = payload if isinstance(payload, dict) else {}
-        blob = (
-            json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":"))
-            if payload is not None
-            else None
-        )
-        priority_bucket = (
-            _normalize_priority_bucket(incoming_payload.get("priority"))
-            if payload is not None
-            else None
-        )
         ts = float(now or time.time())
-
         with self._lock:
+            withdrawn = False
+            for provider, (identify, withdraw) in self._derivative_policies.items():
+                reference = identify(incoming_payload)
+                if reference is None:
+                    continue
+                cutoff = self._conn.execute(
+                    "SELECT through FROM notification_derivative_cutoff WHERE provider=? AND scope=?",
+                    (provider, reference[0])).fetchone()
+                if cutoff and _evaluated_before(reference[1], cutoff[0]):
+                    ttl, desc, incoming_payload = withdraw(incoming_payload)
+                    payload = incoming_payload
+                    withdrawn = True
+            blob = (
+                json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":"))
+                if payload is not None
+                else None
+            )
+            priority_bucket = (
+                _normalize_priority_bucket(incoming_payload.get("priority"))
+                if payload is not None
+                else None
+            )
             if dedupe:
                 cur = self._conn.execute(
                     "SELECT id, payload_json FROM notification WHERE dedupe_key = ? LIMIT 1",
@@ -566,7 +680,7 @@ class NotificationStore:
                         existing_row = self._get_row_unlocked(self._conn, nid)
                         if existing_row is None:
                             raise RuntimeError("Failed to read closed notification")
-                        return self._row_to_record(existing_row), False
+                        return self._row_to_record(existing_row), "unchanged"
 
                     if _payload_is_closed(existing_payload) and not _payload_is_closed(
                         incoming_payload
@@ -595,7 +709,7 @@ class NotificationStore:
                         if row_after_update is None:
                             raise RuntimeError("Failed to read notification after update")
                         rec = self._row_to_record(row_after_update)
-                        return rec, False
+                        return rec, "update"
 
             nid = uuid.uuid4().hex
             blob_insert = (
@@ -627,7 +741,7 @@ class NotificationStore:
             if row_after_insert is None:
                 raise RuntimeError("Failed to read notification after insert")
             rec = self._row_to_record(row_after_insert)
-            return rec, True
+            return rec, "archived" if withdrawn else "insert"
 
     def _get_state_int_unlocked(self, key: str, default: int = 0) -> int:
         return self._get_state_int_unlocked_on(self._conn, key, default)

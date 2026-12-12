@@ -3,10 +3,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { fetchAutomatic, previewAutomatic, saveAutomatic, useAutomaticInFlow } from "../../util/api";
 import { i18n } from "../../util/i18n";
 import { automaticDraft, replaceAutomaticIntent, replaceAutomaticResources, sameAutomaticTarget } from "../../util/automatic";
-import type { AutomaticConfiguration, AutomaticField, AutomaticIntent, AutomaticPreview, AutomaticSnapshot, AutomaticTarget } from "../../util/automatic";
+import type { AutomaticConfiguration, AutomaticField, AutomaticIntent, AutomaticPreview, AutomaticSnapshot, AutomaticTarget, ManagedActivity } from "../../util/automatic";
 import { automaticText, AutomaticMessage } from "./messages";
 
-export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels }: { onOpenFlows: () => void; onDirtyChange: (dirty: boolean) => void; operatorPanels: Record<string, PipelineOperatorPanel> }) {
+export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNotices, onDirtyChange, operatorPanels }: { onOpenNotices: (id: string) => void; onOpenFlows: () => void; onOpenProcessingServers: () => void; onDirtyChange: (dirty: boolean) => void; operatorPanels: Record<string, PipelineOperatorPanel> }) {
   const { locale } = i18n.useI18n();
   const t = (key: AutomaticMessage) => automaticText(locale, key);
   const title = (value: Record<string, string> | undefined, fallback: string) => value?.[locale] || value?.en || fallback;
@@ -19,6 +19,15 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels }: 
   const [reload, setReload] = useState(0);
   const [editing, setEditing] = useState<{ intent: AutomaticIntent; configuration: AutomaticConfiguration; activate: boolean } | null>(null);
   const [review, setReview] = useState<{ configuration: AutomaticConfiguration; preview: AutomaticPreview } | null>(null);
+  const returnRule = useRef(window.history.state?.automaticNoticeRule as string | undefined);
+  const noticeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!snapshot || !returnRule.current) return;
+    noticeButton.current?.focus();
+    returnRule.current = undefined;
+    const { automaticNoticeRule, ...state } = window.history.state || {};
+    window.history.replaceState(state, "");
+  }, [snapshot]);
   const heading = useRef<HTMLHeadingElement>(null);
   const shortcutHandled = useRef(false);
   const shortcutTarget = useRef(new URLSearchParams(window.location.search).get("automatic_target"));
@@ -83,8 +92,10 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels }: 
   };
   if (!snapshot) return <div role="status">{error || t("loading")}{error && <button className="chipButton" onClick={() => setReload(value => value + 1)}>{t("retry")}</button>}</div>;
   const { configuration, catalog, targets } = snapshot;
-  const observations = catalog.filter(item => item.kind === "observation");
-  const consequences = catalog.filter(item => item.kind === "consequence");
+  const managed = snapshot.managed || [];
+  const hasManaged = managed.some(rule => rule.eligible);
+  const observations = catalog.filter(item => item.kind === "observation" && !item.managed_only);
+  const consequences = catalog.filter(item => item.kind === "consequence" && !item.managed_only);
   const draft = editing?.intent;
   const target = draft ? targets.find(item => sameAutomaticTarget(draft.scope, item)) : undefined;
   const capability = observations.find(item => item.id === draft?.capability);
@@ -134,16 +145,49 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels }: 
   };
   const stateText = (state: string) => automaticText(locale, (['active', 'waiting', 'paused', 'blocked', 'unavailable', 'outside_schedule', 'preparing'].includes(state) ? state : 'unavailable') as AutomaticMessage);
 
+  const managedCapabilities = catalog.filter(item => item.managed_only && item.kind === "observation"
+    && managed.some(rule => rule.capability === item.id));
+  const renderManaged = (rule: ManagedActivity, settings: AutomaticConfiguration, preview: boolean) => {
+    const operator = catalog.find(item => item.id === rule.capability)?.managed_status_operator;
+    const render = operator ? operatorPanels[operator]?.renderStatus : undefined;
+    const stateLabel = stateText(rule.state);
+    return <div key={rule.id} role="group" aria-label={rule.name}>
+      {render ? render({ ...rule, parameters: settings.defaults[rule.capability] || {},
+        preview, automatic_enabled: settings.enabled, state_label: stateLabel })
+        : <p><strong>{rule.name}</strong> · {stateLabel}</p>}
+      {!preview && Boolean(rule.notice_filter) && <button type="button" className="chipButton"
+        ref={returnRule.current === rule.id ? noticeButton : undefined}
+        onClick={() => onOpenNotices(rule.id)}>{t("notices")}</button>}
+    </div>;
+  };
+
   return <section aria-label={t("title")} className="automaticScreen formGrid">
     <header><h2>{t("title")}</h2><p>{t("description")}</p></header>
     {error && <div role="alert"><p>{t(errorDuringLoad ? "loadError" : "saveError")}</p><details><summary>{t("details")}</summary>{error}</details><button className="chipButton" onClick={() => setReload(value => value + 1)}>{t("retry")}</button></div>}
     {snapshot.provider_errors?.length > 0 && <p role="status">{t("providers")}</p>}
     <div className="formActions">
-      <button className="primaryButton" disabled={busy || Boolean(editing) || Boolean(review) || (!configuration.enabled && !targets.length)} onClick={() => configuration.enabled ? void commit({ ...configuration, enabled: false }) : configuration.intents.length ? void prepare({ ...configuration, enabled: true }) : begin(true)}>{configuration.enabled ? t("pause") : t("enable")}</button>
+      <button className="primaryButton" disabled={busy || Boolean(editing) || Boolean(review) || (!configuration.enabled && !targets.length && !hasManaged)} onClick={() => configuration.enabled ? void commit({ ...configuration, enabled: false }) : (configuration.intents.length || hasManaged) ? void prepare({ ...configuration, enabled: true }) : begin(true)}>{configuration.enabled ? t("pause") : t("enable")}</button>
       <button className="chipButton" disabled={busy || !targets.length || Boolean(editing) || Boolean(review)} onClick={() => begin()}>{t("add")}</button>
       <button className="chipButton" onClick={onOpenFlows}>{t("flows")}</button>
     </div><p>{t("pauseHint")}</p>
-    {!configuration.intents.length && !editing && <p>{targets.length ? t("empty") : t("noTargets")}</p>}
+    {managed.length > 0 && <details ref={node => { if (node && returnRule.current) node.open = true; }}><summary>{managedCapabilities.length === 1
+      ? title(managedCapabilities[0].title, managedCapabilities[0].id) : t("managedActivities")}</summary>
+      {managed.map(rule => renderManaged(rule, configuration, false))}
+      {managed.some(rule => rule.action === "processing_servers") && <button className="chipButton" disabled={busy} onClick={onOpenProcessingServers}>{t("processingServers")}</button>}
+      {managedCapabilities.map(item =>
+        <fieldset disabled={busy || dirty} key={item.id} aria-label={title(item.title, item.id)}>
+          {managedCapabilities.length > 1 && <legend>{title(item.title, item.id)}</legend>}
+          {(item.fields || []).filter(field => field.type === "boolean").map(field => <label key={field.name} className="formChoice">
+            <input type="checkbox" checked={Boolean(configuration.defaults[item.id]?.[field.name] ?? field.default)}
+              onChange={event => void commit({...configuration, defaults: {...configuration.defaults,
+                [item.id]: {...configuration.defaults[item.id], [field.name]: event.target.checked}}})} />
+            {title(field.title, field.name)}
+          </label>)}
+        </fieldset>)}
+      {managed.some(rule => rule.reason === "source_preparation_changed" || rule.reason === "owner_review_required")
+        && <button className="chipButton" disabled={busy || dirty} onClick={() => void prepare(configuration)}>{t("reviewSource")}</button>}
+    </details>}
+    {!configuration.intents.length && !editing && !hasManaged && <p>{targets.length ? t("empty") : t("noTargets")}</p>}
     {editing && draft && !review && <form onSubmit={event => { event.preventDefault(); if (busy || invalidPanels.length) return; const next = replaceAutomaticIntent(editing.configuration, draft); void prepare({ ...next, enabled: editing.activate || next.enabled }); }} className="formGrid">
       <h3 ref={heading} tabIndex={-1}>{t("edit")}</h3>
       <fieldset disabled={busy} className="formSection"><legend>{t("where")}</legend>
@@ -172,7 +216,11 @@ export function AutomaticScreen({ onOpenFlows, onDirtyChange, operatorPanels }: 
       <label className="field"><span>{t("name")}</span><input className="input" required maxLength={160} value={draft.name} onChange={event => update({ name: event.target.value })} /></label>
       <div className="formActions"><button className="primaryButton" type="submit" disabled={busy || invalidPanels.length > 0}>{busy ? t("busy") : t("review")}</button> <button className="chipButton" type="button" disabled={busy} onClick={() => setEditing(null)}>{t("cancel")}</button></div>
     </form>}
-    {review && <section aria-label={t("review")} className="card"><h3 ref={heading} tabIndex={-1}>{t("review")}</h3>{review.configuration.intents.map(intent => { const activity = review.preview.activities[intent.id]; return <div key={intent.id}><strong>{intent.name}</strong>{observationSummary(intent)}<p>{stateText(activity?.state === "preparing" && (!intent.requested || !review.configuration.enabled) ? "paused" : activity?.state || "unavailable")}</p><p>{activity?.sources.map(source => `${source.camera_name} · ${source.source_name}`).join(", ")}</p>{activity?.reason && <><p>{t("unavailableHint")}</p><details><summary>{t("details")}</summary><code>{activity.reason}</code></details></>}</div>; })}<button className="primaryButton" disabled={busy} onClick={() => void commit(review.configuration, review.preview.preparations)}>{t("confirm")}</button> <button className="chipButton" disabled={busy} onClick={() => setReview(null)}>{editing ? t("back") : t("cancel")}</button></section>}
+    {review && <section aria-label={t("review")} className="card"><h3 ref={heading} tabIndex={-1}>{t("review")}</h3>{review.preview.managed?.filter(rule => rule.show_in_review !== false).map(rule => {
+      const status = review.preview.activities[rule.id];
+      return renderManaged({ ...rule, ...status, state: status?.state || "unavailable", reason: status?.reason ?? rule.reason }, review.configuration, true);
+    })}
+      {review.configuration.intents.map(intent => { const activity = review.preview.activities[intent.id]; return <div key={intent.id}><strong>{intent.name}</strong>{observationSummary(intent)}<p>{stateText(activity?.state === "preparing" && (!intent.requested || !review.configuration.enabled) ? "paused" : activity?.state || "unavailable")}</p><p>{activity?.sources.map(source => `${source.camera_name} · ${source.source_name}`).join(", ")}</p>{activity?.reason && <><p>{t("unavailableHint")}</p><details><summary>{t("details")}</summary><code>{activity.reason}</code></details></>}</div>; })}<button className="primaryButton" disabled={busy} onClick={() => void commit(review.configuration, review.preview.preparations)}>{t("confirm")}</button> <button className="chipButton" disabled={busy} onClick={() => setReview(null)}>{editing ? t("back") : t("cancel")}</button></section>}
     {!editing && !review && configuration.intents.map(intent => { const activity = snapshot.activities[intent.id]; const flow = snapshot.manual_flows?.["manual_" + intent.id]; const observation = observations.find(item => item.id === intent.capability); return <article className="card" key={intent.id}><h3>{intent.name}</h3>{observationSummary(intent)}<p>{t("requested")}: {intent.requested ? t("enabled") : t("disabled")} · {t("effective")}: {stateText(activity?.state || "unavailable")}</p><p>{activity?.sources.map(source => source.camera_name).join(", ")}</p>{activity?.diagnostics_unavailable && <p role="status">{t("diagnosticsUnavailable")}</p>}{observation?.configuration_panels?.map(panel => activity?.diagnostics?.[panel.field] && <React.Fragment key={panel.field}>{operatorPanels[panel.operator]?.renderStatus?.(activity.diagnostics[panel.field])}</React.Fragment>)}{activity?.reason === "source_preparation_changed" && <p role="status">{t("sourcePreparationChanged")}</p>}{activity?.reason && <details><summary>{t("details")}</summary><code>{activity.reason}</code></details>}<button className="chipButton" disabled={busy} onClick={() => setEditing({ intent: structuredClone(intent), configuration, activate: false })}>{t("edit")}</button> <button className="chipButton" disabled={busy} onClick={() => void commit(replaceAutomaticIntent(configuration, { ...intent, requested: !intent.requested }))}>{intent.requested ? t("pauseActivity") : t("resumeActivity")}</button><p>{t("manualFlowHint")}</p>{flow ? <div><p>{t("manualFlow")}: {stateText(flow.state)} <button className="chipButton" onClick={onOpenFlows}>{t("flows")}</button></p>{flow.production_revision && (flowReview?.id === intent.id ? <div role="group" aria-label={t("reviewFlow")}><p>{t("reviewFlowHint")}</p>
       <p>{title(observation?.title, intent.capability)} · {targets.find(item => sameAutomaticTarget(intent.scope, item))?.name}</p>
       {observationSummary(intent)}<button className="chipButton" disabled={busy} onClick={() => void useInFlow(intent.id, flowReview.revision)}>{t("acceptFlow")}</button> <button className="chipButton" disabled={busy} onClick={() => setFlowReview(null)}>{t("cancel")}</button></div> : <button className="chipButton" disabled={busy} onClick={() => setFlowReview({ id: intent.id, revision: flow.production_revision! })}>{t("reviewFlow")}</button>)}{flow.reason && <details><summary>{t("details")}</summary><code>{flow.reason}</code></details>}</div> : <button className="chipButton" disabled={busy || activity?.state === "blocked" || activity?.state === "unavailable"} onClick={() => void useInFlow(intent.id)}>{t("useInFlow")}</button>}</article>; })}

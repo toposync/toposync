@@ -445,6 +445,8 @@ class ConfigStore:
         self._lock = asyncio.Lock()
         self._config: AppConfig | None = None
         self._config_stamp: _FileStamp | None = None
+        self._runtime_poll_lock = asyncio.Lock()
+        self._runtime_next_probe = 0.0
         self._extension_patch_filters: dict[
             str, Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
         ] = {}
@@ -648,6 +650,17 @@ class ConfigStore:
             await self._reconcile_pipeline_resources(changed=True)
             return cfg
 
+    async def get_runtime_snapshot(self) -> AppConfig:
+        """Observe committed edits immediately; amortize external-file probes across runtime consumers."""
+        if self._config is not None and time.monotonic() < self._runtime_next_probe:
+            return self._config
+        async with self._runtime_poll_lock:
+            if self._config is not None and time.monotonic() < self._runtime_next_probe:
+                return self._config
+            current = await self.get_config()
+            self._runtime_next_probe = time.monotonic() + 1.0
+            return current
+
     async def get_config(self) -> AppConfig:
         return await self.load()
 
@@ -706,6 +719,27 @@ class ConfigStore:
             self._check_validated_revision(expected_config)
             await self._persist_locked(candidate)
         return state
+
+    async def remember_managed_sources(
+        self, expected_config: AppConfig, additions: dict[str, str], *, upgrades: dict[str, str],
+    ) -> None:
+        """Persist initial bindings and verified format upgrades against the same configuration."""
+        await self.load()
+        async with self._lock:
+            self._check_validated_revision(expected_config)
+            state = AutomaticState.model_validate(expected_config.settings.core.get("automatic", {}))
+            new = {key: value for key, value in upgrades.items() if key in state.managed_preparations}
+            if state.enabled and state.managed_owner_id:
+                new.update({key: value for key, value in additions.items() if key not in state.managed_preparations})
+            if not new:
+                return
+            state = AutomaticState.model_validate({**state.model_dump(), "managed_preparations": {
+                **state.managed_preparations, **new,
+            }})
+            settings = expected_config.settings.model_copy(update={
+                "core": {**expected_config.settings.core, "automatic": state.model_dump(mode="json")},
+            })
+            await self._persist_locked(_build_config(expected_config, settings=settings))
 
     async def get_active_composition(self) -> Composition:
         cfg = await self.get_config()

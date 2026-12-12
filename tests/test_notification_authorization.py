@@ -265,3 +265,33 @@ def test_occurrence_reader_cannot_start_hand_model_install(restricted_history, m
     response = client.post("/api/processing-servers/local/vision/models/mediapipe_hand_21/install",
                            json={"force": force})
     assert response.status_code == 403
+
+
+def test_composition_access_applies_to_history_and_already_queued_live_events(restricted_history):
+    client, records, user = restricted_history
+    history = client.app.state.notifications
+    record, _ = history.store.upsert(type="pipelines.event", title="Named barrier",
+        payload={"access_scope": {"complete": True, "camera_ids": ["front"], "area_ids": [],
+                                  "requires_composition_read": True}})
+    assert client.get(f"/api/notifications/{record.id}").status_code == 200
+
+    async def scenario():
+        path = "/api/notifications/stream"
+        route = next(route for route in client.app.routes if getattr(route, "path", "") == path)
+        iterator = (await route.endpoint(stream_request(client, path))).body_iterator
+        try:
+            assert await anext(iterator) == "retry: 1000\n\n"
+            assert "event: ready" in await anext(iterator)
+            for item in (record, records["allowed"]):
+                history.broadcaster.publish({"op": "update", "notification": await history.get(item.id)})
+            client.app.state.auth.store.upsert_grant(user_id=user, action="core:compositions:read",
+                resource_type="core:global", include=["*"], exclude=["*"])
+            event = await asyncio.wait_for(anext(iterator), 1)
+            assert json.loads(event.removeprefix("data: "))["notification"]["id"] == records["allowed"].id
+        finally:
+            await iterator.aclose()
+
+    client.portal.call(scenario)
+    assert client.get(f"/api/notifications/{record.id}").status_code == 404
+    assert client.get(f"/api/notifications/{record.id}/stream").status_code == 404
+    assert [item["id"] for item in client.get("/api/notifications").json()["notifications"]] == [records["allowed"].id]

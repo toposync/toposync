@@ -1172,6 +1172,9 @@ class ControlPointMapper:
         )
         self.quality = estimate.quality
         self.inlier_mask = estimate.inlier_mask
+        self.image_polygon = tuple(_convex_hull([
+            (pair.image_u, pair.image_v) for pair, inlier in zip(pairs, self.inlier_mask) if inlier
+        ]))
         self.method_used = estimate.method_used
 
     def map(self, u: float, v: float) -> tuple[float, float] | None:

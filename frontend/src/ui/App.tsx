@@ -8,6 +8,7 @@ import type {
   CompositionElementPatch,
   EditorTool,
   ElementType,
+  ElementEditorPanel,
   FileDropHandler,
   Notification,
   NotificationRenderer,
@@ -107,6 +108,7 @@ type ExtensionRecord = {
 };
 
 type Screen = "main" | "editor";
+const AUTOMATIC_NOTICES_PREFIX = "/notifications/automatic/";
 
 type Composition = {
   id: string;
@@ -272,7 +274,12 @@ function notificationMatchesFilter(notification: Notification, filter: Notificat
   const terms = normalize(filter.query).trim().split(/\s+/).filter(Boolean);
   const data = asRecord(asRecord(notification.payload).data);
   const source = asRecord(data.source);
-  const text = normalize([notification.title, notification.description, data.camera_name, data.area_label,
+  const translations = asRecord(asRecord(notification.payload).localized_text);
+  const translated = ["en", "pt-BR"].flatMap(locale => {
+    const copy = asRecord(translations[locale]);
+    return [copy.title, copy.description];
+  });
+  const text = normalize([notification.title, notification.description, ...translated, data.camera_name, data.area_label,
     source.source_name]
     .filter((value): value is string => typeof value === "string").join(" "));
   return terms.every((term) => text.includes(term));
@@ -284,7 +291,7 @@ function stringArraysEqual(left: readonly string[], right: readonly string[]): b
 }
 
 function notificationFilterFacetsEqual(left: NotificationsFilter, right: NotificationsFilter): boolean {
-  return left.timeRange?.createdAfter === right.timeRange?.createdAfter && left.timeRange?.createdBefore === right.timeRange?.createdBefore
+  return left.automaticRuleId === right.automaticRuleId && left.timeRange?.createdAfter === right.timeRange?.createdAfter && left.timeRange?.createdBefore === right.timeRange?.createdBefore
     && left.timeRange?.timezone === right.timeRange?.timezone && left.period?.preset === right.period?.preset
     && left.period?.start === right.period?.start && left.period?.end === right.period?.end
     && left.extension?.id === right.extension?.id && left.extension?.value === right.extension?.value
@@ -362,7 +369,7 @@ type NotificationsState = {
 
 function notificationHistoryRefreshMode(filter: NotificationsFilter, resolvedOnServer: boolean): "manual" | "automatic" | "none" {
   if (filter.semantic && filter.query.trim()) return "manual";
-  return filter.extension || resolvedOnServer ? "automatic" : "none";
+  return filter.automaticRuleId || filter.extension || resolvedOnServer ? "automatic" : "none";
 }
 
 function mergeNotificationPage(
@@ -379,7 +386,7 @@ function mergeNotificationPage(
 
   const pageIds = pageNotifications.map((notification) => notification.id);
   const ranked = options.ranked ?? Boolean(options.filter.semantic && options.filter.query.trim());
-  if (options.resolvedOnServer || options.filter.extension) return {
+  if (options.resolvedOnServer || options.filter.extension || options.filter.automaticRuleId) return {
     byId, resolvedOnServer: true,
     visibleIds: ranked ? pageIds : sortNotificationIdsByCreatedDesc(
       options.replaceVisible ? pageIds : [...prev.visibleIds, ...pageIds], byId),
@@ -407,7 +414,7 @@ function upsertNotificationInState(
   filter: NotificationsFilter,
 ): NotificationsState {
   next = withoutEphemeralImage(next);
-  if (filter.extension) {
+  if (filter.extension || filter.automaticRuleId) {
     const previous = prev.byId[next.id];
     if (previous && Object.keys({ ...previous, ...next }).every(key => JSON.stringify((previous as unknown as Record<string, unknown>)[key]) === JSON.stringify((next as unknown as Record<string, unknown>)[key]))) return prev;
     const byId = { ...prev.byId };
@@ -447,6 +454,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   const [notificationsError, setNotificationsError] = useState(false);
   const [notificationDetailPanelsById, setNotificationDetailPanelsById] = useState<Record<string, NotificationDetailPanel>>({});
   const [notificationRenderersById, setNotificationRenderersById] = useState<Record<string, NotificationRenderer>>({});
+  const [elementEditorPanels, setElementEditorPanels] = useState<Record<string, ElementEditorPanel>>({});
   const [editorToolsById, setEditorToolsById] = useState<Record<string, EditorTool>>({});
   const [fileDropHandlers, setFileDropHandlers] = useState<FileDropHandler[]>([]);
   const [settingsPanelsById, setSettingsPanelsById] = useState<Record<string, SettingsPanel>>({});
@@ -458,7 +466,11 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     byId: {},
     visibleIds: [],
   });
-  const [notificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => loadNotificationsFilter());
+  const [savedNotificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => loadNotificationsFilter());
+  const automaticRuleId = pathname.startsWith(AUTOMATIC_NOTICES_PREFIX) ? pathname.slice(AUTOMATIC_NOTICES_PREFIX.length) : null;
+  const notificationsFilter = useMemo<NotificationsFilter>(() => automaticRuleId === null ? savedNotificationsFilter : {
+    priorities: ["high", "medium", "low"], types: [], query: "", automaticRuleId: automaticRuleId || "unavailable",
+  }, [automaticRuleId, savedNotificationsFilter]);
   const [notificationsRequestFilter, setNotificationsRequestFilter] = useState<NotificationsFilter>(notificationsFilter);
   const [notificationsSearchStatus, setNotificationsSearchStatus] = useState<import("../util/api").NotificationSearchStatus>();
   const [notificationsCursor, setNotificationsCursor] = useState<number | null>(null);
@@ -553,11 +565,11 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
 
   useLayoutEffect(() => {
     try {
-      localStorage.setItem(NOTIFICATIONS_FILTER_STORAGE_KEY, JSON.stringify(notificationsFilter));
+      localStorage.setItem(NOTIFICATIONS_FILTER_STORAGE_KEY, JSON.stringify(savedNotificationsFilter));
     } catch {
       // ignore
     }
-  }, [notificationsFilter]);
+  }, [savedNotificationsFilter]);
 
   useLayoutEffect(() => {
     notificationsFilterRef.current = notificationsRequestFilter;
@@ -764,6 +776,9 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
       registerNotificationRenderer(renderer) {
         setNotificationRenderersById((prev) => ({ ...prev, [renderer.id]: renderer }));
       },
+      registerElementEditorPanel(panel) {
+        setElementEditorPanels(previous => ({ ...previous, [panel.id]: panel }));
+      },
       registerEditorTool(tool) {
         setEditorToolsById((prev) => ({ ...prev, [tool.id]: tool }));
       },
@@ -962,6 +977,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   }, []);
 
   const historyEndpoint = (filter: NotificationsFilter): string | undefined => {
+    if (filter.automaticRuleId) return "/api/notifications?" + new URLSearchParams({ automatic_rule_id: filter.automaticRuleId });
     if (!filter.extension) return undefined;
     const provider = notificationHistoryFilters[filter.extension.id];
     if (!provider) throw new Error("Notification selection unavailable");
@@ -1177,7 +1193,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           const now = Date.now();
           const idle = now - lastUserInteractionTsRef.current > 12_000;
           const allowAuto = !notificationDetailsOpenRef.current && (!hasManualNotificationSelectionRef.current || idle);
-          if (allowAuto) setActiveNotificationId(notif.id);
+          if (allowAuto && !notificationsFilterRef.current.automaticRuleId) setActiveNotificationId(notif.id);
         }
       } catch (err) {
         console.warn("Failed to parse notifications SSE", err);
@@ -1834,9 +1850,12 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     if (normalizedPathname === "/settings" && new URLSearchParams(location.search).has("panel")) replace(collectionPath(id));
     else navigate(collectionPath(id));
   };
+  const scopedPageLoaded = automaticRuleId === null || notificationsLoadedFilterRef.current?.automaticRuleId === automaticRuleId;
+  const visibleHistory = scopedPageLoaded ? notifications : [];
+  const selectedInScope = automaticRuleId === null || visibleHistory.some(item => item.id === activeNotificationId);
   const lastNonSettingsPathRef = useRef<string>("/");
   useEffect(() => {
-    if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/")) lastNonSettingsPathRef.current = normalizedPathname;
+    if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/") && !normalizedPathname.startsWith(AUTOMATIC_NOTICES_PREFIX)) lastNonSettingsPathRef.current = normalizedPathname;
   }, [normalizedPathname, screen]);
 
   const roomTool = Object.values(editorToolsById).find(tool => tool.emptyCompositionAction === "room");
@@ -1862,6 +1881,14 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     }
   }, [normalizedPathname]);
 
+  const openManagedNotices = useCallback((rule: string) => {
+    window.history.replaceState({ ...window.history.state, automaticNoticeRule: rule }, "");
+    navigate(AUTOMATIC_NOTICES_PREFIX + encodeURIComponent(rule));
+  }, []);
+  const returnToAutomatic = useCallback(() => {
+    if (getPreviousPathname() === "/settings") window.history.back();
+    else replace("/settings?panel=__automatic__");
+  }, []);
   const closeSettings = useCallback(() => replace(lastNonSettingsPathRef.current || "/"), []);
 
   const closeSettingsChild = useCallback(() => {
@@ -1922,6 +1949,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         />
       ) : normalizedPathname.startsWith("/settings") ? (
         <SettingsScreen
+          onOpenManagedNotices={openManagedNotices}
           onOpenCollection={openCollection}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           backendAvailable={backendAvailable}
@@ -1961,7 +1989,8 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onClose={closeSettings}
         />
       ) : screen === "main" ? (
-        <MainScreen
+        <MainScreen key={automaticRuleId ?? "main"}
+          onReturnToAutomatic={automaticRuleId !== null ? returnToAutomatic : undefined}
           collectionButtons={collectionPanels.map(panel => <button key={panel.id} className="iconButton" type="button"
             title={resolveLocalizedString(panel.name)} aria-label={resolveLocalizedString(panel.name)} onClick={() => openCollection(panel.id)}>
             <Icon name={panel.icon ?? "images"} />
@@ -1984,20 +2013,21 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onOpenHistoryNotification={openHistoryNotification}
           notificationsError={notificationsError}
           notificationDetailPanels={Object.values(notificationDetailPanelsById)}
-          notifications={notifications}
+          notifications={visibleHistory}
           notificationsCount={notificationsCount}
           notificationsHasMore={notificationsHasMore}
           notificationsFilter={notificationsFilter}
           notificationsSearchStatus={notificationsSearchStatus}
           notificationsHistoryChanged={notificationsHistoryChanged}
           activeNotificationId={activeNotificationId}
-          activeNotification={activeNotification}
-          notificationsLoading={notificationsLoading}
+          activeNotification={selectedInScope ? activeNotification : null}
+          notificationsLoading={notificationsLoading || !scopedPageLoaded && !notificationsError}
           renderViews={Object.values(renderViewsById)}
           onNotificationsFilterChange={setNotificationsFilter}
           onNotificationsSearchRefresh={() => {
             const next = { ...notificationsFilter, timeRange: resolveNotificationPeriod(notificationsFilter.period) };
-            setNotificationsFilter(next); setNotificationsRequestFilter(next);
+            if (!automaticRuleId) setNotificationsFilter(next);
+            setNotificationsRequestFilter(next);
           }}
           onSelectNotification={selectNotification}
           onNotificationDetailsOpenChange={setNotificationDetailsOpen}
@@ -2021,6 +2051,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         />
       ) : screen === "editor" ? (
         <CompositionEditorScreen
+          elementEditorPanels={Object.values(elementEditorPanels)}
           initialEditingElementId={editorReturnElementId}
           initialToolId={editorInitialToolId}
           initialEditingAction={editorInitialAction}

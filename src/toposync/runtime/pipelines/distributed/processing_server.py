@@ -37,7 +37,7 @@ from ..telemetry import (
     create_default_pipeline_telemetry_disk_checkpoint,
     create_default_pipeline_telemetry_store,
 )
-from .plan import build_distributed_graphs, required_transport_capabilities
+from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .stream_contract import (
     PRIVATE_EVENT_MAX_BYTES, PRIVATE_REPLAY_MAX_BYTES, PRIVATE_STREAM_CAPABILITY,
     PRIVATE_STREAM_MAX_CONNECTIONS, ProcessingContinuityError,
@@ -78,6 +78,7 @@ def _env_int(name: str, default: int, *, min_value: int, max_value: int) -> int:
 
 
 class ProcessingConfig(BaseModel):
+    required_operator_configs: dict[str, str] = Field(default_factory=dict, max_length=256)
     required_capabilities: list[str] = Field(default_factory=list, max_length=16)
     pipelines: list[Pipeline] = Field(default_factory=list)
     settings: AppSettings | None = None
@@ -710,6 +711,8 @@ def create_processing_app() -> FastAPI:
 
     @app.post("/api/processing/config")
     async def set_processing_config(body: ProcessingConfig) -> dict[str, Any]:
+        if required_operator_configs(body.pipelines, operator_registry) != body.required_operator_configs:
+            raise HTTPException(status_code=409, detail="Processing operator configuration is incompatible")
         required = required_transport_capabilities(body.pipelines, operator_registry)
         if "private_artifacts_v1" in required:
             required.add(PRIVATE_STREAM_CAPABILITY)
@@ -736,6 +739,7 @@ def create_processing_app() -> FastAPI:
     @app.get("/api/processing/status")
     async def get_processing_status() -> dict[str, Any]:
         status = runtime.status()
+        status["operator_config_signatures"] = operator_registry.remote_config_signatures()
         status["transport_capabilities"] = (
             ["private_artifacts_v1", PRIVATE_STREAM_CAPABILITY]
             if _processing_basic_auth() and all(_processing_basic_auth())

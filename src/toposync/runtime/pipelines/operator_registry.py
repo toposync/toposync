@@ -595,6 +595,13 @@ class OperatorRegistry:
     def get(self, operator_id: str) -> RegisteredOperator | None:
         return self._items.get(operator_id)
 
+    def remote_config_signatures(self) -> dict[str, str]:
+        return {
+            identifier: operator.config_signature
+            for identifier, operator in self._items.items()
+            if "versioned_remote_config" in operator.definition.capabilities
+        }
+
     def list_operators(self) -> list[OperatorDefinition]:
         return [item.definition for _, item in sorted(self._items.items(), key=lambda pair: pair[0])]
 
@@ -613,7 +620,22 @@ class OperatorRegistry:
         context: dict[str, Any] | None = None,
     ) -> list[OperatorDiagnostic]:
         registered = self._items.get(operator_id)
-        if registered is None or registered.diagnostics_factory is None:
+        if registered is None:
+            return []
+        if (
+            context and context.get("processing_server_id", "local") != "local"
+            and "versioned_remote_config" in registered.definition.capabilities
+        ):
+            remote = context.get("processing_server_status") or {}
+            contracts = remote.get("operator_config_signatures") or {}
+            if not isinstance(contracts, dict) or contracts.get(operator_id) != registered.config_signature:
+                return [OperatorDiagnostic(
+                    severity="error",
+                    code="processing_operator_incompatible",
+                    message=f"The processing server does not advertise a compatible {operator_id} operator.",
+                    suggestion="Update the processing server and its extensions, or select local processing.",
+                )]
+        if registered.diagnostics_factory is None:
             return []
         try:
             raw_items = registered.diagnostics_factory(dict(config or {}), context if context is not None else {})

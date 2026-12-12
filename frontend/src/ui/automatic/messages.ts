@@ -1,4 +1,5 @@
 const messages = {
+  notices: ["View notices for this protection", "Ver avisos desta proteção"],
   sourcePreparationChanged: ["The selected sources or spatial preparation changed. Edit and review this activity before using it again.", "As fontes selecionadas ou a preparação espacial mudaram. Edite e revise esta atividade antes de usá-la novamente."],
   yes: ["Yes", "Sim"], no: ["No", "Não"],
   refinements: ["Refinements", "Refinamentos"],
@@ -14,6 +15,9 @@ const messages = {
   loadError: ["Could not load Automatic. Reload to try again.", "Não foi possível carregar o Automático. Recarregue para tentar novamente."],
   saveError: ["Could not save. Review the details and reload if the configuration changed.", "Não foi possível salvar. Confira os detalhes e recarregue se a configuração mudou."],
   empty: ["Choose a place and review your first activity before activating it.", "Escolha um lugar e revise sua primeira atividade antes de ativar."],
+  managedActivities: ["Managed activities", "Atividades gerenciadas"],
+  processingServers: ["Open processing servers", "Abrir servidores de processamento"],
+  reviewSource: ["Review source and calibration", "Revisar fonte e calibração"],
   noTargets: ["Add a camera or prepare a space to start.", "Adicione uma câmera ou prepare um espaço para começar."],
   enable: ["Activate Automatic", "Ativar Automático"], pause: ["Pause Automatic", "Pausar Automático"],
   pauseActivity: ["Pause activity", "Pausar atividade"], resumeActivity: ["Resume activity", "Retomar atividade"],

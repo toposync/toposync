@@ -10,7 +10,7 @@ const filename = path.resolve(__dirname, "../src/ui/screens/CompositionEditorScr
 const nodes = tree => !tree || typeof tree !== "object" ? [] : Array.isArray(tree) ? tree.flatMap(nodes)
   : [tree, ...nodes(tree.props?.children)];
 
-function harness(width, { elements = [], elementTypesById = {} } = {}) {
+function harness(width, { elements = [], elementTypesById = {}, elementEditorPanels = [] } = {}) {
   let cursor = 0, focused = 0;
   const state = [];
   const hooks = { ...React,
@@ -43,7 +43,7 @@ function harness(width, { elements = [], elementTypesById = {} } = {}) {
   vm.runInContext(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, context);
-  const props = { elements, elementTypesById, editorTools: [], fileDropHandlers: [], activeCompositionId: "room", compositions: [] };
+  const props = { elements, elementTypesById, elementEditorPanels, editorTools: [], fileDropHandlers: [], activeCompositionId: "room", compositions: [] };
   const render = () => { cursor = 0; return context.exports.CompositionEditorScreen(props); };
   const find = predicate => nodes(render()).find(predicate);
   const toggle = () => find(node => node.props?.["aria-controls"] === "composition-editor-controls");
@@ -106,3 +106,18 @@ for (const layerGroup of [undefined, "background", "walls", "areas", "measuremen
     assert.equal(edit(), undefined);
   });
 }
+
+
+test("an editor contribution sees only the supported element in its owning composition", () => {
+  const layer = type => ({ id: type, type, name: type, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, props: {} });
+  const elements = [layer("wall"), layer("other")], calls = [];
+  const h = harness(1000, { elements, elementTypesById: { wall: { name: "Wall" }, other: { name: "Other" } },
+    elementEditorPanels: [{ id: "review", elementType: "wall", render: target => { calls.push(target); return null; } }],
+  });
+  const open = id => { h.viewport().props.onSelectElements([id]); h.find(n => n.props?.["aria-label"] === "core.ui.layers.edit").props.onClick(); h.render(); };
+  open("other");
+  assert.equal(calls.length, 0);
+  open("wall");
+  assert.equal(calls.at(-1).compositionId, "room");
+  assert.equal(calls.at(-1).element, elements[0]);
+});

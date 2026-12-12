@@ -45,8 +45,10 @@ from toposync.runtime.pipelines.safe_expression import SafeExpression
 from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.pipelines.inspection import inspect_packet_visuals
 from .inspection import mapping_visual, zone_visual
+from ..processing.composition_revision import calibration_revision
 
 from ..processing.mapping import (
+    _point_in_convex_polygon,
     ControlPointBoundaryRefinementPoint,
     ControlPointMapper,
     ControlPointPair,
@@ -1292,8 +1294,19 @@ class CameraMappingPtzStateFetchConfig(BaseModel):
     attach_to_payload: bool = True
 
 
+class PreparedCompositionMapping(BaseModel):
+    """A processing-host snapshot derived from the origin's saved composition."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    control_point_sets: tuple[ControlPointSet, ...] = ()
+    panorama: dict[str, Any] | None = None
+
+
 class CameraMappingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    qualify_passage_exposure: bool = False
+    prepared_composition_mapping: PreparedCompositionMapping | None = None
     camera_id: str = ""
     composition_id: str = ""
     calibrated_views: list[CameraMappingCalibratedView] = Field(default_factory=list)
@@ -3861,10 +3874,41 @@ def _resize_packet_artifacts_opencv(
     return out
 
 
+def _support_radius_meters(point, anchor, bbox, project, *, image_error=0.0, ground_error=0.0):
+    """Project a small support-point envelope. This is an operational tolerance, not a confidence interval."""
+    if point is None or anchor is None or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    if not all(type(value) in (int, float) and math.isfinite(value) for value in bbox):
+        return None
+    # A support point on a truncated bounding box need not be on the ground.
+    if bbox[3] >= 1.0 or bbox[3] <= bbox[1] or bbox[2] <= bbox[0]:
+        return None
+    horizontal = max(image_error, 0.05 * (bbox[2] - bbox[0]), 0.001)
+    vertical = max(image_error, 0.05 * (bbox[3] - bbox[1]), 0.001)
+    distances = []
+    for dx, dz in ((-horizontal, -vertical), (horizontal, -vertical),
+                   (-horizontal, vertical), (horizontal, vertical)):
+        probe = (point[0] + dx, point[1] + dz)
+        if not (0 <= probe[0] <= 1 and 0 <= probe[1] <= 1):
+            return None
+        projected = project(probe)
+        if projected is None:
+            return None
+        distances.append(math.dist((anchor["x"], anchor["z"]), projected))
+    radius = max(distances) + ground_error
+    return radius if math.isfinite(radius) else None
+
+
 class CameraMappingRuntime(TransformOperatorRuntime):
     def __init__(self, config: dict[str, Any], dependencies: PipelineRuntimeDependencies) -> None:
         self._config = CameraMappingConfig.model_validate(config)
         self._dependencies = dependencies
+        self._last_profile_view: tuple[ControlPointSet, str] | None = None
+        self._prepared_mapping = (
+            self._config.prepared_composition_mapping
+            if getattr(dependencies, "processing_emit_projected_event", None) is not None
+            else None
+        )
         self._inline_control_point_sets = _control_point_sets_from_calibrated_view_models(
             self._config.calibrated_views
         ) or _control_point_sets_from_models(self._config.control_point_sets)
@@ -3970,6 +4014,17 @@ class CameraMappingRuntime(TransformOperatorRuntime):
         confidence: float,
         visual_pose_match: VisualPoseMatch | None,
     ) -> None:
+        quality = mapper.quality.as_dict()
+        stable = not quality.get("is_numerically_unstable") and not quality.get("is_near_collinear")
+        if isinstance(mapper, GroundPlaneMapper):
+            stable = stable and quality.get("status") == "ready"
+
+        def project_in_calibration(image_point):
+            reference = self._reference_image_point(image_point, visual_pose_match=visual_pose_match)
+            if reference is None or not _point_in_convex_polygon(reference, mapper.image_polygon):
+                return None
+            return mapper.map(*reference)
+
         vision_raw = payload.get("vision")
         if isinstance(vision_raw, dict):
             vision = dict(vision_raw)
@@ -3986,7 +4041,11 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     # A packet can be replayed through this operator after a camera moves.
                     # Do not leave an anchor from an older, now-invalid projection behind.
                     annotation.pop("world_anchor", None)
-                    point = _image_point_from_bbox01(annotation.get("bbox01"))
+                    metadata = dict(annotation.get("metadata") or {})
+                    metadata.pop("world_projection", None)
+                    annotation["metadata"] = metadata
+                    source_point = _image_point_from_bbox01(annotation.get("bbox01"))
+                    point = source_point
                     if point is not None:
                         point = self._reference_image_point(
                             point,
@@ -4000,6 +4059,14 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                         )
                         if world_anchor is not None:
                             annotation["world_anchor"] = dict(world_anchor)
+                            bounded = stable and _point_in_convex_polygon(point, mapper.image_polygon)
+                            radius = _support_radius_meters(
+                                source_point, world_anchor, annotation.get("bbox01"), project_in_calibration,
+                                image_error=quality.get("p95_reprojection_error_uv") or 0,
+                                ground_error=max(quality.get("check_errors_meters") or [0]),
+                            ) if bounded else None
+                            metadata["world_projection"] = {"extrapolated": not bounded,
+                                "support_radius_m": radius, "status": "estimated"}
                     annotations.append(annotation)
                 vision[key] = annotations
             payload["vision"] = vision
@@ -4050,6 +4117,8 @@ class CameraMappingRuntime(TransformOperatorRuntime):
         return outputs
 
     async def _map_packet(self, packet: Packet, context) -> list[Packet]:
+        if "passage_view" in packet.payload:
+            packet = replace(packet, payload={k: v for k, v in packet.payload.items() if k != "passage_view"})
         if self._config.attach_metric_camera:
             spatial = dict(packet.payload.get("spatial") or {})
             spatial["camera"] = {
@@ -4060,6 +4129,13 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             if packet.lifecycle == Lifecycle.CLOSE:
                 spatial["camera"]["reason"] = "subject_closed"
                 return [packet]
+        if self._prepared_mapping is not None and (
+            not self._config.camera_id or resolve_source_device_id(packet) != self._config.camera_id
+        ):
+            return [self._unmapped_packet(
+                packet, payload=dict(packet.payload), composition_id=self._config.composition_id,
+                reason="composition_camera_reference_mismatch", applies=True,
+            )]
         panorama_packet = await self._process_panorama_packet(packet)
         if panorama_packet is not None:
             mapping = panorama_packet.payload.get("mapping") or {}
@@ -4071,7 +4147,10 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             )
             metrics = getattr(context, "metrics", None)
             if metrics is not None:
-                metrics.unavailable_reason = "ext.cameras.mapping.degraded" if degraded else None
+                if mapping.get("reason") == "panorama_remote_reference_unavailable":
+                    metrics.unavailable_reason = "ext.cameras.crossing.panorama_remote_reference_unavailable"
+                else:
+                    metrics.unavailable_reason = "ext.cameras.mapping.degraded" if degraded else None
             observe = getattr(context, "observe_telemetry_numeric", None)
             if callable(observe):
                 observe("mapping.coverage_fraction", mapped / len(detections) if detections else float(not degraded))
@@ -4089,7 +4168,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                 for key in ("tracks", "detections", "segmentations")
                 for item in (vision.get(key) or [])
             )
-        if point is None and not has_detection_points:
+        if point is None and not has_detection_points and not self._config.qualify_passage_exposure:
             return [packet]
 
         camera_id = _resolve_camera_id(packet, camera_id_override=self._config.camera_id)
@@ -4133,7 +4212,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     payload=dict(packet.payload),
                     composition_id=composition_id,
                     reason="no_matching_calibrated_view",
-                    applies=has_ground_projection,
+                    applies=has_ground_projection or self._prepared_mapping is not None,
                 )
             ]
 
@@ -4298,6 +4377,35 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             ]
 
         confidence = self._mapping_confidence(selection=selection, mapper=mapper)
+        if self._last_profile_view is None or self._last_profile_view[0] is not selection.control_point_set:
+            self._last_profile_view = (selection.control_point_set, calibration_revision(selection.control_point_set))
+        physical_revision = self._last_profile_view[1]
+        movable_view = packet.metadata.get("ptz_view_requires_qualification") or "pan_tilt_zoom_state" in payload
+        pose_qualified = not movable_view or (pose_evidence == "visual_signature" or
+            (pose_evidence == "numeric_pose" and (payload.get("pan_tilt_zoom_state") or {}).get("geometry_safe") is True))
+        if self._config.qualify_passage_exposure and map_revision and pose_qualified and packet.metadata.get("ptz_geometry_safe") is not False:
+            from ..passage_exposure import qualified_ground_tiles
+            from ..processing.mapping import _convex_hull, _point_in_convex_polygon
+
+            quality = mapper.quality.as_dict()
+            controls = selection.control_point_set.control_points
+            hull = _convex_hull([(p.image_u, p.image_v) for p in controls])
+            accepted = quality.get("status") == "ready" if isinstance(mapper, GroundPlaneMapper) else (
+                not quality.get("is_numerically_unstable", True)
+                and quality.get("inlier_ratio") == 1.0 and len(hull) >= 3)
+
+            def ground(point):
+                ref = self._reference_image_point(point, visual_pose_match=visual_pose_match)
+                if ref is None or not _point_in_convex_polygon(ref, hull):
+                    return None
+                return mapper.map_image_to_world(*ref)
+
+            if accepted:
+                payload["passage_view"] = {
+                    "composition_id": composition_id, "view_id": selection.control_point_set.id,
+                    "mapping_revision": physical_revision, "map_revision": map_revision,
+                    "tiles": qualified_ground_tiles(packet, ground),
+                }
         if self._config.attach_metric_camera:
             self._attach_metric_geometry(
                 payload, packet=packet, selection=selection, camera_id=camera_id,
@@ -4348,6 +4456,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             mapping_payload: dict[str, Any] = {
                 "status": "mapped",
                 "map_revision": map_revision,
+                "calibration_revision": physical_revision,
                 "u": float(point[0]),
                 "v": float(point[1]),
                 "composition_id": composition_id,
@@ -4465,19 +4574,24 @@ class CameraMappingRuntime(TransformOperatorRuntime):
         composition_id = self._config.composition_id or str(
             packet.metadata.get("composition_id") or ""
         ).strip()
-        try:
-            active = await services.call(
-                "cameras.panorama.get_active",
-                camera_id=camera_id,
-                source_id=source_id or "",
-                composition_id=composition_id,
-            )
-        except KeyError as error:
-            if error.args == ("Unknown service: cameras.panorama.get_active",):
+        if self._prepared_mapping is not None:
+            active = self._prepared_mapping.panorama
+            if active is None:
                 return None
-            active = {"applies": True, "reason": "panorama_unavailable"}
-        except Exception:
-            active = {"applies": True, "reason": "panorama_unavailable"}
+        else:
+            try:
+                active = await services.call(
+                    "cameras.panorama.get_active",
+                    camera_id=camera_id,
+                    source_id=source_id or "",
+                    composition_id=composition_id,
+                )
+            except KeyError as error:
+                if error.args == ("Unknown service: cameras.panorama.get_active",):
+                    return None
+                active = {"applies": True, "reason": "panorama_unavailable"}
+            except Exception:
+                active = {"applies": True, "reason": "panorama_unavailable"}
         if isinstance(active, dict) and active.get("applies") is False:
             return None
 
@@ -4559,7 +4673,16 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                         job_id=job["id"], revision=job["revision"], image=frame, capture_evidence=evidence,
                         **({"image_geometry": geometry} if geometry is not None else {}),
                     )
-                except Exception:
+                except Exception as error:
+                    detail = getattr(error, "detail", None)
+                    if self._prepared_mapping is not None and (
+                        isinstance(error, (KeyError, FileNotFoundError, ValueError))
+                        or (isinstance(detail, dict) and detail.get("code") in {
+                            "unknown_job", "revision_conflict", "unknown_camera", "unknown_element",
+                            "panorama_reference_invalid", "panorama_source_changed",
+                        })
+                    ):
+                        return unmapped("panorama_remote_reference_unavailable")
                     return unmapped("panorama_visual_localization_failed")
                 if not isinstance(localization, dict) or localization.get("status") != "localized":
                     return unmapped((localization or {}).get("reason", "panorama_visual_localization_failed") if isinstance(localization, dict) else "panorama_visual_localization_failed")
@@ -4715,11 +4838,37 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     for item in items:
                         if not isinstance(item, dict):
                             continue
-                        anchor, projection = world_for_point(observation_point(item, _image_point_from_bbox01(item.get("bbox01"))))
+                        source_point = observation_point(item, _image_point_from_bbox01(item.get("bbox01")))
+                        anchor, projection = world_for_point(source_point)
+                        if anchor is not None and projection.get("extrapolated") is False:
+                            def project_support(probe):
+                                located, details = world_for_point(probe)
+                                if located is not None and details.get("extrapolated") is False:
+                                    return (located["x"], located["z"])
+                                return None
+                            projection["support_radius_m"] = _support_radius_meters(
+                                source_point, anchor, item.get("bbox01"), project_support,
+                                image_error=quality.get("p95_fit_error_uv") or 0,
+                            )
                         item["metadata"] = {**(item.get("metadata") or {}), "world_projection": projection}
                         if anchor is not None:
                             item["world_anchor"] = anchor
                             mapped_points += 1
+            if (self._config.qualify_passage_exposure and (not planar or not packet.metadata.get("ptz_view_requires_qualification"))
+                and packet.metadata.get("ptz_geometry_safe") is not False):
+                from ..passage_exposure import qualified_ground_tiles
+
+                def ground(point):
+                    coordinates, details = world_for_point(point)
+                    if coordinates is None or details.get("extrapolated") is not False:
+                        return None
+                    return (coordinates["x"], coordinates["z"])
+
+                payload["passage_view"] = {
+                    "composition_id": composition_id, "view_id": job["id"],
+                    "mapping_revision": str(job["revision"]), "panorama_revision": job["revision"],
+                    "tiles": qualified_ground_tiles(packet, ground),
+                }
             if not mapped_points:
                 return result
         except Exception:
@@ -4759,12 +4908,19 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             # Inline calibration alone does not prove a persisted-map revision.
             return (self._config.composition_id or None), self._inline_control_point_sets, None
 
+        if self._prepared_mapping is not None:
+            return (
+                self._config.composition_id or None,
+                self._prepared_mapping.control_point_sets,
+                self._prepared_mapping.revision,
+            )
+
         cache_key = f"{camera_id}|{self._config.composition_id}"
         store = self._dependencies.config_store
         if not isinstance(store, ConfigStore):
             return None, (), None
 
-        cfg = await store.get_config()
+        cfg = await store.get_runtime_snapshot()
         cached = self._resolved_sets_cache.get(cache_key)
         if cached is not None and cached[0] is cfg:
             return cached[1], cached[2], cached[3]

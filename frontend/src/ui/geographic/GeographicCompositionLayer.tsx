@@ -1,3 +1,4 @@
+import { notificationTitle } from "../notifications/pipelinesNotifications";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as L from "leaflet";
 import type { ElementType, Main2DMarker, Notification, Notification2DOverlay, Notification2DPin, NotificationRenderer } from "@toposync/plugin-api";
@@ -155,7 +156,7 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
     markers: markers.map(marker => ({ ...marker, id: marker.elementId, stageX: marker.screenX, stageY: marker.screenY })),
     transform: { x: 0, y: 0, scale: 1 }, thresholdPx: 44, clusterTitle: count => t("core.map.devices", { count }),
   }), [markers, t]);
-  const eventLabel = (notification: Notification) => [notification.title, notification.createdAt && Number.isFinite(Date.parse(notification.createdAt)) ? new Date(notification.createdAt).toLocaleString(locale) : ""].filter(Boolean).join(" · ");
+  const eventLabel = (notification: Notification) => [notificationTitle(notification), notification.createdAt && Number.isFinite(Date.parse(notification.createdAt)) ? new Date(notification.createdAt).toLocaleString(locale) : ""].filter(Boolean).join(" · ");
   return <div className={`geographicCompositionLayer${selected ? " isSelected" : ""}`} data-composition-id={composition.id}>
     <canvas ref={canvas} aria-hidden="true" />
     {markerGroups.map(marker => <div key={marker.id} className="geographicMarker" style={{ left: marker.screenX, top: marker.screenY }}>

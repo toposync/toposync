@@ -26,18 +26,25 @@ export type AutomaticCapability = {
   id: string; kind: "observation" | "consequence"; extension_id: string;
   title: Record<string, string>; scopes?: AutomaticScope["kind"][];
   available: boolean; required_consents: string[]; advanced?: boolean;
-  missing_operators: string[]; fields?: AutomaticField[];
+  managed_status_operator?: string;
+  managed_only?: boolean; missing_operators: string[]; fields?: AutomaticField[];
   resource_fields?: AutomaticField[]; resource_hint?: Record<string, string>; resource_operator?: string;
   resource_consent_fields?: string[];
   configuration_panels?: Array<{ operator: string; field: string; minimum_sources: number; title?: Record<string, string> }>;
 };
 export type AutomaticActivity = { state: string; reason: string | null; requested?: boolean; sources: AutomaticSource[]; limitations?: string[]; last_result?: { at: number; received: number }; diagnostics?: Record<string, Record<string, unknown>>; diagnostics_unavailable?: boolean };
+export type ManagedRule = {
+  id: string; name: string; capability: string; eligible: boolean; sources: AutomaticSource[];
+  reason: string | null; show_in_review?: boolean; [providerField: string]: unknown;
+};
+export type ManagedActivity = ManagedRule & AutomaticActivity;
 export type AutomaticSnapshot = {
   configuration: AutomaticConfiguration; catalog: AutomaticCapability[]; targets: AutomaticTarget[];
   activities: Record<string, AutomaticActivity>; provider_errors: string[];
+  managed?: ManagedActivity[];
   manual_flows?: Record<string, { state: string; reason: string | null; received?: number; production_revision?: string }>;
 };
-export type AutomaticPreview = { activities: Record<string, AutomaticActivity>; pipelines: Array<{ name: string; display_name: string }>; preparations: Record<string, string> };
+export type AutomaticPreview = { managed?: ManagedRule[]; activities: Record<string, AutomaticActivity>; pipelines: Array<{ name: string; display_name: string }>; preparations: Record<string, string> };
 
 export function replaceAutomaticIntent(configuration: AutomaticConfiguration, intent: AutomaticIntent): AutomaticConfiguration {
   const exists = configuration.intents.some(item => item.id === intent.id);
@@ -59,7 +66,7 @@ export function sameAutomaticTarget(scope: AutomaticScope, target: AutomaticTarg
 export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targetId?: string): AutomaticIntent | null {
   const place = targetId ? snapshot.targets.find(item => item.id === targetId) : snapshot.targets[0];
   if (!place) return null;
-  const observations = snapshot.catalog.filter(item => item.kind === "observation" && item.available && item.scopes?.includes(place.scope.kind));
+  const observations = snapshot.catalog.filter(item => item.kind === "observation" && !item.managed_only && item.available && item.scopes?.includes(place.scope.kind));
   const observation = observations.find(item => !item.advanced && item.required_consents.length === 0) || observations[0];
   if (!observation) return null;
   return {

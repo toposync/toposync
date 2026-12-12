@@ -17,7 +17,7 @@ class AutomaticUpdate(AutomaticValue):
     expected_revision: int = Field(ge=0)
     configuration: AutomaticState
     reviewed_preparations: dict[Annotated[str, Field(min_length=1, max_length=64)],
-                                Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=dict, max_length=128)
+                                Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=dict, max_length=4096)
 
 
 class AutomaticFlowRequest(AutomaticValue):
@@ -159,13 +159,16 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             if previous.revision != body.expected_revision:
                 raise HTTPException(409, "Automatic revision changed; refresh before saving")
             try:
-                pipelines, activities = await controller.preview(body.configuration, config)
+                managed = await controller.discover_managed(config)
+                pipelines, activities = await controller.preview(body.configuration, config, rules=managed)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
             return {
                 "activities": activities,
-                "preparations": {pipeline.graph["meta"]["automatic"]["intent_id"]: pipeline.graph["meta"]["automatic"]["preparation"]
-                                 for pipeline in pipelines if pipeline.graph["meta"]["automatic"].get("preparation")},
+                "managed": [controller.managed_summary(rule) for rule in managed.values()],
+                "preparations": {**{key: rule["preparation"] for key, rule in managed.items() if rule.get("preparation")},
+                                 **{pipeline.graph["meta"]["automatic"]["intent_id"]: pipeline.graph["meta"]["automatic"]["preparation"]
+                                 for pipeline in pipelines if pipeline.graph["meta"]["automatic"].get("preparation")}},
                 "pipelines": [pipeline.model_dump(mode="json") for pipeline in pipelines],
             }
 

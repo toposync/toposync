@@ -177,10 +177,10 @@ test("Portuguese deletion confirmation stays readable at narrow and wide widths"
       await page.setViewportSize({ width, height: 1000 });
       const confirmation = page.getByRole("group", { name: "Excluir pontos de navegação?", exact: true });
       await confirmation.scrollIntoViewIfNeeded();
-      assert.match(await confirmation.innerText(), /inclusive os criados em outro aplicativo/);
+      assert.match(await confirmation.innerText(), /mesmo se foi criada em outro aplicativo/);
       assert.match(await confirmation.innerText(), /Frente · Wide/);
-      assert.match(await confirmation.innerText(), /Pontos selecionados: 1/);
-      assert.match(await confirmation.innerText(), /excluir da câmera: 1,/);
+      assert.match(await confirmation.innerText(), /1 ponto selecionado/);
+      assert.match(await confirmation.innerText(), /Uma posição vinculada será excluída da câmera/);
       assert.equal(await confirmation.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
       if (process.env.TOPOSYNC_TEST_ARTIFACTS) await confirmation.screenshot({ path: path.join(process.env.TOPOSYNC_TEST_ARTIFACTS, `confirmacao-${width}.png`) });
     }

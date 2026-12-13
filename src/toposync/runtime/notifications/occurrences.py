@@ -242,7 +242,7 @@ class OccurrenceStore:
 
     def record(self, contribution: Contribution, *, retention_seconds: float,
                request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
-               admit_live_update: bool = False) -> OccurrenceChange:
+               admit_live_update: bool = False, capture_requested: bool | None = None) -> OccurrenceChange:
         if show_in_app and request_notice:
             raise ValueError("An in-app notification cannot request a simulated delivery")
         contribution = Contribution.model_validate(contribution)
@@ -281,6 +281,8 @@ class OccurrenceStore:
                     "participants": {}, "members": {}, "evidence": {}, "enrichments": [],
                     "coverage": {"continuous_video": False, "basis": "observations", "gaps": False},
                 }
+                if capture_requested is not None:
+                    document["capture_requested"] = capture_requested
                 if admitted:
                     document["admitted_at"] = document["started_at"] = contribution.observed_at
                     document["coverage"]["gaps"] = True

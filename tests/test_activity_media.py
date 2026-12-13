@@ -144,3 +144,60 @@ def test_encoding_converts_encoded_input_resizes_and_preserves_alpha():
         assert decoded.format == 'WEBP' and decoded.size == (320, 160)
         assert decoded.getpixel((10, 10))[3] == 0
     assert metadata['has_alpha']
+
+
+def test_compact_path_and_interrupted_write_recovery(tmp_path):
+    store = media_store(tmp_path)
+    identifier = add(store, 1)
+    storage = store.storage
+    row = storage._conn.execute('SELECT * FROM storage_object').fetchone()
+    key = row['id']
+    assert row['rel_path'] == f'pipelines/activity-media/{key[:2]}/{key}.webp'
+    path = storage.files_dir / row['rel_path']
+    temporary = storage.temporary_path(path, key)
+    assert len(path.name) == len(temporary.name) == 37
+    assert store.read('a' * 64, identifier, now=1001) == path.read_bytes()
+    other = path.with_name('.other.tmp')
+    other.write_bytes(b'other')
+    path.rename(temporary)
+    storage._conn.execute('DELETE FROM activity_image')
+    storage._conn.execute("UPDATE storage_object SET status='pending'")
+    storage.close()
+    reopened = media_store(tmp_path)
+    reopened.maintain(now=1002)
+    assert not temporary.exists()
+    assert other.read_bytes() == b'other'
+    reopened.storage.close()
+
+
+def test_failed_link_removes_only_the_unlinked_file(tmp_path):
+    import pytest
+    import sqlite3
+
+    store = media_store(tmp_path)
+    identifier = add(store, 1)
+    store.storage._conn.execute("""CREATE TRIGGER fail_link BEFORE INSERT ON activity_image
+        BEGIN SELECT RAISE(ABORT, 'link failed'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        add(store, 2)
+    assert store.read('a' * 64, identifier, now=1001)
+    assert len(list(store.storage.files_dir.rglob('*.webp'))) == 1
+    assert not list(store.storage.files_dir.rglob('*.tmp'))
+    store.storage.close()
+
+
+def test_compact_path_failure_does_not_publish_or_leave_pending(tmp_path, monkeypatch):
+    import pytest
+    from toposync.runtime.pipelines import storage
+
+    store = media_store(tmp_path)
+
+    def denied(*_):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(storage.os, 'replace', denied)
+    with pytest.raises(PermissionError):
+        add(store, 1)
+    assert not list(store.storage.files_dir.rglob('*.tmp'))
+    assert store.storage._conn.execute("SELECT COUNT(*) FROM storage_object").fetchone()[0] == 0
+    store.storage.close()

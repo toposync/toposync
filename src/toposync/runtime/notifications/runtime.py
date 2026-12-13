@@ -112,10 +112,10 @@ class NotificationsRuntime:
 
     async def record_occurrence(self, contribution: Contribution, *, retention_seconds: float,
                                 request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
-                                return_change: bool = False, admit_live_update: bool = False) -> dict | OccurrenceChange:
+                                return_change: bool = False, capture_requested: bool | None = None, admit_live_update: bool = False) -> dict | OccurrenceChange:
         change = await asyncio.to_thread(self.occurrences.record, contribution,
             retention_seconds=retention_seconds, request_notice=request_notice, show_in_app=show_in_app, now=now,
-            admit_live_update=admit_live_update)
+            admit_live_update=admit_live_update, capture_requested=capture_requested)
         if change.changed:
             await self._publish_occurrence(change.document["id"], now=now)
         if change.requested_delivery is not None:
@@ -161,6 +161,15 @@ class NotificationsRuntime:
             if isinstance(result, BaseException):
                 raise result
         return len(changes)
+
+    async def capture_failed(self, *, identifier: str):
+        def save():
+            with self.store._lock:
+                document = self.occurrences.get(identifier, read_filter=lambda _: True)
+                if document and document["status"] not in {"deleted", "expired"} and document.get("capture_requested"):
+                    self.activity_media.failed(identifier, document["expires_at"])
+        if self.activity_media is not None:
+            await asyncio.to_thread(save)
 
     async def capture_occurrence(self, *, identifier, evidence, blob, metadata, settings):
         def save():

@@ -5,6 +5,15 @@ const { mkdirSync, mkdtempSync } = require("node:fs");
 const { homedir } = require("node:os");
 const path = require("node:path");
 
+const installed = process.env.TOPOSYNC_ONBOARDING_DESKTOP_PYTHON;
+const python = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
+if (installed) {
+  if (!path.isAbsolute(installed)) throw new Error("Informe o caminho absoluto do Python do Desktop.");
+  process.env.TOPOSYNC_ONBOARDING_MODEL ||= "clean";
+  process.env.TOPOSYNC_ONBOARDING_DISCOVERY ||= "manual";
+  process.env.TOPOSYNC_ONBOARDING_STREAMING = "disabled";
+  process.env.TOPOSYNC_ONBOARDING_RESTART = "1";
+}
 const camera = process.env.TOPOSYNC_ONBOARDING_CAMERA || "virtual";
 const locale = process.env.TOPOSYNC_ONBOARDING_LOCALE || "pt-BR";
 if (!["pt-BR", "en"].includes(locale)) throw new Error("Escolha pt-BR ou en para a jornada.");
@@ -12,6 +21,8 @@ const discovery = process.env.TOPOSYNC_ONBOARDING_DISCOVERY || "auto";
 if (!["auto", "manual", "empty"].includes(discovery) || (camera !== "virtual" && discovery === "empty")) {
   throw new Error("Escolha auto, manual ou empty. O cenário sem respostas exige a câmera virtual.");
 }
+if (installed && (discovery !== "manual" || camera !== "virtual" || process.env.TOPOSYNC_ONBOARDING_MODEL !== "clean"))
+  throw new Error("Use a câmera virtual por endereço e um perfil sem detector no Desktop.");
 const localDiscovery = camera === "virtual" && discovery !== "manual";
 const modelMode = process.env.TOPOSYNC_ONBOARDING_MODEL ||= "auto";
 const supplied = process.env.TOPOSYNC_ONBOARDING_DETECTOR_ARTIFACT;
@@ -19,7 +30,9 @@ if (!["auto", "clean", "ready"].includes(modelMode) || (modelMode === "clean" &&
   throw new Error("Escolha auto, clean ou ready. O modo clean não aceita um detector fornecido.");
 }
 const width = Number(process.env.TOPOSYNC_ONBOARDING_VIEWPORT || 1440);
-if (![390, 1440].includes(width)) throw new Error("Escolha uma largura de 390 ou 1440.");
+const height = Number(process.env.TOPOSYNC_ONBOARDING_HEIGHT || (width === 390 ? 844 : 1000));
+if (![390, 1366, 1440].includes(width) || !Number.isInteger(height) || height < 500 || height > 2160)
+  throw new Error("Use largura 390, 1366 ou 1440 e altura entre 500 e 2160.");
 const minutes = Number(process.env.TOPOSYNC_ONBOARDING_TIMEOUT_MINUTES || 20);
 if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw new Error("Use entre 1 e 60 minutos.");
 for (const [index, argument] of process.argv.entries()) {
@@ -33,14 +46,20 @@ const backendPort = Number(process.env.TOPOSYNC_ONBOARDING_BACKEND_PORT || 18173
 const frontendPort = Number(process.env.TOPOSYNC_ONBOARDING_FRONTEND_PORT || 15173);
 const cameraPort = Number(process.env.TOPOSYNC_ONBOARDING_RTSP_PORT || 18554);
 const onvifPort = Number(process.env.TOPOSYNC_ONBOARDING_ONVIF_PORT || 18555);
-const ports = [backendPort, frontendPort, ...(camera === "virtual" ? [cameraPort] : []), ...(localDiscovery ? [onvifPort] : [])];
+const ports = [backendPort, ...(installed ? [] : [frontendPort]), ...(camera === "virtual" ? [cameraPort] : []), ...(localDiscovery ? [onvifPort] : [])];
 if (new Set(ports).size !== ports.length) throw new Error("Use portas distintas para os servidores da rodada.");
 for (const port of ports) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Porta da rodada inválida.");
 }
 const backend = "http://127.0.0.1:" + backendPort;
-const frontend = "http://127.0.0.1:" + frontendPort;
-const quote = value => "'" + value.replace(/'/g, "'\"'\"'") + "'";
+const frontend = installed ? backend : "http://127.0.0.1:" + frontendPort;
+const quote = value => {
+  if (process.platform === "win32") {
+    if (/["%!\r\n]/.test(value)) throw new Error("Caminho de teste inválido.");
+    return '"' + value + '"';
+  }
+  return "'" + value.replace(/'/g, "'\"'\"'") + "'";
+};
 const artifactRoot = path.join(homedir(), ".codex", "task-artifacts", "toposync", "onboarding-primeira-notificacao");
 // The Playwright worker loads this configuration again after its servers start.
 // Only a child of this invocation may inherit the directory created below.
@@ -75,7 +94,7 @@ const backendEnvironment = {
 };
 if (!child) {
   const checkPorts = process.argv.includes("--list") ? [] : ports.map(String);
-  const source = execFileSync(".venv/bin/python", ["e2e/onboarding_environment.py", ...checkPorts], {
+  const source = execFileSync(python, ["e2e/onboarding_environment.py", ...checkPorts], {
     cwd: __dirname, env: { ...process.env, ...backendEnvironment }, encoding: "utf8",
   }).trim();
   if (!["extension", "supplied", "missing"].includes(source)) throw new Error("Origem do detector desconhecida.");
@@ -88,7 +107,9 @@ const cameraCommand = video
 
 const servers = [
   {
-    command: ".venv/bin/python -m toposync serve --host 127.0.0.1 --port " + backendPort +
+    command: process.env.TOPOSYNC_ONBOARDING_RESTART === "1"
+      ? python + " e2e/onboarding_server.py " + backendPort
+      : python + " -m toposync serve --host 127.0.0.1 --port " + backendPort +
       " --data-dir " + quote(dataDirectory) + " --log-level warning",
     url: backend + "/api/health",
     env: backendEnvironment,
@@ -104,9 +125,10 @@ const servers = [
     },
   },
 ];
+if (installed) servers.pop(); // The installed server owns its compiled interface.
 if (camera === "virtual") {
   servers.push({
-    command: ".venv/bin/python " + cameraCommand + " --port " + cameraPort +
+    command: python + " " + cameraCommand + " --port " + cameraPort +
       " --strict-port --path onboarding --data-dir " + quote(path.join(runDirectory, "virtual-camera")),
     port: cameraPort,
     env: {},
@@ -114,7 +136,7 @@ if (camera === "virtual") {
 }
 if (localDiscovery) {
   servers.push({
-    command: ".venv/bin/python e2e/onboarding_onvif.py --port " + onvifPort +
+    command: python + " e2e/onboarding_onvif.py --port " + onvifPort +
       " --rtsp-port " + cameraPort + (discovery === "empty" ? " --silent" : ""),
     url: "http://127.0.0.1:" + onvifPort + "/health",
     env: {},
@@ -134,7 +156,7 @@ module.exports = defineConfig({
     baseURL: frontend,
     locale,
     timezoneId: "America/Sao_Paulo",
-    viewport: { width, height: width === 390 ? 844 : 1000 },
+    viewport: { width, height },
     trace: "off",
     actionTimeout: 15_000,
     navigationTimeout: 40_000,

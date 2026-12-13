@@ -87,6 +87,8 @@ jobs:
           $python = (Get-ChildItem "$env:LOCALAPPDATA\Programs\Toposync$env:CHANNEL\*\python\python.exe").FullName
           & $python -I -B desktop/tests/roundtrip.py
           if ($LASTEXITCODE) { exit 1 }
+          & $python -I -B desktop/tests/activity_media.py
+          if ($LASTEXITCODE) { exit 1 }
           & $python -I -B desktop/tests/instance.py
           if ($LASTEXITCODE) { exit 1 }
           if ($env:CHANNEL -eq "Preview") {
@@ -111,6 +113,7 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
           "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/roundtrip.py
+          "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/activity_media.py
           "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/instance.py
           "$base"/current/remove
       - uses: actions/upload-artifact@v4

@@ -71,7 +71,8 @@ def configuration():
                         {
                             "id": camera,
                             "clock_domain": "fixture",
-                            "sources": [{"id": camera, "kind": "video", "is_default": True}],
+                            # Synthetic operators supply their own frames without a shared video engine.
+                            "sources": [{"id": camera, "kind": "video", "is_default": True, "ingest": {"mode": "direct"}}],
                         }
                         for camera in ("a", "b")
                     ]
@@ -1075,3 +1076,23 @@ def test_preparation_requires_connections_and_targets_never_invent_calibration()
         assert profile["clock_uncertainty_seconds"] is None
         assert profile["position_error_metres"] is None
         assert profile["identity_policy"] == "no_identification"
+
+
+def test_area_requires_shared_service_only_for_selected_shared_sources():
+    from toposync_ext_cameras.automatic import register_automatic_planner
+    from toposync.runtime.services import ServiceRegistry
+
+    config = configuration()
+    services = ServiceRegistry()
+    register_automatic_planner(services)
+    activity = intent(kind="physical_area")
+
+    def plan():
+        return asyncio.run(services.call("automatic.plan.camera_observation", intent=activity, configuration=config))
+
+    assert "graph" in plan()
+    camera = config.settings.extensions["com.toposync.cameras"]["devices"][0]
+    camera["sources"][0]["ingest"] = {"mode": "centralized"}
+    assert plan()["reason"] == "source_ingest_unavailable"
+    services.register("streaming.ingest.resolve_camera_source", lambda **kwargs: None)
+    assert "graph" in plan()

@@ -365,6 +365,7 @@ class CameraSourceHealthItem(BaseModel):
 
 
 class CameraSourceHealthResponse(BaseModel):
+    shared_ingest_available: bool
     updated_at_unix: float
     stale_after_seconds: float
     offline_after_seconds: float
@@ -3975,7 +3976,8 @@ class CamerasExtension(BaseExtension):
         async def cameras_source_health(request: Request) -> CameraSourceHealthResponse:
             _require_auth(request, action="core:settings:read")
             return CameraSourceHealthResponse.model_validate(
-                get_global_source_health_store().snapshot()
+                {**get_global_source_health_store().snapshot(),
+                 "shared_ingest_available": "streaming.ingest.resolve_camera_source" in services.list_ids()}
             )
 
         @app.post("/api/cameras/cameras/{camera_id}/sources/{source_id}/capture-observation")

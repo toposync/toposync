@@ -18,7 +18,7 @@ export type ActivityImage = ActivityEvidence & {
   capture_instance: string; capture_generation: number; frame_sequence: number;
   selection_gap?: boolean;
 };
-export type ActivityImagePage = { images: ActivityImage[]; next_cursor: number | null };
+export type ActivityImagePage = { capture?: { state: "available" | "unknown" | "text_only" | "pending" | "failed" | "expired" | "unavailable" }; images: ActivityImage[]; next_cursor: number | null };
 export type ActivityNotice = {
   id: string; objective_id: string; title: string; created_at: number; expires_at: number;
   status: "OPEN" | "UPDATE" | "CLOSE"; show_in_app?: boolean; in_app_notification_id: string | null;

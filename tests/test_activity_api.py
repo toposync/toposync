@@ -332,3 +332,28 @@ def test_manifest_retains_human_source_labels_under_the_same_scope_gate(activity
     entry = next(item for item in response.json()['evidence'] if item['id'] == 'labelled')
     assert entry['name'] == 'Frente · Principal · 10.0'
     assert entry['camera_id'] == 'front' and entry['source_id'] == 'front-main'
+
+
+def test_capture_status_survives_failure_and_late_success(activity):
+    client, legacy = activity
+    runtime = client.app.state.notifications
+    def create(episode, requested):
+        return client.portal.call(partial(runtime.record_occurrence, contribution(episode_id=episode),
+            retention_seconds=60, capture_requested=requested))
+
+    def state(document):
+        return client.get('/api/activity/' + document['id'] + '/images').json()['capture']['state']
+
+    assert state(legacy) == 'unknown'
+    assert state(create('text', False)) == 'text_only'
+    target = create('photos', True)
+    assert state(target) == 'pending'
+    client.portal.call(partial(runtime.capture_failed, identifier=target['id']))
+    assert state(target) == 'failed'
+    value = contribution(episode_id='photos')
+    from toposync.runtime.notifications.activity_media import CaptureSettings
+    from test_activity_media import image_bytes
+    client.portal.call(partial(runtime.capture_occurrence, identifier=target['id'],
+        evidence=value.model_dump(mode='json'), blob=image_bytes(),
+        metadata={'kind': 'rectangle'}, settings=CaptureSettings()))
+    assert state(target) == 'available'

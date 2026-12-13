@@ -17,7 +17,7 @@ for (const file of [
 }
 sources["plugin-api"] = fs.readFileSync(path.join(__dirname, "../../../../frontend/packages/plugin-api/basePath.js"), "utf8");
 
-async function fixture(context) {
+async function fixture(context, shared = true) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
@@ -37,6 +37,8 @@ async function fixture(context) {
     }
     const endpoint = url.pathname.slice("/ingress/api".length);
     if (request.method() !== "GET") writes.push(endpoint);
+    if (endpoint === "/cameras/runtime/source-health") return route.fulfill({ json: { sources: [], shared_ingest_available: shared } });
+    if (!shared && endpoint.startsWith("/streams/")) errors.push(endpoint);
     if (endpoint === "/cameras/onvif/discover") return route.fulfill({ json: { devices: [] } });
     if (endpoint === "/cameras/rtsp/probe") return route.fulfill({ json: { status: "unauthorized", latency_ms: 25 } });
     if (endpoint === "/cameras/onvif/inspect") return route.fulfill({ json: {
@@ -174,7 +176,20 @@ test("direct server remains direct, verifies a decoded fresh photo and does not 
   await page.getByRole("checkbox", { name: /Usar meu servidor/ }).check();
   await button("Salvar câmera").click();
   await page.evaluate(() => window.finishSave());
-  await button("Tirar foto").click();
+  await page.getByText(/^Foto recente/).waitFor();
+  assert.equal(await page.getByText("Ao vivo", { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.saved.devices[0].sources[0].ingest.mode), "direct");
+  await button("Esta é a câmera certa").click();
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
+
+test("without streaming the default is direct, verifies a decoded fresh photo and does not claim live playback", async context => {
+  const { page, button, writes, errors } = await fixture(context, false);
+  await button("Já tenho o endereço do vídeo").click();
+  await page.getByLabel("Endereço do vídeo RTSP").fill("rtsp://video.test/external");
+  await button("Salvar câmera").click();
+  await page.evaluate(() => window.finishSave());
   await page.getByText(/^Foto recente/).waitFor();
   assert.equal(await page.getByText("Ao vivo", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.saved.devices[0].sources[0].ingest.mode), "direct");

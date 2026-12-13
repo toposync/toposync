@@ -1001,14 +1001,29 @@ def register_automatic_planner(services):
     async def plan(**kwargs):
         result = plan_observation(**kwargs)
         intent = kwargs["intent"]
-        if result.get("graph") and intent.capability == LINE_OBSERVATION:
-            source = result["sources"][0]
-            blockers = []
-            if "streaming.ingest.config_blocker" in services.list_ids("streaming.ingest.config_blocker"):
-                issue = await services.call("streaming.ingest.config_blocker", configuration=kwargs["configuration"],
-                                            camera_id=source["camera_id"], source_id=source["source_id"])
-                if issue:
+        blockers = []
+        if result.get("graph"):
+            configuration = kwargs["configuration"]
+            settings = CamerasExtensionSettings.model_validate(configuration.settings.extensions.get("com.toposync.cameras", {}))
+            shared = {(camera.id, video.id) for camera in settings.devices for video in camera.sources
+                      if video.ingest.mode != "direct"}
+            registered = services.list_ids("streaming.ingest.")
+            for source in result["sources"]:
+                if (source["camera_id"], source["source_id"]) not in shared:
+                    continue
+                issue = None
+                if "streaming.ingest.config_blocker" in registered:
+                    issue = await services.call("streaming.ingest.config_blocker", configuration=configuration,
+                                                camera_id=source["camera_id"], source_id=source["source_id"])
+                elif "streaming.ingest.resolve_camera_source" not in registered:
+                    issue = "source_ingest_unavailable"
+                if issue and issue not in blockers:
                     blockers.append(issue)
+        if blockers and intent.capability != LINE_OBSERVATION:
+            result.pop("graph")
+            result.update(state="unavailable", reason=blockers[0], summary={"blocking_reasons": blockers})
+            return result
+        if result.get("graph") and intent.capability == LINE_OBSERVATION:
             model_id = ObservationCondition.model_validate(intent.condition).model_id
             try:
                 issue = await services.call("vision.detector.config_blocker", model_id=model_id)

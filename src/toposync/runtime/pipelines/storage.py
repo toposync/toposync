@@ -238,6 +238,11 @@ class PipelineStorageManager:
         with self._lock:
             self.settings = settings
 
+    @staticmethod
+    def temporary_path(path: Path, object_id: str) -> Path:
+        compact = path.stem == object_id and path.parent.name == object_id[:2]
+        return path.with_name(f".{object_id}.tmp" if compact else f".{path.name}.{object_id}.tmp")
+
     def store_blob(
         self,
         *,
@@ -252,6 +257,7 @@ class PipelineStorageManager:
         frame_ts: float | None = None,
         limits: PipelineStorageLimits | None = None,
         image_evidence: dict | None = None,
+        compact: bool = False,
     ) -> PipelineStorageWriteResult:
         evidence_json = json.dumps(image_evidence, allow_nan=False) if image_evidence is not None else None
         if evidence_json is not None and len(evidence_json.encode()) > 32768:
@@ -286,8 +292,17 @@ class PipelineStorageManager:
                 filename,
             ]
         )
+        if compact:
+            if not re.fullmatch(r"[.][a-z0-9]+", clean_ext):
+                raise PipelineStorageError("Invalid compact file extension")
+            rel_path = f"pipelines/{pipeline}/{object_id[:2]}/{object_id}{clean_ext}"
         abs_path = self._absolute_path_for_rel_path(rel_path)
-        tmp_path = abs_path.with_name(f".{abs_path.name}.{object_id}.tmp")
+        tmp_path = self.temporary_path(abs_path, object_id)
+        if compact and os.name == "nt":
+            for path, limit in ((abs_path, 260), (tmp_path, 260), (abs_path.parent, 248)):
+                if len(str(path).encode("utf-16-le")) // 2 >= limit:
+                    raise OSError("Storage path too long")
+        created = published = False
         blob_size = len(blob)
         effective_limits = limits or PipelineStorageLimits(
             max_bytes_per_pipeline=self.settings.default_max_bytes_per_pipeline,
@@ -326,8 +341,13 @@ class PipelineStorageManager:
             )
             try:
                 abs_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path.write_bytes(blob)
+                if abs_path.exists():
+                    raise FileExistsError("Storage destination already exists")
+                with tmp_path.open("xb") as stream:
+                    created = True
+                    stream.write(blob)
                 os.replace(tmp_path, abs_path)
+                published = True
                 size = int(abs_path.stat().st_size)
                 updated_at = time.time()
                 self._conn.execute(
@@ -346,16 +366,14 @@ class PipelineStorageManager:
                 )
             except Exception:
                 try:
-                    if tmp_path.exists():
-                        tmp_path.unlink()
-                except Exception:
-                    pass
-                try:
-                    if abs_path.exists():
-                        abs_path.unlink()
-                except Exception:
-                    pass
-                self._conn.execute("DELETE FROM storage_object WHERE id = ?", (object_id,))
+                    if published:
+                        abs_path.unlink(missing_ok=True)
+                    elif created:
+                        tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    self._conn.execute("UPDATE storage_object SET status='delete_pending' WHERE id=?", (object_id,))
+                else:
+                    self._conn.execute("DELETE FROM storage_object WHERE id = ?", (object_id,))
                 raise
 
         return PipelineStorageWriteResult(
@@ -394,7 +412,7 @@ class PipelineStorageManager:
             pending: list[str] = []
             rows = self._conn.execute(
                 """
-                SELECT seq, rel_path, size_bytes
+                SELECT id, seq, rel_path, size_bytes
                 FROM storage_object
                 WHERE pipeline_name = ? AND status IN ('active', 'delete_pending')
                 ORDER BY created_at ASC, seq ASC
@@ -535,7 +553,7 @@ class PipelineStorageManager:
 
         retry_rows = self._conn.execute(
             """
-            SELECT seq, rel_path, size_bytes
+            SELECT id, seq, rel_path, size_bytes
             FROM storage_object
             WHERE pipeline_name = ? AND status = 'delete_pending'
             ORDER BY created_at ASC, seq ASC
@@ -551,7 +569,7 @@ class PipelineStorageManager:
                 max_files = int(layer_limit.max_files)
                 rows = self._conn.execute(
                     """
-                    SELECT seq, rel_path, size_bytes
+                    SELECT id, seq, rel_path, size_bytes
                     FROM storage_object
                     WHERE pipeline_name = ? AND layer_key = ? AND status = 'active'
                     ORDER BY created_at ASC, seq ASC
@@ -620,7 +638,7 @@ class PipelineStorageManager:
         target = max(0, int(float(limit_bytes) * _target_ratio(target_ratio)))
         rows = self._conn.execute(
             f"""
-            SELECT seq, rel_path, size_bytes
+            SELECT id, seq, rel_path, size_bytes
             FROM storage_object
             WHERE pipeline_name = ? {where_layer} AND status = 'active'
             ORDER BY created_at ASC, seq ASC
@@ -652,8 +670,9 @@ class PipelineStorageManager:
                 continue
             try:
                 abs_path = self._absolute_path_for_rel_path(rel_path)
-                if abs_path.exists():
-                    abs_path.unlink()
+                if "id" in row.keys():
+                    self.temporary_path(abs_path, row["id"]).unlink(missing_ok=True)
+                abs_path.unlink(missing_ok=True)
                 self._conn.execute(
                     """
                     UPDATE storage_object

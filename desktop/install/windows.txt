@@ -1424,13 +1424,13 @@ tokenizers==0.23.3 \
     --hash=sha256:ec82e80e65a862275b97c3d90b7a523df8d9519ee48aeb4e9625b2cc909274e0 \
     --hash=sha256:efa3d7318406b4d115dce61ad5061953f1f44b128e79c020ce4615d763e23b6e
     # via toposync-ext-vision
-toposync==0.13.0 \
-    --hash=sha256:835637569e17232875e5d89cf92a4f81d02d559846ed0fe612ec99b6df819134 \
-    --hash=sha256:c9848397a9b49e3a65f9bcbc1f9c1f0aa9a8cb4f64aeb93fa919bf70abbb7324
+toposync==0.14.0 \
+    --hash=sha256:9617c7fe748c025e96317b5d2ababea8b3e5ac36a206ebfcdeb10536fdd1734e \
+    --hash=sha256:dfb2e1bebebb273cc1624905ab64a21619a3844f2aa830a9a2398cfd53670c6b
     # via toposync-desktop (desktop/pyproject.toml)
-toposync-core==0.13.0 \
-    --hash=sha256:5bf69da82d7cdda345b9ea29763a9e7ee27ae973410406760d2a38f988e6939e \
-    --hash=sha256:f1e0674955eb2e2200f43cf4732e9748cbdbad41257205c01f5311209410114b
+toposync-core==0.14.0 \
+    --hash=sha256:2417c01872ed0015c414445ad93ebb480938febb67f1520c2447d93aa731c634 \
+    --hash=sha256:2c25da62316712446e3a5aac653424126481ab10536334044194311bf09286b2
     # via
     #   toposync
     #   toposync-ext-cameras
@@ -1441,40 +1441,40 @@ toposync-core==0.13.0 \
     #   toposync-ext-spatial-video
     #   toposync-ext-structural
     #   toposync-ext-vision
-toposync-ext-cameras==0.13.0 \
-    --hash=sha256:15e64923159497a283906c6c2b847fd68c046228ce26bb8b148314c9a1323541 \
-    --hash=sha256:33b500c6cf2afd0ebd848da8601b84e46c772c8417ae150e602bd845f76fe956
+toposync-ext-cameras==0.14.0 \
+    --hash=sha256:40d41b867a9e2b2de88fef51a050ccfd45ddd737860cccdc1bfe01e6af383d19 \
+    --hash=sha256:464f5efe3ec79e4d91f9d718ecbc8cc10dc95c68823c40fccd5493c77fb37bfe
     # via
     #   toposync
     #   toposync-ext-ptz-attention
     #   toposync-ext-vision
-toposync-ext-home-assistant==0.13.0 \
-    --hash=sha256:91231c9050705528f8532a7a4c6954bc08cfcda620849fcad4b212e7a7959c4f \
-    --hash=sha256:e0098e4ed7556a68bc5a885496f8b0eb3362e3fd6c4661503fc68bfe8119fae0
+toposync-ext-home-assistant==0.14.0 \
+    --hash=sha256:577160616cbcb7bb3c3ebc1e72ee6d23a8ee5ff755d88b9a43e7351bc17928d4 \
+    --hash=sha256:ccf254714d01d53bfe51b9616864750e68a5950ff2dff1d6948a5f94bbcd3f60
     # via toposync
-toposync-ext-images==0.13.0 \
-    --hash=sha256:eb1bed736093e051524d5b1b0dfb42589d5998b62e3e9fee4ac1d48e3b18438f \
-    --hash=sha256:eb32077295141f2b57946f75acc9057f2d0902d8a596479bfdfc50ac0067354b
+toposync-ext-images==0.14.0 \
+    --hash=sha256:2a20704172fccf95fc641a41da5d488aa10f7200ea6b517f50e8affdbdc9ba19 \
+    --hash=sha256:df6bd84c1721debb27a5d2441e08acc65dbc99d30959643e6eeeeac27f636c35
     # via toposync
-toposync-ext-models==0.13.0 \
-    --hash=sha256:a9f10586561e49d3ef1b6b8655400986bc772f6ccaa900f2376aae60db84deba \
-    --hash=sha256:d375f466b90b2f68b486b8fcdc48e7ce67c0c10a64e3cf39e79d1dc05ac981ab
+toposync-ext-models==0.14.0 \
+    --hash=sha256:11dec0de5c1b5ab5f8d61a795174b70e916d6f6eb00bbd609379a9a82840daca \
+    --hash=sha256:f6224b9a240eb1ebd449fc1f5fd759db9aaae09186337bdacb739b98ac2e11a0
     # via toposync
-toposync-ext-ptz-attention==0.13.0 \
-    --hash=sha256:08fcec035a5b2bdd8c7d1fbbe549627a769aca1383b62d199d1e05c4f2b9529d \
-    --hash=sha256:fd439528e67a8d5fce39ed2836ce21768a7c08a839a902531ddfdc32bb64ac39
+toposync-ext-ptz-attention==0.14.0 \
+    --hash=sha256:5f8e8b344fdf8f002a9950f9c7b972656fb253e4fe5ae53db6fa44777ff04f0c \
+    --hash=sha256:fffa8466c534d9da480590dfa665c8b7f5630dd33a9f779491a7aeeda9936b7b
     # via toposync
-toposync-ext-spatial-video==0.13.0 \
-    --hash=sha256:7dcba4abe324e0f911af575e43ce1cf1ded7ad5f96556044e4064ead886ff21a \
-    --hash=sha256:e485ccc8f4cebe07999491a87b1530858d00ce696e34cc293cfe7775f32994b4
+toposync-ext-spatial-video==0.14.0 \
+    --hash=sha256:5a6019dd24e6c6d16a33b28a9240bdfddeb3f4464d26edf7473e4304b2505f59 \
+    --hash=sha256:ac6ea5448344af68ab13f87c86489865b495e6d55b626c0e3d8ee626c0aaef32
     # via toposync
-toposync-ext-structural==0.13.0 \
-    --hash=sha256:9134114b54036e1b470c06a691edb87adf2ceaabdb98190a96b063384106cebe \
-    --hash=sha256:d0ae10ec5e538b80c68b78fac99f80c2b7dc8a377bed1fc4f545dc542faf413b
+toposync-ext-structural==0.14.0 \
+    --hash=sha256:0adb8320eaf5f5c5d9ce0c2e309aed04bea7fc5c048bc599da7f712730d28f7d \
+    --hash=sha256:19b7629669e2a72a3371e1a6d3b27499cc58abe27c907f0128e7b75a1f242c26
     # via toposync
-toposync-ext-vision==0.13.0 \
-    --hash=sha256:47d6e8ea206c343b3aadf841b5533232b30eb6f504a89b0005afe3bc98e9b2b0 \
-    --hash=sha256:9716962fcd9c54cc2e600e3ecc5bbf088e61c257e8eb1f330095c78df4347a4b
+toposync-ext-vision==0.14.0 \
+    --hash=sha256:7a7c86539b3a97d02e12331aec7f6706064b9c7b7001072ca2017ce2dbb0d587 \
+    --hash=sha256:ebeda92ad0cc67b52ca02d0019bc99cf2840e07b9af9fbe46ff23f2cb6283c73
     # via toposync
 tqdm==4.70.1 \
     --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73 \

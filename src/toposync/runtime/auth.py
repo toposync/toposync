@@ -1560,6 +1560,19 @@ class AuthRuntime:
             bypass=True,
         )
 
+    def automatic_ingress_principal(self, user_id: str) -> AuthPrincipal | None:
+        if (self.mode in {"ingress", "hybrid"} and self._ingress_role == "owner"
+                and user_id.startswith("ingress-owner:")):
+            return AuthPrincipal(user_id=user_id, username=user_id, display_name="Home Assistant",
+                                 role=self._ingress_role, ingress_user_id="")
+        return None
+
+    @staticmethod
+    def automatic_owner_id(principal: AuthPrincipal) -> str:
+        if principal.ingress_user_id is not None:
+            return "ingress-owner:" + hashlib.sha256(principal.user_id.encode()).hexdigest()
+        return principal.user_id
+
     def requires_setup(self) -> bool:
         if self.mode in {"ingress", "hybrid"}:
             return False

@@ -1,3 +1,4 @@
+import { LivePositionMarkers } from "../automatic/LivePositions";
 import { notificationTitle } from "../notifications/pipelinesNotifications";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as L from "leaflet";
@@ -158,6 +159,7 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
   }), [markers, t]);
   const eventLabel = (notification: Notification) => [notificationTitle(notification), notification.createdAt && Number.isFinite(Date.parse(notification.createdAt)) ? new Date(notification.createdAt).toLocaleString(locale) : ""].filter(Boolean).join(" · ");
   return <div className={`geographicCompositionLayer${selected ? " isSelected" : ""}`} data-composition-id={composition.id}>
+    <LivePositionMarkers compositionId={composition.id} project={point => projectLocation(map, localToGeographic(point, reference))} />
     <canvas ref={canvas} aria-hidden="true" />
     {markerGroups.map(marker => <div key={marker.id} className="geographicMarker" style={{ left: marker.screenX, top: marker.screenY }}>
       {marker.kind === "single" ? <ElementButton marker={marker} onActivate={() => onActivate?.({ compositionId: composition.id, elementId: marker.elementId })} /> :

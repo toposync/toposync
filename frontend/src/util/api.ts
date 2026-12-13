@@ -2961,6 +2961,13 @@ export async function getNotificationDataOptions(field: string, labelField: stri
   return (await response.json()).options;
 }
 
+export function fetchLivePositions(compositionId: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ composition_id: compositionId });
+  return requestJson<{ observing: boolean; positions: Array<{ x: number; z: number }> }>(
+    resolveToposyncUrl(`/api/automatic/positions?${query}`), { signal }, "Live positions unavailable",
+  );
+}
+
 export async function fetchAutomatic(signal?: AbortSignal): Promise<import("./automatic").AutomaticSnapshot> {
   return requestJson(resolveToposyncUrl("/api/automatic"), { signal }, "Automatic unavailable");
 }

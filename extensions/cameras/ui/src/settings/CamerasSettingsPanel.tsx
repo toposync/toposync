@@ -510,6 +510,7 @@ function CamerasSettingsPanelContent({
       returnCompositionId: parameters.get("return_composition_id") || "",
       returnElementId: parameters.get("return_element_id") || "",
       guided: parameters.get("guided") === "1",
+      mapping: parameters.get("section") === "mapping",
     };
   };
   const [requestedLocation, setRequestedLocation] = useState(readLocation);
@@ -614,7 +615,8 @@ function CamerasSettingsPanelContent({
   useEffect(() => {
     if (!scrollToPanorama || activeCameraId !== requestedLocation.cameraId) return;
     const frame = window.requestAnimationFrame(() => {
-      panoramaSection.current?.scrollIntoView({ block: "start", behavior: "auto" });
+      const section = requestedLocation.mapping ? document.getElementById("camera-mapping-heading") : panoramaSection.current;
+      section?.scrollIntoView({ block: "start", behavior: "auto" });
       setScrollToPanorama(false);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -1353,6 +1355,14 @@ function CamerasSettingsPanelContent({
                 <fieldset className="cardBody" style={{ border: 0, margin: 0 }} disabled={saving || inspectBusy}
                   aria-labelledby="camera-settings-title" aria-busy={saving || inspectBusy}>
                   <h2 className="modalSectionTitle" id="camera-settings-title">{t("ext.cameras.settings.device", {}, "Câmera")}</h2>
+                  <label className="formChoice">
+                    <input type="checkbox" checked={activeCamera.metadata?.exclude_automatic !== true}
+                      onChange={event => updateCamera(activeCamera.id, camera => ({
+                        ...camera, metadata: { ...camera.metadata, exclude_automatic: !event.target.checked },
+                      }))} />
+                    {t("ext.cameras.automatic.include")}
+                  </label>
+                  <p className="settingsDescription">{t("ext.cameras.automatic.include_hint")}</p>
                   {!firstSteps ? <><button className="chipButton" type="button" disabled={!activeCameraPersisted}
                     title={!activeCameraPersisted ? t("ext.cameras.automatic.save_first") : undefined}
                     onClick={() => navigateInApp(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: `camera:${activeCamera.id}` })}`)}>

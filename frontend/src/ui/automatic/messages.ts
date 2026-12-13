@@ -1,4 +1,17 @@
 const messages = {
+  automaticOn: ["Automatic is on", "Automático ligado"],
+  awaitingCameras: ["Waiting for cameras", "Aguardando câmeras"],
+  liveDetection: ["Detect people on enabled cameras, including new ones", "Detectar pessoas nas câmeras habilitadas, inclusive nas novas"],
+  liveHint: ["Live detection adds positions to the floor plan after mapping. Photos and presence alerts require a separate activity.", "A detecção ao vivo mostra posições na planta após o mapeamento. Fotos e avisos de presença dependem de uma atividade separada."],
+  lastDetection: ["Last detection at {time}", "Última detecção às {time}"],
+  detecting: ["Detecting in the image", "Detectando na imagem"],
+  mapped: ["Mapped", "Mapeada"],
+  mapCamera: ["Map camera", "Mapear câmera"],
+  excluded: ["Excluded in camera settings", "Excluída nas configurações da câmera"],
+  disabledCamera: ["Camera disabled", "Câmera desativada"],
+  capacity: ["Waiting for processing capacity", "Aguardando capacidade de processamento"],
+  detector: ["Prepare the detector on the processing server.", "Prepare o detector no servidor de processamento."],
+  ownerReview: ["Owner review required", "Aguardando revisão do proprietário"],
   notices: ["View notices for this protection", "Ver avisos desta proteção"],
   sourcePreparationChanged: ["The camera view or map changed. Edit this activity and review the area again.", "A imagem da câmera ou o mapa mudou. Edite a atividade e confira a área novamente."],
   refinements: ["Refinements", "Refinamentos"],
@@ -146,7 +159,13 @@ export function automaticSchedule(locale: string, schedule?: {
 }
 
 export function automaticIssueMessage(reason?: string | null, state?: string): AutomaticMessage {
+  if (reason?.startsWith("vision_model_")) return "detector";
   switch (reason) {
+    case "camera_disabled": return "disabledCamera";
+    case "camera_excluded": return "excluded";
+    case "resource_capacity": return "capacity";
+    case "owner_review_required": return "ownerReview";
+    case "observation_pending": return "waitingForVideo";
     case "source_preparation_changed": return "sourcePreparationChanged";
     case "source_ingest_unavailable": case "camera_ingest_disabled": case "streaming_engine_disabled": return "videoConnection";
     case "source_unavailable": case "area_unavailable": return "noSources";

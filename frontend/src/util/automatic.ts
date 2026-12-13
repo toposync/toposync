@@ -30,6 +30,7 @@ export type AutomaticCapability = {
   id: string; kind: "observation" | "consequence"; extension_id: string;
   title: Record<string, string>; scopes?: AutomaticScope["kind"][];
   available: boolean; required_consents: string[]; advanced?: boolean;
+  live_observation?: boolean;
   managed_status_operator?: string;
   managed_only?: boolean; missing_operators: string[]; fields?: AutomaticField[];
   resource_fields?: AutomaticField[]; resource_hint?: Record<string, string>; resource_operator?: string;
@@ -43,6 +44,9 @@ export type AutomaticActivity = { state: string; reason: string | null; requeste
 export type ManagedRule = {
   id: string; name: string; capability: string; eligible: boolean; sources: AutomaticSource[];
   composition?: AutomaticTarget["composition"]; camera_name?: string;
+  live_observation?: boolean; camera_id?: string; composition_id?: string;
+  preparation_issue?: AutomaticIssue;
+  live?: { count: number; last_detection_at?: number | null };
   reason: string | null; show_in_review?: boolean; [providerField: string]: unknown;
 };
 export type ManagedActivity = ManagedRule & AutomaticActivity;

@@ -61,6 +61,7 @@ from toposync.runtime.config_store import (
     InstallationTimezone,
     Composition,
     ConfigStore,
+    ConfigUnavailableError,
     Pipeline,
     PipelineAlreadyExistsError,
     PipelineRevisionConflictError,
@@ -1525,15 +1526,23 @@ async def _lifespan(app: FastAPI):
     def authorize_result(user_id: str, key: str, purpose: str) -> bool:
         if user_id == "bypass" and auth.mode == "bypass":
             return True
-        user = auth.store.get_user_by_id(user_id)
-        if user is None or user.is_disabled:
-            return False
-        principal = auth._principal_from_user(user)
+        entry = app.state.pipeline_demands.outputs.get(key)
+        info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
+        principal = auth.automatic_ingress_principal(user_id)
+        if principal is not None:
+            # Only retry managed work bound to this trusted ingress owner.
+            controller = getattr(app.state, "automatic", None)
+            if (purpose != "automatic" or not info.get("managed") or controller is None
+                    or controller.state.managed_owner_id != user_id):
+                return False
+        else:
+            user = auth.store.get_user_by_id(user_id)
+            if user is None or user.is_disabled:
+                return False
+            principal = auth._principal_from_user(user)
         if purpose == "inspection" and principal.role != "owner":
             return False
         context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False)
-        entry = app.state.pipeline_demands.outputs.get(key)
-        info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
         if info.get("managed"):
             if not info.get("sources") or (purpose == "automatic" and principal.role != "owner"):
                 return False
@@ -1835,11 +1844,26 @@ def create_app() -> FastAPI:
         return request.app.state.auth.require_authenticated(_auth_context(request)).user_id
 
     install_demand_routes(app, _result_principal, lambda request: _require(request, action="core:access:manage"))
+
+    async def bind_automatic_owner(request: Request, owner: str) -> None:
+        controller = request.app.state.automatic
+        if not controller.state.awaiting_initial_owner:
+            return
+        try:
+            async with request.app.state.pipelines_orchestrator._reconcile_lock:
+                if controller.state.awaiting_initial_owner:
+                    await controller.store.bind_initial_automatic_owner(owner)
+                    await controller.prepare_config(await controller.store.get_config())
+        except ConfigUnavailableError:
+            # Setup already committed the account. Retry on the next authenticated request.
+            logger.warning("Automatic owner binding pending configuration recovery")
+
     def _automatic_owner(request: Request) -> str:
-        actor = _inspection_owner(request)
+        _inspection_owner(request)
         if request.method != "GET":
             _require(request, action="core:pipelines:write")
-        return actor
+        principal = _auth_context(request).principal
+        return request.app.state.auth.automatic_owner_id(principal)
 
     install_automatic_routes(app, _automatic_owner)
 
@@ -1988,6 +2012,12 @@ def create_app() -> FastAPI:
             except HTTPException as exc:
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
+        if (is_api and principal and principal.role == "owner" and not agent
+                and path != "/api/health" and request.app.state.automatic.state.awaiting_initial_owner):
+            auth.authorize(context=context, action="core:pipelines:read")
+            auth.authorize(context=context, action="core:pipelines:write")
+            await bind_automatic_owner(request, auth.automatic_owner_id(principal))
+
         response = await call_next(request)
         if agent or path.startswith(("/api/access/agents", CATALOG_PATH, "/openapi.json")):
             response.headers["Cache-Control"] = "private, no-store"
@@ -2091,6 +2121,7 @@ def create_app() -> FastAPI:
             display_name=body.display_name,
             password=body.password,
         )
+        await bind_automatic_owner(request, user.id)
         _, access_token, refresh_token = auth.login(
             username=user.username,
             password=body.password,

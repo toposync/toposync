@@ -46,6 +46,17 @@ class AutomaticRoute(APIRoute):
 def install_automatic_routes(app: FastAPI, owner) -> None:
     router = APIRouter(route_class=AutomaticRoute)
 
+    @router.get("/api/automatic/positions")
+    async def positions(request: Request, response: Response, composition_id: str):
+        owner(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        controller = request.app.state.automatic
+        observations = controller.live_observations(composition_id)
+        return {
+            "observing": bool(observations),
+            "positions": [point for entry in observations.values() for point in entry.get("positions", [])],
+        }
+
     @router.get("/api/automatic")
     @router.post("/api/automatic/providers/retry")
     async def status(request: Request, response: Response):
@@ -164,7 +175,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             if previous.revision != body.expected_revision:
                 raise HTTPException(409, "Automatic revision changed; refresh before saving")
             try:
-                managed = await controller.discover_managed(config)
+                managed = await controller.discover_managed(config, body.configuration)
                 pipelines, activities = await controller.preview(body.configuration, config, rules=managed)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error

@@ -1,3 +1,4 @@
+import { LivePositionMarkers } from "../automatic/LivePositions";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -719,19 +720,20 @@ export function MainViewport2D({
     };
   }, [notificationOverlay]);
 
+  const project = (p: { x: number; z: number }) => {
+    if (!manifest) return { x: 0, y: 0 };
+    const bounds = manifest.bounds;
+    const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
+    const spanZ = Math.max(1e-6, bounds.maxZ - bounds.minZ);
+    const stageX = ((p.x - bounds.minX) / spanX) * manifest.widthPx;
+    const stageY = ((p.z - bounds.minZ) / spanZ) * manifest.heightPx;
+    return { x: transform.x + stageX * transform.scale, y: transform.y + stageY * transform.scale };
+  };
+
   const notificationPin = useMemo(() => {
     if (!notificationOverlay || !manifest) return null;
     const pinData = notificationOverlay.pin();
     if (!pinData) return null;
-
-    const bounds = manifest.bounds;
-    const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
-    const spanZ = Math.max(1e-6, bounds.maxZ - bounds.minZ);
-    const project = (p: { x: number; z: number }) => {
-      const stageX = ((p.x - bounds.minX) / spanX) * manifest.widthPx;
-      const stageY = ((p.z - bounds.minZ) / spanZ) * manifest.heightPx;
-      return { x: transform.x + stageX * transform.scale, y: transform.y + stageY * transform.scale };
-    };
 
     const head = project({ x: pinData.x, z: pinData.z });
     const trails = (pinData.trails ?? (pinData.trail ? [pinData.trail] : [])).map(segment => segment.map(project));
@@ -822,6 +824,7 @@ export function MainViewport2D({
           </div>
 
           <div className="main2dButtonsOverlay">
+        <LivePositionMarkers compositionId={compositionId} project={project} />
             {notificationPin ? <button className="notificationFrameButton" type="button"
         onPointerDown={event => event.stopPropagation()}
         onClick={() => frameNotification(true)}>{t("core.ui.notifications.frame_selection", {}, "Frame occurrence")}</button> : null}

@@ -590,7 +590,7 @@ export function SettingsScreen({
       kind: "core", id: AUTOMATIC_PANEL_ID, icon: "wand-magic-sparkles",
       title: automaticText(locale, "title"), desc: automaticText(locale, "description"),
       render: () => <>
-        <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty}
+        <AutomaticScreen onOpenPanel={setActivePanelId} operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty}
           onOpenNotices={rule => requestExit(`notices:${rule}`)} onOpenProcessingServers={() => requestExit("processing_servers")}
           areaPreview={guide?.areaPreview} onStarted={onStarted}
           renderAutomaticPreparation={props => orderedPanels.map(panel => panel.renderAutomaticPreparation

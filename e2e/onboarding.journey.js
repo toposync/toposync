@@ -341,6 +341,10 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     await createOwner.click();
     const start = button(page, local("Configurar meu primeiro aviso", "Set up my first notification"));
     await expect(start).toBeVisible();
+    const initial = (await (await page.request.get("/api/automatic")).json()).configuration;
+    expect(initial.enabled).toBe(true);
+    expect(initial.managed_owner_id).toBeTruthy();
+    expect(initial.defaults["core.live_observation"].enabled).toBe(true);
     await capture("02-primeira-tela", local("02 · Primeira tela", "02 · Welcome screen"));
     const camera = await cameraSettings();
     const areaName = camera.areaName || local("Garagem", "Garage");
@@ -571,7 +575,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       await capture("13a-foto-movel", local("13a · Limite da foto de uma câmera móvel", "13a · Limitations of a photo from a moving camera"));
       return;
     }
-    state.stage = local("Ativar o Automático", "Enable Automatic");
+    state.stage = local("Configurar o primeiro aviso", "Configure the first notification");
     await configure.click();
     const review = button(page, local("Revisar atividade", "Review activity"));
     const photos = page.getByRole("radio", { name: local(/Guardar imagens deste aviso/, /Save images with this notification/) });

@@ -18,9 +18,9 @@ function snapshot(reasons = {}, revision = 4) {
   };
 }
 
-async function openAutomatic(page, { locale = "en", prefix = "", allowed = true } = {}) {
+async function openAutomatic(page, { locale = "en", prefix = "", allowed = true, initial } = {}) {
   const fixture = {
-    current: snapshot({ "private.catalog": "invalid_descriptor", "private.targets": "provider_unavailable" }),
+    current: initial ?? snapshot({ "private.catalog": "invalid_descriptor", "private.targets": "provider_unavailable" }),
     requests: [], reads: 0,
   };
   const composition = { id: "home", name: "Home", elements: [] };
@@ -56,11 +56,40 @@ async function openAutomatic(page, { locale = "en", prefix = "", allowed = true 
       return route.fulfill({ json: data[path] ?? {} });
     }
     fixture.requests.push({ method: request.method(), pathname, body: request.postData() });
+    if (initial && path === "/api/automatic" && request.method() === "PUT") {
+      const { configuration, expected_revision } = request.postDataJSON();
+      expect(expected_revision).toEqual(fixture.current.configuration.revision);
+      fixture.current = { ...fixture.current, configuration: { ...configuration, revision: expected_revision + 1 } };
+      return route.fulfill({ json: fixture.current });
+    }
     if (path !== "/api/automatic/providers/retry") return route.abort();
     return route.fulfill(await fixture.response);
   });
   await page.goto(prefix + "/settings?panel=__automatic__");
   return fixture;
+}
+
+for (const [locale, waiting, pause, resume] of [
+  ["pt-BR", "Aguardando câmeras", "Pausar Automático", "Ativar Automático"],
+  ["en", "Waiting for cameras", "Pause Automatic", "Activate Automatic"],
+]) {
+  test(`Automatic can pause and resume before the first camera in ${locale}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const initial = snapshot({}, 0);
+    initial.configuration = { ...initial.configuration, enabled: true, intents: [],
+      defaults: { "core.live_observation": { enabled: true } } };
+    initial.activities = {};
+    initial.targets = [];
+    const fixture = await openAutomatic(page, { locale, prefix: "/ingress", initial });
+    await expect(page.getByText(waiting, { exact: false })).toBeVisible();
+    await page.getByRole("button", { name: pause, exact: true }).click();
+    await expect(page.getByRole("button", { name: resume, exact: true })).toBeVisible();
+    await page.reload();
+    await page.getByRole("button", { name: resume, exact: true }).click();
+    await expect(page.getByText(waiting, { exact: false })).toBeVisible();
+    expect(fixture.requests.map(item => JSON.parse(item.body).configuration.enabled)).toEqual([false, true]);
+    expect(fixture.current.configuration.defaults).toEqual(initial.configuration.defaults);
+  });
 }
 
 test("one explicit check under ingress preserves an edited activity through partial recovery and failure", async ({ page }) => {

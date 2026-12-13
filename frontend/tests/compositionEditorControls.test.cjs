@@ -28,7 +28,7 @@ function harness(width, { elements = [], elementTypesById = {}, elementEditorPan
   function Viewport2D() {}
   const context = { exports: {}, window: { matchMedia: () => ({ matches: width <= 800 }) },
     localStorage: { getItem: () => null }, require(name) {
-      if (name === "react") return hooks;
+      if (name === "react") return { ...hooks, default: { ...hooks, useLayoutEffect() {} } };
       if (name === "react/jsx-runtime") return require(name);
       if (name.endsWith("/i18n")) return {
         i18n: { useI18n: () => ({ locale: "pt-BR", t: key => key }) },

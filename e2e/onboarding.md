@@ -266,3 +266,42 @@ A rodada completa exige abrir a ocorrência com imagem na interface e reabrir
 o mesmo aviso após recarregar o navegador. Os tempos da galeria incluem a
 espera pela passagem. Para medir o tempo até o aviso, compare o início da
 ocorrência com a criação da notificação no servidor.
+
+## Conferir o acesso direto e a persistência
+
+Para reproduzir a falta do serviço compartilhado em desenvolvimento, use um
+perfil novo com a extensão de Transmissões desativada. A câmera virtual deve
+apresentar uma foto recente automaticamente. A jornada não deve precisar
+alterar as opções avançadas. Para simular uma busca sem resultados, acrescente
+`TOPOSYNC_ONBOARDING_DISCOVERY=empty`.
+
+```sh
+TOPOSYNC_ONBOARDING_STREAMING=disabled TOPOSYNC_ONBOARDING_RESTART=1 \
+TOPOSYNC_ONBOARDING_VIEWPORT=1366 TOPOSYNC_ONBOARDING_HEIGHT=650 \
+TOPOSYNC_ONBOARDING_MODEL=ready npx playwright test --config playwright.onboarding.config.js
+```
+
+A opção de reinício encerra o servidor da rodada e inicia outro com a mesma
+pasta. Após entrar novamente, o teste confirma a atividade, a ocorrência,
+o identificador e os bytes da foto, registra as telas 23 e 24 e pausa a atividade.
+O reinício vale para a câmera virtual. O teste de desenvolvimento usa arquivos
+locais do projeto. No pacote distribuído, `desktop/tests/activity_media.py`
+verifica a gravação, leitura após reabrir o catálogo e exclusão com o Python
+instalado em dois perfis temporários.
+
+### Servidor do Desktop instalado
+
+Para testar uma distribuição estável candidata, informe em
+`TOPOSYNC_ONBOARDING_DESKTOP_PYTHON` o caminho absoluto do interpretador
+privado do Desktop nessa máquina. Execute o comando do Playwright no checkout
+com o ambiente de testes preparado. No Windows, use o ambiente de desenvolvimento
+em `.venv/Scripts`. O interpretador privado serve a interface incluída no pacote.
+A opção recusa Preview, câmera física, busca de rede e modelo fornecido.
+Cada rodada cria um perfil privado independente. A instalação de uso normal
+pode permanecer aberta em outra porta.
+
+O modo instalado exige a câmera virtual por endereço, conexão direta e detector
+inicialmente ausente. Use `TOPOSYNC_ONBOARDING_INSTALL_MODEL=1` para o cenário
+com download autorizado. Sem essa opção, o teste verifica o adiamento. O
+processo do servidor é reiniciado pela rodada completa. A abertura do Desktop
+pelo atalho e o comportamento da bandeja precisam de validação nativa separada.

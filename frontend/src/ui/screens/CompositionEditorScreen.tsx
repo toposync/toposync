@@ -619,8 +619,14 @@ export function CompositionEditorScreen({
     return groups;
   }, [locale, tools]);
 
-  useEffect(() => {
-    if (selectedToolId && !toolsById[selectedToolId]) {
+  // Keep an in-progress gesture when the host refreshes its callbacks or tool list.
+  const selectedTool = toolsById[selectedToolId];
+  const editor = useRef({ elements, createElement, updateElement, removeElement, guide });
+  React.useLayoutEffect(() => {
+    editor.current = { elements, createElement, updateElement, removeElement, guide };
+  });
+  React.useLayoutEffect(() => {
+    if (selectedToolId && !selectedTool) {
       setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
       setActiveToolSession(null);
       return;
@@ -631,7 +637,7 @@ export function CompositionEditorScreen({
       return;
     }
 
-    const tool = toolsById[selectedToolId] ?? null;
+    const tool = selectedTool;
     if (!tool) {
       setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
       setActiveToolSession(null);
@@ -640,16 +646,17 @@ export function CompositionEditorScreen({
 
     const session = tool.createSession({
       i18n,
-      getElements: () => elements,
+      getElements: () => editor.current.elements,
       createElement: (type, init) => {
+        const { guide, createElement } = editor.current;
         const placement = guide?.placement;
-        if (positionCamera && placement && type === guide.provider.placementType) {
+        if (positionCamera && placement && type === guide?.provider.placementType) {
           return createElement(type, { ...init, name: placement.name, props: { ...init?.props, ...placement.props } });
         }
         return createElement(type, init);
       },
-      updateElement,
-      removeElement,
+      updateElement: (...args) => editor.current.updateElement(...args),
+      removeElement: (...args) => editor.current.removeElement(...args),
       openEditor: (elementId) => {
         if (guidedTool === selectedToolId) {
           setGuidedId(elementId);
@@ -663,7 +670,7 @@ export function CompositionEditorScreen({
     setActiveToolSession(session);
 
     return () => session.dispose?.();
-  }, [createElement, removeElement, selectedToolId, toolsById, updateElement]);
+  }, [activeCompositionId, guidedTool, positionCamera, selectedToolId, selectedTool]);
 
   const editingElement = useMemo(
     () => (editingElementId ? elements.find((e) => e.id === editingElementId) ?? null : null),

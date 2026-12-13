@@ -371,10 +371,15 @@ function roleFromProfile(profile: OnvifProfileInfo, index: number): CameraSource
   return index === 0 ? "main" : "custom";
 }
 
-function sourceFromOnvifProfile(profile: OnvifProfileInfo, index: number, t: TranslateFn): CameraSourceConfig {
+function newSourceIngest(shared: boolean | undefined): CameraSourceConfig["ingest"] | undefined {
+  return shared === false ? { mode: "direct", host_server_id: "local" } : undefined;
+}
+
+function sourceFromOnvifProfile(profile: OnvifProfileInfo, index: number, t: TranslateFn, shared?: boolean): CameraSourceConfig {
   const role = roleFromProfile(profile, index);
   const id = slugSourceId(profile.token || profile.name || `source_${index + 1}`, `source_${index + 1}`);
   return createDefaultCameraSource(index, {
+    ingest: newSourceIngest(shared),
     id,
     name: profile.name?.trim() || sourceRoleLabel(role, t),
     is_default: index === 0,
@@ -396,8 +401,8 @@ function sourceFromOnvifProfile(profile: OnvifProfileInfo, index: number, t: Tra
   });
 }
 
-function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfileInfo[], t: TranslateFn): CameraSourceConfig[] {
-  const discovered = profiles.map((profile, index) => sourceFromOnvifProfile(profile, index, t));
+function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfileInfo[], t: TranslateFn, shared?: boolean): CameraSourceConfig[] {
+  const discovered = profiles.map((profile, index) => sourceFromOnvifProfile(profile, index, t, shared));
   const byToken = new Map(
     discovered.map((source) => [String(source.origin.profile_token || "").trim(), source] as const).filter(([token]) => token),
   );
@@ -517,6 +522,7 @@ function CamerasSettingsPanelContent({
     : requestedLocation.cameraId && requestedLocation.sourceId ? { [requestedLocation.cameraId]: requestedLocation.sourceId }
     : {});
   const [query, setQuery] = useState("");
+  const [healthFailed, setHealthFailed] = useState(false);
   const [sourceHealth, setSourceHealth] = useState<CameraSourceHealthResponse | null>(null);
   const [savedCameraIds, setSavedCameraIds] = useState<Set<string> | null>(null);
   const [cameraContexts, setCameraContexts] = useState<CameraContextsResponse | null>(null);
@@ -617,10 +623,15 @@ function CamerasSettingsPanelContent({
   useEffect(() => {
     const controller = new AbortController();
     void fetchProcessingServers(controller.signal).then(setProcessingServers).catch(() => undefined);
+    let pending = false;
     const loadHealth = () => {
-      void fetchCameraSourceHealth(controller.signal).then(setSourceHealth).catch(() => {
-        if (!controller.signal.aborted) setSourceHealth(null);
-      });
+      if (pending) return;
+      pending = true;
+      void fetchCameraSourceHealth(controller.signal).then(value => {
+        if (!controller.signal.aborted) setSourceHealth(value);
+      }).catch(() => {
+        if (!controller.signal.aborted) setHealthFailed(true);
+      }).finally(() => { pending = false; });
     };
     loadHealth();
     const timer = window.setInterval(loadHealth, 5000);
@@ -643,7 +654,10 @@ function CamerasSettingsPanelContent({
     return () => controller.abort();
   }, [savedSettings, saveRevision]);
 
+  const shared = sourceHealth?.shared_ingest_available;
+  const healthResolved = Boolean(sourceHealth);
   const reloadStreamPublications = useCallback((signal?: AbortSignal) => {
+    if (shared === false) return;
     void fetchStreamPublications(undefined, signal)
       .then((items) => {
         setStreamPublications(items);
@@ -653,15 +667,15 @@ function CamerasSettingsPanelContent({
         if (signal?.aborted) return;
         setStreamPublicationError("ext.cameras.video." + videoFailure(error));
       });
-  }, []);
+  }, [shared]);
 
   useEffect(() => {
-    if (saving) return;
+    if (saving || !healthResolved) return;
     const controller = new AbortController();
     const previous = previousSaved.current;
     previousSaved.current = savedCameras;
     setPublicationFailure(undefined);
-    const pending = savedSettings ? reconcileSavedVideos(savedSettings, saveRevision, previous, savedCameras) : Promise.resolve();
+    const pending = savedSettings && shared !== false ? reconcileSavedVideos(savedSettings, saveRevision, previous, savedCameras) : Promise.resolve();
     void pending.then(() => {
       if (!controller.signal.aborted) reloadStreamPublications(controller.signal);
     }).catch(error => {
@@ -673,7 +687,7 @@ function CamerasSettingsPanelContent({
       if (!controller.signal.aborted) setPreparedRevision(saveRevision);
     });
     return () => controller.abort();
-  }, [reloadStreamPublications, savedSettings, saveRevision, savedCameras, saving]);
+  }, [reloadStreamPublications, savedSettings, saveRevision, savedCameras, saving, shared, healthResolved]);
 
   React.useLayoutEffect(() => () => {
     discoveryRequest.current?.abort();
@@ -934,7 +948,7 @@ function CamerasSettingsPanelContent({
         type: controlType,
       },
       onvif: controlType === "onvif" ? { xaddr: "", username: "", password: "" } : null,
-      sources: controlType === "none" ? [createDefaultCameraSource(0, { name: sourceRoleLabel("main", t) })] : [],
+      sources: controlType === "none" ? [createDefaultCameraSource(0, { ingest: newSourceIngest(shared), name: sourceRoleLabel("main", t) })] : [],
       metadata: {},
     };
     commit([...cameras, camera]);
@@ -1012,6 +1026,7 @@ function CamerasSettingsPanelContent({
 
   function addRtspSource(camera: CameraConfig): void {
     const next = createDefaultCameraSource(camera.sources.length, {
+      ingest: newSourceIngest(shared),
       id: `rtsp_${camera.sources.length + 1}`,
       name: "RTSP",
       role: "custom",
@@ -1084,7 +1099,7 @@ function CamerasSettingsPanelContent({
           media_xaddr: result.media_xaddr ?? current.onvif?.media_xaddr,
           ptz_xaddr: result.ptz_xaddr ?? current.onvif?.ptz_xaddr,
         },
-        sources: mergeOnvifSources(current.sources, result.profiles ?? [], t),
+        sources: mergeOnvifSources(current.sources, result.profiles ?? [], t, shared),
       }));
     } catch (error) {
       if (!request.signal.aborted) setInspectError("ext.cameras.video." + videoFailure(error, "connection"));
@@ -1232,16 +1247,17 @@ function CamerasSettingsPanelContent({
         </summary>
         <div className="cardBody">
           <div className="settingsDescription">{t("ext.cameras.video.intro")}</div>
+          {!sourceHealth && <p role="status">{t(healthFailed ? "ext.cameras.video.retryHealth" : "ext.cameras.video.inspect")}</p>}
           <div className="rowWrap">
             <button className={activeCamera ? "chipButton" : "primaryButton"} type="button" style={{ display: "inline-grid" }}
               disabled={discoveryBusy || saving} onClick={() => void scanOnvifDevices()}>
               <span style={{ gridArea: "1 / 1", visibility: discoveryBusy ? "hidden" : "visible" }}>{t("ext.cameras.video.scan")}</span>
               {discoveryBusy && <span style={{ gridArea: "1 / 1" }}>{t("ext.cameras.settings.suggestions.scanning", {}, "Procurando...")}</span>}
             </button>
-            <button className="chipButton" type="button" disabled={saving} onClick={() => addCamera("none")}>
+            <button className="chipButton" type="button" disabled={saving || !sourceHealth} onClick={() => addCamera("none")}>
               {t("ext.cameras.video.manual")}
             </button>
-            <button className="chipButton" type="button" disabled={saving} onClick={() => addCamera("onvif")}>
+            <button className="chipButton" type="button" disabled={saving || !sourceHealth} onClick={() => addCamera("onvif")}>
               {t("ext.cameras.video.addOnvif")}
             </button>
           </div>
@@ -1441,7 +1457,7 @@ function CamerasSettingsPanelContent({
                             }
                           />
                         </div>
-                        <button className={activeSource ? "chipButton" : "primaryButton"} type="button" disabled={inspectBusy || saving} onClick={() => void discoverSources(activeCamera)}>
+                        <button className={activeSource ? "chipButton" : "primaryButton"} type="button" disabled={inspectBusy || saving || !sourceHealth} onClick={() => void discoverSources(activeCamera)}>
                           {inspectBusy
                             ? t("ext.cameras.settings.onvif_discovering", {}, "Descobrindo...")
                             : t("ext.cameras.settings.onvif_discover", {}, "Buscar vídeos da câmera")}
@@ -1560,13 +1576,15 @@ function CamerasSettingsPanelContent({
                           />
                         </div>
                       </div>
-                      {firstSteps && (activeSource.ingest.mode === "direct" ||
+                      {firstSteps && shared === false && activeSource.ingest.mode === "direct" ?
+                        <p className="settingsDescription">{t("ext.cameras.video.directRead")}</p>
+                      : firstSteps && (activeSource.ingest.mode === "direct" ||
                         (activeSource.ingest.mode === "centralized" && activeSource.ingest.host_server_id === "local")) ? (
                         <label className="cameraAutomationLabel">
                           <input type="checkbox" checked={activeSource.ingest.mode === "direct"}
                             onChange={event => applyIngestSelection(activeCamera.id, activeSource.id,
                               event.target.checked ? "direct" : "centralized:local")} />
-                          {t("ext.cameras.video.useDirect")}
+                          {t(shared === false ? "ext.cameras.video.connectDirect" : "ext.cameras.video.useDirect")}
                         </label>
                       ) : null}
                     </div>
@@ -1588,7 +1606,9 @@ function CamerasSettingsPanelContent({
                         </button>
                       </div>
                     ) : null}
-                    {firstSteps && saveSettings && (dirty || !videoSaved || saving) ? (
+                    {shared === false && activeSource.ingest.mode !== "direct" && firstSteps ? (
+                      <p role="status">{t("ext.cameras.video.sharedUnavailable")}</p>
+                    ) : firstSteps && saveSettings && (dirty || !videoSaved || saving) ? (
                       <button type="button" className="primaryButton" disabled={saving || inspectBusy || invalidAddress ||
                         !activeCamera.enabled || !activeSource.enabled || !activeSource.is_default}
                         onClick={() => void saveSettings()}>
@@ -1637,7 +1657,7 @@ function CamerasSettingsPanelContent({
                     {t("ext.cameras.settings.sources.help", {}, "Fluxos, snapshots e diagnósticos escolhem uma destas fontes.")}
                   </div>
                 </div>
-                <button className="chipButton" type="button" onClick={() => addRtspSource(activeCamera)}>
+                <button className="chipButton" type="button" disabled={!sourceHealth} onClick={() => addRtspSource(activeCamera)}>
                   {t("ext.cameras.video.addAnother")}
                 </button>
               </div>
@@ -1734,7 +1754,7 @@ function CamerasSettingsPanelContent({
                             />
                             {t("ext.cameras.settings.sources.enabled", {}, "Ativa")}
                           </label>
-                          {activeSource.kind === "video" ? (
+                          {activeSource.kind === "video" && shared !== false ? (
                             <label className="chipButton">
                               <input
                                 type="checkbox"
@@ -1759,7 +1779,7 @@ function CamerasSettingsPanelContent({
                             {t("core.actions.delete", {}, "Excluir")}
                           </button>
                         </div>
-                        {streamPublicationError ? <div className="errorText" role="alert">{t(streamPublicationError)}</div> : null}
+                        {shared !== false && streamPublicationError ? <div className="errorText" role="alert">{t(streamPublicationError)}</div> : null}
 
                         <div className="sectionDivider">
                           <div className="rowWrap">
@@ -1823,7 +1843,7 @@ function CamerasSettingsPanelContent({
                             {t("ext.cameras.settings.ingest.help", {}, "Centralizar reduz conexões simultâneas com a câmera.")}
                           </div>
                           <select id="camera-source-input" className="input" value={ingestSelectValue(activeSource)} onChange={(event) => applyIngestSelection(activeCamera.id, activeSource.id, event.target.value)}>
-                            <option value="centralized:local">{t("ext.cameras.settings.ingest.option.main", {}, "Centralizar no ambiente principal")}</option>
+                            <option disabled={shared === false} value="centralized:local">{t("ext.cameras.settings.ingest.option.main", {}, "Centralizar no ambiente principal")}</option>
                             {processingServers.map((server) => {
                               const serverId = normalizeServerId(server.id);
                               if (serverId === "local") return null;
@@ -1833,7 +1853,7 @@ function CamerasSettingsPanelContent({
                                 </option>
                               );
                             })}
-                            <option value="runtime_local">{t("ext.cameras.settings.ingest.option.runtime_local", {}, "Centralizar onde o fluxo estiver rodando")}</option>
+                            <option disabled={shared === false} value="runtime_local">{t("ext.cameras.settings.ingest.option.runtime_local", {}, "Centralizar onde o fluxo estiver rodando")}</option>
                             <option value="direct">{t("ext.cameras.settings.ingest.option.direct", {}, "Não centralizar pelo Toposync")}</option>
                           </select>
                           <div className="settingsMetricGrid">

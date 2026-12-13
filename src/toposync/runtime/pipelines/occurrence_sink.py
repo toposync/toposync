@@ -102,6 +102,7 @@ class RecordOccurrenceRuntime(SinkRuntime):
                 retention_seconds=float(self.config.retention_days * 86400),
                 request_notice=self.config.notice == "simulated", admit_live_update=True,
                 show_in_app=self.config.notice == "in_app",
+                capture_requested=self.config.captures_enabled,
                 **({"return_change": True} if self.config.enrich else {})))
             result = await asyncio.shield(self._pending_record)
         except OccurrenceConflict as error:
@@ -189,6 +190,11 @@ class RecordOccurrenceRuntime(SinkRuntime):
                 self._count_capture("write_failed")
                 self._capture_gap = True
                 logging.getLogger(__name__).exception("Selected event image could not be stored")
+                if self._capture_queue.empty():
+                    try:
+                        await self.services.call("occurrences.capture_failed", identifier=identifier)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Could not record image failure")
             finally:
                 if item is not None:
                     release_capture_bytes(item[4])

@@ -65,6 +65,7 @@ const messages = {
   verifySave: ["We could not confirm the save. Reload before trying again.", "Não foi possível confirmar se a atividade foi salva. Consulte novamente antes de tentar outra vez."],
   previewError: ["Could not verify this activity. Check your choices and try again.", "Não foi possível verificar a atividade. Confira as escolhas e tente novamente."],
   activationError: ["Review this activity again to check the detector and video source.", "Revise a atividade novamente para verificar a detecção e a imagem da câmera."],
+  videoConnection: ["Check the video connection in camera settings.", "Confira a conexão de vídeo nas configurações da câmera."],
   noSources: ["Check the camera and the area on the floor plan.", "Confira a câmera e a área na planta."],
   noAccess: ["Check the analysis permissions for this camera.", "Confira as permissões de análise desta câmera."],
   invalidTime: ["Check the selected days, times and time zone.", "Confira os dias, os horários e o fuso horário selecionados."],
@@ -140,6 +141,7 @@ export function automaticSchedule(locale: string, schedule?: {
 export function automaticIssueMessage(reason?: string | null, state?: string): AutomaticMessage {
   switch (reason) {
     case "source_preparation_changed": return "sourcePreparationChanged";
+    case "source_ingest_unavailable": case "camera_ingest_disabled": case "streaming_engine_disabled": return "videoConnection";
     case "source_unavailable": case "area_unavailable": return "noSources";
     case "privacy_policy": case "privacy_or_extension": return "noAccess";
     case "schedule_invalid": return "invalidTime";

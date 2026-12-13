@@ -114,9 +114,11 @@ def install_activity_routes(app: FastAPI) -> None:
     @router.get("/{identifier}/images")
     async def images(request: Request, response: Response, identifier: str,
                      after: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=120)):
-        await visible(request, identifier)
+        _, document = await visible(request, identifier)
         media = request.app.state.notifications.activity_media
         page = await asyncio.to_thread(media.page, identifier, after=after, limit=limit) if media else {"images": [], "next_cursor": None}
+        if media:
+            page["capture"] = {"state": await asyncio.to_thread(media.capture_state, document, page)}
         await visible(request, identifier)
         response.headers["Cache-Control"] = "private, no-store"
         for item in page["images"]:

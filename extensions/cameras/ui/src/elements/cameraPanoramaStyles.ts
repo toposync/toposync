@@ -25,7 +25,7 @@ export const cameraPanoramaStyles = `
 .cameraPanoramaView.isAwaiting { border-color: var(--color-accent-teal); box-shadow: 0 0 0 1px var(--color-accent-border); }
 .cameraPanoramaViewHeader { position: sticky; top: 0; z-index: 2; background: var(--color-surface-solid); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-3); min-height: 50px; border-bottom: 1px solid var(--color-border-subtle); }
 .cameraPanoramaViewHeader h3 { font-size: var(--font-size-14); margin: 0; }
-.cameraPanoramaViewport { height: clamp(280px, 43vh, 540px); overflow: hidden; position: relative; background: var(--color-canvas2d-background); }
+.cameraPanoramaViewport { height: clamp(165px, min(43vh, 100dvh - 410px), 540px); overflow: hidden; position: relative; background: var(--color-canvas2d-background); }
 .cameraPanoramaViewport .viewportCanvas { z-index: 0; }
 .cameraPanoramaImage { position: relative; width: 100%; min-height: 100%; display: flex; align-items: center; justify-content: center; }
 .cameraPanoramaImage.hasCoverage { min-height: 0; }
@@ -90,5 +90,18 @@ button.cameraPanoramaMarker { pointer-events: none; }
 .cameraPanoramaGhost.hasPulse::before { content: ""; position: absolute; inset: -3px; border: 2px solid var(--color-accent-teal); border-radius: 50%; animation: panoramaProbePulse 850ms ease-out both; }
 .cameraPanoramaViews.isCalculating .cameraPanoramaGhost { opacity: .4; }
 @keyframes panoramaProbePulse { from { transform: scale(1); opacity: 1; } to { transform: scale(2.8); opacity: 0; } }
+@media (min-width: 761px) {
+  .cameraPanoramaPointSection { flex-flow: row wrap; justify-content: space-between; }
+  .cameraPanoramaPointSection:empty { display: none; }
+}
+@media (min-width: 761px) and (max-height: 850px) {
+  .cameraPanoramaPanel > .modalBody { padding-block: 8px; }
+  .cameraPanoramaPanel > .modalHeader { padding-block: 6px; }
+  .cameraPanoramaMapping .cameraPanoramaInstruction { margin: 0; padding: 0; }
+  .cameraPanoramaContent { gap: 6px; }
+  .cameraPanoramaViewHeader { padding-block: 2px; }
+  .cameraPanoramaPointNavigation { margin-bottom: 0; }
+  .cameraPanoramaViewport { height: clamp(165px, 100dvh - 435px, 360px); }
+}
 @media (prefers-reduced-motion: reduce) { .cameraPanoramaGhost.hasPulse::before { animation: none; } }
 `;

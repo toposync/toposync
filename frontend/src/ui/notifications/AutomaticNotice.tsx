@@ -4,9 +4,7 @@ import { activityError, activityIdentifier, listActivityNotices, matchesActivity
 import { fetchAutomatic, getNotification } from "../../util/api";
 import type { AutomaticActivity, AutomaticIntent } from "../../util/automatic";
 import { i18n } from "../../util/i18n";
-import { loadNotificationsFilter } from "../screens/MainScreen";
 import { ActivityView } from "./ActivityView";
-import { notificationPriority } from "./pipelinesNotifications";
 import { activityDate, activityState } from "./activityLabels";
 
 type Props = { intent: AutomaticIntent; activity?: AutomaticActivity; place: string; startedAt?: number | null; observing?: boolean };
@@ -203,11 +201,8 @@ function NoticeDetail({ item, place, sources, expectPhoto }: { item: ActivityNot
   }, [item, refresh]);
   if (error) return <p role="alert">{t(`activity.${error}`)} <button type="button" className="chipButton" onClick={() => setRefresh(value => value + 1)}>{t("activity.refresh")}</button></p>;
   if (!notification) return <p role="status">{t("activity.loading")}</p>;
-  const filter = loadNotificationsFilter();
-  const hidden = !filter.priorities.includes(notificationPriority(notification)) || (filter.types.length && !filter.types.includes(notification.type));
   return <>
     <strong><bdi>{place}</bdi></strong>
-    {!!hidden && <p role="status">{t("activity.outsideFilter")}</p>}
     <ActivityView notification={notification} expectPhoto={expectPhoto} sources={sources} />
   </>;
 }

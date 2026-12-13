@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 - 2026-12-12
+
+- Connect the first camera more reliably in guided setup.
+- Preserve notification photos after restarting Toposync.
+- Improve composition editor control coverage and ship native desktop installer smoke tests.
+
 ## 0.13.0 - 2026-12-12
 
 ### Added

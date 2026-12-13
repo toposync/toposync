@@ -144,6 +144,7 @@ export type CameraSourceHealthItem = {
 };
 
 export type CameraSourceHealthResponse = {
+  shared_ingest_available?: boolean;
   updated_at_unix: number;
   stale_after_seconds: number;
   offline_after_seconds: number;

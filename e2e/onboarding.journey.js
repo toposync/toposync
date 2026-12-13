@@ -395,10 +395,14 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     await check.scrollIntoViewIfNeeded();
     await capture("06-camera-salva", local("06 · Câmera salva e estado do vídeo", "06 · Saved camera and video status"));
     expect(searches).toEqual(discover ? ["POST"] : []);
-    if (await activateVideo.isVisible()) await activateVideo.click();
+    const direct = process.env.TOPOSYNC_ONBOARDING_STREAMING === "disabled";
+    if (direct) {
+      await expect(activateVideo).toHaveCount(0);
+      await expect(check.locator("img")).toBeVisible();
+    } else if (await activateVideo.isVisible()) await activateVideo.click();
     await expect(confirmVideo).toBeEnabled({ timeout: 100_000 });
     await confirmVideo.scrollIntoViewIfNeeded();
-    await capture("07-video-ao-vivo", local("07 · Vídeo da fonte selecionada", "07 · Video from the selected source"));
+    await capture("07-video-ao-vivo", direct ? local("07 · Foto de conferência", "07 · Camera snapshot") : local("07 · Vídeo da fonte selecionada", "07 · Video from the selected source"));
     await confirmVideo.click();
     state.stage = local("Posicionar a câmera", "Place the camera");
     await expect(drawing).toBeVisible();
@@ -524,6 +528,9 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     await expect(wizard.locator(".cameraPanoramaViews").or(useSaved)).toBeVisible();
     if (await useSaved.isVisible()) await useSaved.click();
     await expect(wizard.locator(".cameraPanoramaViews")).toBeVisible();
+    if (page.viewportSize().width >= 1366) {
+      await expect(wizard.locator(".cameraPanoramaViews")).toBeInViewport({ ratio: 0.99 });
+    }
     await capture("11-mapeamento-aberto", local("11 · As duas vistas do mapeamento", "11 · Both mapping views"));
     const points = camera.mappingPoints;
     if (!points || points.length < 4) throw new Error(local(
@@ -666,8 +673,11 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       await image.scrollIntoViewIfNeeded();
       return image.getAttribute("data-image-id");
     };
+    const readFilter = () => page.evaluate(() => localStorage.getItem("toposync.notifications_filter.v2"));
+    const filterBefore = await readFilter();
     state.imageId = await openOccurrence(first);
-    await expect(notice.getByText(local("Este aviso está fora do filtro atual.", "This notification is outside your current filter."))).toBeVisible();
+    expect(await readFilter()).toEqual(filterBefore);
+    await expect(notice.getByText(local("Este aviso está fora do filtro atual.", "This notification is outside your current filter."))).toHaveCount(0);
     expect(state.imageId).toBeTruthy();
     const imagePath = "/api/activity/" + state.occurrenceId + "/images/" + state.imageId;
     const imageResponse = await page.request.get(imagePath);
@@ -712,6 +722,33 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       expect(again.configuration.intents.map(item => item.id)).toEqual([state.activityId]);
       expect(again.configuration.intents[0].requested).toBe(true);
       await capture("22-retomada", local("22 · Mesma atividade retomada", "22 · Same activity resumed"));
+    }
+    if (profile === "virtual" && process.env.TOPOSYNC_ONBOARDING_RESTART === "1") {
+      state.stage = local("Reiniciar e conferir a foto", "Restart and verify the photo");
+      await button(page, local("Sair", "Sign out")).first().click();
+      await expect(page.locator("#loginUsername")).toBeVisible();
+      const location = page.url();
+      await page.goto("about:blank");
+      await fs.writeFile(path.join(directory, "restart"), "", { flag: "wx" });
+      await expect.poll(() => fs.access(path.join(directory, "restarted")).then(() => true, () => false),
+        { timeout: 90_000 }).toBe(true);
+      await page.goto(location);
+      await page.locator("#loginUsername").fill("onboarding");
+      await page.locator("#loginPassword").fill(password);
+      await button(page, local("Entrar", "Sign in")).click();
+      await expect(notice).toBeVisible();
+      await capture("23-reinicio", local("23 · Após reiniciar o servidor", "23 · After server restart"));
+      await button(notice, local(/Ver avisos de/, /View notifications for/)).click();
+      expect(await openOccurrence(button(row, local("Abrir aviso", "Open notification")))).toEqual(state.imageId);
+      const reopened = await page.request.get(imagePath);
+      expect(reopened.ok()).toBe(true);
+      expect((await reopened.body()).equals(await imageResponse.body())).toBe(true);
+      expect((await (await page.request.get("/api/automatic")).json()).configuration.intents.map(item => item.id)).toEqual([state.activityId]);
+      await capture("24-foto-reaberta", local("24 · Mesma foto após reiniciar", "24 · Same photo after restart"));
+      await button(notice, local("Voltar", "Back")).click();
+      await button(notice, local("Voltar", "Back")).click();
+      await button(page, local("Pausar atividade", "Pause activity")).click();
+      await expect(button(page, local("Retomar atividade", "Resume activity"))).toBeEnabled();
     }
     expect(pageErrors).toBe(0);
     state.status = "concluído";

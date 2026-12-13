@@ -1411,6 +1411,7 @@ async def _lifespan(app: FastAPI):
     services.register("occurrences.get", notifications.get_occurrence)
     services.register("occurrences.record", notifications.record_occurrence)
     services.register("occurrences.capture", notifications.capture_occurrence)
+    services.register("occurrences.capture_failed", notifications.capture_failed)
     services.register("occurrences.register_recorder", notifications.register_occurrence_recorder)
     services.register("occurrences.unregister_recorder", notifications.unregister_occurrence_recorder)
     services.register("occurrences.enrich", notifications.enrich_occurrence)
@@ -5071,7 +5072,7 @@ def create_app() -> FastAPI:
         candidate = (base_dir / path).resolve()
         if not candidate.is_relative_to(base_dir) or not candidate.is_file():
             raise HTTPException(status_code=404, detail="File not found")
-        if candidate.relative_to(base_dir).parts[:2] == ("pipelines", "activity-media"):
+        if candidate.is_relative_to((base_dir / "pipelines" / "activity-media").resolve()):
             raise HTTPException(status_code=404, detail="File not found")
         principal = _auth_context(request).principal
         if not principal.bypass and principal.role != "owner":

@@ -39,7 +39,9 @@ export function ActivitySequence({ identifier, participant, observedEnd, clockDo
       if (document.hidden) return;
       void getActivityImages(identifier, after, controller.signal).then(value => {
         if (controller.signal.aborted || document.hidden) return;
-        const waiting = !value.images.length && expectPhoto !== false && performance.now() < deadline;
+        const state = value.capture?.state;
+        const waiting = !value.images.length && performance.now() < deadline &&
+          (state === "pending" || ((!state || state === "unknown") && expectPhoto === true));
         setPending(waiting);
         setPage(value);
         // Continue checking access while a retained image is displayed.
@@ -104,8 +106,11 @@ export function ActivitySequence({ identifier, participant, observedEnd, clockDo
   if (error) return <p role="alert">{t(`activity.${error}`)} {retry}</p>;
   if (!images.length && !after && !page?.next_cursor) {
     if (expired) return <p role="status">{t("activity.photoExpired")}</p>;
-    if (expectPhoto === false) return <p>{t("activity.textOnly")}</p>;
-    if (pending && expectPhoto) return <p role="status">{t("activity.capturePending")}</p>;
+    const state = page?.capture?.state;
+    if (state === "failed") return <p role="alert">{t("activity.captureFailed")} {retry}</p>;
+    if (state === "expired") return <p role="status">{t("activity.photoExpired")}</p>;
+    if (state === "text_only" || (!state && expectPhoto === false)) return <p>{t("activity.textOnly")}</p>;
+    if (pending) return <p role="status">{t("activity.capturePending")}</p>;
     return <p role="status">{t("activity.noPhoto")} {retry}</p>;
   }
   const sourceLabel = (image: ActivityImage) => activitySourceLabel(t, evidence?.[image.evidence_id] ?? image, sources);

@@ -17,10 +17,14 @@ def prepare_model() -> str:
     run = Path(os.environ["TOPOSYNC_ONBOARDING_RUN_DIRECTORY"])
     root = Path.home() / ".codex" / "task-artifacts" / "toposync" / "onboarding-primeira-notificacao"
     if (run.resolve().parent != root.resolve() or data != run / "data"
-            or run.stat().st_mode & 0o077 or any(run.iterdir())):
+            or (os.name != "nt" and run.stat().st_mode & 0o077) or any(run.iterdir())):
         raise SystemExit("Use um novo diretório privado e vazio para esta rodada.")
     mode = os.environ["TOPOSYNC_ONBOARDING_MODEL"]
     supplied = os.getenv("TOPOSYNC_ONBOARDING_DETECTOR_ARTIFACT")
+    if os.getenv("TOPOSYNC_ONBOARDING_DESKTOP_PYTHON"):
+        if mode != "clean" or supplied:
+            raise SystemExit("Use o perfil vazio do Desktop.")
+        return "missing"
     source = Path(os.environ["PYTHONPATH"])
     if mode == "clean" or supplied:
         # Built-in manifests override search-path overrides. Give the server its
@@ -66,6 +70,14 @@ def prepare_model() -> str:
 
 
 def check_ports(ports: list[int]) -> None:
+    if os.getenv("TOPOSYNC_ONBOARDING_STREAMING") == "disabled":
+        import socket
+        for port in ports:
+            with socket.socket() as probe:
+                if os.name != "nt":
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(("127.0.0.1", port))
+        return
     from toposync_ext_streaming.api.models import StreamingEngineSettings
     from toposync_ext_streaming.streaming import engine_manager, go2rtc_manager
 
@@ -86,4 +98,13 @@ def check_ports(ports: list[int]) -> None:
 if __name__ == "__main__":
     if sys.argv[1:]:
         check_ports([int(port) for port in sys.argv[1:]])
-    print(prepare_model())
+    model = prepare_model()
+    if os.getenv("TOPOSYNC_ONBOARDING_STREAMING") == "disabled" and not os.getenv("TOPOSYNC_ONBOARDING_DESKTOP_PYTHON"):
+        from toposync.runtime.config_store import _default_config
+        data = Path(os.environ["TOPOSYNC_DATA_DIR"])
+        data.mkdir(exist_ok=True)
+        config = _default_config()
+        config.settings.core.setdefault("extension_management", {})["disabled_extension_ids"] = ["com.toposync.streaming"]
+        with (data / "config.json").open("x", encoding="utf8") as profile:
+            profile.write(config.model_dump_json())
+    print(model)

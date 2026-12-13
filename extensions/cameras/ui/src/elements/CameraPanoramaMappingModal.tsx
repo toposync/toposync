@@ -79,7 +79,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const [context, setContext] = useState<CameraPanoramaContext | null>(null);
   const [job, setJob] = useState<CameraPanoramaJob | null>(null);
   const [mobileView, setMobileView] = useState<"image" | "plan">("image");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -712,7 +712,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
             {availableSource.panorama ? <p role="status">{text("source_geometry_unavailable")}</p> : null}
             {!availableSource.panorama ? <p role="status">{preparingReference && sourceStatus === "source_panorama_missing" ? guidance("mapping_reference_missing") : text(sourceStatus)}</p> : null}
             <button className="primaryButton" disabled={Boolean(busy)} onClick={() => onOpenSettings(sourceId)}>{preparingReference ? guidance("mapping_prepare") : text("prepare_in_camera")}</button>
-          </> : <p role="status">{text("blocker_video_source_required")}</p>}
+          </> : loading || !context ? null : <p role="status">{text("blocker_video_source_required")}</p>}
           {job?.points.length ? <details><summary>{job.points.length === 1 ? guidance("mapping_preserved_point", { count: 1 }) : text("preserved_points", { count: job.points.length.toLocaleString(locale) })}</summary>
             <p className="cardMeta">{text("preserved_points_help")}</p>
             <ol>{job.points.map((point, index) => <li key={point.id}>
@@ -761,7 +761,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
             <div className="cameraPanoramaViewport" tabIndex={0} role="group" aria-label={text(consulting ? "plan_inspect_keyboard" : "plan_keyboard")} onKeyDown={onPlanKey} onPointerDownCapture={() => previewAt(null)} onWheelCapture={() => previewAt(null)} onPointerLeave={(event) => { if (event.pointerType !== "touch" || !exploring) previewAt(null); }} onBlur={() => previewAt(null)}><host.ui.Viewport2DReplica initialFit={!planPreviewCenter && planFit === "content" ? "content" : undefined} initialCenter={planPreviewCenter ?? (planFit === "camera" ? { x: element.position.x, z: element.position.z } : undefined)} initialSpan={planPreviewCenter ? initialControlBounds?.span ?? 24 : planFit === "camera" ? 24 : undefined} minScale={4} interactionMode="navigate" displayRotationDegrees={planRotation} session={session} style={{ width: "100%", height: "100%" }} /><span key={`plan-probe-${probePulse}`} data-testid="plan-probe" className={`cameraPanoramaGhost ${probePulse ? "hasPulse" : ""}`} aria-hidden="true" style={{ display: planProbe && projector ? "block" : "none", left: planProbe?.x, top: planProbe?.y }} /></div>
           </section>
         </div>
-        <div className="cameraPanoramaPreviewStatus"><span className="cardMeta" data-testid="panorama-preview-status" role="status" aria-live={keyboardImage || keyboardWorld ? "polite" : "off"}>{text(previewStatus)}</span></div>
+        <div className="cameraPanoramaPreviewStatus"><span className="cardMeta" data-testid="panorama-preview-status" role="status" aria-live={keyboardImage || keyboardWorld ? "polite" : "off"}>{screen === "mapping" && text(previewStatus) === activationStatus ? null : text(previewStatus)}</span></div>
         <p className="cardMeta">{text(quality?.status === "ready" ? "support_help" : "support_provisional")}</p>
         {diagnostics}
         {screen === "mapping" ? <>

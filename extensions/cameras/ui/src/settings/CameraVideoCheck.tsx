@@ -20,7 +20,7 @@ export function CameraVideoCheck({ ui, t, cameraId, source, firstSteps, publicat
   const [result, setResult] = useState<VideoResult>({ stage: "inspect" });
   const [photo, setPhoto] = useState("");
   const [request, setRequest] = useState<{ action: VideoAction | "photo" | "diagnose" } | null>(
-    firstSteps ? { action: "check" } : null,
+    firstSteps ? { action: source.ingest.mode === "direct" ? "photo" : "check" } : null,
   );
   const frames = useRef(presentedVideo(cameraId, source.id));
   const receive = useCallback((frame: LiveViewFrame | null) => frames.current.accept(frame, performance.now()), []);

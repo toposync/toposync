@@ -491,7 +491,7 @@ export function Viewport2D({
     drawRef.current?.();
   }, [elementTypesById]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     toolSessionRef.current = activeToolSession ?? null;
     drawRef.current?.();
   }, [activeToolSession]);

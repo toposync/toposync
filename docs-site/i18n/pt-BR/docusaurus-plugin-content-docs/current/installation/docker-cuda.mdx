@@ -10,6 +10,8 @@ sidebar_position: 4
 
 Instalação com Docker Compose para Linux com GPU NVIDIA.
 
+Confira a [versão disponível no registro](docker.mdx#published-images) antes de instalar ou atualizar. Para uma máquina virtual, siga [Proxmox, Docker CUDA e Home Assistant](proxmox-docker-cuda.mdx).
+
 ## Para Quem É
 
 Use este caminho quando quiser rodar o Toposync em container com aceleração NVIDIA CUDA para vision.
@@ -38,10 +40,13 @@ Para suporte por arquitetura e alternativas no Windows, consulte [Compatibilidad
 Verifique se o Docker enxerga a GPU:
 
 ```bash
-docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi
+nvidia-ctk cdi list
+docker run --rm --device nvidia.com/gpu=all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi
 ```
 
 Se esse comando falhar, corrija o driver ou o NVIDIA Container Toolkit antes de subir o Toposync.
+
+Use a [interface CDI](https://docs.docker.com/reference/compose-file/services/#devices) para uma GPU dedicada. O teste com CUDA 12.6 mostra a placa. Confira a versão do driver e execute a [prova numérica na imagem escolhida](proxmox-docker-cuda.mdx#acceptance), especialmente para CUDA 13. Se a integração CDI estiver indisponível, siga o [diagnóstico da NVIDIA](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/troubleshooting.html). A reserva antiga em `docker-compose.cuda.yml` pode perder a GPU após recarregar o systemd mesmo com a aplicação saudável. No repositório, combine a base com apenas uma alternativa, de preferência `docker-compose.cuda-cdi.yml`, e defina `TOPOSYNC_CUDA_IMAGE`. O exemplo independente abaixo usa `TOPOSYNC_IMAGE`.
 
 ## Instalação
 
@@ -62,13 +67,8 @@ services:
     environment:
       TOPOSYNC_DATA_DIR: /data
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              capabilities: [gpu]
-              count: all
+    devices:
+      - "nvidia.com/gpu=all"
     restart: unless-stopped
 ```
 
@@ -83,7 +83,7 @@ TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```bash
 mkdir -p /srv/toposync/data
 unset TOPOSYNC_IMAGE TOPOSYNC_PORT TOPOSYNC_DATA_VOLUME
-docker compose --env-file .env config
+docker compose --env-file .env config --quiet
 ```
 
 Suba o Toposync:
@@ -179,7 +179,7 @@ docker compose --env-file .env pull toposync
 docker compose --env-file .env up -d --no-deps toposync
 ```
 
-Para uma release fixa, pinne a tag exata no `docker-compose.yml`, por exemplo
+Para uma release fixa, defina `TOPOSYNC_IMAGE` no `.env`, por exemplo
 `ghcr.io/toposync/toposync:0.11.0-cuda`.
 
 Compare `docker inspect` antes/depois, identidade da instância, login e dados. A renderização atual de Compose não prova a montagem anterior. Se o login falhar, confira o volume antes de redefinir senha. A tag publicada acima não comprova o runtime de um candidato local; veja [Variantes de runtime](runtime-variants.mdx).
@@ -192,7 +192,7 @@ partir de um checkout do repositório ou testando mudanças ainda não publicada
 ```bash
 TOPOSYNC_DOCKER_TARGET=runtime-cuda \
 TOPOSYNC_LOCAL_IMAGE=toposync:local-cuda \
-docker compose -f docker-compose.yml -f docker-compose.cuda.yml -f docker-compose.local-build.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.cuda-cdi.yml -f docker-compose.local-build.yml up -d --build
 ```
 
 Isso cria o target `runtime-cuda` a partir do Dockerfile do monorepo em vez de
@@ -215,7 +215,8 @@ O diretório absoluto de dados permanece preservado. Só remova dados por decis�
 Teste:
 
 ```bash
-docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi
+nvidia-ctk cdi list
+docker run --rm --device nvidia.com/gpu=all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi
 ```
 
 Se falhar, o problema está no host: driver NVIDIA, Docker ou NVIDIA Container Toolkit.

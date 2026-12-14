@@ -117,6 +117,7 @@ def test_registry_dockerfile_resolves_go2rtc_from_streaming_extension_wheel() ->
 def test_compose_defaults_pull_public_ghcr_images() -> None:
     compose = _read("docker-compose.yml")
     compose_cuda = _read("docker-compose.cuda.yml")
+    cdi = _read("docker-compose.cuda-cdi.yml")
     local_build = _read("docker-compose.local-build.yml")
     public_version = _published_image_version()
 
@@ -125,6 +126,9 @@ def test_compose_defaults_pull_public_ghcr_images() -> None:
         f"image: ${{TOPOSYNC_CUDA_IMAGE:-ghcr.io/toposync/toposync:{public_version}-cuda}}"
         in compose_cuda
     )
+    assert f"image: ${{TOPOSYNC_CUDA_IMAGE:-ghcr.io/toposync/toposync:{public_version}-cuda}}" in cdi
+    assert "nvidia.com/gpu=all" in cdi and "deploy:" not in cdi and "build:" not in cdi
+    assert "NVIDIA_DRIVER_CAPABILITIES: compute,utility,video" in cdi
     assert "image: ${TOPOSYNC_LOCAL_IMAGE:-toposync:local}" in local_build
     assert "target: ${TOPOSYNC_DOCKER_TARGET:-runtime-cpu}" in local_build
     assert re.search(r"(?m)^\s+build:", compose) is None
@@ -150,7 +154,7 @@ def test_docker_publish_workflow_uses_ghcr_tags_and_attestations() -> None:
     assert "toposync-streaming" in workflow
     assert "toposync-vision-cuda" in workflow
     assert "toposync-ext-ptz-attention" in workflow
-    assert '--tag "$IMAGE:$VERSION-cuda"' in workflow
+    assert "scripts/promote_docker_images.py --promote" in workflow
     assert "Verify anonymous GHCR pull" in workflow
     assert 'docker logout "${{ env.REGISTRY }}" || true' in workflow
     assert "GHCR package is not public" in workflow
@@ -208,6 +212,8 @@ def test_registry_public_version_defaults_remain_consistent() -> None:
         text = _read(path)
         for snippet in required_snippets:
             assert snippet in text, f"{path} is missing {snippet!r}"
+        examples = re.findall(r"ghcr\.io/toposync/toposync:([0-9]+\.[0-9]+\.[0-9]+(?:-cuda)?)", text)
+        assert set(examples) == {item.split(":")[-1] for item in required_snippets}
         assert "0.7.6" not in text
         assert "0.4.6" not in text
 

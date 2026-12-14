@@ -1,0 +1,104 @@
+---
+title: Proxmox com NVIDIA e Home Assistant
+description: "Instale o Toposync em uma máquina virtual Ubuntu dedicada, confira a persistência da GPU e conecte o painel Remote."
+sidebar_position: 4.5
+---
+
+# Toposync no Proxmox
+
+O aplicativo principal e seus dados ficam em uma máquina virtual Ubuntu Server 24.04. O Home Assistant hospeda o painel Remote. Reserve uma GPU para a máquina virtual. Um ambiente com oito processadores virtuais, 24 GiB de memória, 175 GiB de disco e uma GTX 1660 de 6 GiB passou na prova numérica CUDA após reiniciar a máquina virtual. Dimensione o armazenamento das gravações separadamente e repita os testes no seu equipamento.
+
+## 1. Prepare o Proxmox
+
+1. Mantenha acesso administrativo independente da placa de vídeo. Habilite virtualização e IOMMU (Intel VT-d ou AMD-Vi) no firmware. Consulte a seção de passagem PCI do [guia do Proxmox](https://pve.proxmox.com/pve-docs/pve-admin-guide.pdf) para configurar a inicialização e o VFIO da sua versão. No **hospedeiro**, confira `lspci -nnk` e `find /sys/kernel/iommu_groups/ -type l`. Interrompa se o grupo incluir dispositivo essencial ao hospedeiro ou se a placa pertencer a outra máquina.
+2. Envie a imagem ISO do Ubuntu Server ao armazenamento de imagens. Escolha **Create VM**, selecione a ISO, q35 e OVMF com disco EFI, armazenamento VirtIO SCSI, processador do tipo host, memória fixa e rede VirtIO em ponte. Instale o Ubuntu, habilite acesso administrativo, reserve um endereço, remova a ISO e ative **Start at boot**. Instale `qemu-guest-agent` no Ubuntu e habilite o agente nas opções da máquina.
+3. Desligue a máquina virtual. Em **Hardware → Add → PCI Device**, selecione a placa dedicada, as funções necessárias e PCI Express. Mantenha o vídeo virtual para recuperação. Inicie a máquina e confira se `lspci -nnk` no **Ubuntu** mostra a NVIDIA. Em caso de falha, desligue a máquina virtual e retire a atribuição PCI antes de revisar o isolamento no hospedeiro.
+
+## 2. Prepare o Ubuntu e o Docker
+
+Escolha um driver de computação compatível com a placa e a versão CUDA da imagem escolhida. Siga o [guia de drivers do Ubuntu](https://documentation.ubuntu.com/server/how-to/graphics/install-nvidia-drivers/), reinicie a máquina virtual se necessário e confira `nvidia-smi`. Instale o [Docker Engine com o complemento Compose](https://docs.docker.com/engine/install/ubuntu/) e o [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) pelos repositórios oficiais. Use um terminal administrativo na máquina virtual.
+
+```bash
+systemctl enable --now docker
+docker version
+docker compose version
+nvidia-ctk --version
+nvidia-ctk cdi list
+systemctl status nvidia-cdi-refresh.path
+journalctl -u nvidia-cdi-refresh.service -b
+```
+
+Procure `nvidia.com/gpu=all`. O ambiente de referência usou Engine 29.1.3, Compose 2.40.3, Toolkit 1.20.3 e driver 580.196.07. A partir do Toolkit 1.18, confira a [atualização automática da especificação CDI](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html). Se a lista ficar desatualizada após uma troca de driver, reinicie `nvidia-cdi-refresh.service` e consulte seu diário. Um serviço de execução única pode aparecer inativo depois de concluir.
+
+## 3. Instale e conecte
+
+Siga [Docker CUDA](docker-cuda.mdx). Use a receita independente com CDI, imagem pública conferida, caminho absoluto para os dados e reinício automático. Em uma instalação existente faça primeiro uma [cópia consistente](../reference/backup-recovery.mdx). Registre o digest e a montagem em local privado. No Compose, substitua a publicação da porta por `"127.0.0.1:8000:8000"`. Restrinja a configuração inicial à administração.
+
+Na máquina virtual, instale o Nginx e providencie certificado para o nome DNS do servidor, cadeia completa e chave privada legível somente pelo servidor. Crie um site dedicado com o exemplo abaixo. Substitua nome, caminhos e **endereço de origem do Home Assistant**. As diretivas map ficam no contexto HTTP. Somente o Remote autenticado deve fornecer os cabeçalhos de ingresso, inclusive em redes com proxy compartilhado. Limite o acesso ao dispositivo administrativo até criar o proprietário. Execute `nginx -t` antes de recarregar.
+
+```nginx
+map $http_upgrade $toposync_connection { default upgrade; '' close; }
+map $remote_addr $toposync_token { default ""; 192.0.2.10 $http_x_toposync_ingress_token; }
+map $toposync_token $toposync_user { "" ""; default $http_x_remote_user_id; }
+map $toposync_token $toposync_name { "" ""; default $http_x_remote_user_name; }
+map $toposync_token $toposync_display { "" ""; default $http_x_remote_user_display_name; }
+map $toposync_token $toposync_path { "" ""; default $http_x_ingress_path; }
+
+server {
+    listen 8443 ssl;
+    server_name toposync.example.test;
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/server.key;
+    access_log off;
+    client_max_body_size 1g;
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $toposync_connection;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Prefix "";
+        proxy_set_header X-Script-Name "";
+        proxy_set_header X-Real-IP "";
+        proxy_set_header X-Toposync-Ingress-Token $toposync_token;
+        proxy_set_header X-Remote-User-Id $toposync_user;
+        proxy_set_header X-Remote-User-Name $toposync_name;
+        proxy_set_header X-Remote-User-Display-Name $toposync_display;
+        proxy_set_header X-Ingress-Path $toposync_path;
+    }
+}
+```
+
+1. Confira a autoridade pública por canal independente e configure a confiança no navegador. Abra `https://toposync.example.test:8443/`, crie o proprietário local e teste a entrada direta em outra sessão.
+2. Aplique a [configuração híbrida](home-assistant-addon.mdx) ao serviço. Mantenha o volume e informe a origem exata **observada pelo Toposync** após a tradução de rede do Docker, que pode ser o endereço da ponte. Confira novamente ao recriar a rede. Guarde segredos em arquivo privado. Valide com `docker compose config --quiet` e nunca compartilhe a configuração expandida.
+3. Recrie somente o Toposync. Configure o painel Remote restrito a administradores. Confira separadamente a confiança do complemento. A versão 0.15.0 da loja exige uma cadeia reconhecida pelo sistema. Guarde cópias externas dos dados, segredos de implantação e configuração do Nginx.
+
+## 4. Valide e recupere {/* #acceptance */}
+
+Registre digest, montagem, identificador do contêiner (`docker compose ps -q toposync`), duração e resultado de cada etapa como aprovação, falha ou indisponível. Use dados descartáveis nos testes negativos.
+
+```bash
+curl -fsS http://127.0.0.1:8000/api/health
+docker compose exec -T toposync nvidia-smi
+# Somente nas imagens que incluem runtime_probe
+docker compose exec -T toposync python -m toposync_ext_vision.processing.runtime_probe --provider CUDAExecutionProvider
+```
+
+- A resposta HTTP e a placa visível verificam camadas distintas. Em imagens com a prova numérica (código a partir de 0.12.0), exija saída zero, `state=passed`, `numerical_result_and_kernel_verified` e MatMul em `CUDAExecutionProvider`. A 0.11.0 não contém o módulo. Registre a prova como indisponível. Uma instância descartável sem GPU nunca deve aprovar CUDA.
+- Teste a entrada direta do proprietário com o Home Assistant indisponível. Confira dois administradores com identidades distintas e um usuário sem permissão para abrir o painel. Teste prefixo, navegação, eventos, WebSocket e HLS com [vídeo sintético](../first-steps/test-without-real-camera.mdx). A verificação interna de ingresso só retorna 204 para origem, identidade e credencial válidas. Identidade forjada ou credencial incorreta devem resultar em 403 sem dados privados.
+- Em janela de manutenção, execute `systemctl daemon-reload` no Ubuntu. Repita os testes sem recriar o contêiner e compare o identificador. Reinicie a máquina virtual, repita sem intervenção e confira os dados originais e os dois acessos. Verifique a partida automática do hospedeiro separadamente em reinício autorizado.
+- Se a GPU sumir, confira o driver, a lista CDI e o diário no Ubuntu. Somente em máquina dedicada com ambas as unidades instaladas e falha de ordenação confirmada, crie `/etc/systemd/system/docker.service.d/toposync-gpu.conf` com o conteúdo abaixo. Após recarregar, confira `systemctl show docker -p After -p Wants` e teste a partida seguinte. Para desfazer, retire somente esse arquivo e recarregue.
+
+```ini
+[Unit]
+Wants=nvidia-persistenced.service nvidia-cdi-refresh.service
+After=nvidia-persistenced.service nvidia-cdi-refresh.service
+```
+
+Corrigida a causa, execute `docker compose up -d --no-deps --force-recreate toposync` com o mesmo digest e montagem. Repita as verificações. Se falhar, restaure a configuração anterior e uma cópia compatível em ambiente isolado. Evite conectar duas instâncias às câmeras. Para provar detecção, processe um vídeo autorizado com modelo conhecido, compare as detecções esperadas e confira o provedor efetivo do modelo. Teste câmera física e NVENC separadamente quando necessários.

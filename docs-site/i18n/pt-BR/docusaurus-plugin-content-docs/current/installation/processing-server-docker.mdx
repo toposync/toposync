@@ -10,6 +10,8 @@ sidebar_position: 12
 
 Instalação de um servidor de processamento em container.
 
+Confira a [versão disponível no registro](docker.mdx#published-images) antes de instalar ou atualizar.
+
 ## Para Quem É
 
 Use este caminho quando quiser rodar um processing server isolado em Docker.
@@ -130,7 +132,7 @@ docker compose -f docker-compose.processing.yml up -d
 ```
 
 Para CUDA, troque a imagem para `ghcr.io/toposync/toposync:0.11.0-cuda` e
-adicione a reserva de dispositivo NVIDIA usada no guia Docker CUDA.
+adicione `devices` com CDI ao serviço conforme [Docker CUDA](docker-cuda.mdx).
 
 ## Como Acessar
 
@@ -216,7 +218,7 @@ Para uma imagem CUDA local:
 ```bash
 TOPOSYNC_DOCKER_TARGET=runtime-cuda \
 TOPOSYNC_LOCAL_IMAGE=toposync:local-cuda \
-docker compose -f docker-compose.yml -f docker-compose.cuda.yml -f docker-compose.local-build.yml build
+docker compose -f docker-compose.yml -f docker-compose.cuda-cdi.yml -f docker-compose.local-build.yml build
 ```
 
 Depois troque a imagem no Compose do processing server pela tag local criada.

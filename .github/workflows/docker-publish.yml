@@ -1,4 +1,7 @@
 name: Docker Publish
+run-name: >-
+  Docker · ${{ github.ref_name }} ·
+  ${{ github.event_name == 'push' && vars.TOPOSYNC_CUDA_RUNNER == '' && 'Candidates only' || 'Validate and publish' }}
 
 on:
   push:
@@ -11,8 +14,16 @@ on:
         required: true
         default: "0.15.0"
 
+      candidate_run:
+        description: "Optional original tag push RUN_ID-ATTEMPT for signed CUDA validation"
+        required: false
+      cuda_signature:
+        description: "Ed25519 signature from qualify_docker_cuda.py for that candidate pair"
+        required: false
+
 permissions:
   contents: read
+  actions: read
   packages: write
   attestations: write
   id-token: write
@@ -26,19 +37,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     outputs:
-      cpu_digest: ${{ steps.build-cpu.outputs.digest }}
-      cuda_digest: ${{ steps.build-cuda.outputs.digest }}
+      cpu_digest: ${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}
+      cuda_digest: ${{ steps.receipt.outputs.cuda || steps.build-cuda.outputs.digest }}
       version: ${{ steps.release.outputs.version }}
-      major_minor: ${{ steps.release.outputs.major_minor }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require a release commit on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
       - name: Resolve release metadata
         id: release
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+          CUDA_SIGNATURE: ${{ inputs.cuda_signature }}
+          CUDA_RUNNER: ${{ vars.TOPOSYNC_CUDA_RUNNER }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           from __future__ import annotations
@@ -61,22 +80,25 @@ jobs:
           ref_name = os.environ.get("GITHUB_REF_NAME", "")
           input_version = os.environ.get("INPUT_VERSION", "").strip()
 
-          if event_name == "push":
-              expected_ref = f"toposync-v{version}"
-              if ref_name != expected_ref:
-                  print(f"Tag {ref_name!r} does not match package version {version!r}.", file=sys.stderr)
-                  raise SystemExit(1)
-          elif input_version and input_version != version:
-              print(
-                  f"Workflow input version {input_version!r} does not match package version {version!r}.",
-                  file=sys.stderr,
-              )
-              raise SystemExit(1)
+          import re
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or streaming_extension_version != version:
+              sys.exit("Expected a coordinated release version.")
+          if os.environ["GITHUB_REF_TYPE"] != "tag" or ref_name != f"toposync-v{version}":
+              sys.exit("Select the exact toposync-vX.Y.Z release tag.")
+          if event_name == "workflow_dispatch":
+              if input_version != version:
+                  sys.exit("Input version must match the release tag.")
+              if bool(os.getenv("CANDIDATE_RUN")) != bool(os.getenv("CUDA_SIGNATURE")):
+                  sys.exit("Provide both candidate_run and cuda_signature.")
+              if not os.getenv("CANDIDATE_RUN") and not os.getenv("CUDA_RUNNER"):
+                  sys.exit("Provide signed CUDA evidence or configure TOPOSYNC_CUDA_RUNNER.")
+          elif not os.getenv("CUDA_RUNNER"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print("### Candidates only · CPU and CUDA release tags remain unchanged.", file=summary)
+                  print("Qualify the candidate pair with scripts/qualify_docker_cuda.py.", file=summary)
 
-          major_minor = ".".join(version.split(".")[:2])
           created = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
           print(f"version={version}")
-          print(f"major_minor={major_minor}")
           print(f"streaming_extension_version={streaming_extension_version}")
           print(f"created={created}")
           PY
@@ -115,6 +137,18 @@ jobs:
               print(f"Found {package_name}=={version}")
           PY
 
+      - name: Authenticate signed candidates before running any image
+        id: receipt
+        if: inputs.candidate_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOPOSYNC_CUDA_PUBLIC_KEY: ${{ vars.TOPOSYNC_CUDA_PUBLIC_KEY }}
+          CUDA_SIGNATURE: ${{ inputs.cuda_signature }}
+          ORIGINAL_RUN: ${{ inputs.candidate_run }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          python scripts/qualify_docker_cuda.py --verify --version "$VERSION" --revision "$GITHUB_SHA" --run "$ORIGINAL_RUN"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
         with:
@@ -124,6 +158,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
+        if: inputs.candidate_run == ''
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -131,6 +166,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build CPU candidate
+        if: inputs.candidate_run == ''
         id: build-cpu
         uses: docker/build-push-action@v6
         with:
@@ -150,13 +186,15 @@ jobs:
           cache-to: type=gha,scope=toposync-registry-cpu,mode=max
 
       - name: Attest CPU image
+        if: inputs.candidate_run == ''
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build-cpu.outputs.digest }}
+          subject-digest: ${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}
           push-to-registry: true
 
       - name: Build CUDA candidate
+        if: inputs.candidate_run == ''
         id: build-cuda
         uses: docker/build-push-action@v6
         with:
@@ -176,74 +214,104 @@ jobs:
           cache-to: type=gha,scope=toposync-registry-cuda,mode=max
 
       - name: Attest CUDA image
+        if: inputs.candidate_run == ''
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build-cuda.outputs.digest }}
+          subject-digest: ${{ steps.receipt.outputs.cuda || steps.build-cuda.outputs.digest }}
           push-to-registry: true
 
       - name: Smoke CPU amd64 image
         run: |
           python scripts/check_docker_registry_image.py \
-            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}" \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}" \
             --platform linux/amd64
 
       - name: Smoke CPU arm64 image
         run: |
           python scripts/check_docker_registry_image.py \
-            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}" \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}" \
             --platform linux/arm64
 
       - name: Smoke CUDA amd64 image
         run: |
           python scripts/check_docker_registry_image.py \
-            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cuda.outputs.digest }}" \
+            --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cuda || steps.build-cuda.outputs.digest }}" \
             --platform linux/amd64 \
             --variant cuda
 
       - name: Verify anonymous GHCR pull
         run: |
           docker logout "${{ env.REGISTRY }}" || true
-          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}" || {
-            echo "::error title=GHCR package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cpu.outputs.digest }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
+          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}" || {
+            echo "::error title=GHCR package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
             exit 1
           }
-          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cuda.outputs.digest }}" || {
-            echo "::error title=GHCR CUDA package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-cuda.outputs.digest }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
+          docker pull --platform linux/amd64 "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cuda || steps.build-cuda.outputs.digest }}" || {
+            echo "::error title=GHCR CUDA package is not public::Anonymous pull failed for ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.receipt.outputs.cuda || steps.build-cuda.outputs.digest }}. Open the toposync organization package settings, change visibility to Public, then rerun Docker Publish."
             exit 1
           }
 
+      - name: Record candidate digests
+        env:
+          CPU: ${{ steps.receipt.outputs.cpu || steps.build-cpu.outputs.digest }}
+          CUDA: ${{ steps.receipt.outputs.cuda || steps.build-cuda.outputs.digest }}
+          ORIGINAL_RUN: ${{ inputs.candidate_run }}
+        run: |
+          {
+            echo "Candidate run ${ORIGINAL_RUN:-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT} · $GITHUB_SHA"
+            echo "- CPU $CPU · linux/amd64 and linux/arm64"
+            echo "- CUDA $CUDA · linux/amd64 packaging"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   validate-cuda:
     needs: candidate
+    if: vars.TOPOSYNC_CUDA_RUNNER != '' || inputs.candidate_run != ''
     permissions:
       contents: read
-    # O runner precisa existir e ser autorizado; ausência mantém o gate não alcançado.
-    runs-on: ${{ vars.TOPOSYNC_CUDA_RUNNER || 'ubuntu-latest' }}
+      actions: read
+      attestations: read
+    runs-on: ${{ inputs.candidate_run != '' && 'ubuntu-latest' || vars.TOPOSYNC_CUDA_RUNNER }}
     timeout-minutes: 30
     steps:
-      - name: Require an authorized CUDA runner
-        env:
-          CUDA_RUNNER: ${{ vars.TOPOSYNC_CUDA_RUNNER }}
-        run: |
-          if [ -z "$CUDA_RUNNER" ]; then
-            echo "::error::CUDA hardware acceptance not reached: configure an authorized GPU runner before promotion."
-            exit 1
-          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Validate exact CUDA candidate digest
+        if: inputs.candidate_run == ''
         run: |
           python scripts/check_docker_registry_image.py \
             --image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.candidate.outputs.cuda_digest }}" \
             --platform linux/amd64 --variant cuda --verify-cuda
+      - name: Validate external CUDA evidence against both tested digests
+        if: inputs.candidate_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOPOSYNC_CUDA_PUBLIC_KEY: ${{ vars.TOPOSYNC_CUDA_PUBLIC_KEY }}
+          CUDA_SIGNATURE: ${{ inputs.cuda_signature }}
+          ORIGINAL_RUN: ${{ inputs.candidate_run }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+          CPU_DIGEST: ${{ needs.candidate.outputs.cpu_digest }}
+          CUDA_DIGEST: ${{ needs.candidate.outputs.cuda_digest }}
+        run: |
+          python scripts/qualify_docker_cuda.py --verify --version "$VERSION" --revision "$GITHUB_SHA" --run "$ORIGINAL_RUN"
+      - name: Record hardware validation
+        run: echo "CUDA MatMul verified for ${{ needs.candidate.outputs.cuda_digest }}" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: [candidate, validate-cuda]
+    concurrency:
+      group: toposync-ghcr-promotion
+      cancel-in-progress: false
     permissions:
+      contents: read
       packages: write
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -252,13 +320,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Promote validated digests without rebuilding
         env:
-          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           VERSION: ${{ needs.candidate.outputs.version }}
-          MAJOR_MINOR: ${{ needs.candidate.outputs.major_minor }}
           CPU_DIGEST: ${{ needs.candidate.outputs.cpu_digest }}
           CUDA_DIGEST: ${{ needs.candidate.outputs.cuda_digest }}
         run: |
-          docker buildx imagetools create --prefer-index=false \
-            --tag "$IMAGE:$VERSION" --tag "$IMAGE:$MAJOR_MINOR" --tag "$IMAGE:latest" "$IMAGE@$CPU_DIGEST"
-          docker buildx imagetools create --prefer-index=false \
-            --tag "$IMAGE:$VERSION-cuda" --tag "$IMAGE:$MAJOR_MINOR-cuda" --tag "$IMAGE:cuda" "$IMAGE@$CUDA_DIGEST"
+          python scripts/promote_docker_images.py --promote --version "$VERSION" --revision "$GITHUB_SHA" \
+            --cpu-digest "$CPU_DIGEST" --cuda-digest "$CUDA_DIGEST"

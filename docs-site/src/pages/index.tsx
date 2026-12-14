@@ -1,3 +1,4 @@
+import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import Heading from '@theme/Heading';
 import Layout from '@theme/Layout';
 import Link from '@docusaurus/Link';
@@ -6,6 +7,7 @@ import Translate, {translate} from '@docusaurus/Translate';
 import styles from './index.module.css';
 
 export default function Home(): JSX.Element {
+  const {i18n} = useDocusaurusContext();
   return (
     <Layout
       title={translate({
@@ -27,22 +29,19 @@ export default function Home(): JSX.Element {
               <Translate id="homepage.heading">Toposync documentation</Translate>
             </Heading>
             <p className={styles.introText}>
-              <Translate id="homepage.introText">
-                Practical guides for installing Toposync, creating your first spatial composition,
-                connecting cameras, and understanding Spatial Home Automation with local intelligence in the current architecture.
-              </Translate>
+              <Translate id="homepage.introText">Install Toposync, draw a room in 3D or get a notification when someone enters an area you choose.</Translate>
             </p>
             <div className={styles.actions}>
-              <Link className="button button--primary button--lg" to="/docs/installation/choose-your-installation">
-                <Translate id="homepage.chooseInstall">Choose installation</Translate>
+              <Link className="button button--primary button--lg" to="/docs/installation/desktop">
+                <Translate id="homepage.chooseInstall">Install on your computer</Translate>
               </Link>
               <Link className="button button--secondary button--lg" to="/docs/first-steps/">
-                <Translate id="homepage.startFirstSteps">Start with first steps</Translate>
+                <Translate id="homepage.startFirstSteps">First steps</Translate>
               </Link>
             </div>
             <p className={styles.productLink}>
               <Translate id="homepage.productPrompt">Want to understand the product first?</Translate>{' '}
-              <Link to="https://toposync.com/">
+              <Link to={i18n.currentLocale === 'pt-BR' ? 'https://toposync.com/pt-BR/' : 'https://toposync.com/'}>
                 <Translate id="homepage.learnProduct">Learn about Toposync</Translate>
               </Link>
             </p>
@@ -68,12 +67,10 @@ export default function Home(): JSX.Element {
                   <Translate id="homepage.install.kicker">Installation</Translate>
                 </span>
                 <Heading as="h3">
-                  <Translate id="homepage.install.title">Choose your installation</Translate>
+                  <Translate id="homepage.install.title">Other installation options</Translate>
                 </Heading>
                 <p>
-                  <Translate id="homepage.install.description">
-                    Decide between Python, Docker, Home Assistant OS, GPU upgrades, and processing servers.
-                  </Translate>
+                  <Translate id="homepage.install.description">Compare Home Assistant, Docker, Python and remote processing options.</Translate>
                 </p>
               </Link>
 
@@ -82,12 +79,10 @@ export default function Home(): JSX.Element {
                   <Translate id="homepage.firstSteps.kicker">First use</Translate>
                 </span>
                 <Heading as="h3">
-                  <Translate id="homepage.firstSteps.title">Build your first composition</Translate>
+                  <Translate id="homepage.firstSteps.title">Get your first notification or draw a room</Translate>
                 </Heading>
                 <p>
-                  <Translate id="homepage.firstSteps.description">
-                    Start with a tracing image, add walls and areas, place cameras, and create a simple pipeline.
-                  </Translate>
+                  <Translate id="homepage.firstSteps.description">Connect a camera to watch an area, or explore the floor plan without a camera.</Translate>
                 </p>
               </Link>
 
@@ -99,9 +94,7 @@ export default function Home(): JSX.Element {
                   <Translate id="homepage.homeAssistant.title">Install the add-on</Translate>
                 </Heading>
                 <p>
-                  <Translate id="homepage.homeAssistant.description">
-                    Use the supervised add-on path with sidebar ingress, direct access options, and local Home Assistant integration.
-                  </Translate>
+                  <Translate id="homepage.homeAssistant.description">Open Toposync from the Home Assistant sidebar and manage it as an add-on.</Translate>
                 </p>
               </Link>
             </div>
@@ -178,7 +171,7 @@ export default function Home(): JSX.Element {
           <div className={styles.container}>
             <p className={styles.alphaNote}>
               <strong>
-                <Translate id="homepage.alphaNote.label">Early access alpha.</Translate>
+                <Translate id="homepage.alphaNote.label">Early access.</Translate>
               </strong>{' '}
               <Translate id="homepage.alphaNote.text">
                 Test Toposync in contained environments and follow the security guidance before using cameras,

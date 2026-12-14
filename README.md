@@ -192,6 +192,7 @@ Use CUDA for NVIDIA hosts and DirectML for Windows GPU acceleration. Streaming i
 
 Start with the installation guides:
 
+- [Toposync Desktop for a personal computer](docs-site/docs/installation/desktop.mdx)
 - [Choose your installation](docs-site/docs/installation/choose-your-installation.mdx)
 - [Python on Linux and macOS](docs-site/docs/installation/python-linux-macos.mdx)
 - [Python on Windows](docs-site/docs/installation/python-windows.mdx)

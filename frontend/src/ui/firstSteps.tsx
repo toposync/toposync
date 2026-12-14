@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { getToposyncBasePath, type CompositionElement, type FirstStepsContext, type FirstStepsProvider, type SettingsPanel } from "@toposync/plugin-api";
 import { i18n } from "../util/i18n";
+import { documentationUrl } from "../util/documentation";
 import { navigate } from "./router";
 import "./firstSteps.css";
 
@@ -52,7 +53,7 @@ export function useFirstSteps(options: {
   save: () => Promise<void>;
   leaveEditor: () => void;
 }) {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   const { userId, panel, compositionId, elements, tools } = options;
   const provider = panel?.firstSteps;
   const key = "toposync.firstSteps:" + getToposyncBasePath() + ":" + userId;
@@ -109,7 +110,14 @@ export function useFirstSteps(options: {
       <div className="card">
         <h1 id="firstStepsTitle">{t("core.ui.first_steps.title")}</h1>
         <p>{t("core.ui.first_steps.intro")}</p>
-        <p className="firstStepsHint">{t(ready ? "core.ui.first_steps.resume_hint" : "core.ui.first_steps.extensions")}</p>
+        <p className="firstStepsHint">
+          {!ready ? t("core.ui.first_steps.extensions") : progress
+            ? t("core.ui.first_steps.resume_hint")
+            : t("core.ui.first_steps.room_hint", { dismiss: t("core.ui.first_steps.dismiss") })}
+          <a href={documentationUrl(locale, "firstSteps")} target="_blank" rel="noopener noreferrer">
+            {t("core.ui.first_steps.guide")}
+          </a>
+        </p>
         <div className="row">
           {ready && <button type="button" className="primaryButton" onClick={start}>
             {t(progress ? "core.ui.first_steps.resume" : "core.ui.first_steps.start")}

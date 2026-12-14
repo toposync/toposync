@@ -60,14 +60,28 @@ def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, 
         for index in range(8):
             raw = event(sequence=index + 1, lifecycle=Lifecycle.OPEN if index == 0 else Lifecycle.UPDATE)
             raw.payload['media']['ts'] = index / 4 + 1
-            raw = raw.with_artifact(Artifact('activity_capture', image_bytes(), metadata={'kind': 'rectangle'}))
+            box = [.1, .2, .4, .6]
+            raw.payload["subject"]["bbox01"] = box
+            binding = dict(subject_id="visit-1" if index != 2 else "other", source_bbox01=box,
+                           capture_evidence=dict(raw.payload["capture_evidence"]))
+            if index == 4:
+                binding["capture_evidence"]["sequence"] += 1
+            raw = raw.with_artifact(Artifact("activity_capture", image_bytes(),
+                metadata={"kind": "rectangle", "bbox01": [0, 0, 1, 1], "subject_context": binding}))
             [value] = await adapter.process_packet(raw, None)
+            if index == 6:
+                value.artifacts["activity_capture"].metadata["subject_participant_id"] = "other"
             await sink.process_packet(value, None)
             await sink._capture_queue.join()
         await sink.shutdown()
         identifier = OccurrenceStore.identifier('garage', 'visit-1')
         images = history.activity_media.page(identifier)['images']
         assert len(images) == 4 and sink.capture_counts['persisted'] == 4
+        import json
+        rows = history.activity_media.storage._conn.execute("SELECT metadata FROM activity_image ORDER BY observed_at")
+        saved = [json.loads(row[0]) for row in rows]
+        assert [m.get("source_bbox01") for m in saved] == [box, None, None, None]
+        assert all("subject_context" not in m and m["bbox01"] == [0, 0, 1, 1] for m in saved)
         assert len(history.occurrences.deliveries(identifier)) == (1 if notice == "simulated" else 0)
         notifications, _ = history.list_sync()
         assert len(notifications) == (0 if notice == "none" else 1)

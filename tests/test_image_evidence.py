@@ -78,7 +78,11 @@ def test_evidence_survives_restart_and_disappears_with_deleted_image(tmp_path):
         return PipelineStorageManager(data_dir=tmp_path, files_dir=tmp_path / "files")
     store = manager()
     packet, artifact = evidence_packet()
-    evidence = stored_image_evidence(packet, artifact)
+    packet.payload.update(camera_id="front", camera_source_id="wide",
+                          source=dict(device_id="front", source_id="wide"),
+                          capture_evidence=artifact.metadata["image_geometry"]["capture_evidence"])
+    evidence = stored_image_evidence(packet.with_artifact(artifact), artifact)
+    assert evidence["source_frame"]["sequence"] == 1
     saved = store.store_blob(pipeline_name="test", node_id="save", artifact_name="main",
         layer_label="main", filename_hint="test", ext="png", mime_type="image/png", blob=b"original",
         image_evidence=evidence, limits=PipelineStorageLimits(max_bytes_per_pipeline=10000, min_free_bytes=0))
@@ -145,3 +149,35 @@ def test_crop_origin_requires_matching_public_parent():
     assert stored_image_evidence(packet,crop)["source_crop"]["sequence"] == 1
     assert "source_crop" not in stored_image_evidence(packet,replace(crop,data=parent.data))
     assert "source_crop" not in stored_image_evidence(replace(packet,artifacts={"main":replace(parent,private=True)}),crop)
+
+
+def test_stored_frame_is_bound_to_actual_pixels_and_source():
+    from toposync_ext_cameras.pipelines.postprocess import _resize_packet_artifacts_opencv
+
+    packet, original = evidence_packet()
+    packet.payload.update(camera_id="front", camera_source_id="wide",
+                          source=dict(device_id="front", source_id="wide", clock_domain="clock"),
+                          capture_evidence=original.metadata["image_geometry"]["capture_evidence"],
+                          media={"ts": 1.0}, image_evidence={"annotations": [], "source_frame": {"fake": True}})
+    packet = packet.with_artifact(original)
+    expected = dict(version=1, source_size=[100, 100], capture_instance="a", generation=0,
+                    sequence=1, clock_domain="clock", time_basis="media")
+    assert stored_image_evidence(packet, original)["source_frame"] == expected
+    for private in (False, True):
+        small = _resize_packet_artifacts_opencv(packet.with_artifact(replace(original, private=private)),
+                                                artifact_name="main", max_edge_px=50, allow_upscale=False)
+        artifact = small.artifacts["main"]
+        assert artifact.private is private
+        evidence = stored_image_evidence(small, artifact)
+        if private:
+            assert evidence is None
+        else:
+            assert evidence["image_size"] == [50, 50] and evidence["source_frame"] == expected
+            artifact.metadata["image_geometry"]["to_source"][0][2] = 0
+            assert "source_frame" not in stored_image_evidence(small, artifact)
+    assert "source_frame" not in stored_image_evidence(packet, replace(original))
+    packet.payload["camera_source_id"] = "other"
+    assert "source_frame" not in stored_image_evidence(packet, original)
+    packet.payload["camera_source_id"] = "wide"
+    packet.payload["image_evidence"]["padding"] = "x" * 32550
+    assert "source_frame" not in stored_image_evidence(packet, original)

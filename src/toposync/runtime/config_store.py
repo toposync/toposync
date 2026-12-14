@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator
 
-from .automatic import AutomaticState
+from .automatic import LIVE_OBSERVATION, AutomaticState
 from .registrations import RegistrationTable, collecting
 
 
@@ -366,11 +366,12 @@ class UserDataPaths:
 
 def _default_config() -> AppConfig:
     composition = _default_composition()
+    automatic = AutomaticState(enabled=True, defaults={LIVE_OBSERVATION: {"enabled": True}})
     return AppConfig(
         schema_version=1,
         compositions=[composition],
         active_composition_id=composition.id,
-        settings=_normalize_settings(AppSettings()),
+        settings=_normalize_settings(AppSettings(core={"automatic": automatic.model_dump(mode="json")})),
         pipelines=[],
     )
 
@@ -755,6 +756,7 @@ class ConfigStore:
             if current_stamp is None:
                 if self._config is not None or self.degraded or await asyncio.to_thread(_has_previous_data, self._paths):
                     return self._reject_read("missing")
+                # Missing settings on an existing installation retain their historical defaults.
                 return await self._persist_locked(_default_config())
             if not self.degraded and current_stamp == self._config_stamp and self._config is not None:
                 await self._reconcile_pipeline_resources()
@@ -809,6 +811,17 @@ class ConfigStore:
         async with self._writable_config(expected=snapshot):
             await self._persist_locked(cfg)
             return cfg
+
+    async def bind_initial_automatic_owner(self, owner: str) -> None:
+        async with self._writable_config() as config:
+            state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
+            if not state.awaiting_initial_owner:
+                return
+            state.managed_owner_id = owner
+            settings = config.settings.model_copy(update={
+                "core": {**config.settings.core, "automatic": state.model_dump(mode="json")},
+            })
+            await self._persist_locked(_build_config(config, settings=settings))
 
     async def commit_automatic(
         self, state: AutomaticState, *, expected_config: AppConfig,

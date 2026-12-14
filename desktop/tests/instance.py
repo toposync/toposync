@@ -1,7 +1,6 @@
 """A second launch reuses the first. Killing the controller releases the server."""
 
 import subprocess
-import shutil
 import socket
 import tempfile
 import time
@@ -17,8 +16,9 @@ import sys
 root=Path(sys.argv[1])
 app.profile=lambda: root
 def record(url):
+    controller = next(w for w in app.QApplication.topLevelWidgets() if isinstance(w, app.Controller))
     with (root/'opened').open('a') as log:
-        print(url.toString(),file=log)
+        print(controller.process.processId(), url.toString().split("#")[0], file=log)
     return True
 app.QDesktopServices.openUrl=record
 sys.exit(app.main())
@@ -40,9 +40,16 @@ with tempfile.TemporaryDirectory() as directory:
         (root / "port").write_text(str(sock.getsockname()[1]))
     command = [sys.executable, "-I", "-B", "-c", program, directory]
     opened = root / "opened"
+    server = None
     first = subprocess.Popen(command)
     try:
-        until(opened.exists)
+        until(lambda: opened.exists() and len(opened.read_text().splitlines()) == 1)
+        if sys.platform == "win32":
+            import _winapi
+
+            # Take the handle before controller loss so PID reuse cannot race the wait.
+            server_pid = int(opened.read_text().split()[0])
+            server = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, server_pid)
         subprocess.run(command, check=True, timeout=15)
         until(lambda: len(opened.read_text().splitlines()) == 2)
         assert len(set(opened.read_text().splitlines())) == 1
@@ -50,6 +57,13 @@ with tempfile.TemporaryDirectory() as directory:
     finally:
         first.kill()
         first.wait()
+        if server is not None:
+            # server.lock is released before interpreter shutdown closes SQLite.
+            try:
+                if _winapi.WaitForSingleObject(server, 60_000) != _winapi.WAIT_OBJECT_0:
+                    raise TimeoutError("Desktop server did not exit after controller loss")
+            finally:
+                _winapi.CloseHandle(server)
 
     def released():
         with (root / "server.lock").open("a+b") as guard:
@@ -60,16 +74,5 @@ with tempfile.TemporaryDirectory() as directory:
                 return False
 
     until(released)
-    if sys.platform == "win32":
-        # The server lock is released before Windows closes the last SQLite handles.
-        def remove_profile():
-            try:
-                shutil.rmtree(root)
-            except PermissionError as error:
-                if error.winerror != 32:
-                    raise
-                return False
-            return True
 
-        until(remove_profile)
-    print("Reopen and controller loss passed")
+print("Reopen and controller loss passed")

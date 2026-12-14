@@ -1306,6 +1306,7 @@ class PreparedCompositionMapping(BaseModel):
 class CameraMappingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     qualify_passage_exposure: bool = False
+    calibration_signature: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     prepared_composition_mapping: PreparedCompositionMapping | None = None
     camera_id: str = ""
     composition_id: str = ""
@@ -3862,16 +3863,7 @@ def _resize_packet_artifacts_opencv(
         [[scale_x, 0, (scale_x - 1) / 2], [0, scale_y, (scale_y - 1) / 2], [0, 0, 1]], new_width, new_height))
     metadata["resized_from"] = {"width": width, "height": height}
     metadata["resized_to"] = {"width": new_width, "height": new_height}
-    out = out.with_artifact(
-        Artifact(
-            name=artifact.name,
-            data=resized,
-            mime_type=artifact.mime_type,
-            metadata=metadata,
-        ),
-    )
-
-    return out
+    return out.with_artifact(replace(artifact, data=resized, metadata=metadata))
 
 
 def _support_radius_meters(point, anchor, bbox, project, *, image_error=0.0, ground_error=0.0):
@@ -5639,7 +5631,43 @@ class VelocityEstimationRuntime(TransformOperatorRuntime):
         return [packet]
 
 
+class LivePositionsConfig(BaseModel):
+    composition_id: str = ""
+
+
+class LivePositionsRuntime(TransformOperatorRuntime):
+    """Expose transient counts and valid floor coordinates, never images or identities."""
+
+    def __init__(self, config, dependencies=None):
+        self.composition_id = config.get("composition_id")
+
+    async def process_packet(self, packet, context):
+        detections = (packet.payload.get("vision") or {}).get("detections")
+        if not isinstance(detections, list):
+            return []
+        people = [item for item in detections if isinstance(item, dict) and item.get("label") == "person"]
+        positions = []
+        if self.composition_id and packet.metadata.get("ptz_geometry_safe") is not False:
+            for person in people:
+                anchor = person.get("world_anchor")
+                if isinstance(anchor, dict) and all(
+                    type(anchor.get(axis)) in (float, int) and math.isfinite(anchor[axis]) for axis in ("x", "z")
+                ):
+                    positions.append({"x": anchor["x"], "z": anchor["z"]})
+        observation = {"count": len(people), "positions": positions}
+        return [replace(packet, payload={"live_observation": observation}, artifacts={})]
+
+
 def register_camera_postprocess_operators(registry: OperatorRegistry) -> None:
+    registry.register_operator(
+        operator_id="camera.live_positions",
+        description="Report anonymous live detections and their available floor positions.",
+        config_model=LivePositionsConfig, defaults=LivePositionsConfig().model_dump(),
+        inputs=[{"name": "in", "required": True}], outputs=[{"name": "out"}],
+        capabilities=["camera", "tracking"], requires_payload_keys=["vision"],
+        produces_payload_keys=["live_observation"], share_strategy="by_signature",
+        owner="com.toposync.cameras", runtime_factory=LivePositionsRuntime,
+    )
     from .person_ground import register_person_ground_operator
     from .pointing import register_pointing_operator
 

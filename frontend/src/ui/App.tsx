@@ -1,3 +1,4 @@
+import { LivePositionsProvider } from "./automatic/LivePositions";
 import { CompositionHistory } from "./compositionHistory";
 import { Icon } from "./Icon";
 import { CompositionSession } from "./compositionSession";
@@ -6,6 +7,7 @@ import { FileDropNotice } from "./editor/FileDropNotice";
 import { ConfigurationNotice } from "./ConfigurationNotice";
 import type { GeographicView } from "./geographic/GeographicMap";
 import { StreamingAvailabilityBoundary, StreamingAvailabilityContext } from "./streams/StreamingAvailability";
+import { connectDesktop } from "../util/desktopNotifications";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
@@ -388,6 +390,7 @@ function upsertNotificationInState(
 }
 
 export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): React.ReactElement {
+  useLayoutEffect(() => { if (authUser) connectDesktop(); }, [authUser]);
   const { locale } = i18n.useI18n();
   const pathname = usePathname();
   const [screen, setScreen] = useState<Screen>("main");
@@ -1550,6 +1553,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onClose={closeSettings}
         />
       ) : screen === "main" ? (
+        <LivePositionsProvider compositionId={authMode === "bypass" || authUser?.role === "owner" ? activeCompositionId : ""}>
         <MainScreen key={automaticRuleId ?? "main"}
           onReturnToAutomatic={automaticRuleId !== null ? returnToAutomatic : undefined}
           collectionButtons={collectionPanels.map(panel => <button key={panel.id} className="iconButton" type="button"
@@ -1611,6 +1615,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onDeleteComposition={session.remove}
           onViewportReady={markMainViewportReady}
         />
+        </LivePositionsProvider>
       ) : screen === "editor" ? (
         <CompositionEditorScreen
           guide={editorGuide}

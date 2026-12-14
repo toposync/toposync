@@ -39,6 +39,8 @@ class NativeObservation(BaseModel):
 
 LINE_OBSERVATION = "camera.line_protection"
 LINE_NOTICE = "camera.line_notice"
+LIVE_DETECTION = "camera.live_detection"
+LIVE_OUTPUT = "camera.live_output"
 
 
 class ObservationCondition(BaseModel):
@@ -113,6 +115,13 @@ def resolve_sources(scope, configuration, *, project_camera=False):
 
 
 def observation_preparations(*, intent, configuration, legacy_view_labels=False):
+    preparation, source, _ = _observation_signatures(
+        intent=intent, configuration=configuration, legacy_view_labels=legacy_view_labels,
+    )
+    return preparation, source
+
+
+def _observation_signatures(*, intent, configuration, legacy_view_labels=False):
     sources, area, reason = resolve_sources(intent.scope, configuration, project_camera=intent.capability == LINE_OBSERVATION)
     selected = {source["camera_id"] for source in sources}
     source_keys = {(item["camera_id"], item["source_id"]) for item in sources}
@@ -131,7 +140,7 @@ def observation_preparations(*, intent, configuration, legacy_view_labels=False)
                              source.origin.type, source.origin.profile_token, locations])
 
     def view_signature(view):
-        if intent.capability == LINE_OBSERVATION and not legacy_view_labels:
+        if intent.capability in {LINE_OBSERVATION, LIVE_DETECTION} and not legacy_view_labels:
             # Older unlabeled views used the stable view ID as the display label.
             # Keep their exact digest, even when the first edit adds a custom name.
             view = replace(view, label=view.id)
@@ -149,16 +158,21 @@ def observation_preparations(*, intent, configuration, legacy_view_labels=False)
         "mapping": mapping, "reason": reason, "locators": locators,
     }
     preparation_input = value
-    if intent.capability == LINE_OBSERVATION:
+    if intent.capability in {LINE_OBSERVATION, LIVE_DETECTION}:
         preparation_input = {**value, "movable": [
             (camera.id, source.id, source.origin.has_ptz) for camera in settings.devices for source in camera.sources
             if (camera.id, source.id) in source_keys
         ]}
     preparation = hashlib.sha256(json.dumps(preparation_input, sort_keys=True).encode()).hexdigest()
-    # Area filters have their own operator signatures; they do not own capture or tracking.
+    # Capture and inference belong to the physical feed. Calibration is part of the
+    # mapping node signature below, so changing a map only resets downstream state.
     value.pop("area")
+    value["mapping"] = []
+    for source in value["sources"]:
+        source["coverage"] = "whole_frame"
     source_preparation = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-    return preparation, source_preparation
+    calibration = hashlib.sha256(json.dumps(mapping, sort_keys=True).encode()).hexdigest()
+    return preparation, source_preparation, calibration
 
 
 def observation_preparation(*, intent, configuration):
@@ -171,6 +185,10 @@ def validate_observation_preparation(*, intent, configuration, preparation):
 
 def plan_observation(*, intent, configuration):
     crossing = intent.capability == LINE_OBSERVATION
+    live = intent.capability == LIVE_DETECTION
+    projected = live and bool(intent.scope.composition_id)
+    if live and intent.condition:
+        raise ValueError("Live detection uses the shared person detector")
     if crossing and set(intent.condition) - {"learning_enabled", "behavioral_alerts_enabled"}:
         raise ValueError("Unsupported managed observation setting")
     condition = ObservationCondition.model_validate(intent.condition)
@@ -329,6 +347,7 @@ def plan_observation(*, intent, configuration):
                     connected.update(ends)
         if not cameras <= connected:
             return unavailable("association_transitions_required")
+    preparation, source_preparation, calibration = _observation_signatures(intent=intent, configuration=configuration)
     nodes, edges, endpoints = [], [], []
     enrichment = None
 
@@ -399,7 +418,7 @@ def plan_observation(*, intent, configuration):
             tail = add(
                 prefix + "detail", "vision.pose_estimate", condition.resource_parameters, tail
             )
-        if area or crossing:
+        if area or crossing or projected:
             tail = add(
                 prefix + "mapping",
                 "camera.camera_mapping",
@@ -407,10 +426,25 @@ def plan_observation(*, intent, configuration):
                     "camera_id": source["camera_id"],
                     "composition_id": intent.scope.composition_id,
                     "ptz_state_fetch": {"enabled": False},
+                    "calibration_signature": calibration,
                     **({"qualify_passage_exposure": True} if crossing and condition.learning_enabled else {}),
                 },
                 tail,
             )
+        if live:
+            # Keep a heartbeat on empty frames. Tracking and occurrence operators emit
+            # per subject and would make an empty view indistinguishable from lost video.
+            tail = add("live", "camera.live_positions", {"composition_id": intent.scope.composition_id}, tail)
+            graph = build_pipeline_graph_v2(
+                graph_uid=intent.id, nodes=nodes, edges=edges,
+                meta={"outputs": [{
+                    "key": "automatic." + intent.id, "name": intent.name, "node_uid": tail,
+                    "contract": {"type": "packet", "version": 1, "payload_keys": ["live_observation"], "artifacts": []},
+                    "production_scope": "automatic-observation:" + source_preparation,
+                    "state_owner": "automatic-observation", "state_partition": "source-or-place",
+                }]},
+            )
+            return {"sources": sources, "graph": graph, "preparation": preparation, "limitations": limitations}
         tail = add(
             prefix + "track",
             "vision.track",
@@ -480,7 +514,6 @@ def plan_observation(*, intent, configuration):
             if edge["from"]["node"] in lossless:
                 edge.update(queue={"max_items": 64, "drop_policy": "block"}, backpressure={"mode": "block"},
                             lifecycle={"compact_updates": False})
-        preparation, source_preparation = observation_preparations(intent=intent, configuration=configuration)
         graph = build_pipeline_graph_v2(graph_uid=intent.id, nodes=nodes, edges=edges, meta={"outputs": [{
             "key": "automatic." + intent.id, "name": intent.name, "node_uid": tail,
             "contract": {"type": "packet", "version": 1, "payload_keys": [
@@ -714,7 +747,6 @@ def plan_observation(*, intent, configuration):
             edge["queue"] = {"max_items": 64, "drop_policy": "block"}
             edge["backpressure"] = {"mode": "block"}
             edge["lifecycle"] = {"compact_updates": False}
-    preparation, source_preparation = observation_preparations(intent=intent, configuration=configuration)
     graph = build_pipeline_graph_v2(
         graph_uid=intent.id,
         nodes=nodes,
@@ -915,11 +947,68 @@ def _supports_line_source(composition, camera_id, source):
     ))
 
 
+def _live_identifier(camera_id, composition_id=""):
+    digest = hashlib.sha256(json.dumps([camera_id, composition_id]).encode()).hexdigest()
+    return "managed_live_" + digest[:40]
+
+
+def live_capabilities():
+    return [
+        {"id": LIVE_DETECTION, "kind": "observation", "managed_only": True, "live_observation": True,
+         "extension_id": "com.toposync.cameras", "scopes": ["camera"],
+         "title": {"en": "Live person detection", "pt-BR": "Detecção de pessoas ao vivo"},
+         "operators": ["camera.source", "vision.detect", "camera.live_positions"],
+         "required_features": ["tracking"], "planner": "automatic.plan.camera_observation"},
+        {"id": LIVE_OUTPUT, "kind": "consequence", "managed_only": True,
+         "extension_id": "com.toposync.cameras", "operators": ["core.sink"],
+         "planner": "automatic.plan.live_output"},
+    ]
+
+
+def managed_live_rules(*, configuration):
+    settings = CamerasExtensionSettings.model_validate(configuration.settings.extensions.get("com.toposync.cameras", {}))
+    rules = []
+    for camera in settings.devices:
+        name = " ".join((camera.name or camera.id).split())[:160] or camera.id
+        scope = AutomaticScope(camera_ids=[camera.id])
+        sources, _, reason = resolve_sources(scope, configuration)
+        summary = {"camera_id": camera.id, "camera_name": name, "live_observation": True}
+        if camera.metadata.get("exclude_automatic") is True:
+            reason = "camera_excluded"
+        elif not camera.enabled:
+            reason = "camera_disabled"
+        if reason:
+            rules.append({"id": _live_identifier(camera.id), "name": name, "capability": LIVE_DETECTION,
+                          "summary": {**summary, "show_in_review": False}, "reason": reason, "sources": []})
+            continue
+        video = next(item for item in camera.sources if item.id == sources[0]["source_id"])
+        # Always retain the image-only branch, even during calibration loss or review.
+        views = [None]
+        for composition in configuration.compositions:
+            if _supports_line_source(composition, camera.id, video):
+                views.append(composition)
+        for composition in views:
+            place = composition.id if composition else ""
+            identifier = _live_identifier(camera.id, place)
+            intent = AutomaticIntent(id=identifier, name=name, capability=LIVE_DETECTION,
+                scope=scope.model_copy(update={"composition_id": place}), consequence={"capability": LIVE_OUTPUT})
+            rules.append({
+                "id": identifier, "name": name, "capability": LIVE_DETECTION,
+                "summary": {**summary, "composition_id": place,
+                            **({"composition": _composition_label(composition)} if composition else {})},
+                "intent": intent.model_dump(mode="json"), "sources": sources, "volatile_preparation": True,
+                "preparation": observation_preparation(intent=intent, configuration=configuration),
+                "requires_approval": [_live_identifier(camera.id)] if place else [],
+            })
+    return rules
+
+
 def managed_line_rules(*, configuration):
     from .line_barriers import resolve_barriers
 
     settings = CamerasExtensionSettings.model_validate(configuration.settings.extensions.get("com.toposync.cameras", {}))
     names = {camera.id: camera.name or camera.id for camera in settings.devices}
+    excluded = {camera.id for camera in settings.devices if camera.metadata.get("exclude_automatic") is True}
     rules = []
     approved = configuration.settings.core.get("automatic", {}).get("managed_preparations", {})
     for composition in configuration.compositions:
@@ -939,6 +1028,11 @@ def managed_line_rules(*, configuration):
             rules.append(entry)
             if not camera_id:
                 continue
+            if camera_id in excluded:
+                entry.update(reason="camera_excluded")
+                entry["summary"]["show_in_review"] = False
+                continue
+            entry["requires_approval"] = [_live_identifier(camera_id), _live_identifier(camera_id, composition.id)]
             entry["summary"]["notice_filter"] = {"line_crossing.composition_id": composition.id, "line_crossing.camera_id": camera_id}
             scope = AutomaticScope(kind="camera", camera_ids=[camera_id], composition_id=composition.id)
             sources, _, _ = resolve_sources(scope, configuration, project_camera=True)
@@ -963,7 +1057,8 @@ def managed_line_rules(*, configuration):
 
 def register_automatic_planner(services):
     async def current_mapping_available(*, intent, configuration):
-        if intent.scope.kind != "physical_area" and intent.capability != LINE_OBSERVATION:
+        if (intent.scope.kind != "physical_area" and intent.capability != LINE_OBSERVATION
+                and not (intent.capability == LIVE_DETECTION and intent.scope.composition_id)):
             return True
         sources, _, _ = resolve_sources(intent.scope, configuration, project_camera=intent.capability == LINE_OBSERVATION)
         for source in sources:
@@ -972,7 +1067,7 @@ def register_automatic_planner(services):
                 for element in composition.elements
                 if element.props.get("camera_id") == source["camera_id"]
                 and element.props.get("panorama_mapping") is not None
-                and (intent.capability != LINE_OBSERVATION or isinstance(element.props["panorama_mapping"], dict)
+                and (intent.capability not in {LINE_OBSERVATION, LIVE_DETECTION} or isinstance(element.props["panorama_mapping"], dict)
                      and element.props["panorama_mapping"].get("source_id") == source["source_id"])]
             if not references:
                 continue
@@ -1019,11 +1114,11 @@ def register_automatic_planner(services):
                     issue = "source_ingest_unavailable"
                 if issue and issue not in blockers:
                     blockers.append(issue)
-        if blockers and intent.capability != LINE_OBSERVATION:
+        if blockers and intent.capability not in {LINE_OBSERVATION, LIVE_DETECTION}:
             result.pop("graph")
             result.update(state="unavailable", reason=blockers[0], summary={"blocking_reasons": blockers})
             return result
-        if result.get("graph") and intent.capability == LINE_OBSERVATION:
+        if result.get("graph") and intent.capability in {LINE_OBSERVATION, LIVE_DETECTION}:
             model_id = ObservationCondition.model_validate(intent.condition).model_id
             try:
                 issue = await services.call("vision.detector.config_blocker", model_id=model_id)
@@ -1035,7 +1130,10 @@ def register_automatic_planner(services):
                 result.pop("graph")
                 result.update(state="unavailable", reason=blockers[0], summary={
                     "blocking_reasons": blockers, "model_id": model_id,
-                    **({"action": "processing_servers"} if issue else {}),
+                    **({"action": "processing_servers", "preparation_issue": {
+                        "code": issue, "operator": "vision.detect", "processing_server_id": "local",
+                        "severity": "error", "model_id": model_id,
+                    }} if issue else {}),
                 })
                 return result
         if result.get("graph") and not await current_mapping_available(**kwargs):
@@ -1093,6 +1191,9 @@ def register_automatic_planner(services):
 
     services.register("automatic.diagnostics.camera_lines", line_diagnostics)
     services.register("automatic.managed.camera_lines", managed_line_rules)
+    services.register("automatic.managed.camera_live", managed_live_rules)
+    services.register("automatic.catalog.camera_live", live_capabilities)
+    services.register("automatic.plan.live_output", lambda **_: {"operator": "core.sink", "config": {}})
     services.register("automatic.catalog.camera_lines", line_capabilities)
     services.register("automatic.plan.line_notice", line_notice)
     services.register("automatic.plan.camera_observation", plan)

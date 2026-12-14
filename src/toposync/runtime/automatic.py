@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 MAX_MANAGED_PREPARATIONS = 4096
+LIVE_OBSERVATION = "core.live_observation"
 
 SensitiveFeature = Literal["tracking", "recognition", "audio", "external", "actuation"]
 
@@ -93,6 +94,16 @@ class AutomaticState(AutomaticValue):
         if len(json.dumps(self.model_dump(), allow_nan=False).encode()) > 2 * 1024 * 1024:
             raise ValueError("Automatic configuration exceeds its size limit")
         return self
+
+    @property
+    def observes_sources(self) -> bool:
+        preference = self.defaults.get(LIVE_OBSERVATION)
+        return isinstance(preference, dict) and preference.get("enabled") is True
+
+    @property
+    def awaiting_initial_owner(self) -> bool:
+        return (self.revision == 0 and self.enabled and self.observes_sources
+                and not self.managed_owner_id and not self.intents and not self.managed_preparations)
 
     def permits(self, feature: SensitiveFeature, camera_ids: list[str]) -> bool:
         return not any(

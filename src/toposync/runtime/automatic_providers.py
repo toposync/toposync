@@ -92,6 +92,7 @@ class Capability(Descriptor):
     required_consents: list[SensitiveFeature] = Field(default_factory=list)
     required_features: list[Identifier] = Field(default_factory=list)
     managed_only: bool = False
+    live_observation: bool = False
     advanced: bool = False
     preparation_validator: Identifier | None = None
     diagnostics_provider: Identifier | None = None
@@ -128,6 +129,7 @@ class Target(Descriptor):
 
 
 class Summary(Descriptor):
+    live_observation: bool = False
     notice_filter: dict[Identifier, str] | None = None
 
 
@@ -141,6 +143,7 @@ class ManagedRule(Descriptor):
     preparation: Identifier | None = None
     previous_preparation: Identifier | None = None
     volatile_preparation: bool = False
+    requires_approval: list[Identifier] = Field(default_factory=list)
     reason: str | None = None
 
     @model_validator(mode="after")

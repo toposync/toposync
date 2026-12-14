@@ -1,3 +1,4 @@
+import { LivePositionMarkers } from "../automatic/LivePositions";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -451,19 +452,18 @@ export function MainViewportVector2D({
     };
   }, [notificationOverlay]);
 
+  const project = (point: { x: number; z: number }) => {
+    const stage = projectWorldToStage(point, bounds, stageWidth, stageHeight);
+    return { x: transform.x + stage.x * transform.scale, y: transform.y + stage.y * transform.scale };
+  };
+
   const notificationPin = useMemo(() => {
     if (!notificationOverlay) return null;
     const pinData = notificationOverlay.pin();
     if (!pinData) return null;
 
-    const stage = projectWorldToStage({ x: pinData.x, z: pinData.z }, bounds, stageWidth, stageHeight);
-    const screenX = transform.x + stage.x * transform.scale;
-    const screenY = transform.y + stage.y * transform.scale;
+    const { x: screenX, y: screenY } = project(pinData);
 
-    const project = (point: { x: number; z: number }) => {
-      const stage = projectWorldToStage(point, bounds, stageWidth, stageHeight);
-      return { x: transform.x + stage.x * transform.scale, y: transform.y + stage.y * transform.scale };
-    };
     const trails = (pinData.trails ?? (pinData.trail ? [pinData.trail] : [])).map(segment => segment.map(project));
     return { screenX, screenY, trails, priority: pinData.priority, closed: pinData.closed, image: pinData.image, companions: pinData.companions?.map(item => { const point = project(item); return { screenX: point.x, screenY: point.y, image: item.image }; }) };
   }, [bounds, notificationOverlay, stageHeight, stageWidth, transform, stateVersion]);
@@ -576,6 +576,7 @@ export function MainViewportVector2D({
       </div>
 
       <div className="main2dButtonsOverlay">
+        <LivePositionMarkers compositionId={compositionId} project={project} />
         {notificationPin ? <button className="notificationFrameButton" type="button"
         onPointerDown={event => event.stopPropagation()}
         onClick={() => frameNotification(true)}>{t("core.ui.notifications.frame_selection", {}, "Frame occurrence")}</button> : null}

@@ -295,3 +295,19 @@ def test_composition_access_applies_to_history_and_already_queued_live_events(re
     assert client.get(f"/api/notifications/{record.id}").status_code == 404
     assert client.get(f"/api/notifications/{record.id}/stream").status_code == 404
     assert [item["id"] for item in client.get("/api/notifications").json()["notifications"]] == [records["allowed"].id]
+
+
+def test_desktop_rechecks_source_permissions_before_delivery(restricted_history, tmp_path):
+    from desktop.src.toposync_desktop.notifications import DesktopNotifications
+
+    client, records, user = restricted_history
+    channel = DesktopNotifications(tmp_path, "1234:ff")
+    channel.state = client.app.state
+    auth = channel.state.auth
+    session = auth.store.get_refresh_session(client.cookies.get(auth.refresh_cookie_name))
+    assert channel.resolve(records["allowed"].id, session.token_id) == "medium"
+    for name in ("private", "mixed", "unknown"):
+        assert channel.resolve(records[name].id, session.token_id) is None
+    auth.store.upsert_grant(user_id=user, action="core:camera:read",
+                            resource_type="core:camera", include=["front"], exclude=["front"])
+    assert channel.resolve(records["allowed"].id, session.token_id) is None

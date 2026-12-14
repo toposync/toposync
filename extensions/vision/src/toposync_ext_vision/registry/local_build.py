@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from contextlib import contextmanager
@@ -505,6 +506,57 @@ def accepted_upstream_sources(manifest: ModelManifest) -> list[str]:
     return out
 
 
+def _windows_environment(base_dir: Path, local: Path) -> Path:
+    # Keep site-packages independent of the length of the camera data directory.
+    identity = json.dumps([
+        "rfdetr-v1", os.path.normcase(str(base_dir.resolve())), sys.implementation.cache_tag,
+        sysconfig.get_platform(), _rfdetr_pip_spec(),
+    ], ensure_ascii=True)
+    key = hashlib.sha256(identity.encode()).hexdigest()[:20]
+    return local / "Toposync" / "b" / key
+
+
+def _redirected(path: Path) -> bool:
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
+@contextmanager
+def _windows_guard(env_dir: Path, cancel_check: CancelCheck | None, *, wait: bool):
+    if sys.platform != "win32" or env_dir.parent.name != "b":
+        yield
+        return
+    import msvcrt
+    for directory in (env_dir.parent.parent, env_dir.parent):
+        if _redirected(directory):
+            raise RuntimeError("Unsafe builder directory")
+        directory.mkdir(exist_ok=True)
+    lock = env_dir.with_suffix(".lock")
+    inventory = env_dir.with_suffix(".requirements.txt")
+    if any(_redirected(item) for item in (lock, inventory, env_dir)):
+        raise RuntimeError("Unsafe builder directory")
+    with lock.open("a+b") as stream:
+        while True:
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except PermissionError:
+                if not wait:
+                    raise RuntimeError("Builder environment is in use") from None
+                if cancel_check and cancel_check():
+                    raise BuildCancelledError("Canceled while waiting for builder")
+                time.sleep(0.2)
+        stream.seek(0)
+        marker = stream.read()
+        expected = ("toposync-rfdetr:" + env_dir.name).encode()
+        if not marker and not env_dir.exists() and not inventory.exists():
+            stream.write(expected)
+            stream.flush()
+        elif marker != expected:
+            raise RuntimeError("Unrecognized builder directory")
+        yield  # Closing the descriptor also releases the interprocess lock.
+
+
 def local_build_paths(
     manifest: ModelManifest,
     *,
@@ -518,6 +570,11 @@ def local_build_paths(
     logs_dir = base_dir / "vision-local-builds" / "logs" / job_id
     rfdetr_pip_token = _rfdetr_pip_spec().replace("[", "_").replace("]", "_").replace("=", "_").replace(",", "_").replace("/", "_")
     env_dir = base_dir / "vision-local-builds" / "_builder_envs" / f"rfdetr-py{sys.version_info.major}{sys.version_info.minor}-{rfdetr_pip_token}"
+    if sys.platform == "win32" and family == "rfdetr":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        if not local.is_absolute():
+            raise RuntimeError("Invalid Windows application directory")
+        env_dir = _windows_environment(base_dir, local)
     return {
         "base_dir": base_dir,
         "workspace_dir": workspace_dir,
@@ -599,8 +656,12 @@ def probe_local_builder(
     except Exception:
         disk_free_bytes = 0
     minimum_disk_free_bytes = _minimum_disk_free_bytes()
-    runtime_path, runtime_name = _preferred_container_runtime()
-    host_python_path, _host_python_name = _preferred_host_python()
+    # Searching PATH can block for seconds on Windows with redirected drives.
+    # Never probe an unrelated runtime for every entry in the model catalog.
+    runtime_path, runtime_name = (
+        _preferred_container_runtime() if backend == "container_local" and platform_id == "linux" else ("", "")
+    )
+    host_python_path = _preferred_host_python()[0] if backend == "host_python" else ""
     python_version = _python_version_text(host_python_path) if host_python_path else ""
 
     result = {
@@ -623,6 +684,19 @@ def probe_local_builder(
     paths = local_build_paths(manifest, data_dir=data_dir, job_id="preflight")
     marker_path = _venv_marker_path(paths["env_dir"])
     result.update({"environment_bytes": None, "environment_present": paths["env_dir"].is_dir(), "environment_reusable": False, "cache_policy": "retained_shared_environment"})
+    if sys.platform == "win32" and _builder_family(manifest) == "rfdetr":
+        env_path = paths["env_dir"]
+        # Check both volumes. The exported model still belongs to the data directory.
+        try:
+            free = shutil.disk_usage(env_path.parents[2]).free
+            disk_free_bytes = min(free, disk_free_bytes) if disk_free_bytes else free
+            result["disk_free_bytes"] = disk_free_bytes
+        except OSError:
+            result["reason"] = "builder_directory_unavailable"
+            return result
+        if len(str(env_path).encode("utf-16-le")) // 2 + 145 >= 260:
+            result["reason"] = "builder_path_too_long"
+            return result
     if marker_path.is_file():
         try:
             marker = json.loads(marker_path.read_text())
@@ -733,10 +807,19 @@ def _run_logged_command(
             tail = "\n".join(log_path.read_text(encoding="utf-8").splitlines()[-20:])
         except Exception:
             tail = ""
-        raise RuntimeError(
-            f"Builder command failed with exit code {returncode}: {' '.join(argv)}"
-            + (f"\n{tail}" if tail else "")
-        )
+        detail = tail.lower()
+        if "winerror 206" in detail or "long path" in detail or "filename too long" in detail:
+            raise RuntimeError("builder_path_too_long")
+        if "no space left" in detail or "winerror 112" in detail:
+            raise RuntimeError("insufficient_disk_space")
+        if "permission denied" in detail or "winerror 5" in detail:
+            raise RuntimeError("builder_permission_denied")
+        if any(reason in detail for reason in ("connection refused", "timed out", "network is unreachable",
+                                                "temporary failure in name resolution", "getaddrinfo failed")):
+            raise RuntimeError("builder_network_error")
+        if "no matching distribution" in detail:
+            raise RuntimeError("builder_package_unavailable")
+        raise RuntimeError(f"Builder command failed with exit code {returncode}")
 
 
 def _container_image_exists(runtime_path: str, image_ref: str) -> bool:
@@ -782,12 +865,13 @@ def cleanup_builder_environment(env_dir: Path) -> dict[str, Any]:
     if not lock.acquire(blocking=False):
         raise RuntimeError("Builder environment is in use; wait for every preparation job to finish")
     try:
-        if env_dir.is_symlink():
-            raise RuntimeError("Refusing to clean a symbolic-link builder environment")
-        info = builder_environment_info(env_dir)
-        if env_dir.exists():
-            shutil.rmtree(env_dir)
-        return {"removed_bytes": info["environment_bytes"], "models_preserved": True, "provenance_preserved": True}
+        with _windows_guard(env_dir, None, wait=False):
+            if _redirected(env_dir):
+                raise RuntimeError("Refusing to clean a symbolic-link builder environment")
+            info = builder_environment_info(env_dir)
+            if env_dir.exists():
+                shutil.rmtree(env_dir)
+            return {"removed_bytes": info["environment_bytes"], "models_preserved": True, "provenance_preserved": True}
     finally:
         lock.release()
 
@@ -800,7 +884,8 @@ def _use_builder_environment(env_dir: Path, cancel_check: CancelCheck | None, on
         if cancel_check is not None and cancel_check():
             raise BuildCancelledError("Canceled while waiting for shared builder environment")
     try:
-        yield
+        with _windows_guard(env_dir, cancel_check, wait=True):
+            yield
     finally:
         lock.release()
 
@@ -838,7 +923,7 @@ def _ensure_host_python_env(
         except Exception:
             pass
 
-    if env_dir.is_symlink():
+    if _redirected(env_dir):
         raise RuntimeError("Refusing to recreate a symbolic-link builder environment")
     if env_dir.exists():
         shutil.rmtree(env_dir)

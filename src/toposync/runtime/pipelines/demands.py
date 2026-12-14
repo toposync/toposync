@@ -63,6 +63,7 @@ class ResourceDemand:
     result_timer: asyncio.TimerHandle | None = None
     last_packet_id: str = ""
     last_received_at: float | None = None
+    last_detection_at: float | None = None
     consequence: dict | None = None
     enrichment: dict | None = None
     resources: list[weakref.ReferenceType] = field(default_factory=list)
@@ -594,6 +595,9 @@ class ResourceDemandRegistry:
                 demand.latest = None
                 demand.reason = "result_capacity"
                 return
+            observation = packet.payload.get("live_observation")
+            if isinstance(observation, dict) and type(observation.get("count")) is int and observation["count"] > 0:
+                demand.last_detection_at = packet.created_at
             demand.latest = packet
             demand.last_packet_id = packet.packet_id
             age = packet.age_ms() / 1000

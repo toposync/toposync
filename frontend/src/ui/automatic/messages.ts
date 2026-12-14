@@ -1,4 +1,17 @@
 const messages = {
+  automaticOn: ["Automatic is on", "Automático ligado"],
+  awaitingCameras: ["Waiting for cameras", "Aguardando câmeras"],
+  liveDetection: ["Detect people on enabled cameras, including new ones", "Detectar pessoas nas câmeras habilitadas, inclusive nas novas"],
+  liveHint: ["Live detection adds positions to the floor plan after mapping. Photos and presence alerts require a separate activity.", "A detecção ao vivo mostra posições na planta após o mapeamento. Fotos e avisos de presença dependem de uma atividade separada."],
+  lastDetection: ["Last detection at {time}", "Última detecção às {time}"],
+  detecting: ["Detecting in the image", "Detectando na imagem"],
+  mapped: ["Mapped", "Mapeada"],
+  mapCamera: ["Map camera", "Mapear câmera"],
+  excluded: ["Excluded in camera settings", "Excluída nas configurações da câmera"],
+  disabledCamera: ["Camera disabled", "Câmera desativada"],
+  capacity: ["Waiting for processing capacity", "Aguardando capacidade de processamento"],
+  detector: ["Prepare the detector on the processing server.", "Prepare o detector no servidor de processamento."],
+  ownerReview: ["Owner review required", "Aguardando revisão do proprietário"],
   notices: ["View notices for this protection", "Ver avisos desta proteção"],
   sourcePreparationChanged: ["The camera view or map changed. Edit this activity and review the area again.", "A imagem da câmera ou o mapa mudou. Edite a atividade e confira a área novamente."],
   refinements: ["Refinements", "Refinamentos"],
@@ -29,7 +42,12 @@ const messages = {
   guidedTitle: ["Notify me when someone appears in {place}", "Avisar quando uma pessoa aparecer na área {place}"],
   observing: ["Observing", "Observando"],
   notice: ["Show in Toposync notifications", "Mostrar nas notificações do Toposync"],
-  localOnly: ["The notification stays in Toposync. Nothing is sent to your phone.", "O aviso fica no Toposync. Nenhum aviso será enviado ao celular."],
+  desktopEnabled: ["Toposync will also ask this computer to show the notification.", "O Toposync também pedirá ao computador para mostrar o aviso."],
+  desktopFiltered: ["Your settings keep this notification inside Toposync.", "Pelas suas configurações, este aviso aparece só no Toposync."],
+  highPriority: ["High priority", "Prioridade alta"],
+  mediumPriority: ["Medium priority", "Prioridade média"],
+  lowPriority: ["Low priority", "Prioridade baixa"],
+  localOnly: ["Toposync saves the notification. Nothing is sent to your phone.", "O Toposync guarda o aviso. Nenhum aviso será enviado ao celular."],
   onlyRecord: ["This activity will be recorded without appearing in notifications.", "Esta atividade será registrada sem aparecer nas notificações."],
   simulated: ["Simulates delivery for diagnostics. No external message will be sent.", "Simula a entrega para diagnóstico. Nenhuma mensagem será enviada."],
   photos: ["Choose whether to save images with the notification", "Escolha se deseja guardar imagens do aviso"],
@@ -57,6 +75,7 @@ const messages = {
   laterHint: ["Saving for later leaves this activity paused.", "Ao salvar para depois, esta atividade ficará pausada."],
   ready: ["Available to start", "Disponível para iniciar"],
   needsAttention: ["Needs attention", "Precisa de atenção"],
+  waitingForDetection: ["Waiting for a detection", "Aguardando detecção"],
   waitingForVideo: ["Waiting for a camera image", "Aguardando imagem da câmera"],
   cancelStart: ["Cancel start request", "Cancelar pedido de início"],
   pauseResult: ["Pausing stops new observations from this activity. Saved events keep their original expiry.", "Pausar interrompe novas observações desta atividade. Os registros já salvos mantêm o prazo original."],
@@ -146,7 +165,13 @@ export function automaticSchedule(locale: string, schedule?: {
 }
 
 export function automaticIssueMessage(reason?: string | null, state?: string): AutomaticMessage {
+  if (reason?.startsWith("vision_model_")) return "detector";
   switch (reason) {
+    case "camera_disabled": return "disabledCamera";
+    case "camera_excluded": return "excluded";
+    case "resource_capacity": return "capacity";
+    case "owner_review_required": return "ownerReview";
+    case "observation_pending": return "waitingForDetection";
     case "source_preparation_changed": return "sourcePreparationChanged";
     case "source_ingest_unavailable": case "camera_ingest_disabled": case "streaming_engine_disabled": return "videoConnection";
     case "source_unavailable": case "area_unavailable": return "noSources";

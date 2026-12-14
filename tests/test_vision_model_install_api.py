@@ -681,3 +681,25 @@ def test_install_processing_server_vision_model_local_build_can_cancel_and_retry
             raise AssertionError("retry install did not complete in time")
 
         assert attempts["count"] >= 2
+
+
+def test_local_preparation_status_is_scoped_and_skips_system_report(tmp_path, monkeypatch):
+    import toposync.app as app_module
+
+    async def unexpected_report(**kwargs):
+        pytest.fail("A single model must not request the full processing diagnostics")
+
+    monkeypatch.setattr(app_module, "collect_processing_server_diagnostics", unexpected_report)
+    with _create_client(tmp_path, monkeypatch) as client:
+        endpoint = "/api/processing-servers/local/status"
+        response = client.get(endpoint, params={"preparation_model": "rfdetr_det_medium"})
+        assert response.status_code == 200, response.text
+        status = response.json()["status"]
+        assert status["id"] == "local"
+        item, = status["vision"]["task_catalogs"]["detection"]["items"]
+        assert item["model_id"] == "rfdetr_det_medium"
+        assert item["explicit_consent_required"]
+        assert "artifact_path" not in item
+        assert "system" not in status and "cameras" not in status
+        missing = client.get(endpoint, params={"preparation_model": "does-not-exist"})
+        assert missing.json()["status"]["vision"]["task_catalogs"]["detection"]["items"] == []

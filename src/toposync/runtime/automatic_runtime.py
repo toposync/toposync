@@ -8,7 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import automatic_providers
-from .automatic import MAX_MANAGED_PREPARATIONS, AutomaticIntent, AutomaticState
+from .automatic import LIVE_OBSERVATION, MAX_MANAGED_PREPARATIONS, AutomaticIntent, AutomaticState
 from .config_store import Pipeline, PipelineAlreadyExistsError
 from .pipelines.demands import DemandRequest, append_consequence
 from .pipelines.recommendations import PipelineActivationError
@@ -102,6 +102,13 @@ class AutomaticController:
                      "title": {"en": "Image budget per event (bytes)", "pt-BR": "Orçamento de imagens por evento (bytes)"}},
                     {"name": "retention_days", "type": "number",
                      "title": {"en": "Event and text retention (days)", "pt-BR": "Retenção de eventos e texto (dias)"}},
+                    {"name": "notice_priority", "type": "select",
+                     "title": {"en": "Notification priority", "pt-BR": "Prioridade do aviso"},
+                     "choices": [
+                         {"value": "high", "title": {"en": "High", "pt-BR": "Alta"}},
+                         {"value": "medium", "title": {"en": "Medium", "pt-BR": "Média"}},
+                         {"value": "low", "title": {"en": "Low", "pt-BR": "Baixa"}},
+                     ]},
                     {"name": "notice", "type": "select",
                      "title": {"en": "Local notice", "pt-BR": "Aviso local"},
                      "choices": [
@@ -178,16 +185,20 @@ class AutomaticController:
             targets.extend(await self._provider(identifier, automatic_providers.targets, configuration=config))
         return targets
 
-    async def discover_managed(self, config):
+    async def discover_managed(self, config, state=None):
         self._refresh_providers(config)
-        return await self._managed_rules(config)
+        if state is None:
+            state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
+        return await self._managed_rules(config, state)
 
-    async def _managed_rules(self, config):
+    async def _managed_rules(self, config, state):
         rules = {}
         existing = {item.id for item in AutomaticState.model_validate(config.settings.core.get("automatic", {})).intents}
         occupied = {output["key"] for pipeline in config.pipelines for output in pipeline.graph.get("meta", {}).get("outputs", [])}
         for provider in self.services.list_ids("automatic.managed."):
             for item in await self._provider(provider, automatic_providers.managed, configuration=config):
+                if item.get("summary", {}).get("live_observation") and not state.observes_sources:
+                    continue
                 key = item["id"]
                 if key in rules or key in existing or "automatic." + key in occupied:
                     continue
@@ -197,7 +208,8 @@ class AutomaticController:
         if notice_rules and self.preserve_notice_origins:
             await self.preserve_notice_origins(notice_rules, self._managed_owner(self.state))
             self._checked_notice_rules.update(notice_rules)
-        return rules
+        # Explicit activities and managed protections get capacity before passive observations.
+        return dict(sorted(rules.items(), key=lambda pair: bool(pair[1].get("summary", {}).get("live_observation"))))
 
     @staticmethod
     def managed_summary(rule):
@@ -279,7 +291,7 @@ class AutomaticController:
                 valid = False
             if valid is not True:
                 stale.add(intent.id)
-        self.managed_rules = await self._managed_rules(config)
+        self.managed_rules = await self._managed_rules(config, self.state)
         self._managed_recheck_at = (time.monotonic() + 15 if self.state.enabled and any(
             item.get("volatile_preparation") for item in self.managed_rules.values()
         ) else float("inf"))
@@ -307,6 +319,14 @@ class AutomaticController:
                         break
             if approved != info.get("preparation"):
                 stale.add(identifier)
+        # An existing approval for a replaced source cannot be bypassed by adding
+        # a new dependent projection or protection before reviewing the change.
+        for key, rule in self.managed_rules.items():
+            for required in rule.get("requires_approval", []):
+                previous = self.state.managed_preparations.get(required)
+                current = self.managed_rules.get(required, {}).get("preparation")
+                if previous and current and previous != current:
+                    stale.add(key)
         self.stale_preparations = stale
         self._prepared = True
 
@@ -371,7 +391,7 @@ class AutomaticController:
 
     async def preview(self, state: AutomaticState, config, *, rules=None, check_activation=True):
         if rules is None:
-            rules = await self.discover_managed(config)
+            rules = await self.discover_managed(config, state)
         await self._prepare_catalog(config)
         # Share one diagnostics context per server for this review only.
         activation_contexts = {} if check_activation else None
@@ -574,6 +594,10 @@ class AutomaticController:
         previous = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
         if previous.revision != expected_revision:
             raise PipelineAlreadyExistsError("Automatic revision changed; refresh before saving")
+        if LIVE_OBSERVATION not in state.defaults and LIVE_OBSERVATION in previous.defaults:
+            state = state.model_copy(update={"defaults": {
+                **state.defaults, LIVE_OBSERVATION: previous.defaults[LIVE_OBSERVATION],
+            }})
         previous_by_id = {intent.id: intent for intent in previous.intents}
         intents = []
         for intent in state.intents:
@@ -619,7 +643,7 @@ class AutomaticController:
             self.demands.expire()
             if self.revoke is not None:
                 await self.revoke()
-        rules = await self.discover_managed(config)
+        rules = await self.discover_managed(config, state)
         # Never trust an owner or an accepted calibration supplied in the JSON body.
         owner_id = previous.managed_owner_id
         if state.enabled and not previous.enabled:
@@ -858,6 +882,27 @@ class AutomaticController:
             for identifier in allowed - reported:
                 snapshot["activities"][identifier]["diagnostics_unavailable"] = True
 
+    def live_observations(self, composition_id=None):
+        if not self.state.enabled or self._privacy_barrier is not None:
+            return {}
+        observations = {}
+        for key, rule in self.managed_rules.items():
+            if not rule.get("summary", {}).get("live_observation") or key in self.stale_preparations:
+                continue
+            if composition_id is not None and rule["summary"].get("composition_id") != composition_id:
+                continue
+            identifier = self.leases.get(key)
+            if not identifier or not self.demands.allowed(identifier):
+                continue
+            demand = self.demands.demands[identifier]
+            latest = demand.latest
+            if latest is not None and latest.age_ms() < 1000:
+                value = latest.payload.get("live_observation")
+                if isinstance(value, dict):
+                    observations[key] = {**value, "last_detection_at": demand.last_detection_at,
+                                         "composition_id": rule["summary"].get("composition_id")}
+        return observations
+
     def snapshot(self, activation_errors=None, runtime_error=None, *, activation_issues=None):
         activities = {key: dict(value) for key, value in self.statuses.items()}
         for intent_id, identifier in self.leases.items():
@@ -867,6 +912,14 @@ class AutomaticController:
                 activities[intent_id].update(state="unavailable", reason="activation_failed")
                 if issues := (activation_issues or {}).get(pipeline_name):
                     activities[intent_id]["issues"] = issues
+        live = self.live_observations()
+        for key, rule in self.managed_rules.items():
+            status = activities.get(key)
+            if rule.get("summary", {}).get("live_observation") and status and status.get("state") in {"active", "waiting"}:
+                if key in live:
+                    status.update(state="active", reason=None, live=live[key])
+                elif status.get("reason") != "resource_capacity":
+                    status.update(state="waiting", reason="observation_pending")
         return {
             "configuration": self.state.model_dump(mode="json"),
             "managed": [{

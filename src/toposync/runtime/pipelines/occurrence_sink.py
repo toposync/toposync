@@ -17,6 +17,7 @@ from .activity_capture import CaptureSelector, encode_capture, reserve_capture_b
 
 class RecordActivityParameters(CaptureSettings):
     retention_days: float = Field(default=1, ge=1 / 24, le=366)
+    notice_priority: Literal["low", "medium", "high"] = "medium"
     notice: Literal["none", "in_app", "simulated"] = "none"
 
 
@@ -101,7 +102,7 @@ class RecordOccurrenceRuntime(SinkRuntime):
             self._pending_record = asyncio.create_task(self.services.call("occurrences.record", contribution=value,
                 retention_seconds=float(self.config.retention_days * 86400),
                 request_notice=self.config.notice == "simulated", admit_live_update=True,
-                show_in_app=self.config.notice == "in_app",
+                show_in_app=self.config.notice == "in_app", notice_priority=self.config.notice_priority,
                 capture_requested=self.config.captures_enabled,
                 **({"return_change": True} if self.config.enrich else {})))
             result = await asyncio.shield(self._pending_record)
@@ -163,6 +164,18 @@ class RecordOccurrenceRuntime(SinkRuntime):
             release_capture_bytes(size)
             raise
         metadata = {key: artifact.metadata[key] for key in ("kind", "anchor", "members", "bbox01") if key in artifact.metadata}
+        subject = artifact.metadata.get("subject_context")
+        if (isinstance(subject, dict) and artifact.metadata.get("subject_evidence_id") == value.evidence_id
+                and artifact.metadata.get("subject_participant_id") == value.participant_id):
+            box = subject.get("source_bbox01")
+            capture = subject.get("capture_evidence")
+            if (isinstance(capture, dict) and capture.get("capture_instance") == value.capture_instance
+                    and capture.get("generation") == value.capture_generation
+                    and capture.get("sequence") == value.frame_sequence
+                    and isinstance(box, list) and len(box) == 4
+                    and all(type(v) in (int, float) and 0 <= v <= 1 for v in box)
+                    and box[0] < box[2] and box[1] < box[3]):
+                metadata["source_bbox01"] = list(box)
         metadata.setdefault("kind", "rectangle")
         metadata["selection_gap"] = self._capture_gap
         self._capture_gap = False

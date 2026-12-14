@@ -855,3 +855,17 @@ def test_home_assistant_service_token_creates_embed_session(
 
         settings = client.get("/api/settings")
         assert settings.status_code == 200
+
+
+def test_desktop_session_follows_only_its_own_rotation(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        auth = client.app.state.auth
+        store = auth.store
+        raw = client.cookies.get(auth.refresh_cookie_name)
+        initial = store.get_refresh_session(raw)
+        _, successor, _ = store.rotate_refresh_token(raw, ttl_s=600)
+        assert store.current_session(initial.token_id) == store.get_refresh_session(successor)
+        store.issue_refresh_token(user_id=initial.user.id, device_label="other", ttl_s=600)
+        store.revoke_refresh_token(successor)
+        assert store.current_session(initial.token_id) is None

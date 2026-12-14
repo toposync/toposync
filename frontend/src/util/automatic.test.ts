@@ -189,3 +189,12 @@ test("language changes translate only the suggested activity name and preserve t
   assert.equal(localizedDraft(intent, true, place, data.catalog[0], "en"), intent);
   assert.equal(localizedDraft(intent, false, undefined, data.catalog[0], "en"), intent);
 });
+
+test("the guided presence notice uses high priority when supported", () => {
+  const data = guidedSnapshot();
+  data.catalog.find(item => item.id === "core.record")!.fields!.push({
+    name: "notice_priority", type: "select", title: {}, choices: [{ value: "high", title: {} }],
+  });
+  const draft = automaticDraft(data, "en", data.targets[1].id, { cameraId: "b", sourceId: "main" })!;
+  assert.deepEqual(draft.consequence.parameters, { notice: "in_app", captures_enabled: false, notice_priority: "high" });
+});

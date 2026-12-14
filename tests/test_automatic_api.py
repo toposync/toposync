@@ -550,7 +550,7 @@ def test_invalid_providers_at_startup_are_isolated_and_manual_flow_still_runs(tm
         response = client.get("/api/automatic")
         assert response.status_code == 200, response.text
         result = response.json()
-        assert not result["configuration"]["enabled"]
+        assert result["configuration"]["enabled"] is True
         assert {item["id"] for item in result["catalog"]} == {"core.record", "test.presence"}
         assert result["provider_error_reasons"] == {
             "automatic.catalog.invalid_id": "invalid_descriptor",

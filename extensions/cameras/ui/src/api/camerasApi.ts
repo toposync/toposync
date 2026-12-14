@@ -100,9 +100,10 @@ export async function fetchProcessingServers(signal?: AbortSignal): Promise<Proc
   return Array.isArray(record.servers) ? (record.servers as ProcessingServer[]).filter(Boolean) : [];
 }
 
-export async function fetchProcessingServerStatus(serverId: string, signal?: AbortSignal): Promise<unknown> {
+export async function fetchProcessingServerStatus(serverId: string, signal?: AbortSignal, modelId?: string): Promise<unknown> {
+  const query = serverId === "local" && modelId ? "?preparation_model=" + encodeURIComponent(modelId) : "";
   const payload = await requestJson<{ ok: boolean; error?: string; status?: unknown }>(
-    `/api/processing-servers/${encodeURIComponent(serverId)}/status`, { signal },
+    `/api/processing-servers/${encodeURIComponent(serverId)}/status${query}`, { signal },
   );
   if (!payload?.ok) throw new Error(payload?.error || "Processing server unavailable");
   const status = readRecord(payload.status);

@@ -23,6 +23,14 @@ Before installing, compare the result of `Get-FileHash .\Toposync-Desktop.exe` i
 
 If the port is busy, select **Open Toposync** to choose another. Use separate browser profiles for different local installations. Preview **Copy diagnostics** and [report problems](https://github.com/toposync/toposync/issues/new) without passwords or personal images.
 
+## Notifications on this computer
+
+On builds with **Notification settings** in the tray menu, open Toposync from its icon and sign in. Leave Desktop running. You can close the browser tabs. Signing out or quitting Desktop stops new system alerts.
+
+By default, Desktop asks the system to show new high-priority notifications. New guided presence alerts use high priority. Older activities without a priority use medium. In **Settings → Notifications**, choose the priorities, turn system alerts off or send a test. This affects this account on this computer. Your Toposync history and list filters stay the same.
+
+The banner omits camera names and photos. Where supported, clicking it opens the notifications list. If the test does not appear, check system notification permissions and Do Not Disturb. A successful request does not confirm display. Opening the web interface alone does not enable desktop alerts.
+
 ## Update or remove
 
 Quit before running the new installer. Remove through Installed Apps on Windows or run `~/.local/opt/toposync-desktop/current/remove` on Mac or Linux. Previous versions occupy space until removal. Data stays in `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` or `~/.local/share/toposync/desktop/data` (respecting `XDG_DATA_HOME`).

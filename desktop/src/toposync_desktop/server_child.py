@@ -25,6 +25,7 @@ def lock(file):
 def main():
     root = Path(sys.argv[1]).resolve()
     port = int(sys.argv[2])
+    alerts = os.environ.pop("TOPOSYNC_DESKTOP_ALERTS", "")
     for name in list(os.environ):
         if name.upper().startswith(("TOPOSYNC_", "QT_", "PYTHON", "UVICORN_", "SUPERVISOR_")):
             del os.environ[name]
@@ -75,7 +76,8 @@ def main():
                 if self.started:
                     print("DESKTOP_READY", flush=True)
 
-        factory = "toposync.app:create_app"
+        from toposync.app import create_app
+
         if PREVIEW:
             from .preview import prepare, LocalOrigin
 
@@ -83,12 +85,15 @@ def main():
                 prepare(root)
             except (OSError, ValueError):
                 return 26
-            from toposync.app import create_app
-
-            def factory():
-                app = create_app()
+        def factory():
+            app = create_app()
+            if alerts:
+                from .notifications import DesktopNotifications
+                DesktopNotifications(root, alerts).install(app, port)
+            if PREVIEW:
                 app.state.desktop_channel = "preview"
                 return LocalOrigin(app, port)
+            return app
 
         server = DesktopServer(
             Config(

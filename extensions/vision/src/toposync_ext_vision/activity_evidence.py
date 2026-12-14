@@ -156,6 +156,17 @@ class ActivityEvidenceRuntime(TransformOperatorRuntime):
                 {**binding, "activity_evidence_id": value["evidence_id"]} if binding is not None else None
             )}
         metadata = packet.metadata
+        crop = packet.artifacts.get("activity_capture")
+        if crop is not None and not crop.private:
+            binding = crop.metadata.get("subject_context")
+            if (isinstance(binding, dict) and binding.get("subject_id") == episode
+                    and binding.get("capture_evidence") == capture
+                    and binding.get("source_bbox01") == subject.get("bbox01")):
+                # Bind before grouping changes the subject identifier.
+                packet = packet.with_artifact(replace(crop, metadata={
+                    **crop.metadata, "subject_evidence_id": value["evidence_id"],
+                    "subject_participant_id": participant,
+                }))
         if value["episode_id"] != episode:
             if previous is None or previous[1].payload["activity_observation"]["episode_id"] != value["episode_id"]:
                 self.sequence += 1

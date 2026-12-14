@@ -87,6 +87,8 @@ jobs:
           $python = (Get-ChildItem "$env:LOCALAPPDATA\Programs\Toposync$env:CHANNEL\*\python\python.exe").FullName
           & $python -I -B desktop/tests/roundtrip.py
           if ($LASTEXITCODE) { exit 1 }
+          & $python -I -B desktop/tests/notifications.py
+          if ($LASTEXITCODE) { exit 1 }
           & $python -I -B desktop/tests/activity_media.py
           if ($LASTEXITCODE) { exit 1 }
           & $python -I -B desktop/tests/instance.py
@@ -113,6 +115,7 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
           "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/roundtrip.py
+          "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/notifications.py
           "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/activity_media.py
           "${prefix[@]}" "$base"/current/python/bin/python3 -I -B desktop/tests/instance.py
           "$base"/current/remove

@@ -257,15 +257,21 @@ def test_real_api_projects_artifacts_renames_and_revokes_all_uses_before_acknowl
         )
         assert client.delete("/api/pipeline-inspection/" + passive_token).status_code == 204
         assert identifier in client.app.state.pipeline_demands.demands and counters["started"] == 1
-        paused[0] = True
-        # Pausing production does not drain the already emitted final frame.
-        for _ in range(50):
-            value = client.get("/api/result-demands/" + identifier).json()["result"]
-            if progress.get("pause_acknowledged") and value["payload"]["sample"] == progress["last_sequence"]:
-                break
-            time.sleep(0.01)
-        assert progress.get("pause_acknowledged")
-        assert value["payload"]["sample"] == progress["last_sequence"]
+
+        def pause_and_read_final_frame():
+            progress["pause_acknowledged"] = False
+            paused[0] = True
+            # Pausing production does not drain the already emitted final frame.
+            for _ in range(50):
+                value = client.get("/api/result-demands/" + identifier).json()["result"]
+                if progress.get("pause_acknowledged") and value["payload"]["sample"] == progress["last_sequence"]:
+                    break
+                time.sleep(0.01)
+            assert progress.get("pause_acknowledged")
+            assert value["payload"]["sample"] == progress["last_sequence"]
+            return value
+
+        value = pause_and_read_final_frame()
         artifact_id = value["artifacts"][0]["id"]
         artifact = client.get(f"/api/result-demands/{identifier}/artifacts/{artifact_id}")
         assert artifact.status_code == 200 and artifact.headers["content-type"] == "image/jpeg"
@@ -394,8 +400,7 @@ def test_real_api_projects_artifacts_renames_and_revokes_all_uses_before_acknowl
         # Pending encoders cannot return a now-revoked image, including through aliases.
         from toposync.runtime.pipelines import demand_api
 
-        paused[0] = True
-        value = client.get("/api/result-demands/" + identifier).json()["result"]
+        value = pause_and_read_final_frame()
         current_artifact = value["artifacts"][0]["id"]
         artifact_url = f"/api/result-demands/{identifier}/artifacts/{current_artifact}"
         started, finish = threading.Event(), threading.Event()

@@ -30,6 +30,7 @@ export type AutomaticCapability = {
   id: string; kind: "observation" | "consequence"; extension_id: string;
   title: Record<string, string>; scopes?: AutomaticScope["kind"][];
   available: boolean; required_consents: string[]; advanced?: boolean;
+  live_observation?: boolean;
   managed_status_operator?: string;
   managed_only?: boolean; missing_operators: string[]; fields?: AutomaticField[];
   resource_fields?: AutomaticField[]; resource_hint?: Record<string, string>; resource_operator?: string;
@@ -43,6 +44,9 @@ export type AutomaticActivity = { state: string; reason: string | null; requeste
 export type ManagedRule = {
   id: string; name: string; capability: string; eligible: boolean; sources: AutomaticSource[];
   composition?: AutomaticTarget["composition"]; camera_name?: string;
+  live_observation?: boolean; camera_id?: string; composition_id?: string;
+  preparation_issue?: AutomaticIssue;
+  live?: { count: number; last_detection_at?: number | null };
   reason: string | null; show_in_review?: boolean; [providerField: string]: unknown;
 };
 export type ManagedActivity = ManagedRule & AutomaticActivity;
@@ -116,12 +120,14 @@ export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targ
     scope.camera_ids = [camera.cameraId];
     scope.excluded_camera_ids = [];
   }
+  const supportsHigh = snapshot.catalog.some(item => item.id === "core.record"
+    && item.fields?.some(field => field.name === "notice_priority" && field.choices?.some(choice => choice.value === "high")));
   return {
     id: crypto.randomUUID().replace(/-/g, ""), revision: 1,
     name: suggestedActivityName(place, observation, locale),
     capability: observation.id, scope, requested: true,
     owner_id: "", condition: camera ? { categories: ["person"], schedule: null } : {},
-    consequence: { capability: "core.record", parameters: camera ? { notice: "in_app", captures_enabled: false } : {} },
+    consequence: { capability: "core.record", parameters: camera ? { notice: "in_app", captures_enabled: false, ...(supportsHigh && observation.id === "vision.presence" ? {notice_priority: "high"} : {}) } : {} },
     customizations: {}, consents: [],
   };
 }

@@ -48,32 +48,57 @@ def dependencies(history):
 
 
 @pytest.mark.parametrize("notice", ["simulated", "in_app", "none"])
-def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, notice):
+@pytest.mark.parametrize("priority", [None, "low", "high"])
+def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, notice, priority):
     from test_activity_media import media_store, image_bytes
     from toposync.runtime.pipelines.runtime import Artifact
     async def scenario():
         history = NotificationsRuntime(data_dir=tmp_path)
         history.activity_media = media_store(tmp_path)
-        sink = RecordOccurrenceRuntime(settings(captures_enabled=True, capture_rate=2, notice=notice), dependencies(history))
+        delivered = []
+        history.on_live_notification = delivered.append
+        config = settings(captures_enabled=True, capture_rate=2, notice=notice)
+        if priority:
+            config["notice_priority"] = priority
+        sink = RecordOccurrenceRuntime(config, dependencies(history))
         adapter = ActivityEvidenceRuntime()
         await sink.prepare(None)
         for index in range(8):
             raw = event(sequence=index + 1, lifecycle=Lifecycle.OPEN if index == 0 else Lifecycle.UPDATE)
             raw.payload['media']['ts'] = index / 4 + 1
-            raw = raw.with_artifact(Artifact('activity_capture', image_bytes(), metadata={'kind': 'rectangle'}))
+            box = [.1, .2, .4, .6]
+            raw.payload["subject"]["bbox01"] = box
+            binding = dict(subject_id="visit-1" if index != 2 else "other", source_bbox01=box,
+                           capture_evidence=dict(raw.payload["capture_evidence"]))
+            if index == 4:
+                binding["capture_evidence"]["sequence"] += 1
+            raw = raw.with_artifact(Artifact("activity_capture", image_bytes(),
+                metadata={"kind": "rectangle", "bbox01": [0, 0, 1, 1], "subject_context": binding}))
             [value] = await adapter.process_packet(raw, None)
+            if index == 6:
+                value.artifacts["activity_capture"].metadata["subject_participant_id"] = "other"
             await sink.process_packet(value, None)
             await sink._capture_queue.join()
         await sink.shutdown()
         identifier = OccurrenceStore.identifier('garage', 'visit-1')
         images = history.activity_media.page(identifier)['images']
         assert len(images) == 4 and sink.capture_counts['persisted'] == 4
+        import json
+        rows = history.activity_media.storage._conn.execute("SELECT metadata FROM activity_image ORDER BY observed_at")
+        saved = [json.loads(row[0]) for row in rows]
+        assert [m.get("source_bbox01") for m in saved] == [box, None, None, None]
+        assert all("subject_context" not in m and m["bbox01"] == [0, 0, 1, 1] for m in saved)
         assert len(history.occurrences.deliveries(identifier)) == (1 if notice == "simulated" else 0)
         notifications, _ = history.list_sync()
         assert len(notifications) == (0 if notice == "none" else 1)
         if notice == "in_app":
-            assert notifications[0]["payload"]["priority"] == "medium"
+            assert notifications[0]["payload"]["priority"] == (priority or "medium")
+            assert delivered == [notifications[0]["id"]]
+            rows, _ = history.occurrences.list(read_filter=lambda _: True)
+            assert rows[0]["in_app_notification_id"] == delivered[0]
             assert notifications[0]["payload"]["occurrence_id"] == identifier
+        else:
+            assert not delivered
         assert all(item['width'] == 16 and item['available'] for item in images)
         assert [item['observed_at'] for item in images] == [1, 1.5, 2, 2.5]
     asyncio.run(scenario())

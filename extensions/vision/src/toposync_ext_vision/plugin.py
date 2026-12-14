@@ -153,6 +153,12 @@ class VisionExtension(BaseExtension):
 
         self._start_identity_maintenance(app, maintain_existing_gallery)
 
+        async def _model_preparation(*, model_id: str, data_dir: str) -> dict[str, Any] | None:
+            from .registry.recommendations import detection_preparation_entry
+            return await asyncio.to_thread(detection_preparation_entry, model_id, data_dir=data_dir)
+
+        services.register("vision.model_install.preparation", _model_preparation)
+
         async def _start_model_install(
             *,
             model_id: str,

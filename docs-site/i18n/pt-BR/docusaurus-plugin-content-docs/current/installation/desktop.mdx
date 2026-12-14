@@ -23,6 +23,14 @@ Antes de instalar, compare o resultado de `Get-FileHash .\Toposync-Desktop.exe` 
 
 Se a porta estiver ocupada, clique em **Abrir Toposync** para escolher outra. Use perfis separados do navegador para instalações locais diferentes. Para relatar dificuldades, revise **Copiar diagnóstico** e [descreva o problema](https://github.com/toposync/toposync/issues/new) sem senhas ou imagens pessoais.
 
+## Avisos neste computador
+
+Nas versões com **Configurar avisos** no menu do ícone do Toposync, abra o aplicativo pelo ícone e entre na sua conta. Mantenha o Desktop em execução. Você pode fechar as abas do navegador. Sair da conta ou encerrar o Desktop interrompe os novos avisos do sistema.
+
+Por padrão, o Desktop pede ao sistema que mostre novos avisos de alta prioridade. Novos avisos de presença criados pelo guia têm prioridade alta. Atividades antigas sem prioridade definida usam a média. Em **Configurações → Notificações**, escolha as prioridades, desligue os avisos do sistema ou envie um teste. A preferência vale para esta conta neste computador. O histórico e os filtros do Toposync permanecem iguais.
+
+O aviso omite nomes de câmeras e fotos. Quando o sistema permite, clicar nele abre a lista de notificações. Se o teste não aparecer, confira as permissões de notificação e o modo Não Perturbe. Um pedido enviado não confirma a exibição. Abrir apenas a interface web não ativa os avisos do computador.
+
 ## Atualizar ou remover
 
 Encerre o Desktop antes de executar o novo instalador. Para remover, use Aplicativos instalados no Windows ou execute `~/.local/opt/toposync-desktop/current/remove` no Mac ou Linux. As versões anteriores ocupam espaço até a remoção. Seus dados continuam em `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` ou `~/.local/share/toposync/desktop/data` (respeitando `XDG_DATA_HOME`).

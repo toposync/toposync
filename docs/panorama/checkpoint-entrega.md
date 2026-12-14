@@ -1,5 +1,13 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Publicação no Windows — 14/12/2026
+
+Se o Windows bloquear a troca de pasta de uma referência já verificada,
+a publicação tenta novamente por até 775 milissegundos de espera acumulada.
+O destino precisa continuar livre. A falha persistente interrompe a publicação.
+A operação não solicita outra captura nem envia comandos de movimento.
+Uma foto de enquadramento fixo continua sem comprovar cobertura panorâmica.
+
 ## Vínculo de controle em fontes RTSP retransmitidas — 09/12/2026
 
 A fonte RTSP pode conservar o endereço do retransmissor e usar o perfil ONVIF

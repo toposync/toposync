@@ -18,7 +18,7 @@ app.profile=lambda: root
 def record(url):
     controller = next(w for w in app.QApplication.topLevelWidgets() if isinstance(w, app.Controller))
     with (root/'opened').open('a') as log:
-        print(controller.process.processId(), url.toString(), file=log)
+        print(controller.process.processId(), url.toString().split("#")[0], file=log)
     return True
 app.QDesktopServices.openUrl=record
 sys.exit(app.main())

@@ -1,3 +1,5 @@
+import { DesktopSettings } from "../notifications/DesktopSettings";
+import { isDesktop } from "../../util/desktopNotifications";
 import { compositionErrorKey } from "../compositionSession";
 import type { GuidedSettings } from "../firstSteps";
 import { useCompositionPositions } from "../geographic/useCompositionPositions";
@@ -603,7 +605,12 @@ export function SettingsScreen({
         ))}
       </>,
     };
-    return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, viewEntry, ...otherExtEntries, extensionsEntry];
+    const desktop: SettingsEntry[] = isDesktop() ? [{
+      kind: "core", id: "__desktop_notifications__", icon: "bell",
+      title: locale === "pt-BR" ? "Notificações" : "Notifications", desc: "",
+      render: () => <DesktopSettings locale={locale} />,
+    }] : [];
+    return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, ...desktop, viewEntry, ...otherExtEntries, extensionsEntry];
   }, [
     activeCompositionId,
     automaticDirty,
@@ -675,6 +682,7 @@ export function SettingsScreen({
     () => entries.filter((entry) => PRIMARY_SETTINGS_PANEL_IDS.has(entry.id)),
     [entries],
   );
+  const desktopEntry = entries.find(entry => entry.id === "__desktop_notifications__");
   const viewSidebarEntry = useMemo(
     () => entries.find((entry) => entry.id === VIEW_PANEL_ID) ?? null,
     [entries],
@@ -1570,6 +1578,7 @@ export function SettingsScreen({
               <option value="__action_pipelines">{t("core.ui.settings.nav.pipelines.title")}</option>
             </optgroup>
             <optgroup label={t("core.ui.settings.sidebar.system")}>
+              {desktopEntry && renderMobileOption(desktopEntry)}
               {viewSidebarEntry ? renderMobileOption(viewSidebarEntry) : null}
               <option value="__action_processing_servers">{t("core.ui.settings.nav.processing_servers.title")}</option>
               {integrationSidebarEntries.map(renderMobileOption)}
@@ -1595,6 +1604,7 @@ export function SettingsScreen({
 
             <div className="settingsSidebarGroup">
               <div className="settingsSidebarGroupTitle">{t("core.ui.settings.sidebar.system")}</div>
+              {desktopEntry && renderSidebarEntry(desktopEntry)}
               {viewSidebarEntry ? renderSidebarEntry(viewSidebarEntry) : null}
               {renderSidebarAction(
                 "processing_servers",

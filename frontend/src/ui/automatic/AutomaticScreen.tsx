@@ -1,6 +1,7 @@
 import type { PipelineOperatorPanel } from "@toposync/plugin-api";
 import React, { useEffect, useRef, useState } from "react";
 import { fetchAutomatic, previewAutomatic, retryAutomaticProviders, saveAutomatic, useAutomaticInFlow } from "../../util/api";
+import { isDesktop, readPreferences, type Preferences } from "../../util/desktopNotifications";
 import { i18n } from "../../util/i18n";
 import { compositionDisplayName } from "../../util/compositionName";
 import {
@@ -74,6 +75,18 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
   const [choosing, setChoosing] = useState(false);
   const [editing, setEditing] = useState<Editor | null>(null);
   const [pendingReview, setReview] = useState<Review | null>(null);
+  const [desktop, setDesktop] = useState<Preferences>();
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    const refresh = () => readPreferences().then(
+      value => { if (active) setDesktop(value); },
+      () => { if (active) setDesktop(undefined); },
+    );
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => { active = false; window.removeEventListener("focus", refresh); };
+  }, [pendingReview]);
   const [resumeConfirmed, setResumeConfirmed] = useState(false);
   const [startedAt, setStartedAt] = useState<Record<string, number>>({});
   const [existing, setExisting] = useState<string | null>(null);
@@ -350,6 +363,9 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
     const parameters = intent.consequence.parameters;
     const recording = intent.consequence.capability === "core.record";
     const notify = recording && parameters.notice === "in_app";
+    const eligible = desktop?.enabled && (desktop.minimum_priority === "low"
+      || parameters.notice_priority === "high"
+      || (desktop.minimum_priority === "medium" && parameters.notice_priority !== "low"));
     const categories = intent.customizations.categories ?? intent.condition.categories
       ?? configuration.defaults[intent.capability]?.categories ?? ["person"];
     const person = intent.capability === "vision.presence" && Array.isArray(categories)
@@ -362,6 +378,8 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
       {notify && person && intent.scope.kind === "physical_area" && <p>{t("scopeHint")}</p>}
       {recording ? <>
         <p>{notify ? t("notice") : parameters.notice === "simulated" ? t("simulated") : t("onlyRecord")}</p>
+        {notify && <p>{t(parameters.notice_priority === "high" ? "highPriority" : parameters.notice_priority === "low" ? "lowPriority" : "mediumPriority")}</p>}
+        {notify && desktop && <p>{t(eligible ? "desktopEnabled" : "desktopFiltered")}</p>}
         <p>{parameters.captures_enabled ? photoRetention(parameters) : t(notify ? "noPhotos" : "noImages")}</p>
         <p>{eventRetention(parameters)}</p>
       </> : <p>{title(action?.title, intent.consequence.capability)}</p>}
@@ -500,6 +518,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
         <label className="field"><span>{t("action")}</span><select className="input" value={draft.consequence.capability} onChange={event => update({ consequence: { capability: event.target.value, parameters: {} }, consents: [] })}>{!consequence && <option value={draft.consequence.capability} disabled>{draft.consequence.capability} · {t("unavailable")}</option>}{consequences.map(item => <option key={item.id} value={item.id} disabled={!item.available}>{title(item.title, item.id)}</option>)}</select></label>
         {draft.consequence.capability === "core.record" ? <>
           {renderFields(consequence?.fields?.filter(field => field.name === "notice"), parameters, destinations)}
+          {parameters.notice === "in_app" && renderFields(consequence?.fields?.filter(field => field.name === "notice_priority"), parameters, destinations)}
           <p>{t(parameters.notice === "in_app" ? "localOnly" : parameters.notice === "simulated" ? "simulated" : "onlyRecord")}</p>
           <label className="formChoice"><input type="checkbox" checked={parameters.captures_enabled === true}
             onChange={event => destinations({ ...parameters, captures_enabled: event.target.checked })} />{t("savePhotos")}</label>

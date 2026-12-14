@@ -7,6 +7,7 @@ import { FileDropNotice } from "./editor/FileDropNotice";
 import { ConfigurationNotice } from "./ConfigurationNotice";
 import type { GeographicView } from "./geographic/GeographicMap";
 import { StreamingAvailabilityBoundary, StreamingAvailabilityContext } from "./streams/StreamingAvailability";
+import { connectDesktop } from "../util/desktopNotifications";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
@@ -389,6 +390,7 @@ function upsertNotificationInState(
 }
 
 export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): React.ReactElement {
+  useLayoutEffect(() => { if (authUser) connectDesktop(); }, [authUser]);
   const { locale } = i18n.useI18n();
   const pathname = usePathname();
   const [screen, setScreen] = useState<Screen>("main");

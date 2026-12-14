@@ -49,9 +49,9 @@ preserva o endereço da conexão nessa verificação.
 
 Na configuração de **Toposync Remote Instance**, preencha `server_url` com a origem
 HTTPS do servidor e `proxy_token` com a mesma credencial. A verificação do certificado
-permanece ativa. Para uma autoridade local ou certificado autoassinado, configure
-`trusted_certificate` com o arquivo PEM público na pasta dedicada do complemento;
-siga seu guia para verificar a impressão digital e renovar a confiança. `allow_http` destina-se somente a um túnel privado criptografado
+permanece ativa. **O Remote 0.15.0 da loja só aceita autoridades do sistema.** Confira o esquema instalado antes de usar `trusted_certificate`. Quando o campo existir, informe somente o nome de um arquivo público `.pem` na pasta própria do aplicativo, confira a impressão por canal independente e reinicie. O navegador tem sua própria configuração de confiança. Nunca envie a chave privada. Uma cópia local tem outro identificador e precisa de migração separada. Preserve o acesso direto e o painel antigo para retorno. Consulte [Proxmox, Docker CUDA e Home Assistant](proxmox-docker-cuda.mdx).
+
+`allow_http` destina-se somente a um túnel privado criptografado
 já existente. `localhost` aponta para o próprio complemento, mesmo que as máquinas
 virtuais estejam no mesmo servidor físico.
 

@@ -18,12 +18,23 @@ ghcr.io/toposync/toposync
 
 Public GHCR images can be pulled without signing in to Docker or GitHub.
 
+## Image availability {/* #published-images */}
+
+PyPI and GitHub releases can precede Docker publication. On 14 December 2026 the verified public pair was 0.11.0. Version 0.15.0 had candidates but neither exact public tag. Moving tags `latest` and `cuda` may still resolve to an older release. Check the full reference from the chosen guide before installing. Set `TOPOSYNC_IMAGE` in your shell to that reference for this check. Unset it afterward so it cannot override the deployment file.
+
+```bash
+docker buildx imagetools inspect "$TOPOSYNC_IMAGE"
+```
+
+Check the platform and record the digest. You can pin `ghcr.io/toposync/toposync@sha256:...` in the private environment file. Stop on a 404. Network and authentication errors leave availability unknown. Preserve the current image and volume. Never open newer data with an older version. If the required version is absent, wait for promotion or check [Python installation](python-linux-macos.mdx) in a fresh environment. Reserve digest-pinned candidates for [release validation](../developers/release-process.mdx#publish-docker-images-to-ghcr).
+
 ## Choose a Docker path
 
 | Scenario | Recommended guide |
 | --- | --- |
 | Regular server, no GPU | [Docker CPU](docker-cpu.mdx) |
 | Linux host with NVIDIA GPU | [Docker CUDA](docker-cuda.mdx) |
+| Dedicated server | [Proxmox, Docker CUDA and Home Assistant](proxmox-docker-cuda.mdx) |
 | Remote processing server in a container | [Processing server on Docker](processing-server-docker.mdx) |
 
 ## Default recommendation

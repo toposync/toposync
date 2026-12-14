@@ -29,21 +29,7 @@ O objetivo não é apenas publicar um build que funciona. O objetivo é tornar o
 
 ## Trilhas de release {/* #release-trains */}
 
-Nas releases coordenadas a partir da 0.11.0, todos os pacotes Python first-party e os dois complementos Home Assistant compartilham uma versão. Valide o PyPI de produção e as imagens dos dois complementos antes de enviar commits e tags leves `toposync-vX.Y.Z`, `toposync-addon-vX.Y.Z` e `toposync-remote-instance-vX.Y.Z`. Guarde logs, relatórios e artefatos fora dos repositórios em `~/.codex/task-artifacts/toposync/release-X.Y.Z/`. Esse fluxo coordenado prevalece sobre os exemplos de trilhas independentes abaixo.
-
-O Toposync atualmente tem três trilhas de release relacionadas.
-
-| Trilha | Repositório | Pacotes ou artefatos | Política de versão |
-| --- | --- | --- | --- |
-| Aplicação core | `toposync/toposync` | `toposync-core`, `toposync`, `toposync-streaming`, `toposync-vision-cuda`, `toposync-vision-directml` | Evoluem juntos como uma versão da aplicação |
-| Extensões first-party | `toposync/toposync` | `toposync-ext-structural`, `toposync-ext-models`, `toposync-ext-home-assistant`, `toposync-ext-images`, `toposync-ext-cameras`, `toposync-ext-cinematic`, `toposync-ext-vision`, `toposync-ext-ptz-attention`, `toposync-ext-streaming`, `toposync-ext-ai`, `toposync-ext-spatial-video` | Evoluem juntas como uma versão do bundle de extensões, a menos que uma separação deliberada seja documentada |
-| Add-on Home Assistant | `toposync/toposync-homeassistant-addon` | `toposync/config.yaml`, entradas de build da imagem Docker do add-on | Tem sua própria versão de add-on e fixa um pacote Toposync publicado |
-
-A release do add-on normalmente vem depois da release PyPI. Ela não deve apontar para uma versão de pacote que ainda não esteja visível no PyPI.
-
-Não faça bump em todas as trilhas apenas para os números baterem. Faça bump da trilha cujo contrato público, metadata de pacote, pins de dependência ou artefato distribuído mudou. Se o add-on muda apenas o Dockerfile ou metadata, o add-on pode receber uma release patch enquanto as versões dos pacotes Python permanecem iguais.
-
-Os exemplos desta página usam `X.Y.Z` para a trilha da aplicação core, `E.F.G` para a trilha de extensões first-party e `A.B.C` para a trilha do add-on Home Assistant.
+Use a mesma versão X.Y.Z para aplicativo, extensões oficiais, Desktop, Full Application e Remote Instance. Substitua E.F.G e A.B.C nos exemplos abaixo por esse mesmo valor. Confira cada canal separadamente. Os argumentos de construção Docker e a versão do disparo manual acompanham a candidata. Os padrões do Compose e os guias de instalação acompanham o último par de imagens públicas confirmado. Guarde registros de trabalho e arquivos de distribuição fora dos repositórios.
 
 ## Versionamento semântico {/* #semantic-versioning */}
 
@@ -104,37 +90,7 @@ Não faça upload de builds exploratórios para o PyPI de produção. Use TestPy
 
 ## Branches e tags {/* #branches-and-tags */}
 
-Use branches de release curtas:
-
-```bash
-git switch main
-git pull --ff-only
-git switch -c release/toposync-vX.Y.Z
-```
-
-Para o repositório do add-on:
-
-```bash
-git switch main
-git pull --ff-only
-git switch -c release/toposync-addon-vA.B.C
-```
-
-Use tags anotadas para releases:
-
-```bash
-git tag -a toposync-vX.Y.Z -m "Toposync X.Y.Z"
-git push origin toposync-vX.Y.Z
-```
-
-Para o add-on:
-
-```bash
-git tag -a toposync-addon-vA.B.C -m "Toposync Home Assistant add-on A.B.C"
-git push origin toposync-addon-vA.B.C
-```
-
-Se assinatura de commits/tags estiver configurada, assine as tags de release. Não mova uma tag de release já publicada. Se uma release precisar ser corrigida depois de publicação no PyPI, crie uma nova versão.
+Integre os commits revisados de development em uma branch limpa de lançamento e preserve as edições em andamento. Teste o commit final previsto para main. Valide o PyPI e os dois complementos antes de enviar os commits e as tags leves. Nunca mova uma tag publicada. Corrija um pacote publicado em uma nova versão.
 
 ## Checklist de release {/* #release-checklist */}
 
@@ -181,7 +137,7 @@ No repositório principal, atualize:
 - fallbacks de versão em `__init__.py` das extensões, quando existirem;
 - pins de dependência nos pacotes bundle;
 - `uv.lock`;
-- documentação voltada ao usuário que inclua versões exatas.
+- os argumentos de versão de `Dockerfile.registry` e a versão de entrada de `docker-publish.yml`. Preserve os padrões públicos de Docker até confirmar a promoção.
 
 Regere o lockfile:
 
@@ -192,7 +148,8 @@ uv lock
 No repositório do add-on, atualize:
 
 - `toposync/config.yaml`;
-- `toposync/Dockerfile`;
+- `toposync/Dockerfile`, `toposync_proxy/config.yaml`, `toposync_proxy/Dockerfile`,
+  `toposync_proxy/CHANGELOG.md`;
 - `tests/test_streaming_port_contract.py`.
 
 O add-on deve fixar a versão exata publicada do bundle da aplicação, por exemplo:
@@ -247,7 +204,7 @@ git commit -m "chore(release): publish X.Y.Z"
 Exemplo no repositório do add-on:
 
 ```bash
-git add toposync/config.yaml toposync/Dockerfile tests/test_streaming_port_contract.py
+git add toposync/config.yaml toposync/Dockerfile toposync_proxy/config.yaml toposync_proxy/Dockerfile
 git diff --cached --name-only
 git commit -m "chore(release): use streaming X.Y.Z"
 ```
@@ -356,21 +313,9 @@ docker build \
 
 Se a validação no TestPyPI falhar, corrija o release candidate e use uma nova versão se o artefato com falha já tiver sido enviado ao PyPI de produção. Artefatos do TestPyPI podem ser descartados, mas artefatos do PyPI de produção são imutáveis.
 
-### 8. Fazer merge, taguear e publicar no PyPI de produção {/* #merge-tag-and-publish-to-production-pypi */}
+### 8. Publicar no PyPI de produção {/* #merge-tag-and-publish-to-production-pypi */}
 
-Depois da validação no TestPyPI e review, faça merge da branch de release. Prefira um método de merge que mantenha o commit de release testado como o commit em `main`. Se o merge criar um novo commit, reconstrua e repita a validação no TestPyPI a partir desse commit.
-
-Tagueie o commit exato em `main`:
-
-```bash
-git switch main
-git pull --ff-only
-git tag -a toposync-vX.Y.Z -m "Toposync X.Y.Z"
-git push origin main
-git push origin toposync-vX.Y.Z
-```
-
-Construa os artefatos novamente a partir da tag ou de uma worktree detached na tag, então publique no PyPI de produção:
+Use os artefatos testados do commit final após validar o TestPyPI. Aguarde a verificação dos pacotes, dos instaladores e dos complementos antes de enviar as tags.
 
 ```bash
 uv publish /tmp/toposync-dist-X.Y.Z/*.whl /tmp/toposync-dist-X.Y.Z/*.tar.gz
@@ -422,62 +367,39 @@ Se o JSON do PyPI já propagou, mas `uv` ainda não consegue resolver a versão,
 
 ### 10. Publicar imagens Docker no GHCR {/* #publish-docker-images-to-ghcr */}
 
-Publique imagens Docker somente depois que a validação no PyPI de produção
-passar. O build público da imagem instala a partir do PyPI, não do checkout
-local.
+Depois de conferir os pacotes de produção, as dependências fixadas do Desktop e as duas imagens dos complementos, envie main e a tag leve `toposync-vX.Y.Z` no commit testado. Somente tags estáveis em main são elegíveis. Acompanhe **Docker Publish** separadamente do lançamento no GitHub.
 
-Envie a tag de release ou rode manualmente o workflow de publicação Docker a
-partir da ref exata da release:
+- Com um executor Linux isolado e autorizado em `TOPOSYNC_CUDA_RUNNER`, o fluxo faz a prova física de CUDA. Um executor desconectado deixa a publicação pendente.
+- Sem esse executor, o envio da tag gera **Candidates only**. Mesmo com sucesso, as etiquetas públicas ficam inalteradas. Guarde o identificador da execução, tentativa, revisão e os dois digests. Use a prova assinada abaixo para esse par exato. Nunca cadastre um servidor pessoal como executor genérico de um repositório público.
 
-```bash
-gh workflow run docker-publish.yml -f version=X.Y.Z
-```
-
-O workflow publica:
-
-- `ghcr.io/toposync/toposync:X.Y.Z`, `:X.Y` e `:latest` para CPU;
-- `ghcr.io/toposync/toposync:X.Y.Z-cuda`, `:X.Y-cuda` e `:cuda` para CUDA.
-
-A imagem CPU é multi-arch para `linux/amd64` e `linux/arm64`. A imagem CUDA é
-`linux/amd64` e exige host Linux com driver NVIDIA e NVIDIA Container Toolkit.
-
-Depois do primeiro publish no GHCR, confirme que o pacote está público. Se ele
-nascer privado, altere a visibilidade nas configurações do package na
-organização GitHub, então valide pull anônimo:
+Crie uma chave Ed25519 dedicada fora do repositório na máquina de assinatura confiável. Cadastre somente o PEM público na variável `TOPOSYNC_CUDA_PUBLIC_KEY` do GitHub Actions. Restrinja a chave privada ao proprietário. Use OpenSSL 3 e GitHub CLI autenticado. Revise o commit de lançamento e o adaptador de prova. O adaptador recebe a imagem por digest como único argumento e imprime somente o resultado JSON. Em Linux isolado com NVIDIA, ele pode executar o comando abaixo com a imagem no primeiro argumento.
 
 ```bash
-docker logout ghcr.io || true
-docker pull ghcr.io/toposync/toposync:X.Y.Z
-docker pull ghcr.io/toposync/toposync:X.Y.Z-cuda
+docker run --rm --network none --device nvidia.com/gpu=all --entrypoint python "$1" \
+  -m toposync_ext_vision.processing.runtime_probe --provider CUDAExecutionProvider
 ```
 
-Rode o smoke da imagem pública:
+O script confere o envio original da tag, a aprovação das candidatas e as duas provas de procedência do GitHub. Só assina a revisão, execução e par de digests após comprovar resultado numérico e kernel MatMul em CUDA. Defina VERSION, REVISION (commit completo), RUN (identificador-tentativa), PROBE, KEY e RECEIPT (arquivo privado novo fora do repositório). Dispare somente após autorização. A tag precisa conter este fluxo.
 
 ```bash
-python scripts/check_docker_registry_image.py --image ghcr.io/toposync/toposync:X.Y.Z --platform linux/amd64
-python scripts/check_docker_registry_image.py --image ghcr.io/toposync/toposync:X.Y.Z --platform linux/arm64
-python scripts/check_docker_registry_image.py --image ghcr.io/toposync/toposync:X.Y.Z-cuda --platform linux/amd64 --expect-cuda
+python3 scripts/qualify_docker_cuda.py --version "$VERSION" --revision "$REVISION" \
+  --run "$RUN" --probe "$PROBE" --key "$KEY" --output "$RECEIPT"
+gh workflow run docker-publish.yml --ref "toposync-v$VERSION" --json < "$RECEIPT"
 ```
 
-Em um host NVIDIA real, rode também `nvidia-smi` dentro do container CUDA.
+O disparo assinado autentica o par e repete todos os testes de empacotamento por digest, sem reconstruir imagens. Para uma nova construção com executor configurado, omita os campos de assinatura e execução e envie somente a versão exata na tag correspondente. Em `scripts/check_docker_registry_image.py`, `--variant cuda` testa o empacotamento. Acrescente `--verify-cuda` para executar na GPU.
+
+Exija sucesso das candidatas, da validação física e da promoção. Confira CPU em AMD64 e ARM64 e CUDA em AMD64. Exija download anônimo e digests correspondentes para X.Y.Z, X.Y, latest, X.Y.Z-cuda, X.Y-cuda e cuda. Em commit separado, atualize `DEFAULT_IMAGE`, os três arquivos públicos do Compose e os guias de CPU, CUDA e processamento nos dois idiomas. Sincronize development. Até a confirmação, indique Docker pendente.
+
+Em falha parcial, confira os destinos anteriores no resumo da execução. Repita os trabalhos com falha usando os mesmos digests. Uma versão divergente ou um alias mais novo interrompe a promoção. Preserve as tags exatas e evite reconstruir imagens na recuperação. Restaure somente os aliases móveis que ainda apontem para a tentativa com falha, após revisão explícita.
 
 ### 11. Publicar e taguear o add-on Home Assistant {/* #release-and-tag-the-home-assistant-add-on */}
 
-Atualize o add-on somente depois que a validação no PyPI de produção passar.
-
-No repositório do add-on:
-
-```bash
-python -m unittest tests/test_streaming_port_contract.py
-docker build -t toposync-addon:A.B.C-smoke ./toposync
-git push origin main
-git tag -a toposync-addon-vA.B.C -m "Toposync Home Assistant add-on A.B.C"
-git push origin toposync-addon-vA.B.C
-```
-
-O build do add-on deve mostrar que pip instala a versão exata publicada do pacote Toposync. Se o Home Assistant ainda informar uma versão antiga do add-on após o push, verifique o cache da loja de add-ons antes de mudar versões de pacote novamente.
+Construa Full Application e Remote Instance em AMD64 e ARM64. Execute `NGINX_BINARY=/usr/sbin/nginx python3 -m unittest discover -s tests -v` com OpenSSL instalado. Confira se os testes de integração rodaram. Depois da aprovação de ambas as imagens, envie a main dos complementos e as tags leves `toposync-addon-vX.Y.Z` e `toposync-remote-instance-vX.Y.Z`. Confira os dois itens na loja, esquema do Remote, renovação TLS, opções antigas e acesso administrativo antes de anunciar suporte. A cópia local tem outra origem de atualização. Preserve-a para retorno até validar a migração.
 
 ### 12. Publicar release notes {/* #publish-release-notes */}
+
+Informe separadamente os resultados de PyPI, instaladores Desktop e hashes, Full Application, Remote, Docker CPU, Docker CUDA e site. Registre duração de fila, construção, transferência e validação de GPU, tamanho das imagens, falhas, tentativa e tempo até a disponibilidade pública. Atualize as estimativas com cada ensaio.
 
 Crie uma GitHub Release a partir da tag de release.
 
@@ -515,7 +437,7 @@ O processo manual deve caminhar para automação em CI conforme o early access c
 - CI publica no TestPyPI em tags de release candidate;
 - CI roda verificações de instalação limpa contra o TestPyPI;
 - CI publica no PyPI por trusted publishing depois de um gate de ambiente aprovado;
-- CI publica imagens CPU e CUDA no GHCR a partir da tag de release depois que o PyPI estiver visível;
+- A promoção Docker exige a validação das candidatas e prova de execução na GPU.
 - CI constrói a imagem do add-on contra a versão publicada no PyPI;
 - CI cria a GitHub Release a partir de um arquivo de release notes versionado.
 

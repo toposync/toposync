@@ -10,6 +10,8 @@ sidebar_position: 3
 
 Docker Compose installation without GPU acceleration.
 
+Check [published image availability](docker.mdx#published-images) before installing or updating.
+
 ## Who this is for
 
 Use this path when you want to run Toposync isolated in a container.
@@ -63,7 +65,7 @@ TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```bash
 mkdir -p /srv/toposync/data
 unset TOPOSYNC_IMAGE TOPOSYNC_PORT TOPOSYNC_DATA_VOLUME
-docker compose --env-file .env config
+docker compose --env-file .env config --quiet
 ```
 
 Start Toposync:
@@ -155,7 +157,7 @@ docker compose --env-file .env pull toposync
 docker compose --env-file .env up -d --no-deps toposync
 ```
 
-For a fixed release, pin the exact tag in `docker-compose.yml`, for example
+For a fixed release, set `TOPOSYNC_IMAGE` in `.env`, for example
 `ghcr.io/toposync/toposync:0.11.0`.
 
 Compare `docker inspect` before/after, instance identity, login, and data. Today's rendered Compose configuration does not prove the previous container mount. If login fails, check the volume before resetting passwords. The published tag above does not certify a local candidate runtime; see [Runtime variants](runtime-variants.mdx).

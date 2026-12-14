@@ -10,6 +10,8 @@ sidebar_position: 3
 
 Instalação com Docker Compose, sem GPU.
 
+Confira a [versão disponível no registro](docker.mdx#published-images) antes de instalar ou atualizar.
+
 ## Para Quem É
 
 Use este caminho quando quiser rodar o Toposync isolado em container.
@@ -63,7 +65,7 @@ TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```bash
 mkdir -p /srv/toposync/data
 unset TOPOSYNC_IMAGE TOPOSYNC_PORT TOPOSYNC_DATA_VOLUME
-docker compose --env-file .env config
+docker compose --env-file .env config --quiet
 ```
 
 Suba o Toposync:
@@ -156,7 +158,7 @@ docker compose --env-file .env pull toposync
 docker compose --env-file .env up -d --no-deps toposync
 ```
 
-Para uma release fixa, pinne a tag exata no `docker-compose.yml`, por exemplo
+Para uma release fixa, defina `TOPOSYNC_IMAGE` no `.env`, por exemplo
 `ghcr.io/toposync/toposync:0.11.0`.
 
 Compare `docker inspect` antes/depois, identidade da instância, login e dados. A renderização atual de Compose não prova a montagem anterior. Se o login falhar, confira o volume antes de redefinir senha. A tag publicada acima não comprova o runtime de um candidato local; veja [Variantes de runtime](runtime-variants.mdx).

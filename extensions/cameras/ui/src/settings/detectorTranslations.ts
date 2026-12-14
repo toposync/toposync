@@ -13,6 +13,10 @@ const en = {
   source: "Download source",
   terms: "License",
   size: "Download size",
+  slow: "Checking this computer is taking longer than usual. You can save the activity and come back later.",
+  longPath: "Windows could not save a file because the folder path is too long. Save the activity and check the installation folder.",
+  permission: "Windows could not write a required file. Check access to the folder and try again.",
+  packages: "A required tool is not available for this computer. Save the activity and check for updates.",
   checking: "Checking the detector for this activity…",
   missing: "Prepare detection before you start. You can also save this activity paused and come back later.",
   unsupported: "The selected computer cannot prepare this detector automatically. Save the activity paused and check the detector in Flows.",
@@ -55,6 +59,10 @@ const pt: Record<keyof typeof en, string> = {
   source: "Origem do arquivo",
   terms: "Licença",
   size: "Tamanho do download",
+  slow: "A verificação está demorando mais que o habitual. Você pode salvar a atividade e voltar depois.",
+  longPath: "O caminho da pasta é longo demais para o Windows gravar um arquivo necessário. Salve a atividade e confira a pasta de instalação.",
+  permission: "O Windows não conseguiu gravar um arquivo necessário. Confira a permissão de escrita na pasta e tente novamente.",
+  packages: "Uma ferramenta necessária não está disponível para este computador. Salve a atividade e confira se há atualizações.",
   checking: "Verificando o detector desta atividade…",
   missing: "Prepare a detecção antes de iniciar. Você também pode salvar a atividade pausada e voltar depois.",
   unsupported: "O computador selecionado não consegue preparar este detector automaticamente. Salve a atividade pausada e confira o detector em Fluxos.",
@@ -136,6 +144,9 @@ export function detectorReason(reason: string, t: Translate): string {
 // Never pass paths, URLs or untrusted server text into the interface. Translate at render time.
 export function detectorFailureKey(error: unknown): keyof typeof en {
   const message = error instanceof Error ? error.message : String(error);
+  if (message === "builder_path_too_long") return "longPath";
+  if (message === "builder_permission_denied") return "permission";
+  if (message === "builder_package_unavailable") return "packages";
   if (/enospc|no space left|disk full|insufficient[ _](disk[ _])?space/i.test(message)) return "storage";
   if ([401, 403].includes(Number((error as { status?: number })?.status))) return "denied";
   if (error instanceof TypeError || /network|download failed|connection|timed? ?out/i.test(message)) return "network";

@@ -45,7 +45,7 @@ export function PrepareDetectionModelButton({ model, serverId, refresh, t, local
     setError(null);
     try {
       // Another view may have started preparation while the consent dialog was open.
-      const payload = await fetchProcessingServerStatus(serverId, controller.signal);
+      const payload = await fetchProcessingServerStatus(serverId, AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]), model.modelId);
       if (controller.signal.aborted) return;
       const current = findDetectionModel(readDetectionModelCatalog(payload), model.modelId);
       if (current && canPrepareDetectionModel(current)) {
@@ -92,11 +92,13 @@ function AutomaticDetector({ modelId, serverId, i18n, onRefresh }: {
   onRefresh: () => void;
 }) {
   const { t, locale } = i18n.useI18n();
-  const { payload, loading, error, refresh } = useDetectionModelStatus(serverId && modelId ? serverId : null);
+  const { payload, loading, slow, error, refresh } = useDetectionModelStatus(serverId && modelId ? serverId : null, modelId);
   const model = findDetectionModel(readDetectionModelCatalog(payload), modelId);
   const ready = Boolean(model?.artifactExists && isDetectionModelReady(model));
   const preparing = isActiveDetectionModelInstall(model);
-  const failed = model?.installJob?.status === "failed";
+  const failed = model?.installJob?.status === "failed" || model?.installJob?.status === "canceled";
+  const state = loading ? "checking" : error ? "unavailable" : ready ? "ready" : preparing ? "preparing"
+    : failed ? "failed" : canPrepareDetectionModel(model) ? "missing" : "unsupported";
   const canInstall = canPrepareDetectionModel(model);
   const reviewed = useRef(false);
   useEffect(() => {
@@ -109,20 +111,22 @@ function AutomaticDetector({ modelId, serverId, i18n, onRefresh }: {
   const progress = preparing && model ? detectorProgress(model.installJob, t, locale) : "";
   const missingTools = !loading && !error && model && !ready && !preparing
     ? detectorMissingTools(model.localBuildMissingTools, t, locale) : "";
-  const message = loading ? t("ext.cameras.detector.checking")
+  const message = loading ? t(slow ? "ext.cameras.detector.slow" : "ext.cameras.detector.checking")
     : error ? t(`ext.cameras.detector.${error}`)
     : !model || model.localBuildReason === "catalog_missing" ? t("ext.cameras.detector.unknown")
     : ready ? t("ext.cameras.detector.ready")
     : preparing ? t("ext.cameras.detector.progress")
+    : model.installJob?.status === "canceled" ? t("ext.cameras.detector.canceled")
+    : model.localBuildReason === "builder_path_too_long" ? t("ext.cameras.detector.longPath")
     : failed ? t(`ext.cameras.detector.${detectorFailureKey(model.installJob?.error)}`)
     : model.localBuildReason === "insufficient_disk_space" ? t("ext.cameras.detector.storage")
     : canInstall ? t("ext.cameras.detector.missing") : t("ext.cameras.detector.unsupported");
 
-  return <div className="cameraPipelineModelNotice isAttention">
-    <div role="status" aria-live="polite">
+  return <div className="cameraPipelineModelNotice isAttention" data-detector-state={state} data-detector-phase={model?.installJob?.phase}>
+    <div role="status" aria-live="polite" style={{ minBlockSize: "2lh" }}>
       {message}{progress && ` ${progress}`}{missingTools && ` ${missingTools}`}
     </div>
-    <div className="rowWrap">
+    <div className="rowWrap" style={{ minBlockSize: 40 }}>
       {model && canInstall && <PrepareDetectionModelButton
         model={model} serverId={serverId} t={t} locale={locale} refresh={refresh}
         label={failed ? t("ext.cameras.detector.retry") : serverId === "local"

@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager, suppress
@@ -166,7 +167,9 @@ PIPELINE_TELEMETRY_IMAGE_MARKERS_READ_CONCURRENCY = 2
 PIPELINE_PREVIEW_FRAME_CONCURRENCY = 2
 PIPELINE_COMPILE_CONCURRENCY = 2
 PROCESSING_SERVER_STATUS_CONCURRENCY = 4
-REQUEST_DISCONNECT_POLL_SECONDS = 0.01
+# asyncio can dispatch callbacks up to one monotonic clock tick early.
+# A 10 ms sleep can spin on the Windows Desktop's 15.625 ms clock.
+REQUEST_DISCONNECT_POLL_SECONDS = max(0.01, 2 * time.get_clock_info("monotonic").resolution)
 _RequestWorkResult = TypeVar("_RequestWorkResult")
 
 
@@ -2958,7 +2961,7 @@ def create_app() -> FastAPI:
         "/api/processing-servers/{server_id}/status", response_model=ProcessingServerStatusResponse
     )
     async def get_processing_server_status(
-        request: Request, server_id: str
+        request: Request, server_id: str, preparation_model: str | None = None
     ) -> ProcessingServerStatusResponse:
         _require(request, action="core:processing_servers:read")
         config_store: ConfigStore = request.app.state.config_store
@@ -2976,6 +2979,20 @@ def create_app() -> FastAPI:
 
             if server.kind != "http":
                 status: dict[str, Any] = {"kind": server.kind, "id": server.id}
+                if preparation_model is not None:
+                    if not preparation_model.strip() or len(preparation_model) > 256:
+                        raise HTTPException(status_code=400, detail="Invalid model identifier")
+                    try:
+                        item = await request.app.state.services.call(
+                            "vision.model_install.preparation", model_id=preparation_model,
+                            data_dir=str(config_store.paths.data_dir),
+                        )
+                    except KeyError as exc:
+                        raise HTTPException(status_code=503, detail="Vision service unavailable") from exc
+                    check_cancelled()
+                    items = [] if item is None else [item]
+                    status["vision"] = {"task_catalogs": {"detection": {"items": items}}}
+                    return ProcessingServerStatusResponse(ok=True, status=status)
                 try:
                     status.update(
                         await collect_processing_server_diagnostics(

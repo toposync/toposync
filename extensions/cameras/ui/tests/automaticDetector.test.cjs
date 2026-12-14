@@ -30,11 +30,13 @@ async function fixture(context) {
     local_build_source_label: "https://example.test/detector?token=private", download_size_bytes: 12_000_000,
   };
   const requests = [];
+  const reads = [];
   let status = 200;
   let reportedServer;
   await page.route("http://detector.test/**", route => {
     if (route.request().isNavigationRequest()) return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
     const request = route.request();
+    if (request.method() === "GET") reads.push(new URL(request.url()));
     requests.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), method: request.method() });
     if (request.method() === "POST") {
       model.install_job = { status: "downloading", progress_pct: 37 };
@@ -86,14 +88,14 @@ async function fixture(context) {
     }));
   }, sources);
   return {
-    page, model, requests, setStatus: value => { status = value; }, setServer: value => { reportedServer = value; },
+    page, model, requests, reads, setStatus: value => { status = value; }, setServer: value => { reportedServer = value; },
     show: (changes = {}) => page.evaluate(issue => window.show(issue), changes),
     posts: () => requests.filter(request => request.method === "POST"),
   };
 }
 
 test("preparation requires consent and rechecks the exact detector before starting once", async context => {
-  const { page, posts, model, show } = await fixture(context);
+  const { page, posts, model, show, reads, requests } = await fixture(context);
   await show();
   const start = page.getByRole("button", { name: "Preparar detecção neste computador" });
   await start.click();
@@ -109,6 +111,11 @@ test("preparation requires consent and rechecks the exact detector before starti
   await dialog.getByRole("checkbox").check();
   await confirm.evaluate(button => { button.click(); button.click(); });
   await page.getByText(/Preparando o detector.*37%/).waitFor();
+  assert.deepEqual(requests.slice(0, 4).map(request => request.method), ["GET", "GET", "POST", "GET"]);
+  for (const url of reads) {
+    assert.equal(url.pathname, "/ingress/api/processing-servers/local/status");
+    assert.equal(url.searchParams.get("preparation_model"), model.model_id);
+  }
   assert.deepEqual(posts(), [{
     path: "/ingress/api/processing-servers/local/vision/models/rfdetr_det_medium/install",
     body: { mode: "local_build", acknowledge_upstream_terms: true }, method: "POST",

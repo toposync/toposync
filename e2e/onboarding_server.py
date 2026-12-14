@@ -11,7 +11,9 @@ from urllib.request import urlopen
 def serve():
     run = Path(os.environ["TOPOSYNC_ONBOARDING_RUN_DIRECTORY"]).resolve()
     root = Path.home() / ".codex/task-artifacts/toposync/onboarding-primeira-notificacao"
-    data = run / "data"
+    from onboarding_environment import profile_root
+    profile = profile_root(run) if os.getenv("TOPOSYNC_ONBOARDING_WINDOWS_PROFILE") else run
+    data = profile / "data"
     if run.parent != root.resolve() or Path(os.environ["TOPOSYNC_DATA_DIR"]).resolve() != data:
         raise SystemExit("Unexpected onboarding profile")
     port = int(sys.argv[1])
@@ -22,7 +24,7 @@ def serve():
         # Check the channel before launching. Preview has a different origin policy.
         subprocess.run([desktop, "-I", "-B", "-c",
                         "from toposync_desktop.identity import PREVIEW; assert not PREVIEW"], check=True)
-        command = [desktop, "-I", "-B", "-m", "toposync_desktop.server_child", str(run), str(port)]
+        command = [desktop, "-I", "-B", "-m", "toposync_desktop.server_child", str(profile), str(port)]
     restart = run / "restart"
     for attempt in range(2):
         process = subprocess.Popen(command, stdin=subprocess.PIPE if desktop else None)

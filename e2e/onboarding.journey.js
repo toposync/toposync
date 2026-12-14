@@ -6,6 +6,8 @@ const path = require("node:path");
 const { verifyPanorama } = require("./onboarding.panorama");
 
 const directory = process.env.TOPOSYNC_ONBOARDING_RUN_DIRECTORY;
+const profileRoot = process.env.TOPOSYNC_ONBOARDING_WINDOWS_PROFILE
+  ? process.env.TOPOSYNC_ONBOARDING_PROFILE_ROOT : directory;
 const profile = process.env.TOPOSYNC_ONBOARDING_CAMERA || "virtual";
 const locale = process.env.TOPOSYNC_ONBOARDING_LOCALE || "pt-BR";
 // Expectations are independent from the product catalog. Missing translations must fail.
@@ -45,6 +47,8 @@ async function cameraSettings() {
     throw new Error(local("Informe um perfil de câmera completo em TOPOSYNC_ONBOARDING_CAMERA_CONFIG.",
       "Provide a complete camera profile in TOPOSYNC_ONBOARDING_CAMERA_CONFIG."));
   }
+  if (process.env.TOPOSYNC_ONBOARDING_DESKTOP_PYTHON && (configured.scan || configured.onvif || !configured.rtsp))
+    throw new Error("Use a câmera direta sem movimento no Desktop.");
   return configured;
 }
 
@@ -189,7 +193,7 @@ async function observeAcquisition(page, job, scan, evidence) {
 
 async function verifySavedImages(page, active) {
   expect(active.id).toMatch(/^[a-f0-9]{32}$/);
-  const artifact = path.join(directory, "data/runtime/cameras/source-panorama/artifacts", active.id);
+  const artifact = path.join(profileRoot, "data/runtime/cameras/source-panorama/artifacts", active.id);
   const hashes = {};
   for (const [filename, url] of [
     ["panorama.png", active.image_url], ["thumbnail.jpg", active.thumbnail_url], ["coverage.png", active.coverage_url],
@@ -216,11 +220,13 @@ async function verifySavedImages(page, active) {
 function gallery(page) {
   const started = Date.now();
   const frames = [];
-  const revision = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  const bundle = process.env.TOPOSYNC_ONBOARDING_BUNDLE;
+  if (bundle && !/^[a-f0-9]{64}$/.test(bundle)) throw new Error("Invalid bundle digest");
+  const revision = bundle || execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
   const state = {
     profile, locale, revision, viewport: page.viewportSize(), startedAt: new Date(started).toISOString(),
     detectorSource: process.env.TOPOSYNC_ONBOARDING_MODEL_SOURCE, detectorId: "rfdetr_det_medium",
-    localChanges: Boolean(execFileSync("git", ["status", "--porcelain"], {encoding:"utf8"}).trim()),
+    profileLength: profileRoot.length, localChanges: bundle ? null : Boolean(execFileSync("git", ["status", "--porcelain"], {encoding:"utf8"}).trim()),
     status: "em andamento", stage: local("Primeiro acesso", "First sign-in"), frames,
   };
   async function update() {
@@ -495,7 +501,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     state.panoramaResult.hashes = await verifySavedImages(page, active);
     state.panoramaResult.imagesVerified = true;
     if (scan && job.result_kind !== "photo") {
-      state.panoramaResult.evidence = await verifyPanorama(directory, job);
+      state.panoramaResult.evidence = await verifyPanorama(profileRoot, job);
     }
     expect(state.missingFrames || []).toEqual([]);
     expect(pageErrors).toBe(0);
@@ -545,7 +551,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     const narrow = await button(wizard, local("Planta", "Floor plan")).isVisible();
     for (const [index, point] of points.slice(0, 4).entries()) {
       const addPoint = button(wizard, local("Adicionar ponto", "Add point"));
-      if (await addPoint.isVisible() && await addPoint.isEnabled()) await addPoint.click();
+      if (index > 0 || await addPoint.isVisible() && await addPoint.isEnabled()) await addPoint.click();
       if (narrow) await button(wizard, local("Imagem da câmera", "Camera image")).click();
       await clickRelative(image, point.image);
       if (index === 0) await capture("11a-primeira-marca", local("11a · Primeiro ponto marcado na imagem", "11a · First point marked on the image"));
@@ -554,8 +560,12 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       if (index === 0) await capture("11b-primeiro-par", local("11b · O mesmo ponto na planta", "11b · Matching point on the floor plan"));
       const saved = page.waitForResponse(response =>
         new URL(response.url()).pathname.endsWith("/points") && response.request().method() === "PUT");
-      await button(wizard, local("Confirmar par", "Confirm pair")).click();
+      const confirmPair = button(wizard, local("Confirmar par", "Confirm pair"));
+      await confirmPair.click();
       expect((await saved).ok(), local("O par de pontos precisa ser salvo", "The pair of points must be saved")).toBe(true);
+      // The response can precede the editor leaving the previous point.
+      await expect(confirmPair).toBeHidden();
+      await expect(addPoint).toBeEnabled();
     }
     await expect(button(wizard, local("Usar este mapeamento", "Use this mapping"))).toBeEnabled();
     if (narrow && !(await plan.isVisible())) await button(wizard, local("Planta", "Floor plan")).click();
@@ -586,8 +596,10 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     await review.scrollIntoViewIfNeeded();
     await capture("15-editar-atividade", local("15 · Consentimento para guardar imagens", "15 · Consent to save images"));
     const previewResponse = page.waitForResponse(response => response.url().endsWith("/api/automatic/preview") && response.ok());
+    const reviewStart = Date.now();
     await review.click();
     const preview = await (await previewResponse).json();
+    state.previewMs = Date.now() - reviewStart;
     const [activity] = Object.values(preview.activities);
     const missing = activity?.issues?.some(issue => issue.code === "vision_model_artifact_missing");
     const save = button(page, local("Salvar e começar a observar", "Save and start observing"));
@@ -595,7 +607,26 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     if (process.env.TOPOSYNC_ONBOARDING_MODEL_SOURCE !== "missing") expect(Boolean(missing)).toBe(false);
     if (missing) {
       const prepareDetector = button(page, local("Preparar detecção neste computador", "Prepare detection on this computer"));
+      const preparation = page.locator("[data-detector-state]").first();
+      const started = Date.now();
+      await expect(preparation).toHaveAttribute("data-detector-state", /^(missing|unavailable|failed|unsupported)$/, {timeout: 35_000});
+      state.modelCheckMs = Date.now() - started;
+      expect(await preparation.getAttribute("data-detector-state")).toBe("missing");
       await expect(prepareDetector).toBeVisible();
+      state.reviewMs = Date.now() - reviewStart;
+      if (process.env.TOPOSYNC_ONBOARDING_CHECK_REVIEW === "1") {
+        state.recheckMs = [];
+        const refresh = button(preparation, local("Verificar novamente", "Check again"));
+        for (let i = 0; i < 2; i++) {
+          const request = page.waitForResponse(response =>
+            new URL(response.url()).searchParams.get("preparation_model") === state.detectorId);
+          const requestedAt = Date.now();
+          await refresh.click();
+          expect((await request).ok()).toBe(true);
+          await expect(prepareDetector).toBeVisible();
+          state.recheckMs.push(Date.now() - requestedAt);
+        }
+      }
       await expect(save).not.toBeEnabled();
       await capture("16a-sem-detector", local("16a · Primeiro acesso sem detector disponível", "16a · First use without a detector"));
       await prepareDetector.click();
@@ -617,7 +648,30 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       await button(page, local("Baixar e preparar automaticamente", "Download and prepare automatically")).click();
       await capture("16c-preparando", local("16c · Preparando a detecção", "16c · Preparing detection"));
     }
-    await expect(save).toBeEnabled({timeout: missing ? 900_000 : 30_000});
+    if (missing) {
+      const panel = page.locator("[data-detector-state]").first();
+      const start = Date.now();
+      state.preparation = [];
+      let previous = "";
+      while (!await save.isEnabled()) {
+        const [status, phase] = await panel.evaluateAll(nodes => [nodes[0]?.dataset.detectorState, nodes[0]?.dataset.detectorPhase]);
+        const key = [status, phase].join("/");
+        if (key !== previous) {
+          state.preparation.push({status, phase, ms: Date.now() - start});
+          await evidence.update();
+          previous = key;
+        }
+        if (["failed", "unavailable", "unsupported"].includes(status)) throw new Error("Detector: " + key);
+        if (Date.now() - start > 90_000 && !state.slowPreparation) {
+          state.slowPreparation = true;
+          await capture("16d-progresso", local("Preparação em andamento", "Preparation in progress"));
+        }
+        if (Date.now() - start > 40 * 60_000) throw new Error("Detector preparation timed out");
+        await page.waitForTimeout(750);
+      }
+      state.preparationMs = Date.now() - start;
+    }
+    await expect(save).toBeEnabled({timeout: 30_000});
     await save.scrollIntoViewIfNeeded();
     await capture("16-revisar-atividade", local("16 · Revisão concluída", "16 · Review complete"));
     const applied = page.waitForResponse(response => response.url().endsWith("/api/automatic") && response.request().method() === "PUT");
@@ -649,18 +703,54 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
           "Automatic is waiting for someone to walk through the test area."));
       }
     }
-    if (profile === "virtual") {
-      await expect(first).toBeVisible({ timeout: 120_000 });
-    } else {
-      const noNotice = notice.getByText(local(/Ainda não recebemos um aviso/, /No notification yet/));
-      await expect(first.or(noNotice)).toBeVisible({ timeout: 135_000 });
-      if (!pageErrors && await noNotice.isVisible()) {
-        state.status = "inconclusivo";
-        state.reason = local("A janela de teste terminou sem aviso. É preciso confirmar se houve uma passagem dentro da área.", "The test ended without a notification. Check whether someone walked through the area.");
+    const delay = Number(process.env.TOPOSYNC_ONBOARDING_PASSAGE_SECONDS || 0);
+    const observed = Date.now();
+    const limit = profile === "virtual" ? delay * 1000 + 120_000 : 600_000;
+    const since = result.activation_started_at;
+    expect(since).toBeGreaterThan(0);
+    const params = new URLSearchParams({ objective_id: intent.id, in_app_only: "true",
+      created_after: String(since), order: "oldest", limit: "1" });
+    let registered;
+    while (true) {
+      const elapsed = Date.now() - observed;
+      const visible = await first.isVisible();
+      if (!registered) {
+        const answer = await page.request.get("/api/activity?" + params, { timeout: 10000 });
+        expect(answer.ok()).toBe(true);
+        const item = (await answer.json()).occurrences[0];
+        if (item) {
+          expect(item.objective_id).toBe(intent.id);
+          expect(item.created_at).toBeGreaterThanOrEqual(since);
+          state.firstRecordMs ??= elapsed;
+          if (item.in_app_notification_id) {
+            registered = item;
+            state.registeredMs = elapsed;
+          }
+        }
+      }
+      if (registered && visible) break;
+      if (registered && elapsed - state.registeredMs > 20000) throw new Error("Notification saved but not displayed");
+      if (elapsed > 120000 && !state.lateWait) {
+        state.lateWait = true;
+        await capture("17c-espera", local("Aguardando a passagem", "Waiting for someone to enter"));
+      }
+      if (delay && elapsed >= delay * 1000 && !state.releasedMs) {
+        expect(state.firstRecordMs).toBeUndefined();
+        state.releasedMs = elapsed;
+        if (profile === "virtual") await fs.writeFile(path.join(directory, "passage"), "", {flag: "wx"});
+        console.log(local("Pode passar agora.", "Walk through now."));
+      }
+      if (elapsed > limit) {
+        if (profile !== "virtual" && !pageErrors && state.firstRecordMs == null) state.status = "inconclusivo";
+        state.reason = state.firstRecordMs != null ? "Occurrence without notification" : "No occurrence during observation";
         throw new Error(state.reason);
       }
-      await expect(first).toBeVisible();
+      await page.waitForTimeout(1000);
     }
+    if (delay) expect(state.releasedMs).toBeGreaterThanOrEqual(delay * 1000);
+    state.displayedMs = Date.now() - observed;
+    await expect(first).toHaveAttribute("data-occurrence-id", registered.id);
+    await expect(first).toHaveAttribute("data-notification-id", registered.in_app_notification_id);
     state.occurrenceId = await first.getAttribute("data-occurrence-id");
     state.notificationId = await first.getAttribute("data-notification-id");
     expect(state.occurrenceId).toBeTruthy();
@@ -727,7 +817,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       expect(again.configuration.intents[0].requested).toBe(true);
       await capture("22-retomada", local("22 · Mesma atividade retomada", "22 · Same activity resumed"));
     }
-    if (profile === "virtual" && process.env.TOPOSYNC_ONBOARDING_RESTART === "1") {
+    if (process.env.TOPOSYNC_ONBOARDING_RESTART === "1") {
       state.stage = local("Reiniciar e conferir a foto", "Restart and verify the photo");
       await button(page, local("Sair", "Sign out")).first().click();
       await expect(page.locator("#loginUsername")).toBeVisible();

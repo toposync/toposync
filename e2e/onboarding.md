@@ -257,9 +257,10 @@ Mantenha o arquivo que contém credenciais fora do repositório. Na rodada
 completa, aguarde a mensagem do terminal de que o Automático espera uma
 passagem. A instrução na tela para entrar na área aparece quando o vídeo está
 disponível, mesmo que ainda não haja uma detecção. Passe pela área mapeada
-com os pés visíveis e permaneça alguns segundos à vista da câmera. Se a
-interface encerrar a espera de cerca de dois minutos sem aviso, o resultado
-fica **inconclusivo** e o teste reprova. Verifique se a passagem ocorreu,
+com os pés visíveis e permaneça alguns segundos à vista da câmera. Após dois minutos a orientação muda e a busca continua. A rodada
+física aguarda até dez minutos. Sem ocorrência, o resultado fica
+**inconclusivo** e o teste reprova. Um aviso gravado que não aparece na
+tela em até vinte segundos é uma falha de apresentação. Verifique se a passagem ocorreu,
 o enquadramento e a área antes de atribuir a causa ao detector.
 
 A rodada completa exige abrir a ocorrência com imagem na interface e reabrir
@@ -284,7 +285,7 @@ TOPOSYNC_ONBOARDING_MODEL=ready npx playwright test --config playwright.onboardi
 A opção de reinício encerra o servidor da rodada e inicia outro com a mesma
 pasta. Após entrar novamente, o teste confirma a atividade, a ocorrência,
 o identificador e os bytes da foto, registra as telas 23 e 24 e pausa a atividade.
-O reinício vale para a câmera virtual. O teste de desenvolvimento usa arquivos
+O reinício também pode ser usado com a câmera física direta. O teste de desenvolvimento usa arquivos
 locais do projeto. No pacote distribuído, `desktop/tests/activity_media.py`
 verifica a gravação, leitura após reabrir o catálogo e exclusão com o Python
 instalado em dois perfis temporários.
@@ -296,12 +297,42 @@ Para testar uma distribuição estável candidata, informe em
 privado do Desktop nessa máquina. Execute o comando do Playwright no checkout
 com o ambiente de testes preparado. No Windows, use o ambiente de desenvolvimento
 em `.venv/Scripts`. O interpretador privado serve a interface incluída no pacote.
-A opção recusa Preview, câmera física, busca de rede e modelo fornecido.
+A opção recusa Preview, descoberta automática e modelo fornecido.
+Para usar um Python de testes separado, defina `TOPOSYNC_ONBOARDING_RUNNER_PYTHON`.
+No Windows, `TOPOSYNC_ONBOARDING_WINDOWS_PROFILE=normal` ou `long` cria
+uma pasta inédita em `%LOCALAPPDATA%\Toposync`. A galeria permanece
+no diretório externo da rodada. A opção `TOPOSYNC_ONBOARDING_BUNDLE`
+aceita a soma SHA-256 hexadecimal do conjunto de arquivos verificado pela
+bancada antes da execução, quando o Git estiver ausente.
 Cada rodada cria um perfil privado independente. A instalação de uso normal
 pode permanecer aberta em outra porta.
 
-O modo instalado exige a câmera virtual por endereço, conexão direta e detector
-inicialmente ausente. Use `TOPOSYNC_ONBOARDING_INSTALL_MODEL=1` para o cenário
+O modo instalado exige endereço manual, conexão direta e detector ausente.
+O padrão é a câmera virtual. Para uma física, use um perfil externo com
+`name`, `rtsp` e `mappingPoints` e sem `scan` ou `onvif`. Só use esse
+modo com enquadramento fixo. Remova as credenciais do perfil descartável
+ao encerrar a prova. Use `TOPOSYNC_ONBOARDING_INSTALL_MODEL=1` para o cenário
 com download autorizado. Sem essa opção, o teste verifica o adiamento. O
 processo do servidor é reiniciado pela rodada completa. A abertura do Desktop
 pelo atalho e o comportamento da bandeja precisam de validação nativa separada.
+
+### Primeiro aviso tardio no Desktop
+
+Para o cenário virtual com espera, aponte `TOPOSYNC_ONBOARDING_MEDIAMTX`
+para o executável local do servidor de teste e `FFMPEG_EXE` para o publicador.
+Ambos são exclusivos do simulador. Defina `TOPOSYNC_ONBOARDING_PASSAGE_SECONDS`
+entre 1 e 480 (por exemplo, 300) e `TOPOSYNC_ONBOARDING_TIMEOUT_MINUTES=60`.
+O publicador mantém a conexão, começa com a imagem desfocada e libera
+a imagem de teste ou o vídeo local no instante solicitado. Para uma câmera
+real, aguarde a instrução de passagem. Uma ocorrência prematura invalida
+a prova tardia. Com `TOPOSYNC_ONBOARDING_CHROME=1` e `--headed`, acompanhe
+a rodada no Chrome instalado.
+
+Use `TOPOSYNC_ONBOARDING_CHECK_REVIEW=1` em uma rodada local sem modelo
+para medir também duas novas verificações pelo botão da revisão.
+Confira na galeria os tempos em milissegundos de consulta e preparo do
+detector e, a partir do início da observação do teste, da liberação da
+passagem, do primeiro registro, da notificação e da exibição. A leitura
+independente do histórico não abre a tela do aviso. A aprovação exige que
+a interface mostre o mesmo registro por conta própria e que os bytes da
+foto persistam após o reinício.

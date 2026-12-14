@@ -732,6 +732,10 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       if (registered && elapsed - state.registeredMs > 20000) throw new Error("Notification saved but not displayed");
       if (elapsed > 120000 && !state.lateWait) {
         state.lateWait = true;
+        if (profile === "virtual" && delay >= 150 && !state.firstRecordMs) {
+          await expect(notice.getByText(local(/A câmera continua observando/, /The camera is still watching/))).toBeVisible();
+          await expect(page.getByText(local(/Aguardando imagem da câmera/, /Waiting for a camera image/))).toHaveCount(0);
+        }
         await capture("17c-espera", local("Aguardando a passagem", "Waiting for someone to enter"));
       }
       if (delay && elapsed >= delay * 1000 && !state.releasedMs) {

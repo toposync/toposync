@@ -70,6 +70,7 @@ const messages = {
   laterHint: ["Saving for later leaves this activity paused.", "Ao salvar para depois, esta atividade ficará pausada."],
   ready: ["Available to start", "Disponível para iniciar"],
   needsAttention: ["Needs attention", "Precisa de atenção"],
+  waitingForDetection: ["Waiting for a detection", "Aguardando detecção"],
   waitingForVideo: ["Waiting for a camera image", "Aguardando imagem da câmera"],
   cancelStart: ["Cancel start request", "Cancelar pedido de início"],
   pauseResult: ["Pausing stops new observations from this activity. Saved events keep their original expiry.", "Pausar interrompe novas observações desta atividade. Os registros já salvos mantêm o prazo original."],
@@ -165,7 +166,7 @@ export function automaticIssueMessage(reason?: string | null, state?: string): A
     case "camera_excluded": return "excluded";
     case "resource_capacity": return "capacity";
     case "owner_review_required": return "ownerReview";
-    case "observation_pending": return "waitingForVideo";
+    case "observation_pending": return "waitingForDetection";
     case "source_preparation_changed": return "sourcePreparationChanged";
     case "source_ingest_unavailable": case "camera_ingest_disabled": case "streaming_engine_disabled": return "videoConnection";
     case "source_unavailable": case "area_unavailable": return "noSources";

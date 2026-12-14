@@ -117,3 +117,13 @@ test("a real notice stays discoverable after the two-minute hint", async context
   assert.equal(await page.evaluate(() => window.count()), 0);
   assert.equal(await open.count(), 0);
 });
+
+
+test("an empty observation does not imply loss of the camera image", () => {
+  const messages = {};
+  new Function("exports", source("ui/automatic/messages.ts"))(messages);
+  const waiting = messages.automaticIssueMessage("observation_pending", "waiting");
+  assert.equal(messages.automaticText("en", waiting), "Waiting for a detection");
+  assert.equal(messages.automaticText("pt-BR", waiting), "Aguardando detecção");
+  assert.notEqual(waiting, "waitingForVideo");
+});

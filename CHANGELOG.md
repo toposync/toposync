@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0 - 2026-12-14
+
+- Add configurable native Desktop notifications that work with browser tabs closed.
+- Enable Automatic person detection for newly added cameras and show live positions.
+- Preserve capture references and subject framing in notification photos.
+- Improve the installation and first-use guides.
+
 ## 0.14.0 - 2026-12-12
 
 - Connect the first camera more reliably in guided setup.

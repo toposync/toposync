@@ -1,8 +1,8 @@
 [project]
 name = "toposync-desktop"
-version = "0.14.0"
+version = "0.15.0"
 requires-python = "==3.12.*"
-dependencies = ["toposync==0.14.0", "PySide6-Essentials==6.8.3"]
+dependencies = ["toposync==0.15.0", "PySide6-Essentials==6.8.3"]
 
 [project.gui-scripts]
 toposync-desktop = "toposync_desktop.app:main"

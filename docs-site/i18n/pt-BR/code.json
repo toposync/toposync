@@ -3,7 +3,7 @@
     "message": "Documentação alpha"
   },
   "homepage.alphaNote.label": {
-    "message": "Early access alpha."
+    "message": "Acesso antecipado."
   },
   "homepage.alphaNote.text": {
     "message": "Teste o Toposync em ambientes contidos e siga as orientações de segurança antes de usar câmeras, entidades do Home Assistant ou fluxos de automação."
@@ -15,43 +15,43 @@
     "message": "Navegue por tarefa"
   },
   "homepage.chooseInstall": {
-    "message": "Escolher instalação"
+    "message": "Instalar no computador"
   },
   "homepage.description": {
     "message": "Documentação do Toposync, um projeto open source para Spatial Home Automation local-first com inteligência local, câmeras, eventos espaciais, Home Assistant OS, pipelines e processing servers."
   },
   "homepage.firstSteps.description": {
-    "message": "Comece com uma imagem de decalque, adicione paredes e áreas, posicione câmeras e crie um pipeline simples."
+    "message": "Conecte uma câmera para observar uma área ou explore a planta sem câmera."
   },
   "homepage.firstSteps.kicker": {
     "message": "Primeiro uso"
   },
   "homepage.firstSteps.title": {
-    "message": "Crie sua primeira composição"
+    "message": "Receba o primeiro aviso ou desenhe um cômodo"
   },
   "homepage.heading": {
     "message": "Documentação do Toposync"
   },
   "homepage.homeAssistant.description": {
-    "message": "Use o caminho supervisionado do add-on com ingress na sidebar, opções de acesso direto e integração local com o Home Assistant."
+    "message": "Abra o Toposync pelo menu lateral do Home Assistant e gerencie o aplicativo como um complemento."
   },
   "homepage.homeAssistant.kicker": {
     "message": "Home Assistant OS"
   },
   "homepage.homeAssistant.title": {
-    "message": "Instale o add-on"
+    "message": "Instale o complemento"
   },
   "homepage.install.description": {
-    "message": "Decida entre Python, Docker, Home Assistant OS, upgrades de GPU e processing servers."
+    "message": "Compare as opções para Home Assistant, Docker, Python e processamento em outro computador."
   },
   "homepage.install.kicker": {
     "message": "Instalação"
   },
   "homepage.install.title": {
-    "message": "Escolha sua instalação"
+    "message": "Outras formas de instalar"
   },
   "homepage.introText": {
-    "message": "Guias práticos para instalar o Toposync, criar sua primeira composição espacial, conectar câmeras e entender Spatial Home Automation com inteligência local na arquitetura atual."
+    "message": "Instale o Toposync, desenhe um cômodo em 3D ou receba um aviso quando alguém entrar na área que você escolher."
   },
   "homepage.learnProduct": {
     "message": "Conhecer o Toposync"
@@ -60,7 +60,7 @@
     "message": "Quer entender o produto primeiro?"
   },
   "homepage.startFirstSteps": {
-    "message": "Começar pelos primeiros passos"
+    "message": "Primeiros passos"
   },
   "homepage.startHere.description": {
     "message": "Escolha o guia que corresponde ao que você está tentando fazer agora."

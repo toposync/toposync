@@ -1,6 +1,6 @@
 ---
 title: First steps
-description: "Mark an area, connect one camera, and use Automatic to receive your first notification with a photo in Toposync."
+description: "Get a notification with a photo when someone enters an area or draw a room in 3D without a camera."
 keywords: ["toposync", "local-first", "home automation", "first steps", "getting started", "Toposync"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,16 +8,19 @@ sidebar_position: 1
 
 # First steps {/* #first-steps */}
 
-Try one simple task. Have Toposync show a notification with a photo when someone walks into the garage. You need one camera, a view of the floor and the camera's local sign-in details.
+If you haven't opened the app yet, [install Toposync Desktop](../installation/desktop.mdx). On first launch, create your local account with a password different from your camera password. Choose what you want to do first.
 
-On first launch, create the account you'll use to manage Toposync. Keep its password separate from the one you use to connect the camera. Choose **Set up my first notification** on the home screen.
+- [Get a notification with a photo](#recommended-order) when someone enters an area.
+- [Draw a room](add-walls-and-areas.mdx#first-room) and view it in 3D without a camera.
 
-Toposync is still alpha software. Use contained networks, test devices, non-critical Home Assistant entities, and the safety guidance in the [Security Policy](https://github.com/toposync/toposync/blob/main/SECURITY.md) when evaluating the product.
+Use a private space where you have permission to test. Toposync is in alpha. Review [how to protect your data and devices](../introduction/alpha-testing.mdx#safe-testing-posture).
 
-## Recommended order {/* #recommended-order */}
+## Get a notification with a photo {/* #recommended-order */}
+
+Start with a fixed camera that shows the floor. Have the camera's local username and password ready. On the home screen, choose **Set up my first notification**.
 
 1. [Draw the area](create-your-first-composition.mdx). Use the empty floor plan that comes with Toposync. A rectangle named **Garage** is enough to start.
-2. [Add your camera](add-your-first-camera.mdx). Check that the picture changes as you move in front of it. Mark where the camera sits on the plan.
+2. [Add your camera](add-your-first-camera.mdx). Check the picture. If it is a still photo, move and take another photo. Mark where the camera sits on the plan.
 3. [Match the picture to the plan](../cameras/camera-mapping.mdx#first-area). Mark four places on the floor in both views. Check a fifth location in the preview.
 4. [Set up your first notification](first-notification.mdx). In **Automatic**, choose people in the Garage, prepare detection if needed and decide whether to save photos.
 5. [Test the notification](first-notification.mdx#test-the-notification). Walk through the area, open the notification and find the same photo again in the activity history.
@@ -26,7 +29,7 @@ Toposync is still alpha software. Use contained networks, test devices, non-crit
 
 Choose **Not now** to dismiss the guide. To reopen it, go to **Settings → Spaces**. If you see **Continue setup** on the home screen, you can also pick up there. Reuse the area or camera you saved earlier. If your activity is already saved, open it in **Automatic**.
 
-If you don't have a camera yet, [test with a sample video](test-without-real-camera.mdx). A still image can help you practise mapping. Use moving video to test someone crossing the boundary.
+For developers, the [sample video test](test-without-real-camera.mdx) requires additional tools. A still image lets you practise mapping but cannot verify a crossing.
 
 ## What to add later {/* #what-matters-first */}
 

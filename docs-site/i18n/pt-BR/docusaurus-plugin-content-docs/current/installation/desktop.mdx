@@ -1,29 +1,88 @@
 ---
 title: Toposync Desktop em teste
+description: "Instale no Windows, Mac ou Ubuntu. Confira o download, crie a conta local e abra o Toposync no navegador."
+sidebar_position: 1.5
+pagination_next: first-steps/index
 ---
 
-O piloto local usa o processador e uma conta pessoal em computador de usuário único. O Desktop 0.1.0 inclui o Toposync 0.11.0. Não inicia com o sistema nem instala o serviço de processamento remoto. O perfil começa vazio.
+O Toposync Desktop funciona em um computador pessoal de um único usuário. Você abre o programa pelo ícone e usa a interface no navegador. O processamento acontece no próprio computador. Para desenhar um cômodo, basta o Desktop. Para receber avisos de uma área, você também vai precisar de uma câmera de rede compatível.
 
-Os instaladores ainda são internos. Aguarde um convite com a versão verificada. Se o sistema bloquear a instalação, pare e informe a mensagem. Reserve 3 GB livres e mantenha as proteções ativas.
+## Antes de baixar {/* #download */}
 
-| Sistema | Instalação | Como reabrir |
-|---|---|---|
-| Windows 11 x64 | Abra `Toposync-Setup.exe` | Menu Iniciar ou ícone perto do relógio, inclusive na seta de ícones ocultos |
-| macOS Apple Silicon | Na pasta do arquivo, execute `sh Toposync-mac.sh` | Aplicativos da sua conta ou barra de menus |
-| Ubuntu Desktop 24.04 x64 | Na pasta do arquivo, execute `sh Toposync-linux.sh` | Menu de aplicativos, bandeja ou janela de controle |
+1. Confira se o computador está entre os sistemas testados. Escolha [Windows 11 x64](#windows), [Mac com chip Apple](#mac) ou [Ubuntu Desktop 24.04 x64](#ubuntu). Para outros sistemas, veja a [compatibilidade](architecture-support.mdx).
+2. Reserve 3 GB livres para instalar e espaço adicional para o detector e as fotos. A instalação e a preparação da detecção precisam de internet para baixar arquivos. Se já usa o Desktop, [faça uma cópia dos dados antes de atualizar](#atualizar-ou-remover).
+3. Abra a [versão publicada mais recente](https://github.com/toposync/toposync/releases/latest). Se você recebeu um número de versão, escolha essa versão na [lista de lançamentos](https://github.com/toposync/toposync/releases). Em **Assets**, baixe o instalador do seu sistema e `Toposync-Desktop-SHA256SUMS.txt` **na mesma página de versão**. Se faltar algum deles, aguarde a publicação terminar.
+
+### Como conferir o arquivo {/* #verify */}
+
+O comando de conferência do seu sistema mostra um código chamado SHA-256. Abra a lista baixada em um editor de texto e encontre a linha com o nome exato do instalador. Compare todos os 64 caracteres do código, ignorando a diferença entre maiúsculas e minúsculas. Se o navegador acrescentou um número ao nome, confira qual arquivo acabou de baixar antes de prosseguir.
+
+:::warning[Quando parar]
+Se os códigos forem diferentes ou o sistema bloquear a instalação, pare e guarde a mensagem. Estes instaladores piloto ainda não têm assinatura do editor nem notarização da Apple. Mantenha as proteções do computador ligadas.
+:::
+
+## Windows 11 x64 {/* #windows */}
+
+Em **Configurações → Sistema → Sobre**, procure um processador x64 em **Tipo de sistema**. Baixe `Toposync-Desktop.exe` e a [lista da mesma versão](#download).
+
+No Explorador de Arquivos, abra a pasta do download. Clique com o botão direito em um espaço vazio, escolha **Abrir no Terminal** e use uma aba do PowerShell. Cole o comando e pressione Enter.
+
+```powershell
+(Get-FileHash .\Toposync-Desktop.exe -Algorithm SHA256).Hash
+```
+
+[Confira o código](#verify). Se coincidir, clique duas vezes no instalador. Para [voltar ao aplicativo](#open), use o menu Iniciar ou o ícone perto do relógio, inclusive na seta de ícones ocultos.
+
+## Mac com chip Apple {/* #mac */}
+
+Em **Apple → Sobre Este Mac**, procure um chip Apple, como M1 ou M2. Para um Mac Intel, consulte a [compatibilidade](architecture-support.mdx). Salve `Toposync-Desktop-mac.sh` e a [lista da mesma versão](#download) em Downloads.
+
+Pressione Command + Espaço, procure **Terminal** e abra. Execute uma linha por vez.
+
+```sh
+cd ~/Downloads
+shasum -a 256 Toposync-Desktop-mac.sh
+```
+
+[Confira o código](#verify). Se coincidir, execute na mesma janela.
+
+```sh
+sh Toposync-Desktop-mac.sh
+```
+
+Para [voltar ao aplicativo](#open), use a pasta Aplicativos da sua conta ou o ícone na barra de menus.
+
+## Ubuntu Desktop 24.04 x64 {/* #ubuntu */}
+
+Confira a versão em **Configurações → Sistema → Sobre**. No Terminal, `uname -m` deve mostrar `x86_64`. Baixe `Toposync-Desktop-linux.sh` e a [lista da mesma versão](#download). Em Arquivos, abra a pasta do download, clique com o botão direito em um espaço vazio e escolha **Abrir no Terminal**.
+
+```sh
+sha256sum Toposync-Desktop-linux.sh
+```
+
+[Confira o código](#verify). Se coincidir, execute na mesma janela.
+
+```sh
+sh Toposync-Desktop-linux.sh
+```
+
+Para [voltar ao aplicativo](#open), use o menu de aplicativos, a bandeja ou a janela de controle.
+
+## Abra o Toposync {/* #open */}
+
+Aguarde a abertura do navegador. Se a janela não abrir ou a porta estiver ocupada, use **Abrir Toposync** no ícone do programa. Use o endereço que ele abrir. Se houver instalações locais diferentes, use perfis separados do navegador.
+
+No primeiro acesso, escolha o idioma e use **Criar minha conta**. Essa conta é local. Escolha uma senha diferente da senha da câmera. O perfil começa vazio, sem importar dados do Preview. Agora você pode [configurar um aviso com foto](../first-steps/index.mdx#recommended-order).
 
 ## Seu primeiro cômodo
 
-1. Crie sua conta local no navegador e [crie uma composição](../first-steps/create-your-first-composition.mdx).
-2. [Desenhe quatro paredes](../first-steps/add-walls-and-areas.mdx), salve e veja o cômodo em 3D.
-3. Feche a aba. Abra o Toposync pelo ícone e confira se o cômodo continua lá.
-4. Para parar o servidor, escolha **Encerrar Toposync**.
+Sem câmera, [desenhe um cômodo e veja em 3D](../first-steps/add-walls-and-areas.mdx#first-room). Salve, encerre o Desktop e reabra pelo ícone para conferir se o cômodo continua lá.
 
-Se a porta estiver ocupada, clique em **Abrir Toposync** para escolher outra. Use perfis separados do navegador para instalações locais diferentes. Para relatar dificuldades, revise **Copiar diagnóstico** e [descreva o problema](https://github.com/toposync/toposync/issues/new) sem senhas ou imagens pessoais.
+Fechar a aba mantém o programa funcionando. Para parar, escolha **Encerrar Toposync**. O Desktop não inicia com o sistema nem instala um serviço de processamento remoto. Se tiver dificuldades, veja [como resolver e relatar o problema](../troubleshooting/index.mdx#desktop).
 
 ## Atualizar ou remover
 
-Encerre o Desktop antes de executar o novo instalador. Para remover, use Aplicativos instalados no Windows ou execute `~/.local/opt/toposync-desktop/current/remove` no Mac ou Linux. As versões anteriores ocupam espaço até a remoção. Seus dados continuam em `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` ou `~/.local/share/toposync/desktop/data` (respeitando `XDG_DATA_HOME`).
+Encerre o Desktop e faça uma cópia privada da pasta de dados antes de executar o novo instalador. Para remover, use Aplicativos instalados no Windows ou execute `~/.local/opt/toposync-desktop/current/remove` no Mac ou Linux. As versões anteriores ocupam espaço até a remoção. Seus dados continuam em `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` ou `~/.local/share/toposync/desktop/data` (respeitando `XDG_DATA_HOME`).
 
 ## Toposync Preview
 

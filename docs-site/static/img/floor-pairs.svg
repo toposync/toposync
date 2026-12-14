@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 690 228" width="690" height="228">
+  <rect width="690" height="228" fill="#eef6f6" rx="14"/>
+  <path d="M345 16v196" stroke="#bdd3d5" stroke-width="2"/>
+  <g fill="#d1eae3" stroke="#357974" stroke-width="3" stroke-linejoin="round">
+    <path d="M108 37H235L306 190H37Z"/>
+    <path d="M401 37H634V190H401Z"/>
+  </g>
+  <g stroke="#8ebbb2" stroke-width="2" fill="none">
+    <path d="M171 37v153M84 89h175M517 37v153M401 113h233"/>
+  </g>
+  <g fill="#00675e">
+    <circle cx="108" cy="37" r="22"/><circle cx="401" cy="37" r="22"/>
+    <circle cx="235" cy="37" r="22"/><circle cx="634" cy="37" r="22"/>
+    <circle cx="306" cy="190" r="22"/><circle cx="634" cy="190" r="22"/>
+    <circle cx="37" cy="190" r="22"/><circle cx="401" cy="190" r="22"/>
+    <circle cx="171" cy="89" r="22" fill="#944117"/><circle cx="517" cy="113" r="22" fill="#944117"/>
+  </g>
+  <g fill="white" font-size="26" font-family="sans-serif" font-weight="bold" text-anchor="middle">
+    <text x="108" y="46">1</text><text x="401" y="46">1</text>
+    <text x="235" y="46">2</text><text x="634" y="46">2</text>
+    <text x="306" y="199">3</text><text x="634" y="199">3</text>
+    <text x="37" y="199">4</text><text x="401" y="199">4</text>
+    <text x="171" y="98">?</text><text x="517" y="122">?</text>
+  </g>
+</svg>

@@ -4,6 +4,8 @@ description: "Use Spatial Camera Mapping to align camera views, locations, and s
 keywords: ["toposync", "local-first", "Spatial Camera Mapping", "Spatial Home Automation", "cameras", "camera mapping", "spatial context"]
 image: /img/social-card.png
 sidebar_position: 3
+pagination_prev: first-steps/add-your-first-camera
+pagination_next: first-steps/first-notification
 ---
 
 # Camera mapping {/* #camera-mapping */}
@@ -21,7 +23,13 @@ Use the [camera you placed on the plan](../first-steps/add-your-first-camera.mdx
 
 Changing the angle or zoom of a fixed camera means you'll need a new picture and mapping. Even a completed panorama can show only the initial region. Check that the floor you want to observe is visible, especially near the bottom of the picture. Only the part in the current video can be observed at that moment.
 
+![Four numbered floor points in the camera view on the left match the same points on the plan on the right. A question mark shows another spot to check.](/img/floor-pairs.svg)
+
+Match each number in the picture on the left with the same number on the plan on the right. Use the spot marked **?** only to check the preview.
+
 ## When the camera moves by itself {/* #unexpected-movement */}
+
+**If the camera jerks, follows someone or changes direction on its own, stop the attempt.** Check whether another app or the camera itself is controlling movement before trying again.
 
 Before a motorized camera (PTZ) starts scanning, turn off **automatic tracking**, **patrol** and **automatic return** in the camera's own app. Only Toposync should move it during capture.
 

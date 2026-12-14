@@ -102,6 +102,13 @@ class AutomaticController:
                      "title": {"en": "Image budget per event (bytes)", "pt-BR": "Orçamento de imagens por evento (bytes)"}},
                     {"name": "retention_days", "type": "number",
                      "title": {"en": "Event and text retention (days)", "pt-BR": "Retenção de eventos e texto (dias)"}},
+                    {"name": "notice_priority", "type": "select",
+                     "title": {"en": "Notification priority", "pt-BR": "Prioridade do aviso"},
+                     "choices": [
+                         {"value": "high", "title": {"en": "High", "pt-BR": "Alta"}},
+                         {"value": "medium", "title": {"en": "Medium", "pt-BR": "Média"}},
+                         {"value": "low", "title": {"en": "Low", "pt-BR": "Baixa"}},
+                     ]},
                     {"name": "notice", "type": "select",
                      "title": {"en": "Local notice", "pt-BR": "Aviso local"},
                      "choices": [

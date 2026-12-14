@@ -48,13 +48,19 @@ def dependencies(history):
 
 
 @pytest.mark.parametrize("notice", ["simulated", "in_app", "none"])
-def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, notice):
+@pytest.mark.parametrize("priority", [None, "low", "high"])
+def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, notice, priority):
     from test_activity_media import media_store, image_bytes
     from toposync.runtime.pipelines.runtime import Artifact
     async def scenario():
         history = NotificationsRuntime(data_dir=tmp_path)
         history.activity_media = media_store(tmp_path)
-        sink = RecordOccurrenceRuntime(settings(captures_enabled=True, capture_rate=2, notice=notice), dependencies(history))
+        delivered = []
+        history.on_live_notification = delivered.append
+        config = settings(captures_enabled=True, capture_rate=2, notice=notice)
+        if priority:
+            config["notice_priority"] = priority
+        sink = RecordOccurrenceRuntime(config, dependencies(history))
         adapter = ActivityEvidenceRuntime()
         await sink.prepare(None)
         for index in range(8):
@@ -72,8 +78,13 @@ def test_optional_capture_records_selected_crops_without_more_notices(tmp_path, 
         notifications, _ = history.list_sync()
         assert len(notifications) == (0 if notice == "none" else 1)
         if notice == "in_app":
-            assert notifications[0]["payload"]["priority"] == "medium"
+            assert notifications[0]["payload"]["priority"] == (priority or "medium")
+            assert delivered == [notifications[0]["id"]]
+            rows, _ = history.occurrences.list(read_filter=lambda _: True)
+            assert rows[0]["in_app_notification_id"] == delivered[0]
             assert notifications[0]["payload"]["occurrence_id"] == identifier
+        else:
+            assert not delivered
         assert all(item['width'] == 16 and item['available'] for item in images)
         assert [item['observed_at'] for item in images] == [1, 1.5, 2, 2.5]
     asyncio.run(scenario())

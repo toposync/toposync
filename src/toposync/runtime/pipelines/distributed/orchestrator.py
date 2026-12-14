@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import json
 import logging
 import time
@@ -607,7 +608,7 @@ class PipelinesOrchestrator:
             services=base.services,
             files_dir=self._files_dir,
             pipeline_snapshot_store=getattr(base, "pipeline_snapshot_store", None),
-            notifications_upsert=self._notifications.upsert,
+            notifications_upsert=partial(self._notifications.upsert, live_pipeline=True),
             origin_inbox=origin_inbox,
             classifier_backend_factory=base.classifier_backend_factory,
             detector_backend_factory=base.detector_backend_factory,

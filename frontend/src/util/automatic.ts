@@ -120,12 +120,14 @@ export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targ
     scope.camera_ids = [camera.cameraId];
     scope.excluded_camera_ids = [];
   }
+  const supportsHigh = snapshot.catalog.some(item => item.id === "core.record"
+    && item.fields?.some(field => field.name === "notice_priority" && field.choices?.some(choice => choice.value === "high")));
   return {
     id: crypto.randomUUID().replace(/-/g, ""), revision: 1,
     name: suggestedActivityName(place, observation, locale),
     capability: observation.id, scope, requested: true,
     owner_id: "", condition: camera ? { categories: ["person"], schedule: null } : {},
-    consequence: { capability: "core.record", parameters: camera ? { notice: "in_app", captures_enabled: false } : {} },
+    consequence: { capability: "core.record", parameters: camera ? { notice: "in_app", captures_enabled: false, ...(supportsHigh && observation.id === "vision.presence" ? {notice_priority: "high"} : {}) } : {} },
     customizations: {}, consents: [],
   };
 }

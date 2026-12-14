@@ -53,6 +53,7 @@ class NotificationsRuntime:
         self.store = NotificationStore(data_dir / "notifications" / "notifications.sqlite3")
         self.occurrences = OccurrenceStore(self.store)
         self.broadcaster = EventBroadcaster()
+        self.on_live_notification: Callable[[str], None] | None = None
         self.invalidate_occurrence_runtime: Callable[[str], Awaitable[None]] | None = None
         self.invalidate_occurrence_derivatives: Callable[[str], Awaitable[None]] | None = None
         self.retention_error: str | None = None
@@ -103,21 +104,31 @@ class NotificationsRuntime:
             if isinstance(result, BaseException):
                 raise result
 
-    async def _publish_occurrence(self, identifier: str, *, now: float | None = None) -> None:
+    def _notify_local(self, record, operation: str) -> None:
+        if operation == "insert" and record.priority_bucket != "silent" and self.on_live_notification:
+            try:
+                self.on_live_notification(record.id)
+            except Exception:
+                logging.getLogger(__name__).exception("Local notification unavailable")
+
+    async def _publish_occurrence(self, identifier: str, *, live: bool = False, now: float | None = None) -> None:
         published = await asyncio.to_thread(self.occurrences.publish, identifier, now=now)
         if published is not None:
-            record, created = published
+            record, operation = published
+            if live:
+                self._notify_local(record, operation)
+            created = operation in {"insert", "archived"}
             self.broadcaster.publish({"op": "insert" if created else "update", "notification": _to_public(record)},
                 include_global=record.priority_bucket != "silent")
 
     async def record_occurrence(self, contribution: Contribution, *, retention_seconds: float,
-                                request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
+                                request_notice: bool = False, show_in_app: bool = False, notice_priority: str = "medium", now: float | None = None,
                                 return_change: bool = False, capture_requested: bool | None = None, admit_live_update: bool = False) -> dict | OccurrenceChange:
         change = await asyncio.to_thread(self.occurrences.record, contribution,
-            retention_seconds=retention_seconds, request_notice=request_notice, show_in_app=show_in_app, now=now,
+            retention_seconds=retention_seconds, request_notice=request_notice, show_in_app=show_in_app, notice_priority=notice_priority, now=now,
             admit_live_update=admit_live_update, capture_requested=capture_requested)
         if change.changed:
-            await self._publish_occurrence(change.document["id"], now=now)
+            await self._publish_occurrence(change.document["id"], now=now, live=show_in_app and not contribution.replay)
         if change.requested_delivery is not None:
             # This sink records a local simulation receipt; it has no external transport.
             await asyncio.to_thread(self.occurrences.finish_delivery, change.requested_delivery,
@@ -329,6 +340,7 @@ class NotificationsRuntime:
         payload: dict[str, Any] | None = None,
         dedupe_key: str | None = None,
         ephemeral_image: dict[str, Any] | None = None,
+        live_pipeline: bool = False,
     ) -> dict[str, Any]:
         rec, operation = await asyncio.to_thread(
             self.store.upsert_for_delivery,
@@ -339,6 +351,8 @@ class NotificationsRuntime:
             payload=payload,
             dedupe_key=dedupe_key,
         )
+        if live_pipeline:
+            self._notify_local(rec, operation)
         public = _to_public(rec)
         if operation in {"unchanged", "archived"}:
             return public

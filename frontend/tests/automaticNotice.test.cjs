@@ -1,0 +1,119 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const ts = require("typescript");
+const { chromium } = require("playwright");
+
+function source(fileName) {
+  return ts.transpileModule(fs.readFileSync(path.resolve(__dirname, "../src", fileName), "utf8"), {
+    fileName, compilerOptions: { jsx: ts.JsxEmit.React, esModuleInterop: true,
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+}
+
+test("a real notice stays discoverable after the two-minute hint", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.clock.install({time: new Date("2026-01-01T12:00:00Z")});
+  await page.clock.pauseAt(new Date("2026-01-01T12:00:05Z"));
+  await page.setContent('<div id="root"></div>');
+  for (const lib of ["react", "react-dom"]) {
+    await page.addScriptTag({path: path.join(path.dirname(require.resolve(lib)), "umd", lib + ".development.js")});
+  }
+  await page.evaluate(([activity, view]) => {
+    let record, calls = 0;
+    const modules = {
+      react: React, "@toposync/plugin-api": { resolveToposyncUrl: value => value },
+      "./api": { requestJson: async url => {
+        calls++;
+        const query = new URL(url, "http://localhost").searchParams;
+        if (query.get("objective_id") !== "garden" || query.get("in_app_only") !== "true") throw Error("scope");
+        const result = record && record.created_at >= Number(query.get("created_after")) ? [record] : [];
+        if (window.hold) await new Promise(resolve => { window.release = () => { window.hold = false; resolve(); }; });
+        return { occurrences: result };
+      }},
+      "../../util/api": { fetchAutomatic: async () => ({captured_at: 5000}) },
+      "../../util/i18n": {i18n: {useI18n: () => ({locale:"en", t: key => key})}},
+      "./ActivityView": {}, "./activityLabels": { activityDate: () => "", activityState: () => "" },
+    };
+    function load(code) {
+      const exports = {};
+      new Function("require", "exports", code)(name => modules[name], exports);
+      return exports;
+    }
+    modules["../../util/activity"] = load(activity);
+    const { AutomaticNotice } = load(view);
+    const root = ReactDOM.createRoot(document.querySelector("#root"));
+    window.begin = (key, active = true) => {
+      record = null;
+      calls = 0;
+      ReactDOM.flushSync(() => root.render(React.createElement(AutomaticNotice, {
+        key, startedAt: 1000, activity: {state: "active"}, intent: {id:"garden", requested:active},
+        place: "Garden", observing: true,
+      })));
+    };
+    window.count = () => calls;
+    window.signalActivity = () => window.dispatchEvent(new Event("toposync:activity-update"));
+    window.arrive = notify => {
+      record = { id: "a".repeat(64), objective_id:"garden", status:"CLOSE",
+        created_at: 1001, show_in_app:true, in_app_notification_id:"late" };
+      if (notify) { window.signalActivity(); window.signalActivity(); }
+    };
+  }, [source("util/activity.ts"), source("ui/notifications/AutomaticNotice.tsx")]);
+  const open = page.locator('[data-notification-id="late"]');
+  for (const [index, seconds] of [60,119,120,121,121,130,253,300,600].entries()) {
+    await page.evaluate(key => window.begin(key), index);
+    if (index === 4) {
+      await page.clock.runFor(112500);
+      await page.evaluate(() => window.signalActivity());
+    }
+    await page.clock.runFor(seconds * 1000 - (index === 4 ? 112500 : 0));
+    const before = await page.evaluate(() => window.count());
+    if (seconds === 600) assert.ok(before < 60);
+    await page.evaluate(signal => window.arrive(signal), seconds !== 300);
+    await page.clock.runFor(seconds === 300 ? 16000 : 500);
+    await open.waitFor({timeout: 2000});
+    assert.equal(await page.evaluate(() => window.count()), before + 1);
+    await page.clock.runFor(30000);
+    assert.equal(await page.evaluate(() => window.count()), before + 1);
+  }
+  await page.evaluate(() => {window.hold = true; window.begin("busy");});
+  await page.evaluate(() => {window.arrive(true); window.release();});
+  await page.clock.runFor(500);
+  await open.waitFor({timeout: 2000});
+  assert.equal(await page.evaluate(() => window.count()), 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const mode of ["hidden", "offline"]) {
+    await page.evaluate(mode => {
+      window.begin(mode);
+      if (mode === "hidden") {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else {
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+        window.dispatchEvent(new Event("offline"));
+      }
+      window.arrive(true);
+    }, mode);
+    await page.clock.runFor(300000);
+    assert.equal(await page.evaluate(() => window.count()), 1);
+    await page.evaluate(mode => {
+      delete document.hidden;
+      delete navigator.onLine;
+      if (mode === "hidden") document.dispatchEvent(new Event("visibilitychange"));
+      else window.dispatchEvent(new Event("online"));
+    }, mode);
+    await open.waitFor({timeout: 2000});
+    assert.equal(await page.evaluate(() => window.count()), 2);
+  }
+  await page.evaluate(() => {
+    window.begin("pause");
+    window.begin("pause", false);
+    window.arrive(true);
+  });
+  await page.clock.runFor(600000);
+  assert.equal(await page.evaluate(() => window.count()), 0);
+  assert.equal(await open.count(), 0);
+});

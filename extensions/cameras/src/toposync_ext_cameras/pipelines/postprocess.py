@@ -3862,16 +3862,7 @@ def _resize_packet_artifacts_opencv(
         [[scale_x, 0, (scale_x - 1) / 2], [0, scale_y, (scale_y - 1) / 2], [0, 0, 1]], new_width, new_height))
     metadata["resized_from"] = {"width": width, "height": height}
     metadata["resized_to"] = {"width": new_width, "height": new_height}
-    out = out.with_artifact(
-        Artifact(
-            name=artifact.name,
-            data=resized,
-            mime_type=artifact.mime_type,
-            metadata=metadata,
-        ),
-    )
-
-    return out
+    return out.with_artifact(replace(artifact, data=resized, metadata=metadata))
 
 
 def _support_radius_meters(point, anchor, bbox, project, *, image_error=0.0, ground_error=0.0):

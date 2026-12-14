@@ -19,6 +19,7 @@
 .firstStepsWelcome h1 { margin: 0; font-size: 1.6rem; line-height: 1.15; }
 .firstStepsWelcome p { margin: 12px 0; line-height: 1.5; }
 .firstStepsHint { font-size: .88rem; color: var(--muted); }
+.firstStepsHint a { display: block; width: fit-content; margin-top: 4px; color: var(--text); }
 .firstStepsBar.card {
   box-sizing: border-box;
   position: absolute;

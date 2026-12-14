@@ -58,7 +58,7 @@ function harness({ language = "en-US", stored, setup = true, storageBlocked = fa
     mounted = true;
     return result;
   }
-  return { i18n, translationsByLocale, document, storage, compositionDisplayName, render, async mount() {
+  return { documentationUrl: source("util/documentation.ts").documentationUrl, i18n, translationsByLocale, document, storage, compositionDisplayName, render, async mount() {
     render();
     await new Promise(setImmediate);
   } };
@@ -166,4 +166,16 @@ for (const setup of [true, false]) test(`language change preserves ${setup ? "se
   assert.equal(label("errorText"), setup ? "Passwords do not match" : "Check your username and password and try again.");
   assert.equal(find(input).props.value, "João");
   assert.equal(find(setup ? "setupPassword" : "loginPassword").props.value, "fixture-password");
+});
+
+test("first-use help follows the selected language and links only to the public guide", () => {
+  const { documentationUrl, i18n } = harness();
+  for (const [locale, prefix, label] of [["pt-BR", "/pt-BR", "Agora não"], ["en", "", "Not now"]]) {
+    i18n.setLocale(locale);
+    const { t } = i18n.useI18n();
+    const hint = t("core.ui.first_steps.room_hint", { dismiss: t("core.ui.first_steps.dismiss") });
+    assert.ok(hint.includes(label));
+    assert.equal(documentationUrl(i18n.getLocale(), "firstSteps"), `https://docs.toposync.com${prefix}/docs/first-steps/`);
+    assert.equal(documentationUrl(i18n.getLocale(), "installation"), `https://docs.toposync.com${prefix}/docs/installation/choose-your-installation/`);
+  }
 });

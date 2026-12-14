@@ -8,13 +8,23 @@ sidebar_position: 1
 
 # Troubleshooting {/* #troubleshooting */}
 
-Toposync is in **Alpha Early Access**. That means troubleshooting is part of the product work right now: there are many operating systems, cameras, protocols, Home Assistant setups, Docker hosts, GPUs, browsers, networks, and installation paths to validate.
+## On a personal computer {/* #desktop */}
 
-This page is the starting point. More focused troubleshooting docs will be added over time.
+| What happened | Where to start |
+| --- | --- |
+| Installation was blocked or the code differs | Stop and [check where the files came from](../installation/desktop.mdx#verify). Keep system protections enabled. |
+| I closed the tab or the port is busy | Select [Open Toposync](../installation/desktop.mdx#open) from the app icon. |
+| I can't find my camera | Check the network and access permission. [Search again or enter the camera address](../first-steps/add-your-first-camera.mdx#discovery-or-manual-setup). |
+| I see a still picture | With a direct connection, [take another photo](../first-steps/add-your-first-camera.mdx#first-validation). Automatic checks continuous video when it starts. |
+| The camera moves on its own | [Stop the panorama and check automatic movement](../cameras/camera-mapping.mdx#unexpected-movement). |
+| Detection isn't ready | [Check the consent prompt](../first-steps/first-notification.mdx#prepare-and-start), internet access and free space. Note any error message before retrying. |
+| I can't find the notification or photo | [Check history, the area and photo settings](../first-steps/first-notification.mdx#test-the-notification). |
+
+If you need help, include the version from **About**, your system, the step, how long you waited and the message you saw. Review **Copy diagnostics** in a local editor. Keep passwords, network addresses, personal paths, photos, floor plans and full diagnostics private.
 
 ## First checks {/* #first-checks */}
 
-Start with the basics:
+If you run a server, start with these checks.
 
 1. Confirm which installation path you are using: Python, Docker, Home Assistant OS add-on, or processing server.
 2. Confirm the Toposync process is running.

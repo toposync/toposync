@@ -1,6 +1,6 @@
 ---
 title: Primeiros passos
-description: "Marque uma área, conecte uma câmera e use o Automático para receber seu primeiro aviso com foto no Toposync."
+description: "Receba um aviso com foto ao entrar em uma área ou desenhe um cômodo em 3D sem câmera."
 keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "começando", "Toposync"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,16 +8,19 @@ sidebar_position: 1
 
 # Primeiros passos {/* #first-steps */}
 
-Experimente uma tarefa simples. Peça ao Toposync um aviso com foto quando alguém entrar na garagem. Para começar, escolha uma câmera que mostre o chão e tenha em mãos o usuário e a senha locais dela.
+Se ainda não abriu o aplicativo, [instale o Toposync Desktop](../installation/desktop.mdx). No primeiro acesso, crie sua conta local com uma senha diferente da senha da câmera. Escolha o que quer fazer primeiro.
 
-No primeiro acesso, crie a conta que você vai usar para administrar o Toposync. Escolha uma senha diferente da que usa para conectar a câmera. Na tela inicial, selecione **Configurar meu primeiro aviso**.
+- [Quero receber um aviso com foto](#recommended-order) quando alguém entrar em uma área.
+- [Quero desenhar um cômodo](add-walls-and-areas.mdx#first-room) e vê-lo em 3D, sem câmera.
 
-O Toposync ainda é um software alpha. Use redes contidas, dispositivos de teste, entidades não críticas do Home Assistant e as orientações de segurança em [Política de segurança](https://github.com/toposync/toposync/blob/main/SECURITY.md) ao avaliar o produto.
+Use um local privado autorizado. O Toposync está em teste. Confira os [cuidados com dados e dispositivos](../introduction/alpha-testing.mdx#safe-testing-posture).
 
-## Ordem recomendada {/* #recommended-order */}
+## Receba um aviso com foto {/* #recommended-order */}
+
+Comece com uma câmera fixa que mostre o chão. Tenha em mãos o usuário e a senha locais da câmera. Na tela inicial, escolha **Configurar meu primeiro aviso**.
 
 1. [Desenhe a área](create-your-first-composition.mdx). Use a planta vazia que já vem no Toposync. Um retângulo chamado **Garagem** basta para começar.
-2. [Adicione a câmera](add-your-first-camera.mdx). Confira se a imagem muda quando você passa na frente dela. Marque na planta onde a câmera está instalada.
+2. [Adicione a câmera](add-your-first-camera.mdx). Confira a imagem e, se for uma foto, tire outra após mudar de posição. Marque na planta onde a câmera está instalada.
 3. [Relacione a imagem com a planta](../cameras/camera-mapping.mdx#first-area). Marque quatro lugares do chão nas duas vistas. Confira um quinto lugar na prévia.
 4. [Configure o primeiro aviso](first-notification.mdx). No **Automático**, escolha detectar pessoas na Garagem, prepare a detecção se necessário e decida se quer guardar fotos.
 5. [Teste o aviso](first-notification.mdx#test-the-notification). Passe pela área, abra o aviso e encontre a mesma foto no histórico da atividade.
@@ -26,7 +29,7 @@ O Toposync ainda é um software alpha. Use redes contidas, dispositivos de teste
 
 Escolha **Agora não** para sair do guia. Para reabri-lo, entre em **Configurações → Espaços**. Se aparecer **Continuar configuração** na tela inicial, você também pode voltar por ali. Aproveite a área ou a câmera que já salvou. Se já salvou a atividade, abra a existente no **Automático**.
 
-Se ainda não tiver uma câmera, [teste com um vídeo de exemplo](test-without-real-camera.mdx). Uma imagem parada ajuda a praticar o mapeamento. Para testar uma passagem pelo limite da área, use um vídeo com movimento.
+Para desenvolvedores, o [teste com vídeo de exemplo](test-without-real-camera.mdx) exige ferramentas adicionais. Uma imagem parada permite praticar o mapeamento, mas não comprova uma passagem.
 
 ## O que acrescentar depois {/* #what-matters-first */}
 

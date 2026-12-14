@@ -1,0 +1,34 @@
+{
+  "sidebar.docsSidebar.category.Introduction": {
+    "message": "Introdução",
+    "description": "The label for category 'Introduction' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.Installation": {
+    "message": "Instalação",
+    "description": "The label for category 'Installation' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.First steps": {
+    "message": "Primeiros passos",
+    "description": "The label for category 'First steps' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.User guide": {
+    "message": "Guia de uso",
+    "description": "The label for category 'User guide' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.Home Assistant add-on": {
+    "message": "Complemento do Home Assistant",
+    "description": "The label for category 'Home Assistant add-on' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.Cameras": {
+    "message": "Câmeras",
+    "description": "The label for category 'Cameras' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.Developers": {
+    "message": "Desenvolvimento",
+    "description": "The label for category 'Developers' in sidebar 'docsSidebar'"
+  },
+  "sidebar.docsSidebar.category.Reference": {
+    "message": "Referência",
+    "description": "The label for category 'Reference' in sidebar 'docsSidebar'"
+  }
+}

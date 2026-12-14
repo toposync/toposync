@@ -1,27 +1,84 @@
 ---
 title: Toposync Desktop pilot
+description: "Install on Windows, Mac or Ubuntu. Verify the download, create a local account and open Toposync in your browser."
+sidebar_position: 1.5
+pagination_next: first-steps/index
 ---
 
-Desktop includes the matching Toposync release for local CPU use on a personal single-user computer. It starts with an empty profile, without automatic startup or a remote processing service.
+Toposync Desktop runs on a personal, single-user computer. You start the app from its icon and use it in your browser. Processing runs on your computer. Desktop alone is enough to draw a room. To get notifications for an area, you also need a compatible network camera.
 
-Download the installer and `Toposync-Desktop-SHA256SUMS.txt` from the same [GitHub Release](https://github.com/toposync/toposync/releases/latest). These pilot installers have no publisher signature or Apple notarization. Reserve 3 GB of free space. If your system blocks installation, stop and report the message. Keep system protections enabled.
+## Before downloading {/* #download */}
 
-| System | Install | Reopen |
-|---|---|---|
-| Windows 11 x64 | Open `Toposync-Desktop.exe` | Start menu or notification area, including hidden icons |
-| macOS Apple Silicon | Run `sh Toposync-Desktop-mac.sh` in the download folder | User Applications folder or menu bar |
-| Ubuntu Desktop 24.04 x64 | Run `sh Toposync-Desktop-linux.sh` in the download folder | Application menu, tray or control window |
+1. Check the tested systems. Choose [Windows 11 x64](#windows), [Mac with Apple silicon](#mac) or [Ubuntu Desktop 24.04 x64](#ubuntu). For other systems, check [compatibility](architecture-support.mdx).
+2. Allow 3 GB of free space for installation and extra space for the detector and photos. You need internet access to download the app and prepare detection. Already using Desktop? [Back up your data before updating](#update-or-remove).
+3. Open the [latest public release](https://github.com/toposync/toposync/releases/latest). If you were given a version number, select it from [all releases](https://github.com/toposync/toposync/releases). Under **Assets**, download the installer for your system and `Toposync-Desktop-SHA256SUMS.txt` **from the same release page**. If either file is missing, wait for publication to finish.
 
-Before installing, compare the result of `Get-FileHash .\Toposync-Desktop.exe` in PowerShell, `shasum -a 256 Toposync-Desktop-mac.sh` on Mac or `sha256sum Toposync-Desktop-linux.sh` on Ubuntu with the matching line in the checksum file. Stop if it differs. Back up existing data before updating. Desktop does not import the Preview profile.
+### Verify the file {/* #verify */}
+
+The check command for your system prints a code called SHA-256. Open the downloaded list in a text editor and find the line with the exact installer name. Compare all 64 characters of the code, ignoring letter case. If your browser added a number to the name, identify the file you just downloaded before continuing.
+
+:::warning[When to stop]
+If the codes differ or your system blocks installation, stop and note the message. These pilot installers have no publisher signature or Apple notarization. Keep your computer's protections enabled.
+:::
+
+## Windows 11 x64 {/* #windows */}
+
+In **Settings → System → About**, look for an x64 processor under **System type**. Download `Toposync-Desktop.exe` and the [list for the same release](#download).
+
+Open the download folder in File Explorer. Right-click an empty space, select **Open in Terminal** and use a PowerShell tab. Paste the command and press Enter.
+
+```powershell
+(Get-FileHash .\Toposync-Desktop.exe -Algorithm SHA256).Hash
+```
+
+[Verify the code](#verify). If it matches, double-click the installer. To [reopen the app](#open), use the Start menu or the icon by the clock, including hidden icons.
+
+## Mac with Apple silicon {/* #mac */}
+
+In **Apple → About This Mac**, look for an Apple chip such as M1 or M2. For an Intel Mac, check [compatibility](architecture-support.mdx). Save `Toposync-Desktop-mac.sh` and the [list for the same release](#download) in Downloads.
+
+Press Command + Space, search for **Terminal** and open it. Run one line at a time.
+
+```sh
+cd ~/Downloads
+shasum -a 256 Toposync-Desktop-mac.sh
+```
+
+[Verify the code](#verify). If it matches, run this in the same window.
+
+```sh
+sh Toposync-Desktop-mac.sh
+```
+
+To [reopen the app](#open), use your account’s Applications folder or the menu bar icon.
+
+## Ubuntu Desktop 24.04 x64 {/* #ubuntu */}
+
+Check your version in **Settings → System → About**. In Terminal, `uname -m` should print `x86_64`. Download `Toposync-Desktop-linux.sh` and the [list for the same release](#download). In Files, open the download folder, right-click an empty space and choose **Open in Terminal**.
+
+```sh
+sha256sum Toposync-Desktop-linux.sh
+```
+
+[Verify the code](#verify). If it matches, run this in the same window.
+
+```sh
+sh Toposync-Desktop-linux.sh
+```
+
+To [reopen the app](#open), use the application menu, tray or control window.
+
+## Open Toposync {/* #open */}
+
+Wait for your browser to open. If it doesn't open or the port is busy, select **Open Toposync** from the app icon. Use the address it opens. Use separate browser profiles for different local installations.
+
+On first launch, choose your language and select **Create my account**. This account is local. Choose a password different from your camera password. The profile starts empty, without importing Preview data. You can now [set up a notification with a photo](../first-steps/index.mdx#recommended-order).
 
 ## Your first room
 
-1. Set up a local account in the browser and [create a composition](../first-steps/create-your-first-composition.mdx).
-2. [Draw four walls](../first-steps/add-walls-and-areas.mdx), save and view your room in 3D.
-3. Close the tab. Reopen from the icon and check that your room is still there.
-4. Select **Quit Toposync** to stop the server.
+Without a camera, [draw a room and view it in 3D](../first-steps/add-walls-and-areas.mdx#first-room). Save, quit Desktop and reopen it from the icon to check that the room is still there.
 
-If the port is busy, select **Open Toposync** to choose another. Use separate browser profiles for different local installations. Preview **Copy diagnostics** and [report problems](https://github.com/toposync/toposync/issues/new) without passwords or personal images.
+Closing the tab leaves the program running. Select **Quit Toposync** to stop it. Desktop does not start automatically with your computer or install a remote processing service. If you get stuck, see [how to troubleshoot and report a problem](../troubleshooting/index.mdx#desktop).
 
 ## Notifications on this computer
 
@@ -33,7 +90,7 @@ The banner omits camera names and photos. Where supported, clicking it opens the
 
 ## Update or remove
 
-Quit before running the new installer. Remove through Installed Apps on Windows or run `~/.local/opt/toposync-desktop/current/remove` on Mac or Linux. Previous versions occupy space until removal. Data stays in `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` or `~/.local/share/toposync/desktop/data` (respecting `XDG_DATA_HOME`).
+Quit Desktop and make a private backup of the data folder before running the new installer. Remove through Installed Apps on Windows or run `~/.local/opt/toposync-desktop/current/remove` on Mac or Linux. Previous versions occupy space until removal. Data stays in `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` or `~/.local/share/toposync/desktop/data` (respecting `XDG_DATA_HOME`).
 
 ## Toposync Preview
 

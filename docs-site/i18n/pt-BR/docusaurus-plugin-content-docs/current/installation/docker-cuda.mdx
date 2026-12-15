@@ -19,7 +19,7 @@ Use este caminho quando quiser rodar o Toposync em container com aceleração NV
 A imagem CUDA padrão é:
 
 ```text
-ghcr.io/toposync/toposync:0.11.0-cuda
+ghcr.io/toposync/toposync:0.15.1-cuda
 ```
 
 Ela instala o bundle `toposync-vision-cuda` mais a extensão de streaming,
@@ -75,7 +75,7 @@ services:
 Na mesma pasta, salve imagem, porta e caminho absoluto em `.env`. Crie o diretório uma única vez; em uma instalação existente, use o caminho confirmado por `docker inspect`.
 
 ```dotenv title=".env"
-TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.11.0-cuda
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.15.1-cuda
 TOPOSYNC_PORT=8000
 TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```
@@ -180,7 +180,7 @@ docker compose --env-file .env up -d --no-deps toposync
 ```
 
 Para uma release fixa, defina `TOPOSYNC_IMAGE` no `.env`, por exemplo
-`ghcr.io/toposync/toposync:0.11.0-cuda`.
+`ghcr.io/toposync/toposync:0.15.1-cuda`.
 
 Compare `docker inspect` antes/depois, identidade da instância, login e dados. A renderização atual de Compose não prova a montagem anterior. Se o login falhar, confira o volume antes de redefinir senha. A tag publicada acima não comprova o runtime de um candidato local; veja [Variantes de runtime](runtime-variants.mdx).
 

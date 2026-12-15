@@ -1465,7 +1465,7 @@ toposync-ext-models==0.16.0 \
     --hash=sha256:eacea4055e19435bdcacc3bbef09fc83eec7062636fd04555a384e6ea2dd0aa2
     # via toposync
 toposync-ext-ptz-attention==0.16.0 \
-    --hash=sha256:c2879ef2276b00fedbcb94eebc33c1a2119c3ad6beba984b8e76321a072ab191
+    --hash=sha256:92911d5c6c232fb398211842079900f92a09de312efd831e07440830ecbd8b8a
     # via toposync
 toposync-ext-spatial-video==0.16.0 \
     --hash=sha256:d8eaa16547a0c858386a83a3081fb6784ec704bbc5652137093c9f1325e30077

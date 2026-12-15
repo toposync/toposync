@@ -1,37 +1,34 @@
 ---
-title: Crie sua primeira composição
+title: Crie seu primeiro espaço
 description: "Use a planta do Toposync para marcar uma primeira área e posicionar a câmera. Adicione uma imagem de referência ou paredes quando precisar."
-keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "composição", "planta baixa"]
+keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "espaço", "planta baixa"]
 image: /img/social-card.png
 sidebar_position: 2
 ---
 
-# Crie sua primeira composição {/* #create-your-first-composition */}
+# Crie seu primeiro espaço {/* #create-your-first-composition */}
 
-Uma **composição** é o mapa de um lugar. A planta, as câmeras e as áreas com nome ficam juntas nesse mapa. O nome da área ajuda você a reconhecer onde algo aconteceu ao abrir um aviso.
+Um **espaço** pode representar sua casa, um andar ou uma loja. Você desenha a planta e posiciona câmeras e dispositivos nesse espaço. Um **ambiente** combina uma área e suas paredes. Uma **área** delimita uma região da planta, como a entrada da garagem.
 
-Se quiser apenas criar um cômodo com paredes, [comece sem câmera](add-walls-and-areas.mdx#first-room).
+Em **Configurações → Espaços**, informe o **Nome do espaço** e escolha **Criar espaço**. O editor abre a planta desse espaço. Para continuar um desenho, abra o espaço que já existe.
 
 ## Desenhe uma área {/* #suggested-first-composition */}
 
-1. Abra o [guia do primeiro aviso](index.mdx#recommended-order). Em uma instalação nova, use a planta vazia **Térreo**. Se já tiver outras plantas, abra a que representa o lugar onde a câmera está instalada.
-2. Marque dois cantos opostos da parte do chão que deseja observar. Em uma garagem, ajuda saber onde o portão encontra o piso. Se a área já estiver desenhada, use **Escolha uma área**.
-3. Se aparecer **Concluir área**, selecione essa opção para abrir os detalhes. Dê o nome **Garagem** à área. Confira os limites e ajuste o contorno para deixar a calçada de fora se quiser avisos só do lado de dentro do portão.
-4. Escolha **Salvar área e conectar câmera**. [Adicione uma câmera](add-your-first-camera.mdx) e posicione perto do local real.
+1. Para incluir as paredes, escolha [Ambiente retangular](add-walls-and-areas.mdx#first-room). Se só quiser demarcar uma região, abra **Área** e escolha **Área retangular**.
+2. Marque dois cantos opostos. Para uma garagem, considere o encontro do portão com a entrada. Use o formato livre se precisar marcar mais cantos.
+3. Dê um nome à área, como **Garagem**, e confira se a calçada ficou fora do contorno. Aguarde a confirmação de salvamento.
 
-Fora do guia, abra o editor da planta e escolha **Área retangular** para desenhar o mesmo formato.
-
-A imagem da planta, as paredes e os objetos em 3D podem ficar para depois. Se a área tiver um formato irregular, veja outras formas de desenhar em [Paredes e áreas](add-walls-and-areas.mdx).
+A seguir, você pode [adicionar uma câmera](add-your-first-camera.mdx) ou [desenhar outras paredes e áreas](add-walls-and-areas.mdx).
 
 ## O que você pode adicionar {/* #what-you-can-add */}
 
-O produto padrão pode adicionar vários tipos de elemento a uma composição:
+O produto padrão pode adicionar vários tipos de elemento a um espaço:
 
 - **Imagens**: sobreposições de planta, referências de decalque, screenshots e guias visuais.
 - **Paredes**: segmentos simples de parede em 2D que ajudam a definir a estrutura.
 - **Áreas**: regiões nomeadas como entrada, piscina, garagem, sala, quintal, calçada ou portão.
 - **Modelos 3D**: objetos leves `GLB` ou `GLTF` posicionados na cena.
-- **Câmeras**: câmeras posicionadas que depois podem ser usadas com streams, snapshots e pipelines.
+- **Câmeras**: câmeras posicionadas que depois podem ser usadas com streams, snapshots e fluxos.
 - **Entidades do Home Assistant**: luzes, interruptores, sensores, covers e outras entidades quando o Home Assistant está conectado.
 
 Comece apenas com as camadas que ajudam você a entender o espaço.
@@ -67,6 +64,6 @@ Uma escala aproximada normalmente é suficiente para a primeira versão. Você p
 - Prefira áreas maiores e significativas no começo, em vez de muitas áreas pequenas.
 - Mantenha imagens de decalque privadas e não as commite no repositório.
 - Se usar um screenshot de outra plataforma, trate como uma referência local para a sua própria configuração.
-- Revise a composição depois de adicionar a primeira câmera, porque a visão da câmera costuma mostrar quais áreas importam.
+- Revise o espaço depois de adicionar a primeira câmera, porque a visão da câmera costuma mostrar quais áreas importam.
 
 Continue em [Adicione sua primeira câmera](add-your-first-camera.mdx).

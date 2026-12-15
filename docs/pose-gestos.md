@@ -4,10 +4,10 @@ Recurso experimental, composto por operadores de visão e câmera. Estimativas n
 
 ## Configuração inicial
 
-Para começar com pose e gestos de imagem, crie um fluxo desativado e escolha
+Para começar com pose e gestos de imagem, abra **Fluxos e detecções**, crie um fluxo desativado e escolha
 **Adicionar nó → Observar pose e gestos**. O preset consulta os modelos instalados
 no servidor selecionado e prepara câmera, detecção contínua, pose, acompanhamento,
-gestos e notificação textual. Escolha a câmera na primeira etapa ou abra **Observar pose e gestos** nas propriedades de um elemento de câmera para criar o fluxo já vinculado. A prévia de imagem e o registro das coordenadas têm controles separados na etapa de notificação.
+gestos e notificação textual. Escolha a câmera na primeira etapa. A prévia de imagem e o registro das coordenadas têm controles separados na etapa de notificação.
 Se faltar detector compatível ou pose, o rascunho permanece intacto e o editor
 oferece preparar os modelos. Também é possível partir somente de uma etapa de câmera.
 Para uma vista calibrada, selecione **Incluir e registrar corpo, pés e alvos apontados no mapa calibrado** antes de aplicar o preset. Ele usa MediaPipe Pose 33, vincula o estimador à composição e acrescenta hipóteses de pé oculto. A seleção de alvo usa o braço de um único gesto de apontar confirmado. O raio precisa intersectar a mesma entidade durante 0,3 segundo. Uma mudança de episódio, vista ou revisão do mapa reinicia essa confirmação. O mesmo ocorre se faltar a evidência de captura, se a imagem vencer ou se o intervalo sem receber quadros da pessoa ultrapassar a idade máxima configurada. Sem a calibração correspondente, os componentes espaciais informam o motivo da indisponibilidade. As filas após o rastreador conservam a última atualização de cada pessoa.
@@ -42,7 +42,9 @@ RTMPose-M Halpe26 não fornece profundidade nem landmarks 3D relativos. Portanto
 
 ## Calibração e grandezas distintas
 
-Vincule a câmera a um elemento da composição. Nas propriedades do elemento, abra **Calibrar chão e geometria métrica**. O rascunho fica disponível ao reabrir o editor. Ativar uma vista atualiza sua entrada em `metric_calibrations` e preserva as outras vistas publicadas. O mapeamento do chão e a geometria métrica têm estados separados. Uma transformação plana pronta não implica extrínsecos de câmera nem altura de ombro conhecida.
+Posicione a câmera no espaço e mantenha esse espaço ativo. No editor de **Fluxos e detecções**, abra **Adicionar nó → Observar pose e gestos** e marque a opção de incluir o corpo, os pés e os alvos no mapa. Confira o espaço, escolha a câmera na planta e abra **Geometria métrica**. Se a câmera aparece várias vezes, escolha a instância a calibrar. É preciso ter permissão para editar o espaço.
+
+Fechar a janela preserva o rascunho e devolve o foco à receita. A geometria fica no elemento do espaço, independentemente de salvar ou ativar o fluxo. Ativar uma vista atualiza sua entrada em `metric_calibrations` e preserva as outras vistas publicadas. Se houver referências antigas, a ação **Manter referências métricas separadas** permite copiá-las explicitamente. A calibração pela imagem e a geometria métrica têm estados separados. Uma transformação plana pronta não implica extrínsecos de câmera nem altura de ombro conhecida.
 
 Informe parâmetros medidos da lente da fonte e resolução correspondentes. Os valores `fx/cx` são divididos por largura menos um; `fy/cy`, por altura menos um. Coeficientes de distorção são adimensionais e devem ser preenchidos, inclusive zeros medidos. Identidade permite o mapeamento plano legado, mas não fornece intrínsecos métricos. Dimensões sugeridas pela configuração da fonte não comprovam a resolução de uma calibração medida.
 

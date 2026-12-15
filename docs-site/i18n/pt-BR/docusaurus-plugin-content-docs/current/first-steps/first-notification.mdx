@@ -1,49 +1,36 @@
 ---
 title: Seu primeiro aviso
-description: "Use o Automático para detectar pessoas em uma área, receber um aviso no Toposync e reencontrar a imagem salva."
+description: "Escolha uma receita de detecção, revise e ative seu fluxo e confira o aviso no histórico."
 sidebar_position: 2.4
 pagination_prev: cameras/camera-mapping
 ---
 
 # Seu primeiro aviso {/* #first-notification */}
 
-Imagine que você quer saber quando alguém entra na **Garagem**. No Toposync, uma **atividade** define o que observar, onde e quando. O **Automático** continua executando a atividade com a página fechada, desde que o Toposync esteja funcionando e a câmera esteja conectada.
-
-Comece com uma [câmera mapeada na Garagem](../cameras/camera-mapping.mdx#first-area). Mantenha a área à vista. O detector analisa a imagem inteira da câmera. O contorno que você desenhou define quais presenças geram aviso.
-
-O aviso fica na conta do Toposync. Se o menu do Desktop oferecer **Configurar avisos**, você também pode ativar avisos do sistema. O teste desse menu verifica a entrega ao sistema. Para verificar a câmera, faça uma passagem real.
+Em **Configurações → Câmeras**, selecione a [câmera que você testou](add-your-first-camera.mdx#first-validation) e abra **Fluxos e detecções**. Cadastrar uma câmera não inicia uma detecção. Um fluxo define o que observar e qual resultado guardar.
 
 ## Escolha o que guardar {/* #choose-what-to-save */}
 
-1. Continue da área mapeada para o **Automático**. Se começar em **Configurações → Automático**, escolha **Adicionar atividade**. Se já tiver salvo a atividade, abra a existente para editar.
-2. Confira se a atividade procura pessoas na **Garagem** com a câmera que você testou. Se estiver selecionada a imagem inteira da câmera, troque o local pela área da planta. Para o primeiro teste, deixe a observação funcionar sempre que a atividade estiver ligada.
-3. O guia já seleciona **Mostrar nas notificações do Toposync**. Confira esse destino se usou **Adicionar atividade**. O aviso fica dentro do Toposync. Nenhuma mensagem vai para o celular. **Somente registrar** deixa o evento fora da lista de notificações.
-4. Para receber uma foto, escolha **Guardar imagens deste aviso**. Com os ajustes iniciais, o Toposync guarda recortes da pessoa neste computador por até 24 horas. Se o evento expirar antes, as imagens também expiram. Para dispensar as fotos no guia, escolha **Receber apenas texto**.
-5. Selecione **Revisar atividade**. Confira a área, a câmera, o horário, o destino do aviso e por quanto tempo as imagens ficarão guardadas.
+1. Para um teste sem mapeamento, escolha **Detecção simples de pessoas**. Essa receita considera todo o vídeo. Para reunir pessoas e pets próximos, use **Pessoas e pets por proximidade** e selecione o [espaço calibrado](../cameras/camera-mapping.mdx#first-area). Para limitar a observação à garagem, escolha a área **Garagem**.
+2. Confira o nome do fluxo e a fonte. Revise se a saída registra imagem no histórico e qual é a prioridade do aviso. Escolha um local onde você tenha permissão para guardar imagens.
+3. Se a receita pedir um modelo de detecção, confira o servidor, os termos e o tamanho antes de autorizar o download. Aguarde o preparo do modelo.
 
-## Prepare a detecção e comece {/* #prepare-and-start */}
+## Ative o fluxo {/* #prepare-and-start */}
 
-O Toposync escolhe um detector para encontrar pessoas na imagem. Se ele já estiver disponível, pule o download. Se a revisão pedir para prepará-lo localmente, escolha **Preparar detecção neste computador**. Confira o tamanho do arquivo, os termos de uso e o destino. Autorize o download se concordar, mantenha o Toposync ligado e aguarde a confirmação na revisão da atividade.
-
-Escolha **Salvar e começar a observar**. Se o Automático estava pausado, confira quais outras atividades voltariam a funcionar antes de concordar. Para adiar a instalação ou o início, escolha **Salvar para depois**. Quando quiser continuar, volte à atividade salva no **Automático**.
+Crie o fluxo. Ele começa desativado. Na revisão, confira a câmera e o resultado esperado. Escolha **Ativar fluxo** para começar. Se precisar corrigir uma configuração, abra **Editar fluxo** e tente ativar o mesmo fluxo novamente.
 
 ## Teste o aviso {/* #test-the-notification */}
 
-1. Aguarde a atividade receber imagens da câmera. Passe primeiro por fora da área marcada, ainda à vista da câmera. Confira se a atividade permanece sem avisos.
-2. Entre na Garagem e fique ali por alguns segundos. Na atividade, escolha **Abrir aviso**. Esse caminho funciona mesmo que o filtro de prioridade esconda o aviso na lista principal.
-3. Confira o lugar e o horário. Se escolheu guardar fotos, aguarde a imagem ser salva e confirme que é a passagem certa.
-4. Saia da área. Depois que o evento terminar, volte à atividade e escolha **Ver avisos de Garagem**. Procure o mesmo horário e reabra o evento enquanto ele ainda estiver disponível.
-5. Para conferir mais tarde, pause a atividade, encerre o Desktop e abra de novo. Antes de a imagem expirar, volte ao histórico da atividade e compare o horário e a foto. Se o aviso ainda não apareceu na tela inicial, consulte o histórico mesmo assim.
+1. Aguarde o fluxo receber imagens. Para testar um limite, passe primeiro fora da área marcada, ainda no campo de visão da câmera, e confira se o fluxo permanece em silêncio.
+2. Entre na área e permaneça visível por alguns segundos. Escolha **Ver detecções** no fluxo e abra o aviso correspondente.
+3. Confira a hora, o local e a foto, quando houver. Saia da área e procure a mesma ocorrência no histórico antes de expirar.
+4. Para interromper novas detecções, pause o fluxo em **Fluxos e detecções**. O histórico continua sujeito aos prazos de retenção.
 
-Para testar outra passagem, saia da área, aguarde o fim do evento anterior e escolha **Testar o aviso de Garagem** quando aparecer essa opção.
-
-Use **Pausar atividade** para interromper os novos avisos dessa atividade. As imagens anteriores mantêm o prazo original. **Retomar atividade** volta a observar quando o Automático está ligado.
+O teste de avisos do Desktop verifica a entrega pelo sistema operacional. Para validar a câmera, faça o teste acima com o Toposync em execução.
 
 ## Se algo estiver faltando {/* #if-something-is-missing */}
 
-| O que você vê | O que conferir |
-| --- | --- |
-| Extensão indisponível | [Verifique as extensões no Automático](../user-guide/interface-overview.mdx#automatic-extension-check) antes de criar outra atividade. |
-| Aguardando imagem | [Confira o vídeo ao vivo](add-your-first-camera.mdx#first-validation) da câmera usada pela atividade. Veja se o Automático e a atividade estão ligados. |
-| Nenhum aviso ou aviso de alguém na calçada | Confira se a detecção está pronta e se a atividade usa a área certa. [Teste outro ponto no piso](../cameras/camera-mapping.mdx#first-area), principalmente perto do limite da área. |
-| Aviso sem foto | Confira se a opção de guardar imagens estava ligada antes do evento. Se a foto ainda estiver sendo salva, aguarde. Se a gravação falhar, o aviso continua disponível. Confira o espaço livre e as permissões da pasta de dados antes de testar de novo. Se já expirou, confira o prazo e faça uma nova passagem. |
+- **Sem imagem** · Confira a [transmissão](../cameras/live-viewing.mdx) e a fonte selecionada no fluxo.
+- **Sem aviso** · Confira a execução, o modelo de detecção, as permissões e os filtros de prioridade da lista. Se a ocorrência aparecer do lado errado do portão, [confira a calibração](../cameras/camera-mapping.mdx#first-area).
+- **Sem foto** · Revise a saída do fluxo, o prazo das imagens e o espaço disponível no disco. Uma ocorrência pode continuar no histórico depois que a foto expirar.
+- **Após uma atualização** · As atividades do Automático estão suspensas. Veja [como retomar os avisos usando fluxos](../user-guide/interface-overview.mdx#automatic-extension-check).

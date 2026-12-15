@@ -10,13 +10,13 @@ sidebar_position: 4
 
 Toposync usa linguagem espacial para descrever a categoria de produto que está construindo. Esses termos ajudam a explicar o produto, mas não substituem labels técnicos precisos.
 
-Continue usando termos técnicos quando eles importam: RTSP, ONVIF, PTZ, pipelines, processing servers, áreas, mapeamento de câmera, entidades do Home Assistant e ONNX continuam significando seus recursos operacionais concretos.
+Continue usando termos técnicos quando eles importam: RTSP, ONVIF, PTZ, fluxos, processing servers, áreas, mapeamento de câmera, entidades do Home Assistant e ONNX continuam significando seus recursos operacionais concretos.
 
 ## Spatial Home Automation {/* #spatial-home-automation */}
 
 **Spatial Home Automation** é a categoria principal. Significa automação residencial organizada ao redor de espaços mapeados, não apenas listas de dispositivos, feeds de câmera e automações isoladas.
 
-No Toposync, cômodo, área, câmera, dispositivo, evento e automação podem compartilhar a mesma composição. Isso dá ao sistema contexto físico para decisões e visualização.
+No Toposync, cômodo, área, câmera, dispositivo, evento e automação podem compartilhar o mesmo espaço. Isso dá ao sistema contexto físico para decisões e visualização.
 
 Exemplo:
 
@@ -27,7 +27,7 @@ Exemplo:
 
 ## Spatial Intelligence {/* #spatial-intelligence */}
 
-**Spatial Intelligence** é a camada local mais ampla de interpretação. Ela combina entrada de câmera, áreas mapeadas, dispositivos, pipelines, eventos e histórico.
+**Spatial Intelligence** é a camada local mais ampla de interpretação. Ela combina entrada de câmera, áreas mapeadas, dispositivos, fluxos, eventos e histórico.
 
 Não é um único modelo nem um único provedor. É a direção de produto em que o Toposync usa dados locais e processamento local para entender o que aconteceu, onde aconteceu e qual contexto importa.
 
@@ -40,7 +40,7 @@ Exemplos:
 
 ## Spatial Camera Mapping {/* #spatial-camera-mapping */}
 
-**Spatial Camera Mapping** conecta uma imagem de câmera a posições e áreas reais dentro da composição.
+**Spatial Camera Mapping** conecta uma imagem de câmera a posições e áreas reais dentro do espaço.
 
 Ele inclui posicionamento de câmera, calibração por snapshot, mapeamento de cantos, pontos de refinamento, vistas sensíveis a PTZ e recursos futuros de projeção. Ele permite que o Toposync entenda como pontos da imagem se relacionam com a casa mapeada.
 
@@ -60,7 +60,7 @@ Uma detecção comum pode dizer que uma pessoa, pet, veículo ou objeto foi dete
 - imagem ou recorte relacionado;
 - saída para Home Assistant ou contexto de notificação relacionado.
 
-Pipelines são o principal caminho para o Toposync criar **Spatial Events**. Veja [Crie seus primeiros pipelines](../first-steps/first-pipelines.mdx) e [Pipelines](../developers/pipelines.mdx).
+Fluxos são o principal caminho para o Toposync criar **Spatial Events**. Veja [Crie seus primeiros fluxos](../first-steps/first-pipelines.mdx) e [Fluxos](../developers/pipelines.mdx).
 
 ## Spatial Awareness {/* #spatial-awareness */}
 
@@ -74,7 +74,7 @@ Exemplos:
 - movimento em uma área restrita;
 - luzes ou controles relacionados exibidos ao visualizar uma área.
 
-**Spatial Awareness** depende de bom mapeamento, áreas úteis e pipelines que preservam contexto de evento.
+**Spatial Awareness** depende de bom mapeamento, áreas úteis e fluxos que preservam contexto de evento.
 
 ## Regra prática {/* #practical-rule */}
 
@@ -85,4 +85,4 @@ Por exemplo:
 - diga **Spatial Camera Mapping** ao explicar por que calibração de câmera importa;
 - diga `RTSP`, `ONVIF`, `PTZ` e credenciais de câmera ao configurar uma câmera;
 - diga **Spatial Events** ao explicar o valor dos eventos;
-- diga `payload.subject`, `lifecycle` e ids de operadores ao documentar contratos de pipeline.
+- diga `payload.subject`, `lifecycle` e ids de operadores ao documentar contratos de fluxo.

@@ -1,6 +1,6 @@
 ---
 title: Adicione paredes e áreas
-description: "Adicione paredes e áreas à primeira composição Toposync para criar contexto espacial útil para câmeras e automações."
+description: "Adicione paredes e áreas ao primeiro espaço Toposync para criar contexto espacial útil para câmeras e automações."
 keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "paredes", "áreas"]
 image: /img/social-card.png
 sidebar_position: 3
@@ -8,18 +8,18 @@ sidebar_position: 3
 
 # Adicione paredes e áreas {/* #add-walls-and-areas */}
 
-## Seu primeiro cômodo sem câmera {/* #first-room */}
+## Seu primeiro ambiente sem câmera {/* #first-room */}
 
-1. Se o guia de avisos estiver aberto, escolha **Agora não**. Se aparecer **Criar meu primeiro cômodo**, use esse atalho para entrar no editor com a ferramenta selecionada. Caso contrário, escolha **Editar**.
-2. Selecione **Ambiente retangular** e marque dois cantos opostos. A ferramenta cria o piso e as quatro paredes. **Área retangular** marca só o chão, por exemplo, para observar a entrada de uma garagem.
-3. Salve a composição, abra a visão **3D** e confira se as quatro paredes aparecem onde esperava.
-4. No Desktop, use **Encerrar Toposync** no ícone e [abra novamente](../installation/desktop.mdx#open). Confira se o mesmo cômodo continua lá.
+1. [Crie um espaço](create-your-first-composition.mdx) ou abra um que já existe e escolha **Editar**.
+2. Selecione **Ambiente retangular** e marque dois cantos opostos. A ferramenta cria o piso e as quatro paredes. Em **Área**, selecione o formato retangular ou livre para marcar só o piso.
+3. Aguarde o salvamento, abra a visão **3D** e confira as quatro paredes.
+4. No Desktop, use **Encerrar Toposync** no ícone e [abra novamente](../installation/desktop.mdx#open). Confira se o mesmo ambiente continua lá.
 
-Quando tiver uma câmera, volte ao [guia do primeiro aviso](index.mdx#start-small) e aproveite a área que desenhou.
+Quando tiver uma câmera, [adicione-a ao espaço](add-your-first-camera.mdx) e aproveite a área que desenhou.
 
 ## Outras formas de desenhar
 
-Paredes e áreas tornam a composição útil. Paredes ajudam o espaço a parecer um lugar real. Áreas dão nome às partes da casa onde eventos, câmeras e automações acontecem.
+Paredes e áreas tornam o espaço útil. Paredes ajudam o espaço a parecer um lugar real. Áreas dão nome às partes da casa onde eventos, câmeras e automações acontecem.
 
 Você não precisa desenhar uma planta arquitetônica perfeita. Comece com a estrutura que ajuda o Toposync a entender onde as coisas estão.
 
@@ -40,13 +40,13 @@ Use a ferramenta mais simples que representa bem o espaço.
 
 ## Marque as passagens permitidas {/* #mark-permitted-crossings */}
 
-Use **Parede** para desenhar o muro da frente. Abra as propriedades e dê um nome ao muro. Desenhe uma **Porta** ou um **Portão** na própria parede para indicar a largura da passagem permitida. Janelas e aberturas genéricas continuam monitoradas. No editor da parede, você pode converter uma abertura existente em portão.
+Use **Parede** para desenhar o muro da frente. Abra as propriedades e dê um nome ao muro. Desenhe uma **Porta** ou um **Portão** na própria parede para indicar a largura da passagem permitida. Janelas e aberturas genéricas não contam como passagens permitidas. No editor da parede, você pode converter uma abertura existente em portão.
 
-Escolha **Limite virtual** para marcar uma divisa no chão, por exemplo na entrada da garagem. Clique em dois ou mais pontos e pressione Enter. O traçado fica visível no editor. Para reservar um muro ou limite a um fluxo manual, desmarque **Incluir no monitoramento automático de cruzamentos**.
+Escolha **Limite virtual** para marcar uma divisa no chão, por exemplo na entrada da garagem. Clique em dois ou mais pontos e pressione Enter. O traçado fica visível no editor.
 
-Selecione o elemento para ver a faixa de precisão do desenho. O padrão é ±0,25 m.A faixa representa a precisão com que você marcou a posição. Você pode ajustar a margem independentemente da largura do portão. Apague o valor de uma parede ou de um limite virtual para restaurar o padrão. Uma abertura com o campo vazio herda a margem da parede. Digite a posição e a largura do portão em metros e pressione Enter ou avance ao próximo campo para aplicar a medida.
+Selecione o elemento para ver a faixa de precisão do desenho. O padrão é ±0,25 m. A faixa representa a precisão com que você marcou a posição. Você pode ajustar a margem independentemente da largura do portão. Apague o valor de uma parede ou de um limite virtual para restaurar o padrão. Uma abertura com o campo vazio herda a margem da parede. Digite a posição e a largura do portão em metros e pressione Enter ou avance ao próximo campo para aplicar a medida.
 
-[Confira a proteção no Automático](../user-guide/interface-overview.mdx#automatic-crossing-protection)
+[Configure um fluxo de cruzamento](../user-guide/interface-overview.mdx#automatic-crossing-protection)
 
 ## Áreas são importantes {/* #areas-are-important */}
 
@@ -82,6 +82,6 @@ Escolha nomes que façam sentido em eventos e notificações:
 - `Sala`
 - `Cozinha`
 
-Nomes curtos e estáveis são mais fáceis de usar em pipelines.
+Nomes curtos e estáveis são mais fáceis de usar em fluxos.
 
 Próximo: [Adicione um modelo 3D](add-a-3d-model.mdx), ou pule para [Adicione sua primeira câmera](add-your-first-camera.mdx).

@@ -1,6 +1,6 @@
 ---
 title: First steps
-description: "Get a notification with a photo when someone enters an area or draw a room in 3D without a camera."
+description: "Create a space, then choose whether to draw the floor plan, add a camera or set up a notification."
 keywords: ["toposync", "local-first", "home automation", "first steps", "getting started", "Toposync"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,29 +8,23 @@ sidebar_position: 1
 
 # First steps {/* #first-steps */}
 
-If you haven't opened the app yet, [install Toposync Desktop](../installation/desktop.mdx). On first launch, create your local account with a password different from your camera password. Choose what you want to do first.
+After [installing Toposync Desktop](../installation/desktop.mdx), create your local account. Use a different password from your camera password.
 
-- [Get a notification with a photo](#recommended-order) when someone enters an area.
-- [Draw a room](add-walls-and-areas.mdx#first-room) and view it in 3D without a camera.
+## Create your first space {/* #recommended-order */}
 
-Use a private space where you have permission to test. Toposync is in alpha. Review [how to protect your data and devices](../introduction/alpha-testing.mdx#safe-testing-posture).
+In **Settings → Spaces**, enter a **Space name**, such as **Home**, and select **Create space**. The editor opens with a blank floor plan. You can stop here and come back later, even if you haven't drawn anything yet.
 
-## Get a notification with a photo {/* #recommended-order */}
+A [space](create-your-first-composition.mdx) holds your floor plan, rooms, areas and devices. If you already have a space, open it in **Spaces** to continue.
 
-Start with a fixed camera that shows the floor. Have the camera's local username and password ready. On the home screen, choose **Set up my first notification**.
+## Choose what to do next {/* #start-small */}
 
-1. [Draw the area](create-your-first-composition.mdx). Use the empty floor plan that comes with Toposync. A rectangle named **Garage** is enough to start.
-2. [Add your camera](add-your-first-camera.mdx). Check the picture. If it is a still photo, move and take another photo. Mark where the camera sits on the plan.
-3. [Match the picture to the plan](../cameras/camera-mapping.mdx#first-area). Mark four places on the floor in both views. Check a fifth location in the preview.
-4. [Set up your first notification](first-notification.mdx). In **Automatic**, choose people in the Garage, prepare detection if needed and decide whether to save photos.
-5. [Test the notification](first-notification.mdx#test-the-notification). Walk through the area, open the notification and find the same photo again in the activity history.
+- **Draw** · [Create a room](add-walls-and-areas.mdx#first-room) with a floor and walls in one step. Use **Area** to mark a region without walls.
+- **Watch video** · Select **Camera** in the editor or [add a camera](add-your-first-camera.mdx) in **Settings → Cameras**. Check the live picture.
+- **Try detection** · Open **Flows and detections** on the camera and choose **Simple people detection**. This test uses the entire video and needs no mapping.
+- **Get a notification for an area** · [Calibrate the camera](../cameras/camera-mapping.mdx#first-area), [create and activate a flow](first-notification.mdx), then [test the notification](first-notification.mdx#test-the-notification).
 
-## Not now? {/* #start-small */}
-
-Choose **Not now** to dismiss the guide. To reopen it, go to **Settings → Spaces**. If you see **Continue setup** on the home screen, you can also pick up there. Reuse the area or camera you saved earlier. If your activity is already saved, open it in **Automatic**.
-
-For developers, the [sample video test](test-without-real-camera.mdx) requires additional tools. A still image lets you practise mapping but cannot verify a crossing.
+Use a private location where you have permission to test. See [how to protect your data and devices](../introduction/alpha-testing.mdx#safe-testing-posture). For developers, the [sample video test](test-without-real-camera.mdx) requires additional tools.
 
 ## What to add later {/* #what-matters-first */}
 
-Once the notification works, you can [add walls and areas](add-walls-and-areas.mdx), [place a 3D model](add-a-3d-model.mdx) or [connect Home Assistant](connect-home-assistant.mdx). For custom actions, explore [your first pipelines](first-pipelines.mdx) and [next steps](next-steps.mdx).
+You can [add a 3D model](add-a-3d-model.mdx), [connect Home Assistant](connect-home-assistant.mdx), [customize your flows](first-pipelines.mdx) or explore [next steps](next-steps.mdx).

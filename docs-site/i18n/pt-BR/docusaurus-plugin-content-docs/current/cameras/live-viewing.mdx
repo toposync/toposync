@@ -9,30 +9,24 @@ sidebar_position: 2.5
 # Transmissões ao vivo {/* #live-viewing */}
 
 Transmissões ao vivo são a forma normal de ver fontes de câmera e saídas
-renderizadas de pipelines no Toposync.
+renderizadas de fluxos no Toposync.
 
 Para fontes de câmera, o fluxo esperado é simples: habilite a transmissão na
 fonte, escolha o papel da fonte e deixe o Toposync criar a transmissão e o
-pipeline implícito.
+fluxo implícito.
 
 Se você quer uma transmissão opcional que acompanha notificações entre câmeras,
 veja [Transmissão cinemática](cinematic-transmission.mdx).
 
 ## Publique uma fonte {/* #publish-a-source */}
 
-Nas configurações da câmera, habilite **Transmitir esta fonte** para cada fonte
-de vídeo que você quer visualizar.
+Em **Configurações → Câmeras**, selecione a câmera e abra **Fontes da câmera**. Para cada vídeo que quer disponibilizar, mantenha a fonte ativa e marque **Transmitir esta fonte**. Salve as alterações.
 
-Cada fonte publicada deve ter:
+Em instalações novas compatíveis, a transmissão vem habilitada e as novas fontes já vêm marcadas. As preferências salvas antes da atualização continuam valendo. Você pode desligar uma fonte individualmente ou desativar a extensão de transmissão. Desligar a transmissão de uma fonte pode interromper a visualização desse vídeo por outras pessoas.
 
-- um nome visível;
-- um papel: `main`, `sub`, `zoom` ou `custom`;
-- uma imagem ou fonte de stream funcionando;
-- um pipeline implícito gerado pelo Toposync.
+Abra **Grade de câmeras** na página inicial. Aguarde **Ao vivo**, observe movimento e alterne entre as resoluções disponíveis. Se você vir apenas uma foto recente no teste da câmera, confirme a reprodução aqui. Para uma câmera com duas fontes, use a de baixa resolução (`sub`) na grade e a principal (`main`) em tela cheia.
 
-Se uma câmera tem múltiplos streams, publique os úteis separadamente. Por
-exemplo, publique o stream de baixa resolução como `sub` e o stream de alta
-resolução como `main`.
+O Toposync prepara a publicação da fonte para visualização. Para iniciar detecções, [crie e ative um fluxo](../first-steps/first-notification.mdx) separadamente.
 
 ## Variantes {/* #variants */}
 
@@ -56,7 +50,7 @@ Estados comuns:
 | --- | --- |
 | Ao vivo | Há frame recente, writer selecionado e output saudável. |
 | Aquecendo | A fonte ou publisher está iniciando. Um curto período de tela preta pode ser normal. |
-| Sem pipeline | Nenhum pipeline ativo está alimentando esta transmissão. Reconcilie ou confira a publicação da fonte. |
+| Sem fluxo | Nenhum fluxo ativo está alimentando esta transmissão. Reconcilie ou confira a publicação da fonte. |
 | Stale | O último frame selecionado está antigo demais. A imagem não deve ser tratada como ao vivo. |
 | Publisher parado | Existem frames, mas o publisher de mídia não está rodando para o output selecionado. |
 | Fora do ar | A câmera/fonte está inacessível ou não há frame recente. |
@@ -96,8 +90,8 @@ transportes podem falhar em alguns ambientes, e isso é esperado.
 ### A câmera não mostra imagem {/* #the-camera-shows-no-image */}
 
 Confira se o snapshot da câmera funciona, depois confira se a fonte está
-publicada. Se a live view mostra **Sem pipeline**, reconcilie a publicação ou
-salve a fonte da câmera novamente para o Toposync recriar o pipeline implícito.
+publicada. Se a live view mostra **Sem fluxo**, reconcilie a publicação ou
+salve a fonte da câmera novamente para o Toposync recriar o fluxo implícito.
 
 ### Começa preto e depois funciona {/* #it-starts-black-and-then-works */}
 

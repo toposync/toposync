@@ -1,46 +1,34 @@
 ---
-title: Create your first pipelines
-description: "Create your first Toposync pipelines from camera input to Spatial Events, simple automation outputs, and notifications."
-keywords: ["toposync", "local-first", "Spatial Events", "Spatial Home Automation", "home automation", "first steps", "pipelines", "automation"]
+title: Create your first flows
+description: "Choose a recipe for your camera and customize detection, storage and notification steps."
+keywords: ["toposync", "local-first", "Spatial Events", "Spatial Home Automation", "home automation", "first steps", "flows", "automation"]
 image: /img/social-card.png
 sidebar_position: 7
 ---
 
-# Create your first pipelines {/* #create-your-first-pipelines */}
+# Create your first flows {/* #create-your-first-pipelines */}
 
-A pipeline is a flow that takes input, processes it, and produces an output. In first-use terms, it is how a camera image becomes an event, notification, stored image, or Home Assistant action.
-
-In Toposync, mapped camera pipelines can produce **Spatial Events**: events that carry camera, area, position, object state, lifecycle, and image context instead of only a generic detection message.
-
-This page is only a first pass. The full pipeline reference lives in [Pipelines](../developers/pipelines.mdx).
+A flow takes an input, processes it and produces a result. For example, a camera image can become an event with a photo, a notification or a Home Assistant action. Mapping adds position and area to supported detections.
 
 ## Start from the camera {/* #start-from-the-camera */}
 
-The easiest first pipeline usually starts from a camera. Camera screens may offer presets or helpers that generate a pipeline for common cases.
+In **Settings → Cameras**, open the camera and select **Flows and detections**. Look for an existing flow that meets your needs before creating another one. To manage flows across cameras, open **Flows and detections** in the settings menu.
 
-Use those helpers when available. They keep the first graph simpler and reduce configuration mistakes.
+## Camera recipes {/* #camera-presets */}
 
-## Camera presets {/* #camera-presets */}
+| Recipe | When to use it |
+| --- | --- |
+| People and pets by proximity | Group nearby people, dogs and cats in a calibrated space. History includes a scene image and a crop of the group. |
+| Simple people detection | Test detection across the entire video without mapping the camera. |
+| People and pets in an area | Watch a specific region on your floor plan. |
+| Individual people | Track each person separately on the map. |
+| Person stopped or Vehicle stopped | Observe stops. Check scale and calibration to estimate speed. |
 
-Camera presets are the safest starting point for camera event pipelines. They
-also encode the current product contract: downstream storage, throttling, and
-notifications should use `payload.subject.id`, not a raw tracker id.
-
-| Preset | Mapping | Use when |
-| --- | --- | --- |
-| Simple people detection | Not required | You want a first smoke test or an unmapped camera pipeline. |
-| **Spatial Events** for individual people | Required | You want one event per tracked person, with camera, area, and position context. |
-| Grouped **Spatial Events** for presence | Required | You want fewer notifications during one continuous activity session. |
-| Presence by area | Required | You want mapped people or pets grouped by proximity in the camera area. |
-| Vehicle stopped | Required | You want vehicle detection plus speed/stopped logic. |
-
-Choose the simple preset first when the camera is not calibrated yet. Choose a
-mapped preset when you need areas, world coordinates, quieter grouped presence,
-or speed-based rules.
+Review the output and image retention before activating the flow. For a complete test, see [Your first notification](first-notification.mdx). To customize the steps, see the [technical reference](../developers/pipelines.mdx). To group records from the same event, configure storage, rate limits and notifications using `payload.subject.id`.
 
 ## A simple first graph {/* #a-simple-first-graph */}
 
-A useful first pipeline can be:
+A useful first flow can be:
 
 1. Read a camera image or stream frame.
 2. Detect motion or objects.
@@ -52,7 +40,7 @@ Do not start with many branches, many cameras, or custom models. Validate one si
 
 ## Use areas to reduce noise {/* #use-areas-to-reduce-noise */}
 
-Areas are one of the best ways to make pipelines useful.
+Areas are one of the best ways to make flows useful.
 
 Examples:
 
@@ -61,19 +49,19 @@ Examples:
 - vehicle in `Driveway` may matter only if it stopped;
 - motion near `Pool` may need a different rule.
 
-If your pipeline is noisy, improve areas before adding more logic.
+If your flow is noisy, improve areas before adding more logic.
 
 ## Observe crossings in a flow {/* #line-crossing */}
 
-After camera mapping and tracking, add **Line crossing**. Choose the composition and one or more named barriers. **All automatic barriers** follows changes to that composition. Select categories the detector supplies, such as people, dogs or cars.
+After camera mapping and tracking, add **Line crossing**. Choose the space and one or more named barriers. The **Default barriers** option follows changes to that space. Select categories the detector supplies, such as people, dogs or cars.
 
-Connect the `out` port to a notification to report restricted crossings. Use `passages` to receive all observed crossings, including those through doors and gates. To compare them with previous activity, use **Unusual passage** with qualified observation time as its `exposure` input. Its **Local passage history** panel shows passage counts and observed hours for the camera and composition.
+Connect the `out` port to a notification to report restricted crossings. Use `passages` to receive all observed crossings, including those through doors and gates. To compare them with previous activity, use **Unusual passage** with qualified observation time as its `exposure` input. Its **Local passage history** panel shows passage counts and observed hours for the camera and space.
 
-While several flows or Automatic learn from the same mapped barrier, view and category, their shortest retention period applies. Reducing it shortens existing deadlines. Increasing it lets new observations build a longer history while earlier observations keep their deadlines.
+While several flows learn from the same mapped barrier, view and category, their shortest retention period applies. Reducing it shortens existing deadlines. Increasing it lets new observations build a longer history while earlier observations keep their deadlines.
 
 [Draw and name barriers](add-walls-and-areas.mdx#mark-permitted-crossings)
 
-For the `exposure` input, enable passage coverage in the camera mapping operator. Branch its output to **Passage observation coverage** before tracking. Select the same composition, barriers and categories in both branches. An analyzed empty frame counts toward exposure when both sides of the barrier are visible. A barrier extending beyond the camera's view can have recorded crossings while its comparable observation time stays at zero.
+For the `exposure` input, enable passage coverage in the camera mapping operator. Branch its output to **Passage observation coverage** before tracking. Select the same space, barriers and categories in both branches. An analyzed empty frame counts toward exposure when both sides of the barrier are visible. A barrier extending beyond the camera's view can have recorded crossings while its comparable observation time stays at zero.
 
 A remote processor uses the calibration saved at the origin. A moving panoramic camera also needs the matching visual reference on that processor. If the reference is missing or out of date, the flow reports that crossings are unavailable for that view.
 

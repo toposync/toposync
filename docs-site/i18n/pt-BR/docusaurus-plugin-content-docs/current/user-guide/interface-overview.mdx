@@ -1,6 +1,6 @@
 ---
 title: Visão geral da interface
-description: "Conheça a interface do Toposync e as áreas principais para composições, câmeras, pipelines e configurações."
+description: "Conheça a interface do Toposync e as áreas principais para espaços, câmeras, fluxos e configurações."
 keywords: ["toposync", "local-first", "automação residencial", "guia do usuário", "interface", "visão geral"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,74 +8,35 @@ sidebar_position: 1
 
 # Visão geral da interface {/* #interface-overview */}
 
-O Toposync é organizado em torno de trabalho espacial: composições, câmeras,
-pipelines, configurações e integrações.
-
-A interface ainda evolui durante o Alpha Early Access, mas as áreas principais
-já são estáveis o suficiente para orientar o primeiro uso.
+Depois de criar sua conta em uma instalação nova, dê um nome ao primeiro espaço. A planta abre no editor. Você decide o que adicionar e quando.
 
 ## Áreas principais {/* #main-areas */}
 
-| Área | Para que serve |
+| Em Configurações | O que fazer |
 | --- | --- |
-| Composições | Construir o modelo espacial de uma casa, cômodo, área externa ou outro lugar. |
-| Câmeras | Adicionar fontes de câmera, configurar live viewing e iniciar **Spatial Camera Mapping**. |
-| Pipelines | Transformar frames de câmera, estado do Home Assistant ou outros inputs em ações e **Spatial Events**. |
-| Configurações | Configurar extensões, integrações, opções de runtime e comportamento avançado. |
-| Solução de problemas | Conferir falhas conhecidas, problemas de instalação e orientação para testes alpha. |
+| Espaços | Abrir e editar sua planta, criar áreas e ambientes e posicionar dispositivos. |
+| Câmeras | Conectar uma câmera, testar vídeo, preparar uma panorâmica e calibrar a câmera. |
+| Fluxos e detecções | Revisar, ativar ou pausar fluxos e conferir resultados. |
 
-Extensões instaladas podem adicionar seus próprios painéis, rotas, ferramentas e
-configurações. Por isso a interface pode mudar dependendo do bundle ou add-on
-instalado.
+As extensões disponíveis e as suas permissões determinam quais painéis e ferramentas aparecem.
 
-## Como verificar extensões no Automático {/* #automatic-extension-check */}
+## Após atualizar uma instalação com o Automático {/* #automatic-extension-check */}
 
-Se **Configurações → Automático** indicar que uma extensão não respondeu ou
-enviou dados inválidos, as atividades afetadas continuam salvas. Os fluxos
-manuais que usam recursos disponíveis podem continuar funcionando. Confira
-o estado de cada atividade antes de contar com ela.
+**O Automático está suspenso nesta versão. Os avisos gerados por essas atividades podem parar.** As configurações e os registros anteriores permanecem sujeitos às permissões e aos prazos de retenção existentes. A atualização não converte atividades em fluxos nem inicia novas detecções.
 
-Selecione **Verificar extensões novamente** para consultar os provedores que
-falharam. A atualização periódica do painel não repete essa verificação.
-A verificação preserva seu rascunho. Se a recuperação for parcial, o painel
-mostra os problemas restantes.
+Para voltar a receber avisos, confira os fluxos em **Configurações → Fluxos e detecções**. Fluxos manuais independentes continuam disponíveis. Se um fluxo dependia de um resultado suspenso, revise sua entrada. Quando precisar de outra detecção, [escolha uma receita e ative o fluxo](../first-steps/first-notification.mdx). Teste o aviso antes de contar com ele.
 
-A verificação exige a conta de proprietário com permissão para ler e gravar
-pipelines. Se a sessão expirar, entre novamente. Se o acesso for negado,
-recupere a permissão e selecione **Recarregar** para atualizar o painel.
+## Detecção em vídeo {/* #live-detection */}
 
-## Detecção ao vivo {/* #live-detection */}
+Uma câmera pode transmitir vídeo sem detecção. Para detectar pessoas, selecione a câmera, abra **Fluxos e detecções** e escolha **Detecção simples de pessoas**. Revise as imagens que o fluxo pode guardar e confirme a ativação. Para identificar uma região específica, [calibre a câmera](../cameras/camera-mapping.mdx#first-area).
 
-O Automático vem ligado em instalações novas. Assim que o detector e o vídeo estiverem prontos, ele detecta pessoas em cada câmera habilitada. Você pode excluir uma câmera da análise antes de salvar ou pausar o Automático a qualquer momento. O mapeamento acrescenta posições ao vivo na planta. Para guardar fotos ou receber avisos de presença, crie uma atividade. Em instalações existentes, habilite a detecção ao vivo em **Automático** quando quiser.
+## Cruzamentos {/* #automatic-crossing-protection */}
 
-## Proteção de cruzamentos no Automático {/* #automatic-crossing-protection */}
-
-Abra **Automático** e consulte **Proteção da composição**. Com o modo ativo, uma câmera mapeada pode avisar quando uma pessoa cruza uma linha monitorada em qualquer sentido. Confira o estado da câmera e a cobertura recente. A câmera precisa observar os dois lados da travessia. Perto do batente de um portão, a margem de incerteza pode impedir a identificação do trecho exato.
-
-Um aviso de cruzamento indica que a trajetória rastreada atravessou um trecho restrito. Um aviso de passagem incomum indica que o trecho ou horário foge da rotina observada e pode se referir a um portão permitido. O aprendizado começa ligado e os avisos de passagem incomum começam desligados. A comparação considera os períodos em que a câmera pôde observar a passagem. Nos detalhes da proteção, você pode pausar o aprendizado ou alterar os avisos de passagem incomum. **Pausar Automático** pausa a observação gerenciada. Os fluxos manuais têm controles próprios.
-
-Uma passagem às 05h15 é comparada com dias em que a câmera conseguiu observar o local perto desse horário. Passagens repetidas no mesmo horário ou pelo mesmo portão ajudam a reconhecer uma rotina, inclusive quando a câmera vê o portão e apenas parte do muro. O detalhe do aviso mostra quantas passagens foram contadas nos períodos de observação comparáveis.
-
-Selecione **Ver avisos desta proteção** para abrir os avisos de prioridade média desta câmera e composição. Ao voltar à lista principal de notificações, você recupera seus filtros. Abra o aviso para consultar o horário e, no caso de uma passagem incomum, as observações que sustentam o alerta. O histórico acompanha a proteção quando outro administrador assume. Se a troca ocorreu antes da atualização e a origem de um aviso antigo já não pode ser confirmada, ele continua disponível na lista principal conforme suas permissões.
-
-Abra **Histórico local de passagens** nos detalhes da proteção para consultar o tempo observado pela câmera e conferir passagens recorrentes junto a uma abertura. Você pode comparar o desenho com uma passagem de teste antes de editá-lo. Apagar o perfil também remove as explicações aprendidas dos avisos anteriores e preserva o registro da travessia e seu horário.
-
-Em instalações que já usavam o Automático, pode ser necessário revisar a fonte uma vez após a atualização. Uma alteração na fonte ou na calibração física pede nova revisão. Você pode renomear uma vista calibrada com a proteção em funcionamento.
-
-[Configure um cruzamento em um fluxo manual](../first-steps/first-pipelines.mdx#line-crossing)
+[Configure um fluxo de cruzamento](../first-steps/first-pipelines.mdx#line-crossing) para escolher barreiras e categorias. Ambos os lados precisam estar visíveis. Uma travessia restrita indica que a trajetória cruzou o segmento observado. Uma passagem incomum compara o local e o horário a períodos de observação anteriores e pode ocorrer em um portão permitido.
 
 ## Caminho sugerido para começar {/* #suggested-first-path */}
 
-Para um primeiro teste:
-
-1. Instale o Toposync.
-2. Crie uma composição.
-3. Adicione uma imagem de decalque, paredes e áreas.
-4. Adicione uma câmera.
-5. Valide live viewing.
-6. Crie um pipeline simples só depois que a câmera estiver estável.
-
-Veja [Primeiros passos](../first-steps/index.mdx) para o caminho guiado.
+[Crie seu espaço](../first-steps/index.mdx#recommended-order). Se quiser, desenhe um ambiente e adicione uma câmera. Teste a imagem antes de criar o primeiro fluxo.
 
 ## Comportamento local-first {/* #local-first-behavior */}
 

@@ -1,6 +1,6 @@
 ---
 title: Mapeamento de câmeras
-description: "Use Spatial Camera Mapping para alinhar visualização, posição e contexto espacial das câmeras com composições Toposync."
+description: "Use Spatial Camera Mapping para alinhar visualização, posição e contexto espacial das câmeras com espaços Toposync."
 keywords: ["toposync", "local-first", "Spatial Camera Mapping", "Spatial Home Automation", "automação residencial", "câmeras", "mapeamento", "contexto espacial"]
 image: /img/social-card.png
 sidebar_position: 3
@@ -14,12 +14,12 @@ O mapeamento mostra onde um ponto da imagem da câmera fica na planta. Isso ajud
 
 ## Mapeie sua primeira área {/* #first-area */}
 
-Use a [câmera que você posicionou na planta](../first-steps/add-your-first-camera.mdx#place-the-camera-in-the-composition). O guia abre a preparação da imagem. Para voltar ao mapeamento depois, abra **Mapear na composição** nessa câmera. Confira se a imagem é a mesma que você testou.
+Na ficha da [câmera que você posicionou na planta](../first-steps/add-your-first-camera.mdx#place-the-camera-in-the-composition), abra **Panorâmica**. Confira se a fonte é a mesma que você testou. Depois de preparar a referência, abra **Mapeamento** e escolha **Calibrar câmera** no espaço desejado.
 
 1. **Escolha a imagem.** Se a câmera for fixa, escolha **Usar imagem atual**. Se for motorizada, [confira os ajustes de movimento abaixo](#unexpected-movement) antes de escolher **Gerar panorâmica**. Uma foto da câmera móvel permite mostrar a imagem salva na planta. Para localizar pessoas no vídeo ao vivo, o Toposync também precisa de uma referência mais ampla e da verificação do enquadramento atual.
 2. **Relacione quatro lugares no chão.** Marque o pé do portão na imagem e depois o mesmo lugar na planta. Repita com mais três lugares espalhados pelo piso. Use referências fixas, como um ralo ou cantos onde as paredes encontram o chão. Evite sombras, carros estacionados e pontos todos na mesma linha.
 3. **Confira outro lugar.** Conclua o ajuste dos pares e use a prévia para apontar para outro lugar do chão. Ele aparece no lugar certo na planta? Se cair na calçada quando deveria ficar dentro do portão, ajuste os pares e confira de novo. Você pode fazer essa verificação sem salvar um quinto par.
-4. Quando a prévia estiver correta, escolha **Usar este mapeamento**. No guia, selecione **Configurar aviso nesta área**. Siga as instruções de [Seu primeiro aviso](../first-steps/first-notification.mdx) para testar os dois lados do limite da área.
+4. Quando a prévia estiver correta, escolha **Usar este mapeamento**. Na câmera, abra **Fluxos e detecções**. Siga as instruções de [Seu primeiro aviso](../first-steps/first-notification.mdx) para testar os dois lados do limite da área.
 
 Se mudar o ângulo ou o zoom de uma câmera fixa, refaça a imagem e o mapeamento. Mesmo uma panorâmica concluída pode mostrar apenas a região inicial. Confira se o chão que pretende observar aparece, principalmente na parte de baixo da imagem. A cada momento, só é possível observar a parte que aparece no vídeo atual.
 
@@ -47,7 +47,7 @@ Se ela acompanhar uma pessoa, mudar de direção de forma inesperada ou voltar a
 
 ## Referência de imagem única
 
-Toda fonte de vídeo habilitada pode usar **Usar imagem atual** nas configurações da panorâmica, inclusive sem ONVIF ou controle de movimento. O Toposync salva uma imagem recente do decodificador, sua identificação e uma máscara de cobertura integral. Selecione a área útil e use o mesmo editor de mapeamento da composição, com pelo menos quatro correspondências no chão. As coordenadas permanecem relativas à imagem completa; o recorte estático não atravessa uma borda para reaparecer na outra.
+Toda fonte de vídeo habilitada pode usar **Usar imagem atual** nas configurações da panorâmica, inclusive sem ONVIF ou controle de movimento. O Toposync salva uma imagem recente do decodificador, sua identificação e uma máscara de cobertura integral. Selecione a área útil e use o mesmo editor de mapeamento do espaço, com pelo menos quatro correspondências no chão. As coordenadas permanecem relativas à imagem completa; o recorte estático não atravessa uma borda para reaparecer na outra.
 
 Uma câmera com controle de movimento também pode capturar uma panorâmica mais ampla. Se a varredura não terminar, confira se o Toposync salvou apenas a foto inicial. Quando a opção **Usar foto salva** aparecer, você pode recuperar essa imagem sem mover a câmera. Se o retorno não tiver sido confirmado, confira a posição atual pelo vídeo ao vivo. Uma referência estática não oferece apontamento nem panorâmica ao vivo.
 
@@ -55,7 +55,7 @@ O mapeamento estático vale para o enquadramento capturado. Movimentar, aplicar 
 
 ## Calibração assistida
 
-Abra o elemento de câmera e escolha **Mapear na composição**. Prepare primeiro uma panorâmica salva compatível caso ainda não exista. Você também pode abrir **Configurações → Câmeras → Mapeamento** e usar o botão de mapeamento ao lado da composição. Se a câmera aparecer mais de uma vez, escolha primeiro o elemento da câmera. O botão separado de editor abre a composição. Alterações não salvas nas câmeras precisam ser resolvidas antes de sair das configurações.
+Abra o elemento de câmera e escolha **Calibrar câmera**. Prepare primeiro uma panorâmica salva compatível caso ainda não exista. Você também pode abrir **Configurações → Câmeras → Mapeamento** e usar o botão de mapeamento ao lado do espaço. Se a câmera aparecer mais de uma vez, escolha primeiro o elemento da câmera. O botão separado de editor abre o espaço. Alterações não salvas nas câmeras precisam ser resolvidas antes de sair das configurações.
 
 Comece com quatro lugares reconhecíveis no mesmo piso, distribuídos pela região que importa. Marque o mesmo lugar nas duas vistas, em qualquer ordem. Os números identificam pares; não definem as bordas de um polígono. Controles adicionais são opcionais e todos os controles completos participam do cálculo.
 
@@ -63,7 +63,7 @@ Um cálculo utilizável mostra os pontos fantasmas imediatamente. Passe o cursor
 
 Escolha **Usar este mapeamento** quando ele atender ao que você precisa. Não existem pontos independentes A/B nem tolerância de erro obrigatória. Ajustes aproximados mostram um aviso; pares incompletos, geometria degenerada ou revisão incompatível explicam o que precisa mudar. O aceite visual não certifica precisão medida nem apontamento físico da câmera.
 
-O contorno mostra a distribuição dos controles. Ghosts e posições no pipeline continuam além dele como **posições extrapoladas**. Perto do horizonte, a estimativa pode ser muito sensível; um raio sem interseção válida com o piso não recebe posição inventada. Observações preservam a direção disponível e o motivo quando não existe posição no piso.
+O contorno mostra a distribuição dos controles. Ghosts e posições no fluxo continuam além dele como **posições extrapoladas**. Perto do horizonte, a estimativa pode ser muito sensível; um raio sem interseção válida com o piso não recebe posição inventada. Observações preservam a direção disponível e o motivo quando não existe posição no piso.
 
 As duas vistas permanecem na mesma tela, lado a lado ou empilhadas em telas pequenas. Rotação em passos de 90 graus, zoom, arraste e teclado continuam disponíveis. Selecione um local numerado para ajustar suas duas referências. Confirme o par para salvá-lo ou escolha **Concluir ajuste** para voltar às consultas preservando alterações no rascunho. Use remover e desfazer para refinar. Para encontrar um alvo fixado fora do enquadramento, use **Centralizar alvo** no respectivo painel; zoom e rotação são preservados. Hover nunca reenquadra as vistas. Girar muda apenas a apresentação. Rascunhos salvos podem ser reabertos; editar uma nova revisão preserva o mapeamento ativo até você aceitar o novo resultado.
 
@@ -85,21 +85,21 @@ notificações ou **Spatial Events**.
 
 ## Referência, mapeamento e posicionamento
 
-A fonte da câmera possui a panorâmica salva; cada elemento da composição possui sua revisão aceita do mapeamento. As configurações mostram referência visual, mapeamento e posicionamento separadamente. Uma imagem parcial pode continuar útil enquanto falta mapeamento ou o apontamento não está qualificado. Registros antigos de calibração não certificam uma panorâmica ativa.
+A fonte da câmera possui a panorâmica salva; cada elemento do espaço possui sua revisão aceita do mapeamento. As configurações mostram referência visual, mapeamento e posicionamento separadamente. Uma imagem parcial pode continuar útil enquanto falta mapeamento ou o apontamento não está qualificado. Registros antigos de calibração não certificam uma panorâmica ativa.
 
 A aquisição salva respostas causais dos movimentos junto à geometria final da reconstrução. Não cria um preset extra depois da montagem nem exige pontos manuais de aproximação. Um candidato de resposta contínua local só prevê um pulso limitado onde as observações são consistentes, com zoom óptico fixo. Vídeo atual com a câmera parada e a conferência independente da chegada continuam obrigatórios. Dados candidatos não constituem qualificação física; a previsão automática permanece desabilitada até ser qualificada. Na ausência dela, o navegador visual existente mede a resposta ao vivo.
 
 Pontos de navegação preparados complementam a panorâmica salva. Presets verificados da câmera e posições absolutas locais podem encurtar movimentos posteriores; a imagem continua determinando onde a câmera realmente chegou. Abrir configurações, selecionar um marcador e editar a área útil não movimenta a câmera.
 
-A calibração métrica continua separada: mapear o chão não fornece altura da câmera nem pose tridimensional. Os registros métricos existentes continuam legíveis. Uma panorâmica ativa também impede a atenção de escolher silenciosamente um preset de vista obsoleto; o resolvedor canônico devolve raio e revisão sem mover a câmera. Os perfis de atenção agora escolhem o mapeamento panorâmico, uma região explícita e um ponto de retorno. A integração de software está disponível em simulação; chegada e retorno físicos exigem qualificação separada. O editor da câmera pode copiar os registros métricos existentes para `metric_calibrations` sem sobrescrever referências nem inferir lente ou pose.
+A calibração métrica continua separada: mapear o chão não fornece altura da câmera nem pose tridimensional. Os registros métricos existentes continuam legíveis. Uma panorâmica ativa também impede a atenção de escolher silenciosamente um preset de vista obsoleto; o resolvedor canônico devolve raio e revisão sem mover a câmera. Os perfis de atenção agora escolhem o mapeamento panorâmico, uma região explícita e um ponto de retorno. A integração de software está disponível em simulação; chegada e retorno físicos exigem qualificação separada. Para análise espacial de pose e gestos, abra **Fluxos e detecções**, edite o fluxo e adicione o nó de pose e gestos. Escolha a opção espacial e abra **Geometria métrica** para o espaço e o elemento da câmera selecionados. Os registros existentes permanecem em `metric_calibrations`.
 
 ## Comece pelo posicionamento {/* #start-with-placement */}
 
-Primeiro posicione o elemento de câmera perto da posição real na composição. O
+Primeiro posicione o elemento de câmera perto da posição real no espaço. O
 posicionamento não precisa resolver a projeção sozinho. Ele deve deixar a câmera
 fácil de encontrar e explicar o que ela enxerga.
 
-Depois do posicionamento, escolha **Mapear na composição** para conferir a imagem de referência e começar a marcar os pontos.
+Depois do posicionamento, escolha **Calibrar câmera** para conferir a imagem de referência e começar a marcar os pontos.
 
 ## Modelo legado: correspondências no chão {/* #ground-correspondence-mapping */}
 
@@ -108,19 +108,19 @@ provado por pontos correspondentes:
 
 1. capture um quadro atual;
 2. clique em um marco estável **no chão** da imagem;
-3. clique no mesmo marco na composição;
+3. clique no mesmo marco no espaço;
 4. adicione seis pares de ajuste e depois dois pares independentes de verificação;
 5. salve somente quando as verificações passarem.
 
 A imagem continua visualmente intacta. Os marcadores numerados têm o mesmo
-significado nos dois lados e o polígono hachurado na composição é a única área
+significado nos dois lados e o polígono hachurado no espaço é a única área
 que produz coordenadas de mundo. Um ponto acima do horizonte, como o céu, não
 tem interseção finita com o plano do chão e fica deliberadamente sem mapeamento.
 
 Use os dois controles de rotação ao lado de **Planta** quando a orientação dela
 estiver invertida em relação à câmera. Eles giram apenas a apresentação da
 calibração em passos de 90°; os cliques são convertidos de volta para as
-coordenadas reais da composição e a orientação escolhida é salva com a vista.
+coordenadas reais do espaço e a orientação escolhida é salva com a vista.
 
 Arrastar um marcador altera somente aquele marcador; não há cantos, alças de
 borda ou correções locais por malha neste fluxo.
@@ -245,7 +245,7 @@ verificações de geometria; posições normalizadas do ONVIF não são graus.
 2. Explore com cursor, toque e teclado; ajuste locais observando a prévia.
 3. Escolha **Usar este mapeamento** quando o resultado atender ao que você precisa.
 
-Pontos das imagens usam a geometria vinculada a cada quadro. Posições além da região dos controles continuam disponíveis e são identificadas como extrapoladas. Movimento, pose desconhecida, zoom alterado ou geometria incompatível podem impedir o mapeamento. Alterações na geometria da composição invalidam a referência; renomear não. O apontamento físico mantém seus requisitos operacionais separados.
+Pontos das imagens usam a geometria vinculada a cada quadro. Posições além da região dos controles continuam disponíveis e são identificadas como extrapoladas. Movimento, pose desconhecida, zoom alterado ou geometria incompatível podem impedir o mapeamento. Alterações na geometria do espaço invalidam a referência; renomear não. O apontamento físico mantém seus requisitos operacionais separados.
 
 Esta versão cobre uma região aproximadamente plana em um único zoom óptico.
 Não calibra escadas, terreno irregular, vários pavimentos ou objetos móveis.
@@ -296,7 +296,7 @@ Mapeamento de câmera pode afetar:
 - projeção na Visão 360 2D e Visão 360 3D;
 - marcadores de câmera e contexto espacial;
 - **Spatial Events** produzidos a partir de detecções de câmera mapeadas;
-- pipelines que usam coordenadas de câmera para mundo;
+- fluxos que usam coordenadas de câmera para mundo;
 - resolução de alvos e comportamento de retorno da atenção PTZ semântica.
 
 Ele não substitui a transmissão ao vivo. A câmera ainda precisa ter uma
@@ -306,7 +306,7 @@ transmissão/publicação ativa antes de ser projetada como vídeo ao vivo.
 
 1. Confirme que o snapshot está atual e vem da fonte física que será mapeada.
 2. Confirme que a transmissão ao vivo funciona para essa fonte.
-3. Posicione o elemento de câmera na composição.
+3. Posicione o elemento de câmera no espaço.
 4. Adicione pelo menos quatro pares bem distribuídos no chão; evite céu, pessoas, sombras e
    veículos em movimento.
 5. Explore os ghosts, refine as regiões importantes e aceite o resultado quando atender ao seu uso.

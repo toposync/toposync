@@ -10,13 +10,13 @@ sidebar_position: 3.5
 
 A atenção PTZ semântica mantém uma câmera focada em um evento relevante, em vez
 de seguir cada pessoa, bicicleta ou veículo que passa pela imagem. Ela consome
-um ciclo de vida explícito do evento, resolve um alvo da composição pela
+um ciclo de vida explícito do evento, resolve um alvo do espaço pela
 panorâmica da fonte selecionada, mantém a atenção enquanto o evento estiver ativo
 e retorna para um ponto mapeado explícito depois do encerramento. O zoom fica fixo.
 
 Comece em simulação. A implementação de software não certifica o equipamento:
 a atenção física permanece bloqueada até qualificar chegada e retorno para a
-identidade da fonte, composição, geometria panorâmica e revisão exatas.
+identidade da fonte, espaço, geometria panorâmica e revisão exatas.
 
 A atenção PTZ não é um classificador de crimes. Uma relação como pessoas
 permanecendo perto de um veículo pode justificar uma vista mais próxima, mas não
@@ -38,7 +38,7 @@ Para cada dispositivo PTZ físico, o runtime de atenção pode:
 
 Isso é diferente do rastreamento automático do firmware da câmera. O rastreamento
 do firmware reage ao movimento dentro da câmera. A atenção PTZ reage a eventos
-semânticos produzidos pelos pipelines do Toposync e usa todo o ciclo de vida deles.
+semânticos produzidos pelos fluxos do Toposync e usa todo o ciclo de vida deles.
 
 ## Modelo de segurança {/* #safety-model */}
 
@@ -70,12 +70,12 @@ que possível, preserve uma gravação ampla ou outro observador fixo.
 Antes de criar um perfil:
 
 1. Adicione a câmera e selecione sua fonte de vídeo habilitada com PTZ.
-2. Salve uma panorâmica compatível e ative seu mapeamento validado na composição.
+2. Salve uma panorâmica compatível e ative seu mapeamento validado no espaço.
 3. Defina um polígono simples de atenção e um ponto de retorno estritamente dentro dele. Mantenha toda a região permitida dentro do suporte mapeado.
-4. Produza eventos com identificador estável, ciclo completo e coordenadas da composição.
+4. Produza eventos com identificador estável, ciclo completo e coordenadas do espaço.
 5. Revise as decisões em simulação. A qualificação física é uma etapa separada; selecionar o modo ao vivo não contorna esse bloqueio.
 
-Consulte [Mapeamento de câmeras](camera-mapping.mdx) e [Pipelines](../developers/pipelines.mdx).
+Consulte [Mapeamento de câmeras](camera-mapping.mdx) e [Fluxos](../developers/pipelines.mdx).
 
 ### Câmeras com duas lentes e TrackMix {/* #dual-lens-and-trackmix-cameras */}
 
@@ -92,7 +92,7 @@ a reaquisição no mesmo cabeçote. Um observador fixo separado evita esse ciclo
 realimentação. Perfis ao vivo em que observador e atuador usam a mesma Câmera exigem
 uma confirmação persistida no perfil; selecionar outra fonte dessa Câmera não
 contorna o bloqueio, pois ambas ainda compartilham o cabeçote físico. Uma alteração
-posterior do pipeline para um observador no mesmo cabeçote fica bloqueada até que a
+posterior do fluxo para um observador no mesmo cabeçote fica bloqueada até que a
 confirmação seja salva.
 
 Chegada verificada na fonte ampla não comprova enquadramento na lente Zoom.
@@ -110,7 +110,7 @@ Escolha somente fontes de eventos semânticos que exponham:
 
 - um identificador de evento estável;
 - pacotes de ciclo de vida `OPEN`, `UPDATE` e `CLOSE`;
-- uma âncora ou envelope em coordenadas da composição. Caixas somente na imagem
+- uma âncora ou envelope em coordenadas do espaço. Caixas somente na imagem
   e vistas preferenciais antigas são rejeitadas pelos perfis panorâmicos;
 - persistência suficiente para distinguir um evento relevante do tráfego comum
   de passagem.
@@ -122,7 +122,7 @@ relevância; a atenção PTZ apenas arbitra eventos já qualificados.
 ### 2. Câmera e mapeamento {/* #configure-camera-and-views */}
 
 Escolha a câmera física, a fonte de vídeo e o mapeamento panorâmico atual na
-composição. Informe o ponto de retorno em coordenadas X/Z e a região permitida
+espaço. Informe o ponto de retorno em coordenadas X/Z e a região permitida
 com pelo menos três pares X/Z, um vértice por linha. Vértices cruzados, repetidos
 ou degenerados são rejeitados. Eventos na borda ou cujo envelope ultrapassa a
 região são rejeitados.
@@ -164,7 +164,7 @@ no modo de simulação.
 
 Use `shadow` primeiro. A validação de software nunca habilita o movimento físico sozinha.
 
-## Conecte um pipeline {/* #connect-a-pipeline */}
+## Conecte um fluxo {/* #connect-a-pipeline */}
 
 Adicione `ptz_attention.request` depois do operador que produz o evento
 qualificado. O operador é executado no servidor principal do Toposync porque cria
@@ -310,7 +310,7 @@ em simulação até que a reaquisição seja confiável.
 2. Confira a rejeição de passagens rápidas e alvos fora da região.
 3. Teste mudanças de geração da captura, pausa, controle manual e revisão do mapeamento em simulação.
 4. Qualifique chegada, retorno e cancelamento físicos separadamente antes do uso ao vivo.
-5. Repita a qualificação após mudar fonte, composição ou geometria; não há promoção automática.
+5. Repita a qualificação após mudar fonte, espaço ou geometria; não há promoção automática.
 
 Não dependa deste recurso alfa para monitoramento de segurança sem supervisão,
 controle de acesso, resposta a emergências ou qualquer automação em que perder um
@@ -322,5 +322,5 @@ evento ou produzir um movimento inesperado possa causar danos.
 - [Mapeamento de câmeras](camera-mapping.mdx)
 - [Visualização ao vivo](live-viewing.mdx)
 - [Processamento de imagem](image-processing.mdx)
-- [Pipelines](../developers/pipelines.mdx)
+- [Fluxos](../developers/pipelines.mdx)
 - [Arquitetura](../developers/architecture.mdx)

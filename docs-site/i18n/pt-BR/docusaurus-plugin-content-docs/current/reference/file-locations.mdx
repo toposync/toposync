@@ -14,7 +14,7 @@ Para portas, veja [Portas](ports.mdx). Para variáveis de ambiente, veja [Variá
 
 ## Regras do diretório de dados {/* #data-directory-rules */}
 
-O Toposync tem um diretório de dados principal. Ele contém configuração local, arquivos do usuário, arquivos gerados, bancos de runtime, estado de pipelines e dados específicos de extensões.
+O Toposync tem um diretório de dados principal. Ele contém configuração local, arquivos do usuário, arquivos gerados, bancos de runtime, estado de fluxos e dados específicos de extensões.
 
 Ordem efetiva de resolução:
 
@@ -45,14 +45,14 @@ Dentro do diretório de dados:
 
 | Caminho | Função |
 | --- | --- |
-| `config.json` | Configuração local principal, incluindo settings, composição, pipelines e registros de servidores de processamento. |
-| `files/` | Uploads, assets do usuário, arquivos gerados e artefatos de pipeline. |
-| `files/pipeline_snapshots/` | Snapshots de etapas de pipeline usados por prévias e diagnósticos. |
+| `config.json` | Configuração local principal, incluindo settings, espaço, fluxos e registros de servidores de processamento. |
+| `files/` | Uploads, assets do usuário, arquivos gerados e artefatos de fluxo. |
+| `files/pipeline_snapshots/` | Snapshots de etapas de fluxo usados por prévias e diagnósticos. |
 | `auth/auth.sqlite3` | Banco local de autenticação. |
 | `notifications/notifications.sqlite3` | Armazenamento de notificações. |
-| `storage/pipeline_storage.sqlite3` | Armazenamento chave/valor de pipelines. |
+| `storage/pipeline_storage.sqlite3` | Armazenamento chave/valor de fluxos. |
 | `ptz_attention/attention.sqlite3` | Perfis, decisões e histórico de sessões de foco da Atenção PTZ. O SQLite pode manter arquivos auxiliares `-wal` e `-shm` ao lado enquanto o Toposync estiver em execução. |
-| `telemetry/*.tlm1` | Snapshots de telemetria de pipelines. |
+| `telemetry/*.tlm1` | Snapshots de telemetria de fluxos. |
 | `runtime/` | Arquivos gerados em runtime e estado de runtime de extensões. |
 | `runtime/cameras/ptz-control.json` | Contadores persistentes de proteção PTZ usados para rejeitar comandos antigos de controle da câmera depois de uma reinicialização. |
 | `vision-models/` | Artefatos oficiais ou instalados de modelos de vision. |
@@ -136,7 +136,7 @@ Caminhos úteis dentro do container:
 | `/data/runtime/streaming/` | Configurações e diagnósticos de runtime de streaming. |
 | `/data/runtime/streaming/addon-network.json` | Snapshot de rede do add-on usado por diagnósticos de streaming. |
 
-Se o add-on estiver usando muito disco, comece por `files/`, snapshots de pipeline e artefatos de mídia gerados.
+Se o add-on estiver usando muito disco, comece por `files/`, snapshots de fluxo e artefatos de mídia gerados.
 
 ## Serviço Windows de processamento {/* #windows-processing-service */}
 
@@ -198,7 +198,7 @@ Compare as montagens reais anterior e atual antes de alterar credenciais. Siga [
 
 ### O uso de disco no Home Assistant está crescendo
 
-Verifique o diretório de dados do add-on em busca de arquivos gerados, snapshots de pipeline, arquivos de runtime de streaming e assets grandes enviados pelo usuário.
+Verifique o diretório de dados do add-on em busca de arquivos gerados, snapshots de fluxo, arquivos de runtime de streaming e assets grandes enviados pelo usuário.
 
 ### O serviço de processamento foi reinstalado, mas dados antigos continuam
 

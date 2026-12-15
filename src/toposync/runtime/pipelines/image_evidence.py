@@ -53,6 +53,48 @@ def _source_crop(packet, artifact):
     }
 
 
+def _source_frame(packet, artifact, origin):
+    from .presentation import frame_presentation
+
+    if packet.artifacts.get(artifact.name) is not artifact:
+        return None
+    presentation = frame_presentation(packet, artifact.name)
+    if not presentation or not (geometry := presentation["geometry"]):
+        return None
+    frame = presentation["frame"]
+    if frame["device_id"] != origin["camera_id"] or frame["source_id"] != origin["source_id"]:
+        return None
+
+    import numpy as np
+
+    width, height = presentation["image_size"]
+    # Check intermediate domains too: a crop followed by padding can look like identity.
+    for domain in [*geometry["valid_domains"],
+                   {"size": geometry["source_size"], "matrix": geometry["to_source"]}]:
+        sx, sy = domain["size"][0] / width, domain["size"][1] / height
+        expected = [[sx, 0, (sx - 1) / 2], [0, sy, (sy - 1) / 2], [0, 0, 1]]
+        if not np.allclose(domain["matrix"], expected, rtol=0, atol=1e-7):
+            return None
+
+    result = {key: frame[key] for key in ("capture_instance", "generation", "sequence")}
+    result.update(version=1, source_size=geometry["source_size"], time_basis="unknown")
+    clock = packet.payload["source"].get("clock_domain")
+    if isinstance(clock, str) and 0 < len(clock) <= 128:
+        result["clock_domain"] = clock
+    media = packet.payload.get("media")
+    if isinstance(media, dict) and type(media.get("ts")) in (int, float) and np.isfinite(media["ts"]):
+        if media.get("time_reference") == {"kind": "host_observation"}:
+            result["time_basis"] = "host_observation"
+        elif not media.get("time_reference"):
+            result["time_basis"] = "media"
+    if packet.metadata.get("ptz_view_requires_qualification"):
+        epoch = packet.metadata.get("ptz_motion_epoch")
+        result["view_epoch"] = (
+            epoch if packet.metadata.get("ptz_geometry_safe") is True and type(epoch) is int else None
+        )
+    return result
+
+
 def stored_image_evidence(packet, artifact) -> dict | None:
     if artifact.private:
         return None
@@ -67,7 +109,7 @@ def stored_image_evidence(packet, artifact) -> dict | None:
     if not isinstance(raw, dict):
         return None
     try:
-        encoded = json.dumps(raw, allow_nan=False)
+        encoded = json.dumps({k: v for k, v in raw.items() if k != "source_frame"}, allow_nan=False)
         if len(encoded.encode()) > 32768:
             return None
         result = json.loads(encoded)
@@ -135,4 +177,8 @@ def stored_image_evidence(packet, artifact) -> dict | None:
         result["origin"] = origin
         if crop := _source_crop(packet, artifact):
             result["source_crop"] = crop
+        elif size and (frame := _source_frame(packet, artifact, origin)):
+            result["source_frame"] = frame
+            if len(json.dumps(result, allow_nan=False).encode()) > 32768:
+                del result["source_frame"]
     return deepcopy(result)

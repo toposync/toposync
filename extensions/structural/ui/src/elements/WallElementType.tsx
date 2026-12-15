@@ -14,6 +14,7 @@ import { readNumber, readPlanePoint, readString } from "../parsing";
 import { getOpeningTexture, getWallTexture, readOpeningTextureId, readWallTextureId } from "../textures";
 import {
   buildWallIntervalFootprint,
+  editorWallGeometry,
   getWallFootprint,
   wallLocalPoint,
 } from "../wallGeometry";
@@ -766,7 +767,7 @@ export function createWallElementType(i18n: HostI18n): ElementType {
       };
     },
     render2D: ({ ctx: canvasContext, element, elements, viewport, editing, selected }) => {
-      const footprint = getWallFootprint(element, elements);
+      const footprint = editorWallGeometry(viewport, elements).footprints.get(element.id);
       const startPoint = readPlanePoint(element.props.a, { x: element.position.x, z: element.position.z });
       const endPoint = readPlanePoint(element.props.b, { x: element.position.x + 1, z: element.position.z });
       const color = readString(element.props.color, DEFAULT_WALL_COLOR);

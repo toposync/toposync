@@ -1,3 +1,4 @@
+import { PolygonShadow } from "../../../../../frontend/shared/main2d/StaticShadow";
 import React from "react";
 import type * as ThreeTypes from "three";
 
@@ -25,7 +26,7 @@ import {
   saveAreaFillColor,
 } from "../parsing";
 import { getFloorTexture, readFloorTextureId } from "../textures";
-import { snapAreaVerticesToWallNodes } from "../wallGeometry";
+import { editorWallGeometry, snapAreaVerticesToWallNodes, snapVerticesToTopology } from "../wallGeometry";
 
 let cachedGrassBladeAlphaTexture: ThreeTypes.Texture | null = null;
 
@@ -229,13 +230,13 @@ export function createAreaElementType(i18n: HostI18n): ElementType {
             : "";
       return (
         <g className="mainVector2dArea">
+          <PolygonShadow points={vertices} opacity={Math.min(0.92, opacity)} />
           <polygon
             points={points}
             fill={rgbaFromHex(fill, Math.min(0.92, Math.max(0, opacity)))}
             stroke={edgeColor}
             strokeWidth={0.026}
             vectorEffect="non-scaling-stroke"
-            filter="url(#mainVector2dSoftShadow)"
           />
           {patternId ? (
             <polygon
@@ -558,8 +559,8 @@ transformed.z += sin(uTime * 1.1 + instanceSeed * 0.7) * 0.06 * h01 * h01;`,
       };
     },
     render2D: ({ ctx: canvasContext, element, elements, viewport }) => {
-      const vertices = snapAreaVerticesToWallNodes(
-        elements,
+      const vertices = snapVerticesToTopology(
+        editorWallGeometry(viewport, elements).topology,
         readPlanePointArray(element.props.vertices),
       );
       if (vertices.length < 3) return;

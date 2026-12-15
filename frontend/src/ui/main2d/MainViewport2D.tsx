@@ -1,3 +1,4 @@
+import { useViewportWheel } from "../../../shared/main2d/useViewportWheel";
 import { LivePositionMarkers } from "../automatic/LivePositions";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -15,10 +16,11 @@ import { NotificationFraming, fitNotificationPoints, pinPoints } from "../notifi
 import { Notification2DPinView } from "../notifications/Notification2DPinView";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
-import { getOrCreateMain2DRenderManifest } from "./render2dCache";
-import type { Main2DRenderManifest } from "./render2dCache";
+import { buildSignatureElements, getOrCreateMain2DRenderManifest } from "./render2dCache";
+import { useRenderManifest } from "./useRenderManifest";
 import {
   clusterMain2DMarkers,
+  stableStringify,
   projectWorldToStage,
   type Main2DMarkerStage,
 } from "./shared";
@@ -50,27 +52,6 @@ type HomeAssistantLiveState = { entity_id?: string; state?: string; attributes?:
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
   return {};
-}
-
-function stableStringify(value: unknown): string {
-  const seen = new Set<unknown>();
-  function inner(v: unknown): any {
-    if (v === null) return null;
-    const t = typeof v;
-    if (t === "string" || t === "number" || t === "boolean") return v;
-    if (t !== "object") return null;
-    if (seen.has(v)) return null;
-    seen.add(v);
-
-    if (Array.isArray(v)) return v.map(inner);
-
-    const rec = v as Record<string, unknown>;
-    const keys = Object.keys(rec).sort((a, b) => a.localeCompare(b));
-    const out: Record<string, unknown> = {};
-    for (const key of keys) out[key] = inner(rec[key]);
-    return out;
-  }
-  return JSON.stringify(inner(value));
 }
 
 function readString(value: unknown): string {
@@ -168,10 +149,6 @@ export function MainViewport2D({
   const notificationViewportSizeRef = useRef({ width: 0, height: 0 });
   notificationFramingRef.current.select(`${compositionId}:${activeNotification?.id ?? ""}`);
 
-  const [manifest, setManifest] = useState<Main2DRenderManifest | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
   const [transform, setTransform] = useState<ViewTransform>({ scale: 1, x: 0, y: 0 });
   const fitTransformRef = useRef<ViewTransform>({ scale: 1, x: 0, y: 0 });
 
@@ -192,29 +169,13 @@ export function MainViewport2D({
     [elementTypesById, elements],
   );
 
-  const renderableElementsLayoutKey = useMemo(() => {
-    const signature = renderableElements
-      .map((element) => {
-        const props = asRecord(element.props);
-        const propsForSignature =
-          element.type === HOME_ASSISTANT_ELEMENT_TYPE_ID
-            ? (() => {
-                const { primary_state: _ignoredPrimaryState, ...rest } = props as Record<string, unknown>;
-                return rest;
-              })()
-            : props;
-        return {
-          id: element.id,
-          type: element.type,
-          name: element.name,
-          position: element.position,
-          rotation: element.rotation,
-          props: propsForSignature,
-        };
-      })
-      .sort((a, b) => a.id.localeCompare(b.id));
-    return stableStringify(signature);
-  }, [renderableElements]);
+  const layoutKey = useMemo(() => stableStringify(buildSignatureElements(renderableElements)), [renderableElements]);
+  const load = useCallback((signal: AbortSignal, verifyBase: boolean) =>
+    getOrCreateMain2DRenderManifest({ compositionId, elements: renderableElements, elementTypesById, signal, verifyBase }),
+    [compositionId, elementTypesById, layoutKey],
+  );
+  const render = useRenderManifest(renderableElements.length ? load : null, "image");
+  const { manifest } = render;
   const homeAssistantElements = useMemo(
     () =>
       elements.filter((element) => element.type === HOME_ASSISTANT_ELEMENT_TYPE_ID).map((element) => {
@@ -463,39 +424,7 @@ export function MainViewport2D({
     };
   }, [homeAssistantWatchKey]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-
-    if (renderableElements.length === 0) {
-      setManifest(null);
-      setLoading(false);
-      return () => {
-        cancelled = true;
-        controller.abort();
-      };
-    }
-
-    void getOrCreateMain2DRenderManifest({ compositionId, elements: renderableElements, elementTypesById, signal: controller.signal })
-      .then((m) => {
-        if (cancelled) return;
-        setManifest(m);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled || controller.signal.aborted || isAbortError(err)) return;
-        setError(err instanceof Error ? err.message : String(err));
-        setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [compositionId, elementTypesById, renderableElementsLayoutKey]);
-
+  const lastFit = useRef<{ load: typeof load; width: number; height: number; scale: number; x: number; y: number }>();
   const recomputeFit = useCallback(() => {
     const container = containerRef.current;
     if (!container || !manifest) return;
@@ -506,16 +435,21 @@ export function MainViewport2D({
     const x = (w - manifest.widthPx * scale) / 2;
     const y = (h - manifest.heightPx * scale) / 2;
     const next = { scale, x, y };
+    // Reloading a missing layer at the same dimensions should keep manual navigation.
+    const last = lastFit.current;
+    if (last?.load === load && last.width === manifest.widthPx && last.height === manifest.heightPx &&
+        last.scale === scale && last.x === x && last.y === y) return;
+    lastFit.current = { load, width: manifest.widthPx, height: manifest.heightPx, ...next };
     fitTransformRef.current = next;
     if (!notificationFramingRef.current.preserveView) setTransform(next);
-  }, [manifest]);
+  }, [manifest, load]);
 
   useEffect(() => {
     recomputeFit();
   }, [recomputeFit]);
 
   const handleWheel = useCallback(
-    (event: React.WheelEvent) => {
+    (event: WheelEvent) => {
       if (!manifest) return;
       event.preventDefault();
       notificationFramingRef.current.interact();
@@ -545,6 +479,8 @@ export function MainViewport2D({
     },
     [manifest],
   );
+
+  useViewportWheel(containerRef, handleWheel);
 
   const handlePointerDown = useCallback((event: React.PointerEvent) => {
     if (event.button !== 0) return;
@@ -777,25 +713,20 @@ export function MainViewport2D({
     <div
       className="viewportRoot main2dRoot"
       ref={containerRef}
-      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={stopPanning}
       onPointerCancel={stopPanning}
     >
-      {loading ? (
-        <div className="main2dCenterHint">
+      {render.phase !== "ready" ? (
+        <div className="main2dCenterHint" onPointerDown={event => event.stopPropagation()}>
           <div className="card">
-            <div className="cardBody">{t("core.ui.loading")}</div>
-          </div>
-        </div>
-      ) : null}
-
-      {error ? (
-        <div className="main2dCenterHint">
-          <div className="card">
-            <div className="cardTitle">{t("core.ui.error", {}, "Error")}</div>
-            <div className="cardBody">{error}</div>
+            <div className="cardBody" role="status">
+              {render.phase === "error" ? t("core.ui.main2d.image_error") : t("core.ui.loading")}
+              {render.phase !== "loading" && (
+                <button type="button" className="button" onClick={render.retry}>{t("core.actions.retry")}</button>
+              )}
+            </div>
           </div>
         </div>
       ) : null}
@@ -810,12 +741,13 @@ export function MainViewport2D({
               transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
             }}
           >
-            <img className="main2dImage main2dBase" src={manifest.base.url} alt="" draggable={false} />
+            <img className="main2dImage main2dBase" src={manifest.base.url} alt="" draggable={false} onLoad={render.onLoad} onError={render.onError} />
             {overlayViews.map((overlay) => (
               <img
                 key={overlay.key}
                 className="main2dImage main2dOverlay"
                 src={overlay.url}
+                onError={render.onError}
                 alt=""
                 draggable={false}
                 style={{ opacity: overlay.opacity }}

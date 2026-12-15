@@ -1,3 +1,4 @@
+import { useViewportWheel } from "../../../shared/main2d/useViewportWheel";
 import { LivePositionMarkers } from "../automatic/LivePositions";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -10,7 +11,7 @@ import type {
   NotificationRenderer,
 } from "@toposync/plugin-api";
 
-import { isAbortError } from "../../util/api";
+import { useRenderManifest } from "./useRenderManifest";
 import { i18n } from "../../util/i18n";
 import { NotificationFraming, fitNotificationPoints, pinPoints } from "../notifications/notificationFraming";
 import { Notification2DPinView } from "../notifications/Notification2DPinView";
@@ -25,11 +26,10 @@ import {
   orderElementsForMain2D,
   padBounds,
   projectWorldToStage,
-  stableStringify,
   type Main2DMarkerStage,
   type ViewTransform,
 } from "./shared";
-import { getOrCreateMain2DEffectManifest, type Main2DEffectRenderManifest } from "./vectorEffectCache";
+import { describeEffects, getOrCreateMain2DEffectManifest } from "./vectorEffectCache";
 
 type Props = {
   elements: CompositionElement[];
@@ -44,29 +44,8 @@ const MARKER_BUTTON_SIZE_PX = 44;
 const MARKER_CLUSTER_THRESHOLD_PX = MARKER_BUTTON_SIZE_PX * 0.92;
 const STAGE_PX_PER_METER = 96;
 
-type WindowWithIdleCallback = Window & {
-  requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
-  cancelIdleCallback?: (id: number) => void;
-};
-
 function markerKey(marker: Main2DMarker, fallbackElementId: string): string {
   return marker.id || marker.elementId || fallbackElementId;
-}
-
-function effectTargetCacheKey(targets: Main2DEffectTarget[]): string {
-  return stableStringify(
-    targets
-      .map((target) => ({
-        id: target.id,
-        element: target.element,
-        baseElement: target.baseElement ?? null,
-        signature: target.signature ?? null,
-        warmupSeconds: target.warmupSeconds ?? null,
-        hideNonLightRenderables: Boolean(target.hideNonLightRenderables),
-        blendMode: target.blendMode ?? "source-over",
-      }))
-      .sort((a, b) => a.id.localeCompare(b.id)),
-  );
 }
 
 export function MainViewportVector2D({
@@ -93,9 +72,6 @@ export function MainViewportVector2D({
 
   const [transform, setTransform] = useState<ViewTransform>({ scale: 1, x: 0, y: 0 });
   const [stateVersion, setStateVersion] = useState(0);
-  const [effectManifest, setEffectManifest] = useState<Main2DEffectRenderManifest | null>(null);
-  const [effectLoading, setEffectLoading] = useState(false);
-  const [effectError, setEffectError] = useState<string | null>(null);
   const [clusterModalMarkers, setClusterModalMarkers] = useState<Main2DMarkerStage[] | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 1, height: 1 });
 
@@ -256,56 +232,15 @@ export function MainViewportVector2D({
     return out;
   }, [elementTypesById, elements, stateVersion]);
 
-  const effectCacheKey = useMemo(() => effectTargetCacheKey(effectTargets), [effectTargets]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    setEffectError(null);
-    if (effectTargets.length === 0) {
-      setEffectManifest(null);
-      setEffectLoading(false);
-      return () => {
-        cancelled = true;
-        controller.abort();
-      };
-    }
-
-    setEffectLoading(true);
-    const win = window as WindowWithIdleCallback;
-    let timeoutId: number | null = null;
-    let idleId: number | null = null;
-    const run = () => {
-      void getOrCreateMain2DEffectManifest({
-        compositionId,
-        elements,
-        elementTypesById,
-        bounds,
-        targets: effectTargets,
-        signal: controller.signal,
-      })
-        .then((manifest) => {
-          if (cancelled) return;
-          setEffectManifest(manifest);
-          setEffectLoading(false);
-        })
-        .catch((err) => {
-          if (cancelled || controller.signal.aborted || isAbortError(err)) return;
-          console.warn("[vector2d:effects]", err);
-          setEffectError(err instanceof Error ? err.message : String(err));
-          setEffectLoading(false);
-        });
-    };
-    if (typeof win.requestIdleCallback === "function") idleId = win.requestIdleCallback(run, { timeout: 1000 });
-    else timeoutId = window.setTimeout(run, 250);
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (idleId != null && typeof win.cancelIdleCallback === "function") win.cancelIdleCallback(idleId);
-      if (timeoutId != null) window.clearTimeout(timeoutId);
-    };
-  }, [bounds, compositionId, effectCacheKey, elementTypesById, elements]);
+  const effectCacheKey = useMemo(() => effectTargets.length
+    ? describeEffects({ elements, elementTypesById, bounds, targets: effectTargets }).signatureInput
+    : null, [elements, elementTypesById, bounds, effectTargets]);
+  const loadEffects = useCallback((signal: AbortSignal) =>
+    getOrCreateMain2DEffectManifest({ compositionId, elements, elementTypesById, bounds, targets: effectTargets, signal }),
+    [compositionId, elementTypesById, effectCacheKey],
+  );
+  const effects = useRenderManifest(effectCacheKey ? loadEffects : null, "effects");
+  const effectManifest = effects.manifest;
 
   const effectOpacityById = useMemo(() => {
     const out = new Map<string, number>();
@@ -314,7 +249,7 @@ export function MainViewportVector2D({
   }, [effectTargets]);
 
   const handleWheel = useCallback(
-    (event: React.WheelEvent) => {
+    (event: WheelEvent) => {
       event.preventDefault();
       notificationFramingRef.current.interact();
       const container = containerRef.current;
@@ -338,6 +273,8 @@ export function MainViewportVector2D({
     },
     [scheduleTransform],
   );
+
+  useViewportWheel(containerRef, handleWheel);
 
   const handlePointerDown = useCallback((event: React.PointerEvent) => {
     if (event.button !== 0) return;
@@ -515,7 +452,6 @@ export function MainViewportVector2D({
     <div
       className="viewportRoot mainVector2dRoot"
       ref={containerRef}
-      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={stopPanning}
@@ -560,6 +496,7 @@ export function MainViewportVector2D({
                   <image
                     key={effect.id}
                     href={effect.url}
+                    onError={effects.onError}
                     x={effect.x}
                     y={effect.z}
                     width={effect.width}
@@ -635,9 +572,12 @@ export function MainViewportVector2D({
         })}
       </div>
 
-      {(effectLoading || effectError) && effectTargets.length > 0 ? (
-        <div className="mainVector2dStatus">
-          {effectError ? t("core.ui.main2d.vector.effects_error", {}, "Some effects could not be rendered.") : t("core.ui.main2d.vector.effects_loading", {}, "Preparing effects...")}
+      {effects.phase !== "ready" ? (
+        <div className="mainVector2dStatus" role="status" onPointerDown={event => event.stopPropagation()}>
+          {effects.phase === "error" ? t("core.ui.main2d.vector.effects_error") : t("core.ui.main2d.vector.effects_loading")}
+          {effects.phase !== "loading" && (
+            <button type="button" className="button" onClick={effects.retry}>{t("core.actions.retry")}</button>
+          )}
         </div>
       ) : null}
 

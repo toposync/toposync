@@ -36,6 +36,8 @@ import { createStructuralTools } from "./tools/structuralTools";
 import {
   buildWallFootprints,
   buildWallIntervalFootprint,
+  editorWallGeometry,
+  snapVerticesToTopology,
   snapAreaVerticesToWallNodes,
 } from "./wallGeometry";
 
@@ -626,4 +628,23 @@ test("structural editor resolves the same passage intervals and boundary segment
   assert.deepEqual(openingsToProps(openings), physical.props.openings);
   const vertices = readBoundaryVertices(virtual.props.vertices);
   assert.deepEqual(vertices.slice(1).map((end, i) => [vertices[i], end]), fixture.expected.boundary_segments);
+});
+
+test("editor areas and walls share one draw but never reuse joins after moving a wall", () => {
+  const walls = [
+    wall("a", { x: 0, z: 0 }, { x: 3, z: 0 }),
+    wall("b", { x: 3, z: 0 }, { x: 3, z: 2 }),
+  ];
+  const viewport = createFakeViewport();
+  const first = editorWallGeometry(viewport, walls);
+  assert.equal(editorWallGeometry(viewport, walls), first);
+  assert.deepEqual(first.footprints, buildWallFootprints(walls));
+  const points = [{ x: 3.01, z: 0.01 }];
+  assert.deepEqual(snapVerticesToTopology(first.topology, points), [{ x: 3, z: 0 }]);
+  walls[0] = wall("a", { x: 0, z: 0 }, { x: 4, z: 0 });
+  walls[1] = wall("b", { x: 4, z: 0 }, { x: 4, z: 2 });
+  const next = editorWallGeometry(createFakeViewport(), walls);
+  assert.deepEqual(next.footprints, buildWallFootprints(walls));
+  assert.deepEqual(snapVerticesToTopology(next.topology, points), points);
+  assert.notEqual(editorWallGeometry(viewport, []), first);
 });

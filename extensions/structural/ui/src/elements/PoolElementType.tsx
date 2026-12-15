@@ -1,3 +1,4 @@
+import { PolygonShadow } from "../../../../../frontend/shared/main2d/StaticShadow";
 import React, { useMemo } from "react";
 import type * as ThreeTypes from "three";
 
@@ -248,13 +249,13 @@ export function createPoolElementType(i18n: HostI18n): ElementType {
       const depthAlpha = clamp(pool.depth_m / 4.5, 0.16, 0.42);
       return (
         <g className="mainVector2dPool">
+          <PolygonShadow points={pool.vertices} opacity={depthAlpha} />
           <polygon
             points={points}
             fill={`rgba(8,47,73,${depthAlpha})`}
             stroke="rgba(125,211,252,0.60)"
             strokeWidth={0.045}
             vectorEffect="non-scaling-stroke"
-            filter="url(#mainVector2dSoftShadow)"
           />
           <polygon points={points} fill="url(#mainVector2dWaterGradient)" opacity="0.86" />
           <polygon points={points} fill="url(#mainVector2dWaterPattern)" opacity="0.46" />

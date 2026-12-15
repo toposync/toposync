@@ -1,3 +1,4 @@
+import { useViewportWheel } from "../../../../frontend/shared/main2d/useViewportWheel";
 import type { HostI18n } from "@toposync/plugin-api";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
@@ -766,7 +767,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     requestRender();
   }, [activePoses, candidates, meshDensity, projectionStrategyId, requestRender]);
 
-  const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+  const handleWheel = useCallback((event: WheelEvent) => {
     event.preventDefault();
     const camera = cameraRef.current;
     if (!camera) return;
@@ -776,6 +777,8 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     syncViewBounds(cameraWorldBounds(camera));
     requestRender();
   }, [requestRender, syncViewBounds]);
+
+  useViewportWheel(containerRef, handleWheel);
 
   const handlePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const camera = cameraRef.current;
@@ -872,7 +875,6 @@ export function SpatialVideoView({ i18n, onConfigureElement,
       ref={containerRef}
       className="viewportRoot"
       style={{ position: "relative", overflow: "hidden", background: "var(--color-canvas2d-background)" }}
-      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}

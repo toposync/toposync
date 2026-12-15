@@ -1,3 +1,4 @@
+import { ShadowedPreview } from "../../../../../frontend/shared/main2d/StaticShadow";
 import React from "react";
 import type * as ThreeTypes from "three";
 
@@ -125,11 +126,9 @@ export function createImageElementType(i18n: HostI18n): ElementType {
           transform={`translate(${element.position.x} ${element.position.z}) rotate(${rotationDeg})`}
           opacity={p.opacity}
           style={{ mixBlendMode: p.blend === "multiply" ? "multiply" : "normal" }}
-          filter={url ? "url(#mainVector2dSoftShadow)" : undefined}
         >
-          {url ? <rect {...commonProps} fill="rgba(2,6,23,0.10)" /> : null}
           {url ? (
-            <image href={url} {...commonProps} preserveAspectRatio="none" />
+            <ShadowedPreview key={url} layer="images" href={url} width={p.width_m} height={p.depth_m} />
           ) : (
             <rect {...commonProps} rx={0.04} fill="rgba(56,189,248,0.08)" stroke="rgba(125,211,252,0.24)" strokeWidth={0.018} vectorEffect="non-scaling-stroke" />
           )}

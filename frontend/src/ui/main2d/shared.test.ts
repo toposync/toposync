@@ -2,6 +2,7 @@ declare const require: any;
 
 import type { CompositionElement, ElementType } from "@toposync/plugin-api";
 
+import { InflightRenders } from "./inflight";
 import {
   buildMain2DSignatureElements,
   clusterMain2DMarkers,
@@ -156,4 +157,43 @@ test("computeMain2DEffectDeltaCrop respects an aborted signal", () => {
     () => computeMain2DEffectDeltaCrop(base, active, { signal: controller.signal }),
     (err: any) => err?.name === "AbortError",
   );
+});
+
+test("render cancellation is local to each subscriber and removes the abandoned generation immediately", async () => {
+  const renders = new InflightRenders<number>();
+  const subscribers = [new AbortController(), new AbortController()];
+  const generations: { signal: AbortSignal; finish: (n: number) => void }[] = [];
+  const render = (signal: AbortSignal) => new Promise<number>(finish => generations.push({ signal, finish }));
+  const first = renders.run("scene", subscribers[0].signal, render);
+  const second = renders.run("scene", subscribers[1].signal, render);
+  assert.equal(generations.length, 1);
+  subscribers[0].abort();
+  await assert.rejects(first, { name: "AbortError" });
+  assert.equal(generations[0].signal.aborted, false);
+  subscribers[1].abort();
+  const retry = renders.run("scene", undefined, render);
+  await assert.rejects(second, { name: "AbortError" });
+  assert.equal(generations[0].signal.aborted, true);
+  assert.equal(generations.length, 2);
+  generations[0].finish(1);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const joined = renders.run("scene", undefined, render);
+  assert.equal(generations.length, 2);
+  generations[1].finish(2);
+  assert.deepEqual(await Promise.all([retry, joined]), [2, 2]);
+});
+
+test("a rejected render does not poison a retry or start work for a cancelled subscriber", async () => {
+  const renders = new InflightRenders<number>();
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  const render = async () => {
+    if (++calls === 1) throw new DOMException("transport", "AbortError");
+    return 42;
+  };
+  await assert.rejects(renders.run("scene", controller.signal, render), { name: "AbortError" });
+  assert.equal(calls, 0);
+  await assert.rejects(renders.run("scene", undefined, render), { message: "transport" });
+  assert.equal(await renders.run("scene", undefined, render), 42);
 });

@@ -1,3 +1,5 @@
+import { fileExists } from "./renderFileExists";
+import { createAbortError, throwIfAborted, InflightRenders } from "./inflight";
 import {
   resolveToposyncUrl,
   type BoundsXZ,
@@ -56,60 +58,8 @@ type UploadFileResponse = {
   size_bytes: number;
 };
 
-type InflightEntry<T> = {
-  promise: Promise<T>;
-  controller: AbortController;
-  subscribers: number;
-  settled: boolean;
-};
-
-function createAbortError(): Error {
-  if (typeof DOMException !== "undefined") {
-    return new DOMException("Aborted", "AbortError") as unknown as Error;
-  }
-  const err = new Error("Aborted");
-  err.name = "AbortError";
-  return err;
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw createAbortError();
-}
-
 function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === "object" && "name" in err && String((err as { name?: unknown }).name) === "AbortError");
-}
-
-function subscribeToInflight<T>(entry: InflightEntry<T>, signal: AbortSignal | undefined): Promise<T> {
-  entry.subscribers += 1;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    entry.subscribers = Math.max(0, entry.subscribers - 1);
-    if (!entry.settled && entry.subscribers === 0) entry.controller.abort();
-  };
-
-  if (signal?.aborted) {
-    release();
-    return Promise.reject(createAbortError());
-  }
-
-  if (!signal) {
-    return entry.promise.finally(release);
-  }
-
-  return new Promise<T>((resolve, reject) => {
-    const handleAbort = () => {
-      release();
-      reject(createAbortError());
-    };
-    signal.addEventListener("abort", handleAbort, { once: true });
-    entry.promise.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", handleAbort);
-      release();
-    });
-  });
 }
 
 function createRenderer(renderWidth: number, renderHeight: number): THREE.WebGLRenderer {
@@ -517,18 +467,6 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T | null
   return response.json();
 }
 
-async function fileExists(path: string, signal?: AbortSignal): Promise<boolean> {
-  throwIfAborted(signal);
-  const response = await fetch(`/api/files/exists?path=${encodeURIComponent(path)}`, { signal });
-  if (!response.ok) throw new Error(`Failed to check ${path}: ${response.status}`);
-  throwIfAborted(signal);
-  const data = (await response.json().catch(() => {
-    throwIfAborted(signal);
-    return null;
-  })) as { exists?: unknown } | null;
-  return Boolean(data && data.exists === true);
-}
-
 function manifestFilePrefix(compositionId: string, signature: string): string {
   return `vector2d_effects_v${EFFECT_RENDER_VERSION}_${compositionId}_${signature}`;
 }
@@ -625,19 +563,15 @@ async function captureEffectOverlay(args: {
   }
 }
 
-const inflight = new Map<string, InflightEntry<Main2DEffectRenderManifest>>();
+const inflight = new InflightRenders<Main2DEffectRenderManifest>();
 
-export async function getOrCreateMain2DEffectManifest(args: {
-  compositionId: string;
+export function describeEffects(args: {
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
   bounds: BoundsXZ;
   targets: Main2DEffectTarget[];
-  maximumRenderSize?: number;
-  signal?: AbortSignal;
-}): Promise<Main2DEffectRenderManifest> {
-  throwIfAborted(args.signal);
-  const targets = args.targets;
+}) {
+  const { targets } = args;
   const targetElementIds = new Set(targets.map((target) => target.element.id));
   const environmentElements = environmentElementsForEffects(args.elements, args.elementTypesById, targetElementIds);
   const signatureInput = stableStringify({
@@ -655,6 +589,21 @@ export async function getOrCreateMain2DEffectManifest(args: {
       }))
       .sort((a, b) => a.id.localeCompare(b.id)),
   });
+  return { signatureInput, environmentElements };
+}
+
+export async function getOrCreateMain2DEffectManifest(args: {
+  compositionId: string;
+  elements: CompositionElement[];
+  elementTypesById: Record<string, ElementType>;
+  bounds: BoundsXZ;
+  targets: Main2DEffectTarget[];
+  maximumRenderSize?: number;
+  signal?: AbortSignal;
+}): Promise<Main2DEffectRenderManifest> {
+  throwIfAborted(args.signal);
+  const targets = args.targets;
+  const { signatureInput, environmentElements } = describeEffects(args);
   const signature = (await sha256Hex(signatureInput)).slice(0, 24);
   throwIfAborted(args.signal);
   const prefix = manifestFilePrefix(args.compositionId, signature);
@@ -662,13 +611,7 @@ export async function getOrCreateMain2DEffectManifest(args: {
   const manifestPath = `${EFFECT_RENDER_DIR_ID}/${manifestFilename}`;
   const manifestUrl = `/files/${encodeURIComponent(EFFECT_RENDER_DIR_ID)}/${encodeURIComponent(manifestFilename)}`;
   const inflightKey = `${args.compositionId}:${signature}`;
-  const existing = inflight.get(inflightKey);
-  if (existing) return subscribeToInflight(existing, args.signal);
-
-  const controller = new AbortController();
-  const signal = controller.signal;
-
-  const promise = (async () => {
+  return inflight.run(inflightKey, args.signal, async (signal) => {
     throwIfAborted(signal);
     if (await fileExists(manifestPath, signal)) {
       const existingManifest = await fetchJson<Main2DEffectRenderManifest>(manifestUrl, signal);
@@ -718,18 +661,5 @@ export async function getOrCreateMain2DEffectManifest(args: {
     const manifestBlob = new Blob([JSON.stringify(manifest)], { type: "application/json" });
     await uploadBlob(EFFECT_RENDER_DIR_ID, manifestFilename, manifestBlob, signal);
     return manifest;
-  })();
-
-  const entry: InflightEntry<Main2DEffectRenderManifest> = { promise, controller, subscribers: 0, settled: false };
-  inflight.set(inflightKey, entry);
-  void promise
-    .finally(() => {
-      entry.settled = true;
-      if (inflight.get(inflightKey) === entry) inflight.delete(inflightKey);
-    })
-    .catch(() => {
-      // The caller handles the original promise; this branch only prevents an
-      // unhandled rejection from the cleanup chain.
-    });
-  return subscribeToInflight(entry, args.signal);
+  });
 }

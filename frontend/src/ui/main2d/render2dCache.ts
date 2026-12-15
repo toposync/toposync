@@ -1,3 +1,6 @@
+import { fileExists } from "./renderFileExists";
+import { stableStringify } from "./shared";
+import { createAbortError, throwIfAborted, InflightRenders } from "./inflight";
 import { resolveToposyncUrl, type CompositionElement, type Element3DInstance, type ElementType, type ViewSettings } from "@toposync/plugin-api";
 import * as THREE from "three";
 
@@ -44,82 +47,9 @@ type UploadFileResponse = {
   size_bytes: number;
 };
 
-type InflightEntry<T> = {
-  promise: Promise<T>;
-  controller: AbortController;
-  subscribers: number;
-  settled: boolean;
-};
-
-function createAbortError(): Error {
-  if (typeof DOMException !== "undefined") {
-    return new DOMException("Aborted", "AbortError") as unknown as Error;
-  }
-  const err = new Error("Aborted");
-  err.name = "AbortError";
-  return err;
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw createAbortError();
-}
-
-function subscribeToInflight<T>(entry: InflightEntry<T>, signal: AbortSignal | undefined): Promise<T> {
-  entry.subscribers += 1;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    entry.subscribers = Math.max(0, entry.subscribers - 1);
-    if (!entry.settled && entry.subscribers === 0) entry.controller.abort();
-  };
-
-  if (signal?.aborted) {
-    release();
-    return Promise.reject(createAbortError());
-  }
-
-  if (!signal) {
-    return entry.promise.finally(release);
-  }
-
-  return new Promise<T>((resolve, reject) => {
-    const handleAbort = () => {
-      release();
-      reject(createAbortError());
-    };
-    signal.addEventListener("abort", handleAbort, { once: true });
-    entry.promise.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", handleAbort);
-      release();
-    });
-  });
-}
-
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
   return {};
-}
-
-function stableStringify(value: unknown): string {
-  const seen = new Set<unknown>();
-  function inner(v: unknown): any {
-    if (v === null) return null;
-    const t = typeof v;
-    if (t === "string" || t === "number" || t === "boolean") return v;
-    if (t !== "object") return null;
-    if (seen.has(v)) return null;
-    seen.add(v);
-
-    if (Array.isArray(v)) return v.map(inner);
-
-    const rec = v as Record<string, unknown>;
-    const keys = Object.keys(rec).sort((a, b) => a.localeCompare(b));
-    const out: Record<string, unknown> = {};
-    for (const key of keys) out[key] = inner(rec[key]);
-    return out;
-  }
-  return JSON.stringify(inner(value));
 }
 
 function readString(value: unknown): string {
@@ -554,7 +484,7 @@ type SignatureElement = {
   props: Record<string, unknown>;
 };
 
-function buildSignatureElements(elements: CompositionElement[]): SignatureElement[] {
+export function buildSignatureElements(elements: CompositionElement[]): SignatureElement[] {
   return elements
     .map((el): SignatureElement => {
       const props = asRecord(el.props);
@@ -592,18 +522,6 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T | null
   if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
   throwIfAborted(signal);
   return response.json();
-}
-
-async function fileExists(path: string, signal?: AbortSignal): Promise<boolean> {
-  throwIfAborted(signal);
-  const response = await fetch(`/api/files/exists?path=${encodeURIComponent(path)}`, { signal });
-  if (!response.ok) throw new Error(`Failed to check ${path}: ${response.status}`);
-  throwIfAborted(signal);
-  const data = (await response.json().catch(() => {
-    throwIfAborted(signal);
-    return null;
-  })) as { exists?: unknown } | null;
-  return Boolean(data && data.exists === true);
 }
 
 async function uploadBlob(dir: string, filename: string, blob: Blob, signal?: AbortSignal): Promise<UploadFileResponse> {
@@ -795,6 +713,7 @@ async function captureBaseAndOverlays(args: {
 
   const baseInstances = createInstances(scene, camera, renderer, baseElements, elementTypesById, view, compositionId, signal);
   try {
+    markToposyncPerformance("render2d-warmup-start");
     await warmupCapture(
       baseInstances.map((entry) => ({ element: entry.element, instance: entry.instance })),
       renderer,
@@ -805,6 +724,7 @@ async function captureBaseAndOverlays(args: {
     );
     throwIfAborted(signal);
     renderer.render(scene, camera);
+    markToposyncPerformance("render2d-encode-start");
     const baseBlob = await canvasToPngBlob(renderer.domElement, "Failed to encode 2D base render", signal);
 
     for (const light of defaultLights) scene.remove(light);
@@ -901,13 +821,14 @@ async function captureBaseAndOverlays(args: {
   }
 }
 
-const inflight = new Map<string, InflightEntry<Main2DRenderManifest>>();
+const inflight = new InflightRenders<Main2DRenderManifest>();
 
 export async function getOrCreateMain2DRenderManifest(args: {
   compositionId: string;
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
   maximumRenderSize?: number;
+  verifyBase?: boolean;
   signal?: AbortSignal;
 }): Promise<Main2DRenderManifest> {
   throwIfAborted(args.signal);
@@ -920,17 +841,13 @@ export async function getOrCreateMain2DRenderManifest(args: {
   const manifestUrl = `/files/${encodeURIComponent(RENDER_DIR_ID)}/${encodeURIComponent(manifestFilename)}`;
 
   const inflightKey = `${args.compositionId}:${signature}`;
-  const existing = inflight.get(inflightKey);
-  if (existing) return subscribeToInflight(existing, args.signal);
-
-  const controller = new AbortController();
-  const signal = controller.signal;
-
-  const promise = (async () => {
+  return inflight.run(inflightKey, args.signal, async (signal) => {
     throwIfAborted(signal);
+    markToposyncPerformance("render2d-cache-check", { signature });
     if (await fileExists(manifestPath, signal)) {
+      markToposyncPerformance("render2d-manifest-read", { signature });
       const existingManifest = await fetchJson<Main2DRenderManifest>(manifestUrl, signal);
-      if (existingManifest) {
+      if (existingManifest && (!args.verifyBase || await fileExists(`${RENDER_DIR_ID}/${prefix}_base.png`, signal))) {
         throwIfAborted(signal);
         markToposyncPerformance("render2d-cache-hit", {
           compositionId: args.compositionId,
@@ -969,6 +886,7 @@ export async function getOrCreateMain2DRenderManifest(args: {
     const baseFilename = `${prefix}_base.png`;
     const overlays: Main2DOverlayManifest[] = [];
 
+    markToposyncPerformance("render2d-upload-start", { signature });
     const baseUpload = await uploadBlob(RENDER_DIR_ID, baseFilename, captured.baseBlob, signal);
 
     for (const overlay of captured.overlays) {
@@ -995,19 +913,7 @@ export async function getOrCreateMain2DRenderManifest(args: {
     const manifestBlob = new Blob([JSON.stringify(manifest)], { type: "application/json" });
     await uploadBlob(RENDER_DIR_ID, manifestFilename, manifestBlob, signal);
 
+    markToposyncPerformance("render2d-upload-end", { signature });
     return manifest;
-  })();
-
-  const entry: InflightEntry<Main2DRenderManifest> = { promise, controller, subscribers: 0, settled: false };
-  inflight.set(inflightKey, entry);
-  void promise
-    .finally(() => {
-      entry.settled = true;
-      if (inflight.get(inflightKey) === entry) inflight.delete(inflightKey);
-    })
-    .catch(() => {
-      // The caller handles the original promise; this branch only prevents an
-      // unhandled rejection from the cleanup chain.
-    });
-  return subscribeToInflight(entry, args.signal);
+  });
 }

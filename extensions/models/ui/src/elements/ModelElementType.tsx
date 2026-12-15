@@ -1,3 +1,4 @@
+import { ShadowedPreview } from "../../../../../frontend/shared/main2d/StaticShadow";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { resolveToposyncUrl, type BoundsXZ, type CompositionElement, type CompositionElementPatch, type ElementType, type HostI18n } from "@toposync/plugin-api";
@@ -71,12 +72,14 @@ export function createModelElementType(i18n: HostI18n): ElementType {
       const animated = readBoolean((element.props as any).animation_enabled, false);
       const accent = animated ? "rgba(56,189,248,0.42)" : "rgba(226,232,240,0.22)";
       return (
-        <g className="mainVector2dModel" transform={`translate(${element.position.x} ${element.position.z}) rotate(${rotationDeg})`} opacity={0.96} filter="url(#mainVector2dSoftShadow)">
-          <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={0.05} fill="rgba(2,6,23,0.12)" />
+        <g className="mainVector2dModel" transform={`translate(${element.position.x} ${element.position.z}) rotate(${rotationDeg})`} opacity={0.96}>
           {previewUrl ? (
-            <image href={previewUrl} x={-width / 2} y={-height / 2} width={width} height={height} preserveAspectRatio="none" />
+            <ShadowedPreview key={previewUrl} layer="models" href={previewUrl} width={width} height={height} />
           ) : (
-            <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={0.05} fill="rgba(56,189,248,0.08)" />
+            <>
+              <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={0.05} fill="rgba(2,6,23,0.12)" />
+              <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={0.05} fill="rgba(56,189,248,0.08)" />
+            </>
           )}
           <rect
             x={-width / 2}

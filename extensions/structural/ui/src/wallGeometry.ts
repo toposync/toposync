@@ -1,4 +1,4 @@
-import type { CompositionElement, PlanePoint } from "@toposync/plugin-api";
+import type { CompositionElement, PlanePoint, Viewport2DContext } from "@toposync/plugin-api";
 
 import { DEFAULT_WALL_WIDTH, WALL_ELEMENT_TYPE_ID } from "./constants";
 import {
@@ -345,7 +345,10 @@ export function buildWallTopology(
 export function buildWallFootprints(
   elements: CompositionElement[],
 ): Map<string, WallFootprint> {
-  const topology = buildWallTopology(elements);
+  return footprintsForTopology(buildWallTopology(elements));
+}
+
+function footprintsForTopology(topology: WallTopology): Map<string, WallFootprint> {
   const footprints = new Map<string, WallFootprint>();
 
   for (const wall of topology.walls) {
@@ -379,6 +382,23 @@ export function buildWallFootprints(
   }
 
   return footprints;
+}
+
+// Viewport2D creates one context per draw. Share joins across the areas
+// and walls in that draw without retaining geometry across edits or undo.
+const frameGeometry = new WeakMap<Viewport2DContext, {
+  elements: CompositionElement[];
+  topology: WallTopology;
+  footprints: Map<string, WallFootprint>;
+}>();
+
+export function editorWallGeometry(viewport: Viewport2DContext, elements: CompositionElement[]) {
+  const cached = frameGeometry.get(viewport);
+  if (cached?.elements === elements) return cached;
+  const topology = buildWallTopology(elements);
+  const geometry = { elements, topology, footprints: footprintsForTopology(topology) };
+  frameGeometry.set(viewport, geometry);
+  return geometry;
 }
 
 export function getWallFootprint(
@@ -494,8 +514,10 @@ export function snapAreaVerticesToWallNodes(
   elements: CompositionElement[],
   vertices: PlanePoint[],
 ): PlanePoint[] {
-  if (vertices.length === 0) return vertices;
-  const topology = buildWallTopology(elements);
+  return snapVerticesToTopology(buildWallTopology(elements), vertices);
+}
+
+export function snapVerticesToTopology(topology: WallTopology, vertices: PlanePoint[]): PlanePoint[] {
   if (topology.nodes.length === 0) return vertices;
 
   return vertices.map((vertex) => {

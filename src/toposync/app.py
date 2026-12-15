@@ -37,7 +37,8 @@ from pydantic import BaseModel, Field
 from toposync import __version__
 from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager, register_extension_services
-from toposync.runtime.agent_access import install_agent_routes
+from toposync.runtime.agent_access import install_agent_routes, protect_agent_response
+from toposync.runtime.agent_preview import etag, install_preview, prepare_candidate, project
 from toposync.runtime.api_catalog import (
     AGENT_READ,
     CATALOG_PATH,
@@ -46,6 +47,8 @@ from toposync.runtime.api_catalog import (
     install_catalog_routes,
 )
 from toposync.runtime.auth import (
+    AGENT_ACTION,
+    AGENT_RESOURCE,
     AuthContext,
     AuthRuntime,
     authorize_request as _require,
@@ -473,6 +476,11 @@ async def _run_cancelable_async_request_work(
             disconnect_task.cancel()
             with suppress(asyncio.CancelledError):
                 await disconnect_task
+
+
+class PipelineActivation(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    enabled: bool
 
 
 class EmitEventRequest(BaseModel):
@@ -1541,6 +1549,8 @@ async def _lifespan(app: FastAPI):
             return False
         if user_id == "bypass" and auth.mode == "bypass":
             return True
+        agent_id = auth.store.active_agent_for_user(user_id)
+        scopes = frozenset()
         principal = auth.automatic_ingress_principal(user_id)
         if principal is not None:
             # Only retry managed work bound to this trusted ingress owner.
@@ -1549,13 +1559,19 @@ async def _lifespan(app: FastAPI):
                     or controller.state.managed_owner_id != user_id):
                 return False
         else:
-            user = auth.store.get_user_by_id(user_id)
+            if agent_id:
+                grant = auth.store.get_grant(user_id, AGENT_ACTION, AGENT_RESOURCE)
+                scopes = frozenset(grant.include) if grant and not grant.exclude else frozenset()
+                if not {"v2", "images"} <= scopes or auth.mode not in {"enforced", "hybrid"}:
+                    return False
+            user = auth.store.get_user_by_id(user_id, include_agent=bool(agent_id))
             if user is None or user.is_disabled:
                 return False
             principal = auth._principal_from_user(user)
-        if purpose == "inspection" and principal.role != "owner":
+        if purpose == "inspection" and principal.role != "owner" and not agent_id:
             return False
-        context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False)
+        context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False,
+                              agent_token=bool(agent_id), agent_id=agent_id, agent_scopes=scopes)
         if info.get("managed"):
             if not info.get("sources") or (purpose == "automatic" and principal.role != "owner"):
                 return False
@@ -1836,6 +1852,7 @@ def create_app() -> FastAPI:
 
     install_config_error_handler(app)
     install_agent_routes(app)
+    install_preview(app, _require)
     install_catalog_routes(app)
 
     @app.exception_handler(GraphCompileError)
@@ -1851,7 +1868,7 @@ def create_app() -> FastAPI:
         _require(request, action="core:pipelines:read")
         principal = _auth_context(request).principal
         # Inspection may contain pixels; narrower source policies need their own projection.
-        if principal is None or principal.role != "owner":
+        if principal is None or (principal.role != "owner" and "images" not in _auth_context(request).agent_scopes):
             raise HTTPException(status_code=403, detail="inspection_owner_required")
         return principal.user_id
 
@@ -2029,6 +2046,9 @@ def create_app() -> FastAPI:
                             resource_selector=auth_route.extension_id,
                         )
             except HTTPException as exc:
+                if context.agent_scopes:
+                    logger.info("kit=%s operation=%s status=%s", context.agent_id,
+                                getattr(request.state, "agent_operation", "unavailable"), exc.status_code)
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
         if (is_api and principal and principal.role == "owner" and not agent and request.app.state.automatic.available
@@ -2038,6 +2058,8 @@ def create_app() -> FastAPI:
             await bind_automatic_owner(request, auth.automatic_owner_id(principal))
 
         response = await call_next(request)
+        if context.agent_scopes:
+            response = await protect_agent_response(request, response, context)
         if agent or path.startswith(("/api/access/agents", CATALOG_PATH, "/openapi.json")):
             response.headers["Cache-Control"] = "private, no-store"
         if path.startswith(("/api/notifications", "/api/ai/history", "/api/activity")):
@@ -2684,7 +2706,7 @@ def create_app() -> FastAPI:
             extension_manager=ext_manager,
         )
         principal = _auth_context(request).principal
-        if principal is not None and principal.role == "owner":
+        if principal is not None and (principal.role == "owner" or _auth_context(request).agent_full):
             dependents = request.app.state.automatic.extension_dependents(await config_store.get_config())
             for item in catalog.items:
                 item.dependents = dependents.get(item.extension_id, [])
@@ -5109,6 +5131,26 @@ def create_app() -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Unknown pipeline") from exc
 
+    @app.patch(
+        "/api/pipelines/{pipeline_name}/enabled",
+        summary="Start or stop an existing graph without reading or replacing its configuration",
+        openapi_extra={
+            "x-toposync-example": {"enabled": True},
+            "x-toposync-verify": "Check GET /api/pipelines/{pipeline_name}/stats for advancing frames. Enabled alone does not confirm video.",
+        },
+    )
+    async def set_pipeline_enabled(request: Request, pipeline_name: str, body: PipelineActivation) -> dict:
+        _require(request, action="core:pipelines:write")
+        pipeline = await request.app.state.config_store.get_pipeline(pipeline_name)
+        if not pipeline:
+            raise HTTPException(404, "Unknown pipeline")
+        if pipeline.editor_mode == "python" and _auth_context(request).agent_token and not _auth_context(request).agent_full:
+            raise HTTPException(403, {"code": "agent_permission_required", "requires": ["full"]})
+        if pipeline.enabled != body.enabled:
+            edit = PipelineEditRequest(**pipeline.model_dump(), revision=pipeline_revision(pipeline))
+            pipeline = await replace_pipeline(request, pipeline_name, edit.model_copy(update={"enabled": body.enabled}))
+        return {"name": pipeline.name, "enabled": pipeline.enabled}
+
     @app.delete("/api/pipelines/{pipeline_name}", response_model=Pipeline)
     async def delete_pipeline(request: Request, pipeline_name: str) -> Pipeline:
         _require(request, action="core:pipelines:write")
@@ -5133,6 +5175,11 @@ def create_app() -> FastAPI:
                     orchestrator.trigger_reload()
                 except Exception:
                     pass
+            if _auth_context(request).agent_scopes and "sensitive" not in _auth_context(request).agent_scopes:
+                from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
+
+                empty = build_pipeline_graph_v2(graph_uid=removed.name, nodes=[], edges=[])
+                return removed.model_copy(update={"graph": empty, "python_source": ""})
             return removed
         except PipelineValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -5148,7 +5195,17 @@ def create_app() -> FastAPI:
         if candidate.is_relative_to((base_dir / "pipelines" / "activity-media").resolve()):
             raise HTTPException(status_code=404, detail="File not found")
         principal = _auth_context(request).principal
-        if not principal.bypass and principal.role != "owner":
+        context = _auth_context(request)
+        if context.agent_scopes and not context.agent_full:
+            # A binary model upload is separate from notification and camera media.
+            relative = candidate.relative_to(base_dir)
+            if len(relative.parts) == 2 and candidate.suffix.lower() == ".glb":
+                with candidate.open("rb") as model:
+                    if model.read(4) == b"glTF":
+                        return candidate
+            if "images" not in context.agent_scopes:
+                raise HTTPException(403, {"code": "agent_permission_required", "requires": ["images"]})
+        if not principal.bypass and principal.role != "owner" and not context.agent_full:
             if not await asyncio.to_thread(
                 request.app.state.notifications.store.file_visible,
                 candidate.relative_to(base_dir).as_posix(), read_filter=NotificationAccess(request),
@@ -5160,16 +5217,31 @@ def create_app() -> FastAPI:
     install_composition_package_routes(app, _require, authorize_file=authorize_user_file)
 
     @app.get("/api/composition", response_model=Composition)
-    async def get_composition(request: Request) -> Composition:
+    async def get_composition(request: Request, response: Response) -> Composition:
         _require(request, action="core:compositions:read")
         config_store: ConfigStore = request.app.state.config_store
-        return await config_store.get_active_composition()
+        current = await config_store.get_active_composition()
+        if _auth_context(request).agent_scopes:
+            response.headers["ETag"] = etag(current)
+        return current
 
     @app.put("/api/composition", response_model=Composition)
-    async def put_composition(request: Request, composition: Composition) -> Composition:
+    async def put_composition(request: Request, composition: Composition, response: Response) -> Composition:
         _require(request, action="core:compositions:write")
         config_store: ConfigStore = request.app.state.config_store
-        return await config_store.set_active_composition(composition)
+        scopes = _auth_context(request).agent_scopes
+        if not scopes:
+            return await config_store.set_active_composition(composition)
+        current = await config_store.get_active_composition()
+        candidate = prepare_candidate(current, composition, request.headers.get("if-match"), scopes)
+        try:
+            saved = await config_store.set_active_composition(candidate, expected=current)
+        except ValueError as exc:
+            if str(exc) != "composition_revision_conflict":
+                raise
+            raise HTTPException(409, "Active composition changed. Read it again.") from exc
+        response.headers["ETag"] = etag(saved)
+        return saved
 
     @app.patch("/api/compositions/{composition_id}/meta", response_model=Composition)
     async def patch_composition_meta(
@@ -5352,9 +5424,17 @@ def create_app() -> FastAPI:
 
         safe_name = _safe_filename(filename or file.filename, fallback="upload.bin")
         target_path = target_dir / safe_name
+        context = _auth_context(request)
+        restricted = bool(context.agent_scopes and not context.agent_full)
+        if restricted and target_path.suffix.lower() not in {".glb", ".jpg", ".jpeg", ".png", ".webp"}:
+            raise HTTPException(403, "Unsupported asset type for this kit")
 
         size = 0
-        with target_path.open("wb") as f:
+        try:
+            output_file = target_path.open("xb" if restricted else "wb")
+        except FileExistsError as exc:
+            raise HTTPException(409, "Asset already exists") from exc
+        with output_file as f:
             while True:
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
@@ -5383,7 +5463,10 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.post("/api/events/{event_name}", response_model=EmitEventResponse)
+    @app.post("/api/events/{event_name}", response_model=EmitEventResponse, openapi_extra={
+        "x-toposync-example": {"payload": {"device_id": "<device_id>", "action": "toggle"}},
+        "x-toposync-verify": "For device.action_requested read /api/devices/{device_id} before and after. Do not retry a toggle after a timeout.",
+    })
     async def emit_event(
         request: Request, event_name: str, body: EmitEventRequest
     ) -> EmitEventResponse:
@@ -5419,9 +5502,12 @@ def create_app() -> FastAPI:
         store: DeviceStore = request.app.state.store
         return {"device_id": device_id, "state": store.peek(device_id)}
 
-    @app.get("/api/notifications")
+    @app.get("/api/notifications", openapi_extra={
+        "x-toposync-verify": "Use include_silent=true for kit history and next_cursor as before. Confirm the event timestamp and evidence.",
+    })
     async def list_notifications(
         request: Request,
+        include_silent: bool = False,
         before: int | None = None,
         limit: int = 50,
         priority: list[str] | None = Query(default=None),
@@ -5487,6 +5573,7 @@ def create_app() -> FastAPI:
                 priorities=priority,
                 types=notification_type,
                 query=query,
+                include_silent=include_silent and "images" in _auth_context(request).agent_scopes,
                 data_filter=filters,
                 created_after=created_after,
                 created_before=created_before,
@@ -5574,6 +5661,8 @@ def create_app() -> FastAPI:
                         continue
                     if not await runtime.event_visible(event, read_filter=access):
                         continue
+                    if _auth_context(request).agent_scopes:
+                        event = project(event, _auth_context(request).agent_scopes)
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except asyncio.CancelledError:
                 raise
@@ -5644,6 +5733,8 @@ def create_app() -> FastAPI:
                         continue
                     if not await runtime.event_visible(event, read_filter=access):
                         continue
+                    if _auth_context(request).agent_scopes:
+                        event = project(event, _auth_context(request).agent_scopes)
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except asyncio.CancelledError:
                 raise

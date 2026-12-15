@@ -50,7 +50,7 @@ separately.
 
 ## Agents and API {/* #agent-access */}
 
-Create a separate read-only kit for each agent or integration. You can then
+Create a separate kit for each agent or integration. You can then
 revoke one agent's access without interrupting the others.
 Only a local owner signed in directly to Toposync can manage kits, in
 `enforced` or `hybrid` mode. With the Home Assistant add-on, use the direct
@@ -68,14 +68,22 @@ Prefer HTTPS even on a local network. HTTP sends the token in clear text and
 is only accepted for `localhost`, loopback or private IP addresses. Leave out
 credentials, ingress session paths, query parameters and fragments.
 
-Basic access is included. Enable either or both of the additional options only
-when the task requires them.
+Choose the access level. Existing kits retain their original permissions.
 
-| Access | What the agent can read |
+| Level | What the agent can do |
 | --- | --- |
-| Basic access, always included | Allowed API catalog, API health, lists and summaries including camera names when installed. |
-| Snapshots from all cameras | JPEG images from enabled cameras. Streaming and camera controls remain unavailable. |
-| Raw settings and credentials | `GET /api/settings`, which may include passwords. Private extension settings stay hidden. |
+| Read only | Inspect data and preview floor plan edits without saving. |
+| Read and act (default) | Also edit, delete, send physical commands and activate authorized pipelines. |
+| Full access | Includes both options below, user administration, pipeline code and extension installation. Reserve this for trusted agents. |
+
+**Camera media** allows photos, thumbnails, crops, panoramas and streams.
+**Raw settings and credentials** allows access to data such as saved passwords.
+Both start off. Selecting both keeps the chosen level. Clearing either under
+full access returns to **Read and act**.
+
+To position cameras and check images, select **Read and act** and enable media.
+The agent can use a saved connection by source identifier. A direct local owner
+session is still required to manage kits.
 
 **Keep both options off to withhold images.** A password from raw settings
 may give direct access to a camera even when snapshots are disabled.

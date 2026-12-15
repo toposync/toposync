@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "com.toposync.models",
   "name": "Models",
+  "api_prefixes": ["/api/models"],
   "version": "0.15.1",
   "frontend": {
     "kind": "module-federation",

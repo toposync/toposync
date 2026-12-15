@@ -182,8 +182,9 @@ installEmbeddedPinchWheelBridge();
 const rootEl = document.getElementById("root");
 if (!rootEl) throw new Error("Missing #root");
 
-createRoot(rootEl).render(
-  <React.StrictMode>
-    <AuthGate />
-  </React.StrictMode>,
-);
+const root = createRoot(rootEl);
+if (new URLSearchParams(location.search).get("agent-preview") === "1") {
+  void import("./ui/AgentPreview").then(({ AgentPreview }) => root.render(<AgentPreview />));
+} else {
+  root.render(<React.StrictMode><AuthGate /></React.StrictMode>);
+}

@@ -1,0 +1,6 @@
+{
+  "action": [
+    "POST /api/models/generate",
+    "POST /api/models/prepare-image"
+  ]
+}

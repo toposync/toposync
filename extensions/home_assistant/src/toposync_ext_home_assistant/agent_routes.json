@@ -1,0 +1,15 @@
+{
+  "read images sensitive": [
+    "GET /api/home_assistant/{server_id}/registry",
+    "GET /api/home_assistant/{server_id}/services",
+    "GET /api/home_assistant/{server_id}/stream",
+    "POST /api/home_assistant/{server_id}/states",
+    "GET /api/home_assistant/{server_id}/viewer/{entity_id}"
+  ],
+  "read sensitive": [
+    "GET /api/home_assistant/servers"
+  ],
+  "write images sensitive": [
+    "PUT /api/home_assistant/{server_id}/viewer/{entity_id}"
+  ]
+}

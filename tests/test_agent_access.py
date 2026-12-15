@@ -321,3 +321,108 @@ def test_hybrid_mode_uses_the_explicit_agent_identity(
         assert client.get("/api/settings", headers=headers).status_code == 403
         assert client.delete(f"{AGENTS}/{kit['id']}").status_code == 200
         assert client.get("/api/compositions", headers=headers).status_code == 401
+
+
+def test_kit_modes_and_effective_permissions(owner):
+    for mode in ("read", "operate", "full"):
+        kit = _issue(owner, mode=mode)
+        assert kit["format"] == "toposync-agent/v2"
+        headers = _bearer(kit)
+        assert owner.app.state.auth.store.active_agent(kit["id"])
+        result = owner.get("/api/catalog?q=salvar+planta", headers=headers)
+        assert result.status_code == 200
+        items = result.json()["items"]
+        assert bool(items) == (mode != "read")
+        assert owner.get("/api/access/users", headers=headers).status_code == (200 if mode == "full" else 403)
+        assert owner.get(AGENTS, headers=headers).status_code == 403
+        assert owner.get("/api/extensions", headers=headers).status_code == 200
+        assert owner.delete(AGENTS + "/" + kit["id"]).status_code == 200
+        assert not owner.app.state.auth.store.active_agent(kit["id"])
+        assert owner.get("/api/catalog", headers=headers).status_code == 401
+
+
+def test_agent_preview_and_conditional_save_preserve_hidden_fields(owner):
+    url = "/api/composition"
+    headers = _bearer(_issue(owner, mode="operate"))
+    read = _bearer(_issue(owner, mode="read"))
+    original = owner.get(url).json()
+    original["meta"].update(password="protected", snapshot_url="hidden")
+    assert owner.put(url, json=original).status_code == 200
+    response = owner.get(url, headers=headers)
+    assert response.status_code == 200
+    assert "protected" not in response.text and "hidden" not in response.text
+    revision = response.headers["etag"]
+    candidate = response.json()
+    candidate["elements"].append({"id": "wall", "type": "com.toposync.structural.wall",
+                                  "props": {"a": {"x": 0, "z": 0}, "b": {"x": 3, "z": 4}}})
+    payload = {"revision": revision, "composition": candidate, "view": "3d"}
+    preview = owner.post("/api/compositions/preview", json=payload, headers=read)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["added"] == ["wall"]
+    assert preview.json()["measurements"]["wall"]["length_m"] == 5
+    assert "protected" not in preview.text and "hidden" not in preview.text
+    assert owner.get(url, headers=headers).headers["etag"] == revision
+    assert owner.put(url, headers=read, json=candidate).status_code == 403
+    assert owner.put(url, headers=headers, json=candidate).status_code == 428
+    headers["If-Match"] = revision
+    candidate["meta"]["password"] = "new"
+    assert owner.put(url, headers=headers, json=candidate).status_code == 403
+    candidate["meta"].pop("password")
+    saved = owner.put(url, headers=headers, json=candidate)
+    assert saved.status_code == 200, saved.text
+    assert saved.headers["etag"] != revision
+    assert owner.put(url, headers=headers, json=candidate).status_code == 409
+    assert owner.post("/api/compositions/preview", json=payload, headers=read).status_code == 409
+    current = owner.get(url).json()
+    assert current["meta"]["password"] == "protected" and current["meta"]["snapshot_url"] == "hidden"
+    assert current["elements"][-1]["id"] == "wall"
+
+
+def test_scoped_pipeline_activation_and_event_confirmation(owner):
+    from test_pipelines_api import _v2_graph
+
+    pipeline = {"name": "sample", "enabled": False, "graph": _v2_graph("sample")}
+    assert owner.post("/api/pipelines", json=pipeline).status_code == 201
+    operator = _bearer(_issue(owner, mode="operate", images=True))
+    enable = "/api/pipelines/sample/enabled"
+    for kit in (_issue(owner, mode="read", images=True), _issue(owner, mode="operate")):
+        assert owner.patch(enable, headers=_bearer(kit), json={"enabled": True}).status_code == 403
+    assert owner.patch(enable, headers=operator, json={"enabled": True, "graph": {}}).status_code == 422
+    assert owner.get("/api/pipelines/sample", headers=operator).status_code == 403
+    assert owner.put("/api/pipelines/sample", headers=operator, json=pipeline).status_code == 403
+    started = owner.patch(enable, headers=operator, json={"enabled": True})
+    assert started.json() == {"name": "sample", "enabled": True}
+    assert owner.get("/api/pipeline-summaries", headers=operator).json()["pipelines"][0]["enabled"]
+    assert owner.get("/api/pipelines/sample/stats", headers=operator).status_code == 200
+    assert owner.patch(enable, headers=operator, json={"enabled": False}).status_code == 200
+    removed = owner.delete("/api/pipelines/sample", headers=operator)
+    assert removed.status_code == 200 and removed.json()["graph"]["nodes"] == []
+    assert removed.json()["python_source"] == ""
+
+    owner.app.state.notifications.store.upsert(
+        type="pipelines.event", title="Silent motion", description="sensor",
+        payload={"priority": "silent", "password": "hidden", "access_scope": {
+            "complete": True, "camera_ids": ["entry"], "area_ids": [],
+        }}, now=1000,
+    )
+    assert owner.get("/api/notifications", headers=operator).json()["notifications"] == []
+    history = owner.get("/api/notifications?include_silent=true", headers=operator)
+    assert "Silent motion" in history.text and "hidden" not in history.text
+    command = {"payload": {"device_id": "lamp", "action": "toggle"}}
+    action = "/api/events/device.action_requested"
+    assert owner.post(action, json=command, headers=_bearer(_issue(owner, mode="read"))).status_code == 403
+    result = owner.post(action, json=command, headers=operator)
+    assert result.status_code == 200
+    assert owner.get("/api/devices/lamp", headers=operator).json()["state"] == result.json()["result"]["state"]
+
+
+def test_kit_binary_model_and_protected_files(owner):
+    headers = _bearer(_issue(owner, mode="operate"))
+    asset = {"file": ("shape.glb", b"glTF-model", "model/gltf-binary")}
+    uploaded = owner.post("/api/files/upload", files=asset, headers=headers)
+    assert uploaded.status_code == 200
+    model = uploaded.json()
+    assert owner.get(model["url"], headers=headers).content == b"glTF-model"
+    assert owner.post("/api/files/upload", files=asset, data={"dir": model["dir"]}, headers=headers).status_code == 409
+    photo = owner.post("/api/files/upload", files={"file": ("frame.png", b"photo")}).json()
+    assert owner.get(photo["url"], headers=headers).status_code == 403

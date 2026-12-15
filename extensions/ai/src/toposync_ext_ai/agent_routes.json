@@ -1,0 +1,44 @@
+{
+  "action images sensitive": [
+    "POST /api/ai/assistant/preview",
+    "POST /api/ai/assistant/recipes/preview"
+  ],
+  "action images": [
+    "POST /api/ai/history/answer",
+    "POST /api/ai/preview/evaluate_condition",
+    "POST /api/ai/preview/locate_region"
+  ],
+  "admin": [
+    "POST /api/ai/assistant/apply/{proposal_id}",
+    "POST /api/ai/jev/connection/test",
+    "POST /api/ai/ollama/pull",
+    "POST /api/ai/ollama/pull/stream",
+    "POST /api/ai/providers/test"
+  ],
+  "read images sensitive": [
+    "GET /api/ai/assistant/pipelines"
+  ],
+  "read images": [
+    "GET /api/ai/history/profiles",
+    "GET /api/ai/history/search",
+    "GET /api/ai/history/visual-setup"
+  ],
+  "read sensitive": [
+    "GET /api/ai/jev/connection",
+    "GET /api/ai/ollama/models",
+    "GET /api/ai/settings",
+    "GET /api/ai/settings/defaults"
+  ],
+  "read": [
+    "GET /api/ai/catalog",
+    "GET /api/ai/usage"
+  ],
+  "write images": [
+    "POST /api/ai/history/{notification_id}/review-transcription"
+  ],
+  "write sensitive": [
+    "PATCH /api/ai/settings",
+    "POST /api/ai/settings/validate",
+    "PUT /api/ai/settings"
+  ]
+}

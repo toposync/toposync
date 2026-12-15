@@ -104,3 +104,22 @@ def test_mismatched_identity_rejected_before_recording_use(tmp_path: Path):
         assert connection.execute(
             "SELECT sum(last_used_at) FROM auth_service_token"
         ).fetchone() == (0,)
+
+
+def test_previous_reader_never_finds_v2_and_restart_keeps_both_versions(tmp_path):
+    from toposync.runtime.auth import AGENT_ACTION, AGENT_RESOURCE
+
+    database = tmp_path / "auth.sqlite3"
+    store = AuthStore(database)
+    basic, basic_info = _issue(store, "legacy")
+    token, info = store.issue_agent_token(
+        label="operator", ttl_s=3600,
+        grants={(AGENT_ACTION, AGENT_RESOURCE): ["v2", "read", "operate"]},
+    )
+    with sqlite3.connect(database) as connection:
+        lookup = "SELECT id FROM auth_service_token WHERE token_hash = ? AND revoked_at IS NULL"
+        assert connection.execute(lookup, ("agent-v1$" + _legacy_digest(token),)).fetchone() is None
+        assert connection.execute(lookup, ("agent-v1$" + _legacy_digest(basic),)).fetchone() == (basic_info.id,)
+    reopened = AuthStore(database)
+    assert reopened.get_service_token_session(basic).token_id == basic_info.id
+    assert reopened.get_service_token_session(token).token_id == info.id

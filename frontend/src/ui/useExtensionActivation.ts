@@ -18,7 +18,7 @@ type IssueKey = string | typeof catalogKey;
 
 const isText = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 
-async function readCatalog(signal: AbortSignal): Promise<Catalog> {
+export async function readCatalog(signal: AbortSignal): Promise<Catalog> {
   const records: unknown[] = await fetchExtensions(signal);
   if (!Array.isArray(records)) throw new Error("invalid_catalog");
   const extensions: Extension[] = [];

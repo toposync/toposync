@@ -1,6 +1,7 @@
 import { getToposyncBasePath, resolveToposyncUrl } from "@toposync/plugin-api";
 
-type Permissions = { images: boolean; sensitive: boolean };
+export type AgentMode = "read" | "operate" | "full";
+type Permissions = { images: boolean; sensitive: boolean; mode?: AgentMode };
 
 export type AgentAccess = Permissions & {
   id: string;
@@ -115,12 +116,13 @@ export async function listAgents(signal?: AbortSignal): Promise<AgentAccess[]> {
     if (typeof agent?.id !== "string" || !kitIdPattern.test(agent.id) || seen.has(agent.id) ||
       typeof agent.label !== "string" || !Number.isFinite(agent.created_at) || !Number.isFinite(agent.expires_at) ||
       (agent.last_used_at !== null && !Number.isFinite(agent.last_used_at)) ||
+      (agent.mode !== undefined && !["read", "operate", "full"].includes(agent.mode)) ||
       typeof agent.images !== "boolean" || typeof agent.sensitive !== "boolean") {
       throw new Error("Invalid agent list");
     }
     seen.add(agent.id);
     const { id, label, created_at, expires_at, last_used_at, images, sensitive } = agent;
-    return { id, label, created_at, expires_at, last_used_at, images, sensitive };
+    return { id, label, created_at, expires_at, last_used_at, images, sensitive, ...(agent.mode ? {mode: agent.mode} : {}) };
   });
 }
 
@@ -133,10 +135,11 @@ export async function revokeAgent(id: string, signal?: AbortSignal): Promise<voi
 // fragments of the credential, so never propagate them to the caller.
 async function matchesAgentKit(blob: Blob, request: AgentRequest, id: string): Promise<boolean> {
   const base = request.base_url.replace(/\/$/, "");
-  const scopes = ["read", ...(request.images ? ["images"] : []), ...(request.sensitive ? ["sensitive"] : [])];
+  const scopes = ["read", ...(request.mode === "operate" || request.mode === "full" ? ["operate"] : []),
+    ...(request.mode === "full" ? ["full"] : []), ...(request.images ? ["images"] : []), ...(request.sensitive ? ["sensitive"] : [])];
   try {
     const kit = JSON.parse(await blob.text());
-    return kit?.format === "toposync-agent/v1" && kit.id === id &&
+    return kit?.format === (request.mode ? "toposync-agent/v2" : "toposync-agent/v1") && kit.mode === request.mode && kit.id === id &&
       kit.base_url === base && kit.catalog_url === base + "/api/catalog" &&
       kit.authentication?.header === "Authorization" && kit.authentication.scheme === "Bearer" &&
       typeof kit.token === "string" && kit.token.trim().length > 0 && Number.isFinite(kit.expires_at) &&

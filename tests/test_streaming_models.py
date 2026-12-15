@@ -836,6 +836,18 @@ def test_transmission_still_jpeg_returns_recent_runtime_frame(tmp_path: Path) ->
         )
         assert created_res.status_code == 200
         transmission_id = str(created_res.json()["id"])
+        path = "/api/streams/transmissions/{transmission_id}/still.jpg"
+        operation = client.app.openapi()["paths"][path]["get"]
+        contract = operation["responses"]["200"]
+        assert set(contract["content"]) == {"image/jpeg"}
+        assert "X-Toposync-Frame-State" in contract["headers"]
+        assert "placeholder" in operation["x-toposync-verify"]
+        health = "/api/streams/runtime/health"
+        assert health in operation["x-toposync-verify"]
+        assert client.get(health).json()["transmissions"][0]["transmission_id"] == transmission_id
+        offline = client.get(path.format(transmission_id=transmission_id))
+        assert offline.status_code == 200
+        assert offline.headers["x-toposync-frame-state"] == "placeholder"
         runtime_state = client.app.state.streaming_runtime_state
         asyncio.run(
             runtime_state.update_writer_frame(

@@ -38,7 +38,7 @@ from toposync import __version__
 from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager, register_extension_services
 from toposync.runtime.agent_access import install_agent_routes, protect_agent_response
-from toposync.runtime.agent_preview import etag, install_preview, prepare_candidate, project
+from toposync.runtime.agent_preview import etag, install_preview, prepare_candidate, preview_asset, project
 from toposync.runtime.api_catalog import (
     AGENT_READ,
     CATALOG_PATH,
@@ -5205,6 +5205,8 @@ def create_app() -> FastAPI:
                         return candidate
             if "images" not in context.agent_scopes:
                 raise HTTPException(403, {"code": "agent_permission_required", "requires": ["images"]})
+            if await preview_asset(request, relative):
+                return candidate
         if not principal.bypass and principal.role != "owner" and not context.agent_full:
             if not await asyncio.to_thread(
                 request.app.state.notifications.store.file_visible,
@@ -5418,14 +5420,16 @@ def create_app() -> FastAPI:
     ) -> UploadFileResponse:
         _require(request, action="core:files:write")
         config_store: ConfigStore = request.app.state.config_store
+        context = _auth_context(request)
+        restricted = bool(context.agent_scopes and not context.agent_full)
         dir_id = _safe_dir_id(dir)
+        if restricted and not dir and "images" in context.agent_scopes:
+            dir_id = f"kit-{context.agent_id}-{dir_id}"
         target_dir = config_store.paths.files_dir / dir_id
         target_dir.mkdir(parents=True, exist_ok=True)
 
         safe_name = _safe_filename(filename or file.filename, fallback="upload.bin")
         target_path = target_dir / safe_name
-        context = _auth_context(request)
-        restricted = bool(context.agent_scopes and not context.agent_full)
         if restricted and target_path.suffix.lower() not in {".glb", ".jpg", ".jpeg", ".png", ".webp"}:
             raise HTTPException(403, "Unsupported asset type for this kit")
 
@@ -5502,9 +5506,15 @@ def create_app() -> FastAPI:
         store: DeviceStore = request.app.state.store
         return {"device_id": device_id, "state": store.peek(device_id)}
 
-    @app.get("/api/notifications", openapi_extra={
-        "x-toposync-verify": "Use include_silent=true for kit history and next_cursor as before. Confirm the event timestamp and evidence.",
-    })
+    @app.get(
+        "/api/notifications",
+        summary="List event history and notifications. Kits can include silent events with include_silent=true",
+        openapi_extra={"x-toposync-verify": (
+            "Use include_silent=true for kit history and pass next_cursor as before. "
+            "Without images only id, type, priority, createdAt and updatedAt are available. "
+            "Filter by time, priority or type."
+        )},
+    )
     async def list_notifications(
         request: Request,
         include_silent: bool = False,
@@ -5526,6 +5536,10 @@ def create_app() -> FastAPI:
             filters = parse_data_filter(data_filter)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        scopes = _auth_context(request).agent_scopes
+        metadata_only = bool(scopes and "images" not in scopes)
+        if metadata_only and (query or filters or automatic_rule_id):
+            raise HTTPException(403, {"code": "agent_permission_required", "requires": ["images"]})
         access = NotificationAccess(request)
         read_filter = access
         if automatic_rule_id is not None:
@@ -5573,13 +5587,16 @@ def create_app() -> FastAPI:
                 priorities=priority,
                 types=notification_type,
                 query=query,
-                include_silent=include_silent and "images" in _auth_context(request).agent_scopes,
+                include_silent=include_silent and "v2" in scopes,
                 data_filter=filters,
                 created_after=created_after,
                 created_before=created_before,
                 read_filter=read_filter,
                 cancel_check=check_cancelled,
             )
+            if metadata_only:
+                fields = ("id", "type", "priority", "createdAt", "updatedAt")
+                items = [{key: item[key] for key in fields} for item in items]
             return {"notifications": items, "next_cursor": next_cursor,
                     **({"search": {"mode": "literal", "status": "ready", **interpretation}} if interpretation else {})}
 

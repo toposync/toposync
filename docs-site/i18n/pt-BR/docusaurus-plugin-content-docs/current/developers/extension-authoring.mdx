@@ -273,6 +273,10 @@ recurso com `authorize_request` e proteja credenciais, arquivos, eventos e erros
 Rotas sem classificação ou com prefixos ambíguos ficam pendentes. A anotação
 `x-toposync-agent` em GET continua válida para v1 e como alternativa para v2.
 Use `x-toposync-example` e `x-toposync-verify` no OpenAPI para orientar o agente.
+Em uma resposta 200 tipada, `x-toposync-identifier` pode indicar um único campo
+textual, como `presets.token` ou `status.preset_token`. Use apenas para
+identificadores operacionais. Nunca declare uma credencial de autenticação.
+O caminho vale para todos os itens da lista.
 
 Para editar uma planta, leia `GET /api/composition` e guarde o cabeçalho `ETag`,
 incluindo as aspas. Consulte `geometry` no detalhe. Envie `composition`, `revision`
@@ -285,7 +289,17 @@ Uma receita de câmera é salva desativada. Use `PATCH /api/pipelines/{pipeline_
 com `{"enabled": true}`. Confira se os contadores avançam em
 `GET /api/pipelines/{pipeline_name}/stats` e consulte
 `GET /api/notifications?include_silent=true` para localizar registros silenciosos.
-Consulte o estado antes de repetir um comando físico após uma falha de conexão.
+Sem acesso à mídia, o kit pode ler o estado do dispositivo e os metadados das
+notificações (identificador, tipo, prioridade e datas). Filtre por período,
+prioridade ou tipo. Consulte o estado antes de repetir um comando físico após
+uma falha de conexão.
+
+Com acesso à mídia, envie a primeira imagem sem `dir` e use o diretório e o
+nome de arquivo retornados na prévia. Depois de salvar, outros kits autorizados
+podem ler os arquivos declarados pelos elementos da composição ativa.
+Consulte os identificadores das transmissões em `GET /api/streams/runtime/health`.
+Em `still.jpg`, confira `X-Toposync-Frame-State`. Só `live` indica um quadro
+atual. Uma resposta bem-sucedida também pode conter uma imagem substituta.
 
 ### Emitir kits e conferir o resultado {/* #agent-kit-api */}
 

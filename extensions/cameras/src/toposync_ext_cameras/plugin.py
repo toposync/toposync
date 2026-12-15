@@ -4747,7 +4747,8 @@ class CamerasExtension(BaseExtension):
             return CameraVisualCalibrationResponse.model_validate(result.as_dict())
 
         @app.get(
-            "/api/cameras/cameras/{camera_id}/ptz/presets", response_model=CameraPtzPresetsResponse
+            "/api/cameras/cameras/{camera_id}/ptz/presets", response_model=CameraPtzPresetsResponse,
+            openapi_extra={"x-toposync-identifier": "presets.token"},
         )
         async def camera_ptz_presets(
             request: Request, camera_id: str, source_id: str = ""
@@ -4794,6 +4795,7 @@ class CamerasExtension(BaseExtension):
         @app.post(
             "/api/cameras/cameras/{camera_id}/ptz/presets",
             response_model=CameraPtzPreset,
+            openapi_extra={"x-toposync-identifier": "token"},
         )
         async def camera_ptz_set_preset(
             request: Request,
@@ -4910,7 +4912,8 @@ class CamerasExtension(BaseExtension):
             return _camera_ptz_action_response(receipt)
 
         @app.get(
-            "/api/cameras/cameras/{camera_id}/ptz/status", response_model=CameraPtzStatusResponse
+            "/api/cameras/cameras/{camera_id}/ptz/status", response_model=CameraPtzStatusResponse,
+            openapi_extra={"x-toposync-identifier": "status.preset_token"},
         )
         async def camera_ptz_status(
             request: Request,

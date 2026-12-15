@@ -408,12 +408,34 @@ def test_scoped_pipeline_activation_and_event_confirmation(owner):
     assert owner.get("/api/notifications", headers=operator).json()["notifications"] == []
     history = owner.get("/api/notifications?include_silent=true", headers=operator)
     assert "Silent motion" in history.text and "hidden" not in history.text
+    path = "/api/notifications?include_silent=true"
+    reader = _bearer(_issue(owner, mode="read"))
+    for query in ("eventos silenciosos", "silencioso", "silent", "history"):
+        results = owner.get("/api/catalog", params={"q": query}, headers=reader)
+        assert any(
+            item["path"] == "/api/notifications" and "include_silent=true" in item["summary"]
+            for item in results.json()["items"]
+        )
+    assert owner.get(path).json()["notifications"] == []
+    assert owner.get("/api/notifications", headers=reader).json()["notifications"] == []
+    event, = owner.get(path, headers=reader).json()["notifications"]
+    assert set(event) == {"id", "type", "priority", "createdAt", "updatedAt"}
+    assert event["priority"] == "silent" and event["type"] == "pipelines.event"
+    assert owner.get(path + "&query=motion", headers=reader).status_code == 403
+    assert owner.get(f"/api/notifications/{event['id']}", headers=reader).status_code == 403
+
+
+def test_agent_confirms_device_action_without_media(owner):
+    operator = _bearer(_issue(owner, mode="operate"))
+    reader = _bearer(_issue(owner, mode="read"))
+    before = owner.get("/api/devices/lamp", headers=reader).json()["state"]
     command = {"payload": {"device_id": "lamp", "action": "toggle"}}
     action = "/api/events/device.action_requested"
-    assert owner.post(action, json=command, headers=_bearer(_issue(owner, mode="read"))).status_code == 403
+    assert owner.post(action, json=command, headers=reader).status_code == 403
     result = owner.post(action, json=command, headers=operator)
     assert result.status_code == 200
-    assert owner.get("/api/devices/lamp", headers=operator).json()["state"] == result.json()["result"]["state"]
+    after = owner.get("/api/devices/lamp", headers=operator).json()["state"]
+    assert after == result.json()["result"]["state"] and after != before
 
 
 def test_kit_binary_model_and_protected_files(owner):
@@ -426,3 +448,39 @@ def test_kit_binary_model_and_protected_files(owner):
     assert owner.post("/api/files/upload", files=asset, data={"dir": model["dir"]}, headers=headers).status_code == 409
     photo = owner.post("/api/files/upload", files={"file": ("frame.png", b"photo")}).json()
     assert owner.get(photo["url"], headers=headers).status_code == 403
+
+    images = _bearer(_issue(owner, mode="operate", images=True))
+    asset = {"file": ("plan.png", b"overlay", "image/png")}
+    upload = owner.post("/api/files/upload", files=asset, headers=images).json()
+    assert owner.get(upload["url"], headers=images).content == b"overlay"
+    assert owner.get(upload["url"], headers=headers).status_code == 403
+    assert owner.get(photo["url"], headers=images).status_code == 404
+    other = _bearer(_issue(owner, mode="read", images=True))
+    assert owner.get(upload["url"], headers=other).status_code == 404
+
+
+def test_kit_reads_only_declared_composition_images_and_model_files(tmp_path, monkeypatch):
+    from test_composition_package_resources import _client, _triangle, _upload
+
+    with _client(tmp_path, monkeypatch, plugins=["images", "models"]) as client:
+        _setup_owner(client)
+        images = _bearer(_issue(client, mode="read", images=True))
+        headers = _bearer(_issue(client, mode="read"))
+        asset = {"file": ("plan.png", b"overlay", "image/png")}
+        named = client.post("/api/files/upload", files=asset, data={"dir": "floor"}).json()
+        assert client.get(named["url"], headers=images).status_code == 404
+        props, files = _triangle()
+        _upload(client, {**files, "files/mesh/unrelated.png": b"private"})
+        composition = client.get("/api/composition").json()
+        composition["elements"].append({
+            "id": "plan", "type": "com.toposync.images.image",
+            "props": {"dir": named["dir"], "file": named["filename"]},
+        })
+        composition["elements"].append({"id": "mesh", "type": "com.toposync.models.gltf", "props": props})
+        assert client.put("/api/composition", json=composition).status_code == 200
+        assert client.get(named["url"], headers=images).content == b"overlay"
+        assert client.get(named["url"], headers=headers).status_code == 403
+        assert client.get("/files/mesh/unrelated.png", headers=images).status_code == 404
+        for name, content in files.items():
+            assert client.get("/" + name, headers=images).content == content
+            assert client.get("/" + name, headers=headers).status_code == 403

@@ -303,7 +303,10 @@ and service protocols. Requirements are cumulative. Check the resource with
 `authorize_request` and protect credentials, files, events and errors. Unclassified
 or ambiguous routes stay pending. The GET annotation `x-toposync-agent` remains
 valid for v1 and as a v2 fallback. Add `x-toposync-example` and
-`x-toposync-verify` in OpenAPI to guide the agent.
+`x-toposync-verify` in OpenAPI to guide the agent. For a typed 200 response,
+`x-toposync-identifier` may name one string path such as `presets.token`
+or `status.preset_token`. Use it only for operational identifiers, never
+for authentication credentials. Array items share the same path.
 
 For floor plans, read `GET /api/composition` and retain the quoted `ETag` header.
 Check `geometry` in the operation detail. Send `composition`, `revision` (the ETag)
@@ -316,7 +319,16 @@ Camera recipes are saved disabled. Use `PATCH /api/pipelines/{pipeline_name}/ena
 with `{"enabled": true}`. Check advancing counters in
 `GET /api/pipelines/{pipeline_name}/stats` and search
 `GET /api/notifications?include_silent=true` for silent records.
+Without media access, kits can read the device state and notification metadata
+(identifier, type, priority and timestamps). Filter by time, priority or type.
 Read the device state before retrying a physical command after a timeout.
+
+With media access, upload the first image without `dir` and use the returned
+directory and filename in the preview. After saving, other authorized kits
+can read files declared by the active composition's element providers.
+Find transmission IDs in `GET /api/streams/runtime/health`. For `still.jpg`,
+check `X-Toposync-Frame-State`. Only `live` indicates a current frame.
+A successful response can also contain a placeholder.
 
 ### Issue and reconcile kits {/* #agent-kit-api */}
 

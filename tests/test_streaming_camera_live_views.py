@@ -1029,7 +1029,12 @@ def test_remote_home_assistant_entity_heartbeat_is_forwarded_to_processing_serve
     assert calls[0]["body"]["output_id"] == "hls_stable_apple_tv"
 
 
+@pytest.mark.parametrize(("state", "age", "expected"), [
+    ("live", "0.12", "live"), ("placeholder", "nan", "placeholder"),
+    ("invalid", "-1", "unknown"), (None, None, "unknown"),
+])
 def test_remote_home_assistant_still_is_forwarded_to_processing_server(
+    state, age, expected,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1046,11 +1051,16 @@ def test_remote_home_assistant_still_is_forwarded_to_processing_server(
     )
     calls: list[dict] = []
 
-    async def _fake_fetch_bytes(**kwargs: object) -> tuple[bytes, str]:
-        calls.append(dict(kwargs))
-        return b"jpeg-bytes", "image/jpeg"
+    from toposync_ext_streaming.streaming.http_client import StreamingHttpResponse
 
-    monkeypatch.setattr(streaming_routes, "_fetch_bytes", _fake_fetch_bytes)
+    async def fake_request(**kwargs):
+        calls.append(dict(kwargs))
+        headers = {"set-cookie": "private"}
+        if state is not None:
+            headers.update({"x-toposync-frame-state": state, "x-toposync-selected-frame-age-seconds": age})
+        return StreamingHttpResponse(200, b"\xff\xd8\xffjpeg", headers)
+
+    monkeypatch.setattr(streaming_routes, "request_raw", fake_request)
 
     res = client.get(
         f"/api/streams/transmissions/{transmission_id}/still.jpg"
@@ -1058,7 +1068,11 @@ def test_remote_home_assistant_still_is_forwarded_to_processing_server(
     )
 
     assert res.status_code == 200, res.text
-    assert res.content == b"jpeg-bytes"
+    assert res.content == b"\xff\xd8\xffjpeg"
+    assert res.headers["content-type"] == "image/jpeg"
+    assert res.headers["x-toposync-frame-state"] == expected
+    assert res.headers.get("x-toposync-selected-frame-age-seconds") == ("0.120" if state == "live" else None)
+    assert "set-cookie" not in res.headers
     assert calls
     assert calls[0]["url"] == (
         f"http://192.168.1.50:49321/api/streams/transmissions/{transmission_id}/still.jpg"

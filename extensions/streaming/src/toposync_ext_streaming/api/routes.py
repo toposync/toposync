@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -1106,24 +1107,6 @@ async def _fetch_json(
         username=username,
         password=password,
     )
-
-
-async def _fetch_bytes(
-    *,
-    url: str,
-    timeout_s: float = 6.0,
-    username: str = "",
-    password: str = "",
-    accept: str = "*/*",
-) -> tuple[bytes, str | None]:
-    response = await request_raw(
-        url=url,
-        timeout_s=timeout_s,
-        username=username,
-        password=password,
-        headers={"accept": accept},
-    )
-    return response.body, response.headers.get("content-type")
 
 
 async def _post_json(
@@ -6593,8 +6576,10 @@ def create_streaming_router() -> APIRouter:
         settings = await _load_settings(config_store)
         return await _build_home_assistant_cameras_response(request, settings=settings)
 
-    @router.get("/live-views", response_model=list[CameraLiveView])
-    @router.get("/camera-live-views", response_model=list[CameraLiveView])
+    views_summary = "List camera views. Find all transmission IDs in GET /api/streams/runtime/health"
+
+    @router.get("/live-views", response_model=list[CameraLiveView], summary=views_summary)
+    @router.get("/camera-live-views", response_model=list[CameraLiveView], summary=views_summary)
     async def list_camera_live_views(request: Request) -> list[CameraLiveView]:
         _require_auth(request, action="core:settings:read")
         config_store = _config_store(request)
@@ -7836,7 +7821,23 @@ def create_streaming_router() -> APIRouter:
             headers=passthrough_headers,
         )
 
-    @router.get("/transmissions/{transmission_id}/still.jpg")
+    @router.get(
+        "/transmissions/{transmission_id}/still.jpg",
+        summary="Get a JPEG by ID from /api/streams/runtime/health. Check X-Toposync-Frame-State",
+        response_class=Response,
+        responses={200: {
+            "content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}},
+            "headers": {
+                "X-Toposync-Frame-State": {"schema": {"type": "string", "enum": ["live", "placeholder", "unknown"]}},
+                "X-Toposync-Selected-Frame-Age-Seconds": {"schema": {"type": "number", "minimum": 0}},
+            },
+        }},
+        openapi_extra={"x-toposync-verify": (
+            "Find transmission_id in GET /api/streams/runtime/health. "
+            "Check X-Toposync-Frame-State even on HTTP 200. Only live indicates a current frame. "
+            "Ignore placeholder and unknown as evidence. A single JPEG cannot confirm video playback."
+        )},
+    )
     async def transmission_still_jpeg(
         request: Request,
         transmission_id: str,
@@ -7865,22 +7866,32 @@ def create_streaming_router() -> APIRouter:
                 },
             )
             try:
-                body, media_type = await _fetch_bytes(
+                remote = await request_raw(
                     url=remote_url,
                     username=str(server.username or "").strip(),
                     password=str(server.password or "").strip(),
-                    accept="image/jpeg,*/*",
+                    headers={"accept": "image/jpeg,*/*"},
                 )
             except Exception as exc:
                 raise HTTPException(
                     status_code=502,
                     detail=f"Failed to resolve still image from processing server '{transmission.host_server_id}': {exc}",
                 ) from exc
-            return Response(
-                content=body,
-                media_type=media_type or "image/jpeg",
-                headers={"cache-control": "no-store, max-age=0", "pragma": "no-cache"},
-            )
+            if not remote.body.startswith(b"\xff\xd8\xff"):
+                raise HTTPException(502, "Processing server did not return a JPEG")
+            state = remote.headers.get("x-toposync-frame-state")
+            headers = {
+                "cache-control": "no-store, max-age=0",
+                "pragma": "no-cache",
+                "x-toposync-frame-state": state if state in {"live", "placeholder"} else "unknown",
+            }
+            age = remote.headers.get("x-toposync-selected-frame-age-seconds")
+            if age is not None:
+                with contextlib.suppress(ValueError):
+                    seconds = float(age)
+                    if math.isfinite(seconds) and seconds >= 0:
+                        headers["x-toposync-selected-frame-age-seconds"] = f"{seconds:.3f}"
+            return Response(content=remote.body, media_type="image/jpeg", headers=headers)
 
         output = _best_transmission_output_for_home_assistant(
             transmission,
@@ -8308,7 +8319,15 @@ def create_streaming_router() -> APIRouter:
             ),
         )
 
-    @router.get("/runtime/health", response_model=StreamingRuntimeHealthResponse)
+    @router.get(
+        "/runtime/health",
+        response_model=StreamingRuntimeHealthResponse,
+        summary="List transmissions with IDs, live frame ages and fallback status",
+        openapi_extra={"x-toposync-verify": (
+            "Use transmissions[].transmission_id even if live views are empty. Check status, "
+            "placeholder_active and last_live_frame_at_unix before requesting still.jpg."
+        )},
+    )
     async def streaming_runtime_health(request: Request) -> StreamingRuntimeHealthResponse:
         _require_auth(request, action="core:settings:read")
         config_store = _config_store(request)

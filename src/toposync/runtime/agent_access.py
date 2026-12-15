@@ -78,8 +78,14 @@ async def protect_agent_response(request, response, context):
                 error.pop("input", None)
     headers = dict(response.headers)
     headers.pop("content-length", None)
+    # A typed response can name one operational identifier that resembles a secret.
+    extra = getattr(route, "openapi_extra", None) or {}
+    field = extra.get("x-toposync-identifier")
+    identifier = tuple(field.split(".")) if response.status_code == 200 and isinstance(field, str) else ()
     return JSONResponse(
-        project(value, context.agent_scopes), status_code=response.status_code, headers=headers
+        project(value, context.agent_scopes, identifier=identifier),
+        status_code=response.status_code,
+        headers=headers,
     )
 
 

@@ -205,3 +205,41 @@ def test_kit_discovers_only_the_permitted_camera_contracts(camera_client: TestCl
         assert ("private-camera-value" in settings.text) == sensitive
         if not images:
             assert camera_client.get(SNAPSHOT, headers=headers).status_code == 403
+
+
+def test_ptz_operational_identifiers_survive_secret_filter(camera_client, monkeypatch):
+    services = camera_client.app.state.services
+    call = services.call
+    preset = {"token": "position-1", "name": "Door"}
+
+    async def simulated(service_id, **kwargs):
+        if service_id == "cameras.ptz.list_presets":
+            return [preset]
+        if service_id == "cameras.ptz.set_preset":
+            return preset
+        if service_id == "cameras.ptz.get_status":
+            return {"preset_token": preset["token"]}
+        return await call(service_id, **kwargs)
+
+    monkeypatch.setattr(services, "call", simulated)
+    headers = _bearer(_issue(camera_client, mode="operate"))
+    path = "/api/cameras/cameras/front/ptz/"
+    created = camera_client.post(path + "presets", json={"name": "Door"}, headers=headers)
+    assert created.json()["token"] == preset["token"]
+    listed = camera_client.get(path + "presets", headers=headers)
+    parsed = cameras_plugin.CameraPtzPresetsResponse.model_validate(listed.json())
+    assert parsed.presets[0].token == preset["token"]
+    status = camera_client.get(path + "status", headers=headers)
+    assert status.json()["status"]["preset_token"] == preset["token"]
+
+
+def test_operational_identifier_exception_is_limited_to_one_string_path():
+    from toposync.runtime.agent_preview import project
+
+    value = {"presets": [{"token": "A", "access_token": "hidden"}, {"token": {"key": "hidden"}}],
+             "token": "hidden", "other": {"token": "hidden"}}
+    assert project(value, frozenset({"read"}), identifier=("presets", "token")) == {
+        "presets": [{"token": "A"}, {}], "other": {},
+    }
+    assert "A" not in str(project(value, frozenset({"read"})))
+    assert project({"password": "hidden"}, frozenset({"read"}), identifier=("password",)) == {}

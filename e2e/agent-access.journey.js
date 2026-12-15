@@ -346,17 +346,26 @@ test("form validation, extended access, localization and responsive list", async
 });
 
 test("a downloaded kit previews both views without owner cookies and saves exactly once", async ({ page, server, browser }) => {
+  await previewComposition(page, server, browser, false);
+});
+
+test("a media kit loads an imported image in both views before and after saving", async ({ page, server, browser }) => {
+  await previewComposition(page, server, browser, true);
+});
+
+async function previewComposition(page, server, browser, withImage) {
   await openPanel(page, server);
   const mode = page.locator("#agent-mode");
   await mode.selectOption("full");
+  await expect(page.locator(".agentLayout")).toContainText(/credenciais independentes|independent credentials/);
   const options = page.locator(".agentLayout").getByRole("checkbox");
   await expect(options.first()).toBeChecked();
   await expect(options.last()).toBeChecked();
   await options.last().uncheck();
   await expect(mode).toHaveValue("operate");
-  await options.first().uncheck();
+  if (!withImage) await options.first().uncheck();
   const kit = await issue(page, "Planta");
-  expect(kit.scopes).toEqual(["read", "operate"]);
+  expect(kit.scopes).toEqual(withImage ? ["read", "operate", "images"] : ["read", "operate"]);
   const headers = { Authorization: "Bearer " + kit.token };
   const get = path => fetch(kit.base_url + path, { headers, redirect: "error" });
   const catalog = await (await fetch(kit.catalog_url + "?q=planta", { headers, redirect: "error" })).json();
@@ -368,6 +377,20 @@ test("a downloaded kit previews both views without owner cookies and saves exact
   const revision = read.headers.get("etag");
   const candidate = await read.json();
   const detail = await (await get(preview.detail_path)).json();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAE0lEQVR4nGO8zBvDgASYkDlY+AA5/wFCDJOPaAAAAABJRU5ErkJggg==", "base64");
+  let asset;
+  if (withImage) {
+    const image = detail.geometry.elements["com.toposync.images"][0];
+    const form = new FormData();
+    form.append("file", new Blob([png], { type: "image/png" }), "plan.png");
+    const upload = await fetch(kit.base_url + "/api/files/upload", { method: "POST", headers, body: form, redirect: "error" });
+    expect(upload.status).toBe(200);
+    asset = await upload.json();
+    candidate.elements.push({
+      id: "plan", type: image.type, name: "Plan", position: { x: 2.5, y: 0, z: 1.5 },
+      props: { ...image.props, dir: asset.dir, file: asset.filename },
+    });
+  }
   const wall = detail.geometry.elements["com.toposync.structural"].find(template => template.type.endsWith(".wall"));
   const corners = [{ x: 0, z: 0 }, { x: 5, z: 0 }, { x: 5, z: 3 }, { x: 0, z: 3 }];
   corners.forEach((a, index) => candidate.elements.push({
@@ -391,18 +414,24 @@ test("a downloaded kit previews both views without owner cookies and saves exact
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin !== new URL(kit.base_url).origin || request.method() !== "GET") return route.abort();
-        if (url.pathname === "/api/extensions" || url.pathname.startsWith("/extensions/")) {
+        if (url.pathname === "/api/extensions" || url.pathname.startsWith("/extensions/") || url.pathname === asset?.url) {
           return route.fulfill({ response: await route.fetch({ headers, maxRedirects: 0 }) });
         }
         if (url.pathname.startsWith("/api/")) return route.abort();
         return route.continue();
       });
       await client.addInitScript(data => { window.toposyncPreview = data; }, render);
+      const imageLoaded = asset && client.waitForResponse(kit.base_url + asset.url);
       await client.goto(kit.base_url + render.page);
+      if (imageLoaded) {
+        const response = await imageLoaded;
+        expect(response.status()).toBe(200);
+        expect(await response.body()).toEqual(png);
+      }
       await expect(client.locator('[data-preview="' + view + '"]')).toHaveAttribute("data-missing-types", "");
       await expect(client.locator(view === "2d" ? "svg" : "canvas").first()).toBeVisible();
       await client.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      await capture(client, captureName);
+      await capture(client, withImage ? captureName : captureName + "-basic");
       expect(await context.cookies()).toEqual([]);
       return render.composition;
     } finally {
@@ -419,4 +448,5 @@ test("a downloaded kit previews both views without owner cookies and saves exact
   expect(reopened.elements).toEqual(projected.elements);
   await confirmRemoval(page, rows(page).getByRole("button"));
   expect((await get(source.path)).status).toBe(401);
-});
+  if (asset) expect((await get(asset.url)).status).toBe(401);
+}

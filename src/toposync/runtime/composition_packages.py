@@ -53,11 +53,16 @@ class _Manifest(BaseModel):
     excluded: list[str] = Field(default_factory=list)
 
 
-def sanitize(value):
+def sanitize(value, *, identifier: tuple[str, ...] = ()):
     if isinstance(value, dict):
-        return {key: sanitize(item) for key, item in value.items() if not _SECRET.search(key)}
+        return {
+            key: sanitize(item, identifier=identifier[1:] if identifier[:1] == (key,) else ())
+            for key, item in value.items()
+            if not _SECRET.search(key)
+            or (key in {"token", "preset_token"} and identifier == (key,) and isinstance(item, str))
+        }
     if isinstance(value, list):
-        return [sanitize(item) for item in value]
+        return [sanitize(item, identifier=identifier) for item in value]
     if isinstance(value, str):
         def scrub(match):
             parsed = urlsplit(match.group())

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
+from pathlib import Path
 import re
 from typing import Any, Literal
 
@@ -10,7 +12,8 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from .auth import request_auth_context
-from .composition_packages import revision, sanitize
+from .composition_files import element_files
+from .composition_packages import local_path, revision, sanitize
 from .config_store import Composition
 
 _MEDIA = re.compile(
@@ -22,14 +25,48 @@ _MEDIA_VALUE = re.compile(
 )
 
 
+async def preview_asset(request: Request, relative: Path) -> bool:
+    """Allow the kit's pending uploads and assets declared by active element providers."""
+    image = relative.suffix.lower() in {".jpg", ".jpeg", ".webp", ".png"}
+    if len(relative.parts) != 2 or not (image or relative.suffix.lower() in {".gltf", ".bin"}):
+        return False
+    directory = relative.parts[0]
+    if image and directory.startswith(f"kit-{request_auth_context(request).agent_id}-"):
+        return True
+
+    state = request.app.state
+    root = state.config_store.paths.files_dir.resolve()
+    target = f"files/{relative.as_posix()}"
+
+    async def read_model(name: str) -> bytes | None:
+        # Only the manifest in the requested directory is needed to resolve textures.
+        path = Path(name)
+        if path.parent != Path("files") / directory or path.suffix.lower() not in {".gltf", ".glb"}:
+            return None
+        model = local_path(root.parent, name)
+        if model.is_file() and model.stat().st_size <= 64 * 1024 * 1024:
+            return await asyncio.to_thread(model.read_bytes)
+        return None
+
+    active = await state.config_store.get_active_composition()
+    for element in active.elements:
+        try:
+            files = await element_files(state.services, element.type, element.props, read_model)
+        except (ValueError, OSError):
+            continue
+        if target in files.required or (image and target in files.optional):
+            return True
+    return False
+
+
 def etag(composition: Composition) -> str:
     return f'"{revision(composition)}"'
 
 
-def project(value: Any, scopes: frozenset[str]) -> Any:
+def project(value: Any, scopes: frozenset[str], *, identifier: tuple[str, ...] = ()) -> Any:
     """Apply the same projection on reads and when checking a replacement."""
     if "sensitive" not in scopes:
-        value = sanitize(value)
+        value = sanitize(value, identifier=identifier)
     if "images" in scopes:
         return value
 

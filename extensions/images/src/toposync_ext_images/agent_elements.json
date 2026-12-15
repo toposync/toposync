@@ -1,0 +1,10 @@
+[
+  {
+    "type": "com.toposync.images.image",
+    "instructions": "Upload a PNG, JPEG or WebP using POST /api/files/upload without dir. Use the returned dir and filename. Keep the image aspect ratio in meters. Rendering the image requires images access.",
+    "props": {
+      "dir": "<directory>", "file": "plan.png", "width_m": 5, "depth_m": 3,
+      "opacity": 1, "mode": "overlay", "blend": "normal"
+    }
+  }
+]

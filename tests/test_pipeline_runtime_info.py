@@ -330,6 +330,7 @@ def test_runtime_graph_info_endpoint_returns_graphs(
             }
 
     with TestClient(create_app()) as client:
+        assert client.get("/api/composition").status_code == 200
         client.app.state.pipelines_orchestrator = _FakeOrchestrator()
         response = client.get("/api/pipelines/runtime/graph-info")
         status_response = client.get("/api/pipelines/runtime/status")

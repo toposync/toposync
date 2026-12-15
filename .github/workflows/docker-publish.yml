@@ -12,7 +12,7 @@ on:
       version:
         description: "Toposync version to publish from this ref"
         required: true
-        default: "0.15.0"
+        default: "0.15.1"
 
       candidate_run:
         description: "Optional original tag push RUN_ID-ATTEMPT for signed CUDA validation"

@@ -889,12 +889,12 @@ def test_visual_calibration_api_accepts_and_rejects_without_persisting(
     configuration_path = tmp_path / "data" / "config.json"
 
     with _create_camera_client(tmp_path, monkeypatch) as client:
-        before_configuration = (
-            configuration_path.read_bytes() if configuration_path.exists() else None
-        )
         before_composition_response = client.get("/api/composition")
         assert before_composition_response.status_code == 200
         before_composition = before_composition_response.json()
+        before_configuration = (
+            configuration_path.read_bytes() if configuration_path.exists() else None
+        )
 
         accepted = client.post(
             "/api/cameras/projection/propagate",

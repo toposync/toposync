@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install released CPU runtime
-        run: python -m pip install toposync==0.15.0
+        run: python -m pip install toposync==0.15.1
       - name: Export and execute the candidate detector
         env:
           PYTHONPATH: extensions/vision/src
@@ -50,7 +50,7 @@ jobs:
           $root = Join-Path $env:ProgramData "Toposync\Qualification"
           $password = [guid]::NewGuid().ToString()
           echo "::add-mask::$password"
-          ./scripts/install_windows_processing_server.ps1 -Bundle cpu -Version 0.15.0 -PreferLocalPackages $false -StartService $false -InstallRoot $root -HostAddress 127.0.0.1 -AdvertiseHost 127.0.0.1 -ProcessingPassword $password *> $null
+          ./scripts/install_windows_processing_server.ps1 -Bundle cpu -Version 0.15.1 -PreferLocalPackages $false -StartService $false -InstallRoot $root -HostAddress 127.0.0.1 -AdvertiseHost 127.0.0.1 -ProcessingPassword $password *> $null
           $python = Join-Path $root ".venv\Scripts\python.exe"
           uv build --wheel extensions/vision --out-dir "$env:RUNNER_TEMP/vision-wheel"
           if ($LASTEXITCODE) { throw "Vision wheel build failed" }

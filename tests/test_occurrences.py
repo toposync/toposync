@@ -259,8 +259,8 @@ def test_in_app_notice_waits_for_publication_and_survives_concurrent_revisions(t
     assert first.document['show_in_app'] is True
     [pending], _ = store.list(read_filter=lambda _: True, in_app_only=True)
     assert pending['id'] == identifier and pending['in_app_notification_id'] is None
-    notification, created = store.publish(identifier)
-    assert created and notification.priority_bucket == 'medium'
+    notification, operation = store.publish(identifier)
+    assert operation == 'insert' and notification.priority_bucket == 'medium'
     assert notification.dedupe_key == 'occurrence:' + identifier
 
     def update(index):
@@ -269,7 +269,8 @@ def test_in_app_notice_waits_for_publication_and_survives_concurrent_revisions(t
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         revisions = list(executor.map(update, range(2, 10)))
-    assert all(item.id == notification.id and not created for item, created in revisions)
+    assert all(item.id == notification.id and operation in {'update', 'unchanged'}
+               for item, operation in revisions)
     restored = NotificationsRuntime(data_dir=tmp_path)
     assert restored.occurrences.recover() == 1
     restored.occurrences.publish(identifier)

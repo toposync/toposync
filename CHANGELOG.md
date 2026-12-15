@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.1 - 2026-12-14
+
+- Qualify attested Docker images on CUDA before promoting the exact tested digests.
+- Document dedicated installations and keep Docker examples on the last verified public images.
+
 ## 0.15.0 - 2026-12-14
 
 - Add configurable native Desktop notifications that work with browser tabs closed.

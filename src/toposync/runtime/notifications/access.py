@@ -33,30 +33,39 @@ class NotificationAccess:
         return auth.authorize(context=context, action=action), context
 
     def __call__(self, payload: dict[str, Any]) -> bool:
-        if not retained(payload):
-            return False
+        auth = self.request.app.state.auth
         try:
-            principal, context = self.principal()
-            if principal.bypass or principal.role == "owner":
-                return True
-            scope = payload.get("access_scope")
-            if not isinstance(scope, dict) or scope.get("complete") is not True:
-                return False
-            if scope.get("requires_composition_read"):
-                self.request.app.state.auth.authorize(context=context, action="core:compositions:read")
-            cameras, areas = scope.get("camera_ids"), scope.get("area_ids")
-            if not isinstance(cameras, list) or not cameras or not isinstance(areas, list):
-                return False
-            for kind, identifiers in (("camera", cameras), ("area", areas)):
-                if len(identifiers) > 128:
-                    return False
-                for identifier in identifiers:
-                    if not isinstance(identifier, str) or not identifier or len(identifier) > 256 or "*" in identifier:
-                        return False
-                    self.request.app.state.auth.authorize(
-                        context=context, action=f"core:{kind}:read",
-                        resource_type=f"core:{kind}", resource_selector=identifier,
-                    )
-            return True
+            context = auth.resolve_request(self.request, refresh=False)
         except HTTPException:
             return False
+        return can_read_notification(auth, context, payload)
+
+
+def can_read_notification(auth, context, payload: dict[str, Any]) -> bool:
+    if not retained(payload):
+        return False
+    try:
+        principal = auth.authorize(context=context, action="core:notifications:read")
+        if principal.bypass or principal.role == "owner":
+            return True
+        scope = payload.get("access_scope")
+        if not isinstance(scope, dict) or scope.get("complete") is not True:
+            return False
+        if scope.get("requires_composition_read"):
+            auth.authorize(context=context, action="core:compositions:read")
+        cameras, areas = scope.get("camera_ids"), scope.get("area_ids")
+        if not isinstance(cameras, list) or not cameras or not isinstance(areas, list):
+            return False
+        for kind, identifiers in (("camera", cameras), ("area", areas)):
+            if len(identifiers) > 128:
+                return False
+            for identifier in identifiers:
+                if not isinstance(identifier, str) or not identifier or len(identifier) > 256 or "*" in identifier:
+                    return False
+                auth.authorize(
+                    context=context, action=f"core:{kind}:read",
+                    resource_type=f"core:{kind}", resource_selector=identifier,
+                )
+        return True
+    except HTTPException:
+        return False

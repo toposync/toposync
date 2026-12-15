@@ -6,7 +6,7 @@ const { homedir } = require("node:os");
 const path = require("node:path");
 
 const installed = process.env.TOPOSYNC_ONBOARDING_DESKTOP_PYTHON;
-const python = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
+const python = process.env.TOPOSYNC_ONBOARDING_RUNNER_PYTHON || (process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python");
 if (installed) {
   if (!path.isAbsolute(installed)) throw new Error("Informe o caminho absoluto do Python do Desktop.");
   process.env.TOPOSYNC_ONBOARDING_MODEL ||= "clean";
@@ -21,8 +21,12 @@ const discovery = process.env.TOPOSYNC_ONBOARDING_DISCOVERY || "auto";
 if (!["auto", "manual", "empty"].includes(discovery) || (camera !== "virtual" && discovery === "empty")) {
   throw new Error("Escolha auto, manual ou empty. O cenário sem respostas exige a câmera virtual.");
 }
-if (installed && (discovery !== "manual" || camera !== "virtual" || process.env.TOPOSYNC_ONBOARDING_MODEL !== "clean"))
-  throw new Error("Use a câmera virtual por endereço e um perfil sem detector no Desktop.");
+if (installed && (discovery !== "manual" || (camera !== "virtual" && !process.env.TOPOSYNC_ONBOARDING_CAMERA_CONFIG) || process.env.TOPOSYNC_ONBOARDING_MODEL !== "clean"))
+  throw new Error("No Desktop, use endereço manual, perfil sem detector e configuração explícita para câmera física.");
+const delay = Number(process.env.TOPOSYNC_ONBOARDING_PASSAGE_SECONDS || 0);
+if (!Number.isInteger(delay) || delay < 0 || delay > 480) throw new Error("Invalid passage delay");
+if (delay && camera === "virtual" && (!installed || !process.env.TOPOSYNC_ONBOARDING_MEDIAMTX))
+  throw new Error("Delayed virtual passage requires the Desktop test publisher");
 const localDiscovery = camera === "virtual" && discovery !== "manual";
 const modelMode = process.env.TOPOSYNC_ONBOARDING_MODEL ||= "auto";
 const supplied = process.env.TOPOSYNC_ONBOARDING_DETECTOR_ARTIFACT;
@@ -74,7 +78,15 @@ if (!child) {
 }
 const runDirectory = process.env.TOPOSYNC_ONBOARDING_RUN_DIRECTORY;
 if (!runDirectory || path.dirname(runDirectory) !== artifactRoot) throw new Error("Diretório da rodada inválido.");
-const dataDirectory = path.join(runDirectory, "data");
+const windowsProfile = process.env.TOPOSYNC_ONBOARDING_WINDOWS_PROFILE;
+if (windowsProfile && (!installed || process.platform !== "win32" || !["normal", "long"].includes(windowsProfile)))
+  throw new Error("Perfil de teste inválido para este sistema.");
+if (!child && windowsProfile) {
+  process.env.TOPOSYNC_ONBOARDING_PROFILE_ROOT = execFileSync(python, ["e2e/onboarding_environment.py", "--profile"],
+    { encoding: "utf8" }).trim();
+}
+const profileRoot = windowsProfile ? process.env.TOPOSYNC_ONBOARDING_PROFILE_ROOT : runDirectory;
+const dataDirectory = path.join(profileRoot, "data");
 const backendEnvironment = {
   TOPOSYNC_AUTH_MODE: "enforced",
   TOPOSYNC_DATA_DIR: dataDirectory,
@@ -108,8 +120,8 @@ const cameraCommand = video
 const servers = [
   {
     command: process.env.TOPOSYNC_ONBOARDING_RESTART === "1"
-      ? python + " e2e/onboarding_server.py " + backendPort
-      : python + " -m toposync serve --host 127.0.0.1 --port " + backendPort +
+      ? quote(python) + " e2e/onboarding_server.py " + backendPort
+      : quote(python) + " -m toposync serve --host 127.0.0.1 --port " + backendPort +
       " --data-dir " + quote(dataDirectory) + " --log-level warning",
     url: backend + "/api/health",
     env: backendEnvironment,
@@ -127,16 +139,20 @@ const servers = [
 ];
 if (installed) servers.pop(); // The installed server owns its compiled interface.
 if (camera === "virtual") {
+  const media = process.env.TOPOSYNC_ONBOARDING_MEDIAMTX;
+  const fixture = media && installed
+    ? quote(installed) + " -I -B e2e/onboarding_stream.py " + quote(media) + " " + cameraPort + " " + quote(runDirectory)
+    : null;
   servers.push({
-    command: python + " " + cameraCommand + " --port " + cameraPort +
+    command: fixture || quote(python) + " " + cameraCommand + " --port " + cameraPort +
       " --strict-port --path onboarding --data-dir " + quote(path.join(runDirectory, "virtual-camera")),
     port: cameraPort,
-    env: {},
+    env: fixture ? { FFMPEG_EXE: process.env.FFMPEG_EXE || "" } : {},
   });
 }
 if (localDiscovery) {
   servers.push({
-    command: python + " e2e/onboarding_onvif.py --port " + onvifPort +
+    command: quote(python) + " e2e/onboarding_onvif.py --port " + onvifPort +
       " --rtsp-port " + cameraPort + (discovery === "empty" ? " --silent" : ""),
     url: "http://127.0.0.1:" + onvifPort + "/health",
     env: {},
@@ -153,6 +169,7 @@ module.exports = defineConfig({
   retries: 0,
   reporter: "list",
   use: {
+    ...(process.env.TOPOSYNC_ONBOARDING_CHROME === "1" ? { channel: "chrome" } : {}),
     baseURL: frontend,
     locale,
     timezoneId: "America/Sao_Paulo",
@@ -162,6 +179,6 @@ module.exports = defineConfig({
     navigationTimeout: 40_000,
   },
   webServer: servers.map(server => ({
-    ...server, timeout: 120_000, reuseExistingServer: false, stdout: "ignore", stderr: "ignore",
+    ...server, timeout: 120_000, reuseExistingServer: false, stdout: "ignore", stderr: camera === "virtual" ? "pipe" : "ignore",
   })),
 });

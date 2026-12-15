@@ -76,8 +76,13 @@ class _BridgeEngineManagerStub:
         engine_paths=None,
         path_auth=None,
         path_configs=None,
-    ) -> None:
+    ) -> SimpleNamespace:
         _ = engine_paths, path_auth, path_configs
+        self.running = _engine_settings.enabled
+        return await self.get_status()
+
+    async def get_status(self) -> SimpleNamespace:
+        return SimpleNamespace(running=getattr(self, "running", False))
 
     async def get_publish_url_for_path(self, path_slug: str, *, host: str | None = None) -> str:
         _ = host
@@ -857,5 +862,8 @@ def test_engine_readiness_preserves_read_only_scope(tmp_path, monkeypatch):
     assert client.get("/api/streams/engine/readiness").json() == {
         "enabled": False, "running": False, "can_start": False, "ffmpeg_available": False,
     }
+    assert client.get("/api/streams/engine/status").json()["can_write_settings"] is False
+    assert client.post("/api/streams/reconcile").status_code == 403
     assert client.post("/api/streams/engine/start").status_code == 403
+    assert client.post("/api/streams/engine/apply", json={"expected_revision": "x"}).status_code == 403
     assert client.get("/api/streams/engine/readiness").json()["enabled"] is False

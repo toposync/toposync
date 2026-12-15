@@ -30,6 +30,24 @@ Common settings areas include:
 For configuration keys, ports, environment variables, and file locations, use
 the [Reference](../reference/configuration.mdx) section.
 
+## Checking a saved stream {/* #checking-a-saved-stream */}
+
+In **Settings → Streams**, **Stream saved** means Toposync stored the change.
+The panel checks separately whether the local engine applied it.
+
+- If application is pending, select **Check again**. Resolve any reported issue,
+  such as a busy port, then select **Apply current revision** when available.
+  This retries the saved settings without creating another stream. If the
+  revision changed, review the latest settings first.
+- If you lost the response while creating a stream, the panel checks the saved
+  list. If that check fails, select **Check saved streams**. Only create the
+  stream again if the refreshed list confirms it is missing. A matching path
+  alone can belong to a different stream.
+
+A stopped engine is expected when disabled. Check remote destinations on
+their own servers and test [live playback](../cameras/live-viewing.mdx)
+separately.
+
 ## Agents and API {/* #agent-access */}
 
 Create a separate read-only kit for each agent or integration. You can then
@@ -128,5 +146,4 @@ operation:
 If a setting does not appear, confirm that the related extension is installed
 and loaded in `/api/extensions`.
 
-If a change does not seem to apply, restart the Toposync server after saving and
-check the logs for extension startup errors.
+If an extension fails to load, check the server logs for startup errors.

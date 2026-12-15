@@ -8,7 +8,7 @@ import pytest
 from toposync.runtime import config_store as storage
 
 from toposync.runtime.config_store import (
-    ConfigStore, Pipeline, PipelineAlreadyExistsError, UserDataPaths,
+    ConfigStore, Pipeline, UserDataPaths,
 )
 
 
@@ -109,13 +109,13 @@ def test_postcommit_snapshot_check_retains_resources_without_failing_committed_s
         stamp = storage._path_stamp
         written = False
 
-        def after_write(path, data):
+        def after_write(path, data, *, expected_stamp):
             nonlocal written
-            result = write(path, data)
+            result = write(path, data, expected_stamp=expected_stamp)
             written = True
             if failure == "external":
                 data['pipelines'][0]['display_name'] = 'External update'
-                write(path, data)
+                write(path, data, expected_stamp=result)
             return result
 
         def unavailable(path):
@@ -224,7 +224,7 @@ def test_external_edit_during_resource_reservation_is_not_overwritten_or_cached(
         store.paths.config_path.write_text(json.dumps(external))
         edited = store.paths.config_path.read_bytes()
         release.set()
-        with pytest.raises(PipelineAlreadyExistsError, match="preserving"):
+        with pytest.raises(storage.ConfigRevisionConflictError, match="Configuration changed"):
             await task
         assert store.paths.config_path.read_bytes() == edited
         assert [p.name for p in store._config.pipelines] == ["sensor"]

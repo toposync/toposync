@@ -69,7 +69,7 @@ def test_distributed_settings_endpoint_filters_by_server_id(tmp_path: Path) -> N
                 "outputs": [{"protocol": "rtsp", "enabled": True}],
             },
         )
-        assert remote_create.status_code == 200
+        assert remote_create.status_code == 202
 
         res = client.get("/api/streams/distributed/settings/edge_gpu")
         assert res.status_code == 200
@@ -129,7 +129,7 @@ def test_transmission_urls_proxy_remote_processing_server(tmp_path: Path, monkey
                 "outputs": [{"id": "hls_a", "protocol": "hls", "enabled": True}],
             },
         )
-        assert created.status_code == 200
+        assert created.status_code == 202
         transmission_id = created.json()["id"]
         remote_transmission_id["value"] = transmission_id
 

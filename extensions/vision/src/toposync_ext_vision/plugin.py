@@ -34,6 +34,7 @@ class BuilderCleanupRequest(BaseModel):
 class VisionExtension(BaseExtension):
     def __init__(self) -> None:
         super().__init__(package="toposync_ext_vision")
+        self._cleanup = contextlib.AsyncExitStack()
         self._identity_store = None
         self._identity_maintenance_task = None
         self._identity_lock = threading.Lock()
@@ -53,6 +54,7 @@ class VisionExtension(BaseExtension):
         }
 
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
+        self._register_shutdown(app)
         registry = getattr(app.state, "pipeline_operator_registry", None)
         if isinstance(registry, OperatorRegistry):
             register_vision_pipeline_operators(registry)
@@ -65,7 +67,6 @@ class VisionExtension(BaseExtension):
 
         config_store = getattr(app.state, "config_store", None)
         configured_data_dir = getattr(getattr(config_store, "paths", None), "data_dir", None)
-        get_default_model_install_manager(data_dir=configured_data_dir)
 
         from .history_embeddings import SPACE, embed_history
 
@@ -103,17 +104,14 @@ class VisionExtension(BaseExtension):
 
         from .visual_state.persistence import register_visual_reference_persistence
 
-        if config_store is not None:
-            await register_visual_reference_persistence(
-                config_store, visual_reference_store,
-                existing_resources=configured_data_dir is not None and (Path(configured_data_dir) / "visual-references").exists(),
-            )
         self._visual_preview_runner = VisualStatePreviewRunner()
+        self._cleanup.push_async_callback(self._visual_preview_runner.shutdown)
         app.include_router(create_visual_reference_router(visual_reference_store, self._visual_preview_runner))
         services.register("vision.visual_references", visual_reference_store)
         from .visual_state.publication import VisualStatePublication, create_visual_state_publication_router
 
         self._visual_state_publication = VisualStatePublication()
+        self._cleanup.callback(self._visual_state_publication.close)
         services.register("vision.visual_states", lambda: self._visual_state_publication)
         app.include_router(create_visual_state_publication_router(self._visual_state_publication))
         from .association_api import AssociationRepository, create_association_router
@@ -154,6 +152,12 @@ class VisionExtension(BaseExtension):
             self._maintain_gallery(app, cluster=True)
 
         self._start_identity_maintenance(app, maintain_existing_gallery)
+
+        async def _model_preparation(*, model_id: str, data_dir: str) -> dict[str, Any] | None:
+            from .registry.recommendations import detection_preparation_entry
+            return await asyncio.to_thread(detection_preparation_entry, model_id, data_dir=data_dir)
+
+        services.register("vision.model_install.preparation", _model_preparation)
 
         async def _start_model_install(
             *,
@@ -238,6 +242,12 @@ class VisionExtension(BaseExtension):
         services.register("vision.model_install.cancel", _cancel_model_install)
         services.register("vision.model_install.retry", _retry_model_install)
 
+        if config_store is not None:
+            await register_visual_reference_persistence(
+                config_store, visual_reference_store,
+                existing_resources=configured_data_dir is not None and (Path(configured_data_dir) / "visual-references").exists(),
+            )
+
     def _identity_gallery(self, app: FastAPI, *, create: bool = True):
         from .identity.store import IdentityStore
 
@@ -255,6 +265,7 @@ class VisionExtension(BaseExtension):
             return self._identity_store
 
     async def setup_retention(self, app: FastAPI) -> None:
+        self._register_shutdown(app)
         self._start_identity_maintenance(app, partial(self._maintain_gallery, app, cluster=False))
 
     def _maintain_gallery(self, app: FastAPI, *, cluster: bool) -> None:
@@ -272,8 +283,12 @@ class VisionExtension(BaseExtension):
         else:
             store.apply_retention()
 
-    def _start_identity_maintenance(self, app: FastAPI, maintain_existing_gallery) -> None:
+    def _register_shutdown(self, app: FastAPI) -> None:
         register_extension_shutdown_callback(app, self.shutdown)
+        # Lazy stores must outlive the worker and any pending preview shutdown.
+        self._cleanup.callback(self._close_stores)
+
+    def _start_identity_maintenance(self, app: FastAPI, maintain_existing_gallery) -> None:
         notifications = getattr(app.state, "notifications", None)
 
         async def invalidate_activity(identifier):
@@ -284,6 +299,13 @@ class VisionExtension(BaseExtension):
             await asyncio.to_thread(invalidate)
 
         if notifications is not None:
+            previous = getattr(notifications, "invalidate_occurrence_derivatives", None)
+
+            def restore_invalidation():
+                if notifications.invalidate_occurrence_derivatives is invalidate_activity:
+                    notifications.invalidate_occurrence_derivatives = previous
+
+            self._cleanup.callback(restore_invalidation)
             notifications.invalidate_occurrence_derivatives = invalidate_activity
 
         async def maintain_identities():
@@ -305,22 +327,26 @@ class VisionExtension(BaseExtension):
         self._identity_maintenance_task = asyncio.create_task(
             maintain_identities(), name="vision-identity-maintenance"
         )
+        self._cleanup.push_async_callback(self._stop_identity_maintenance)
 
-    async def shutdown(self) -> None:
-        if self._visual_state_publication is not None:
-            self._visual_state_publication.close()
-        if self._visual_preview_runner is not None:
-            await self._visual_preview_runner.shutdown()
+    async def _stop_identity_maintenance(self) -> None:
         task, self._identity_maintenance_task = self._identity_maintenance_task, None
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+    def _close_stores(self) -> None:
         with self._identity_lock:
             store, self._identity_store = self._identity_store, None
-        if store is not None:
-            store.close()
-        with self._identity_lock:
             references, self._visual_reference_store = self._visual_reference_store, None
-        if references is not None:
-            references.close()
+            self._association_repository = None
+        try:
+            if store is not None:
+                store.close()
+        finally:
+            if references is not None:
+                references.close()
+
+    async def shutdown(self) -> None:
+        await self._cleanup.aclose()

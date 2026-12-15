@@ -5,8 +5,7 @@ import { resolveToposyncUrl, type BoundsXZ, type CompositionElement, type Compos
 import { MAXIMUM_MODEL_SCALE, MINIMUM_MODEL_SCALE, MODEL_ELEMENT_TYPE_ID } from "../constants";
 import { clamp, readNumber, readScale, readString, readVector3, scaleFromKnownHeight } from "../parsing";
 import { createGltfModelRuntime } from "../runtime/gltfModel";
-import { generateModelTopDownPreview } from "../preview/modelPreview";
-import { uploadToFilesDir } from "../api/filesApi";
+import { uploadModelPreview } from "../tools/modelUpload";
 import type { Vector3 } from "../types";
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
@@ -211,13 +210,12 @@ function ModelEditor({ element, update, remove, close, i18n }: ModelEditorProps)
     setOrienting(true); setOrientationError(false);
     const next = { x: angles.x * Math.PI / 180, y: angles.y * Math.PI / 180, z: angles.z * Math.PI / 180 };
     try {
-      const url = resolveToposyncUrl(`/files/${encodeURIComponent(directory)}/${encodeURIComponent(modelFilename)}`);
-      const preview = await generateModelTopDownPreview(url, { orientation: next });
+      const resources = Array.isArray(element.props.resources) ? element.props.resources : [];
+      const preview = await uploadModelPreview(
+        directory, modelFilename, [previewFilename, ...resources], controller.signal, next,
+      );
       controller.signal.throwIfAborted();
-      const blob = await (await fetch(preview.dataUrl, { signal: controller.signal })).blob();
-      const uploaded = await uploadToFilesDir(blob, { dir: directory, filename: `preview-${crypto.randomUUID()}.png`, signal: controller.signal });
-      controller.signal.throwIfAborted();
-      update({ props: { orientation: next, size: preview.size, center: preview.center, min_y: preview.minY, preview: uploaded.filename, reference_height: null } });
+      update({ props: { orientation: next, ...preview, reference_height: null } });
     } catch {
       if (!controller.signal.aborted) setOrientationError(true);
     } finally {

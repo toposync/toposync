@@ -25,9 +25,11 @@ for name in ["bin", "Scripts"]:
         shutil.rmtree(site / name)
 for path in root.rglob("*.pdb"):
     path.unlink()
+desktop = site / "toposync_desktop"
+assets = (".py", ".png", ".ico", ".svg")
 for path in (here.parent / "src/toposync_desktop").iterdir():
-    if path.suffix in (".py", ".png"):
-        shutil.copy(path, site / "toposync_desktop")
+    if path.suffix in assets:
+        shutil.copy(path, desktop)
 for path in root.rglob("*"):
     if path.name in {
         ".env",
@@ -37,16 +39,20 @@ for path in root.rglob("*"):
         "processing-server-registration.json",
     }:
         raise ValueError("Unexpected payload file")
-image = Image.open(site / "toposync_desktop/icon.png")
-image.save(root / "icon.ico")
-image.save(root / "icon.icns")
+manifest = desktop / "manifest.json"
+if manifest.exists():
+    shutil.copy(here / "icon-preview.png", desktop / "icon.png")
+with Image.open(desktop / "icon.png") as image:
+    image.save(root / "icon.icns")
+    if manifest.exists():
+        sizes = [(size, size) for size in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
+        image.save(desktop / "icon.ico", sizes=sizes)
+shutil.copy(desktop / "icon.ico", root / "icon.ico")
 
-manifest = site / "toposync_desktop/manifest.json"
 if manifest.exists():
     import json
     import hashlib
     import zipfile
-    from PIL import ImageDraw
 
     common = Path(sys.argv[2])
     build = json.loads(manifest.read_text())
@@ -72,15 +78,11 @@ if manifest.exists():
     shutil.copy(
         ffmpeg, root / "media" / ("ffmpeg.exe" if build["platform"] == "windows" else "ffmpeg")
     )
-    image = image.convert("RGBA")
-    ImageDraw.Draw(image).ellipse((154, 154, 250, 250), fill="#e07919", outline="white", width=9)
-    image.save(site / "toposync_desktop/icon.png")
-    image.save(root / "icon.ico")
-    image.save(root / "icon.icns")
-    for file in (site / "toposync_desktop").glob("*.py"):
-        build["assets"]["toposync_desktop/" + file.name] = hashlib.sha256(
-            file.read_bytes()
-        ).hexdigest()
+    for file in desktop.iterdir():
+        if file.suffix in assets:
+            build["assets"]["toposync_desktop/" + file.name] = hashlib.sha256(
+                file.read_bytes()
+            ).hexdigest()
     manifest.write_text(json.dumps(build, sort_keys=True))
     (root / "preview.nsh").write_text(
         '!define CHANNEL "Preview"\n!define VERSION "' + build["version"] + '"\n'

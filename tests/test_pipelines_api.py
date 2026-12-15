@@ -12,6 +12,7 @@ import pytest
 
 from toposync.app import (
     CLIENT_CLOSED_REQUEST_STATUS,
+    _watch_request_disconnect,
     create_app,
     _run_cancelable_async_request_work,
     _run_cancelable_request_work,
@@ -303,6 +304,28 @@ def test_pipeline_preview_frame_returns_guided_message_when_fallback_is_missing(
     assert response.status_code == 409
     assert response.json()["detail"] != "File not found"
     assert "Leave the pipeline running until this point" in str(response.json()["detail"])
+
+
+def test_disconnect_watcher_yields_between_checks():
+    import threading
+
+    class Probe:
+        checks = 0
+
+        async def is_disconnected(self):
+            self.checks += 1
+            return False
+
+    async def scenario():
+        request = Probe()
+        stop = threading.Event()
+        task = asyncio.create_task(_watch_request_disconnect(request, stop))
+        await asyncio.sleep(0.12)
+        stop.set()
+        assert not await task
+        assert 1 <= request.checks <= 30
+
+    asyncio.run(scenario())
 
 
 def test_pipeline_preview_cancelable_async_request_runs_cleanup_on_disconnect() -> None:

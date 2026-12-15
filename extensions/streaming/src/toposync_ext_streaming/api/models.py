@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 from typing import Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -229,8 +229,8 @@ class Transmission(BaseModel):
     arbitration: Literal["latest", "priority_latest"] = "priority_latest"
     camera_controls: TransmissionCameraControls | None = None
     outputs: list[TransmissionOutput] = Field(default_factory=list)
-    created_at: datetime = Field(default_factory=_now_utc)
-    updated_at: datetime = Field(default_factory=_now_utc)
+    created_at: datetime | None = Field(default_factory=_now_utc)
+    updated_at: datetime | None = Field(default_factory=_now_utc)
 
     @field_validator("name", mode="before")
     @classmethod
@@ -1018,8 +1018,28 @@ class StreamingEngineReadiness(BaseModel):
     ffmpeg_available: bool
 
 
-class StreamingEngineStatusResponse(BaseModel):
+class StreamingEngineApplyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    expected_revision: str = Field(min_length=1, max_length=256)
+
+
+class StreamingDestinationStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host_server_id: str
+    desired_revision: str
+    applied_revision: str | None
+    application_state: Literal["applied", "stopped", "pending", "failed"]
+    application_reason: Literal[
+        "applying", "unconfirmed", "port_blocked", "engine_unavailable", "waiting_recovery", "apply_failed",
+    ] | None = None
+
+
+class StreamingEngineStatusResponse(StreamingDestinationStatus):
+    can_write_settings: bool
+    pipeline_reconciliation_pending: bool = False
+    remote_destinations: list[StreamingDestinationStatus] = Field(default_factory=list)
 
     running: bool
     metrics_enabled: bool = True
@@ -1992,15 +2012,46 @@ def default_streaming_settings_dict() -> dict[str, Any]:
     return StreamingExtensionSettings().model_dump(mode="json")
 
 
-def normalize_streaming_settings(value: Any) -> dict[str, Any]:
-    if isinstance(value, StreamingExtensionSettings):
-        return value.model_dump(mode="json")
+def _with_stored_defaults(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep partial, hand-written settings stable until the first explicit save."""
+    def identified(items: Any, group: str) -> Any:
+        if not isinstance(items, list):
+            return items
+        return [
+            {**item, "id": str(uuid5(NAMESPACE_URL, f"{EXTENSION_ID}/{group}/{index}"))}
+            if isinstance(item, dict) and "id" not in item else item
+            for index, item in enumerate(items)
+        ]
+
+    prepared = dict(value)
+    if "camera_live_views" in value:
+        prepared["camera_live_views"] = identified(value["camera_live_views"], "views")
+    items = identified(value.get("transmissions"), "transmissions")
+    if isinstance(items, list):
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            item = dict(item)
+            # No creation date was recorded. Never present the read time as a new edit.
+            item.setdefault("created_at", None)
+            item.setdefault("updated_at", None)
+            item.setdefault("path", "")
+            if "outputs" in item:
+                item["outputs"] = identified(item["outputs"], f"{item['id']}/outputs")
+            items[index] = item
+        prepared["transmissions"] = items
+    return prepared
+
+
+def parse_streaming_settings(value: Any) -> StreamingExtensionSettings:
+    """Only an absent configuration may acquire defaults without validation."""
     if isinstance(value, dict):
-        try:
-            return StreamingExtensionSettings.model_validate(value).model_dump(mode="json")
-        except Exception:
-            return default_streaming_settings_dict()
-    return default_streaming_settings_dict()
+        value = _with_stored_defaults(value)
+    return StreamingExtensionSettings.model_validate({} if value is None else value)
+
+
+def normalize_streaming_settings(value: Any) -> dict[str, Any]:
+    return parse_streaming_settings(value).model_dump(mode="json")
 
 
 def _merge_dict(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:

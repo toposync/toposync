@@ -12,6 +12,7 @@ import posixpath
 import re
 import secrets
 import time
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -23,6 +24,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, WebSoc
 
 from toposync.runtime.auth import AuthContext, AuthRuntime
 from toposync.runtime.config_store import (
+    AppConfig,
     ConfigStore,
     Pipeline,
     PipelineAlreadyExistsError,
@@ -34,28 +36,31 @@ from toposync.runtime.pipelines.operators_sinks import _encode_image_bytes
 from toposync.runtime.pipelines.templates import camera_names_by_id, safe_pipeline_name
 from toposync.runtime.services import ServiceRegistry
 
-from ..streaming.engine_manager import MediaMtxEngineManager, MediaMtxPortResolutionError
+from ..streaming.application import (
+    StaleStreamingRevision,
+    application_for,
+    settings_for_host,
+    streaming_revision,
+)
+from ..streaming.engine_manager import MediaMtxEngineManager
 from ..streaming.ffmpeg_binary import ffmpeg_available
 from ..streaming.go2rtc_binary import extract_go2rtc_binary, find_installed_go2rtc_binary
 from ..streaming.go2rtc_manager import Go2RtcSidecarManager, Go2RtcSidecarStatus
 from ..streaming.http_client import request_json, request_raw
 from ..streaming.camera_ingest import (
     build_camera_ingest_definitions,
-    build_camera_ingest_path_auth,
-    build_camera_ingest_path_configs,
     iter_camera_devices_from_app_settings,
     resolve_camera_video_source,
 )
 from ..streaming.ingest_resolver import CameraIngestResolver
 from ..streaming.ingest_auth import (
     CameraIngestCredentialStore,
-    CameraIngestCredentials,
     REDACTED_PASSWORD,
     redact_ingest_secret,
 )
 from ..streaming.jsmpeg_manager import JsmpegSessionManager, normalize_jsmpeg_dimensions
 from ..streaming.mediamtx_api_client import MediaMtxApiClient
-from ..streaming.mediamtx_config import MediaMTXPathAuth, normalize_path_slug
+from ..streaming.mediamtx_config import normalize_path_slug
 from ..streaming.mediamtx_binary import extract_mediamtx_binary, find_installed_mediamtx_binary
 from ..streaming.platform import detect_go2rtc_platform, detect_mediamtx_platform
 from ..streaming.mediamtx_processes import (
@@ -83,6 +88,8 @@ from .models import (
     CameraPtzStatus,
     StreamingCameraLiveContext,
     StreamingEngineReadiness,
+    StreamingDestinationStatus,
+    StreamingEngineApplyRequest,
     StreamingEngineStatusResponse,
     StreamingExtensionSettings,
     StreamingHealthResponse,
@@ -146,14 +153,22 @@ from .models import (
     apply_streaming_settings_patch,
     build_quality_profiles,
     build_transmission_output_key,
-    list_engine_paths_for_host,
-    list_path_read_auth_for_host,
     normalize_server_id,
-    normalize_streaming_settings,
     quality_profile_by_id,
     resolve_output_engine_path,
 )
 from .playback_plan import build_playback_plan_response, is_webrtc_contract_message, select_webrtc_output
+
+from .settings_store import (
+    change_transmission,
+    ensure_streaming_settings_defaults as ensure_streaming_settings_defaults,
+    find_transmission,
+    load_settings as _load_settings,
+    save_validated,
+    set_enabled,
+    settings_in,
+    validated_settings,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -239,49 +254,12 @@ def _ingest_credential_store(request: Request) -> CameraIngestCredentialStore:
 
 def _camera_ingest_resolver(request: Request) -> CameraIngestResolver:
     return CameraIngestResolver(
+        application=application_for(request.app),
         config_store=_config_store(request),
         engine_manager=_engine_manager(request),
         credential_store=_ingest_credential_store(request),
         host_server_id=_current_server_id(request),
         logger=getattr(request.app.state, "logger", None),
-    )
-
-
-def _path_auth_with_camera_ingest(
-    *,
-    settings: StreamingExtensionSettings,
-    host_server_id: str,
-    camera_ingest_by_id: dict[str, Any],
-    ingest_credentials: CameraIngestCredentials,
-) -> dict[str, tuple[str, str] | MediaMTXPathAuth]:
-    path_auth: dict[str, tuple[str, str] | MediaMTXPathAuth] = dict(
-        list_path_read_auth_for_host(settings, host_server_id=host_server_id)
-    )
-    if camera_ingest_by_id:
-        path_auth.update(
-            build_camera_ingest_path_auth(
-                camera_ingest_by_id,
-                credentials=ingest_credentials,
-                ingest_settings=settings.camera_ingest,
-            )
-        )
-    return path_auth
-
-
-def _path_auth_for_camera_ingest_request(
-    request: Request,
-    *,
-    settings: StreamingExtensionSettings,
-    camera_ingest_by_id: dict[str, Any],
-) -> dict[str, tuple[str, str] | MediaMTXPathAuth]:
-    host_server_id = _current_server_id(request)
-    if not camera_ingest_by_id:
-        return dict(list_path_read_auth_for_host(settings, host_server_id=host_server_id))
-    return _path_auth_with_camera_ingest(
-        settings=settings,
-        host_server_id=host_server_id,
-        camera_ingest_by_id=camera_ingest_by_id,
-        ingest_credentials=_ingest_credential_store(request).load_or_create(),
     )
 
 
@@ -326,6 +304,25 @@ def _require_auth(
         resource_type=resource_type,
         resource_selector=resource_selector,
     )
+
+
+def _require_streaming_write(request: Request) -> None:
+    _require_auth(
+        request,
+        action="core:extension:settings:write",
+        resource_type="core:extension",
+        resource_selector=EXTENSION_ID,
+    )
+
+
+def _can_write_settings(request: Request) -> bool:
+    try:
+        _require_streaming_write(request)
+    except HTTPException as error:
+        if error.status_code != 403:
+            raise
+        return False
+    return True
 
 
 def _request_host(request: Request) -> str:
@@ -1053,28 +1050,6 @@ async def _validate_host_server_id_for_request(request: Request, host_server_id:
     return await _validate_host_server_id(_config_store(request), normalized_id)
 
 
-def _filter_settings_for_server(
-    settings: StreamingExtensionSettings,
-    *,
-    server_id: str,
-) -> StreamingExtensionSettings:
-    target_server_id = normalize_server_id(server_id, fallback="local")
-    filtered_transmissions = [
-        transmission
-        for transmission in settings.transmissions
-        if normalize_server_id(transmission.host_server_id, fallback="local") == target_server_id
-    ]
-    filtered_live_views = [
-        live_view
-        for live_view in settings.camera_live_views
-        if normalize_server_id(live_view.host_server_id, fallback="local") == target_server_id
-    ]
-    payload = settings.model_dump(mode="python")
-    payload["camera_live_views"] = filtered_live_views
-    payload["transmissions"] = filtered_transmissions
-    return StreamingExtensionSettings.model_validate(payload)
-
-
 async def _fetch_json(
     *,
     url: str,
@@ -1472,6 +1447,32 @@ async def _apply_mse_sidecar_state(
     return await manager.ensure_running(settings.engine.mse_sidecar, streams=streams)
 
 
+async def _set_sidecar_state(
+    request: Request, response: Response, *, command: Literal["start", "stop", "restart"],
+) -> None:
+    _require_auth(request, action="core:settings:read")
+    store = _config_store(request)
+    await set_enabled(store, command != "stop", sidecar=True)
+    state = request.app.state
+    if not hasattr(state, "streaming_sidecar_lock"):
+        state.streaming_sidecar_lock = asyncio.Lock()
+    async with state.streaming_sidecar_lock:
+        try:
+            settings = await _load_settings(store)
+            desired = settings.engine.enabled and settings.engine.mse_sidecar.enabled
+            if command == "restart" and desired:
+                streams = await _build_mse_sidecar_streams(request, settings=settings)
+                status = await _mse_sidecar_manager(request).restart(settings.engine.mse_sidecar, streams=streams)
+                await _wait_for_mse_sidecar_api_reachable(status, timeout_s=2.5)
+            else:
+                status = await _apply_mse_sidecar_state(request, settings=settings)
+            if status.running != desired:
+                response.status_code = 202
+        except Exception:
+            _LOGGER.warning("Saved MSE sidecar settings could not be confirmed")
+            response.status_code = 202
+
+
 async def _mse_sidecar_api_reachable(status: Go2RtcSidecarStatus) -> bool:
     if not status.running:
         return False
@@ -1663,7 +1664,7 @@ async def _resolve_local_transmission_urls(
                 mse_warnings.extend(mse_start_errors)
         except Exception as exc:
             mse_warnings.append(f"MSE sidecar unavailable: {exc}")
-    elif settings.engine.mse_sidecar.enabled:
+    else:
         mse_warnings.extend(
             _mse_sidecar_start_blocking_errors(
                 settings=settings,
@@ -1973,28 +1974,6 @@ async def _resolve_remote_transmission_urls(
         public_base_path=resolved.public_base_path,
         media_url_origin=resolved.media_url_origin,
     )
-
-
-async def ensure_streaming_settings_defaults(config_store: ConfigStore) -> dict[str, Any]:
-    settings = await config_store.get_settings()
-    raw = settings.extensions.get(EXTENSION_ID, None)
-    normalized = normalize_streaming_settings(raw)
-    if not isinstance(raw, dict) or raw != normalized:
-        await config_store.patch_extension_settings(EXTENSION_ID, normalized)
-    return normalized
-
-
-async def _load_settings(config_store: ConfigStore) -> StreamingExtensionSettings:
-    current = await ensure_streaming_settings_defaults(config_store)
-    return StreamingExtensionSettings.model_validate(current)
-
-
-async def _save_settings(
-    config_store: ConfigStore, settings: StreamingExtensionSettings
-) -> StreamingExtensionSettings:
-    dumped = settings.model_dump(mode="json")
-    saved = await config_store.patch_extension_settings(EXTENSION_ID, dumped)
-    return StreamingExtensionSettings.model_validate(normalize_streaming_settings(saved))
 
 
 def _rtsp_url(host: str, port: int, path: str) -> str:
@@ -5013,6 +4992,14 @@ def _merge_generated_publication_artifacts(
             if not publication_id or publication_id not in active_artifact_publication_ids:
                 continue
         next_transmissions.append(transmission)
+    existing_by_id = {item.id: item for item in settings.transmissions}
+    for generated in transmissions:
+        existing = existing_by_id.get(generated.id)
+        if existing is None:
+            continue
+        generated.created_at = existing.created_at
+        if generated.model_copy(update={"updated_at": existing.updated_at}) == existing:
+            generated.updated_at = existing.updated_at
     next_transmissions = [*transmissions, *next_transmissions]
 
     final_transmission_ids = {item.id for item in next_transmissions}
@@ -5387,41 +5374,31 @@ def _sync_generated_camera_live_transmissions(
 
 async def _apply_streaming_engine_state(
     target: Request | FastAPI,
+    response: Response | None,
     *,
-    settings: StreamingExtensionSettings,
+    destinations: tuple[str, ...] = (),
+    expected_revision: str | None = None,
+    force_restart: bool = False,
 ) -> None:
+    """Apply only the latest committed settings. A pending application is still a saved edit."""
     app = target.app if isinstance(target, Request) else target
-    host_server_id = _current_server_id(target) if isinstance(target, Request) else normalize_server_id(
-        getattr(app.state, "streaming_server_id", "local"),
-        fallback="local",
-    )
-    config_store = getattr(app.state, "config_store", None)
-    manager = getattr(app.state, "streaming_engine_manager", None)
-    credential_store = getattr(app.state, "streaming_ingest_credential_store", None)
-    if not isinstance(config_store, ConfigStore) or not isinstance(manager, MediaMtxEngineManager):
-        return
-    app_settings = await config_store.get_settings()
-    camera_ingest_by_id = build_camera_ingest_definitions(
-        app_settings=app_settings,
-        ingest_settings=settings.camera_ingest,
-        host_server_id=host_server_id,
-    )
-    if camera_ingest_by_id and isinstance(credential_store, CameraIngestCredentialStore):
-        path_auth = _path_auth_with_camera_ingest(
-            settings=settings,
-            host_server_id=host_server_id,
-            camera_ingest_by_id=camera_ingest_by_id,
-            ingest_credentials=credential_store.load_or_create(),
+    try:
+        result = await application_for(app).apply(
+            expected_revision=expected_revision, force_restart=force_restart,
         )
-    else:
-        path_auth = dict(list_path_read_auth_for_host(settings, host_server_id=host_server_id))
-    await manager.ensure_running(
-        settings.engine,
-        engine_paths=list_engine_paths_for_host(settings, host_server_id=host_server_id)
-        + [item.path_slug for item in camera_ingest_by_id.values()],
-        path_auth=path_auth,
-        path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-    )
+    except StaleStreamingRevision:
+        raise HTTPException(status_code=409, detail="Streaming revision changed. Refresh engine status.") from None
+    except (ValueError, OSError, RuntimeError) as error:
+        # Loading a new external revision can fail between persistence and application.
+        _LOGGER.warning("Streaming application could not be confirmed. error_class=%s", type(error).__name__)
+        if response is None:
+            raise
+        response.status_code = 202
+        return
+    if response is not None and (
+        not result.confirmed or any(host != result.host_server_id for host in destinations)
+    ):
+        response.status_code = 202
 
 
 async def _upsert_camera_live_pipelines(
@@ -5634,7 +5611,7 @@ async def _sync_pipeline_output_publication_nodes(
         pipeline_name = str(getattr(pipeline, "name", "") or "").strip()
         if not pipeline_name:
             continue
-        graph = pipeline.graph if isinstance(pipeline.graph, dict) else {}
+        graph = pipeline.model_copy(deep=True).graph if isinstance(pipeline.graph, dict) else {}
         nodes = graph.get("nodes") if isinstance(graph.get("nodes"), list) else []
         changed = False
         publication_targets: dict[str, tuple[str, str, str]] = {}
@@ -5851,11 +5828,34 @@ async def _validate_camera_live_view_references(
     return normalized
 
 
+@contextlib.asynccontextmanager
+async def _sync_saved_pipelines(
+    app: FastAPI, response: Response | None, *, full: bool = False,
+) -> AsyncIterator[None]:
+    """Report incomplete pipeline work independently of the engine confirmation."""
+    state = app.state
+    if not hasattr(state, "streaming_pipeline_lock"):
+        state.streaming_pipeline_lock = asyncio.Lock()
+    async with state.streaming_pipeline_lock:
+        try:
+            yield
+        except Exception as error:
+            state.streaming_pipelines_pending = True
+            _LOGGER.warning("Streaming pipeline reconciliation pending. error_class=%s", type(error).__name__)
+            if response is None:
+                raise
+            response.status_code = 202
+        else:
+            if full:
+                state.streaming_pipelines_pending = False
+
+
 async def _reconcile_streaming_publications(
     *,
     request: Request | None = None,
     app: FastAPI | None = None,
-    settings: StreamingExtensionSettings | None = None,
+    response: Response | None = None,
+    validated: tuple[AppConfig, StreamingExtensionSettings] | None = None,
 ) -> tuple[StreamingExtensionSettings, list[str]]:
     target_app = request.app if request is not None else app
     if target_app is None:
@@ -5867,9 +5867,13 @@ async def _reconcile_streaming_publications(
         getattr(target_app.state, "streaming_server_id", "local"),
         fallback="local",
     )
-    loaded_settings = settings or await _load_settings(config_store)
-    app_settings = await config_store.get_settings()
-    pipelines = await config_store.list_pipelines()
+    if validated is None:
+        snapshot = await config_store.require_writable()
+        loaded_settings = settings_in(snapshot)
+    else:
+        snapshot, loaded_settings = validated
+    app_settings = snapshot.settings
+    pipelines = snapshot.pipelines
     publications = _reconcile_publication_specs(
         settings=loaded_settings,
         app_settings=app_settings,
@@ -5886,8 +5890,8 @@ async def _reconcile_streaming_publications(
         live_views=live_views,
         transmissions=transmissions,
     )
-    saved = await _save_settings(config_store, reconciled)
-    try:
+    saved = await save_validated(config_store, reconciled, expected=snapshot)
+    async with _sync_saved_pipelines(target_app, response, full=True):
         await _upsert_stream_publication_pipelines(
             target=request or target_app,
             publications=publications,
@@ -5898,14 +5902,11 @@ async def _reconcile_streaming_publications(
             target=request or target_app,
             publications=publications,
         )
-        await _apply_streaming_engine_state(request or target_app, settings=saved)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to apply streaming publication reconciliation: {exc}",
-        ) from exc
+    if target_app.state.streaming_pipelines_pending:
+        warnings.append("Publications saved. Retry pipeline reconciliation.")
+    await _apply_streaming_engine_state(
+        request or target_app, response, destinations=tuple(item.host_server_id for item in publications),
+    )
     return saved, warnings
 
 
@@ -5936,23 +5937,20 @@ def create_streaming_router() -> APIRouter:
     @router.patch("/settings", response_model=StreamingExtensionSettings)
     async def patch_streaming_settings(
         request: Request,
+        response: Response,
         patch: StreamingSettingsPatchRequest,
     ) -> StreamingExtensionSettings:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
 
-        settings = await config_store.get_settings()
-        raw_current = settings.extensions.get(EXTENSION_ID, None)
-        previous = StreamingExtensionSettings.model_validate(
-            normalize_streaming_settings(raw_current)
-        )
-        merged = apply_streaming_settings_patch(raw_current, patch)
-        candidate = StreamingExtensionSettings.model_validate(normalize_streaming_settings(merged))
+        snapshot = await config_store.require_writable()
+        previous = settings_in(snapshot)
+        try:
+            candidate = validated_settings(
+                apply_streaming_settings_patch(previous, patch)
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid streaming settings") from None
 
         validated_transmissions: list[Transmission] = []
         for transmission in candidate.transmissions:
@@ -5963,7 +5961,7 @@ def create_streaming_router() -> APIRouter:
             payload["host_server_id"] = normalized_host
             validated_transmissions.append(Transmission.model_validate(payload))
 
-        candidate = StreamingExtensionSettings.model_validate(
+        candidate = validated_settings(
             {
                 **candidate.model_dump(mode="python"),
                 "transmissions": validated_transmissions,
@@ -5977,57 +5975,17 @@ def create_streaming_router() -> APIRouter:
             )
             for live_view in candidate.camera_live_views
         ]
-        candidate = StreamingExtensionSettings.model_validate(
+        candidate = validated_settings(
             {
                 **candidate.model_dump(mode="python"),
                 "camera_live_views": validated_live_views,
             }
         )
-        updated = await _save_settings(config_store, candidate)
-
-        manager = _engine_manager(request)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=updated.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            ingest_paths = [item.path_slug for item in camera_ingest_by_id.values()]
-            engine_paths = (
-                list_engine_paths_for_host(updated, host_server_id=_current_server_id(request))
-                + ingest_paths
-            )
-            path_auth = _path_auth_for_camera_ingest_request(
-                request,
-                settings=updated,
-                camera_ingest_by_id=camera_ingest_by_id,
-            )
-            path_configs = build_camera_ingest_path_configs(camera_ingest_by_id)
-            if patch.engine is not None:
-                await manager.apply_settings(
-                    updated.engine,
-                    previous_engine_settings=previous.engine,
-                    engine_paths=engine_paths,
-                    path_auth=path_auth,
-                    path_configs=path_configs,
-                )
-            else:
-                await manager.ensure_running(
-                    updated.engine,
-                    engine_paths=engine_paths,
-                    path_auth=path_auth,
-                    path_configs=path_configs,
-                )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
-
+        updated = await save_validated(config_store, candidate, expected=snapshot)
+        destinations = tuple(
+            item.host_server_id for version in (previous, updated) for item in version.transmissions
+        )
+        await _apply_streaming_engine_state(request, response, destinations=destinations)
         return updated
 
     @router.get("/publications", response_model=list[StreamPublicationSpec])
@@ -6059,19 +6017,16 @@ def create_streaming_router() -> APIRouter:
     )
     async def update_camera_source_publication(
         request: Request,
+        response: Response,
         camera_id: str,
         source_id: str,
         body: dict[str, Any],
     ) -> StreamPublicationSpec:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        app_settings = await config_store.get_settings()
+        snapshot = await config_store.require_writable()
+        settings = settings_in(snapshot)
+        app_settings = snapshot.settings
         resolved = _resolve_camera_source_from_settings(
             app_settings,
             camera_id=camera_id,
@@ -6108,7 +6063,7 @@ def create_streaming_router() -> APIRouter:
         if updated_publication is None:
             raise HTTPException(status_code=404, detail="Stream publication not found")
 
-        candidate = StreamingExtensionSettings.model_validate(
+        candidate = validated_settings(
             {
                 **settings.model_dump(mode="python"),
                 "publications": updated_publications,
@@ -6116,7 +6071,8 @@ def create_streaming_router() -> APIRouter:
         )
         saved, _warnings = await _reconcile_streaming_publications(
             request=request,
-            settings=candidate,
+            response=response,
+            validated=(snapshot, candidate),
         )
         return next(
             (publication for publication in saved.publications if publication.id == publication_id),
@@ -6124,14 +6080,9 @@ def create_streaming_router() -> APIRouter:
         )
 
     @router.post("/reconcile", response_model=StreamingExtensionSettings)
-    async def reconcile_streaming_publications(request: Request) -> StreamingExtensionSettings:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        saved, _warnings = await _reconcile_streaming_publications(request=request)
+    async def reconcile_streaming_publications(request: Request, response: Response) -> StreamingExtensionSettings:
+        _require_streaming_write(request)
+        saved, _warnings = await _reconcile_streaming_publications(request=request, response=response)
         return saved
 
     @router.get("/engine/readiness", response_model=StreamingEngineReadiness)
@@ -6159,7 +6110,11 @@ def create_streaming_router() -> APIRouter:
         settings = await _load_settings(config_store)
 
         host = _status_host(request, settings)
-        status = await manager.get_status()
+        try:
+            status = await manager.get_status()
+        except Exception as error:
+            _LOGGER.warning("Streaming engine status unavailable. error_class=%s", type(error).__name__)
+            raise HTTPException(status_code=503, detail="Engine status unavailable") from None
         ports = status.ports
 
         warnings: list[str] = []
@@ -6210,7 +6165,25 @@ def create_streaming_router() -> APIRouter:
             else None
         ) or _hls_url(host, ports.hls, TEST_PATH)
 
+        application = await application_for(request.app).status()
+        remote_hosts = {
+            item.host_server_id for item in [*settings.transmissions, *settings.camera_live_views]
+            if item.host_server_id != application.host_server_id
+        }
         return StreamingEngineStatusResponse(
+            **application.model_dump(),
+            can_write_settings=_can_write_settings(request),
+            pipeline_reconciliation_pending=getattr(request.app.state, "streaming_pipelines_pending", False),
+            remote_destinations=[
+                StreamingDestinationStatus(
+                    host_server_id=host_id,
+                    desired_revision=streaming_revision(settings, host_id),
+                    applied_revision=None,
+                    application_state="pending",
+                    application_reason="unconfirmed",
+                )
+                for host_id in sorted(remote_hosts)
+            ],
             running=status.running,
             metrics_enabled=bool(status.metrics_enabled),
             metrics_reachable=bool(mediamtx_metrics.get("reachable")),
@@ -6247,14 +6220,22 @@ def create_streaming_router() -> APIRouter:
             port_blocking_errors=list(status.port_blocking_errors),
         )
 
+    @router.post("/engine/apply", response_model=StreamingEngineStatusResponse)
+    async def engine_apply(
+        request: Request, response: Response, body: StreamingEngineApplyRequest,
+    ) -> StreamingEngineStatusResponse:
+        _require_streaming_write(request)
+        _require_auth(request, action="core:settings:read")
+        settings_in(await _config_store(request).require_writable())
+        await _apply_streaming_engine_state(request, response, expected_revision=body.expected_revision)
+        payload = await engine_status(request)
+        if payload.desired_revision != body.expected_revision:
+            raise HTTPException(status_code=409, detail="Streaming revision changed. Refresh engine status.")
+        return payload
+
     @router.post("/engine/download", response_model=StreamingEngineStatusResponse)
     async def engine_download(request: Request) -> StreamingEngineStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
         settings = await _load_settings(config_store)
 
@@ -6273,174 +6254,56 @@ def create_streaming_router() -> APIRouter:
         return await engine_status(request)
 
     @router.post("/engine/start", response_model=StreamingEngineStatusResponse)
-    async def engine_start(request: Request) -> StreamingEngineStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        manager = _engine_manager(request)
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-
-        settings.engine.enabled = True
-        settings = await _save_settings(config_store, settings)
-
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=settings.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.ensure_running(
-                settings.engine,
-                engine_paths=list_engine_paths_for_host(
-                    settings, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=settings,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(status_code=409, detail="Streaming engine port unavailable") from exc
-        except PermissionError as exc:
-            raise HTTPException(status_code=500, detail="Streaming engine permission denied") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail="Streaming engine startup failed") from exc
+    async def engine_start(request: Request, response: Response) -> StreamingEngineStatusResponse:
+        _require_streaming_write(request)
+        _require_auth(request, action="core:settings:read")
+        await set_enabled(_config_store(request), True)
+        await _apply_streaming_engine_state(request, response)
         return await engine_status(request)
 
     @router.post("/engine/stop", response_model=StreamingEngineStatusResponse)
-    async def engine_stop(request: Request) -> StreamingEngineStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        manager = _engine_manager(request)
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-
-        settings.engine.enabled = False
-        settings = await _save_settings(config_store, settings)
-
+    async def engine_stop(request: Request, response: Response) -> StreamingEngineStatusResponse:
+        _require_streaming_write(request)
+        _require_auth(request, action="core:settings:read")
+        await set_enabled(_config_store(request), False)
+        await _apply_streaming_engine_state(request, response)
         try:
-            await manager.stop()
             await _mse_sidecar_manager(request).stop()
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to stop streaming engine: {exc}"
-            ) from exc
+        except Exception:
+            _LOGGER.warning("Engine stop saved. Sidecar shutdown is pending.")
+            response.status_code = 202
         return await engine_status(request)
 
     @router.post("/engine/restart", response_model=StreamingEngineStatusResponse)
-    async def engine_restart(request: Request) -> StreamingEngineStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        manager = _engine_manager(request)
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=settings.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.restart(
-                settings.engine,
-                engine_paths=list_engine_paths_for_host(
-                    settings, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=settings,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to restart streaming engine: {exc}"
-            ) from exc
+    async def engine_restart(request: Request, response: Response) -> StreamingEngineStatusResponse:
+        _require_streaming_write(request)
+        _require_auth(request, action="core:settings:read")
+        await _config_store(request).require_writable()
+        await _apply_streaming_engine_state(request, response, force_restart=True)
         return await engine_status(request)
 
     @router.post("/engine/reclaim", response_model=StreamingEngineStatusResponse)
-    async def engine_reclaim(request: Request) -> StreamingEngineStatusResponse:
+    async def engine_reclaim(request: Request, response: Response) -> StreamingEngineStatusResponse:
         """Attempt to recover control by terminating stale MediaMTX processes for this data-dir."""
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         manager = _engine_manager(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-
-        try:
-            await manager.stop()
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to stop streaming engine: {exc}"
-            ) from exc
-
+        _require_auth(request, action="core:settings:read")
+        await config_store.require_writable()
         config_path = config_store.paths.data_dir / "runtime" / "streaming" / "mediamtx.yml"
-        killed_pids = await asyncio.to_thread(
-            kill_mediamtx_processes_for_config_path, str(config_path)
-        )
-        if killed_pids:
-            # Allow sockets to be released before re-starting.
-            await asyncio.sleep(0.4)
+        killed_pids: list[int] = []
 
-        if settings.engine.enabled:
-            try:
-                app_settings = await config_store.get_settings()
-                camera_ingest_by_id = build_camera_ingest_definitions(
-                    app_settings=app_settings,
-                    ingest_settings=settings.camera_ingest,
-                    host_server_id=_current_server_id(request),
-                )
-                await manager.ensure_running(
-                    settings.engine,
-                    engine_paths=list_engine_paths_for_host(
-                        settings, host_server_id=_current_server_id(request)
-                    )
-                    + [item.path_slug for item in camera_ingest_by_id.values()],
-                    path_auth=_path_auth_for_camera_ingest_request(
-                        request,
-                        settings=settings,
-                        camera_ingest_by_id=camera_ingest_by_id,
-                    ),
-                    path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-                )
-            except MediaMtxPortResolutionError as exc:
-                suffix = f" (killed {len(killed_pids)} stale process(es))" if killed_pids else ""
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Streaming engine port contract is blocked: {exc}{suffix}",
-                ) from exc
-            except Exception as exc:
-                suffix = f" (killed {len(killed_pids)} stale process(es))" if killed_pids else ""
-                raise HTTPException(
-                    status_code=500, detail=f"Failed to reclaim streaming engine: {exc}{suffix}"
-                ) from exc
+        async def clean_stale_processes() -> None:
+            await manager.stop()
+            killed_pids.extend(await asyncio.to_thread(
+                kill_mediamtx_processes_for_config_path, str(config_path)
+            ))
+            if killed_pids:
+                await asyncio.sleep(0.4)
 
+        result = await application_for(request.app).apply(before_apply=clean_stale_processes)
+        if not result.confirmed:
+            response.status_code = 202
         payload = await engine_status(request)
         if killed_pids:
             payload.warnings.insert(0, f"Cleaned up {len(killed_pids)} stale MediaMTX process(es).")
@@ -6518,12 +6381,7 @@ def create_streaming_router() -> APIRouter:
 
     @router.post("/mse/download", response_model=StreamingMseSidecarStatusResponse)
     async def mse_sidecar_download(request: Request) -> StreamingMseSidecarStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
         settings = await _load_settings(config_store)
         try:
@@ -6538,56 +6396,21 @@ def create_streaming_router() -> APIRouter:
         return await mse_sidecar_status(request)
 
     @router.post("/mse/start", response_model=StreamingMseSidecarStatusResponse)
-    async def mse_sidecar_start(request: Request) -> StreamingMseSidecarStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        settings.engine.mse_sidecar.enabled = True
-        settings = await _save_settings(config_store, settings)
-        try:
-            await _apply_mse_sidecar_state(request, settings=settings)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to start MSE sidecar: {exc}") from exc
+    async def mse_sidecar_start(request: Request, response: Response) -> StreamingMseSidecarStatusResponse:
+        _require_streaming_write(request)
+        await _set_sidecar_state(request, response, command="start")
         return await mse_sidecar_status(request)
 
     @router.post("/mse/stop", response_model=StreamingMseSidecarStatusResponse)
-    async def mse_sidecar_stop(request: Request) -> StreamingMseSidecarStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        settings.engine.mse_sidecar.enabled = False
-        await _save_settings(config_store, settings)
-        await _mse_sidecar_manager(request).stop()
+    async def mse_sidecar_stop(request: Request, response: Response) -> StreamingMseSidecarStatusResponse:
+        _require_streaming_write(request)
+        await _set_sidecar_state(request, response, command="stop")
         return await mse_sidecar_status(request)
 
     @router.post("/mse/restart", response_model=StreamingMseSidecarStatusResponse)
-    async def mse_sidecar_restart(request: Request) -> StreamingMseSidecarStatusResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        settings.engine.mse_sidecar.enabled = True
-        settings = await _save_settings(config_store, settings)
-        try:
-            streams = await _build_mse_sidecar_streams(request, settings=settings)
-            status = await _mse_sidecar_manager(request).restart(settings.engine.mse_sidecar, streams=streams)
-            await _wait_for_mse_sidecar_api_reachable(status, timeout_s=2.5)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to restart MSE sidecar: {exc}") from exc
+    async def mse_sidecar_restart(request: Request, response: Response) -> StreamingMseSidecarStatusResponse:
+        _require_streaming_write(request)
+        await _set_sidecar_state(request, response, command="restart")
         return await mse_sidecar_status(request)
 
     @router.get("/jsmpeg/status", response_model=StreamingJsmpegStatusResponse)
@@ -6656,18 +6479,15 @@ def create_streaming_router() -> APIRouter:
     )
     async def generate_camera_live_views(
         request: Request,
+        response: Response,
         body: CameraLiveViewGenerateRequest | None = None,
     ) -> CameraLiveViewGenerateResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         request_body = body or CameraLiveViewGenerateRequest()
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        app_settings = await config_store.get_settings()
+        snapshot = await config_store.require_writable()
+        settings = settings_in(snapshot)
+        app_settings = snapshot.settings
         await _validate_host_server_id_for_request(request, request_body.host_server_id)
 
         target_camera_id = str(request_body.camera_id or "").strip()
@@ -6685,7 +6505,9 @@ def create_streaming_router() -> APIRouter:
             # preserving obsolete context-owned generated artifacts.
             pass
 
-        saved, warnings = await _reconcile_streaming_publications(request=request, settings=settings)
+        saved, warnings = await _reconcile_streaming_publications(
+            request=request, response=response, validated=(snapshot, settings),
+        )
         target_camera_ids = {str(device.get("id") or "").strip() for device in devices}
         generated_views = [
             live_view
@@ -6713,29 +6535,26 @@ def create_streaming_router() -> APIRouter:
     @router.put("/camera-live-views/{live_view_id}", response_model=CameraLiveView)
     async def update_camera_live_view(
         request: Request,
+        response: Response,
         live_view_id: str,
         body: CameraLiveView,
     ) -> CameraLiveView:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
+        snapshot = await config_store.require_writable()
+        settings = settings_in(snapshot)
         if not any(item.id == live_view_id for item in settings.camera_live_views):
             raise HTTPException(status_code=404, detail="Camera live view not found")
 
         payload = body.model_dump(mode="python")
         payload["id"] = live_view_id
-        app_settings = await config_store.get_settings()
+        app_settings = snapshot.settings
         synced_live_view, synced_transmissions = _sync_generated_camera_live_transmissions(
             settings=settings,
             app_settings=app_settings,
             live_view=CameraLiveView.model_validate(payload),
         )
-        settings_for_validation = StreamingExtensionSettings.model_validate(
+        settings_for_validation = validated_settings(
             {
                 **settings.model_dump(mode="python"),
                 "transmissions": synced_transmissions,
@@ -6746,7 +6565,7 @@ def create_streaming_router() -> APIRouter:
             settings=settings_for_validation,
             live_view=synced_live_view,
         )
-        next_settings = StreamingExtensionSettings.model_validate(
+        next_settings = validated_settings(
             {
                 **settings.model_dump(mode="python"),
                 "transmissions": synced_transmissions,
@@ -6756,8 +6575,8 @@ def create_streaming_router() -> APIRouter:
                 ],
             }
         )
-        saved = await _save_settings(config_store, next_settings)
-        try:
+        await save_validated(config_store, next_settings, expected=snapshot)
+        async with _sync_saved_pipelines(request.app, response):
             await _upsert_camera_live_pipelines(
                 request=request,
                 transmissions=[
@@ -6767,30 +6586,18 @@ def create_streaming_router() -> APIRouter:
                     == live_view_id
                 ],
             )
-            await _apply_streaming_engine_state(request, settings=saved)
-        except HTTPException:
-            raise
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
+        await _apply_streaming_engine_state(
+            request, response, destinations=(candidate_live_view.host_server_id,),
+        )
         return candidate_live_view
 
     @router.delete("/live-views/{live_view_id}")
     @router.delete("/camera-live-views/{live_view_id}")
-    async def delete_camera_live_view(request: Request, live_view_id: str) -> dict[str, bool]:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+    async def delete_camera_live_view(request: Request, response: Response, live_view_id: str) -> dict[str, bool]:
+        _require_streaming_write(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
+        snapshot = await config_store.require_writable()
+        settings = settings_in(snapshot)
         if not any(item.id == live_view_id for item in settings.camera_live_views):
             raise HTTPException(status_code=404, detail="Camera live view not found")
         next_live_views = [item for item in settings.camera_live_views if item.id != live_view_id]
@@ -6808,27 +6615,20 @@ def create_streaming_router() -> APIRouter:
                 and transmission.id not in referenced_transmissions
             )
         ]
-        next_settings = StreamingExtensionSettings.model_validate(
+        next_settings = validated_settings(
             {
                 **settings.model_dump(mode="python"),
                 "camera_live_views": next_live_views,
                 "transmissions": next_transmissions,
             }
         )
-        saved = await _save_settings(config_store, next_settings)
-        try:
+        await save_validated(config_store, next_settings, expected=snapshot)
+        async with _sync_saved_pipelines(request.app, response):
             await _delete_camera_live_pipelines(request=request, live_view_id=live_view_id)
-            await _apply_streaming_engine_state(request, settings=saved)
-        except HTTPException:
-            raise
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
+        await _apply_streaming_engine_state(
+            request, response,
+            destinations=tuple(view.host_server_id for view in settings.camera_live_views if view.id == live_view_id),
+        )
         return {"ok": True}
 
     @router.get(
@@ -6997,17 +6797,13 @@ def create_streaming_router() -> APIRouter:
 
     @router.post("/transmissions", response_model=Transmission)
     async def create_transmission(
-        request: Request, body: TransmissionCreateRequest
+        request: Request, response: Response, body: TransmissionCreateRequest
     ) -> Transmission:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
+        snapshot = await config_store.require_writable()
         host_server_id = await _validate_host_server_id_for_request(request, body.host_server_id)
+        host_snapshot = None if host_server_id == _current_server_id(request) else snapshot
 
         created = Transmission(
             name=body.name,
@@ -7020,44 +6816,12 @@ def create_streaming_router() -> APIRouter:
             outputs=body.outputs,
         )
 
-        next_settings = StreamingExtensionSettings.model_validate(
-            {
-                **settings.model_dump(mode="python"),
-                "transmissions": [created, *settings.transmissions],
-            }
+        await change_transmission(
+            config_store, replacement=created, expected=host_snapshot,
         )
-        saved = await _save_settings(config_store, next_settings)
-
-        manager = _engine_manager(request)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=saved.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.ensure_running(
-                saved.engine,
-                engine_paths=list_engine_paths_for_host(
-                    saved, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=saved,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
-
+        await _apply_streaming_engine_state(
+            request, response, destinations=(created.host_server_id,),
+        )
         return created
 
     @router.post(
@@ -7066,20 +6830,14 @@ def create_streaming_router() -> APIRouter:
     )
     async def apply_transmission_quality_profiles(
         request: Request,
+        response: Response,
         transmission_id: str,
         body: StreamingApplyQualityProfilesRequest | None = None,
     ) -> StreamingApplyQualityProfilesResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
         settings = await _load_settings(config_store)
-        existing = next((item for item in settings.transmissions if item.id == transmission_id), None)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Transmission not found")
+        existing = find_transmission(settings, transmission_id)
 
         request_body = body or StreamingApplyQualityProfilesRequest()
         requested_profile_ids = request_body.profile_ids or list(QUALITY_PROFILE_ORDER)
@@ -7115,44 +6873,12 @@ def create_streaming_router() -> APIRouter:
             }
         )
 
-        next_transmissions = [
-            updated if item.id == transmission_id else item for item in settings.transmissions
-        ]
-        next_settings = StreamingExtensionSettings.model_validate(
-            {**settings.model_dump(mode="python"), "transmissions": next_transmissions}
+        await change_transmission(
+            config_store, previous=existing, replacement=updated,
         )
-        saved = await _save_settings(config_store, next_settings)
-
-        manager = _engine_manager(request)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=saved.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.ensure_running(
-                saved.engine,
-                engine_paths=list_engine_paths_for_host(
-                    saved, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=saved,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
-
+        await _apply_streaming_engine_state(
+            request, response, destinations=(updated.host_server_id,),
+        )
         return StreamingApplyQualityProfilesResponse(
             transmission_id=transmission_id,
             applied_profile_ids=applied_profile_ids,
@@ -7165,19 +6891,13 @@ def create_streaming_router() -> APIRouter:
     )
     async def apply_transmission_webrtc_companion(
         request: Request,
+        response: Response,
         transmission_id: str,
     ) -> StreamingApplyWebRtcCompanionResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
         settings = await _load_settings(config_store)
-        existing = next((item for item in settings.transmissions if item.id == transmission_id), None)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Transmission not found")
+        existing = find_transmission(settings, transmission_id)
 
         companion = _webrtc_low_latency_output()
         preserved_outputs = [output for output in existing.outputs if output.id != companion.id]
@@ -7188,44 +6908,12 @@ def create_streaming_router() -> APIRouter:
                 "updated_at": datetime.now(timezone.utc),
             }
         )
-        next_transmissions = [
-            updated if item.id == transmission_id else item for item in settings.transmissions
-        ]
-        next_settings = StreamingExtensionSettings.model_validate(
-            {**settings.model_dump(mode="python"), "transmissions": next_transmissions}
+        await change_transmission(
+            config_store, previous=existing, replacement=updated,
         )
-        saved = await _save_settings(config_store, next_settings)
-
-        manager = _engine_manager(request)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=saved.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.ensure_running(
-                saved.engine,
-                engine_paths=list_engine_paths_for_host(
-                    saved, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=saved,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
-
+        await _apply_streaming_engine_state(
+            request, response, destinations=(updated.host_server_id,),
+        )
         return StreamingApplyWebRtcCompanionResponse(
             transmission_id=transmission_id,
             output_id=companion.id,
@@ -7234,20 +6922,12 @@ def create_streaming_router() -> APIRouter:
 
     @router.put("/transmissions/{transmission_id}", response_model=Transmission)
     async def update_transmission(
-        request: Request, transmission_id: str, body: Transmission
+        request: Request, response: Response, transmission_id: str, body: Transmission
     ) -> Transmission:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-
-        existing = next((t for t in settings.transmissions if t.id == transmission_id), None)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Transmission not found")
+        snapshot = await config_store.require_writable()
+        existing = find_transmission(settings_in(snapshot), transmission_id)
 
         if body.id and body.id != transmission_id:
             raise HTTPException(status_code=400, detail="Transmission id mismatch")
@@ -7255,104 +6935,34 @@ def create_streaming_router() -> APIRouter:
         payload = body.model_dump(mode="python")
         payload["id"] = transmission_id
         payload["created_at"] = existing.created_at
-        payload["updated_at"] = existing.updated_at
-        payload["host_server_id"] = await _validate_host_server_id_for_request(
-            request, body.host_server_id
-        )
+        host = await _validate_host_server_id_for_request(request, body.host_server_id)
+        payload["host_server_id"] = host
+        host_snapshot = None if host == _current_server_id(request) else snapshot
         # Update updated_at on the server for consistency.
         payload["updated_at"] = datetime.now(timezone.utc)
         updated = Transmission.model_validate(payload)
 
-        next_transmissions = [
-            updated if t.id == transmission_id else t for t in settings.transmissions
-        ]
-        next_settings = StreamingExtensionSettings.model_validate(
-            {**settings.model_dump(mode="python"), "transmissions": next_transmissions}
+        await change_transmission(
+            config_store, previous=existing, replacement=updated, expected=host_snapshot,
         )
-        saved = await _save_settings(config_store, next_settings)
-
-        manager = _engine_manager(request)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=saved.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.ensure_running(
-                saved.engine,
-                engine_paths=list_engine_paths_for_host(
-                    saved, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=saved,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
-
+        await _apply_streaming_engine_state(
+            request, response, destinations=(existing.host_server_id, updated.host_server_id),
+        )
         return updated
 
     @router.delete("/transmissions/{transmission_id}")
-    async def delete_transmission(request: Request, transmission_id: str) -> dict[str, Any]:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+    async def delete_transmission(request: Request, response: Response, transmission_id: str) -> dict[str, Any]:
+        _require_streaming_write(request)
         config_store = _config_store(request)
         settings = await _load_settings(config_store)
+        existing = find_transmission(settings, transmission_id)
 
-        if not any(t.id == transmission_id for t in settings.transmissions):
-            raise HTTPException(status_code=404, detail="Transmission not found")
-
-        next_transmissions = [t for t in settings.transmissions if t.id != transmission_id]
-        next_settings = StreamingExtensionSettings.model_validate(
-            {**settings.model_dump(mode="python"), "transmissions": next_transmissions}
+        await change_transmission(
+            config_store, previous=existing,
         )
-        saved = await _save_settings(config_store, next_settings)
-
-        manager = _engine_manager(request)
-        try:
-            app_settings = await config_store.get_settings()
-            camera_ingest_by_id = build_camera_ingest_definitions(
-                app_settings=app_settings,
-                ingest_settings=saved.camera_ingest,
-                host_server_id=_current_server_id(request),
-            )
-            await manager.ensure_running(
-                saved.engine,
-                engine_paths=list_engine_paths_for_host(
-                    saved, host_server_id=_current_server_id(request)
-                )
-                + [item.path_slug for item in camera_ingest_by_id.values()],
-                path_auth=_path_auth_for_camera_ingest_request(
-                    request,
-                    settings=saved,
-                    camera_ingest_by_id=camera_ingest_by_id,
-                ),
-                path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-            )
-        except MediaMtxPortResolutionError as exc:
-            raise HTTPException(
-                status_code=409, detail=f"Streaming engine port contract is blocked: {exc}"
-            ) from exc
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to apply streaming settings: {exc}"
-            ) from exc
-
+        await _apply_streaming_engine_state(
+            request, response, destinations=(existing.host_server_id,),
+        )
         return {"deleted": True}
 
     def _services(request: Request) -> ServiceRegistry:
@@ -8510,7 +8120,7 @@ def create_streaming_router() -> APIRouter:
         config_store = _config_store(request)
         settings = await _load_settings(config_store)
         normalized_server_id = await _validate_host_server_id(config_store, server_id)
-        return _filter_settings_for_server(settings, server_id=normalized_server_id)
+        return settings_for_host(settings, normalized_server_id)
 
     @router.post(
         "/internal/camera-ingest/resolve",
@@ -8623,57 +8233,18 @@ def create_streaming_router() -> APIRouter:
 
     @router.post("/runtime/camera-ingest/auth/reveal", response_model=StreamingCameraIngestAuthResponse)
     async def streaming_camera_ingest_auth_reveal(request: Request) -> StreamingCameraIngestAuthResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+        _require_streaming_write(request)
         return await _build_camera_ingest_auth_response(request, reveal=True)
 
     @router.post("/runtime/camera-ingest/auth/rotate", response_model=StreamingCameraIngestAuthResponse)
-    async def streaming_camera_ingest_auth_rotate(request: Request) -> StreamingCameraIngestAuthResponse:
-        _require_auth(
-            request,
-            action="core:extension:settings:write",
-            resource_type="core:extension",
-            resource_selector=EXTENSION_ID,
-        )
+    async def streaming_camera_ingest_auth_rotate(request: Request, response: Response) -> StreamingCameraIngestAuthResponse:
+        _require_streaming_write(request)
         config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        credentials = _ingest_credential_store(request).rotate()
+        snapshot = await config_store.require_writable()
+        settings = settings_in(snapshot)
+        _ingest_credential_store(request).rotate()
         if settings.engine.enabled:
-            manager = _engine_manager(request)
-            try:
-                app_settings = await config_store.get_settings()
-                camera_ingest_by_id = build_camera_ingest_definitions(
-                    app_settings=app_settings,
-                    ingest_settings=settings.camera_ingest,
-                    host_server_id=_current_server_id(request),
-                )
-                await manager.restart(
-                    settings.engine,
-                    engine_paths=list_engine_paths_for_host(
-                        settings, host_server_id=_current_server_id(request)
-                    )
-                    + [item.path_slug for item in camera_ingest_by_id.values()],
-                    path_auth=_path_auth_with_camera_ingest(
-                        settings=settings,
-                        host_server_id=_current_server_id(request),
-                        camera_ingest_by_id=camera_ingest_by_id,
-                        ingest_credentials=credentials,
-                    ),
-                    path_configs=build_camera_ingest_path_configs(camera_ingest_by_id),
-                )
-            except MediaMtxPortResolutionError as exc:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Streaming engine port contract is blocked: {exc}",
-                ) from exc
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=500, detail=f"Failed to rotate ingest credentials: {exc}"
-                ) from exc
+            await _apply_streaming_engine_state(request, response, force_restart=True)
         return await _build_camera_ingest_auth_response(request, reveal=False)
 
     @router.get("/runtime/diagnostic-snapshot")

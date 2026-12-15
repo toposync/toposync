@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from toposync.extensions import BaseExtension, register_extension_shutdown_callback
+from toposync.runtime.composition_files import ElementFiles, element_files, register_package_element
 from toposync.runtime.event_bus import EventBus
 from toposync.runtime.config_store import ConfigStore
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry
@@ -246,6 +247,19 @@ class HomeAssistantExtension(BaseExtension):
         }
 
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
+        async def item_files(props, read):
+            model = props.get("model3d")
+            if model is None or model == {}:
+                return ElementFiles()
+            if not isinstance(model, dict):
+                raise ValueError("invalid_item_model")
+            return await element_files(
+                services, "com.toposync.models.gltf", model, read, required_extension="com.toposync.models",
+            )
+
+        register_package_element(
+            services, owner=EXTENSION_ID, element_type="com.toposync.home_assistant.item", resolve=item_files,
+        )
         self._http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=8.0))
         state_cache_ttl_s = 1.5
         register_extension_shutdown_callback(app, self.shutdown)

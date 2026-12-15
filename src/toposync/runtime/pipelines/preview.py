@@ -86,7 +86,7 @@ class PreviewCaptureRuntime(SinkRuntime):
 
 def build_preview_registry(registry: OperatorRegistry) -> OperatorRegistry:
     preview_registry = OperatorRegistry()
-    preview_registry._items = dict(registry._items)  # type: ignore[attr-defined]
+    preview_registry._items.update(registry._items)
 
     registered_sink = preview_registry.get("core.sink")
     if registered_sink is None:

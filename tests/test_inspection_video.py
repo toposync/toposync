@@ -20,7 +20,7 @@ from test_streaming_frame_presentation import sample
 
 
 @pytest.fixture
-def preview(monkeypatch):
+def preview():
     app = FastAPI()
     now, allowed = [100.0], [True]
     store = PipelineInspectionStore(clock=lambda: now[0])
@@ -44,10 +44,9 @@ def preview(monkeypatch):
     router = APIRouter(prefix="/api/streams")
     inspection_video.install_inspection_video_routes(router)
     app.include_router(router)
-    monkeypatch.setattr(operators, "_GLOBAL_RUNTIME_BINDINGS", operators.StreamingRuntimeBindings(runtime))
     with TestClient(app) as client:
         token = client.post("/api/pipelines/demo/inspection").json()["session"]
-        publisher = operators.PublishVideoRuntime({"transmission_id": "test"})
+        publisher = operators.PublishVideoRuntime({"transmission_id": "test"}, runtime_state=runtime)
 
         async def publish(sequence=1, generation=0, source="main", with_mask=False):
             packet = sample(sequence, source, generation)

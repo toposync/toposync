@@ -1,0 +1,44 @@
+#root:has(> :is(.configurationNotice, .extensionActivationNotice)) {
+  display: flex;
+  flex-direction: column;
+}
+
+:is(.configurationNotice, .extensionActivationNotice) ~ .appShell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.configurationNotice,
+.extensionActivationNotice,
+.configurationCheck {
+  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface-solid));
+  color: var(--color-text-primary);
+  padding-inline: var(--space-4);
+}
+
+.configurationNotice,
+.extensionActivationNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2) var(--space-4);
+  padding-block: var(--space-2);
+  max-height: 40dvh;
+  overflow: auto;
+}
+
+.configurationNotice small,
+.configurationCheck {
+  font-size: var(--font-size-13);
+}
+
+.configurationCheck {
+  border-bottom: 2px solid var(--color-warning);
+  text-align: center;
+}
+
+.configurationCheck:not(:empty) {
+  padding-bottom: var(--space-2);
+}

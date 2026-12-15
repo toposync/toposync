@@ -79,7 +79,9 @@ def test_managed_lifecycle_keeps_owner_and_qualification_across_pause_and_reconc
         services.register("automatic.managed.fixture", lambda **_: [dict(rule)])
         original = services._services["automatic.plan.fixture"]
         services.register("automatic.plan.fixture", lambda **kw: {**original(**kw), "preparation": rule["preparation"]})
-        body = {"expected_revision": 0, "configuration": {"enabled": True, "intents": [],
+        paused = client.put("/api/automatic", json={"expected_revision": 0, "configuration": {"enabled": False}})
+        assert paused.status_code == 200
+        body = {"expected_revision": paused.json()["configuration"]["revision"], "configuration": {"enabled": True, "intents": [],
                 "managed_owner_id": "forged", "managed_preparations": {identifier: "forged"}}}
         response = client.put("/api/automatic", json=body)
         assert response.status_code == 200, response.text
@@ -182,7 +184,10 @@ def test_eligible_alternate_view_preflight_and_model_recovery(tmp_path, monkeypa
     assert "camera_ingest_disabled" in asyncio.run(plan())["summary"]["blocking_reasons"]
     # Direct video does not depend on central ingest; the model can be installed after activation.
     camera["sources"][1]["ingest"] = {"mode": "direct"}
-    assert asyncio.run(plan())["summary"]["blocking_reasons"] == ["vision_model_artifact_missing"]
+    summary = asyncio.run(plan())["summary"]
+    assert summary["blocking_reasons"] == ["vision_model_artifact_missing"]
+    assert summary["preparation_issue"]["code"] == "vision_model_artifact_missing"
+    assert summary["preparation_issue"]["model_id"] == summary["model_id"]
     artifact.touch()
     time.sleep(3.1)
     result = asyncio.run(plan())

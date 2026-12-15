@@ -13,7 +13,7 @@ const seoDescription =
 const config: Config = {
   title: 'Toposync',
   tagline: 'Spatial Home Automation with local intelligence.',
-  favicon: 'img/favicon.png',
+  favicon: 'img/favicon.svg',
 
   // Future flags, see https://docusaurus.io/docs/api/docusaurus-config#future
   future: {
@@ -97,10 +97,10 @@ const config: Config = {
       respectPrefersColorScheme: true,
     },
     navbar: {
-      title: 'Toposync',
       logo: {
-        alt: 'Toposync symbol',
-        src: 'img/toposync-symbol.svg',
+        alt: 'Toposync',
+        src: 'img/toposync-logo.svg',
+        srcDark: 'img/toposync-logo-dark.svg',
       },
       items: [
         {

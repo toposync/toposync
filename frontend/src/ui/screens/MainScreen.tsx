@@ -496,7 +496,7 @@ export function MainScreen({
   const selectedNotificationRef = useRef<HTMLButtonElement | null>(null);
   const noticeTrigger = useRef<HTMLButtonElement | null>(null);
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(() => Boolean(onReturnToAutomatic) || loadNotificationsOpen());
+  const [notificationsOpen, setNotificationsOpen] = useState(() => Boolean(onReturnToAutomatic) || new URLSearchParams(window.location.search).get("notices") === "1" || loadNotificationsOpen());
   const notificationsToggleRef = useRef<HTMLButtonElement | null>(null);
   const detailsWereOpen = useRef(false);
   useEffect(() => {

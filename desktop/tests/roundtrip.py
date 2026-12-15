@@ -10,7 +10,9 @@ import sys
 import tempfile
 import time
 from unittest.mock import patch
+from PySide6.QtCore import QSize
 from toposync_desktop.app import Controller, QApplication, QDesktopServices, QProcess
+from toposync_desktop.identity import HOST, PREVIEW
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
@@ -23,9 +25,6 @@ def until(test):
         time.sleep(0.02)
         assert time.monotonic() - start < 120
     print(round(time.monotonic() - start, 2), flush=True)
-
-
-from toposync_desktop.identity import HOST, PREVIEW
 
 
 def request(path, body=None):
@@ -53,6 +52,14 @@ with (
         busy.listen()
         (root / "port").write_text(str(busy.getsockname()[1]))
         w = Controller(root)
+        assert not w.windowIcon().pixmap(64).isNull()
+        assert w.tray.icon().isMask() == (sys.platform == "darwin")
+        for size in (16, 18, 24, 36):
+            mark = w.tray.icon().pixmap(QSize(size, size), 1.0).toImage()
+            assert mark.width() == mark.height() == size
+            assert mark.pixelColor(size // 2, 3 * size // 4).alpha() == 0
+            wall = mark.pixelColor(size // 5, 3 * size // 4)
+            assert wall.alpha() == 255 and wall.name() in ("#000000", "#ffffff")
         until(lambda: w.phase == "failed")
         assert w.code == 22 and not browser.called
     print("tray", w.tray.isSystemTrayAvailable(), flush=True)

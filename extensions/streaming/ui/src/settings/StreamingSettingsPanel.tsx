@@ -11,7 +11,6 @@ import {
   fetchCameraIngestAuth,
   fetchCameraLiveViews,
   fetchCamerasIndex,
-  fetchEngineStatus,
   fetchProcessingServers,
   fetchStreamsHealth,
   fetchStreamingHlsProbe,
@@ -24,7 +23,6 @@ import {
   fetchStreamingQualityProfiles,
   fetchStreamingSettings,
   fetchTransmissionUrls,
-  fetchTransmissions,
   generateCameraLiveViews,
   applyTransmissionQualityProfiles,
   applyTransmissionWebRtcCompanion,
@@ -43,7 +41,6 @@ import type {
   CameraLiveVariantRole,
   CameraLiveVariant,
   CameraLiveView,
-  EngineStatusResponse,
   ProcessingServer,
   StreamingCameraIngestAuthResponse,
   StreamingEngineSettings,
@@ -68,6 +65,8 @@ import type {
   TransmissionOutput,
   TransmissionUrlsResponse,
 } from "../types";
+import { normalizeServerId, reconcileCreation, type CreateAttempt } from "./reconcileCreation";
+import { StreamApplicationNotice, streamFailure, useStreamApplication } from "./useStreamApplication";
 import { SubModal } from "./SubModal";
 import { WizardCreatePipelineFromTransmission } from "./WizardCreatePipelineFromTransmission";
 
@@ -143,10 +142,10 @@ async function runLoader<T>({
   onError,
 }: LoaderOptions<T>): Promise<void> {
   if (showLoading) setLoading?.(true);
-  setError(null);
   try {
     const payload = await load(signal);
     if (signal?.aborted) return;
+    setError(null);
     apply(payload);
   } catch (error) {
     if (isAbortError(error)) return;
@@ -601,11 +600,6 @@ function defaultOutput(protocol: "hls" | "rtsp" | "webrtc"): TransmissionOutput 
   };
 }
 
-function normalizeServerId(value: string | undefined): string {
-  const normalized = String(value || "").trim().toLowerCase();
-  return normalized || "local";
-}
-
 function sortProcessingServers(servers: ProcessingServer[]): ProcessingServer[] {
   const local = servers.find((item) => normalizeServerId(item.id) === "local") ?? null;
   const rest = servers
@@ -630,16 +624,14 @@ export function createStreamingSettingsPanel(): SettingsPanel {
     icon: "tower-broadcast",
     name: { key: "ext.streaming.settings.name", fallback: "Transmissões" },
     description: { key: "ext.streaming.settings.desc" },
-    render: ({ i18n, settings }) => <StreamingSettingsPanelContent i18n={i18n} settings={settings} />,
+    render: ({ i18n }) => <StreamingSettingsPanelContent i18n={i18n} />,
   };
 }
 
 function StreamingSettingsPanelContent({
   i18n,
-  settings,
 }: {
   i18n: ToposyncHost["i18n"];
-  settings: Record<string, unknown>;
 }): React.ReactElement {
   const { t } = i18n.useI18n();
 
@@ -648,10 +640,14 @@ function StreamingSettingsPanelContent({
   const [healthError, setHealthError] = useState<string | null>(null);
   const [activeStreamingTab, setActiveStreamingTab] = useState<StreamingSettingsTab>("live");
 
-  const [engineLoading, setEngineLoading] = useState(true);
-  const [engineBusy, setEngineBusy] = useState(false);
+  const application = useStreamApplication();
+  const { status: engineStatus, engine, list } = application;
+  const { loading: engineLoading, refresh: fetchEngineData, replace: setEngineStatus } = engine;
+  const { value: transmissions, loading: transmissionsLoading, refresh: fetchTransmissionsData, setValue: setTransmissions } = list;
+  const [engineActionBusy, setEngineBusy] = useState(false);
+  const readOnly = application.denied || engineStatus?.can_write_settings === false;
+  const engineBusy = engineActionBusy || application.applying || readOnly;
   const [enginePendingAction, setEnginePendingAction] = useState<"start" | "stop" | "restart" | "reclaim" | "download" | "refresh" | null>(null);
-  const [engineStatus, setEngineStatus] = useState<EngineStatusResponse | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [enginePortDetailsOpen, setEnginePortDetailsOpen] = useState(false);
 
@@ -687,9 +683,7 @@ function StreamingSettingsPanelContent({
   const [engineSettingsDirty, setEngineSettingsDirty] = useState(false);
   const [engineSettingsBusy, setEngineSettingsBusy] = useState(false);
 
-  const [transmissionsLoading, setTransmissionsLoading] = useState(true);
-  const [transmissionsError, setTransmissionsError] = useState<string | null>(null);
-  const [transmissions, setTransmissions] = useState<Transmission[]>([]);
+  const [urlsError, setUrlsError] = useState<string | null>(null);
   const [transmissionQuery, setTransmissionQuery] = useState("");
   const [cameraLiveViewsLoading, setCameraLiveViewsLoading] = useState(true);
   const [cameraLiveViewsError, setCameraLiveViewsError] = useState<string | null>(null);
@@ -726,6 +720,8 @@ function StreamingSettingsPanelContent({
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
+  const [uncertainCreation, setUncertainCreation] = useState<CreateAttempt | null>(null);
+  const [outputId, setOutputId] = useState(() => createLocalId("output"));
   const [createError, setCreateError] = useState<string | null>(null);
   const [newTransmissionName, setNewTransmissionName] = useState("");
   const [newTransmissionPath, setNewTransmissionPath] = useState("");
@@ -743,17 +739,15 @@ function StreamingSettingsPanelContent({
   const [availableCameras, setAvailableCameras] = useState<CameraIndexItem[]>([]);
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [uncertainDeletion, setUncertainDeletion] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [wizardTransmission, setWizardTransmission] = useState<Transmission | null>(null);
 
-  const fallbackCount = useMemo(() => {
-    const raw = settings.transmissions;
-    return Array.isArray(raw) ? raw.length : 0;
-  }, [settings.transmissions]);
-
-  const transmissionsCount = transmissions.length > 0 ? transmissions.length : fallbackCount;
+  const transmissionBusy = createBusy || transmissionDraftBusy || applyQualityProfilesBusy || applyWebRtcCompanionBusy || deleteBusy;
+  const writeInFlight = transmissionBusy || engineActionBusy || engineSettingsBusy || cameraLiveDraftBusy || cameraLiveGenerateBusy;
+  const blockTransmissionWrite = writeInFlight || application.applying || readOnly;
 
   const fetchHealthData = useCallback((signal?: AbortSignal) => runLoader({
     signal,
@@ -762,15 +756,6 @@ function StreamingSettingsPanelContent({
     load: fetchStreamsHealth,
     apply: setHealth,
     onError: () => setHealth(null),
-  }), []);
-
-  const fetchEngineData = useCallback((signal?: AbortSignal) => runLoader({
-    signal,
-    setLoading: setEngineLoading,
-    setError: setEngineError,
-    load: fetchEngineStatus,
-    apply: setEngineStatus,
-    onError: () => setEngineStatus(null),
   }), []);
 
   const fetchRuntimeHealthData = useCallback((signal?: AbortSignal, showLoading = false) => runLoader({
@@ -839,15 +824,6 @@ function StreamingSettingsPanelContent({
     onError: () => setExtensionSettings(null),
   }), []);
 
-  const fetchTransmissionsData = useCallback((signal?: AbortSignal) => runLoader({
-    signal,
-    setLoading: setTransmissionsLoading,
-    setError: setTransmissionsError,
-    load: fetchTransmissions,
-    apply: setTransmissions,
-    onError: () => setTransmissions([]),
-  }), []);
-
   const fetchCameraLiveViewsData = useCallback((signal?: AbortSignal) => runLoader({
     signal,
     setLoading: setCameraLiveViewsLoading,
@@ -886,7 +862,6 @@ function StreamingSettingsPanelContent({
   useEffect(() => {
     const controller = new AbortController();
     void fetchHealthData(controller.signal);
-    void fetchEngineData(controller.signal);
     void fetchRuntimeHealthData(controller.signal, true);
     void fetchRuntimePipelinesData(controller.signal);
     void fetchRuntimeObservabilityData(controller.signal);
@@ -894,7 +869,6 @@ function StreamingSettingsPanelContent({
     void fetchJsmpegData(controller.signal);
     void fetchCameraIngestAuthData(controller.signal);
     void fetchSettingsData(controller.signal);
-    void fetchTransmissionsData(controller.signal);
     void fetchCameraLiveViewsData(controller.signal);
     void fetchQualityProfilesData(controller.signal);
     void fetchProcessingServersData(controller.signal);
@@ -902,7 +876,6 @@ function StreamingSettingsPanelContent({
     return () => controller.abort();
   }, [
     fetchAvailableCamerasData,
-    fetchEngineData,
     fetchHealthData,
     fetchCameraIngestAuthData,
     fetchProcessingServersData,
@@ -912,7 +885,6 @@ function StreamingSettingsPanelContent({
     fetchRuntimeObservabilityData,
     fetchRuntimePipelinesData,
     fetchSettingsData,
-    fetchTransmissionsData,
     fetchCameraLiveViewsData,
     fetchQualityProfilesData,
   ]);
@@ -922,16 +894,14 @@ function StreamingSettingsPanelContent({
       if (document.visibilityState === "hidden") return;
       for (const loader of loaders) void loader();
     };
-    const engineInterval = window.setInterval(() => runVisible(fetchEngineData), 5000);
     const runtimeInterval = window.setInterval(
       () => runVisible(fetchRuntimeHealthData, fetchRuntimePipelinesData, fetchRuntimeObservabilityData, fetchRuntimeEncodersData, fetchJsmpegData),
       2000,
     );
     return () => {
-      window.clearInterval(engineInterval);
       window.clearInterval(runtimeInterval);
     };
-  }, [fetchEngineData, fetchRuntimeHealthData, fetchRuntimeEncodersData, fetchJsmpegData, fetchRuntimeObservabilityData, fetchRuntimePipelinesData]);
+  }, [fetchRuntimeHealthData, fetchRuntimeEncodersData, fetchJsmpegData, fetchRuntimeObservabilityData, fetchRuntimePipelinesData]);
 
   useEffect(() => {
     if (activeTransmissionId && transmissions.some((item) => item.id === activeTransmissionId)) return;
@@ -997,7 +967,7 @@ function StreamingSettingsPanelContent({
   }, [processingServers]);
 
   useEffect(() => {
-    if (!createModalOpen) return;
+    if (!createModalOpen || uncertainCreation) return;
     setNewCameraControlsEnabled(false);
     setNewCameraControlsCameraId("");
     setNewCameraControlsSourceId("");
@@ -1048,8 +1018,8 @@ function StreamingSettingsPanelContent({
       setEngineStatus(payload);
       void fetchSettingsData();
     } catch (error) {
-      setEngineError(error instanceof Error ? error.message : String(error));
-      void fetchEngineData();
+      setEngineError(t(application.writeFailure(error)));
+      if (streamFailure(error) !== "denied") void fetchEngineData();
     } finally {
       setEngineBusy(false);
       setEnginePendingAction(null);
@@ -1065,8 +1035,8 @@ function StreamingSettingsPanelContent({
       setEngineStatus(payload);
       void fetchSettingsData();
     } catch (error) {
-      setEngineError(error instanceof Error ? error.message : String(error));
-      void fetchEngineData();
+      setEngineError(t(application.writeFailure(error)));
+      if (streamFailure(error) !== "denied") void fetchEngineData();
     } finally {
       setEngineBusy(false);
       setEnginePendingAction(null);
@@ -1223,18 +1193,61 @@ function StreamingSettingsPanelContent({
       setExtensionSettings(payload);
       setEngineSettingsDraft(deepClone(payload.engine ?? {}));
       setEngineSettingsDirty(false);
-      void fetchEngineData();
+      application.saved("settings");
     } catch (error) {
-      setSettingsError(error instanceof Error ? error.message : String(error));
+      setSettingsError(t(application.writeFailure(error)));
     } finally {
       setEngineSettingsBusy(false);
     }
   }
 
+  function acceptTransmission(transmission: Transmission, operation: "created" | "verified" | "updated" = "updated") {
+    const created = operation !== "updated";
+    setTransmissions(previous => created
+      ? [transmission, ...previous.filter(item => item.id !== transmission.id)]
+      : previous.map(item => item.id === transmission.id ? transmission : item));
+    if (created) {
+      setActiveTransmissionId(transmission.id);
+      setTransmissionQuery("");
+      setCreateModalOpen(false);
+      setNewTransmissionName("");
+      setNewTransmissionPath("");
+      setNewTransmissionHostServerId("local");
+      setNewCameraControlsEnabled(false);
+      setNewCameraControlsCameraId("");
+      setOutputId(createLocalId("output"));
+    } else {
+      void loadUrls(transmission.id);
+    }
+    setTransmissionDraft(deepClone(transmission));
+    setTransmissionDraftDirty(false);
+    setTransmissionDraftError(null);
+    application.saved("saved", normalizeServerId(transmission.host_server_id), operation !== "verified");
+  }
+
+  async function verifyCreation(attempt: CreateAttempt): Promise<void> {
+    setUncertainCreation(attempt);
+    const current = await fetchTransmissionsData();
+    if (!current) {
+      setCreateError(t("ext.streaming.application.unknown_create"));
+      return;
+    }
+    const result = reconcileCreation(attempt, current);
+    setUncertainCreation(null);
+    if (typeof result === "string") {
+      if (result === "conflict") setOutputId(createLocalId("output"));
+      setCreateError(t("ext.streaming.application." + result));
+      return;
+    }
+    acceptTransmission(result, "verified");
+  }
+
   async function createTransmissionAction(): Promise<void> {
+    if (blockTransmissionWrite) return;
     setCreateBusy(true);
     setCreateError(null);
     try {
+      if (uncertainCreation) return await verifyCreation(uncertainCreation);
       const hostServerId = normalizeServerId(newTransmissionHostServerId);
       if (!knownProcessingServerIds.has(hostServerId)) {
         setCreateError(
@@ -1264,7 +1277,7 @@ function StreamingSettingsPanelContent({
         };
       }
 
-      const payload = await createTransmission({
+      const attempt: CreateAttempt = {
         name: suggestedName,
         path: suggestedPath,
         enabled: true,
@@ -1272,6 +1285,7 @@ function StreamingSettingsPanelContent({
         camera_controls: cameraControlsPayload ?? undefined,
         outputs: [
           {
+            id: outputId,
             protocol: newOutputProtocol,
             enabled: true,
             resolution: {
@@ -1281,20 +1295,15 @@ function StreamingSettingsPanelContent({
             fps_limit: toSafeInt(newOutputFps, 12),
           },
         ],
-      });
-      setTransmissions((previous) => [payload, ...previous.filter((item) => item.id !== payload.id)]);
-      setActiveTransmissionId(payload.id);
-      setTransmissionDraft(deepClone(payload));
-      setTransmissionDraftDirty(false);
-      setTransmissionDraftError(null);
-      setCreateModalOpen(false);
-      setNewTransmissionName("");
-      setNewTransmissionPath("");
-      setNewTransmissionHostServerId("local");
-      setNewCameraControlsEnabled(false);
-      setNewCameraControlsCameraId("");
-    } catch (error) {
-      setCreateError(error instanceof Error ? error.message : String(error));
+      };
+      try {
+        const created = await createTransmission(attempt);
+        acceptTransmission(created, "created");
+      } catch (error) {
+        const failure = streamFailure(error);
+        if (failure === "unknown" || failure === "conflict") await verifyCreation(attempt);
+        else setCreateError(t(application.writeFailure(error)));
+      }
     } finally {
       setCreateBusy(false);
     }
@@ -1318,11 +1327,10 @@ function StreamingSettingsPanelContent({
         ),
       );
       await fetchCameraLiveViewsData();
-      await fetchTransmissionsData();
-      void fetchEngineData();
+      application.saved("settings");
       if (payload.camera_live_views?.[0]?.id) setActiveCameraLiveViewId(payload.camera_live_views[0].id);
     } catch (error) {
-      setCameraLiveViewsError(error instanceof Error ? error.message : String(error));
+      setCameraLiveViewsError(t(application.writeFailure(error)));
     } finally {
       setCameraLiveGenerateBusy(false);
     }
@@ -1351,8 +1359,9 @@ function StreamingSettingsPanelContent({
       setCameraLiveViews((previous) => previous.map((item) => (item.id === payload.id ? payload : item)));
       setCameraLiveDraft(deepClone(payload));
       setCameraLiveDraftDirty(false);
+      application.saved("settings", normalizeServerId(payload.host_server_id));
     } catch (error) {
-      setCameraLiveDraftError(error instanceof Error ? error.message : String(error));
+      setCameraLiveDraftError(t(application.writeFailure(error)));
     } finally {
       setCameraLiveDraftBusy(false);
     }
@@ -1373,11 +1382,11 @@ function StreamingSettingsPanelContent({
     try {
       await deleteCameraLiveView(activeCameraLiveViewId);
       setCameraLiveViews((previous) => previous.filter((item) => item.id !== activeCameraLiveViewId));
-      await fetchTransmissionsData();
+      application.saved("settings", normalizeServerId(activeCameraLiveView?.host_server_id));
       setCameraLiveDraft(null);
       setCameraLiveDraftDirty(false);
     } catch (error) {
-      setCameraLiveDraftError(error instanceof Error ? error.message : String(error));
+      setCameraLiveDraftError(t(application.writeFailure(error)));
     } finally {
       setCameraLiveDraftBusy(false);
     }
@@ -1385,12 +1394,12 @@ function StreamingSettingsPanelContent({
 
   async function loadUrls(transmissionId: string): Promise<void> {
     setUrlsLoadingId(transmissionId);
-    setTransmissionsError(null);
+    setUrlsError(null);
     try {
       const payload = await fetchTransmissionUrls(transmissionId);
       setUrlsByTransmissionId((previous) => ({ ...previous, [transmissionId]: payload }));
-    } catch (error) {
-      setTransmissionsError(error instanceof Error ? error.message : String(error));
+    } catch {
+      setUrlsError(t("ext.streaming.application.urls_error"));
     } finally {
       setUrlsLoadingId(null);
     }
@@ -1446,8 +1455,14 @@ function StreamingSettingsPanelContent({
     setUrlsLoadingId(null);
   }
 
-  async function saveDraftChanges(): Promise<void> {
-    if (!transmissionDraft) return;
+  function handleDraftFailure(error: unknown) {
+    setTransmissionDraftError(t(application.writeFailure(error)));
+    const failure = streamFailure(error);
+    if (failure === "unknown" || failure === "conflict") void fetchTransmissionsData();
+  }
+
+  async function saveDraftChanges(): Promise<boolean> {
+    if (!transmissionDraft || blockTransmissionWrite) return false;
     setTransmissionDraftBusy(true);
     setTransmissionDraftError(null);
     try {
@@ -1460,7 +1475,7 @@ function StreamingSettingsPanelContent({
             `Invalid host server: ${hostServerId}`,
           ),
         );
-        return;
+        return false;
       }
       const payload: Transmission = {
         ...transmissionDraft,
@@ -1468,12 +1483,11 @@ function StreamingSettingsPanelContent({
         host_server_id: hostServerId,
       };
       const updated = await updateTransmission(payload.id, payload);
-      setTransmissions((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
-      setTransmissionDraft(deepClone(updated));
-      setTransmissionDraftDirty(false);
-      void loadUrls(updated.id);
+      acceptTransmission(updated);
+      return true;
     } catch (error) {
-      setTransmissionDraftError(error instanceof Error ? error.message : String(error));
+      handleDraftFailure(error);
+      return false;
     } finally {
       setTransmissionDraftBusy(false);
     }
@@ -1495,14 +1509,11 @@ function StreamingSettingsPanelContent({
     setTransmissionDraftError(null);
     try {
       const updated = await applyTransmissionQualityProfiles(transmissionDraft.id);
-      setTransmissions((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
-      setTransmissionDraft(deepClone(updated));
-      setTransmissionDraftDirty(false);
-      void loadUrls(updated.id);
+      acceptTransmission(updated);
       void fetchRuntimeHealthData();
       void fetchRuntimeObservabilityData();
     } catch (error) {
-      setTransmissionDraftError(error instanceof Error ? error.message : String(error));
+      handleDraftFailure(error);
     } finally {
       setApplyQualityProfilesBusy(false);
     }
@@ -1524,14 +1535,11 @@ function StreamingSettingsPanelContent({
     setTransmissionDraftError(null);
     try {
       const updated = await applyTransmissionWebRtcCompanion(transmissionDraft.id);
-      setTransmissions((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
-      setTransmissionDraft(deepClone(updated));
-      setTransmissionDraftDirty(false);
-      void loadUrls(updated.id);
+      acceptTransmission(updated);
       void fetchRuntimeHealthData();
       void fetchRuntimeObservabilityData();
     } catch (error) {
-      setTransmissionDraftError(error instanceof Error ? error.message : String(error));
+      handleDraftFailure(error);
     } finally {
       setApplyWebRtcCompanionBusy(false);
     }
@@ -1542,7 +1550,29 @@ function StreamingSettingsPanelContent({
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      await deleteTransmission(activeTransmission.id);
+      const id = activeTransmission.id;
+      let verify = uncertainDeletion === id;
+      if (!verify) {
+        try {
+          await deleteTransmission(id);
+        } catch (error) {
+          if (streamFailure(error) !== "unknown") throw error;
+          verify = true;
+          setUncertainDeletion(id);
+        }
+      }
+      if (verify) {
+        const current = await fetchTransmissionsData();
+        if (!current) {
+          setDeleteError(t("ext.streaming.application.unknown_delete"));
+          return;
+        }
+        setUncertainDeletion(null);
+        if (current.some(item => item.id === id)) {
+          setDeleteError(t("ext.streaming.application.not_deleted"));
+          return;
+        }
+      }
       setTransmissions((previous) => previous.filter((item) => item.id !== activeTransmission.id));
       setUrlsByTransmissionId((previous) => {
         const next = { ...previous };
@@ -1553,8 +1583,9 @@ function StreamingSettingsPanelContent({
       setTransmissionDraft(null);
       setTransmissionDraftDirty(false);
       setConfirmDeleteOpen(false);
+      application.saved("deleted", normalizeServerId(activeTransmission.host_server_id), !verify);
     } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : String(error));
+      setDeleteError(t(application.writeFailure(error)));
     } finally {
       setDeleteBusy(false);
     }
@@ -1808,7 +1839,7 @@ function StreamingSettingsPanelContent({
       });
     }
 
-    if (!engineLoading && !engineStatus?.running) {
+    if (!engineLoading && engineStatus?.running === false && engineStatus.application_state !== "stopped") {
       issues.push({
         key: "engine-stopped",
         severity: "critical",
@@ -1947,6 +1978,7 @@ function StreamingSettingsPanelContent({
     engineNetworkContractMessages,
     engineNetworkContractStatus,
     engineStatus?.running,
+    engineStatus?.application_state,
     health?.status,
     healthError,
     healthLoading,
@@ -2031,6 +2063,13 @@ function StreamingSettingsPanelContent({
         </div>
       </div>
 
+      <StreamApplicationNotice
+        application={application}
+        t={t}
+        busy={writeInFlight}
+        afterReconcile={() => void fetchCameraLiveViewsData()}
+      />
+
       {activeStreamingTab === "live" ? (
       <div className="card">
         <div className="cardBody">
@@ -2062,11 +2101,11 @@ function StreamingSettingsPanelContent({
                 {},
                 "Nenhuma publicação ao vivo encontrada. Ative Transmitir nas fontes e reconcilie se a configuração já foi salva.",
               )}
-              <div style={{ marginTop: 10 }}>
+              {!engineStatus?.pipeline_reconciliation_pending && !readOnly && <div style={{ marginTop: 10 }}>
                 <button
                   className="primaryButton"
                   type="button"
-                  disabled={cameraLiveGenerateBusy}
+                  disabled={blockTransmissionWrite}
                   onClick={() => void generateLiveViewsAction()}
                 >
                   <i className="fa-solid fa-rotate" aria-hidden="true" />{" "}
@@ -2074,7 +2113,7 @@ function StreamingSettingsPanelContent({
                     ? t("ext.streaming.live.generating", {}, "Reconciliando…")
                     : t("ext.streaming.live.reconcile_all", {}, "Reconciliar transmissões")}
                 </button>
-              </div>
+              </div>}
             </div>
           ) : null}
 
@@ -2160,7 +2199,7 @@ function StreamingSettingsPanelContent({
                         <button
                           className="primaryButton"
                           type="button"
-                          disabled={!cameraLiveDraftDirty || cameraLiveDraftBusy}
+                          disabled={!cameraLiveDraftDirty || blockTransmissionWrite}
                           onClick={() => void saveCameraLiveDraft()}
                         >
                           {cameraLiveDraftBusy
@@ -2241,11 +2280,11 @@ function StreamingSettingsPanelContent({
                       })}
                     </div>
                     <div className="rowWrap" style={{ marginTop: 12, justifyContent: "space-between" }}>
-                      {cameraLiveDraft.camera_id ? <button className="chipButton" type="button" disabled={cameraLiveGenerateBusy} onClick={() => void generateLiveViewsAction(cameraLiveDraft.camera_id ?? undefined)}>
+                      {cameraLiveDraft.camera_id ? <button className="chipButton" type="button" disabled={blockTransmissionWrite} onClick={() => void generateLiveViewsAction(cameraLiveDraft.camera_id ?? undefined)}>
                         <i className="fa-solid fa-rotate" aria-hidden="true" />{" "}
                         {t("ext.streaming.live.regenerate_one", {}, "Reconciliar esta publicação")}
                       </button> : null}
-                      <button className="dangerButton" type="button" disabled={cameraLiveDraftBusy} onClick={() => void deleteActiveCameraLiveView()}>
+                      <button className="dangerButton" type="button" disabled={blockTransmissionWrite} onClick={() => void deleteActiveCameraLiveView()}>
                         {t("ext.streaming.transmissions.delete", {}, "Excluir")}
                       </button>
                     </div>
@@ -2592,7 +2631,7 @@ function StreamingSettingsPanelContent({
       <div className="card">
         <div className="cardBody">
           <div className="cardMeta">
-            {t("ext.streaming.settings.transmissions", {}, "Artefatos avançados")}: {transmissionsCount}
+            {t("ext.streaming.settings.transmissions", {}, "Artefatos avançados")}: {transmissions.length}
           </div>
 
           {healthLoading ? <div className="settingsStatusMuted">{t("ext.streaming.settings.health.loading")}</div> : null}
@@ -2629,7 +2668,7 @@ function StreamingSettingsPanelContent({
             <div className="streamingStatusOk">{t("ext.streaming.engine.running")}</div>
           ) : null}
 
-          {!engineLoading && !engineStatus?.running ? (
+          {!engineLoading && engineStatus?.running === false ? (
             <div className="settingsStatusMuted">{t("ext.streaming.engine.stopped")}</div>
           ) : null}
 
@@ -2758,7 +2797,7 @@ function StreamingSettingsPanelContent({
 
           {engineStatus?.last_error ? (
             <div className="errorText" style={{ marginTop: 6 }}>
-              {engineStatus.last_error}
+              {t("ext.streaming.application.apply_failed")}
             </div>
           ) : null}
 
@@ -2795,7 +2834,7 @@ function StreamingSettingsPanelContent({
             <button
               className="chipButton"
               type="button"
-              disabled={engineBusy || enginePendingAction === "refresh"}
+              disabled={engineActionBusy || application.applying || enginePendingAction === "refresh"}
               onClick={() => void refreshEngineStatus()}
             >
               <i className="fa-solid fa-rotate-right" aria-hidden="true" /> {refreshLabel}
@@ -3106,7 +3145,7 @@ function StreamingSettingsPanelContent({
                 <button
                   className="primaryButton"
                   type="button"
-                  disabled={!engineSettingsDirty || engineSettingsBusy}
+                  disabled={!engineSettingsDirty || blockTransmissionWrite}
                   onClick={() => void applyEngineSettings()}
                 >
                   {engineSettingsBusy ? t("ext.streaming.engine.settings_applying", {}, "Aplicando…") : t("ext.streaming.engine.settings_apply", {}, "Aplicar")}
@@ -3502,14 +3541,14 @@ function StreamingSettingsPanelContent({
             </div>
           ) : null}
 
-          {jsmpegError ? <div className="errorText">JSMPEG: {jsmpegError}</div> : null}
+          {jsmpegError ? <div role="alert" className="errorText">{t("ext.streaming.jsmpeg.unavailable")}</div> : null}
           {jsmpegStatus ? <section>
             <h3>JSMPEG</h3>
             <p>{t("ext.streaming.jsmpeg.cost")}</p>
             <p>{t("ext.streaming.jsmpeg.counters", { sessions: jsmpegStatus.running_session_count, frames: jsmpegStatus.frames_encoded, bytes: jsmpegStatus.bytes_sent })}</p>
             <ul>{Object.entries(jsmpegStatus.sessions_by_transmission).map(([id, count]) => <li key={id}>{id}: {count}</li>)}</ul>
             {jsmpegStatus.warnings.map(message => <p key={message}>{message}</p>)}
-            {jsmpegStatus.last_error ? <p className="errorText">{jsmpegStatus.last_error}</p> : null}
+            {jsmpegStatus.last_error ? <p className="errorText">{t("ext.streaming.jsmpeg.failure")}</p> : null}
           </section> : null}
           {runtimeEncoders?.probes?.length ? <section>
             <h3>{t("ext.streaming.encoder.probe_title")}</h3>
@@ -3739,10 +3778,10 @@ function StreamingSettingsPanelContent({
             <button
               className="iconButton iconButtonPrimary"
               type="button"
+              disabled={blockTransmissionWrite || transmissionDraftDirty}
               aria-label={t("ext.streaming.transmissions.add", {}, "Adicionar transmissão")}
               onClick={() => {
-                setCreateError(null);
-                setNewTransmissionHostServerId("local");
+                if (!uncertainCreation) setCreateError(null);
                 setCreateModalOpen(true);
               }}
             >
@@ -3751,7 +3790,7 @@ function StreamingSettingsPanelContent({
           </div>
 
           {transmissionsLoading ? <div className="settingsStatusMuted" style={{ marginTop: 10 }}>{t("ext.streaming.transmissions.loading", {}, "Carregando…")}</div> : null}
-          {transmissionsError ? <div className="errorText" style={{ marginTop: 10 }}>{transmissionsError}</div> : null}
+          {urlsError ? <div className="errorText" style={{ marginTop: 10 }}>{urlsError}</div> : null}
           {processingServersLoading ? (
             <div className="settingsStatusMuted" style={{ marginTop: 10 }}>
               {t("ext.streaming.processing_servers.loading", {}, "Loading processing servers…")}
@@ -3759,7 +3798,7 @@ function StreamingSettingsPanelContent({
           ) : null}
           {processingServersError ? <div className="errorText" style={{ marginTop: 10 }}>{processingServersError}</div> : null}
 
-          {filteredTransmissions.length === 0 && !transmissionsLoading ? (
+          {filteredTransmissions.length === 0 && !transmissionsLoading && !list.error ? (
             <div className="card" style={{ marginTop: 10 }}>
               <div className="cardBody">
                 <div>
@@ -3773,10 +3812,8 @@ function StreamingSettingsPanelContent({
                 <button
                   className="primaryButton"
                   type="button"
-                  onClick={() => {
-                    setNewTransmissionHostServerId("local");
-                    setCreateModalOpen(true);
-                  }}
+                  disabled={blockTransmissionWrite || transmissionDraftDirty}
+                  onClick={() => setCreateModalOpen(true)}
                 >
                   <i className="fa-solid fa-plus" aria-hidden="true" /> {t("ext.streaming.transmissions.add", {}, "Adicionar transmissão")}
                 </button>
@@ -3800,6 +3837,7 @@ function StreamingSettingsPanelContent({
                     key={item.id}
                     type="button"
                     className={["choiceItem", selected ? "isSelected" : ""].filter(Boolean).join(" ")}
+                    disabled={transmissionBusy}
                     onClick={() => requestSelectTransmission(item.id)}
                   >
                     <div className="settingsListItemRow">
@@ -3841,10 +3879,8 @@ function StreamingSettingsPanelContent({
                 <button
                   className="primaryButton"
                   type="button"
-                  onClick={() => {
-                    setNewTransmissionHostServerId("local");
-                    setCreateModalOpen(true);
-                  }}
+                  disabled={blockTransmissionWrite || transmissionDraftDirty}
+                  onClick={() => setCreateModalOpen(true)}
                 >
                   <i className="fa-solid fa-plus" aria-hidden="true" /> {t("ext.streaming.transmissions.add", {}, "Adicionar transmissão")}
                 </button>
@@ -3881,18 +3917,18 @@ function StreamingSettingsPanelContent({
                   <button
                     className="primaryButton"
                     type="button"
-                    disabled={activeTransmissionGenerated || !transmissionDraftDirty || transmissionDraftBusy}
+                    disabled={activeTransmissionGenerated || !transmissionDraftDirty || blockTransmissionWrite}
                     onClick={() => void saveDraftChanges()}
                   >
                     {transmissionDraftBusy ? t("ext.streaming.transmissions.saving", {}, "Salvando…") : t("ext.streaming.transmissions.save", {}, "Salvar")}
                   </button>
-                  <button className="chipButton" type="button" disabled={activeTransmissionGenerated || transmissionDraftBusy} onClick={() => setConfirmDeleteOpen(true)}>
+                  <button className="chipButton" type="button" disabled={activeTransmissionGenerated || blockTransmissionWrite} onClick={() => setConfirmDeleteOpen(true)}>
                     {t("ext.streaming.transmissions.delete", {}, "Excluir")}
                   </button>
                 </div>
               </div>
 
-              {transmissionDraftError ? <div className="errorText" style={{ marginTop: 10 }}>{transmissionDraftError}</div> : null}
+              {transmissionDraftError ? <div role="alert" className="errorText" style={{ marginTop: 10 }}>{transmissionDraftError}</div> : null}
 
               <div className="sectionDivider" />
 
@@ -4176,7 +4212,7 @@ function StreamingSettingsPanelContent({
 	                      <button
 	                        className="chipButton"
 	                        type="button"
-	                        disabled={activeTransmissionGenerated || applyQualityProfilesBusy || transmissionDraftDirty}
+	                        disabled={activeTransmissionGenerated || blockTransmissionWrite || transmissionDraftDirty}
 	                        onClick={() => void applyQualityProfilesToDraft()}
 	                        title={
 	                          transmissionDraftDirty
@@ -4191,7 +4227,7 @@ function StreamingSettingsPanelContent({
                       <button
                         className="chipButton"
                         type="button"
-                        disabled={activeTransmissionGenerated || applyWebRtcCompanionBusy || transmissionDraftDirty}
+                        disabled={activeTransmissionGenerated || blockTransmissionWrite || transmissionDraftDirty}
                         onClick={() => void applyWebRtcCompanionToDraft()}
                         title={
                           transmissionDraftDirty
@@ -4534,7 +4570,7 @@ function StreamingSettingsPanelContent({
                     </div>
                   </div>
 
-                  {!engineStatus?.running ? (
+                  {engineStatus?.running === false ? (
                     <div className="cardMeta" style={{ marginBottom: 10 }}>
                       {t("ext.streaming.transmissions.engine_off_warning", {}, "A engine está parada: as URLs existirão, mas não haverá playback até iniciar.")}
                     </div>
@@ -4693,8 +4729,9 @@ function StreamingSettingsPanelContent({
           setCreateModalOpen(false);
         }}
       >
-        {createError ? <div className="errorText" style={{ marginBottom: 10 }}>{createError}</div> : null}
+        {createError ? <div role="alert" className="errorText" style={{ marginBottom: 10 }}>{createError}</div> : null}
 
+        <fieldset disabled={createBusy || !!uncertainCreation} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="streamingFormGrid streamingFormGridCreatePrimary">
           <div className="field">
             <label className="label">{t("ext.streaming.transmissions.name", {}, "Nome")}</label>
@@ -4853,9 +4890,12 @@ function StreamingSettingsPanelContent({
           </div>
         ) : null}
 
+        </fieldset>
         <div className="rowWrap" style={{ marginTop: 12, justifyContent: "flex-end" }}>
-          <button className="primaryButton" type="button" disabled={createBusy} onClick={() => void createTransmissionAction()}>
-            {createBusy ? t("ext.streaming.transmissions.creating", {}, "Criando…") : t("ext.streaming.transmissions.create_button", {}, "Criar transmissão")}
+          <button className="primaryButton" type="button" disabled={blockTransmissionWrite} onClick={() => void createTransmissionAction()}>
+            {uncertainCreation ? t("ext.streaming.application.verify")
+              : createBusy ? t("ext.streaming.transmissions.creating", {}, "Criando…")
+              : t("ext.streaming.transmissions.create_button", {}, "Criar transmissão")}
           </button>
         </div>
       </SubModal>
@@ -4904,10 +4944,11 @@ function StreamingSettingsPanelContent({
           <button
             className="primaryButton"
             type="button"
+            disabled={blockTransmissionWrite}
             onClick={() => {
               setConfirmDiscardOpen(false);
-              void saveDraftChanges().then(() => {
-                if (!pendingTransmissionId) return;
+              void saveDraftChanges().then((saved) => {
+                if (!saved || !pendingTransmissionId) return;
                 setActiveTransmissionId(pendingTransmissionId);
                 setPendingTransmissionId(null);
               });
@@ -4928,7 +4969,7 @@ function StreamingSettingsPanelContent({
           setDeleteError(null);
         }}
       >
-        {deleteError ? <div className="errorText" style={{ marginBottom: 10 }}>{deleteError}</div> : null}
+        {deleteError ? <div role="alert" className="errorText" style={{ marginBottom: 10 }}>{deleteError}</div> : null}
         <div className="cardMeta" style={{ marginBottom: 10 }}>
           {t("ext.streaming.transmissions.delete_body", {}, "Esta ação é irreversível.")}
         </div>
@@ -4936,8 +4977,9 @@ function StreamingSettingsPanelContent({
           <button className="chipButton" type="button" disabled={deleteBusy} onClick={() => setConfirmDeleteOpen(false)}>
             {t("ext.streaming.common.cancel", {}, "Cancelar")}
           </button>
-          <button className="primaryButton" type="button" disabled={deleteBusy} onClick={() => void deleteActiveTransmission()}>
-            {deleteBusy ? t("ext.streaming.transmissions.deleting", {}, "Excluindo…") : t("ext.streaming.transmissions.delete", {}, "Excluir")}
+          <button className="primaryButton" type="button" disabled={blockTransmissionWrite} onClick={() => void deleteActiveTransmission()}>
+            {uncertainDeletion === activeTransmissionId ? t("ext.streaming.application.verify")
+              : deleteBusy ? t("ext.streaming.transmissions.deleting", {}, "Excluindo…") : t("ext.streaming.transmissions.delete", {}, "Excluir")}
           </button>
         </div>
       </SubModal>

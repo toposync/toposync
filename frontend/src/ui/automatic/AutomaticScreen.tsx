@@ -1,6 +1,7 @@
 import type { PipelineOperatorPanel } from "@toposync/plugin-api";
 import React, { useEffect, useRef, useState } from "react";
-import { fetchAutomatic, previewAutomatic, saveAutomatic, useAutomaticInFlow } from "../../util/api";
+import { fetchAutomatic, previewAutomatic, retryAutomaticProviders, saveAutomatic, useAutomaticInFlow } from "../../util/api";
+import { isDesktop, readPreferences, type Preferences } from "../../util/desktopNotifications";
 import { i18n } from "../../util/i18n";
 import { compositionDisplayName } from "../../util/compositionName";
 import {
@@ -14,9 +15,11 @@ import type {
 } from "../../util/automatic";
 import { AutomaticNotice } from "../notifications/AutomaticNotice";
 import { automaticIssueMessage, automaticRetention, automaticSchedule, automaticText, AutomaticMessage } from "./messages";
+import { navigate } from "../router";
 import "./automatic.css";
 
 type Props = {
+  onOpenPanel: (id: string) => void;
   onOpenFlows: () => void;
   onOpenProcessingServers: () => void;
   onOpenNotices: (id: string) => void;
@@ -56,7 +59,7 @@ function clearShortcut() {
   window.history.replaceState(window.history.state, "", location.pathname + location.search + location.hash);
 }
 
-export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNotices, onDirtyChange, operatorPanels, renderAutomaticPreparation, areaPreview, onStarted }: Props) {
+export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServers, onOpenNotices, onDirtyChange, operatorPanels, renderAutomaticPreparation, areaPreview, onStarted }: Props) {
   const { locale } = i18n.useI18n();
   const t = (key: AutomaticMessage, values?: Record<string, string>) => automaticText(locale, key, values);
   const title = (value: Record<string, string> | undefined, fallback: string) => value?.[locale] || value?.en || fallback;
@@ -65,10 +68,25 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   const [busy, setBusy] = useState(false);
   const [invalidPanels, setInvalidPanels] = useState<string[]>([]);
   const [flowReview, setFlowReview] = useState<{ id: string; revision: string } | null>(null);
-  const [reload, setReload] = useState(0);
+  const [reload, setReload] = useState({ retryProviders: false });
+  const [providerCheck, setProviderCheck] = useState<"idle" | "checking" | "checked" | "failed">("idle");
+  const providerStatus = useRef<HTMLParagraphElement>(null);
+  const checkingProviders = providerCheck === "checking";
   const [choosing, setChoosing] = useState(false);
   const [editing, setEditing] = useState<Editor | null>(null);
   const [pendingReview, setReview] = useState<Review | null>(null);
+  const [desktop, setDesktop] = useState<Preferences>();
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    const refresh = () => readPreferences().then(
+      value => { if (active) setDesktop(value); },
+      () => { if (active) setDesktop(undefined); },
+    );
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => { active = false; window.removeEventListener("focus", refresh); };
+  }, [pendingReview]);
   const [resumeConfirmed, setResumeConfirmed] = useState(false);
   const [startedAt, setStartedAt] = useState<Record<string, number>>({});
   const [existing, setExisting] = useState<string | null>(null);
@@ -102,10 +120,17 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
+    const load = async (retryProviders = false) => {
       try {
-        const next = await fetchAutomatic(abort.signal);
+        const next = retryProviders ? await retryAutomaticProviders(abort.signal) : await fetchAutomatic(abort.signal);
         if (abort.signal.aborted) return;
+        if (retryProviders && snapshot && next.configuration.revision < snapshot.configuration.revision) {
+          throw new Error("Stale Automatic snapshot");
+        }
+        if (!next.provider_errors?.length && providerStatus.current?.parentElement?.contains(document.activeElement)) {
+          providerStatus.current.focus();
+        }
+        if (retryProviders) setProviderCheck("checked");
         setSnapshot(previous => !previous || next.configuration.revision >= previous.configuration.revision ? next : previous);
         setError(previous => previous === "loadError" || previous === "signIn" || previous === "denied" ? null : previous);
         if ((entry.target || entry.camera) && !shortcutHandled.current) {
@@ -122,12 +147,16 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
       } catch (reason) {
         if (!abort.signal.aborted) {
           const failure = failureMessage(reason, "loadError");
-          setError(previous => failure === "loadError" && previous ? previous : failure);
+          if (retryProviders) setProviderCheck(failure === "loadError" ? "failed" : "idle");
+          if (!retryProviders || failure !== "loadError") {
+            setError(previous => failure === "loadError" && previous ? previous : failure);
+          }
           if (failure === "loadError") timer = setTimeout(load, 5000);
         }
       }
     };
-    void load();
+    // A manual check supersedes the old poll. Only this first request may issue a POST.
+    void load(reload.retryProviders);
     return () => { abort.abort(); clearTimeout(timer); };
   }, [reload]);
   useEffect(() => { heading.current?.focus(); }, [Boolean(editing), Boolean(pendingReview), choosing]);
@@ -175,7 +204,7 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
         }
         return next;
       });
-      setEditing(null); setReview(null); setExisting(null); setReload(value => value + 1);
+      setEditing(null); setReview(null); setExisting(null); setReload({ retryProviders: false });
       if (editing?.camera && saved.configuration.enabled && saved.configuration.intents.some(intent =>
         intent.id === editing.intent.id && intent.requested && intent.consequence.parameters.notice === "in_app"
         && affected.includes(intent.id) && canStartActivity(saved.activities[intent.id]))) onStarted?.();
@@ -199,15 +228,28 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   });
   const useInFlow = (intentId: string, productionRevision?: string) => run(async () => {
     if (!snapshot) return;
-    try { await useAutomaticInFlow(intentId, snapshot.configuration.revision, productionRevision); setFlowReview(null); setReload(value => value + 1); }
+    try { await useAutomaticInFlow(intentId, snapshot.configuration.revision, productionRevision); setFlowReview(null); setReload({ retryProviders: false }); }
     catch (reason) { setError(failureMessage(reason, "saveError")); }
   });
   if (!snapshot || error === "signIn" || error === "denied") return <div lang={locale} role={error ? "alert" : "status"}>
-    {t(error || "loading")}{error && <button className="chipButton" onClick={() => setReload(value => value + 1)}>{t("retry")}</button>}
+    {t(error || "loading")}{error && <button className="chipButton" onClick={() => setReload({ retryProviders: false })}>{t("retry")}</button>}
   </div>;
   const { configuration, catalog, targets } = snapshot;
-  const managed = snapshot.managed || [];
-  const hasManaged = managed.some(rule => rule.eligible);
+  const allRules = snapshot.managed || [];
+  const managed = allRules.filter(rule => !rule.live_observation);
+  const liveRules = allRules.filter(rule => rule.live_observation);
+  const hasManaged = allRules.some(rule => rule.eligible);
+  const liveEnabled = configuration.defaults["core.live_observation"]?.enabled === true;
+  const liveCapability = catalog.find(item => item.live_observation);
+  const detectorSetup = liveRules.find(rule => rule.preparation_issue)?.preparation_issue;
+  const openCamera = (cameraId: string) => {
+    if (!liveCapability) return;
+    const panelId = liveCapability.extension_id;
+    const query = new URLSearchParams({ panel: panelId, camera_id: cameraId, section: "mapping" });
+    navigate(`/settings?${query}`);
+    onOpenPanel(panelId);
+  };
+  const needsReview = allRules.some(rule => rule.reason === "source_preparation_changed" || rule.reason === "owner_review_required");
   const observations = catalog.filter(item => item.kind === "observation" && !item.managed_only);
   const consequences = catalog.filter(item => item.kind === "consequence" && !item.managed_only);
   const target = editing ? targets.find(item => sameAutomaticTarget(editing.intent.scope, item)) : undefined;
@@ -222,7 +264,9 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   const selectedSources = target?.sources.filter(source => draft && sourceInScope(draft.scope, source)) || [];
   const guided = editing?.camera;
   const invalidCamera = guided && (target?.id !== entry.target || !confirmedSource(selectedSources, guided));
-  const locked = Boolean(unconfirmed) || busy;
+  const locked = Boolean(unconfirmed) || busy || checkingProviders;
+  const missingProviders = snapshot.provider_errors?.length > 0;
+  const providerReasons = new Set(snapshot.provider_errors?.map(id => snapshot.provider_error_reasons?.[id]));
   const update = (values: Partial<AutomaticIntent>) => {
     setEditing(current => current && { ...current, intent: { ...current.intent, ...values } });
     setReview(null);
@@ -319,6 +363,9 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
     const parameters = intent.consequence.parameters;
     const recording = intent.consequence.capability === "core.record";
     const notify = recording && parameters.notice === "in_app";
+    const eligible = desktop?.enabled && (desktop.minimum_priority === "low"
+      || parameters.notice_priority === "high"
+      || (desktop.minimum_priority === "medium" && parameters.notice_priority !== "low"));
     const categories = intent.customizations.categories ?? intent.condition.categories
       ?? configuration.defaults[intent.capability]?.categories ?? ["person"];
     const person = intent.capability === "vision.presence" && Array.isArray(categories)
@@ -331,6 +378,8 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
       {notify && person && intent.scope.kind === "physical_area" && <p>{t("scopeHint")}</p>}
       {recording ? <>
         <p>{notify ? t("notice") : parameters.notice === "simulated" ? t("simulated") : t("onlyRecord")}</p>
+        {notify && <p>{t(parameters.notice_priority === "high" ? "highPriority" : parameters.notice_priority === "low" ? "lowPriority" : "mediumPriority")}</p>}
+        {notify && desktop && <p>{t(eligible ? "desktopEnabled" : "desktopFiltered")}</p>}
         <p>{parameters.captures_enabled ? photoRetention(parameters) : t(notify ? "noPhotos" : "noImages")}</p>
         <p>{eventRetention(parameters)}</p>
       </> : <p>{title(action?.title, intent.consequence.capability)}</p>}
@@ -374,10 +423,24 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
   return <section lang={locale} aria-label={t("title")} className="automaticScreen formGrid">
     {error && <div role="alert" className="automaticIssue">
       <p>{t(error)}</p>
-      {(unconfirmed || error === "loadError") && <button className="chipButton" disabled={busy}
-        onClick={() => unconfirmed ? void run(() => refreshDraft(unconfirmed)) : setReload(value => value + 1)}>{t("retry")}</button>}
+      {(unconfirmed || error === "loadError") && <button className="chipButton" disabled={busy || checkingProviders}
+        onClick={() => unconfirmed ? void run(() => refreshDraft(unconfirmed)) : setReload({ retryProviders: false })}>{t("retry")}</button>}
     </div>}
-    {snapshot.provider_errors?.length > 0 && <p role="status">{t("providers")}</p>}
+    {(missingProviders || providerCheck !== "idle") && <div className={missingProviders ? "automaticIssue" : undefined}>
+      <p role="status" ref={providerStatus} tabIndex={-1}>
+        {!missingProviders ? t("providersRecovered") : t(providerCheck === "checked" ? "providersStillUnavailable" : "providers")}
+      </p>
+      {missingProviders && <>
+        {providerReasons.has("invalid_descriptor") && <p>{t("invalidProvider")}</p>}
+        {providerReasons.has("provider_unavailable") && <p>{t("unavailableProvider")}</p>}
+        {providerCheck === "failed" && <p role="alert">{t("providerCheckFailed")}</p>}
+        <button className="chipButton" type="button" aria-disabled={locked} onClick={() => {
+          if (locked) return;
+          setProviderCheck("checking");
+          setReload({ retryProviders: true });
+        }}>{t(checkingProviders ? "checkingProviders" : "retryProviders")}</button>
+      </>}
+    </div>}
     {invalidCamera && <p role="alert">{t("cameraChanged")}</p>}
     {choosing && <div className="formSection">
       <h3 tabIndex={-1} ref={heading}>{t("add")}</h3>
@@ -455,6 +518,7 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
         <label className="field"><span>{t("action")}</span><select className="input" value={draft.consequence.capability} onChange={event => update({ consequence: { capability: event.target.value, parameters: {} }, consents: [] })}>{!consequence && <option value={draft.consequence.capability} disabled>{draft.consequence.capability} · {t("unavailable")}</option>}{consequences.map(item => <option key={item.id} value={item.id} disabled={!item.available}>{title(item.title, item.id)}</option>)}</select></label>
         {draft.consequence.capability === "core.record" ? <>
           {renderFields(consequence?.fields?.filter(field => field.name === "notice"), parameters, destinations)}
+          {parameters.notice === "in_app" && renderFields(consequence?.fields?.filter(field => field.name === "notice_priority"), parameters, destinations)}
           <p>{t(parameters.notice === "in_app" ? "localOnly" : parameters.notice === "simulated" ? "simulated" : "onlyRecord")}</p>
           <label className="formChoice"><input type="checkbox" checked={parameters.captures_enabled === true}
             onChange={event => destinations({ ...parameters, captures_enabled: event.target.checked })} />{t("savePhotos")}</label>
@@ -540,7 +604,51 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
     </section>}
 
     {!dirty && !choosing && <>
-      {!configuration.intents.length && !hasManaged && <p>{targets.length ? t("empty") : t("noTargets")}</p>}
+      <div className="formSection">
+        <strong>{t(configuration.enabled ? "automaticOn" : "globallyPaused")}
+          {configuration.enabled && !targets.some(place => place.scope.kind === "camera") && <> · {t("awaitingCameras")}</>}
+        </strong>
+        {liveCapability && <>
+          <label className="formChoice">
+            <input type="checkbox" checked={liveEnabled} disabled={locked}
+              onChange={event => void commit({ ...configuration, defaults: {
+                ...configuration.defaults, "core.live_observation": { enabled: event.target.checked },
+              } })} />
+            {t("liveDetection")}
+          </label>
+          <p>{t("liveHint")}</p>
+        </>}
+        {liveRules.filter(rule => !rule.composition_id).map(rule => {
+          const views = liveRules.filter(view => view.camera_id === rule.camera_id && view.composition_id);
+          const last = rule.live?.last_detection_at;
+          const active = configuration.enabled && rule.state === "active" && !error;
+          const cameraId = rule.camera_id;
+          return <div className="automaticLiveCamera" key={rule.id} role="group" aria-label={rule.name}>
+            <div>
+              <strong>{rule.name}</strong> · {!configuration.enabled ? t("paused") : active ? t("detecting")
+                : error ? t("unavailable") : issueText(rule)}
+              {active && last && <span> · {t("lastDetection", { time: new Date(last * 1000).toLocaleTimeString(locale) })}</span>}
+              {views.map(view => <div key={view.id}>
+                {view.composition && compositionDisplayName(view.composition, locale)} · {
+                  !configuration.enabled ? t("paused") : error ? t("unavailable") :
+                  view.state === "active" ? t("mapped") : issueText(view)}
+              </div>)}
+            </div>
+            {!views.length && rule.eligible && liveCapability && cameraId && <button type="button" className="chipButton" disabled={locked}
+              onClick={() => openCamera(cameraId)}>
+              {t("mapCamera")}
+            </button>}
+          </div>;
+        })}
+        {detectorSetup && renderAutomaticPreparation?.({
+          issue: detectorSetup,
+          onRefresh: () => setReload({ retryProviders: true }),
+        })}
+        {detectorSetup &&
+          <button className="chipButton" disabled={locked} onClick={onOpenProcessingServers}>{t("processingServers")}</button>}
+        {needsReview && <button className="chipButton" disabled={locked}
+          onClick={() => void prepare(configuration, undefined, true)}>{t("reviewSource")}</button>}
+      </div>
       {selectedActivity && <p role="status">{t("shown")}</p>}
       {configuration.intents.slice().sort((left, right) => Number(right.id === existing) - Number(left.id === existing)).map(intent => {
         const activity = snapshot.activities[intent.id];
@@ -589,11 +697,11 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
       <div className="formActions">
         <button className={configuration.intents.length || hasManaged ? "chipButton" : "primaryButton"} disabled={locked || !targets.length}
           onClick={() => { setChoosing(true); setError(null); }}>{t("add")}</button>
-        {(configuration.enabled || hasManaged || configuration.intents.some(intent => intent.requested)) &&
-          <button className={hasManaged && !configuration.intents.length ? "primaryButton" : "chipButton"} disabled={locked} onClick={() => configuration.enabled
-            ? void commit({ ...configuration, enabled: false }) : void prepare({ ...configuration, enabled: true })}>
-            {configuration.enabled ? t("pause") : t("enable")}
-          </button>}
+        <button className="chipButton" disabled={locked} onClick={() => {
+          const next = { ...configuration, enabled: !configuration.enabled };
+          if (next.enabled && (hasManaged || configuration.intents.some(intent => intent.requested))) void prepare(next);
+          else void commit(next);
+        }}>{configuration.enabled ? t("pause") : t("enable")}</button>
       </div>
       {managed.length > 0 && <details ref={node => { if (node && returnRule.current) node.open = true; }}><summary>{managedCapabilities.length === 1
         ? title(managedCapabilities[0].title, managedCapabilities[0].id) : t("managedActivities")}</summary>
@@ -609,8 +717,6 @@ export function AutomaticScreen({ onOpenFlows, onOpenProcessingServers, onOpenNo
               {title(field.title, field.name)}
             </label>)}
           </fieldset>)}
-        {managed.some(rule => rule.reason === "source_preparation_changed" || rule.reason === "owner_review_required")
-          && <button className="chipButton" disabled={locked} onClick={() => void prepare(configuration, undefined, true)}>{t("reviewSource")}</button>}
       </details>}
       <details><summary>{t("manualOptions")}</summary>
         <p>{t("pauseHint")}</p><button className="chipButton" onClick={onOpenFlows}>{t("flows")}</button>

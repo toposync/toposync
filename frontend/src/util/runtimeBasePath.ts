@@ -2,6 +2,9 @@
 // webpack module sharing is initialized in development.
 import { resolveToposyncUrl } from "../../packages/plugin-api/basePath";
 
+export const CONFIGURATION_DIAGNOSTICS_PATH = "/api/settings/diagnostics";
+export const CONFIGURATION_UNAVAILABLE_EVENT = "toposync:configuration-unavailable";
+
 declare global {
   interface Window {
     __toposyncNetworkShimsInstalled?: boolean;
@@ -24,10 +27,19 @@ export function installRuntimeNetworkShims(): void {
   window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const resolved = resolveRequestInput(input);
     if (!resolved) return originalFetch(input as any, init);
-    if (typeof input !== "string" && !(input instanceof URL) && typeof Request !== "undefined" && input instanceof Request) {
-      return originalFetch(new Request(resolved, input), init);
-    }
-    return originalFetch(resolved, init);
+    const request = typeof Request !== "undefined" && input instanceof Request ? new Request(resolved, input) : resolved;
+    return originalFetch(request, init).then(response => {
+      // The header signals a blocked operation without consuming a caller's response body.
+      if (response.status === 503 && response.headers.get("X-Toposync-Configuration") === "degraded") {
+        const url = new URL(resolved, window.location.href);
+        if (!response.redirected && url.origin === window.location.origin &&
+            url.pathname.startsWith(resolveToposyncUrl("/api/")) &&
+            url.pathname !== resolveToposyncUrl(CONFIGURATION_DIAGNOSTICS_PATH)) {
+          window.dispatchEvent(new Event(CONFIGURATION_UNAVAILABLE_EVENT));
+        }
+      }
+      return response;
+    });
   }) as typeof window.fetch;
 
   const OriginalEventSource = window.EventSource;

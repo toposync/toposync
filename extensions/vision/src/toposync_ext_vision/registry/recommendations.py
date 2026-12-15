@@ -415,6 +415,51 @@ def _catalog_entry(
     }
 
 
+def detection_preparation_entry(model_id: str, *, data_dir: str) -> dict[str, Any] | None:
+    """Project the same catalog item without probing other models or hardware upgrades."""
+    from ..processing.runtime_backends import collect_vision_runtime_backends
+    from .installer import get_default_model_install_manager
+
+    manifest = build_default_model_registry().get_manifest(model_id)
+    if manifest is None or manifest.task != "detection":
+        return None
+    manager = get_default_model_install_manager(data_dir=data_dir)
+    job = manager.get_job(model_id)
+    if job and job["status"] in {"queued", "downloading", "installing", "verifying", "canceling"}:
+        # During installation the consumer only needs progress. Recheck readiness at completion.
+        item = {"model_id": model_id, "display_name": manifest.display_name, "availability": "preparing"}
+    else:
+        backends = collect_vision_runtime_backends()
+        providers = next((b["execution_providers"] for b in backends if b["id"] == "onnxruntime"), [])
+        profile, _ = _pick_profile(system_info=None, execution_providers=providers)
+        full = _catalog_entry(manifest, task="detection", profile=profile, system_info=None,
+                              execution_providers=providers, runtime_backends=backends,
+                              recommended_index=None, install_manager=manager)
+        item = {name: full[name] for name in (
+            "model_id", "display_name", "availability", "artifact_exists", "local_build_supported",
+            "local_build_reason", "local_build_runtime", "local_build_source_label",
+            "local_build_missing_tools", "license", "download_size_bytes", "explicit_consent_required",
+        ) if name in full}
+        item["explicit_consent_required"] = manifest.acquisition.explicit_consent_required
+        job = full.get("install_job")
+    if job:
+        item["install_job"] = {key: job.get(key) for key in ("status", "phase", "progress_pct", "last_activity_at")}
+        if job.get("error"):
+            item["install_job"]["error"] = preparation_error_code(str(job["error"]))
+    return item
+
+
+def preparation_error_code(error: str) -> str:
+    message = error.lower()
+    for code in ("builder_path_too_long", "builder_permission_denied", "builder_package_unavailable",
+                 "insufficient_disk_space"):
+        if code in message:
+            return code
+    if any(word in message for word in ("network", "connection", "download failed", "timed out")):
+        return "network"
+    return "preparation_failed"
+
+
 def build_task_model_catalog(
     *,
     task: VisionTask,

@@ -49,6 +49,12 @@ Do not edit `config.json` while Toposync is running.
 
 Restart the process if the setting is an environment variable or command-line flag. UI settings are generally applied through the API, but some extension runtime changes may still require restart.
 
-### I need to recover from a broken config
+### Saving is unavailable or startup stops
 
-Stop Toposync, copy the data directory as a backup, then inspect `config.json`. Keep the JSON valid and avoid deleting unknown extension data unless you know which extension owns it.
+If the running service cannot read or validate `config.json`, it keeps using the last valid version in memory and blocks configuration changes. The administrator can see the last confirmation time. Keep the editor open and preserve any unsaved changes before restarting.
+
+1. If the storage was temporarily unavailable, restore access and select **Check again**. When the warning clears, review the current state and retry the failed action.
+2. For manual repair, stop Toposync, back up the [data directory](file-locations.mdx) and inspect a copy of `config.json`. Check the JSON, time zone and pipeline definitions. Keep extension data intact. Restore a known good version if needed.
+3. Start Toposync and confirm the expected spaces and settings before saving. If you see a conflict, reload the latest version and reconcile your edits.
+
+Without a valid version in memory, startup stops when the file is unreadable or invalid. A missing file alongside a recovery copy or user files also requires review. Verify that the correct data directory is mounted. Toposync creates defaults only on a fresh start without signs of an existing configuration.

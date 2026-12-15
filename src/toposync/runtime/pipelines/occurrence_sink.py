@@ -17,6 +17,7 @@ from .activity_capture import CaptureSelector, encode_capture, reserve_capture_b
 
 class RecordActivityParameters(CaptureSettings):
     retention_days: float = Field(default=1, ge=1 / 24, le=366)
+    notice_priority: Literal["low", "medium", "high"] = "medium"
     notice: Literal["none", "in_app", "simulated"] = "none"
 
 
@@ -101,7 +102,7 @@ class RecordOccurrenceRuntime(SinkRuntime):
             self._pending_record = asyncio.create_task(self.services.call("occurrences.record", contribution=value,
                 retention_seconds=float(self.config.retention_days * 86400),
                 request_notice=self.config.notice == "simulated", admit_live_update=True,
-                show_in_app=self.config.notice == "in_app",
+                show_in_app=self.config.notice == "in_app", notice_priority=self.config.notice_priority,
                 capture_requested=self.config.captures_enabled,
                 **({"return_change": True} if self.config.enrich else {})))
             result = await asyncio.shield(self._pending_record)

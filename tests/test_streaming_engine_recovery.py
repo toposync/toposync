@@ -296,3 +296,35 @@ def test_engine_manager_auto_recovers_stale_mediamtx_process(monkeypatch: pytest
     assert len(killed_calls) == 1
     assert killed_calls[0][1] == {9101}
     assert any("Automatically recovered 1 stale MediaMTX process" in item for item in status.warnings)
+
+
+def test_live_port_change_preserves_other_assigned_ports_and_retries_after_conflict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    manager = MediaMtxEngineManager(data_dir=tmp_path)
+    settings = StreamingEngineSettings(enabled=True)
+    updated = settings.model_copy(deep=True)
+    updated.preferred_ports.rtsp = 8654
+    events: list[tuple[str, object]] = []
+    blocked = {8888}
+    _patch_engine_binary(monkeypatch, tmp_path)
+    _install_fake_start(manager, events, tmp_path=tmp_path)
+    monkeypatch.setattr("toposync_ext_streaming.streaming.engine_manager._can_bind",
+                        lambda _host, port: port not in blocked)
+    monkeypatch.setattr("toposync_ext_streaming.streaming.engine_manager._can_bind_udp", lambda *_: True)
+
+    async def run():
+        first = await manager.ensure_running(settings)
+        assert first.running and first.ports.hls != 8888
+        blocked.add(8654)
+        with pytest.raises(MediaMtxPortResolutionError):
+            await manager.apply_settings(updated, previous_engine_settings=settings)
+        still_active = await manager.get_status()
+        assert still_active.running and still_active.ports == first.ports
+        blocked.remove(8654)
+        final = await manager.ensure_running(updated)
+        assert final.running and final.ports.rtsp == 8654
+        assert final.ports.hls == first.ports.hls
+        assert len(events) == 2
+
+    asyncio.run(run())

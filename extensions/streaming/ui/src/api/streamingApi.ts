@@ -5,6 +5,7 @@ import type {
   CameraLiveViewGenerateResponse,
   CameraIndexResponse,
   EngineStatusResponse,
+  StreamingDestinationStatus,
   ProcessingServer,
   ProcessingServersListResponse,
   StreamingOutputsRuntimeResponse,
@@ -29,7 +30,7 @@ import type {
 
 type EngineAction = "start" | "stop" | "restart" | "reclaim";
 
-type CreateTransmissionRequest = {
+export type CreateTransmissionRequest = {
   name: string;
   path: string;
   enabled?: boolean;
@@ -82,16 +83,52 @@ export async function fetchStreamsHealth(signal?: AbortSignal): Promise<StreamsH
   return requestJson<StreamsHealthResponse>("/api/streams/health", { signal });
 }
 
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function validDestination(destination: StreamingDestinationStatus): boolean {
+  if (!nonEmptyString(destination?.host_server_id) || !nonEmptyString(destination.desired_revision)) return false;
+  const { application_state: state, application_reason: reason, applied_revision: applied } = destination;
+  if (state === "applied" || state === "stopped") return reason === null && applied === destination.desired_revision;
+  return (state === "pending" || state === "failed")
+    && (applied === null || nonEmptyString(applied))
+    && [null, "applying", "unconfirmed", "port_blocked", "engine_unavailable", "waiting_recovery", "apply_failed"].includes(reason);
+}
+
+async function requestEngineStatus(path: string, init: RequestInit): Promise<EngineStatusResponse> {
+  const status = await requestJson<EngineStatusResponse>(path, init);
+  if (!validDestination(status)
+    || typeof status.running !== "boolean"
+    || (status.application_state === "applied" && !status.running)
+    || (status.application_state === "stopped" && status.running)
+    || (status.can_write_settings !== undefined && typeof status.can_write_settings !== "boolean")
+    || (status.pipeline_reconciliation_pending !== undefined && typeof status.pipeline_reconciliation_pending !== "boolean")
+    || (status.remote_destinations !== undefined
+      && (!Array.isArray(status.remote_destinations) || !status.remote_destinations.every(validDestination)))) {
+    throw new Error("invalid_engine_status");
+  }
+  return status;
+}
+
 export async function fetchEngineStatus(signal?: AbortSignal): Promise<EngineStatusResponse> {
-  return requestJson<EngineStatusResponse>("/api/streams/engine/status", { signal });
+  return requestEngineStatus("/api/streams/engine/status", { signal });
+}
+
+export function applyEngineRevision(expectedRevision: string): Promise<EngineStatusResponse> {
+  return requestEngineStatus("/api/streams/engine/apply", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expected_revision: expectedRevision }),
+  });
 }
 
 export async function postEngineAction(action: EngineAction): Promise<EngineStatusResponse> {
-  return requestJson<EngineStatusResponse>(`/api/streams/engine/${action}`, { method: "POST" });
+  return requestEngineStatus(`/api/streams/engine/${action}`, { method: "POST" });
 }
 
 export async function postEngineDownload(): Promise<EngineStatusResponse> {
-  return requestJson<EngineStatusResponse>("/api/streams/engine/download", { method: "POST" });
+  return requestEngineStatus("/api/streams/engine/download", { method: "POST" });
 }
 
 export async function fetchStreamingSettings(signal?: AbortSignal): Promise<StreamingExtensionSettings> {
@@ -104,6 +141,10 @@ export async function patchStreamingSettings(patch: PatchStreamingSettingsReques
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch ?? {}),
   });
+}
+
+export function reconcileStreams(): Promise<void> {
+  return requestVoid("/api/streams/reconcile", { method: "POST" });
 }
 
 export async function fetchTransmissions(signal?: AbortSignal): Promise<Transmission[]> {
@@ -271,6 +312,19 @@ export async function createPipelineFromTransmissionWizard(
   });
 }
 
-export function fetchStreamingJsmpegStatus(signal?: AbortSignal): Promise<StreamingJsmpegStatusResponse> {
-  return requestJson<StreamingJsmpegStatusResponse>("/api/streams/jsmpeg/status", { signal });
+function isCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export async function fetchStreamingJsmpegStatus(signal?: AbortSignal): Promise<StreamingJsmpegStatusResponse> {
+  const status = await requestJson<StreamingJsmpegStatusResponse>("/api/streams/jsmpeg/status", { signal });
+  const sessions = status?.sessions_by_transmission;
+  if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)
+    || !Object.values(sessions).every(isCount)
+    || ![status.running_session_count, status.frames_encoded, status.bytes_sent].every(isCount)
+    || !Array.isArray(status.warnings) || !status.warnings.every(warning => typeof warning === "string")
+    || (status.last_error !== null && typeof status.last_error !== "string")) {
+    throw new Error("invalid_jsmpeg_status");
+  }
+  return status;
 }

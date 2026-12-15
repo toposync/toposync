@@ -46,7 +46,19 @@ class AutomaticRoute(APIRoute):
 def install_automatic_routes(app: FastAPI, owner) -> None:
     router = APIRouter(route_class=AutomaticRoute)
 
+    @router.get("/api/automatic/positions")
+    async def positions(request: Request, response: Response, composition_id: str):
+        owner(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        controller = request.app.state.automatic
+        observations = controller.live_observations(composition_id)
+        return {
+            "observing": bool(observations),
+            "positions": [point for entry in observations.values() for point in entry.get("positions", [])],
+        }
+
     @router.get("/api/automatic")
+    @router.post("/api/automatic/providers/retry")
     async def status(request: Request, response: Response):
         owner(request)
         response.headers["Cache-Control"] = "no-store"
@@ -54,15 +66,17 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
         orchestrator = request.app.state.pipelines_orchestrator
         async with orchestrator._reconcile_lock:
             config = await controller.store.get_config()
+            if request.method == "POST":
+                controller.retry_failed_providers()
             await controller.prepare_config(config)
             snapshot = controller.snapshot(
                 orchestrator._activation_errors, orchestrator._last_error,
                 activation_issues=orchestrator._activation_issues,
             )
-            snapshot["catalog"] = await controller.catalog(config)
+            snapshot["catalog"] = list(controller.capabilities.values())
             snapshot["targets"] = await controller.targets(config)
             await controller.add_diagnostics(snapshot)
-            snapshot["provider_errors"] = sorted(controller.provider_failures)
+            snapshot.update(controller.provider_status())
             snapshot["manual_flows"] = dict(controller.demands.flow_status)
             return snapshot
 
@@ -161,7 +175,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             if previous.revision != body.expected_revision:
                 raise HTTPException(409, "Automatic revision changed; refresh before saving")
             try:
-                managed = await controller.discover_managed(config)
+                managed = await controller.discover_managed(config, body.configuration)
                 pipelines, activities = await controller.preview(body.configuration, config, rules=managed)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error

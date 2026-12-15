@@ -79,7 +79,7 @@ def test_concurrent_change_during_preflight_cannot_overwrite_manual_work(tmp_pat
             )
         current = await store.load()
         assert current.compositions[0].name == "Concurrent edit"
-        assert not current.pipelines and "automatic" not in current.settings.core
+        assert not current.pipelines and current.settings.core["automatic"] == initial.settings.core["automatic"]
 
     asyncio.run(run())
 

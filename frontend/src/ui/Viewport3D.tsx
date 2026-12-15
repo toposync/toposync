@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useLivePositions } from "./automatic/LivePositions";
 import { NotificationFraming } from "./notifications/notificationFraming";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -940,6 +941,25 @@ export function Viewport3D({
       sceneRef.current = null;
     };
   }, [mouse, raycaster]);
+
+  const livePositions = useLivePositions(compositionId);
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || !livePositions.length) return;
+    const geometry = new THREE.BufferGeometry().setFromPoints(
+      livePositions.map(point => new THREE.Vector3(point.x, 0.08, point.z)),
+    );
+    const material = new THREE.PointsMaterial({ color: 0x087bca, size: 12, sizeAttenuation: false });
+    const markers = new THREE.Points(geometry, material);
+    scene.add(markers);
+    requestRenderRef.current?.();
+    return () => {
+      scene.remove(markers);
+      geometry.dispose();
+      material.dispose();
+      requestRenderRef.current?.();
+    };
+  }, [livePositions]);
 
   useEffect(() => {
     const scene = sceneRef.current;

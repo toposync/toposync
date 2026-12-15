@@ -3561,7 +3561,7 @@ class SourcePanoramaService:
         self._atomic(output / "artifact.json", artifact)
         target = self.root / "artifacts" / artifact_id
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        output.replace(target)
+        await _publish_directory(output, target)
         job["artifact_id"] = artifact_id
         expected = job["_expected_pointer"]
         current = expected.get("active")
@@ -4047,3 +4047,16 @@ def register_source_panorama_routes(
         )
 
     return service
+
+
+async def _publish_directory(output: Path, target: Path) -> None:
+    """Keep the verified image private until Windows releases its files."""
+    for delay in (0.025, 0.05, 0.1, 0.2, 0.4):
+        try:
+            output.replace(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or target.exists():
+                raise
+            await asyncio.sleep(delay)
+    output.replace(target)

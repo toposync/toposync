@@ -1,3 +1,6 @@
+import { DesktopSettings } from "../notifications/DesktopSettings";
+import { isDesktop } from "../../util/desktopNotifications";
+import { compositionErrorKey } from "../compositionSession";
 import type { GuidedSettings } from "../firstSteps";
 import { useCompositionPositions } from "../geographic/useCompositionPositions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -589,7 +592,7 @@ export function SettingsScreen({
       kind: "core", id: AUTOMATIC_PANEL_ID, icon: "wand-magic-sparkles",
       title: automaticText(locale, "title"), desc: automaticText(locale, "description"),
       render: () => <>
-        <AutomaticScreen operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty}
+        <AutomaticScreen onOpenPanel={setActivePanelId} operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty}
           onOpenNotices={rule => requestExit(`notices:${rule}`)} onOpenProcessingServers={() => requestExit("processing_servers")}
           areaPreview={guide?.areaPreview} onStarted={onStarted}
           renderAutomaticPreparation={props => orderedPanels.map(panel => panel.renderAutomaticPreparation
@@ -602,7 +605,12 @@ export function SettingsScreen({
         ))}
       </>,
     };
-    return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, viewEntry, ...otherExtEntries, extensionsEntry];
+    const desktop: SettingsEntry[] = isDesktop() ? [{
+      kind: "core", id: "__desktop_notifications__", icon: "bell",
+      title: locale === "pt-BR" ? "Notificações" : "Notifications", desc: "",
+      render: () => <DesktopSettings locale={locale} />,
+    }] : [];
+    return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, ...desktop, viewEntry, ...otherExtEntries, extensionsEntry];
   }, [
     activeCompositionId,
     automaticDirty,
@@ -674,6 +682,7 @@ export function SettingsScreen({
     () => entries.filter((entry) => PRIMARY_SETTINGS_PANEL_IDS.has(entry.id)),
     [entries],
   );
+  const desktopEntry = entries.find(entry => entry.id === "__desktop_notifications__");
   const viewSidebarEntry = useMemo(
     () => entries.find((entry) => entry.id === VIEW_PANEL_ID) ?? null,
     [entries],
@@ -781,8 +790,8 @@ export function SettingsScreen({
       setEditingCompositionId(null);
       setEditingCompositionName("");
       setConfirmDeleteCompositionId(null);
-    } catch {
-      setCompositionError("core.compositions.error.create");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.create"));
     } finally {
       setCompositionActionId(null);
     }
@@ -795,8 +804,8 @@ export function SettingsScreen({
     try {
       await onActivateComposition(compositionId);
       setConfirmDeleteCompositionId(null);
-    } catch {
-      setCompositionError("core.compositions.error.activate");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.activate"));
     } finally {
       setCompositionActionId(null);
     }
@@ -811,8 +820,8 @@ export function SettingsScreen({
       await onRenameComposition(compositionId, name);
       setEditingCompositionId(null);
       setEditingCompositionName("");
-    } catch {
-      setCompositionError("core.compositions.error.rename");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.rename"));
     } finally {
       setCompositionActionId(null);
     }
@@ -827,8 +836,8 @@ export function SettingsScreen({
       setConfirmDeleteCompositionId(null);
       setEditingCompositionId(null);
       setEditingCompositionName("");
-    } catch {
-      setCompositionError("core.compositions.error.delete");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.compositions.error.delete"));
     } finally {
       setCompositionActionId(null);
     }
@@ -846,8 +855,8 @@ export function SettingsScreen({
       onOpenCompositionEditor(pendingCompositionElementId.current, pendingCompositionInitialAction.current);
       pendingCompositionElementId.current = undefined;
       pendingCompositionInitialAction.current = undefined;
-    } catch {
-      setCompositionError("core.ui.settings.compositions.error.open_editor");
+    } catch (error) {
+      setCompositionError(compositionErrorKey(error, "core.ui.settings.compositions.error.open_editor"));
       setCompositionActionId(null);
     }
   }
@@ -1532,6 +1541,11 @@ export function SettingsScreen({
     </option>;
   }
 
+  // A composition is submitted separately from the extension drafts handled by saveAll.
+  const showingSpaces = activeEntry?.id === COMPOSITIONS_PANEL_ID;
+  const hasSpaceDraft = showingSpaces && (newCompositionName.trim() !== "" ||
+    (editingCompositionId !== null && editingCompositionName.trim() !== compositions.find(item => item.id === editingCompositionId)?.name));
+
   return (
     <div className="settingsRoot screenRoot">
       <div className="settingsTopbar">
@@ -1564,6 +1578,7 @@ export function SettingsScreen({
               <option value="__action_pipelines">{t("core.ui.settings.nav.pipelines.title")}</option>
             </optgroup>
             <optgroup label={t("core.ui.settings.sidebar.system")}>
+              {desktopEntry && renderMobileOption(desktopEntry)}
               {viewSidebarEntry ? renderMobileOption(viewSidebarEntry) : null}
               <option value="__action_processing_servers">{t("core.ui.settings.nav.processing_servers.title")}</option>
               {integrationSidebarEntries.map(renderMobileOption)}
@@ -1589,6 +1604,7 @@ export function SettingsScreen({
 
             <div className="settingsSidebarGroup">
               <div className="settingsSidebarGroupTitle">{t("core.ui.settings.sidebar.system")}</div>
+              {desktopEntry && renderSidebarEntry(desktopEntry)}
               {viewSidebarEntry ? renderSidebarEntry(viewSidebarEntry) : null}
               {renderSidebarAction(
                 "processing_servers",
@@ -1641,7 +1657,7 @@ export function SettingsScreen({
                 <span className="settingsStatusMuted">{t("core.ui.settings.backend_offline_title")}</span>
               ) : saving ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.saving")}</span>
-              ) : automaticDirty ? (
+              ) : automaticDirty || (hasSpaceDraft && !hasUnsavedChanges) ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.unsaved_changes")}</span>
               ) : hasUnsavedChanges ? (
                 <span className="settingsStatusMuted">
@@ -1649,7 +1665,8 @@ export function SettingsScreen({
                     ? t("core.ui.settings.unsaved_changes_in", { sections: unsavedSectionsLabel }, `Unsaved: ${unsavedSectionsLabel}`)
                     : t("core.ui.settings.unsaved_changes")}
                 </span>
-              ) : activeEntry?.kind === "extension" && activeEntry.panel.managesOwnPersistence ? null : (
+              ) : (showingSpaces && (compositionError || compositionActionId)) ||
+                  (activeEntry?.kind === "extension" && activeEntry.panel.managesOwnPersistence) ? null : (
                 <span className="settingsStatusMuted">{t("core.ui.settings.changes_saved")}</span>
               )}
             </div>

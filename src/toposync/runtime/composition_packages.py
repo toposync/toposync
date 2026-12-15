@@ -1,21 +1,28 @@
 """Pacote seletivo: composição e dependências, sem autenticação ou configuração global."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
+import logging
 import re
 import stat
 import zipfile
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from toposync import __version__
 
+from .composition_files import MissingElementProvider, ReadPackageFile, element_files
 from .config_store import Composition, Pipeline
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 256 * 1024 * 1024
 MAX_FILES = 4096
@@ -126,6 +133,11 @@ def read_package(raw: bytes):
             files = manifest['files']
             if not isinstance(files, list) or {item['path'] for item in files} != set(names) - {'manifest.json'} or len(files) != len(names) - 1:
                 raise ValueError('package_file_inventory_mismatch')
+            missing = manifest.get("missing_files", [])
+            if len(set(missing)) != len(missing) or set(missing).intersection(names):
+                raise ValueError("package_file_inventory_mismatch")
+            for name in missing:
+                safe_path(name)
             payloads = {}
             for item in files:
                 payload = archive.read(item['path'])
@@ -163,6 +175,92 @@ def read_package(raw: bytes):
         raise ValueError('invalid_composition_package') from exc
 
 
+class PackageLimitError(ValueError):
+    pass
+
+
+class _ExportFiles:
+    """Read and authorize each path once. Package exactly the bytes used to resolve dependencies."""
+
+    def __init__(self, request, directory: Path):
+        self.directory = directory
+        self.authorize = getattr(request.app.state, 'composition_package_file_authorize', None)
+        self.request = request
+        self.contents: dict[str, bytes | None] = {}
+        self.total = 0
+
+    async def read(self, name: str) -> bytes | None:
+        if name in self.contents:
+            return self.contents[name]
+        path = local_path(self.directory, name)
+        if len(self.contents) >= MAX_FILES - 1:
+            raise PackageLimitError("package_limits_exceeded")
+        if not path.is_file():
+            self.contents[name] = None
+            return None
+        if name.startswith('files/') and self.authorize:
+            await self.authorize(self.request, name[len('files/'):])
+        if path.stat().st_size + self.total > MAX_BYTES:
+            raise PackageLimitError("package_limits_exceeded")
+        data = await asyncio.to_thread(path.read_bytes)
+        self.total += len(data)
+        if self.total > MAX_BYTES:
+            raise PackageLimitError("package_limits_exceeded")
+        self.contents[name] = data
+        return data
+
+
+@dataclass
+class _Dependencies:
+    files: set[str] = field(default_factory=set)
+    extensions: set[str] = field(default_factory=set)
+    legacy_core_prefixes: set[str] = field(default_factory=set)
+    conflicts: list[str] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
+
+
+async def _dependencies(
+    request: Request, composition: Composition, pipelines: list[dict], read: ReadPackageFile,
+    *, missing: set[str] | None = None,
+) -> _Dependencies:
+    result = _Dependencies(files=set(file_references(pipelines)))
+    services = request.app.state.services
+
+    async def read_asset(name: str) -> bytes | None:
+        if not name.startswith("files/"):
+            raise ValueError("invalid_element_file")
+        return await read(safe_path(name))
+
+    for element in composition.elements:
+        try:
+            files = await element_files(services, element.type, element.props, read_asset)
+            if not files.extensions:
+                # Older v1 writers guessed an extension from every dotted type, including core tools.
+                result.legacy_core_prefixes.add(element.type.rpartition(".")[0])
+            result.extensions.update(files.extensions)
+            for name in sorted(files.required | files.optional):
+                result.files.add(name)
+                if await read_asset(name) is not None:
+                    continue
+                if name in files.required:
+                    result.conflicts.append(f"required_file_missing:{element.id}")
+                elif missing is not None and name not in missing:
+                    result.pending.append(f"optional_file_missing:{element.id}")
+        except (HTTPException, OSError, PackageLimitError):
+            raise
+        except MissingElementProvider as error:
+            result.conflicts.append(
+                f"extension_required:{error.extension_id}" if error.extension_id
+                else f"element_provider_required:{element.id}"
+            )
+        except (TypeError, ValueError, KeyError, RecursionError):
+            result.conflicts.append(f"invalid_element_resources:{element.id}")
+        except Exception as error:
+            logger.warning("Package provider unavailable (%s)", type(error).__name__)
+            result.conflicts.append(f"element_provider_required:{element.id}")
+    return result
+
+
 async def export_package(request, composition_id, pipeline_names):
     store = request.app.state.config_store
     config = await store.load()
@@ -178,7 +276,11 @@ async def export_package(request, composition_id, pipeline_names):
         pipeline['enabled'] = False
     pipelines = sanitize(pipelines)
     composition_data = sanitize(composition.model_dump())
-    files = set(file_references([composition_data, pipelines]))
+    source = _ExportFiles(request, store.paths.data_dir)
+    dependencies = await _dependencies(request, Composition.model_validate(composition_data), pipelines, source.read)
+    if dependencies.conflicts:
+        raise ValueError(dependencies.conflicts[0])
+    files = dependencies.files
     adapter = getattr(request.app.state, 'composition_package_cameras', None)
     camera_data = {'sources': []}
     if adapter:
@@ -189,22 +291,16 @@ async def export_package(request, composition_id, pipeline_names):
     manifest = {
         'format': 'toposync-composition', 'version': 1, 'product_version': __version__,
         'composition': composition_data, 'pipelines': pipelines, 'cameras': sanitize(camera_data),
-        'extensions': sorted({element.type.rsplit('.', 1)[0] for element in composition.elements if element.type.startswith('com.toposync.')}),
+        'extensions': sorted(dependencies.extensions),
         'files': [], 'missing_files': [], 'sanitized_files': [], 'relocated_records': [],
         'excluded': ['authentication', 'credentials', 'global_settings', 'pipeline_activation'],
     }
     payloads, total = {}, 0
     for name in sorted(files):
-        path = local_path(store.paths.data_dir, name)
-        if not path.is_file():
+        data = await source.read(name)
+        if data is None:
             manifest['missing_files'].append(name)
             continue
-        authorize_file = getattr(request.app.state, 'composition_package_file_authorize', None)
-        if name.startswith('files/') and authorize_file:
-            await authorize_file(request, name[len('files/'):])
-        if path.stat().st_size + total > MAX_BYTES or len(payloads) >= MAX_FILES - 1:
-            raise ValueError('package_limits_exceeded')
-        data = path.read_bytes()
         if name.endswith('.json'):
             original = json.loads(data)
             cleaned = sanitize(original)
@@ -215,15 +311,21 @@ async def export_package(request, composition_id, pipeline_names):
                 if portable != cleaned:
                     manifest['relocated_records'].append(name)
                 cleaned = portable
-            data = json_bytes(cleaned)
+            if cleaned != original:
+                data = json_bytes(cleaned)
         total += len(data)
         payloads[name] = data
         manifest['files'].append({'path': name, 'size': len(data), 'sha256': digest(data)})
+    encoded = json_bytes(manifest)
+    if len(encoded) + total > MAX_BYTES:
+        raise PackageLimitError("package_limits_exceeded")
     output = io.BytesIO()
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr('manifest.json', json_bytes(manifest))
+        archive.writestr('manifest.json', encoded)
         for name, data in payloads.items():
             archive.writestr(name, data)
+    if output.tell() > MAX_BYTES:
+        raise PackageLimitError("package_limits_exceeded")
     return output.getvalue()
 
 
@@ -236,25 +338,41 @@ async def plan_import(request, raw, mapping):
     pending.extend(f'sanitized_record_review:{name}' for name in manifest.get('sanitized_files', []))
     if manifest.get('pipelines'):
         pending.append('disabled_pipeline_bindings_require_review')
-    conflicts = []
+
+    async def read_entry(name: str) -> bytes | None:
+        # A pre-existing file in the destination cannot repair an incomplete transfer.
+        return payloads.get(name)
+
+    dependencies = await _dependencies(
+        request, composition, manifest.get("pipelines", []), read_entry,
+        missing=set(manifest.get("missing_files", [])),
+    )
+    pending.extend(dependencies.pending)
+    conflicts = dependencies.conflicts
+    manager = getattr(request.app.state, "extensions", None)
+    required_extensions = set(manifest.get("extensions", [])) - dependencies.legacy_core_prefixes
+    for owner in required_extensions | dependencies.extensions:
+        if manager is not None and manager.get(owner) is None:
+            conflicts.append(f"extension_required:{owner}")
+    if not conflicts and any(
+        name.startswith("files/") and name not in dependencies.files
+        for name in payloads.keys() | set(manifest.get("missing_files", []))
+    ):
+        conflicts.append("undeclared_package_file")
     adapter = getattr(request.app.state, 'composition_package_cameras', None)
     candidate = config.model_copy(deep=True)
-    if adapter:
+    if adapter and not conflicts:
         pending.extend(adapter.validate(manifest.get('cameras', {'sources': []}), composition, payloads, manifest.get('missing_files', [])))
-    if manifest.get('cameras', {}).get('sources'):
+    if not conflicts and manifest.get('cameras', {}).get('sources'):
         if not adapter:
             conflicts.append('cameras_extension_required')
         else:
             try:
                 pending.extend(adapter.prepare(request, manifest['cameras'], mapping, composition, candidate))
+            except ValidationError:
+                conflicts.append("invalid_panorama_pointer")
             except ValueError as exc:
                 conflicts.append(str(exc))
-    manager = getattr(request.app.state, 'extensions', None)
-    required_extensions = set(manifest.get('extensions', []))
-    required_extensions.update(element.type.rsplit('.', 1)[0] for element in composition.elements if element.type.startswith('com.toposync.'))
-    for extension in required_extensions:
-        if manager and manager.get(extension) is None:
-            conflicts.append(f'extension_required:{extension}')
     previous = next((item for item in candidate.compositions if item.id == composition.id), None)
     if previous is not None and previous != composition:
         conflicts.append(f'composition_collision:{composition.id}')
@@ -269,6 +387,9 @@ async def plan_import(request, raw, mapping):
             candidate.pipelines.append(pipeline)
     created, reused = [], []
     for name, data in payloads.items():
+        if name.startswith("files/") and name not in dependencies.files:
+            # Unknown paths must never be looked up at the destination.
+            continue
         if name.startswith('runtime/') and not adapter:
             conflicts.append('cameras_extension_required')
         destination = local_path(store.paths.data_dir, name)
@@ -293,6 +414,19 @@ async def plan_import(request, raw, mapping):
     return result, candidate, payloads
 
 
+@contextmanager
+def _package_errors(invalid_status: int):
+    try:
+        yield
+    except OSError as error:
+        logger.warning("Composition package storage failure (%s)", type(error).__name__)
+        raise HTTPException(503, "package_storage_unavailable") from error
+    except (ValidationError, json.JSONDecodeError, UnicodeError, RecursionError) as error:
+        raise HTTPException(invalid_status, "invalid_composition_package") from error
+    except ValueError as error:
+        raise HTTPException(invalid_status, str(error)) from error
+
+
 def install_composition_package_routes(app, authorize, *, authorize_file=None):
     app.state.composition_package_file_authorize = authorize_file
     @app.get('/api/compositions/package/sources')
@@ -307,11 +441,9 @@ def install_composition_package_routes(app, authorize, *, authorize_file=None):
         names = [name for name in pipelines.split(',') if name]
         if names:
             authorize(request, action='core:pipelines:read')
-        try:
+        with _package_errors(400):
             data = await export_package(request, composition_id, names)
             return Response(data, media_type='application/zip', headers={'Content-Disposition': 'attachment; filename="composition.zip"'})
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
 
     async def parse_request(request):
         chunks, size = [], 0
@@ -332,17 +464,15 @@ def install_composition_package_routes(app, authorize, *, authorize_file=None):
     async def preview(request: Request):
         authorize(request, action='core:compositions:manage')
         raw, mapping = await parse_request(request)
-        try:
+        with _package_errors(400):
             result, _, _ = await plan_import(request, raw, mapping)
             return result
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
 
     @app.post('/api/compositions/package/import')
     async def apply(request: Request):
         authorize(request, action='core:compositions:manage')
         raw, mapping = await parse_request(request)
-        try:
+        with _package_errors(409):
             result, candidate, files = await plan_import(request, raw, mapping)
             if any(name.startswith('files/') for name in files):
                 authorize(request, action='core:files:write')
@@ -356,5 +486,3 @@ def install_composition_package_routes(app, authorize, *, authorize_file=None):
             await request.app.state.config_store.import_composition_package(
                 candidate, expected_revision=result['destination_revision'], files=files)
             return {**result, 'applied': True}
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc

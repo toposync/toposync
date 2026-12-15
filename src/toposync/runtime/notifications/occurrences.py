@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_serializer, model_validator
 
 from .access import ReadFilter
-from .store import NotificationStore
+from .store import NotificationStore, _VISIBLE_PRIORITY_BUCKETS
 
 Identifier = Annotated[str, Field(min_length=1, max_length=256, strict=True, pattern=r"^[^\s*]+$")]
 Timestamp = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
@@ -241,8 +241,10 @@ class OccurrenceStore:
             (document["id"], document["revision"], kind, now, evidence_id))
 
     def record(self, contribution: Contribution, *, retention_seconds: float,
-               request_notice: bool = False, show_in_app: bool = False, now: float | None = None,
+               request_notice: bool = False, show_in_app: bool = False, notice_priority: str = "medium", now: float | None = None,
                admit_live_update: bool = False, capture_requested: bool | None = None) -> OccurrenceChange:
+        if notice_priority not in _VISIBLE_PRIORITY_BUCKETS:
+            raise ValueError("Invalid notification priority")
         if show_in_app and request_notice:
             raise ValueError("An in-app notification cannot request a simulated delivery")
         contribution = Contribution.model_validate(contribution)
@@ -288,6 +290,8 @@ class OccurrenceStore:
                     document["coverage"]["gaps"] = True
                 if show_in_app and not contribution.replay:
                     document["show_in_app"] = True
+                    if notice_priority != "medium":
+                        document["notice_priority"] = notice_priority
                 if request_notice and not contribution.replay:
                     requested_delivery = _digest([identifier, "simulated_notice"])
                     connection.execute("INSERT INTO occurrence_delivery VALUES (?, ?, 'requested', ?, NULL, NULL)",
@@ -454,7 +458,7 @@ class OccurrenceStore:
         visible = document.get("show_in_app") is True or connection.execute(
             "SELECT 1 FROM occurrence_delivery WHERE occurrence_id = ?", (document["id"],)).fetchone() is not None
         return {"source": "occurrences", "occurrence_id": document["id"],
-            "priority": "medium" if visible else "silent",
+            "priority": document.get("notice_priority", "medium") if visible else "silent",
             "occurrence_revision": document["revision"], "access_scope": document["access_scope"],
             "status": "closed" if document["status"] == "CLOSE" else "interrupted" if document.get("observation_state") == "interrupted" else "open",
             "lifecycle": document["status"].lower(), "event": {
@@ -469,7 +473,7 @@ class OccurrenceStore:
             document = self._load(connection, identifier)
             if document is None or document["status"] in {"deleted", "expired"} or now >= document["expires_at"]:
                 return None
-            return self.notifications.upsert(type="occurrences.activity", title=document["title"],
+            return self.notifications.upsert_for_delivery(type="occurrences.activity", title=document["title"],
                 payload=self._projection(connection, document), dedupe_key="occurrence:" + identifier, now=now)
 
     def list(self, *, read_filter: ReadFilter, limit: int = 50, before: str | None = None,
@@ -539,7 +543,7 @@ class OccurrenceStore:
                 CASE WHEN json_type(document_json, '$.show_in_app') = 'true' THEN (
                     SELECT n.id FROM notification n
                     WHERE n.dedupe_key = 'occurrence:' || occurrence.id
-                      AND n.type = 'occurrences.activity' AND n.priority_bucket = 'medium'
+                      AND n.type = 'occurrences.activity' AND n.priority_bucket IN (?, ?, ?)
                       AND CASE WHEN json_valid(n.payload_json) THEN
                           json_extract(n.payload_json, '$.source') = 'occurrences'
                           AND json_extract(n.payload_json, '$.occurrence_id') = occurrence.id
@@ -551,7 +555,7 @@ class OccurrenceStore:
         ordering = " ORDER BY created_at ASC, id ASC" if oldest else " ORDER BY created_at DESC, id DESC"
         rows = self.notifications._run_read(lambda connection: connection.execute(
             select + " AND ".join(where) + ordering + " LIMIT ?",
-            [*arguments, limit if oldest else limit + 1]).fetchall(), read_filter=read_filter)
+            [*sorted(_VISIBLE_PRIORITY_BUCKETS), *arguments, limit if oldest else limit + 1]).fetchall(), read_filter=read_filter)
         documents = []
         for row in rows:
             document = json.loads(row["document_json"])

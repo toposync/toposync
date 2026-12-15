@@ -12,11 +12,35 @@ MODEL_ID = "rfdetr_det_medium"
 VISION = Path(__file__).resolve().parents[1] / "extensions" / "vision"
 
 
+def profile_root(run: Path, *, create: bool = False) -> Path:
+    """Derive both server and preflight paths. Never accept an arbitrary data directory."""
+    import hashlib
+    parent = Path.home() / ".codex/task-artifacts/toposync/onboarding-primeira-notificacao"
+    if run.resolve().parent != parent.resolve() or run.is_symlink() or getattr(run, "is_junction", lambda: False)():
+        raise SystemExit("Unexpected onboarding run")
+    mode = os.getenv("TOPOSYNC_ONBOARDING_WINDOWS_PROFILE")
+    if not mode:
+        return run
+    if os.name != "nt" or not os.getenv("TOPOSYNC_ONBOARDING_DESKTOP_PYTHON") or mode not in ("normal", "long"):
+        raise SystemExit("Unexpected profile mode")
+    base = Path(os.environ["LOCALAPPDATA"]) / "Toposync"
+    if not base.is_absolute() or base.is_symlink() or base.is_junction():
+        raise SystemExit("Unsafe onboarding profile base")
+    key = hashlib.sha256(str(run).encode()).hexdigest()
+    profile = base / ("T" + key[:5] if mode == "normal" else "T" + key[:53])
+    if create:
+        profile.mkdir(parents=True, exist_ok=False)
+    if (not profile.is_dir() or profile.is_symlink() or profile.is_junction()
+            or any(profile.iterdir()) or (not create and str(profile) != os.environ["TOPOSYNC_ONBOARDING_PROFILE_ROOT"])):
+        raise SystemExit("Unexpected or reused onboarding profile")
+    return profile
+
+
 def prepare_model() -> str:
     data = Path(os.environ["TOPOSYNC_DATA_DIR"])
     run = Path(os.environ["TOPOSYNC_ONBOARDING_RUN_DIRECTORY"])
     root = Path.home() / ".codex" / "task-artifacts" / "toposync" / "onboarding-primeira-notificacao"
-    if (run.resolve().parent != root.resolve() or data != run / "data"
+    if (run.resolve().parent != root.resolve() or data != profile_root(run) / "data"
             or (os.name != "nt" and run.stat().st_mode & 0o077) or any(run.iterdir())):
         raise SystemExit("Use um novo diretório privado e vazio para esta rodada.")
     mode = os.environ["TOPOSYNC_ONBOARDING_MODEL"]
@@ -96,6 +120,9 @@ def check_ports(ports: list[int]) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--profile"]:
+        print(profile_root(Path(os.environ["TOPOSYNC_ONBOARDING_RUN_DIRECTORY"]), create=True))
+        raise SystemExit(0)
     if sys.argv[1:]:
         check_ports([int(port) for port in sys.argv[1:]])
     model = prepare_model()

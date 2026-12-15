@@ -523,3 +523,102 @@ def test_changed_source_preparation_revokes_automatic_and_manual_until_review_wi
         assert calls.count("started") == 2
         assert not registry.allowed(manual_id)
         assert client.get("/api/automatic").json()["manual_flows"]["manual_garage"]["reason"] == "result_changed_review_required"
+
+
+def test_invalid_providers_at_startup_are_isolated_and_manual_flow_still_runs(tmp_path, monkeypatch):
+    from test_extension_manager_compatibility import _FakeEntryPoint, _make_plugin
+
+    plugin = _make_plugin({"id": "com.test.providers", "name": "Providers", "version": "1.0.0"}, [])
+    valid = {
+        "id": "fixture.partial", "kind": "observation", "extension_id": "com.test.providers",
+        "operators": [], "planner": "automatic.plan.fixture",
+    }
+
+    async def setup(self, app, *, bus, services):
+        def unavailable():
+            raise RuntimeError("private failure")
+
+        services.register("automatic.catalog.invalid_id", lambda: [valid, {**valid, "id": ["invalid"]}])
+        services.register("automatic.catalog.invalid_operator", lambda: [{**valid, "operators": [{}]}])
+        services.register("automatic.catalog.unavailable", unavailable)
+
+    plugin.setup = setup
+    with _create_client(tmp_path, monkeypatch, entry_points=[_FakeEntryPoint("providers", plugin)]) as client:
+        _setup_owner(client)
+        calls = []
+        register_capability(client, calls)
+        response = client.get("/api/automatic")
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["configuration"]["enabled"] is True
+        assert {item["id"] for item in result["catalog"]} == {"core.record", "test.presence"}
+        assert result["provider_error_reasons"] == {
+            "automatic.catalog.invalid_id": "invalid_descriptor",
+            "automatic.catalog.invalid_operator": "invalid_descriptor",
+            "automatic.catalog.unavailable": "provider_unavailable",
+        }
+        assert result["provider_errors"] == sorted(result["provider_error_reasons"])
+        assert "private failure" not in response.text
+
+        saved = client.put("/api/automatic", json={
+            "expected_revision": 0,
+            "configuration": {"enabled": False, "intents": [{
+                "id": "garage", "name": "Garage", "capability": "test.presence",
+                "scope": {"camera_ids": ["fixture"]},
+            }]},
+        })
+        assert saved.status_code == 200, saved.text
+        flow = client.post("/api/automatic/garage/flow", json={
+            "expected_revision": saved.json()["configuration"]["revision"],
+        })
+        assert flow.status_code == 200, flow.text
+        assert calls.count("started") == 1
+        assert not client.app.state.automatic.leases
+
+
+def test_retry_failed_providers_is_explicit_and_does_not_repeat_successful_preparation(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        controller = client.app.state.automatic
+        attempts = []
+        available = False
+
+        def healthy():
+            attempts.append("healthy")
+            return []
+
+        def intermittent():
+            attempts.append("intermittent")
+            if not available:
+                raise RuntimeError("private details")
+            return [{
+                "id": "fixture.recovered", "kind": "observation", "extension_id": "fixture",
+                "operators": [], "planner": "fixture.plan",
+                "title": {"en": "Recovered"}, "presentation": {"icon": "sun"},
+            }]
+
+        controller.services.register("automatic.catalog.healthy", healthy)
+        controller.services.register("automatic.catalog.intermittent", intermittent)
+        first = client.get("/api/automatic").json()
+        assert first["provider_errors"] == ["automatic.catalog.intermittent"]
+        available = True
+        client.portal.call(client.app.state.pipelines_orchestrator._reconcile)
+        assert client.get("/api/automatic").json()["provider_errors"] == first["provider_errors"]
+        assert attempts == ["healthy", "intermittent"]
+        for _ in range(2):
+            retry = client.post("/api/automatic/providers/retry")
+            assert retry.status_code == 200
+            assert retry.headers["cache-control"] == "no-store"
+            recovered = retry.json()
+            assert recovered["provider_errors"] == [] and recovered["provider_error_reasons"] == {}
+            assert recovered["configuration"] == first["configuration"]
+            assert recovered["catalog"][-1]["presentation"] == {"icon": "sun"}
+        assert attempts == ["healthy", "intermittent", "intermittent"]
+        assert client.post("/api/access/users", json={
+            "username": "viewer", "display_name": "Viewer", "role": "member", "password": "password123",
+        }).status_code == 200
+        client.cookies.clear()
+        assert client.post("/api/automatic/providers/retry").status_code == 401
+        assert client.post("/api/auth/login", json={"username": "viewer", "password": "password123"}).status_code == 200
+        assert client.post("/api/automatic/providers/retry").status_code == 403
+        assert attempts == ["healthy", "intermittent", "intermittent"]

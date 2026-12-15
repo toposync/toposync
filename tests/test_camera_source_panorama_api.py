@@ -4310,3 +4310,33 @@ def test_prepared_capture_with_only_a_direct_photo_never_requests_movement(tmp_p
         assert job["physical_state"] == "not_applicable"
         assert job["result_kind"] == "photo" and job["fallback_reason"] == "stream_unavailable"
         assert client.get(BASE).json()["active"]["projection"] == "image_plane"
+
+
+@pytest.mark.parametrize("winerror,attempts", [(5, 2), (32, 2), (None, 1)])
+def test_photo_publication_retries_only_windows_lock(tmp_path, monkeypatch, winerror, attempts):
+    from toposync_ext_cameras.source_panorama import _publish_directory
+
+    source, target = tmp_path / "private", tmp_path / "published"
+    source.mkdir()
+    (source / "photo").write_bytes(b"same")
+    original = Path.replace
+    calls = 0
+
+    def replace(path, destination):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            busy = PermissionError()
+            busy.winerror = winerror
+            raise busy
+        return original(path, destination)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    if winerror is None:
+        with pytest.raises(PermissionError):
+            asyncio.run(_publish_directory(source, target))
+        assert not target.exists()
+    else:
+        asyncio.run(_publish_directory(source, target))
+        assert not source.exists() and (target / "photo").read_bytes() == b"same"
+    assert calls == attempts

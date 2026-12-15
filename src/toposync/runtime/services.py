@@ -3,6 +3,8 @@ from __future__ import annotations
 import inspect
 from typing import Any, Awaitable, Callable
 
+from .registrations import RegistrationTable
+
 
 Service = Callable[..., Awaitable[Any] | Any]
 
@@ -16,10 +18,23 @@ async def _call(service: Service, **kwargs: Any) -> Any:
 
 class ServiceRegistry:
     def __init__(self) -> None:
-        self._services: dict[str, Service] = {}
+        self._bindings = RegistrationTable[Service]()
+
+    @property
+    def revision(self) -> int:
+        return self._bindings.revision
+
+    @property
+    def _services(self) -> dict[str, Service]:
+        return self._bindings.visible
 
     def register(self, service_id: str, service: Service) -> None:
-        self._services[service_id] = service
+        if not isinstance(service_id, str) or not service_id.strip() or not callable(service):
+            raise ValueError("A service requires a non-empty name and a callable")
+        self._bindings.register(service_id, service)
+
+    def has(self, service_id: str) -> bool:
+        return service_id in self._services
 
     def list_ids(self, prefix: str = "") -> list[str]:
         return sorted(identifier for identifier in self._services if identifier.startswith(prefix))

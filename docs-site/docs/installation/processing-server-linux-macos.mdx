@@ -147,6 +147,8 @@ In pipelines, set `processing_server_id` to the registered id, for example `remo
 
 ## How to update
 
+Update each processing server before updating the origin. Check that `GET /api/processing/status` lists `managed_extension_settings_v1` in `transport_capabilities`. A server without this capability can reject the configuration with HTTP 409 when the origin sends extension settings or its time zone.
+
 The command below updates the CPU bundle. For a CUDA or DirectML environment, use only the selected [runtime recipe](runtime-variants.mdx); do not install `toposync` in the GPU environment.
 
 With the virtual environment active:

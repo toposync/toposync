@@ -11,14 +11,18 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator
 
-from .automatic import AutomaticState
+from .automatic import LIVE_OBSERVATION, AutomaticState
+from .registrations import RegistrationTable, collecting
 
 
 PIPELINE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -27,6 +31,21 @@ PROCESSING_SERVERS_KEY = "processing_servers"
 PROCESSING_SERVER_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 EXTENSION_MANAGEMENT_KEY = "extension_management"
 _GROUND_NAME = "Térreo"
+
+
+class ConfigUnavailableError(RuntimeError):
+    def __init__(self, message: str = "Configuration unavailable. Check or restore config.json and try again."):
+        super().__init__(message)
+
+
+class ConfigRevisionConflictError(ConfigUnavailableError):
+    def __init__(self):
+        super().__init__("Configuration changed during the operation. Review the new version and try again.")
+
+
+class ConfigWriteError(ConfigUnavailableError):
+    def __init__(self):
+        super().__init__("Could not save configuration. Check storage and try again.")
 
 
 class PipelineValidationError(ValueError):
@@ -347,11 +366,12 @@ class UserDataPaths:
 
 def _default_config() -> AppConfig:
     composition = _default_composition()
+    automatic = AutomaticState(enabled=True, defaults={LIVE_OBSERVATION: {"enabled": True}})
     return AppConfig(
         schema_version=1,
         compositions=[composition],
         active_composition_id=composition.id,
-        settings=_normalize_settings(AppSettings()),
+        settings=_normalize_settings(AppSettings(core={"automatic": automatic.model_dump(mode="json")})),
         pipelines=[],
     )
 
@@ -388,13 +408,14 @@ def _normalize_config(config: AppConfig) -> AppConfig:
 class _FileStamp:
     mtime_ns: int
     size: int
+    inode: int
 
 
 def _stamp_from_stat(st: os.stat_result) -> _FileStamp:
     mtime_ns = getattr(st, "st_mtime_ns", None)
     if mtime_ns is None:
         mtime_ns = int(st.st_mtime * 1_000_000_000)
-    return _FileStamp(mtime_ns=int(mtime_ns), size=int(st.st_size))
+    return _FileStamp(mtime_ns=int(mtime_ns), size=int(st.st_size), inode=st.st_ino)
 
 
 def _path_stamp(path: Path) -> _FileStamp | None:
@@ -405,23 +426,69 @@ def _path_stamp(path: Path) -> _FileStamp | None:
     return _stamp_from_stat(st)
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> _FileStamp:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=str(path.parent),
-        delete=False,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-    ) as f:
-        json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-        tmp_name = f.name
-    os.replace(tmp_name, path)
-    return _stamp_from_stat(path.stat())
+async def _wait_for_completion(task: asyncio.Task[Any]) -> bool:
+    """Hold the lock through cancellation. The caller must inspect task.result() before unlocking."""
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            # Let each caller handle the failure according to its commit boundary.
+            break
+    return cancelled
+
+
+def _has_previous_data(paths: UserDataPaths) -> bool:
+    path = paths.config_path
+    if path.is_symlink():
+        return True
+    backup_prefixes = tuple(
+        f"{base}.{kind}" for base in (path.stem, path.name)
+        for kind in ("corrupt-", "backup", "recovery", "bak")
+    )
+    if any(item.name.startswith(backup_prefixes) for item in path.parent.iterdir()):
+        return True
+
+    pending = [paths.files_dir]
+    while pending:
+        for item in pending.pop().iterdir():
+            if item.is_symlink() or not item.is_dir():
+                return True
+            pending.append(item)
+    return False
+
+
+def _atomic_write_json(
+    path: Path, data: dict[str, Any], *, expected_stamp: _FileStamp | None,
+) -> _FileStamp:
+    # Stage first. Recheck *after* serialization and fsync, just before publication.
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False,
+        prefix=f".{path.name}.", suffix=".tmp",
+    )
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            stamp = _stamp_from_stat(os.fstat(stream.fileno()))
+        if expected_stamp is None:
+            # Two processes may race on first run. Never replace the winner.
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise ConfigRevisionConflictError() from None
+        else:
+            if _path_stamp(path) != expected_stamp:
+                raise ConfigRevisionConflictError()
+            os.replace(temporary, path)
+        return stamp
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -460,11 +527,13 @@ class ConfigStore:
         self._lock = asyncio.Lock()
         self._config: AppConfig | None = None
         self._config_stamp: _FileStamp | None = None
+        self._read_failure: str | None = None
+        self._last_confirmed_at: str | None = None
         self._runtime_poll_lock = asyncio.Lock()
         self._runtime_next_probe = 0.0
-        self._extension_patch_filters: dict[
-            str, Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
-        ] = {}
+        self._extension_patch_filters = RegistrationTable[
+            Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+        ]()
         self._pipeline_activation_validator: Callable[[Pipeline, AppConfig], Awaitable[None]] | None = None
         self._pipeline_resource_guards: dict[
             str, Callable[[list[Pipeline] | None, list[Pipeline]], Awaitable[None]]
@@ -494,6 +563,18 @@ class ConfigStore:
                 raise ValueError("Pipeline resource guard already registered")
             assert self._config is not None
             await callback(None, [pipeline.model_copy(deep=True) for pipeline in self._config.pipelines])
+            # Guards must protect writes immediately, including during startup.
+            # Retract only this guard if its extension never becomes ready.
+            batch = collecting()
+            if batch is not None:
+                async def remove_guard() -> None:
+                    async with self._lock:
+                        if self._pipeline_resource_guards.get(owner) is callback:
+                            self._pipeline_resource_guards.pop(owner)
+                            self._pipeline_resource_reconcilers.pop(owner, None)
+                            self._pipeline_resource_retry.pop(owner, None)
+
+                batch.cleanup.append(remove_guard)
             self._pipeline_resource_guards[owner] = callback
             if reconcile is not None:
                 self._pipeline_resource_reconcilers[owner] = reconcile
@@ -520,15 +601,7 @@ class ConfigStore:
             task = asyncio.create_task(self._pipeline_resource_reconcilers[owner](
                 [pipeline.model_copy(deep=True) for pipeline in self._config.pipelines],
             ))
-            cancelled = False
-            # Keep the write lock until native resource work finishes, even on cancellation.
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    cancelled = True
-                except Exception:
-                    break
+            cancelled = await _wait_for_completion(task)
             try:
                 task.result()
             except Exception:
@@ -584,12 +657,12 @@ class ConfigStore:
         The synchronous callback runs under the settings lock. Internal atomic
         updates intentionally bypass it; domain rules remain in the extension.
         """
-        self._extension_patch_filters[extension_id] = callback
+        self._extension_patch_filters.register(extension_id, callback)
 
     def _filter_extension_patch(
         self, extension_id: str, current: dict[str, Any], proposed: dict[str, Any]
     ) -> dict[str, Any]:
-        callback = self._extension_patch_filters.get(extension_id)
+        callback = self._extension_patch_filters.visible.get(extension_id)
         result = callback(copy.deepcopy(current), copy.deepcopy(proposed)) if callback else proposed
         if not isinstance(result, dict):
             raise ValueError("extension_settings_must_be_an_object")
@@ -599,71 +672,117 @@ class ConfigStore:
     def paths(self) -> UserDataPaths:
         return self._paths
 
-    async def _persist_locked(self, cfg: AppConfig) -> AppConfig:
-        pipelines_changed = self._config is None or self._config.pipelines != cfg.pipelines
-        if self._pipeline_resource_guards and pipelines_changed:
-            expected_stamp = await asyncio.to_thread(_path_stamp, self._paths.config_path)
-            await self._protect_pipeline_resources(cfg)
-            if await asyncio.to_thread(_path_stamp, self._paths.config_path) != expected_stamp:
-                raise PipelineRevisionConflictError("Configuration changed while preserving pipeline resources; review it again")
-        stamp = await asyncio.to_thread(
-            _atomic_write_json, self._paths.config_path, cfg.model_dump()
-        )
+    @property
+    def degraded(self) -> bool:
+        return self._read_failure is not None
+
+    @property
+    def last_confirmed_at(self) -> str | None:
+        return self._last_confirmed_at
+
+    def _check_writable(self) -> None:
+        if self.degraded:
+            raise ConfigUnavailableError()
+
+    async def require_writable(self) -> AppConfig:
+        """Preflight side effects. Persistence always verifies the revision again."""
+        async with self._writable_config() as current:
+            return current
+
+    @asynccontextmanager
+    async def _writable_config(self, *, expected: AppConfig | None = None) -> AsyncIterator[AppConfig]:
+        """Keep validation, mutation and publication on the same locked revision."""
+        async with self._lock:
+            current = await self._load_locked()
+            self._check_writable()
+            if expected is not None:
+                self._check_validated_revision(expected)
+            yield current
+
+    def _reject_read(self, reason: str) -> AppConfig:
+        if self._read_failure != reason:
+            logging.getLogger(__name__).warning(
+                "Configuration unavailable (%s). Check or restore config.json before saving.", reason,
+            )
+        self._read_failure = reason
+        if self._config is None:
+            raise ConfigUnavailableError() from None
+        return self._config
+
+    def _confirm(self, cfg: AppConfig, stamp: _FileStamp) -> None:
+        if self.degraded:
+            logging.getLogger(__name__).info("Configuration validated again. Saving is available.")
+        self._read_failure = None
         self._config = cfg
         self._config_stamp = stamp
+        self._last_confirmed_at = datetime.now(timezone.utc).isoformat()
+
+    async def _persist_locked(self, cfg: AppConfig) -> AppConfig:
+        self._check_writable()
+        pipelines_changed = self._config is None or self._config.pipelines != cfg.pipelines
+        if self._pipeline_resource_guards and pipelines_changed:
+            await self._protect_pipeline_resources(cfg)
+
+        # The native write may finish after the caller disconnects. Keep the lock
+        # until we know its outcome and can publish the matching resident snapshot.
+        write = asyncio.create_task(asyncio.to_thread(
+            _atomic_write_json, self._paths.config_path, cfg.model_dump(), expected_stamp=self._config_stamp,
+        ))
+        cancelled = await _wait_for_completion(write)
+        try:
+            stamp = write.result()
+        except OSError as error:
+            logging.getLogger(__name__).error("Cannot save configuration (errno=%s)", error.errno)
+            raise ConfigWriteError() from None
+        self._confirm(cfg, stamp)
         await self._reconcile_pipeline_resources(changed=pipelines_changed)
+        if cancelled:
+            raise asyncio.CancelledError
         return cfg
+
+    def _probe(self) -> _FileStamp | None:
+        self._paths.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self._paths.files_dir.mkdir(parents=True, exist_ok=True)
+        return _path_stamp(self._paths.config_path)
 
     async def load(self) -> AppConfig:
         async with self._lock:
-            await asyncio.to_thread(self._paths.data_dir.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(self._paths.files_dir.mkdir, parents=True, exist_ok=True)
+            return await self._load_locked()
 
-            current_stamp = await asyncio.to_thread(_path_stamp, self._paths.config_path)
-            if (
-                self._config is not None
-                and self._config_stamp is not None
-                and current_stamp is not None
-                and current_stamp == self._config_stamp
-            ):
+    async def _load_locked(self) -> AppConfig:
+        path = self._paths.config_path
+        try:
+            current_stamp = await asyncio.to_thread(self._probe)
+            if current_stamp is None:
+                if self._config is not None or self.degraded or await asyncio.to_thread(_has_previous_data, self._paths):
+                    return self._reject_read("missing")
+                # Missing settings on an existing installation retain their historical defaults.
+                return await self._persist_locked(_default_config())
+            if not self.degraded and current_stamp == self._config_stamp and self._config is not None:
                 await self._reconcile_pipeline_resources()
                 return self._config
+            raw = await asyncio.to_thread(_read_json, path)
+        except OSError:
+            return self._reject_read("storage")
+        except (ValueError, RecursionError):
+            return self._reject_read("format")
 
-            if current_stamp is None:
-                # If the config file disappears while the runtime is active (e.g. during a manual edit),
-                # keep the in-memory config and reload once the file comes back.
-                if self._config is not None:
-                    self._config_stamp = None
-                    return self._config
+        try:
+            cfg = _normalize_config(AppConfig.model_validate(raw))
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return self._reject_read("validation")
 
-                cfg = _default_config()
-                await self._persist_locked(cfg)
-                return cfg
-
-            try:
-                raw = await asyncio.to_thread(_read_json, self._paths.config_path)
-                cfg = AppConfig.model_validate(raw)
-                cfg = _normalize_config(cfg)
-            except Exception:  # noqa: BLE001
-                corrupted = self._paths.config_path.with_name(
-                    f"{self._paths.config_path.stem}.corrupt-{int(time.time())}{self._paths.config_path.suffix}"
-                )
-                try:
-                    await asyncio.to_thread(self._paths.config_path.rename, corrupted)
-                except Exception:  # noqa: BLE001
-                    pass
-                cfg = _default_config()
-                await self._persist_locked(cfg)
-                return cfg
-
-            # Resource failures are not corrupt JSON and must never quarantine the file.
-            await self._protect_pipeline_resources(cfg, loading=True)
-            if self._pipeline_resource_guards and await asyncio.to_thread(_path_stamp, self._paths.config_path) != current_stamp:
-                raise PipelineRevisionConflictError("Configuration changed while preserving pipeline resources; review it again")
-            self._config = cfg
-            self._config_stamp = current_stamp
-            await self._reconcile_pipeline_resources(changed=True)
-            return cfg
+        # Resource errors keep their own contract. Never treat them as invalid JSON.
+        await self._protect_pipeline_resources(cfg, loading=True)
+        try:
+            latest_stamp = await asyncio.to_thread(_path_stamp, path)
+        except OSError:
+            return self._reject_read("storage")
+        if latest_stamp != current_stamp:
+            raise ConfigRevisionConflictError()
+        self._confirm(cfg, current_stamp)
+        await self._reconcile_pipeline_resources(changed=True)
+        return cfg
 
     async def get_runtime_snapshot(self) -> AppConfig:
         """Observe committed edits immediately; amortize external-file probes across runtime consumers."""
@@ -680,7 +799,7 @@ class ConfigStore:
         return await self.load()
 
     async def save_config(self, config: AppConfig) -> AppConfig:
-        snapshot = await self.load()
+        snapshot = await self.require_writable()
         cfg = _normalize_config(config)
         existing = {pipeline.name: pipeline for pipeline in snapshot.pipelines}
         dependencies_changed = (
@@ -689,11 +808,20 @@ class ConfigStore:
         for pipeline in cfg.pipelines:
             if dependencies_changed or pipeline != existing.get(pipeline.name):
                 await self.validate_pipeline_activation(pipeline, config=cfg)
-        await self.load()
-        async with self._lock:
-            self._check_validated_revision(snapshot)
+        async with self._writable_config(expected=snapshot):
             await self._persist_locked(cfg)
             return cfg
+
+    async def bind_initial_automatic_owner(self, owner: str) -> None:
+        async with self._writable_config() as config:
+            state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
+            if not state.awaiting_initial_owner:
+                return
+            state.managed_owner_id = owner
+            settings = config.settings.model_copy(update={
+                "core": {**config.settings.core, "automatic": state.model_dump(mode="json")},
+            })
+            await self._persist_locked(_build_config(config, settings=settings))
 
     async def commit_automatic(
         self, state: AutomaticState, *, expected_config: AppConfig,
@@ -729,9 +857,7 @@ class ConfigStore:
         candidate = _build_config(expected_config, settings=settings, pipelines=[*manual, *derived_pipelines])
         for pipeline in derived_pipelines:
             await self.validate_pipeline_activation(pipeline, config=candidate)
-        await self.load()
-        async with self._lock:
-            self._check_validated_revision(expected_config)
+        async with self._writable_config(expected=expected_config):
             await self._persist_locked(candidate)
         return state
 
@@ -739,9 +865,7 @@ class ConfigStore:
         self, expected_config: AppConfig, additions: dict[str, str], *, upgrades: dict[str, str],
     ) -> None:
         """Persist initial bindings and verified format upgrades against the same configuration."""
-        await self.load()
-        async with self._lock:
-            self._check_validated_revision(expected_config)
+        async with self._writable_config(expected=expected_config):
             state = AutomaticState.model_validate(expected_config.settings.core.get("automatic", {}))
             new = {key: value for key, value in upgrades.items() if key in state.managed_preparations}
             if state.enabled and state.managed_owner_id:
@@ -772,11 +896,13 @@ class ConfigStore:
         return copy.deepcopy(settings.extensions.get(extension_id, {}))
 
     async def replace_settings(
-        self, settings: AppSettings, *, preserve_extension_settings: Callable[[str], bool] | None = None,
+        self,
+        settings: AppSettings,
+        *,
+        preserve_extension_settings: Callable[[str], bool] | None = None,
+        preserve_local_core: bool = False,
     ) -> AppSettings:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             extensions = {
                 extension_id: self._filter_extension_patch(
                     extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
@@ -787,7 +913,12 @@ class ConfigStore:
             if preserve_extension_settings is not None:
                 extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
                                    if preserve_extension_settings(extension_id)})
-            core = {key: value for key, value in settings.core.items() if key != "automatic"}
+            if preserve_local_core:
+                core = dict(cfg.settings.core)
+                if "timezone" in settings.core:
+                    core["timezone"] = settings.core["timezone"]
+            else:
+                core = {key: value for key, value in settings.core.items() if key != "automatic"}
             if "automatic" in cfg.settings.core:
                 core["automatic"] = cfg.settings.core["automatic"]
             settings = AppSettings(core=core, extensions=extensions)
@@ -797,9 +928,7 @@ class ConfigStore:
             return cfg2.settings
 
     async def set_installation_timezone(self, value: InstallationTimezone) -> InstallationTimezone:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             settings = AppSettings(core={**cfg.settings.core, "timezone": value.timezone},
                                    extensions=cfg.settings.extensions)
             await self._persist_locked(_build_config(cfg, settings=settings))
@@ -808,9 +937,7 @@ class ConfigStore:
     async def patch_extension_settings(
         self, extension_id: str, patch: dict[str, Any]
     ) -> dict[str, Any]:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             previous = cfg.settings.extensions.get(extension_id, {})
             current = self._filter_extension_patch(extension_id, previous, {**previous, **patch})
             extensions = dict(cfg.settings.extensions)
@@ -825,16 +952,19 @@ class ConfigStore:
         self,
         extension_id: str,
         updater: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        expected_config: AppConfig | None = None,
     ) -> dict[str, Any]:
         """Atomically transform an extension's settings from its current value.
 
         The synchronous callback can compare revisions and update a nested value
         without replacing unrelated concurrent edits. It receives an isolated
-        copy; raising leaves both the cached configuration and disk untouched.
+        copy. Pass expected_config when asynchronous validation depends on other
+        parts of that snapshot. A conflict leaves the cache and disk untouched.
         """
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
+            if expected_config is not None and expected_config is not cfg:
+                raise ConfigRevisionConflictError()
             current = copy.deepcopy(cfg.settings.extensions.get(extension_id, {}))
             updated = updater(current)
             if not isinstance(updated, dict):
@@ -849,9 +979,7 @@ class ConfigStore:
             return copy.deepcopy(cfg2.settings.extensions[extension_id])
 
     async def set_active_composition(self, composition: Composition) -> Composition:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             compositions: list[Composition] = []
             replaced = False
             for c in cfg.compositions:
@@ -878,9 +1006,7 @@ class ConfigStore:
     ) -> None:
         from .composition_packages import digest, local_path, revision
 
-        await self.load()
-        async with self._lock:
-            current = self._config or _default_config()
+        async with self._writable_config() as current:
             if revision(current) != expected_revision or _path_stamp(self._paths.config_path) != self._config_stamp:
                 raise ValueError("package_destination_changed")
             created: list[tuple[Path, bytes]] = []
@@ -906,12 +1032,7 @@ class ConfigStore:
                     raise ValueError("package_destination_changed")
                 # Cancelar o cliente não cancela a escrita atômica já iniciada em outra thread.
                 persistence = asyncio.create_task(self._persist_locked(candidate))
-                cancelled = False
-                while not persistence.done():
-                    try:
-                        await asyncio.shield(persistence)
-                    except asyncio.CancelledError:
-                        cancelled = True
+                cancelled = await _wait_for_completion(persistence)
                 persistence.result()
                 committed = True
                 if cancelled:
@@ -927,9 +1048,7 @@ class ConfigStore:
         self, composition_id: str, *, changes: dict[str, Any], expected: dict[str, Any]
     ) -> Composition:
         """Atualiza metadados sem alterar elementos ou a composição ativa."""
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             composition = next((item for item in cfg.compositions if item.id == composition_id), None)
             if composition is None:
                 raise KeyError(composition_id)
@@ -959,9 +1078,7 @@ class ConfigStore:
         Expected values are compared under the same lock as persistence. A missing
         property compares as None. The selected composition is never changed.
         """
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             composition = next(
                 (item for item in cfg.compositions if item.id == composition_id), None
             )
@@ -992,9 +1109,7 @@ class ConfigStore:
             return updated
 
     async def activate_composition(self, composition_id: str) -> Composition:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             composition = next((c for c in cfg.compositions if c.id == composition_id), None)
             if composition is None:
                 raise KeyError(composition_id)
@@ -1007,9 +1122,7 @@ class ConfigStore:
     async def create_composition(
         self, *, name: str, composition_id: str | None = None
     ) -> Composition:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             existing = {c.id for c in cfg.compositions}
             cid = composition_id or _new_id(existing)
             if cid in existing:
@@ -1024,9 +1137,7 @@ class ConfigStore:
             return composition
 
     async def rename_composition(self, composition_id: str, *, name: str) -> Composition:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             compositions: list[Composition] = []
             updated: Composition | None = None
             for c in cfg.compositions:
@@ -1046,9 +1157,7 @@ class ConfigStore:
             return updated
 
     async def delete_composition(self, composition_id: str) -> AppConfig:
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             if len(cfg.compositions) <= 1:
                 raise ValueError("Cannot delete the last composition")
 
@@ -1075,15 +1184,12 @@ class ConfigStore:
         return next((p for p in cfg.pipelines if p.name == name), None)
 
     async def create_pipeline(self, pipeline: Pipeline, *, result_binding: bool = False) -> Pipeline:
-        snapshot = await self.load()
+        snapshot = await self.require_writable()
         self._require_manual_pipeline(pipeline, snapshot)
         if pipeline.graph.get("meta", {}).get("result_consumer") and not result_binding:
             raise PipelineValidationError("Result consumer ownership is managed by the result API")
         await self.validate_pipeline_activation(pipeline, config=snapshot)
-        await self.load()
-        async with self._lock:
-            self._check_validated_revision(snapshot)
-            cfg = self._config or _default_config()
+        async with self._writable_config(expected=snapshot) as cfg:
             if any(existing.name == pipeline.name for existing in cfg.pipelines):
                 raise PipelineAlreadyExistsError(f"Pipeline already exists: {pipeline.name}")
             if any(
@@ -1101,7 +1207,7 @@ class ConfigStore:
         result_binding: bool = False,
     ) -> Pipeline:
         name = _normalize_pipeline_name(pipeline_name)
-        snapshot = await self.load()
+        snapshot = await self.require_writable()
         self._require_manual_pipeline(pipeline, snapshot)
         for existing in snapshot.pipelines:
             if existing.name == name:
@@ -1109,10 +1215,7 @@ class ConfigStore:
                 if not result_binding and existing.graph.get("meta", {}).get("result_consumer") != pipeline.graph.get("meta", {}).get("result_consumer"):
                     raise PipelineValidationError("Result consumer binding requires a new review")
         await self.validate_pipeline_activation(pipeline, config=snapshot)
-        await self.load()
-        async with self._lock:
-            self._check_validated_revision(snapshot)
-            cfg = self._config or _default_config()
+        async with self._writable_config(expected=snapshot) as cfg:
             idx = -1
             existing_pipeline: Pipeline | None = None
             for i, existing in enumerate(cfg.pipelines):
@@ -1156,9 +1259,7 @@ class ConfigStore:
         self, pipeline_name: str, *, expected_pipeline: Pipeline | None = None
     ) -> Pipeline:
         name = _normalize_pipeline_name(pipeline_name)
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             pipelines: list[Pipeline] = []
             removed: Pipeline | None = None
             for existing in cfg.pipelines:
@@ -1198,9 +1299,7 @@ class ConfigStore:
     async def upsert_processing_server(self, server: ProcessingServer) -> ProcessingServer:
         if server.id == "local":
             raise ValueError("Cannot modify the reserved processing server id 'local'")
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             core = dict(cfg.settings.core)
             servers = _normalize_processing_servers(core.get(PROCESSING_SERVERS_KEY))
             parsed = [ProcessingServer.model_validate(item) for item in servers]
@@ -1230,9 +1329,7 @@ class ConfigStore:
         if not PROCESSING_SERVER_ID_RE.match(sid):
             raise ValueError("Invalid processing_server_id")
 
-        await self.load()
-        async with self._lock:
-            cfg = self._config or _default_config()
+        async with self._writable_config() as cfg:
             core = dict(cfg.settings.core)
             servers = _normalize_processing_servers(core.get(PROCESSING_SERVERS_KEY))
             parsed = [ProcessingServer.model_validate(item) for item in servers]

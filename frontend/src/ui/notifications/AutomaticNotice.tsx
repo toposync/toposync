@@ -24,6 +24,7 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
   const [attempt, setAttempt] = useState(0);
   const [checking, setChecking] = useState(false);
   const retry = useRef<AbortController | null>(null);
+  const deadline = useRef<number | null>(null);
   const firstId = useRef<string | null>(null);
   const heading = useRef<HTMLButtonElement | null>(null);
   const previous = useRef<HTMLButtonElement | null>(null);
@@ -40,51 +41,62 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
   useEffect(() => {
     if (!active || since == null || shown || first?.in_app_notification_id) return;
     const controller = new AbortController();
-    const deadline = performance.now() + 120_000;
+    const hintAt = deadline.current ??= performance.now() + 120_000;
     let timer: ReturnType<typeof setTimeout>;
-    let delay = 800, loading = false, waking = false;
+    let delay = 800, loading = false, scheduled = false, pending = false, stopped = false;
+    let failures = 0;
+    const suspended = () => stopped || controller.signal.aborted || document.hidden || !navigator.onLine;
     const load = async () => {
       clearTimeout(timer);
-      waking = false;
-      if (loading || document.hidden || controller.signal.aborted) return;
+      scheduled = false;
+      if (suspended()) return;
+      if (loading) { pending = true; return; }
       loading = true;
+      pending = false;
       try {
         const { occurrences } = await listActivityNotices(intent.id, { since }, controller.signal);
         if (controller.signal.aborted) return;
+        failures = 0;
         const item = occurrences[0];
         if (firstId.current && item?.id !== firstId.current) {
-          setFirst(null); setStatus("unavailable"); return;
+          stopped = true; setFirst(null); setStatus("unavailable"); return;
         }
         if (item && matchesActivityNotice(item, intent.id, since)) {
           firstId.current = item.id;
           setFirst(item);
-          if (item.in_app_notification_id) { setStatus(""); return; }
+          if (item.in_app_notification_id) { stopped = true; setStatus(""); return; }
         }
-        setStatus(performance.now() >= deadline ? (item ? "pending" : "noNotice") : "");
+        setStatus(performance.now() >= hintAt ? (item ? "pending" : "noNotice") : "");
       } catch (error) {
         if (controller.signal.aborted) return;
         setStatus(activityError(error));
-        if (activityError(error) !== "failed") return;
+        if (activityError(error) !== "failed") { stopped = true; return; }
+        failures++;
       } finally { loading = false; }
-      if (performance.now() < deadline) {
-        timer = setTimeout(load, delay);
-        delay = Math.min(delay * 1.5, 7500);
-      }
+      if (suspended()) return;
+      // Two minutes changes the guidance, never the lifetime of the subscription.
+      const interval = performance.now() < hintAt ? delay : 15000;
+      const backoff = Math.min(30000, 1000 * 2 ** failures);
+      timer = setTimeout(load, failures ? backoff : pending ? 250 : interval);
+      delay = Math.min(delay * 1.5, 7500);
     };
     const wake = () => {
-      if (waking || loading || performance.now() >= deadline) return;
-      waking = true;
+      if (suspended() || scheduled) return;
+      if (loading) { pending = true; return; }
+      scheduled = true;
       clearTimeout(timer);
       timer = setTimeout(load, 250);
     };
     void load();
     document.addEventListener("visibilitychange", load);
     window.addEventListener("online", load);
+    window.addEventListener("offline", load);
     window.addEventListener("toposync:activity-update", wake);
     return () => {
       controller.abort(); clearTimeout(timer);
       document.removeEventListener("visibilitychange", load);
       window.removeEventListener("online", load);
+      window.removeEventListener("offline", load);
       window.removeEventListener("toposync:activity-update", wake);
     };
   }, [intent.id, active, since, shown, attempt, first?.in_app_notification_id]);
@@ -95,6 +107,17 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
     retry.current = controller;
     setChecking(true);
     try {
+      // A late notice may have arrived between the last check and the click.
+      if (!first?.in_app_notification_id && since != null) {
+        const [item] = (await listActivityNotices(intent.id, { since }, controller.signal)).occurrences;
+        if (controller.signal.aborted) return;
+        if (item && matchesActivityNotice(item, intent.id, since) && (!firstId.current || item.id === firstId.current)) {
+          firstId.current = item.id;
+          setFirst(item);
+          setStatus(item.in_app_notification_id ? "" : "pending");
+          return;
+        }
+      }
       const latest = await listActivityNotices(intent.id, {}, controller.signal);
       if (controller.signal.aborted) return;
       if (latest.occurrences.some(item => item.status !== "CLOSE")) {
@@ -103,6 +126,7 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
       const { captured_at } = await fetchAutomatic(controller.signal);
       if (controller.signal.aborted) return;
       if (!captured_at) { setStatus("failed"); return; }
+      deadline.current = null;
       firstId.current = null;
       setSince(captured_at); setFirst(null); setStatus(""); setAttempt(value => value + 1);
     } catch (error) {
@@ -113,7 +137,7 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
   const received = !!first?.in_app_notification_id;
   const videoSources = activity?.diagnostics?.native_observation?.sources;
   const ready = observing || (Array.isArray(videoSources) && videoSources.some(source => source?.video === "healthy"));
-  const hint = status || (received ? "received" : !active || since == null ? "" : first ? "pending" :
+  const hint = status === "noNotice" && !ready ? "waiting" : status || (received ? "received" : !active || since == null ? "" : first ? "pending" :
     ready ? "walk" : "waiting");
   const back = () => detail ? setDetail(null) : setHistory(false);
   return <section className="automaticNotice" lang={locale} aria-label={t("activity.selectedHistory", { place })}
@@ -146,6 +170,12 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
 function NoticeHistory({ objectiveId, place, onOpen }: { objectiveId: string; place: string; onOpen: (item: ActivityNotice, target: HTMLButtonElement) => void }) {
   const { t, locale } = i18n.useI18n();
   const [items, setItems] = useState<ActivityNotice[]>([]);
+  const [changed, setChanged] = useState(false);
+  useEffect(() => {
+    const update = () => setChanged(true);
+    window.addEventListener("toposync:activity-update", update);
+    return () => window.removeEventListener("toposync:activity-update", update);
+  }, []);
   const [before, setBefore] = useState<string>();
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -166,6 +196,7 @@ function NoticeHistory({ objectiveId, place, onOpen }: { objectiveId: string; pl
   }, [objectiveId, before, refresh]);
   return <div className="automaticNoticeHistory">
     <h4>{t("activity.selectedHistory", { place })}</h4>
+    {changed && <p role="status">{t("activity.historyChanged")}</p>}
     {items.map(item => <div className="activityActions" key={item.id} data-occurrence-id={item.id}
       data-notification-id={item.in_app_notification_id}>
       <span id={`notice-time-${item.id}`}>{activityDate(locale, item.created_at)} · {activityState(t, item)}</span>
@@ -177,7 +208,7 @@ function NoticeHistory({ objectiveId, place, onOpen }: { objectiveId: string; pl
       !items.length && <p role="status">{t("activity.noHistory")}</p>}
     <div className="activityActions">
       {next && !error && <button className="chipButton" type="button" disabled={loading} onClick={() => setBefore(next)}>{t("activity.more")}</button>}
-      <button className="chipButton" type="button" disabled={loading} onClick={() => { setBefore(undefined); setRefresh(value => value + 1); }}>{t("activity.refresh")}</button>
+      <button className="chipButton" type="button" disabled={loading} onClick={() => { setChanged(false); setBefore(undefined); setRefresh(value => value + 1); }}>{t("activity.refresh")}</button>
     </div>
   </div>;
 }

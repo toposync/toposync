@@ -4,6 +4,8 @@ import inspect
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from .registrations import RegistrationTable, collecting
+
 
 UNSET = object()
 
@@ -49,15 +51,27 @@ class _RegisteredHandler:
 class EventBus:
     def __init__(self) -> None:
         self._handlers: dict[str, list[_RegisteredHandler]] = {}
-        self._default_handlers: dict[str, DefaultHandler] = {}
+        self._default_handlers = RegistrationTable[DefaultHandler]()
 
     def on(self, event_name: str, handler: Handler, *, priority: int = 0) -> None:
+        if type(event_name) is not str or type(priority) is not int or not callable(handler):
+            raise TypeError("An event requires a name, a callable handler and an integer priority")
+        entry = _RegisteredHandler(priority=priority, handler=handler)
+        batch = collecting()
+        if batch is None:
+            self._add_handler(event_name, entry)
+        else:
+            batch.additions.append(lambda: self._add_handler(event_name, entry))
+
+    def _add_handler(self, event_name: str, entry: _RegisteredHandler) -> None:
         items = self._handlers.setdefault(event_name, [])
-        items.append(_RegisteredHandler(priority=priority, handler=handler))
+        items.append(entry)
         items.sort(key=lambda h: h.priority, reverse=True)
 
     def set_default_handler(self, event_name: str, handler: DefaultHandler) -> None:
-        self._default_handlers[event_name] = handler
+        if type(event_name) is not str or not callable(handler):
+            raise TypeError("Invalid default event handler")
+        self._default_handlers.register(event_name, handler)
 
     async def emit(
         self,
@@ -94,7 +108,7 @@ class EventBus:
                 break
 
         if default is None:
-            default = self._default_handlers.get(event_name)
+            default = self._default_handlers.visible.get(event_name)
 
         if not prevented_default and default is not None and current_result is UNSET:
             current_result = await _maybe_await(default(current_payload))

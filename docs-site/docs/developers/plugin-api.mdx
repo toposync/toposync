@@ -95,7 +95,16 @@ export function activate(host: ToposyncHost): void {
 }
 ```
 
-`activate(host)` may return `void` or a `Promise<void>`, but it should be deterministic and idempotent from the extension author's perspective. Toposync may reload frontend code during development, and duplicate ids replace previous registrations in most host registries.
+`activate(host)` may return `void` or a `Promise<void>`. Keep it deterministic
+and idempotent. Complete all registrations before it finishes. The host
+publishes contributions and translations together after successful activation
+and validation of the full set.
+A duplicate key within a category rejects the entire attempt and preserves
+existing entries. The key is `type` for element types, `operatorId` for pipeline
+operator panels and `id` for the other registered components.
+
+For a temporary loading failure, select **Retry** when offered. If initialization
+or activation failed after code ran, save your work and reload the page.
 
 Use stable ids. Prefer reverse-DNS or extension-prefixed ids:
 
@@ -141,7 +150,10 @@ export type ToposyncHost = {
 };
 ```
 
-The registration methods update host-side registries. A later registration with the same id normally replaces the earlier one. This is useful for development reloads, but production extensions should still avoid id collisions.
+During activation, you can register translations and call `host.i18n.t` and
+`host.i18n.getLocale`. You can keep references to `host.api` and `host.ui`,
+but call them only after successful activation, for example from a panel
+or an action handler.
 
 ## Internationalization {/* #internationalization */}
 
@@ -176,7 +188,9 @@ function DemoPanel({ i18n }: { i18n: ToposyncHost["i18n"] }) {
 }
 ```
 
-Current locales are `en` and `pt-BR`.
+The supported locales are `en` and `pt-BR`. Reusing a published key with the
+same text in the same locale has no effect. Changing the text for that key
+rejects the entire activation.
 
 ## URL and base path rules {/* #url-and-base-path-rules */}
 
@@ -300,7 +314,9 @@ export const demoTool: EditorTool = {
 };
 ```
 
-File drop handlers let extensions handle dragged files in the editor. Return `true` when the file was handled so the host does not continue to other handlers.
+The editor checks file drop handlers in registration order. Keep `canHandle` synchronous. Use `handle` to inspect the file asynchronously and return `false` before making any change if the next extension should handle it. A resolved `false` works like a synchronous refusal. Returning `true` or completing without a value ends the gesture. Throwing stops dispatch and shows an error.
+
+Await all work inside `handle`. Pass the optional `ctx.signal` to the upload and check it after each asynchronous step. Leaving the editor or switching spaces cancels the original session, even if the user later returns to the same space. Only call `ctx.openEditor` if `ctx.createElement` returned an identifier. When cancellation leaves an upload uncertain, call `ctx.reportFileIssue?.("interrupted")`. Use `"unlinked"` if the upload succeeded but the element was not created. Leave the file available for manual recovery.
 
 ## Pipeline operator panels {/* #pipeline-operator-panels */}
 

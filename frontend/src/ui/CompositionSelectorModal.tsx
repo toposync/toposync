@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Composition, CompositionSummary } from "../util/api";
 import { i18n } from "../util/i18n";
+import { compositionErrorKey } from "./compositionSession";
 import { Modal } from "./Modal";
 import { useCompositionPositions } from "./geographic/useCompositionPositions";
 import { Icon } from "./Icon";
@@ -42,6 +43,18 @@ export function CompositionSelectorModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const actionFocus = useRef<HTMLElement | null>(null);
+  const startAction = () => {
+    actionFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setBusy(true);
+    setError(null);
+  };
+  useLayoutEffect(() => {
+    if (!open || busy) return;
+    if (error && actionFocus.current?.isConnected) actionFocus.current.focus({ preventScroll: true });
+    actionFocus.current = null;
+  }, [open, busy, error]);
+
   const positions = useCompositionPositions(open);
   const canDelete = compositions.length > 1;
 
@@ -61,14 +74,13 @@ export function CompositionSelectorModal({
   async function handleCreate() {
     const name = newName.trim();
     if (!name || busy) return;
-    setBusy(true);
-    setError(null);
+    startAction();
     try {
       await onCreate(name);
       setNewName("");
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("core.compositions.error.create"));
+      setError(t(compositionErrorKey(err, "core.compositions.error.create")));
     } finally {
       setBusy(false);
     }
@@ -84,13 +96,25 @@ export function CompositionSelectorModal({
       onClose();
       return;
     }
-    setBusy(true);
-    setError(null);
+    startAction();
     try {
       await onActivate(compositionId);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("core.compositions.error.activate"));
+      setError(t(compositionErrorKey(err, "core.compositions.error.activate")));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePosition(id: string) {
+    if (busy || !onPosition) return;
+    startAction();
+    try {
+      await onPosition(id);
+      onClose();
+    } catch (error) {
+      setError(t(compositionErrorKey(error, "core.map.activation_failed")));
     } finally {
       setBusy(false);
     }
@@ -99,14 +123,13 @@ export function CompositionSelectorModal({
   async function handleRename(compositionId: string) {
     const name = editingName.trim();
     if (!name || busy) return;
-    setBusy(true);
-    setError(null);
+    startAction();
     try {
       await onRename(compositionId, name);
       setEditingId(null);
       setEditingName("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("core.compositions.error.rename"));
+      setError(t(compositionErrorKey(err, "core.compositions.error.rename")));
     } finally {
       setBusy(false);
     }
@@ -114,15 +137,14 @@ export function CompositionSelectorModal({
 
   async function handleDelete(compositionId: string) {
     if (busy) return;
-    setBusy(true);
-    setError(null);
+    startAction();
     try {
       await onDelete(compositionId);
       setConfirmDeleteId(null);
       setEditingId(null);
       setEditingName("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("core.compositions.error.delete"));
+      setError(t(compositionErrorKey(err, "core.compositions.error.delete")));
     } finally {
       setBusy(false);
     }
@@ -235,7 +257,7 @@ export function CompositionSelectorModal({
 
               <div className="compositionActions">
                 {onPosition && !isConfirmingDelete && <button type="button" className="iconButton" disabled={busy} aria-label={`${t("core.map.position")}: ${c.name}`} title={t("core.map.position")}
-                  onClick={async () => { setBusy(true); setError(null); try { await onPosition(c.id); onClose(); } catch (reason) { setError(reason instanceof Error ? reason.message : t("core.map.activation_failed")); } finally { setBusy(false); } }}><Icon name="map-location-dot" /></button>}
+                  onClick={() => void handlePosition(c.id)}><Icon name="map-location-dot" /></button>}
                 {isConfirmingDelete ? (
                   <>
                     <button

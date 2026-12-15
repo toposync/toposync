@@ -812,6 +812,24 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
             token_id=str(row["rt_id"]), user=user, expires_at=float(row["expires_at"] or 0.0)
         )
 
+    def current_session(self, token_id: str) -> RefreshSession | None:
+        """Follow an unambiguous rotation without extending the device session."""
+        with self._lock:
+            rows = self._conn.execute("""
+                WITH RECURSIVE lineage(id, user_id) AS (
+                    SELECT id, user_id FROM auth_refresh_token WHERE id = ?
+                    UNION
+                    SELECT t.id, t.user_id FROM auth_refresh_token t JOIN lineage l
+                      ON t.rotated_from = l.id AND t.user_id = l.user_id
+                )
+                SELECT t.id AS rt_id, t.expires_at, t.revoked_at, u.*
+                FROM lineage l JOIN auth_refresh_token t ON t.id=l.id
+                JOIN auth_user u ON u.id=l.user_id
+                WHERE t.revoked_at IS NULL AND t.expires_at > ? LIMIT 2
+            """, (token_id, _now())).fetchall()
+        session = self._refresh_session_from_row(rows[0]) if len(rows) == 1 else None
+        return session if session and not session.user.is_disabled else None
+
     def get_refresh_session(self, raw_refresh_token: str) -> RefreshSession | None:
         token_hash = _sha256(str(raw_refresh_token or ""))
         now = _now()
@@ -1559,6 +1577,19 @@ class AuthRuntime:
             role="owner",
             bypass=True,
         )
+
+    def automatic_ingress_principal(self, user_id: str) -> AuthPrincipal | None:
+        if (self.mode in {"ingress", "hybrid"} and self._ingress_role == "owner"
+                and user_id.startswith("ingress-owner:")):
+            return AuthPrincipal(user_id=user_id, username=user_id, display_name="Home Assistant",
+                                 role=self._ingress_role, ingress_user_id="")
+        return None
+
+    @staticmethod
+    def automatic_owner_id(principal: AuthPrincipal) -> str:
+        if principal.ingress_user_id is not None:
+            return "ingress-owner:" + hashlib.sha256(principal.user_id.encode()).hexdigest()
+        return principal.user_id
 
     def requires_setup(self) -> bool:
         if self.mode in {"ingress", "hybrid"}:

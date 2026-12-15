@@ -67,7 +67,7 @@ function matchesActiveMapping(job: CameraPanoramaJob, active: CameraPanoramaCont
 export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onActivate, onMappingConfirmed, compositionId, host, i18n, element, cameraId }: {
   open: boolean; onClose: () => void; host: ToposyncHost; i18n: HostI18n; element: CompositionElement; cameraId: string;
   onActivate: (job: CameraPanoramaJob) => void;
-  onOpenSettings: (sourceId: string) => void;
+  onOpenSettings: (sourceId: string, recoveryJobId?: string) => void;
   onMappingConfirmed?: () => void | Promise<void>;
   compositionId?: string;
 }): React.ReactElement | null {
@@ -92,7 +92,6 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const consulting = exploring || screen === "active";
   const [unsavedPoints, setUnsavedPoints] = useState<CameraPanoramaPoint[] | null>(null);
   const [undo, setUndo] = useState<CameraPanoramaPoint[][]>([]);
-  const [checkImageReadyId, setCheckImageReadyId] = useState<string | null>(null);
   const [imageZoom, setImageZoom] = useState(1);
   const [planRotation, setPlanRotation] = useState<0 | 90 | 180 | 270>(0);
   const [planFit, setPlanFit] = useState<"camera" | "content">(onMappingConfirmed ? "content" : "camera");
@@ -594,7 +593,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const failureKey = typeof failure === "string" ? failure : failure && typeof failure === "object" && "code" in failure && typeof failure.code === "string" ? `error_${failure.code}` : "request_failed";
   const failureDetails = failure && typeof failure === "object" && "message" in failure && typeof failure.message === "string" ? failure.message : "";
   const extrapolated = Boolean(projector && previewCursor && (ghostWorld || ghostImage) && !insideSupport(ghostWorld?.x ?? (previewCursor.from === "plan" ? previewCursor.point.x : 0), ghostWorld?.z ?? (previewCursor.from === "plan" ? previewCursor.point.z : 0), displaySolution?.support_polygon ?? []));
-  const previewStatus = calculating ? "preview_pending_changes" : calculationError && needsCalculation ? calculationError : !projector ? completePoints.length >= MINIMUM_FIT_POINTS ? "preview_blocked" : "preview_unavailable" : previewCursor && !ghostImage && !ghostWorld ? "preview_outside" : previewOutsideViewport() ? "preview_offscreen" : extrapolated ? "preview_extrapolated" : "preview_available";
+  const previewStatus = calculating ? "preview_pending_changes" : calculationError && needsCalculation ? calculationError : !projector ? completePoints.length >= MINIMUM_FIT_POINTS ? "preview_blocked" : "preview_unavailable" : previewCursor && !ghostImage && !ghostWorld ? "preview_outside" : previewOutsideViewport() ? (pinned && previewCursor === pinned ? "preview_pinned_offscreen" : "preview_offscreen") : extrapolated ? "preview_extrapolated" : "preview_available";
   const quality = displaySolution?.quality;
   const pointError = (id: string) => quality?.point_errors?.some((entry) => entry.id === id && (displaySolution?.type === "panorama_image_plane_v1" ? (entry.error_uv ?? 0) > (quality.image_threshold_uv ?? Infinity) : (entry.error_radians ?? 0) > (quality.angular_threshold_radians ?? Infinity)));
   const reasons = quality?.reasons ?? [];
@@ -681,7 +680,19 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
           {selectedChanged ? <><button className="primaryButton" disabled={!pending.panorama || !pending.world || editingLocked} onClick={() => void saveCurrentPoint()}>{text("confirm_place")}</button><button className="chipButton" disabled={Boolean(busy)} onClick={cancelCurrentChanges}>{text("cancel_pair")}</button></> : null}<button className="chipButton" disabled={Boolean(busy)} onClick={exploreMapping}>{text("finish_adjustment")}</button>
         </div> : null}
       </section> : null}
-      {failure ? <div className="cameraPanoramaError" role="alert"><span>{t(`ext.cameras.panorama.${failureKey}`, {}, text("request_failed"))}</span>{failureDetails ? <details><summary>{text("details")}</summary><p>{failureDetails}</p></details> : null}{unsavedPoints ? <button className="chipButton" disabled={Boolean(busy)} onClick={() => { if (pending?.panorama && pending.world) void saveCurrentPoint(); else void savePoints(unsavedPoints); }}>{text("retry_save")}</button> : null}{loading || captureRunning ? null : <button className="chipButton" disabled={Boolean(busy)} onClick={() => void reloadSavedRevision()}>{text("reload")}</button>}</div> : null}
+      {failure || job?.navigation?.can_return ? <div className="cameraPanoramaError" role="alert">
+        <span>{failure ? t(`ext.cameras.panorama.${failureKey}`, {}, text("request_failed")) : text("recovery_help")}</span>
+        {failureDetails ? <details><summary>{text("details")}</summary><p>{failureDetails}</p></details> : null}
+        {unsavedPoints ? <button className="chipButton" disabled={Boolean(busy)} onClick={() => { if (pending?.panorama && pending.world) void saveCurrentPoint(); else void savePoints(unsavedPoints); }}>{text("retry_save")}</button> : null}
+        {job?.navigation?.can_return && job.source_id && (
+          <button type="button" className="chipButton" disabled={Boolean(busy || loading || (dirty && !browserDraftSaved))}
+            onClick={() => onOpenSettings(job.source_id, job.id)}>
+            {text("open_recovery")}
+          </button>
+        )}
+        {!loading && !captureRunning && (error || job?.error || !job?.navigation?.can_return)
+          ? <button className="chipButton" disabled={Boolean(busy)} onClick={() => void reloadSavedRevision()}>{text("reload")}</button> : null}
+      </div> : null}
       {recoveryDraft ? <div className="cameraPanoramaError" role="alert"><span>{text("draft_revision_changed")}</span><button className="chipButton" onClick={() => {
         const url = URL.createObjectURL(new Blob([recoveryDraft], { type: "application/json" }));
         const link = document.createElement("a"); link.href = url; link.download = "toposync-point-draft.json"; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);

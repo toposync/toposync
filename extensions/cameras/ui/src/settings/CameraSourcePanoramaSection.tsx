@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { HostI18n, HostUi } from "@toposync/plugin-api";
 import { resolveToposyncUrl } from "@toposync/plugin-api";
 
+import { MappingRecovery, type MappingRecoveryTarget } from "./MappingRecovery";
 import { CameraPanoramaRequestError } from "../api/camerasApi";
 import type { CameraSourcePanoramaArtifact, CameraSourcePanoramaCrop, CameraSourcePanoramaJob, CameraNavigationPoint, CameraNavigationPoints } from "../types";
 import { exportPanoramaCrop, PanoramaCropEditor, PanoramaImage } from "./PanoramaCropEditor";
@@ -74,10 +75,11 @@ function failureHelp(job: CameraSourcePanoramaJob): string {
   return singleImage ? "job_failed_image" : "job_failed";
 }
 
-export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName, sourceName, enabled, persisted, i18n, onOpenLive, onContinueMapping }: {
+export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName, sourceName, enabled, persisted, i18n, onOpenLive, onContinueMapping, mappingRecovery }: {
   ui: HostUi; cameraId: string; sourceId: string; cameraName: string; sourceName: string; enabled: boolean; persisted: boolean; i18n: HostI18n;
   onOpenLive?: (artifact: CameraSourcePanoramaArtifact) => void;
   onContinueMapping?: () => void;
+  mappingRecovery?: MappingRecoveryTarget;
 }): React.ReactElement {
   const { t, locale } = i18n.useI18n();
   const text = useCallback((key: string, parameters?: Record<string, unknown>) => t(`ext.cameras.source_panorama.${key}`, parameters), [t]);
@@ -180,7 +182,8 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
   const pointCatalog = pointActions.catalog;
   const pointRunning = isNavigationPointJobRunning(pointActions.latestJob);
   const preparingPoints = pointRunning || ["prepare", "recognize", "resume", "stop"].includes(pointActions.busy ?? "") || pointActions.pendingRequest?.kind === "job";
-  const busy = actionBusy ?? pointActions.busy ?? (pointRunning ? "points_running" : null);
+  const [recovering, setRecovering] = useState(false);
+  const busy = actionBusy ?? pointActions.busy ?? (pointRunning ? "points_running" : recovering ? "returning" : null);
   const canStart = enabled && data?.capture_modes?.single_frame === true && !running && !pointRunning && !editingArtifact && !busy && !pointActions.pendingRequest && pointActions.latestJob?.status !== "recovery_required";
   const pointDraftConflict = Boolean(editingArtifact && pointCatalog && editingDraftRevision !== (pointCatalog.draft?.revision ?? null));
   const editorPoints = useMemo(() => pointCatalog?.points.map((point) => ({ ...point, reason: point.reason ? diagnostic(point.reason) : null })), [pointCatalog?.points, diagnostic, locale]);
@@ -268,7 +271,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
   const collapsePoints = guided && !editingArtifact && !pointsNeedAttention;
   const pointsPanel = <CameraNavigationPointsPanel catalog={pointCatalog} loading={pointActions.loading} connectionError={pointActions.connectionError}
     actionError={pointActions.actionError} busy={pointActions.busy} job={pointActions.latestJob} text={text} diagnostic={diagnostic} locale={locale}
-    disabled={!enabled || running || !pointsAvailable} editing={Boolean(editingArtifact)} pendingKind={pointActions.pendingRequest?.kind} pendingStopped={pointActions.pendingRequest?.stopRequested}
+    disabled={!enabled || running || recovering || !pointsAvailable} editing={Boolean(editingArtifact)} pendingKind={pointActions.pendingRequest?.kind} pendingStopped={pointActions.pendingRequest?.stopRequested}
     withinDisclosure={collapsePoints} updateActions={guided ? null : updateActions} onRefresh={() => void pointActions.refreshInventory()} onRecognize={() => void pointActions.recognize()} onStop={() => void pointActions.stop()}
     onResume={() => void pointActions.resume()} onRetryPending={() => void pointActions.retryPending()} />;
   const editorPointInfo = pointsAvailable && !pointsNeedAttention ? <>
@@ -390,6 +393,11 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
         </div>
         {artifact ? <span className="cardMeta">{creationDate(artifact.created_at, locale)}</span> : null}
       </div>
+      {mappingRecovery && plan?.reason === "control_forbidden" ? <p className="sourcePanoramaNotice" role="status">{diagnostic(plan.reason)}</p>
+        : mappingRecovery && <MappingRecovery key={mappingRecovery.jobId} target={mappingRecovery}
+        cameraId={cameraId} sourceId={sourceId} i18n={i18n} onBusy={setRecovering}
+        disabled={!enabled || !data || loading || Boolean(connectionError || busy || running || editingArtifact || pointActions.pendingRequest)
+          || motionBlocked || pointActions.latestJob?.status === "recovery_required"} />}
       {!enabled ? <p className="sourcePanoramaNotice">{text("source_unavailable")}</p> : null}
       {!running && movementCapture && job.status === "interrupted" && job.physical_state === "stopped"
         ? <p role="status" className="sourcePanoramaSuccess">{text("motion_stop_confirmed")}</p> : null}

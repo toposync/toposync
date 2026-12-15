@@ -15,6 +15,10 @@ Consultar os presets na panorâmica é uma leitura. Localizá-los com movimento
 é uma ação separada da captura guiada. Pontos estimados continuam sem
 verificação e podem ser ocultados sem alterar o mapeamento.
 
+Quando uma operação de navegação deixa um retorno pendente, o mapeamento
+encaminha o usuário à panorâmica da fonte. A recuperação usa a referência
+da própria operação e exige confirmação antes de mover a câmera.
+
 Os ensaios locais de `test_camera_pipeline_presets.py` reproduziram a recusa
 de uma receita após ativar um mapa exclusivamente por foto fixa. Com a
 correção, quatro pares aceitos pelo serviço permitem gerar a prévia e salvar

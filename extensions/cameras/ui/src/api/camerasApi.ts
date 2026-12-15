@@ -490,12 +490,6 @@ export async function updateCameraPanorama(cameraId: string, jobId: string, acti
   });
 }
 
-export async function aimCameraPanorama(cameraId: string, elementId: string, world: { x: number; z: number }): Promise<import("../types").CameraPanoramaJob> {
-  return requestPanorama(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/aim`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ element_id: elementId, world }),
-  });
-}
-
 export async function restoreCameraPanorama(cameraId: string, elementId: string, expectedJobId: string, expectedRevision: number): Promise<import("../types").CameraPanoramaJob> {
   return requestPanorama(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/restore`, {
     method: "POST", headers: { "content-type": "application/json" },

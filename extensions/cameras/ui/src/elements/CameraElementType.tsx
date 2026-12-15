@@ -549,7 +549,7 @@ function CameraEditor({
     [cameraOptions, selectedCameraId],
   );
 
-  function openPanoramaSettings(requestedSourceId?: string): void {
+  function openPanoramaSettings(requestedSourceId?: string, recoveryJobId?: string): void {
     if (!selectedCameraId) return;
     const sourceId = requestedSourceId
       || readString(readRecord(props.panorama_mapping).source_id)
@@ -567,6 +567,7 @@ function CameraEditor({
     if (compositionId) {
       parameters.set("return_composition_id", compositionId);
       parameters.set("return_element_id", element.id);
+      if (recoveryJobId) parameters.set("mapping_recovery", recoveryJobId);
     }
     setIsPanoramaMappingOpen(false);
     close();

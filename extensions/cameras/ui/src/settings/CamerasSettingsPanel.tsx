@@ -403,6 +403,7 @@ function CamerasSettingsPanelContent({
       cameraId: parameters.get("camera_id") || "", sourceId: parameters.get("source_id") || "",
       returnCompositionId: parameters.get("return_composition_id") || "",
       returnElementId: parameters.get("return_element_id") || "",
+      recoveryJobId: parameters.get("mapping_recovery") || "",
       returnToolId: parameters.get("return_tool_id") || "",
       page: cameraPage(parameters),
     };
@@ -1964,6 +1965,7 @@ function CamerasSettingsPanelContent({
                   const id = event.target.value;
                   setPanoramaChoices(prev => ({ ...prev, [activeCamera.id]: id }));
                   const params = new URLSearchParams(window.location.search);
+                  params.delete("mapping_recovery");
                   params.set("section", "panorama");
                   params.set("source_id", id);
                   params.set("camera_id", activeCamera.id);
@@ -1982,6 +1984,10 @@ function CamerasSettingsPanelContent({
               cameraName={activeCamera.name || activeCamera.id}
               sourceName={panoramaSource.name || panoramaSource.id}
               enabled={activeCameraPersisted && activeCamera.enabled && !dirty && !saving && validSource(panoramaSource)}
+              mappingRecovery={requestedLocation.recoveryJobId && requestedLocation.returnElementId && requestedLocation.returnCompositionId
+                && requestedLocation.cameraId === activeCamera.id && requestedLocation.sourceId === panoramaSource.id
+                ? { jobId: requestedLocation.recoveryJobId, elementId: requestedLocation.returnElementId, compositionId: requestedLocation.returnCompositionId }
+                : undefined}
               onContinueMapping={requestedLocation.returnCompositionId && requestedLocation.returnElementId
                 ? () => {
                   const { returnElementId, returnCompositionId } = requestedLocation;

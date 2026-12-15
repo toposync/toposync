@@ -276,9 +276,12 @@ Additional WebRTC runtime knobs are available as environment variables for conta
 - `TOPOSYNC_STREAMING_WEBRTC_LOCAL_UDP_ADDRESS`: static ICE UDP bind address, for example `:18762`.
 - `TOPOSYNC_STREAMING_WEBRTC_LOCAL_TCP_ADDRESS`: optional static ICE TCP bind address when UDP is blocked.
 
-## Engine distribution (on-demand download)
+## Engine distribution
 
-This repo does not ship MediaMTX binaries. The backend downloads the correct release asset at runtime when the engine is started.
+Desktop installers and Docker images prepare verified MediaMTX and FFmpeg binaries.
+New profiles with both tools available start the local engine with signed playback.
+Older profiles keep their settings, including explicit opt-outs. Python installations
+can install MediaMTX on demand when the engine is started.
 
 Defaults:
 - Install location: `~/.toposync/runtime/streaming/mediamtx/<version>/<platform>/mediamtx(.exe)`

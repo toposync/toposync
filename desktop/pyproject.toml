@@ -2,7 +2,12 @@
 name = "toposync-desktop"
 version = "0.1.0"
 requires-python = "==3.12.*"
-dependencies = ["toposync==0.11.0", "PySide6-Essentials==6.8.3"]
+dependencies = [
+    "toposync==0.11.0",
+    "toposync-ext-streaming==0.11.0",
+    "imageio-ffmpeg==0.6.0",
+    "PySide6-Essentials==6.8.3",
+]
 
 [project.gui-scripts]
 toposync-desktop = "toposync_desktop.app:main"

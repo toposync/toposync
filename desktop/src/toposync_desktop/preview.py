@@ -4,19 +4,13 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from .identity import CORE, HOST, binaries
+from .identity import CORE, HOST
 
 
 def prepare(root):
     from toposync.runtime.config_store import _default_config
 
-    ffmpeg, engine = binaries()
-    os.environ.update(
-        TOPOSYNC_STREAMING_FFMPEG_PATH=str(ffmpeg),
-        TOPOSYNC_STREAMING_ENGINE_PATH=str(engine),
-        PATH=str(engine.parent) + os.pathsep + os.environ.get("PATH", ""),
-        LITELLM_LOCAL_MODEL_COST_MAP="True",
-    )
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
     data = root / "data"
     stamp = root / "revision"
     previous = stamp.read_text() if stamp.exists() else None
@@ -35,7 +29,7 @@ def prepare(root):
             config = _default_config()
             config.settings.core.setdefault("extension_management", {})[
                 "disabled_extension_ids"
-            ] = ["com.toposync.streaming", "com.toposync.ai"]
+            ] = ["com.toposync.ai"]
             initial = root / "initial.tmp"
             initial.write_text(config.model_dump_json(), encoding="utf8")
             initial.replace(data / "config.json")

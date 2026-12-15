@@ -562,6 +562,15 @@ idna==3.21 \
     #   anyio
     #   httpx
     #   requests
+imageio-ffmpeg==0.6.0 \
+    --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a \
+    --hash=sha256:196faa79366b4a82f95c0f4053191d2013f4714a715780f0ad2a68ff37483cc2 \
+    --hash=sha256:1d47bebd83d2c5fc770720d211855f208af8a596c82d17730aa51e815cdee6dc \
+    --hash=sha256:9d2baaf867088508d4a3458e61eeb30e945c4ad8016025545f66c4b5aaef0a61 \
+    --hash=sha256:b1ae3173414b5fc5f538a726c4e48ea97edc0d2cdc11f103afee655c463fa742 \
+    --hash=sha256:c7e46fcec401dd990405049d2e2f475e2b397779df2519b544b8aab515195282 \
+    --hash=sha256:e2556bed8e005564a9f925bb7afa4002d82770d6b08825078b7697ab88ba1755
+    # via toposync-desktop (desktop/pyproject.toml)
 kiwisolver==1.5.1 \
     --hash=sha256:007a5553dfc4f4e8d184f588a0200e2cd4b63a59cc8796df3c39909e679dc7a0 \
     --hash=sha256:0324cd2567259b7a095f6cf18a52b0ffc6f3de9e69528ff1bc0e7a37bd43ff1a \
@@ -1466,6 +1475,10 @@ toposync-ext-spatial-video==0.11.0 \
     --hash=sha256:064d906f0161a8989598bb65126061ddb39ac6e95b2772f26b809cbd83ce3efa \
     --hash=sha256:fc59b120d6d9b0dbe1f42ec64e6b6b84c3216f9996afa511cecb06e904e7c4fe
     # via toposync
+toposync-ext-streaming==0.11.0 \
+    --hash=sha256:3d6cd5321094a472e144920c58620ba956a88eaa5189e2fd37a969bda3a1ad15 \
+    --hash=sha256:5af28515a9ce72ea1059288f85f47ae68a7e677b908eea6ffbf0c92cd0aef31b
+    # via toposync-desktop (desktop/pyproject.toml)
 toposync-ext-structural==0.11.0 \
     --hash=sha256:e42872aecbd7966fddc318114f2082fee081a61591a88b014e9e482d8eb0fcc3 \
     --hash=sha256:f31f492c4d859f2bdd6e2a9c3893fb03a35b8f16c6ffb14a5455dae258026fad

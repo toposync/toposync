@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from importlib.metadata import version
 from pathlib import Path
 import sys
@@ -30,13 +31,34 @@ def verify(file, expected):
 
 
 def binaries():
-    (ffmpeg,) = list((SITE / "imageio_ffmpeg/binaries").glob("ffmpeg-*"))
+    checksums = BUILD if PREVIEW else json.loads(Path(__file__).with_name("media.json").read_text())
     engine = (
         Path(sys.prefix).parent
         / "media"
         / ("mediamtx.exe" if sys.platform == "win32" else "mediamtx")
     )
     ffmpeg = engine.with_name("ffmpeg" + engine.suffix)
-    verify(ffmpeg, BUILD["ffmpeg"])
-    verify(engine, BUILD["mediamtx"])
+    verify(ffmpeg, checksums["ffmpeg"])
+    verify(engine, checksums["mediamtx"])
     return ffmpeg, engine
+
+
+def configure_media():
+    try:
+        ffmpeg, engine = binaries()
+    except (OSError, ValueError, KeyError, TypeError):
+        # Keep the application usable, without falling back to an unverified
+        # executable or downloading a replacement on startup.
+        unavailable = str(Path(__file__) / "unavailable")
+        os.environ.update(
+            TOPOSYNC_STREAMING_FFMPEG_PATH=unavailable,
+            TOPOSYNC_STREAMING_ENGINE_PATH=unavailable,
+        )
+        print("Media verification failed. Reinstall Toposync Desktop to restore video.", file=sys.stderr)
+        return False
+    os.environ.update(
+        TOPOSYNC_STREAMING_FFMPEG_PATH=str(ffmpeg),
+        TOPOSYNC_STREAMING_ENGINE_PATH=str(engine),
+        PATH=str(engine.parent) + os.pathsep + os.environ.get("PATH", ""),
+    )
+    return True

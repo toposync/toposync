@@ -24,12 +24,14 @@ def test_desktop_installer_icons(tmp_path, platform, preview):
     if platform == "windows":
         (root / "python/python.exe").touch()
     manifest = package / "manifest.json"
+    (root / "media").mkdir()
+    (site / "imageio_ffmpeg/binaries").mkdir(parents=True)
+    (site / "imageio_ffmpeg/binaries/ffmpeg-test").write_bytes(b"verified media tool")
     if preview:
-        (root / "media").mkdir()
-        (site / "imageio_ffmpeg/binaries").mkdir(parents=True)
-        (site / "imageio_ffmpeg/binaries/ffmpeg-test").touch()
         manifest.write_text(json.dumps({"platform": platform, "version": "test", "wheels": {}}))
     subprocess.run([sys.executable, DESKTOP / "install/finish.py", root, tmp_path], check=True)
+    ffmpeg = root / "media" / ("ffmpeg.exe" if platform == "windows" else "ffmpeg")
+    assert ffmpeg.read_bytes() == b"verified media tool"
 
     for name in ("tray-black.svg", "tray-white.svg"):
         assert (package / name).read_bytes() == (

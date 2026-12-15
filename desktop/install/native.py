@@ -1,4 +1,4 @@
-"""Assemble a preview from checked portable wheels and locked native dependencies."""
+"""Assemble checked media binaries and Preview's locked native dependencies."""
 
 import hashlib
 import json
@@ -52,6 +52,11 @@ def media(platform, dest):
         (folder / item).write_bytes(content)
     (folder / binary).chmod(0o755)
     return digest(folder / binary)
+
+
+def media_checksums(platform, dest, site):
+    (ffmpeg,) = (site / "imageio_ffmpeg/binaries").glob("ffmpeg-*")
+    return {"mediamtx": media(platform, dest), "ffmpeg": digest(ffmpeg)}
 
 
 def install(common, platform, target, dest, site):
@@ -108,8 +113,6 @@ def install(common, platform, target, dest, site):
         desktop="0.2.0",
         python=json.loads((HERE / "python.json").read_text())[platform],
         third_party=digest(requirements),
-        mediamtx=media(platform, dest),
+        **media_checksums(platform, dest, site),
     )
-    (ffmpeg,) = list((site / "imageio_ffmpeg/binaries").glob("ffmpeg-*"))
-    manifest["ffmpeg"] = digest(ffmpeg)
     (site / "toposync_desktop/manifest.json").write_text(json.dumps(manifest, indent=2))

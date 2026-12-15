@@ -49,6 +49,11 @@ with Image.open(desktop / "icon.png") as image:
         image.save(desktop / "icon.ico", sizes=sizes)
 shutil.copy(desktop / "icon.ico", root / "icon.ico")
 
+(ffmpeg,) = (site / "imageio_ffmpeg/binaries").glob("ffmpeg-*")
+target = root / "media" / ("ffmpeg.exe" if (root / "python/python.exe").exists() else "ffmpeg")
+shutil.copy(ffmpeg, target)
+target.chmod(0o755)
+
 if manifest.exists():
     import json
     import hashlib
@@ -74,10 +79,6 @@ if manifest.exists():
                     build["assets"][name] = expected
     for file in site.glob("toposync*.dist-info/direct_url.json"):
         file.unlink()
-    (ffmpeg,) = list((site / "imageio_ffmpeg/binaries").glob("ffmpeg-*"))
-    shutil.copy(
-        ffmpeg, root / "media" / ("ffmpeg.exe" if build["platform"] == "windows" else "ffmpeg")
-    )
     for file in desktop.iterdir():
         if file.suffix in assets:
             build["assets"]["toposync_desktop/" + file.name] = hashlib.sha256(

@@ -7,6 +7,9 @@ import tempfile
 import secrets
 
 import httpx
+
+check_binaries = """
+import subprocess
 from toposync_desktop.identity import binaries
 
 ffmpeg, engine = binaries()
@@ -28,6 +31,8 @@ for args in (
     [str(engine), "--version"],
 ):
     subprocess.run(args, check=True, timeout=30)
+"""
+
 with tempfile.TemporaryDirectory() as temporary, httpx.Client(trust_env=False) as browser:
     children = []
     try:
@@ -35,6 +40,7 @@ with tempfile.TemporaryDirectory() as temporary, httpx.Client(trust_env=False) a
             ("stable", sys.argv[1], "127.0.0.1", 39740),
             ("preview", sys.executable, "localhost", 39741),
         ]:
+            subprocess.run([python, "-I", "-B", "-c", check_binaries], check=True, timeout=75)
             root = Path(temporary) / name
             root.mkdir()
             proc = subprocess.Popen(
@@ -54,13 +60,16 @@ with tempfile.TemporaryDirectory() as temporary, httpx.Client(trust_env=False) a
                 json=dict(username=name, display_name=name, password=secrets.token_hex(18)),
             )
             assert response.status_code == 200
+            ids = {item["id"] for item in browser.get(url + "/api/extensions").json()}
+            assert "com.toposync.streaming" in ids and "com.toposync.ai" not in ids, ids
+            settings = browser.get(url + "/api/streams/settings").json()["engine"]
+            assert settings["enabled"] and not settings["expose_to_lan"]
+            assert settings["media_auth"]["mode"] == "signed_proxy"
             if name == "stable":
+                assert "com.toposync.cinematic" not in ids, ids
                 stable = url
-        extensions = browser.get(url + "/api/extensions").json()
-        ids = {item["id"] for item in extensions}
-        assert (
-            len(ids) == 9 and "com.toposync.streaming" not in ids and "com.toposync.ai" not in ids
-        ), ids
+            else:
+                assert len(ids) == 10, ids
         assert browser.get(url + "/api/health", headers={"Origin": stable}).status_code == 403
         assert browser.get(url + "/api/extensions").status_code == 200
         assert browser.get(stable + "/api/extensions").status_code == 200

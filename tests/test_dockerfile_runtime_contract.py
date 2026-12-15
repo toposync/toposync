@@ -34,6 +34,17 @@ def test_runtime_images_bundle_go2rtc_for_mse() -> None:
     assert 'aarch64|arm64) go2rtc_arch="arm64"' in dockerfile
 
 
+@pytest.mark.parametrize("filename", ["Dockerfile", "Dockerfile.registry"])
+def test_runtime_images_prepare_verified_mediamtx_for_both_targets(filename: str) -> None:
+    dockerfile = (ROOT / filename).read_text(encoding="utf-8")
+    installer = dockerfile.split("python - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    compile(installer, filename, "exec")
+    assert "from toposync_ext_streaming.streaming.mediamtx_binary import extract_mediamtx_binary" in installer
+    assert 'shutil.copy(verified, "/go2rtc/mediamtx")' in installer
+    assert dockerfile.count("COPY --from=go2rtc-build /go2rtc/mediamtx /usr/local/bin/mediamtx") == 2
+    assert dockerfile.count("ENV TOPOSYNC_STREAMING_ENGINE_PATH=/usr/local/bin/mediamtx") == 2
+
+
 def test_runtime_cpu_bundles_rfdetr_local_build_toolchain() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime_cpu = dockerfile.split("AS runtime-cpu", 1)[1].split(

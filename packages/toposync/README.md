@@ -13,6 +13,7 @@ This distribution installs:
 - `toposync-ext-vision`
 - `toposync-ext-ptz-attention`
 - `toposync-ext-spatial-video`
+- `toposync-ext-streaming`
 - `onnxruntime`
 
 The official first-party vision runtime in this bundle is ONNX Runtime on CPU by default.
@@ -25,6 +26,6 @@ Alternative first-party bundles:
 - `toposync-vision-cuda` for NVIDIA CUDA environments
 - `toposync-vision-directml` for Windows DirectML environments
 
-Optional first-party add-on bundles:
-
-- `toposync-streaming` for the MediaMTX/FFmpeg streaming stack
+New profiles start the local streaming service when MediaMTX and FFmpeg are available.
+Streaming can be disabled in Settings. Existing profiles keep their settings.
+The `toposync-streaming` bundle also includes the cinematic extension.

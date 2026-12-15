@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 - 2026-12-15
+
+- Improve floor plan and editor responsiveness and recover interrupted 2D loading.
+- Preserve panoramic camera calibration when editing devices and models.
+
 ## 0.16.0 - 2026-12-15
 
 ### Added

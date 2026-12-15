@@ -267,7 +267,7 @@ def _camera_ingest_resolver(request: Request) -> CameraIngestResolver:
 
 def _maybe_auth(request: Request) -> tuple[AuthRuntime, AuthContext] | None:
     auth = getattr(request.app.state, "auth", None)
-    context = getattr(request.state, "auth_context", None)
+    context = getattr(getattr(request, "state", None), "auth_context", None)
     if not isinstance(auth, AuthRuntime):
         return None
     if not isinstance(context, AuthContext):
@@ -664,8 +664,46 @@ def _sign_media_payload(*, secret: str, payload: dict[str, Any]) -> str:
     return f"{payload_b64}.{_b64url_encode(signature)}"
 
 
+def _agent_id(request: Request) -> str | None:
+    return getattr(getattr(getattr(request, "state", None), "auth_context", None), "agent_id", None)
+
+
+def _active_media(connection, payload: dict[str, Any]) -> bool:
+    agent_id = payload.get("agent_id")
+    return not agent_id or (
+        time.time() < payload["exp"] and connection.app.state.auth.store.active_agent(agent_id)
+    )
+
+
+async def _watch_media(websocket: WebSocket, engine_path: str, proxy) -> None:
+    token = websocket.query_params.get("media_token", "")
+    try:
+        payload = _verify_media_token(config_store=_config_store(websocket), token=token)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    if not payload.get("agent_id"):
+        await proxy(websocket, engine_path, payload)
+        return
+    if not _active_media(websocket, payload):
+        await websocket.close(code=1008)
+        return
+    task = asyncio.create_task(proxy(websocket, engine_path, payload))
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait([task], timeout=0.25)
+            if not done and not _active_media(websocket, payload):
+                await websocket.close(code=1008)
+                return
+        await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def _issue_media_token(
     *,
+    agent_id: str | None = None,
     config_store: ConfigStore,
     settings: StreamingExtensionSettings,
     transmission: Transmission,
@@ -688,6 +726,7 @@ def _issue_media_token(
     expires_at = now + ttl_s
     renew_after = max(now, expires_at - min(renew_margin_s, ttl_s - 1.0))
     payload = {
+        **({"agent_id": agent_id} if agent_id else {}),
         "scope": MEDIA_TOKEN_SCOPE,
         "transport": transport,
         "transmission_id": transmission.id,
@@ -705,6 +744,7 @@ def _issue_media_token(
 
 def _issue_hls_media_token(
     *,
+    agent_id: str | None = None,
     config_store: ConfigStore,
     settings: StreamingExtensionSettings,
     transmission: Transmission,
@@ -713,6 +753,7 @@ def _issue_hls_media_token(
     ttl_seconds: float | None = None,
 ) -> tuple[str, float, float]:
     return _issue_media_token(
+        agent_id=agent_id,
         config_store=config_store,
         settings=settings,
         transmission=transmission,
@@ -1693,7 +1734,7 @@ async def _resolve_local_transmission_urls(
         for message in network_contract.warnings
         if not is_webrtc_contract_message(message)
     )
-    signed_hls = settings.engine.media_auth.mode == "signed_proxy"
+    signed_hls = bool(_agent_id(request)) or settings.engine.media_auth.mode == "signed_proxy"
     blocking_errors: list[str] = list(network_contract.blocking_errors)
     if signed_hls:
         blocking_errors = [
@@ -1729,6 +1770,8 @@ async def _resolve_local_transmission_urls(
                 continue
             if output.protocol == "rtsp":
                 continue
+        if _agent_id(request) and output.protocol != "hls":
+            continue
         candidate_protocols.add(output.protocol)
         engine_path = resolve_output_engine_path(transmission, output)
         if output.protocol == "rtsp":
@@ -1741,6 +1784,7 @@ async def _resolve_local_transmission_urls(
             media_auth_type = "none"
             if signed_hls:
                 media_token, url_expires_at_unix, renew_after_unix = _issue_hls_media_token(
+                    agent_id=_agent_id(request),
                     config_store=_config_store(request),
                     settings=settings,
                     transmission=transmission,
@@ -1877,12 +1921,15 @@ async def _resolve_local_transmission_urls(
 
 async def _resolve_remote_transmission_urls(
     *,
+    agent_id: str | None = None,
     config_store: ConfigStore,
     transmission: Transmission,
     output_id: str | None = None,
     quality_profile_id: str | None = None,
     media_token_ttl_seconds: float | None = None,
 ) -> TransmissionUrlsResponse:
+    if agent_id:
+        raise HTTPException(403, "Remote playback requires a kit issued by the media host")
     servers_by_id = await _processing_servers_by_id(config_store)
     host_server_id = normalize_server_id(transmission.host_server_id, fallback="local")
     server = servers_by_id.get(host_server_id)
@@ -2116,6 +2163,7 @@ def _signed_proxy_output_url(
     source_dimensions: tuple[int, int] | None = None,
 ) -> TransmissionOutputUrl:
     token, expires_at_unix, renew_after_unix = _issue_media_token(
+        agent_id=_agent_id(request),
         config_store=_config_store(request),
         settings=settings,
         transmission=transmission,
@@ -2536,6 +2584,7 @@ async def _build_home_assistant_camera_item(
     elif transmission_host != current_server_id:
         try:
             remote_urls = await _resolve_remote_transmission_urls(
+                agent_id=_agent_id(request),
                 config_store=_config_store(request),
                 transmission=transmission,
                 output_id=output_id,
@@ -6781,6 +6830,7 @@ def create_streaming_router() -> APIRouter:
             )
         else:
             urls = await _resolve_remote_transmission_urls(
+                agent_id=_agent_id(request),
                 config_store=config_store,
                 transmission=transmission,
                 quality_profile_id=variant.quality_profile_id,
@@ -7522,14 +7572,15 @@ def create_streaming_router() -> APIRouter:
 
     @router.websocket("/media/mse/{engine_path}/ws")
     async def mse_media_proxy(websocket: WebSocket, engine_path: str) -> None:
+        await _watch_media(websocket, engine_path, _mse_proxy)
+
+    async def _mse_proxy(websocket: WebSocket, engine_path: str, payload: dict) -> None:
         config_store = _config_store(websocket)  # type: ignore[arg-type]
         settings = await _load_settings(config_store)
         normalized_engine_path = normalize_path_slug(engine_path, fallback="")
-        media_token = str(websocket.query_params.get("media_token") or "").strip()
         try:
             if not normalized_engine_path:
                 raise HTTPException(status_code=400, detail="Invalid MSE media path")
-            payload = _verify_media_token(config_store=config_store, token=media_token)
             token_output = _output_for_media_token(
                 settings=settings,
                 engine_path=normalized_engine_path,
@@ -7629,25 +7680,26 @@ def create_streaming_router() -> APIRouter:
                     asyncio.create_task(client_to_upstream()),
                     asyncio.create_task(upstream_to_client()),
                 ]
-                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
-                    task.cancel()
-                for task in done:
-                    with contextlib.suppress(Exception):
-                        task.result()
+                try:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
         except Exception as exc:
             await fail(f"MSE upstream WebSocket failed: {exc}", stream=stream_name)
 
     @router.websocket("/media/jsmpeg/{engine_path}/ws")
     async def jsmpeg_media_proxy(websocket: WebSocket, engine_path: str) -> None:
+        await _watch_media(websocket, engine_path, _jsmpeg_proxy)
+
+    async def _jsmpeg_proxy(websocket: WebSocket, engine_path: str, payload: dict) -> None:
         config_store = _config_store(websocket)  # type: ignore[arg-type]
         settings = await _load_settings(config_store)
         normalized_engine_path = normalize_path_slug(engine_path, fallback="")
-        media_token = str(websocket.query_params.get("media_token") or "").strip()
         try:
             if not normalized_engine_path:
                 raise HTTPException(status_code=400, detail="Invalid JSMpeg media path")
-            payload = _verify_media_token(config_store=config_store, token=media_token)
             token_output = _output_for_media_token(
                 settings=settings,
                 engine_path=normalized_engine_path,
@@ -7714,8 +7766,12 @@ def create_streaming_router() -> APIRouter:
 
         output_for_token: TransmissionOutput | None = None
         media_token = str(request.query_params.get("media_token") or "").strip()
-        if settings.engine.media_auth.mode == "signed_proxy":
+        if settings.engine.media_auth.mode == "signed_proxy" or media_token or _agent_id(request):
             payload = _verify_hls_media_token(config_store=config_store, token=media_token)
+            if not _active_media(request, payload) or (
+                _agent_id(request) and _agent_id(request) != payload.get("agent_id")
+            ):
+                raise HTTPException(status_code=401, detail="media_token_invalid")
             token_output = _hls_output_for_media_token(
                 settings=settings,
                 engine_path=normalized_engine_path,
@@ -7897,6 +7953,7 @@ def create_streaming_router() -> APIRouter:
                 media_token_ttl_seconds=media_token_ttl_seconds,
             )
         return await _resolve_remote_transmission_urls(
+            agent_id=_agent_id(request),
             config_store=config_store,
             transmission=transmission,
             output_id=output_id,
@@ -7947,6 +8004,7 @@ def create_streaming_router() -> APIRouter:
                 runtime_health = None
         else:
             urls = await _resolve_remote_transmission_urls(
+                agent_id=_agent_id(request),
                 config_store=config_store,
                 transmission=transmission,
                 output_id=output_id,
@@ -8087,6 +8145,7 @@ def create_streaming_router() -> APIRouter:
             )
         else:
             urls = await _resolve_remote_transmission_urls(
+                agent_id=_agent_id(request),
                 config_store=config_store,
                 transmission=transmission,
                 output_id=output_id,

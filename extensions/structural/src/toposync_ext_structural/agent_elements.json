@@ -1,0 +1,17 @@
+[
+  {
+    "type": "com.toposync.structural.wall",
+    "instructions": "Use absolute XZ endpoints. Snap adjoining endpoints exactly. Center openings along the segment from a, keeping their widths inside the wall without overlap.",
+    "props": {
+      "width": 0.12,
+      "a": {"x": 0, "z": 0},
+      "b": {"x": 4, "z": 0},
+      "openings": [{"id": "entry", "kind": "door", "center_m": 1.2, "width_m": 0.9}]
+    }
+  },
+  {
+    "type": "com.toposync.structural.area",
+    "instructions": "Use ordered vertices of a simple polygon.",
+    "props": {"vertices": [{"x": 0, "z": 0}, {"x": 4, "z": 0}, {"x": 4, "z": 3}, {"x": 0, "z": 3}]}
+  }
+]

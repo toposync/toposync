@@ -309,3 +309,27 @@ def test_nested_router_preserves_effective_prefix_schema_and_first_match(tmp_pat
         assert client.get(prefix + "one/item", headers=kit).json() == {"name": "item"}
         assert client.get(prefix + "one/hidden", headers=kit).status_code == 403
         assert client.get(prefix + "two/item", headers=kit).status_code == 403
+
+
+def test_official_routes_have_explicit_kit_policy(tmp_path, monkeypatch):
+    from importlib.metadata import entry_points
+
+    extensions = [
+        entry for entry in entry_points(group="toposync.extensions")
+        if entry.module.startswith("toposync_ext_") and
+        (Path(__file__).parents[1] / "extensions" / entry.module.split(".")[0].removeprefix("toposync_ext_")).is_dir()
+    ]
+    with _create_client(tmp_path, monkeypatch, entry_points=extensions) as client:
+        _setup_owner(client)
+        catalog = list(client.app.state.api_catalog.values())
+        missing = [(op.method, op.route.path) for op in catalog if not op.policy]
+        assert missing == []
+        for options in ({"mode": "full"}, {"mode": "operate", "images": True}, {"mode": "read"}):
+            kit = _issue(client, **options)
+            visible = set()
+            offset = 0
+            while offset is not None:
+                page = client.get(f"/api/catalog?limit=100&offset={offset}", headers=_bearer(kit)).json()
+                visible.update(item["id"] for item in page["items"])
+                offset = page["next_offset"]
+            assert visible == {op.identifier for op in catalog if set(op.required) <= set(kit["scopes"])}

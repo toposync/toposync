@@ -1,0 +1,51 @@
+{
+  "action images": [
+    "POST /api/vision/identities/curation",
+    "POST /api/vision/identities/history/{operation_id}/undo",
+    "POST /api/vision/visual-state/capture-frame",
+    "POST /api/vision/visual-state/drafts/{draft_id}/captures",
+    "POST /api/vision/visual-state/preview",
+    "POST /api/vision/visual-state/sensors/{sensor_id}/qualification"
+  ],
+  "admin": [
+    "POST /api/vision/models/builder/cleanup",
+    "POST /api/vision/runtime/probe"
+  ],
+  "read images": [
+    "GET /api/vision/associations/{scope}",
+    "GET /api/vision/history/notifications",
+    "GET /api/vision/identities",
+    "GET /api/vision/identities/history",
+    "GET /api/vision/identities/history-scope",
+    "GET /api/vision/identities/notifications/{notification_id}/group-summary",
+    "GET /api/vision/identities/observations",
+    "GET /api/vision/identities/observations/{observation_id}/context",
+    "GET /api/vision/identities/observations/{observation_id}/image",
+    "GET /api/vision/identities/occurrences/{occurrence_id}",
+    "GET /api/vision/identities/occurrences/{occurrence_id}/summary",
+    "GET /api/vision/identities/recognition-options",
+    "GET /api/vision/identities/retention-preview",
+    "GET /api/vision/identities/{identity_id}/notifications",
+    "GET /api/vision/visual-state/ai-options",
+    "GET /api/vision/visual-state/drafts/{draft_id}",
+    "GET /api/vision/visual-state/drafts/{draft_id}/backup",
+    "GET /api/vision/visual-state/drafts/{draft_id}/references/{reference_id}/image",
+    "GET /api/vision/visual-state/drafts/{draft_id}/suggestions",
+    "GET /api/vision/visual-state/drafts/{draft_id}/suggestions/{suggestion_id}/image",
+    "GET /api/vision/visual-state/models",
+    "GET /api/vision/visual-state/sensors/{sensor_id}/qualification",
+    "GET /api/vision/visual-state/states"
+  ],
+  "write images": [
+    "DELETE /api/vision/identities/{identity_id}",
+    "POST /api/vision/associations/{scope}/corrections",
+    "POST /api/vision/visual-state/backups/restore",
+    "POST /api/vision/visual-state/drafts",
+    "POST /api/vision/visual-state/drafts/{draft_id}/suggestions/{suggestion_id}/review",
+    "PUT /api/vision/identities/preferences/order",
+    "PUT /api/vision/identities/retention",
+    "PUT /api/vision/identities/{identity_id}/favorite",
+    "PUT /api/vision/identities/{identity_id}/portrait",
+    "PUT /api/vision/visual-state/drafts/{draft_id}"
+  ]
+}

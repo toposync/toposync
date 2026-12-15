@@ -52,7 +52,7 @@ remotos nos respectivos servidores e teste a
 
 ## Agentes e API {/* #agent-access */}
 
-Crie um kit de leitura para cada agente ou integração. Assim você pode
+Crie um kit para cada agente ou integração. Assim você pode
 revogar o acesso de um agente sem interromper os demais. Apenas o proprietário
 que entra diretamente no Toposync com a conta local pode gerenciar kits, nos
 modos `enforced` e `hybrid`. No complemento do Home Assistant, use a porta
@@ -71,14 +71,22 @@ rede local. O HTTP transmite o token sem criptografia e só é aceito com
 `localhost`, endereço de loopback ou IP privado. Remova credenciais, caminhos
 de sessão do Home Assistant, parâmetros de consulta e fragmentos do endereço.
 
-A leitura básica vem incluída. Marque uma ou ambas as opções adicionais
-apenas quando a tarefa exigir.
+Escolha o nível de acesso. Kits antigos mantêm as permissões originais.
 
-| Acesso | O que o agente pode consultar |
+| Nível | O que o agente pode fazer |
 | --- | --- |
-| Leitura básica, sempre incluída | Catálogo permitido, estado da API, listas e resumos, incluindo nomes de câmeras quando a extensão estiver disponível. |
-| Fotos de todas as câmeras | Imagens JPEG das câmeras habilitadas. A opção não concede vídeo contínuo ou controle da câmera. |
-| Configurações brutas e credenciais | `GET /api/settings`, incluindo possíveis senhas. As extensões com configuração privada continuam omitidas. |
+| Só leitura | Consultar dados e simular alterações na planta sem salvar. |
+| Ler e agir (padrão) | Também editar, excluir, enviar comandos físicos e ativar fluxos autorizados. |
+| Acesso total | Inclui as duas opções abaixo, administração de usuários, código de fluxos e instalação de extensões. Reserve para agentes de confiança. |
+
+**Mídia de câmeras** libera fotos, miniaturas, recortes, panorâmicas e transmissões.
+**Configurações brutas e credenciais** libera dados como senhas salvas. As opções
+começam desligadas e são independentes. Marcar ambas mantém o nível escolhido.
+Desmarcar uma no acesso total volta para **Ler e agir**.
+
+Para posicionar câmeras e conferir imagens, escolha **Ler e agir** e habilite
+a mídia. O agente pode usar a conexão salva pelo identificador da fonte.
+A gestão dos próprios kits continua exclusiva do proprietário local.
 
 **Para impedir o acesso a imagens, mantenha as duas opções desligadas.** Uma
 senha das configurações brutas pode permitir acesso direto à câmera mesmo

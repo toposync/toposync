@@ -99,6 +99,13 @@ def signed_hls_app(request, tmp_path, monkeypatch):
                     api=18761, rtp=50000, rtcp=50001,
                 ),
             )
+            # The fixture itself serves the playlist. Never start a real engine.
+            engine = client.app.state.streaming_engine_manager
+
+            async def ensure_running(*_args, **_kwargs):
+                return await engine.get_status()
+
+            monkeypatch.setattr(engine, "ensure_running", ensure_running)
             response = client.post("/api/streams/transmissions", json={
                 "name": "Laboratory", "path": "laboratory",
                 "outputs": [{"id": "hls", "protocol": "hls", "enabled": True}],
@@ -269,3 +276,69 @@ def test_signed_hls_ignores_untrusted_forwarded_origin(signed_hls_app):
         assert routes._request_public_base_path(untrusted) == "/mounted"
         assert routes._request_public_scheme(untrusted) == "https"
         assert routes._request_public_netloc(untrusted) == "toposync.test"
+
+
+@pytest.mark.parametrize("signed_hls_app", ["direct"], indirect=True)
+def test_agent_playlist_and_derived_segments_expire_with_kit(signed_hls_app):
+    from test_agent_access import _issue, _bearer
+
+    client, _, _, endpoint, _, _, requested = signed_hls_app
+    kit = _issue(client, mode="operate", images=True)
+    limited = _issue(client, mode="operate")
+    assert client.get(endpoint, headers=_bearer(limited)).status_code == 403
+    response = client.get(endpoint, headers=_bearer(kit))
+    assert response.status_code == 200, response.text
+    url = response.json()["outputs"][0]["url"]
+    assert kit["token"] not in url
+    assert client.get(url, headers=_bearer(limited)).status_code == 403
+    playlist = client.get(url)
+    assert playlist.status_code == 200
+    child = urlsplit(url)._replace(path=urlsplit(url).path.replace("index.m3u8", "video/media.m3u8")).geturl()
+    assert client.get(child).status_code == 200
+    assert client.delete("/api/access/agents/" + kit["id"]).status_code == 200
+    before = len(requested)
+    assert client.get(url).status_code == 401
+    assert client.get(child).status_code == 401
+    assert len(requested) == before
+
+
+@pytest.mark.parametrize("signed_hls_app", ["direct"], indirect=True)
+def test_open_agent_media_socket_is_cancelled_on_revocation(signed_hls_app):
+    import asyncio
+    from types import SimpleNamespace
+    from test_agent_access import _issue, _bearer
+
+    client, _, _, endpoint, _, _, _ = signed_hls_app
+    kit = _issue(client, mode="read", images=True)
+    url = client.get(endpoint, headers=_bearer(kit)).json()["outputs"][0]["url"]
+    store = client.app.state.config_store
+    token = parse_qs(urlsplit(url).query)["media_token"][0]
+    payload = routes._verify_media_token(config_store=store, token=token)
+    assert payload["agent_id"] == kit["id"]
+    payload["transport"] = "mse"
+    signed = routes._sign_media_payload(secret=routes._media_token_secret(store), payload=payload)
+
+    async def scenario():
+        closed = []
+        cancelled = asyncio.Event()
+        started = asyncio.Event()
+
+        async def close(*, code):
+            closed.append(code)
+
+        async def upstream(_websocket, _engine_path, validated):
+            assert validated == payload
+            try:
+                started.set()
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        socket = SimpleNamespace(app=client.app, query_params={"media_token": signed}, close=close)
+        monitor = asyncio.create_task(routes._watch_media(socket, "laboratory", upstream))
+        await asyncio.wait_for(started.wait(), 1)
+        assert client.app.state.auth.store.revoke_agent_token(kit["id"])
+        await asyncio.wait_for(monitor, 1)
+        assert cancelled.is_set() and closed == [1008]
+
+    asyncio.run(scenario())

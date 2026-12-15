@@ -1,0 +1,11 @@
+{
+  "read images sensitive": [
+    "GET /api/cinematic/diagnostics"
+  ],
+  "read images": [
+    "GET /api/cinematic/status"
+  ],
+  "write images sensitive": [
+    "POST /api/cinematic/wizard/create-pipeline"
+  ]
+}

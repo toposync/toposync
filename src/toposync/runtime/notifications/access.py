@@ -46,7 +46,7 @@ def can_read_notification(auth, context, payload: dict[str, Any]) -> bool:
         return False
     try:
         principal = auth.authorize(context=context, action="core:notifications:read")
-        if principal.bypass or principal.role == "owner":
+        if principal.bypass or principal.role == "owner" or context.agent_full:
             return True
         scope = payload.get("access_scope")
         if not isinstance(scope, dict) or scope.get("complete") is not True:

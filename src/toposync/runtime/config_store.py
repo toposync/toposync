@@ -1043,8 +1043,14 @@ class ConfigStore:
             await self._persist_locked(cfg2)
             return copy.deepcopy(cfg2.settings.extensions[extension_id])
 
-    async def set_active_composition(self, composition: Composition) -> Composition:
+    async def set_active_composition(
+        self, composition: Composition, *, expected: Composition | None = None
+    ) -> Composition:
         async with self._writable_config() as cfg:
+            if expected is not None and (
+                cfg.active_composition_id != expected.id or expected not in cfg.compositions
+            ):
+                raise ValueError("composition_revision_conflict")
             compositions: list[Composition] = []
             replaced = False
             for c in cfg.compositions:

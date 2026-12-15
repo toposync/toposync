@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  agentBaseUrl, agentKitFilename, agentReferences, validAgentAddress, type AgentAccess,
+  agentBaseUrl, agentKitFilename, agentReferences, validAgentAddress, type AgentAccess, type AgentMode,
 } from "../../util/agentAccess";
 import { i18n } from "../../util/i18n";
 import { Modal } from "../Modal";
@@ -41,7 +41,7 @@ function RevokeDialog({ agent, createdAt, onClose, onConfirm }: {
       panelClassName="agentDialog" bodyClassName="agentDialogBody">
       <div><strong>{agent.label}</strong> <code className="agentReference">#{agent.id}</code></div>
       <p>{[
-        t("core.ui.access.agents.created", { date: createdAt }), t("core.ui.access.agents.read"),
+        t("core.ui.access.agents.created", { date: createdAt }), t(agent.mode ? `core.ui.access.agents.mode_${agent.mode}` : "core.ui.access.agents.read"),
         agent.images && t("core.ui.access.agents.images"), agent.sensitive && t("core.ui.access.agents.sensitive"),
       ].filter(Boolean).join(" · ")}</p>
       <p>{t(agent.expires_at * 1000 <= Date.now() ? "core.ui.access.agents.remove_expired" : "core.ui.access.agents.impact")}
@@ -59,12 +59,14 @@ function AgentManager({ scope, initialAddress, active }: { scope: string; initia
   const [label, setLabel] = useState("");
   const [address, setAddress] = useState(initialAddress);
   const [days, setDays] = useState("30");
+  const [mode, setMode] = useState<AgentMode>("operate");
   const [images, setImages] = useState(false);
   const [sensitive, setSensitive] = useState(false);
   const [validate, setValidate] = useState(false);
   const [selected, setSelected] = useState<AgentAccess | null>(null);
   const state = useAgentRecovery(scope, active, () => {
     setLabel("");
+    setMode("operate");
     setImages(false);
     setSensitive(false);
     setValidate(false);
@@ -99,7 +101,7 @@ function AgentManager({ scope, initialAddress, active }: { scope: string; initia
       document.getElementById("agent-" + invalid)?.focus();
       return;
     }
-    void state.issue({ label: label.trim(), base_url: address.trim(), ttl_days: Number(days), images, sensitive });
+    void state.issue({ label: label.trim(), base_url: address.trim(), ttl_days: Number(days), mode, images, sensitive });
   }
 
   const check = (
@@ -149,17 +151,29 @@ function AgentManager({ scope, initialAddress, active }: { scope: string; initia
           <div className="agentDivider">
             <fieldset className="agentPermissions">
               <legend>{t("core.ui.access.agents.permissions")}</legend>
-              <div className="agentChoice">
-                <i className="fa-solid fa-circle-check" aria-hidden="true" />
-                <span>{t("core.ui.access.agents.read")}<small>{t("core.ui.access.agents.read_included")}</small></span>
+              <div className="field">
+                <select className="input" id="agent-mode" value={mode} aria-label={t("core.ui.access.agents.permissions")}
+                  aria-describedby="agentModeHint" onChange={event => {
+                    const next = event.target.value as AgentMode;
+                    if (next === "full") { setImages(true); setSensitive(true); }
+                    setMode(next);
+                  }}>
+                  <option value="read">{t("core.ui.access.agents.mode_read")}</option>
+                  <option value="operate">{t("core.ui.access.agents.mode_operate")}</option>
+                  <option value="full">{t("core.ui.access.agents.mode_full")}</option>
+                </select>
+                <small id="agentModeHint" className={mode === "full" ? "agentWarning" : ""}>
+                  {t(mode === "read" ? "core.ui.access.agents.read_included" : mode === "operate"
+                    ? "core.ui.access.agents.operate_hint" : "core.ui.access.agents.full_hint")}
+                </small>
               </div>
               <label className="agentChoice">
-                <input type="checkbox" checked={images} onChange={event => setImages(event.target.checked)}
+                <input type="checkbox" checked={images} onChange={event => { if (mode === "full") setMode("operate"); setImages(event.target.checked); }}
                   aria-label={t("core.ui.access.agents.images")} aria-describedby="agentImagesHint" />
                 <span>{t("core.ui.access.agents.images")}<small id="agentImagesHint">{t("core.ui.access.agents.images_hint")}</small></span>
               </label>
               <label className="agentChoice">
-                <input type="checkbox" checked={sensitive} onChange={event => setSensitive(event.target.checked)}
+                <input type="checkbox" checked={sensitive} onChange={event => { if (mode === "full") setMode("operate"); setSensitive(event.target.checked); }}
                   aria-label={t("core.ui.access.agents.sensitive")} aria-describedby="agentSensitiveHint" />
                 <span>{t("core.ui.access.agents.sensitive")}<small id="agentSensitiveHint">{t("core.ui.access.agents.sensitive_hint")}</small></span>
               </label>
@@ -233,7 +247,7 @@ function AgentManager({ scope, initialAddress, active }: { scope: string; initia
               <div className="agentDetails">
                 <div className="agentIdentity"><h3>{agent.label}</h3><code className="agentReference">{ref}</code></div>
                 <div className="agentScopes">
-                  <span>{t("core.ui.access.agents.read")}</span>
+                  <span>{t(agent.mode ? `core.ui.access.agents.mode_${agent.mode}` : "core.ui.access.agents.read")}</span>
                   {agent.images && <span><i className="fa-solid fa-camera" aria-hidden="true" /> {t("core.ui.access.agents.photos")}</span>}
                   {agent.sensitive && <span className="agentWarning"><i className="fa-solid fa-key" aria-hidden="true" /> {t("core.ui.access.agents.credentials")}</span>}
                 </div>

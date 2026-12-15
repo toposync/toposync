@@ -234,3 +234,58 @@ def test_agent_discovers_camera_from_download_over_http(
         assert _run_executor(directory, response.content) == {"catalog": 401}
         for path in ("/api/cameras/summary", photo, AGENTS):
             assert client.get(path).status_code == 401
+
+
+@pytest.mark.integration
+def test_v2_source_freshness_and_live_revocation(camera_server):
+    owner, hub, base = camera_server
+    kit = owner.post(AGENTS, json={
+        "label": "Observer", "base_url": base, "mode": "operate", "images": True,
+    }).json()
+    hub.grabber = _PublishingFakeGrabber(initial_frame_ts=time.time() - 1)
+    with httpx.Client(base_url=base, headers=_bearer(kit), trust_env=False, timeout=4) as agent:
+        operations = agent.get("/api/catalog", params={"q": "snapshot"}).json()["items"]
+        snapshot = next(item for item in operations if item["path"].endswith("/{camera_id}/snapshot"))
+        photo = agent.get(snapshot["path"].format(camera_id="front%20door"), params={
+            "source_id": "video #1", "fresh": "true", "freshness": "physical",
+        })
+        assert photo.status_code == 200
+        assert photo.headers["X-Toposync-Snapshot-Freshness"] == "verified"
+        assert Image.open(BytesIO(photo.content)).size == (12, 8)
+        with agent.stream("GET", "/api/notifications/stream") as stream:
+            assert stream.status_code == 200
+            iterator = stream.iter_lines()
+            assert next(iterator).startswith("retry:")
+            start = time.monotonic()
+            assert owner.delete(f"{AGENTS}/{kit['id']}").status_code == 200
+            assert all('"notification"' not in line for line in iterator)
+            assert time.monotonic() - start < 2
+
+
+def test_camera_recipe_with_saved_source_and_no_raw_settings(tmp_path, monkeypatch):
+    from test_agent_access import _issue
+    from test_camera_pipeline_presets import _create_client as recipe_client, _configure_camera
+
+    client = recipe_client(tmp_path, monkeypatch)
+    monkeypatch.setenv("TOPOSYNC_AUTH_MODE", "enforced")
+    with client:
+        _setup_owner(client)
+        client.portal.call(client.app.state.pipelines_orchestrator.stop)
+        _configure_camera(client)
+        headers = _bearer(_issue(client, mode="operate", images=True))
+        cameras = client.get("/api/cameras/summary", headers=headers)
+        assert cameras.status_code == 200 and "example.local" not in cameras.text
+        source = cameras.json()["cameras"][0]["sources"][0]
+        assert source["role"] == "main"
+        path = "/api/cameras/cameras/cam1/pipelines"
+        recipe = {"preset": "people_simple", "source_id": source["id"]}
+        preview = client.post(path + "/presets/preview", json=recipe, headers=headers)
+        assert preview.status_code == 200, preview.text
+        assert "example.local" not in preview.text
+        created = client.post(path + "/presets", json=recipe, headers=headers)
+        assert created.status_code == 200, created.text
+        name = created.json()["pipeline_name"]
+        summary = client.get(path, headers=headers).json()["pipelines"][0]
+        assert summary["name"] == name and not summary["enabled"]
+        assert summary["source_ids"] == [source["id"]]
+        assert client.get("/api/settings", headers=headers).status_code == 403

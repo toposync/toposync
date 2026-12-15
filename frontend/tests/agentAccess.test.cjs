@@ -107,7 +107,8 @@ test("only owners get the agent panel, with two optional permissions initially o
   const direct = panel("enforced");
   assert.match(direct, /value="30"/);
   assert.match(direct, /value="https:\/\/home.test\/toposync"/);
-  assert.match(direct, /agents\.read_included/);
+  assert.match(direct, /agents\.operate_hint/);
+  assert.match(direct, /value="operate" selected/);
   assert.equal(direct.match(/type="checkbox"/g).length, 2);
   assert.doesNotMatch(direct, /checked=/);
   for (const mode of ["bypass", "ingress"]) {

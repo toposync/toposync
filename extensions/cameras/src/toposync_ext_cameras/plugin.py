@@ -376,11 +376,19 @@ class CameraSourceHealthResponse(BaseModel):
     sources: list[CameraSourceHealthItem] = Field(default_factory=list)
 
 
+class VideoSourceSummary(BaseModel):
+    id: str
+    view_id: str
+    role: str
+    is_default: bool
+
+
 class CameraSummary(BaseModel):
     id: str
     name: str
     enabled: bool
     video_source_ids: list[str]
+    sources: list[VideoSourceSummary] | None = None
 
 
 class CamerasSummaryResponse(BaseModel):
@@ -4001,7 +4009,13 @@ class CamerasExtension(BaseExtension):
                 }
             )
 
-        @app.post("/api/cameras/cameras/{camera_id}/sources/{source_id}/capture-observation")
+        @app.post(
+            "/api/cameras/cameras/{camera_id}/sources/{source_id}/capture-observation",
+            openapi_extra={
+                "x-toposync-example": {"duration_s": 2},
+                "x-toposync-verify": "Check fresh frames from this source. For a still use snapshot with source_id, fresh=true and freshness=physical.",
+            },
+        )
         async def camera_capture_observation(
             request: Request,
             camera_id: str,
@@ -4072,6 +4086,7 @@ class CamerasExtension(BaseExtension):
 
         @app.get(
             "/api/cameras/summary",
+            response_model_exclude_none=True,
             openapi_extra={"x-toposync-agent": "read"},
             summary="List accessible cameras and enabled video source IDs",
             description=(
@@ -4086,14 +4101,19 @@ class CamerasExtension(BaseExtension):
                         id=device["id"],
                         name=device["name"],
                         enabled=device["enabled"],
-                        video_source_ids=[
-                            source["id"]
-                            for source in iter_camera_sources(
-                                device, kind="video", enabled_only=True
+                        video_source_ids=[source["id"] for source in sources],
+                        sources=[
+                            VideoSourceSummary(
+                                id=source["id"],
+                                view_id=str(source.get("view_id") or ""),
+                                role=str(source.get("role") or ""),
+                                is_default=bool(source.get("is_default")),
                             )
-                        ],
+                            for source in sources
+                        ] if getattr(getattr(request.state, "auth_context", None), "agent_scopes", None) else None,
                     )
                     for device in await _readable_camera_devices(request)
+                    for sources in [list(iter_camera_sources(device, kind="video", enabled_only=True))]
                 ]
             )
 
@@ -5368,6 +5388,20 @@ class CamerasExtension(BaseExtension):
         )
         register_extension_shutdown_callback(app, panorama_service.shutdown)
 
+        def affected_mappings(before, after):
+            elements = {element.id: element for element in after.elements}
+            binding = panorama_service._composition_binding
+            return [
+                element.id for element in before.elements
+                if element.props.get("panorama_mapping") and (
+                    element.id not in elements or
+                    binding(before, element) != binding(after, elements[element.id])
+                )
+            ]
+
+        if hasattr(app.state, "composition_preview_checks"):
+            app.state.composition_preview_checks["camera_mappings"] = affected_mappings
+
         def _source_panorama_camera_factory(
             *,
             services: Any,
@@ -6581,7 +6615,13 @@ class CamerasExtension(BaseExtension):
 
             return pipeline
 
-        @app.post("/api/cameras/cameras/{camera_id}/pipelines/presets/preview")
+        @app.post(
+            "/api/cameras/cameras/{camera_id}/pipelines/presets/preview",
+            openapi_extra={
+                "x-toposync-example": {"preset": "people_simple", "source_id": "<video_source_id>"},
+                "x-toposync-verify": "Check the selected source and lens against GET /api/cameras/summary. Preview does not activate a pipeline.",
+            },
+        )
         async def preview_camera_pipeline_from_preset(
             request: Request, camera_id: str, body: CameraPipelinePresetRequest,
         ) -> dict[str, Any]:
@@ -6653,6 +6693,10 @@ class CamerasExtension(BaseExtension):
         @app.post(
             "/api/cameras/cameras/{camera_id}/pipelines/presets",
             response_model=CameraPipelinePresetResponse,
+            openapi_extra={
+                "x-toposync-example": {"preset": "people_simple", "source_id": "<video_source_id>"},
+                "x-toposync-verify": "Creation saves a disabled pipeline. PATCH /api/pipelines/{pipeline_name}/enabled, check advancing stats, then confirm evidence in /api/activity or /api/notifications.",
+            },
         )
         async def create_camera_pipeline_from_preset(
             request: Request, camera_id: str, body: CameraPipelinePresetRequest,

@@ -1,0 +1,11 @@
+[
+  {
+    "type": "com.toposync.models.gltf",
+    "instructions": "Use the uploaded directory and GLB filename. Supply the unscaled bounds and center. Scale uniformly from 0.001 to 1000. Position the base using min_y.",
+    "props": {
+      "dir": "<directory>", "model": "model.glb", "preview": "preview.png",
+      "size": {"x": 1, "y": 1, "z": 1}, "center": {"x": 0, "y": 0.5, "z": 0},
+      "min_y": 0, "scale": 1, "animation_enabled": false
+    }
+  }
+]

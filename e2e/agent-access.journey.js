@@ -67,6 +67,8 @@ async function openPanel(page, server, locale = "pt-BR", theme = "topo-night") {
     data: { username: "owner", display_name: "Owner", password: randomUUID(), device_label: "Browser" },
   });
   expect(setup.status()).toBe(200);
+  const space = await page.request.post(server + "/api/compositions", { data: { name: "Laboratory" } });
+  expect(space.status()).toBe(200);
   await page.addInitScript(({ locale, theme }) => {
     localStorage.setItem("toposync.locale", locale);
     localStorage.setItem("toposync.theme", theme);
@@ -111,17 +113,20 @@ test("download, discovery, least privilege and independent revocation for duplic
   await page.getByRole("button", { name: "Usuários", exact: true }).click();
   await agentTab(page).click();
   await expect(page.locator("#agent-label")).toHaveValue("Codex");
+  const mode = page.locator("#agent-mode");
+  await expect(mode).toHaveValue("operate");
+  await mode.selectOption("read");
   const basic = await issue(page, "Codex");
   await checkboxes.first().check();
   const photos = await issue(page, "Codex");
   await expect(rows(page)).toHaveCount(2);
-  expect(photos.scopes).toEqual(["read", "images"]);
+  expect(photos.scopes).toEqual(["read", "operate", "images"]);
   expect(basic.scopes).toEqual(["read"]);
   expect(basic.base_url).toBe(server);
   expect(basic.catalog_url).toBe(server + "/api/catalog");
   const read = (kit, url) => fetch(url, { redirect: "error", headers: { Authorization: "Bearer " + kit.token } });
   expect((await fetch(basic.catalog_url)).status).toBe(401);
-  const catalog = await (await read(basic, basic.catalog_url)).json();
+  const catalog = await (await read(basic, basic.catalog_url + "?q=compositions")).json();
   expect(catalog.items.every(item => item.access === "read")).toBe(true);
   const operation = catalog.items.find(item => item.path === "/api/compositions");
   const detail = await (await read(basic, server + operation.detail_path)).json();
@@ -330,7 +335,7 @@ test("form validation, extended access, localization and responsive list", async
   await expect(page.locator(".agentPermissions [role=alert]")).toBeVisible();
   await address.fill(server);
   const elevated = await issue(page, "A".repeat(80));
-  expect(elevated.scopes).toEqual(["read", "images", "sensitive"]);
+  expect(elevated.scopes).toEqual(["read", "operate", "images", "sensitive"]);
   await expect(options.first()).not.toBeChecked();
   await expect(options.last()).not.toBeChecked();
   await rows(page).first().locator(".agentRevoke").click();
@@ -338,4 +343,80 @@ test("form validation, extended access, localization and responsive list", async
   expect(await dialog(page).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await capture(page, "confirmacao");
   await page.keyboard.press("Escape");
+});
+
+test("a downloaded kit previews both views without owner cookies and saves exactly once", async ({ page, server, browser }) => {
+  await openPanel(page, server);
+  const mode = page.locator("#agent-mode");
+  await mode.selectOption("full");
+  const options = page.locator(".agentLayout").getByRole("checkbox");
+  await expect(options.first()).toBeChecked();
+  await expect(options.last()).toBeChecked();
+  await options.last().uncheck();
+  await expect(mode).toHaveValue("operate");
+  await options.first().uncheck();
+  const kit = await issue(page, "Planta");
+  expect(kit.scopes).toEqual(["read", "operate"]);
+  const headers = { Authorization: "Bearer " + kit.token };
+  const get = path => fetch(kit.base_url + path, { headers, redirect: "error" });
+  const catalog = await (await fetch(kit.catalog_url + "?q=planta", { headers, redirect: "error" })).json();
+  const operation = (method, path) => catalog.items.find(item => item.method === method && item.path === path);
+  const source = operation("GET", "/api/composition");
+  const preview = operation("POST", "/api/compositions/preview");
+  const save = operation("PUT", source.path);
+  const read = await get(source.path);
+  const revision = read.headers.get("etag");
+  const candidate = await read.json();
+  const detail = await (await get(preview.detail_path)).json();
+  const wall = detail.geometry.elements["com.toposync.structural"].find(template => template.type.endsWith(".wall"));
+  const corners = [{ x: 0, z: 0 }, { x: 5, z: 0 }, { x: 5, z: 3 }, { x: 0, z: 3 }];
+  corners.forEach((a, index) => candidate.elements.push({
+    id: "wall-" + index, type: wall.type, name: "Wall " + index,
+    props: { ...wall.props, a, b: corners[(index + 1) % corners.length], openings: index ? [] : wall.props.openings },
+  }));
+  const send = (item, payload) => fetch(kit.base_url + item.path, {
+    method: item.method, redirect: "error", body: JSON.stringify(payload),
+    headers: { ...headers, "Content-Type": "application/json", "If-Match": revision },
+  });
+  async function renderView(view, composition, version, captureName) {
+    const result = await send(preview, { revision: version, composition, view });
+    expect(result.status).toBe(200);
+    const { measurements, render } = await result.json();
+    expect(measurements["wall-0"].length_m).toBe(5);
+    expect(measurements["wall-1"].length_m).toBe(3);
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+      const client = await context.newPage();
+      await client.route("**/*", async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== new URL(kit.base_url).origin || request.method() !== "GET") return route.abort();
+        if (url.pathname === "/api/extensions" || url.pathname.startsWith("/extensions/")) {
+          return route.fulfill({ response: await route.fetch({ headers, maxRedirects: 0 }) });
+        }
+        if (url.pathname.startsWith("/api/")) return route.abort();
+        return route.continue();
+      });
+      await client.addInitScript(data => { window.toposyncPreview = data; }, render);
+      await client.goto(kit.base_url + render.page);
+      await expect(client.locator('[data-preview="' + view + '"]')).toHaveAttribute("data-missing-types", "");
+      await expect(client.locator(view === "2d" ? "svg" : "canvas").first()).toBeVisible();
+      await client.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await capture(client, captureName);
+      expect(await context.cookies()).toEqual([]);
+      return render.composition;
+    } finally {
+      await context.close();
+    }
+  }
+  await renderView("2d", candidate, revision, "composition-2d");
+  const projected = await renderView("3d", candidate, revision, "composition-3d");
+  expect((await get(source.path)).headers.get("etag")).toBe(revision);
+  expect((await send(save, candidate)).status).toBe(200);
+  expect((await send(save, candidate)).status).toBe(409);
+  const saved = await get(source.path);
+  const reopened = await renderView("3d", await saved.json(), saved.headers.get("etag"), "composition-saved");
+  expect(reopened.elements).toEqual(projected.elements);
+  await confirmRemoval(page, rows(page).getByRole("button"));
+  expect((await get(source.path)).status).toBe(401);
 });

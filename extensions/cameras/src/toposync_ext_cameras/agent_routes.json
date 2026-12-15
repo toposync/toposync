@@ -1,0 +1,113 @@
+{
+  "action images sensitive": [
+    "POST /api/cameras/rtsp/snapshot"
+  ],
+  "action images": [
+    "PATCH /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/crop",
+    "POST /api/cameras/audio/analyze",
+    "POST /api/cameras/cameras/{camera_id}/panorama",
+    "POST /api/cameras/cameras/{camera_id}/panorama/aim",
+    "POST /api/cameras/cameras/{camera_id}/panorama/restore",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/cancel",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/capture",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/check",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/qualify-attention",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/return-framing",
+    "POST /api/cameras/cameras/{camera_id}/pipelines/presets",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/capture-observation",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/jobs",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/apply",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/jobs",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/jobs/stop-request",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/jobs/{job_id}/resume",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/jobs/{job_id}/stop",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/prepare",
+    "POST /api/cameras/live-panorama/sessions",
+    "POST /api/cameras/live-panorama/sessions/{identifier}/intent",
+    "POST /api/cameras/live-panorama/sessions/{identifier}/observe",
+    "POST /api/cameras/live-panorama/sessions/{identifier}/stop",
+    "POST /api/cameras/panorama-jobs/{job_id}/cleanup",
+    "POST /api/cameras/panorama-jobs/{job_id}/reconstruct",
+    "POST /api/cameras/panorama-jobs/{job_id}/resume",
+    "POST /api/cameras/panorama-jobs/{job_id}/return",
+    "POST /api/cameras/panorama-jobs/{job_id}/save-initial",
+    "POST /api/cameras/panorama-jobs/{job_id}/stop",
+    "POST /api/cameras/passage-profile/review/test",
+    "POST /api/cameras/passage-profile/review/test/finish"
+  ],
+  "action sensitive images": [
+    "POST /api/cameras/onvif/inspect",
+    "POST /api/cameras/onvif/stream-uri"
+  ],
+  "action sensitive": [
+    "POST /api/cameras/onvif/discover",
+    "POST /api/cameras/rtsp/probe"
+  ],
+  "action": [
+    "POST /api/cameras/cameras/{camera_id}/ptz/absolute-move",
+    "POST /api/cameras/cameras/{camera_id}/ptz/goto-preset",
+    "POST /api/cameras/cameras/{camera_id}/ptz/move",
+    "POST /api/cameras/cameras/{camera_id}/ptz/stop",
+    "POST /api/cameras/cameras/{camera_id}/rtsp/probe"
+  ],
+  "read images": [
+    "GET /api/cameras/cameras/{camera_id}/pipelines",
+    "GET /api/cameras/audio/clips/{clip_id}",
+    "GET /api/cameras/cameras/{camera_id}/panorama",
+    "GET /api/cameras/cameras/{camera_id}/panorama/{job_id}",
+    "GET /api/cameras/cameras/{camera_id}/panorama/{job_id}/images/{filename}",
+    "GET /api/cameras/cameras/{camera_id}/snapshot",
+    "GET /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama",
+    "GET /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points",
+    "GET /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/jobs/{job_id}",
+    "GET /api/cameras/cameras/{camera_id}/sources/{source_id}/visual-region-reference",
+    "GET /api/cameras/live-panorama",
+    "GET /api/cameras/live-panorama/sessions/{identifier}",
+    "GET /api/cameras/live-panorama/sessions/{identifier}/points",
+    "GET /api/cameras/panorama-artifacts/{artifact_id}",
+    "GET /api/cameras/panorama-artifacts/{artifact_id}/files/{file_id}",
+    "GET /api/cameras/panorama-jobs/{job_id}",
+    "GET /api/cameras/panorama-jobs/{job_id}/preview",
+    "GET /api/cameras/passage-profile",
+    "GET /api/cameras/passage-profile/review",
+    "POST /api/cameras/areas/preview",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/preview",
+    "POST /api/cameras/cameras/{camera_id}/pipelines/presets/preview",
+    "POST /api/cameras/visual-regions/preview"
+  ],
+  "read sensitive": [
+    "GET /api/cameras/index"
+  ],
+  "read": [
+    "GET /api/cameras/cameras/{camera_id}/contexts",
+    "GET /api/cameras/cameras/{camera_id}/onvif/capabilities",
+    "GET /api/cameras/cameras/{camera_id}/onvif/events",
+    "GET /api/cameras/cameras/{camera_id}/onvif/observation",
+    "GET /api/cameras/cameras/{camera_id}/ptz/control-status",
+    "GET /api/cameras/cameras/{camera_id}/ptz/presets",
+    "GET /api/cameras/cameras/{camera_id}/ptz/status",
+    "GET /api/cameras/compositions/{composition_id}/observation-revision",
+    "GET /api/cameras/passage-barriers",
+    "GET /api/cameras/runtime/source-health",
+    "GET /api/cameras/summary",
+    "POST /api/cameras/projection/map",
+    "POST /api/cameras/projection/propagate",
+    "POST /api/cameras/projection/solve"
+  ],
+  "write images": [
+    "DELETE /api/cameras/audio/clips/{clip_id}",
+    "DELETE /api/cameras/cameras/{camera_id}/panorama/{job_id}",
+    "DELETE /api/cameras/live-panorama/sessions/{identifier}",
+    "DELETE /api/cameras/passage-profile",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/activate",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/check-result",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/finalize",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points/delete",
+    "PUT /api/cameras/cameras/{camera_id}/panorama/{job_id}/points",
+    "PUT /api/cameras/cameras/{camera_id}/sources/{source_id}/panorama/points"
+  ],
+  "write": [
+    "DELETE /api/cameras/cameras/{camera_id}/ptz/presets/{preset_token}",
+    "POST /api/cameras/cameras/{camera_id}/ptz/presets"
+  ]
+}

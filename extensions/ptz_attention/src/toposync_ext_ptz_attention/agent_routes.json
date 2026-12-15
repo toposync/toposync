@@ -1,0 +1,26 @@
+{
+  "action": [
+    "POST /api/ptz-attention/pause",
+    "POST /api/ptz-attention/resume",
+    "POST /api/ptz-attention/return-home"
+  ],
+  "read images": [
+    "GET /api/ptz-attention/decisions",
+    "GET /api/ptz-attention/stream"
+  ],
+  "read": [
+    "GET /api/ptz-attention/cameras/{camera_id}/suspension",
+    "GET /api/ptz-attention/catalog",
+    "GET /api/ptz-attention/profiles",
+    "GET /api/ptz-attention/profiles/{profile_id}",
+    "GET /api/ptz-attention/status",
+    "POST /api/ptz-attention/profiles/validate",
+    "POST /api/ptz-attention/profiles/{profile_id}/validate"
+  ],
+  "write": [
+    "DELETE /api/ptz-attention/profiles/{profile_id}",
+    "POST /api/ptz-attention/cameras/{camera_id}/suspension",
+    "POST /api/ptz-attention/profiles",
+    "PUT /api/ptz-attention/profiles/{profile_id}"
+  ]
+}

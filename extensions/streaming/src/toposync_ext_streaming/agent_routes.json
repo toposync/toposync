@@ -1,0 +1,92 @@
+{
+  "action images sensitive": [
+    "POST /api/streams/camera-live-views/generate",
+    "POST /api/streams/reconcile",
+    "POST /api/streams/runtime/camera-ingest/auth/reveal",
+    "POST /api/streams/transmissions/{transmission_id}/quality-profiles/apply",
+    "POST /api/streams/transmissions/{transmission_id}/webrtc/companion/apply"
+  ],
+  "action images": [
+    "POST /api/streams/runtime/playback-events",
+    "POST /api/streams/transmissions/{transmission_id}/demand/heartbeat",
+    "POST /api/streams/transmissions/{transmission_id}/demand/prime"
+  ],
+  "action": [
+    "POST /api/streams/transmissions/{transmission_id}/camera/goto-preset",
+    "POST /api/streams/transmissions/{transmission_id}/camera/move",
+    "POST /api/streams/transmissions/{transmission_id}/camera/stop"
+  ],
+  "admin": [
+    "PATCH /api/streams/settings",
+    "POST /api/streams/engine/apply",
+    "POST /api/streams/engine/download",
+    "POST /api/streams/engine/reclaim",
+    "POST /api/streams/engine/restart",
+    "POST /api/streams/engine/start",
+    "POST /api/streams/engine/stop",
+    "POST /api/streams/mse/download",
+    "POST /api/streams/mse/restart",
+    "POST /api/streams/mse/start",
+    "POST /api/streams/mse/stop",
+    "POST /api/streams/runtime/camera-ingest/auth/rotate",
+    "POST /api/streams/runtime/encoders/quarantine/clear",
+    "POST /api/streams/transmissions",
+    "POST /api/streams/transmissions/{transmission_id}/webrtc/offer",
+    "POST /api/streams/wizard/create-pipeline",
+    "PUT /api/streams/transmissions/{transmission_id}"
+  ],
+  "internal": [
+    "GET /api/streams/distributed/settings/{server_id}",
+    "GET /api/streams/internal/transmissions/{transmission_id}/urls",
+    "POST /api/streams/internal/camera-ingest/resolve"
+  ],
+  "read images sensitive": [
+    "GET /api/streams/home-assistant/cameras",
+    "GET /api/streams/publications",
+    "GET /api/streams/runtime/diagnostic-snapshot",
+    "GET /api/streams/runtime/diagnostics",
+    "GET /api/streams/runtime/outputs",
+    "GET /api/streams/runtime/pipelines",
+    "GET /api/streams/settings",
+    "GET /api/streams/transmissions"
+  ],
+  "read images": [
+    "GET /api/streams/camera-live-views",
+    "GET /api/streams/camera-live-views/{live_view_id}/playback",
+    "GET /api/streams/inspection/{token}/{node_id}/frame",
+    "GET /api/streams/live-views",
+    "GET /api/streams/live-views/{live_view_id}/playback",
+    "GET /api/streams/media/hls/{engine_path}/{file_path:path}",
+    "GET /api/streams/transmissions/{transmission_id}/demand",
+    "GET /api/streams/transmissions/{transmission_id}/hls/probe",
+    "GET /api/streams/transmissions/{transmission_id}/playback-plan",
+    "GET /api/streams/transmissions/{transmission_id}/still.jpg",
+    "GET /api/streams/transmissions/{transmission_id}/urls",
+    "WEBSOCKET /api/streams/media/jsmpeg/{engine_path}/ws",
+    "WEBSOCKET /api/streams/media/mse/{engine_path}/ws"
+  ],
+  "read sensitive": [
+    "GET /api/streams/engine/status",
+    "GET /api/streams/jsmpeg/status",
+    "GET /api/streams/mse/status",
+    "GET /api/streams/runtime/camera-ingest/auth",
+    "GET /api/streams/runtime/observability"
+  ],
+  "read": [
+    "GET /api/streams/engine/readiness",
+    "GET /api/streams/health",
+    "GET /api/streams/quality-profiles",
+    "GET /api/streams/runtime/encoders",
+    "GET /api/streams/runtime/health",
+    "GET /api/streams/transmissions/{transmission_id}/camera/presets",
+    "GET /api/streams/transmissions/{transmission_id}/camera/status"
+  ],
+  "write images sensitive": [
+    "DELETE /api/streams/camera-live-views/{live_view_id}",
+    "DELETE /api/streams/live-views/{live_view_id}",
+    "DELETE /api/streams/transmissions/{transmission_id}",
+    "PUT /api/streams/camera-live-views/{live_view_id}",
+    "PUT /api/streams/live-views/{live_view_id}",
+    "PUT /api/streams/publications/camera-sources/{camera_id}/{source_id}"
+  ]
+}

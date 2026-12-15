@@ -379,8 +379,10 @@ def _check_agent_access(base_url: str, *, streaming_and_ai: bool) -> None:
     )
     agent = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects())
 
-    def request(client, path, *, method="GET", body=None, token=None, expected=200):
+    def request(client, path, *, method="GET", body=None, token=None, expected=200, revision=None):
         headers = {"Content-Type": "application/json"}
+        if revision:
+            headers["If-Match"] = revision
         if token:
             headers["Authorization"] = f"Bearer {token}"
         http_request = urllib.request.Request(
@@ -454,7 +456,8 @@ def _check_agent_access(base_url: str, *, streaming_and_ai: bool) -> None:
             ("com.toposync.streaming", "/api/streams/health"),
             ("com.toposync.ai", "/api/ai/catalog"),
         ):
-            if extension != "com.toposync.cameras" and not streaming_and_ai:
+            bundle_names = STREAMING_AI_EXTENSION_NAMES if streaming_and_ai else DEFAULT_EXTENSION_NAMES
+            if extension.split(".")[-1] not in bundle_names:
                 if path in routes:
                     raise RuntimeError(f"Unexpected optional extension: {extension}")
                 continue
@@ -471,6 +474,28 @@ def _check_agent_access(base_url: str, *, streaming_and_ai: bool) -> None:
         request(owner, f"{kits}/{reference.hex}", method="DELETE")
     request(agent, catalog, token=token, expected=401)
     print(f"[ok] {len(operations)} read operations, prefixed discovery, 409, 403 and revoked 401")
+    kit, _ = request(owner, kits, method="POST", body={
+        **body, "request_id": str(uuid4()), "mode": "operate",
+    })
+    token = kit["token"]
+    try:
+        if kit["format"] != "toposync-agent/v2" or kit["scopes"] != ["read", "operate"]:
+            raise RuntimeError("Invalid v2 operator kit")
+        page, _ = request(agent, catalog + "?q=planta", token=token)
+        if not any(item["method"] == "PUT" and item["path"] == "/api/composition" for item in page["items"]):
+            raise RuntimeError("Missing composition write in installed catalog")
+        current, headers = request(agent, "/api/composition", token=token)
+        current["name"] = "Kit verification"
+        revision = headers["ETag"]
+        request(agent, "/api/compositions/preview", method="POST", token=token,
+                body={"composition": current, "revision": revision, "view": "3d"})
+        request(agent, "/api/composition", method="PUT", token=token, body=current, revision=revision)
+        request(agent, "/api/composition", method="PUT", token=token, body=current, revision=revision, expected=409)
+        request(agent, "/api/settings", token=token, expected=403)
+    finally:
+        request(owner, f"{kits}/{kit['id']}", method="DELETE")
+    request(agent, catalog, token=token, expected=401)
+    print("[ok] v2 preview, conditional save and revocation")
 
 
 @contextmanager

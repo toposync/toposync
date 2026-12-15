@@ -30,6 +30,8 @@ DEFAULT_PAIRING_TTL_S = 5 * 60  # 5 minutes
 DEFAULT_REFRESH_ROTATION_GRACE_S = 30  # seconds
 AGENT_TOKEN_PREFIX = "toposync_agent_"
 AGENT_HASH_PREFIX = "agent-v1$"
+AGENT_V2_HASH = "agent-v2$"
+AGENT_V2_PREFIX = AGENT_TOKEN_PREFIX + "v2."
 AGENT_USER_PREFIX = "agent:"
 AGENT_ACTION = "core:agent:use"
 AGENT_RESOURCE = "core:api"
@@ -50,6 +52,8 @@ def _sha256(value: str) -> str:
 def _service_token_hash(token: str, *, agent: bool) -> str:
     # Older cores look up bare hexadecimal digests without applying agent policy.
     # Keep the stored representation outside their lookup space, even on rollback.
+    if agent and token.startswith(AGENT_V2_PREFIX):
+        return AGENT_V2_HASH + _sha256(token)
     return (AGENT_HASH_PREFIX if agent else "") + _sha256(token)
 
 
@@ -318,6 +322,12 @@ class AuthContext:
     requires_setup: bool
     cookies_to_set: tuple[str, str] | None = None
     agent_token: bool = False
+    agent_id: str | None = None
+    agent_scopes: frozenset[str] = frozenset()
+
+    @property
+    def agent_full(self) -> bool:
+        return self.agent_token and "full" in self.agent_scopes
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,9 +474,9 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
             revoked = self._conn.execute(
                 """
                 UPDATE auth_service_token SET revoked_at = ?
-                WHERE user_id GLOB ? AND revoked_at IS NULL AND token_hash NOT GLOB ?
+                WHERE user_id GLOB ? AND revoked_at IS NULL AND token_hash NOT GLOB ? AND token_hash NOT GLOB ?
                 """,
-                (_now(), AGENT_USER_PREFIX + "*", AGENT_HASH_PREFIX + "*"),
+                (_now(), AGENT_USER_PREFIX + "*", AGENT_HASH_PREFIX + "*", AGENT_V2_HASH + "*"),
             ).rowcount
             if revoked:
                 logging.getLogger(__name__).warning(
@@ -1083,6 +1093,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
         label: str,
         ttl_s: int | None = None,
         agent_token_id: str | None = None,
+        agent_v2: bool = False,
     ) -> tuple[str, ServiceTokenInfo]:
         user = self.get_user_by_id(user_id, include_agent=True)
         if user is None:
@@ -1091,6 +1102,8 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
             raise ValueError("User is disabled")
         agent = user.id.startswith(AGENT_USER_PREFIX)
         prefix = AGENT_TOKEN_PREFIX if agent else "toposync_st_"
+        if agent and agent_v2:
+            prefix = AGENT_V2_PREFIX
         raw_token = f"{prefix}{secrets.token_urlsafe(48)}"
         token_hash = _service_token_hash(raw_token, agent=agent)
         if agent_token_id is not None and (
@@ -1192,7 +1205,11 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
                         include_agent=True,
                     )
                 result = self.issue_service_token(
-                    user_id=user.id, label=label, ttl_s=ttl_s, agent_token_id=token_id
+                    user_id=user.id,
+                    label=label,
+                    ttl_s=ttl_s,
+                    agent_token_id=token_id,
+                    agent_v2="v2" in grants.get((AGENT_ACTION, AGENT_RESOURCE), []),
                 )
                 self._conn.execute("COMMIT")
                 return result
@@ -1221,8 +1238,29 @@ CREATE INDEX IF NOT EXISTS idx_auth_service_token_user ON auth_service_token(use
                 sensitive="sensitive" in scopes,
                 last_used_at=item["last_used_at"] or None,
             )
+            if "v2" in scopes:
+                item["mode"] = "full" if "full" in scopes else "operate" if "operate" in scopes else "read"
             agents.append(item)
         return agents
+
+    def active_agent_for_user(self, user_id: str) -> str | None:
+        if not user_id.startswith(AGENT_USER_PREFIX):
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM auth_service_token WHERE user_id = ? AND revoked_at IS NULL",
+                (user_id,),
+            ).fetchone()
+            return row["id"] if row and self.active_agent(row["id"]) else None
+
+    def active_agent(self, token_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                """SELECT 1 FROM auth_service_token st JOIN auth_user u ON u.id = st.user_id
+                   WHERE st.id = ? AND st.user_id GLOB ? AND st.revoked_at IS NULL
+                   AND st.expires_at > ? AND u.is_disabled = 0 AND u.role = 'service'""",
+                (token_id, AGENT_USER_PREFIX + "*", _now()),
+            ).fetchone() is not None
 
     def revoke_agent_token(self, token_id: str) -> bool:
         with self._lock:
@@ -1828,8 +1866,15 @@ class AuthRuntime:
                 else None
             )
             principal = self._principal_from_user(session.user) if session else None
+            scopes = frozenset()
+            if session and bearer.startswith(AGENT_V2_PREFIX):
+                grant = self.store.get_grant(session.user.id, AGENT_ACTION, AGENT_RESOURCE)
+                scopes = frozenset(grant.include) if grant and not grant.exclude else frozenset()
+                if not {"read", "v2"} <= scopes:
+                    principal = None
             return AuthContext(
-                principal=principal, mode=self.mode, requires_setup=False, agent_token=True
+                principal=principal, mode=self.mode, requires_setup=False, agent_token=True,
+                agent_id=session.token_id if session else None, agent_scopes=scopes,
             )
         if self.mode == "bypass":
             return AuthContext(
@@ -2089,7 +2134,7 @@ class AuthRuntime:
         resource_selector: str = "*",
     ) -> AuthPrincipal:
         principal = self.require_authenticated(context)
-        if principal.bypass or principal.role == "owner":
+        if principal.bypass or principal.role == "owner" or context.agent_full:
             return principal
 
         role_allowed = self._action_allowed_by_role(role=principal.role, action=action)

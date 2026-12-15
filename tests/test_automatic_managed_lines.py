@@ -65,7 +65,7 @@ def test_managed_graph_observes_people_and_samples_exposure_before_tracking():
     assert next(rule for rule in managed_line_rules(configuration=config) if rule["summary"]["camera_id"] == "a")["reason"] == "mapping_required"
 
 
-def test_managed_lifecycle_keeps_owner_and_qualification_across_pause_and_reconcile(tmp_path, monkeypatch):
+def test_managed_lifecycle_keeps_owner_and_qualification_across_pause_and_reconcile(tmp_path, legacy_automatic, monkeypatch):
     with _create_client(tmp_path, monkeypatch) as client:
         _setup_owner(client)
         controller = client.app.state.automatic
@@ -151,7 +151,7 @@ def test_managed_lifecycle_keeps_owner_and_qualification_across_pause_and_reconc
 
 
 
-def test_eligible_alternate_view_preflight_and_model_recovery(tmp_path, monkeypatch):
+def test_eligible_alternate_view_preflight_and_model_recovery(tmp_path, legacy_automatic, monkeypatch):
     from toposync_ext_streaming.streaming.ingest_resolver import configured_ingest_blocker
     from toposync_ext_vision.automatic import register_automatic_capabilities
     from toposync_ext_vision.registry.manifests import ModelManifest
@@ -195,7 +195,7 @@ def test_eligible_alternate_view_preflight_and_model_recovery(tmp_path, monkeypa
     assert next(node for node in result["graph"]["nodes"] if node["operator"] == "camera.source")["config"]["source_id"] == "wide"
 
 
-def test_legacy_enabled_mode_without_owner_requires_a_reviewed_source(tmp_path, monkeypatch):
+def test_legacy_enabled_mode_without_owner_requires_a_reviewed_source(tmp_path, legacy_automatic, monkeypatch):
     from toposync.runtime.automatic import AutomaticState
 
     with _create_client(tmp_path, monkeypatch) as client:
@@ -294,7 +294,7 @@ def test_metric_lens_changes_require_a_new_line_approval():
     assert preparation() != original
 
 
-def test_compatible_managed_approval_migrates_while_paused_without_enrolling_sources(tmp_path, monkeypatch):
+def test_compatible_managed_approval_migrates_while_paused_without_enrolling_sources(tmp_path, legacy_automatic, monkeypatch):
     from toposync.runtime.automatic import AutomaticState
 
     with _create_client(tmp_path, monkeypatch) as client:

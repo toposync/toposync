@@ -54,7 +54,7 @@ def test_managed_history_requires_the_camera_composition_and_original_consumer(r
     assert page()["notifications"] == []
 
 
-def test_legacy_origin_survives_handoff_restart_and_erasure(tmp_path, monkeypatch):
+def test_legacy_origin_survives_handoff_restart_and_erasure(tmp_path, legacy_automatic, monkeypatch):
     import time
     from functools import partial
     from test_auth_local import _create_client, _setup_owner

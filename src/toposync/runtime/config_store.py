@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator
 
+from . import automatic as automatic_policy
 from .automatic import LIVE_OBSERVATION, AutomaticState
 from .registrations import RegistrationTable, collecting
 
@@ -366,7 +367,10 @@ class UserDataPaths:
 
 def _default_config() -> AppConfig:
     composition = _default_composition()
-    automatic = AutomaticState(enabled=True, defaults={LIVE_OBSERVATION: {"enabled": True}})
+    automatic = AutomaticState(
+        enabled=automatic_policy.AUTOMATIC_AVAILABLE,
+        defaults={LIVE_OBSERVATION: {"enabled": automatic_policy.AUTOMATIC_AVAILABLE}},
+    )
     return AppConfig(
         schema_version=1,
         compositions=[composition],
@@ -812,7 +816,19 @@ class ConfigStore:
             await self._persist_locked(cfg)
             return cfg
 
+    async def save_camera_privacy(self, blocked_camera_ids: list[str], *, expected_config: AppConfig) -> AutomaticState:
+        """Persist only camera restrictions without rebuilding or reviewing any activities."""
+        async with self._writable_config(expected=expected_config) as config:
+            original = config.settings.core.get("automatic", {})
+            updated = {**original, "blocked_camera_ids": blocked_camera_ids, "revision": original.get("revision", 0) + 1}
+            state = AutomaticState.model_validate(updated)
+            settings = config.settings.model_copy(update={"core": {**config.settings.core, "automatic": updated}})
+            await self._persist_locked(_build_config(config, settings=settings))
+            return state
+
     async def bind_initial_automatic_owner(self, owner: str) -> None:
+        if not automatic_policy.AUTOMATIC_AVAILABLE:
+            return
         async with self._writable_config() as config:
             state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
             if not state.awaiting_initial_owner:
@@ -1281,6 +1297,8 @@ class ConfigStore:
     @staticmethod
     def _require_manual_pipeline(pipeline: Pipeline, config: AppConfig) -> None:
         intent_id = pipeline.graph.get("meta", {}).get("automatic", {}).get("intent_id")
+        if intent_id and not automatic_policy.AUTOMATIC_AVAILABLE:
+            raise PipelineValidationError("automatic_suspended")
         if intent_id in {
             item.id for item in AutomaticState.model_validate(config.settings.core.get("automatic", {})).intents
         }:

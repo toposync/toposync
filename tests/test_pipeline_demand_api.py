@@ -308,7 +308,7 @@ def test_real_api_projects_artifacts_renames_and_revokes_all_uses_before_acknowl
         )
         assert user.status_code == 200
         user_id = user.json()["id"]
-        for purpose in ["manual", "automatic", "player"]:
+        for purpose in ["manual", "automatic", "publication", "player"]:
             assert (
                 client.post(
                     f"/api/access/users/{user_id}/grants",
@@ -329,7 +329,11 @@ def test_real_api_projects_artifacts_renames_and_revokes_all_uses_before_acknowl
             == 200
         )
         member_ids = []
-        for purpose in ["manual", "automatic", "player"]:
+        # A saved grant cannot start a suspended activity, even on a manual producer.
+        assert client.post("/api/result-demands", json={
+            **body, "consumer_id": "automatic", "purpose": "automatic", "artifacts": [],
+        }).status_code == 403
+        for purpose in ["manual", "publication", "player"]:
             request = {**body, "consumer_id": purpose, "purpose": purpose, "artifacts": []}
             opened = client.post("/api/result-demands", json=request)
             assert opened.status_code == 200, opened.text

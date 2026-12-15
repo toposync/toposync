@@ -16,6 +16,7 @@ import weakref
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from toposync.runtime.automatic import result_producers, suspended_graph
 from toposync.runtime.config_store import ConfigRevisionConflictError, Pipeline, _atomic_write_json, _path_stamp
 from toposync.runtime.notifications.occurrences import OccurrenceStore
 
@@ -159,6 +160,7 @@ class ResourceDemandRegistry:
     def synchronize_flows(self, pipelines: list[Pipeline]) -> list[Pipeline]:
         """Bind saved manual inputs to their own leases without persisting lease identifiers."""
         desired, retained = [], set()
+        producers = result_producers(pipelines)
         for pipeline in pipelines:
             raw = pipeline.graph.get("meta", {}).get("result_consumer")
             if raw is None:
@@ -181,6 +183,9 @@ class ResourceDemandRegistry:
                         self.flow_status[name]["production_revision"] = current[2]
                 except ValueError:
                     pass
+                continue
+            if suspended_graph(pipeline.graph, producers):
+                self.reject_flow(pipeline, "automatic_source_unavailable")
                 continue
             signature = hashlib.sha256(json.dumps(pipeline.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
             try:

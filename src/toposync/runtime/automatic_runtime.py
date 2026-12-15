@@ -7,12 +7,13 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import automatic_providers
+from . import automatic, automatic_providers
 from .automatic import LIVE_OBSERVATION, MAX_MANAGED_PREPARATIONS, AutomaticIntent, AutomaticState
 from .config_store import Pipeline, PipelineAlreadyExistsError
 from .pipelines.demands import DemandRequest, append_consequence
 from .pipelines.recommendations import PipelineActivationError
 from .pipelines.runtime import Lifecycle
+from .pipelines.templates import camera_names_by_id
 from .pipelines.occurrence_sink import RecordActivityParameters
 from .pipelines.operators_gates import (
     ScheduleGateConfig,
@@ -52,6 +53,16 @@ class AutomaticController:
         self._prepared = False
         self._managed_recheck_at = float("inf")
         self.demands.pipeline_allowed = self.pipeline_allowed
+
+    @property
+    def available(self):
+        return automatic.AUTOMATIC_AVAILABLE
+
+    def suspended_activities(self, owner):
+        return not self.available and self.state.enabled and (
+            any(item.requested and item.owner_id == owner for item in self.state.intents)
+            or bool(self.state.managed_preparations and self._managed_owner(self.state) == owner)
+        )
 
     def _refresh_providers(self, config):
         revision = (
@@ -186,6 +197,8 @@ class AutomaticController:
         return targets
 
     async def discover_managed(self, config, state=None):
+        if not self.available:
+            return {}
         self._refresh_providers(config)
         if state is None:
             state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
@@ -271,6 +284,16 @@ class AutomaticController:
     async def prepare_config(self, config):
         self.config = config
         self.state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
+        if not self.available:
+            # Keep the saved state for privacy and historical authorization, without
+            # running extension code or deriving new producers in the background.
+            self.managed_pipelines.clear()
+            self.managed_intents.clear()
+            self.statuses = {
+                item.id: {"state": "paused", "reason": "automatic_suspended", "requested": item.requested}
+                for item in self.state.intents
+            }
+            return
         self._refresh_providers(config)
         await self._prepare_catalog(config)
         if self._prepared and time.monotonic() < self._managed_recheck_at:
@@ -332,21 +355,19 @@ class AutomaticController:
 
     def pipeline_allowed(self, pipeline):
         if self.config is None:
-            return True
-        outputs = {
-            output["key"]: item
-            for item in [*self.config.pipelines, *self.managed_pipelines]
-            for output in item.graph.get("meta", {}).get("outputs", [])
-        }
+            return not automatic.suspended_graph(pipeline.graph)
+        outputs = automatic.result_producers([*self.config.pipelines, *self.managed_pipelines])
         nodes, pending, seen = [], [pipeline], set()
         while pending:
             current = pending.pop()
             if current.name in seen:
                 continue
             seen.add(current.name)
-            if current.graph.get("meta", {}).get("automatic", {}).get("intent_id") in self.stale_preparations:
-                return False
             info = current.graph.get("meta", {}).get("automatic", {})
+            if not self.available and (info.get("intent_id") or info.get("managed")):
+                return False
+            if info.get("intent_id") in self.stale_preparations:
+                return False
             if info.get("status", {}).get("reason") == "extension_unavailable":
                 return False
             disabled = self.config.settings.core.get("extension_management", {}).get("disabled_extension_ids", [])
@@ -390,6 +411,8 @@ class AutomaticController:
         )
 
     async def preview(self, state: AutomaticState, config, *, rules=None, check_activation=True):
+        if not self.available:
+            raise ValueError("automatic_suspended")
         if rules is None:
             rules = await self.discover_managed(config, state)
         await self._prepare_catalog(config)
@@ -589,30 +612,7 @@ class AutomaticController:
                 statuses[intent.id] = status
         return plans, statuses
 
-    async def apply(self, state, *, expected_revision, owner, reviewed_preparations=None):
-        config = await self.store.load()
-        previous = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
-        if previous.revision != expected_revision:
-            raise PipelineAlreadyExistsError("Automatic revision changed; refresh before saving")
-        if LIVE_OBSERVATION not in state.defaults and LIVE_OBSERVATION in previous.defaults:
-            state = state.model_copy(update={"defaults": {
-                **state.defaults, LIVE_OBSERVATION: previous.defaults[LIVE_OBSERVATION],
-            }})
-        previous_by_id = {intent.id: intent for intent in previous.intents}
-        intents = []
-        for intent in state.intents:
-            old = previous_by_id.get(intent.id)
-            if old is None and intent.id.startswith("managed_"):
-                raise ValueError("Managed activity identifiers are reserved")
-            intent = intent.model_copy(update={"owner_id": old.owner_id if old else owner})
-            revision = (
-                1
-                if old is None
-                else old.revision
-                + (intent.model_dump(exclude={"revision"}) != old.model_dump(exclude={"revision"}))
-            )
-            intents.append(intent.model_copy(update={"revision": revision}))
-        state = state.model_copy(update={"revision": previous.revision + 1, "intents": intents})
+    async def _restrict_before_save(self, config, previous, state):
         # The in-memory privacy barrier precedes preparation, persistence and ordinary plan swaps.
         restrictive = bool(set(state.blocked_camera_ids) - set(previous.blocked_camera_ids)) or any(
             set(features) - set(previous.denied_features.get(scope, []))
@@ -643,6 +643,65 @@ class AutomaticController:
             self.demands.expire()
             if self.revoke is not None:
                 await self.revoke()
+
+    def camera_privacy(self, owner):
+        return {
+            "revision": self.state.revision,
+            "blocked_camera_ids": self.state.blocked_camera_ids,
+            "pending_privacy_restriction": self._privacy_barrier is not None,
+            "suspended_activities": self.suspended_activities(owner),
+        }
+
+    async def set_camera_privacy(self, *, camera_id, blocked, expected_revision):
+        config = await self.store.get_config()
+        previous = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
+        if previous.revision != expected_revision:
+            raise PipelineAlreadyExistsError("camera_privacy_revision_changed")
+        if camera_id not in camera_names_by_id(config.settings.extensions):
+            raise ValueError("unknown_camera")
+        if blocked == (camera_id in previous.blocked_camera_ids) and self._privacy_barrier is None:
+            return
+        cameras = [item for item in previous.blocked_camera_ids if item != camera_id]
+        if blocked:
+            cameras.append(camera_id)
+        state = AutomaticState.model_validate({**previous.model_dump(), "blocked_camera_ids": cameras})
+        await self._restrict_before_save(config, previous, state)
+        self.state = await self.store.save_camera_privacy(cameras, expected_config=config)
+        # A successful edit to another camera must not undo a pending restriction
+        # after a failed write. Only the camera explicitly reviewed can be unblocked.
+        if self._privacy_barrier is not None:
+            pending = set(self._privacy_barrier.blocked_camera_ids) - set(cameras) - {camera_id}
+            self._privacy_barrier = self.state.model_copy(update={
+                "blocked_camera_ids": sorted(pending.union(cameras)),
+            }) if pending else None
+
+    async def apply(self, state, *, expected_revision, owner, reviewed_preparations=None):
+        if not self.available:
+            raise ValueError("automatic_suspended")
+        config = await self.store.load()
+        previous = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
+        if previous.revision != expected_revision:
+            raise PipelineAlreadyExistsError("Automatic revision changed; refresh before saving")
+        if LIVE_OBSERVATION not in state.defaults and LIVE_OBSERVATION in previous.defaults:
+            state = state.model_copy(update={"defaults": {
+                **state.defaults, LIVE_OBSERVATION: previous.defaults[LIVE_OBSERVATION],
+            }})
+        previous_by_id = {intent.id: intent for intent in previous.intents}
+        intents = []
+        for intent in state.intents:
+            old = previous_by_id.get(intent.id)
+            if old is None and intent.id.startswith("managed_"):
+                raise ValueError("Managed activity identifiers are reserved")
+            intent = intent.model_copy(update={"owner_id": old.owner_id if old else owner})
+            revision = (
+                1
+                if old is None
+                else old.revision
+                + (intent.model_dump(exclude={"revision"}) != old.model_dump(exclude={"revision"}))
+            )
+            intents.append(intent.model_copy(update={"revision": revision}))
+        state = state.model_copy(update={"revision": previous.revision + 1, "intents": intents})
+        await self._restrict_before_save(config, previous, state)
         rules = await self.discover_managed(config, state)
         # Never trust an owner or an accepted calibration supplied in the JSON body.
         owner_id = previous.managed_owner_id
@@ -724,6 +783,11 @@ class AutomaticController:
         ).is_open
 
     async def synchronize(self, config):
+        if not self.available:
+            for identifier in self.leases.values():
+                self.demands.release(identifier, "automatic_suspended")
+            self.leases.clear()
+            return
         # The orchestrator already prepared this revision before binding its managed pipelines.
         remaining_slots = MAX_MANAGED_PREPARATIONS - len(self.state.managed_preparations)
         additions = {}
@@ -883,7 +947,7 @@ class AutomaticController:
                 snapshot["activities"][identifier]["diagnostics_unavailable"] = True
 
     def live_observations(self, composition_id=None):
-        if not self.state.enabled or self._privacy_barrier is not None:
+        if not self.available or not self.state.enabled or self._privacy_barrier is not None:
             return {}
         observations = {}
         for key, rule in self.managed_rules.items():
@@ -921,7 +985,8 @@ class AutomaticController:
                 elif status.get("reason") != "resource_capacity":
                     status.update(state="waiting", reason="observation_pending")
         return {
-            "configuration": self.state.model_dump(mode="json"),
+            "available": self.available,
+            "configuration": {**self.state.model_dump(mode="json"), "enabled": self.available and self.state.enabled},
             "managed": [{
                 **self.managed_summary(item),
                 **(activities.get(key) if key in activities else {

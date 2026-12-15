@@ -26,6 +26,7 @@ from toposync.runtime.pipelines.editing import PipelineEditRequest, PipelineRead
 from toposync.runtime.pipelines.inspection_api import install_inspection_routes
 from toposync.runtime.pipelines.demands import ResourceDemandRegistry
 from toposync.runtime.pipelines.demand_api import install_demand_routes
+from toposync.runtime import automatic as automatic_policy
 from toposync.runtime.automatic_api import install_automatic_routes
 from toposync.runtime.automatic_runtime import AutomaticController
 from starlette.routing import get_route_path
@@ -1082,6 +1083,7 @@ class EditorAccess(BaseModel):
 
 class AuthStatusResponse(BaseModel):
     editor_access: EditorAccess | None = None
+    suspended_activities: bool = False
     desktop_channel: Literal["preview"] | None = None
     mode: str
     requires_setup: bool
@@ -1527,10 +1529,15 @@ async def _lifespan(app: FastAPI):
     app.state.pipeline_stats_store = pipeline_stats_store
     app.state.pipeline_inspection = PipelineInspectionStore()
     def authorize_result(user_id: str, key: str, purpose: str) -> bool:
-        if user_id == "bypass" and auth.mode == "bypass":
-            return True
         entry = app.state.pipeline_demands.outputs.get(key)
         info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
+        if not automatic_policy.AUTOMATIC_AVAILABLE and (
+            purpose == "automatic" or info.get("intent_id") or info.get("managed")
+            or (not entry and key.startswith("automatic."))
+        ):
+            return False
+        if user_id == "bypass" and auth.mode == "bypass":
+            return True
         principal = auth.automatic_ingress_principal(user_id)
         if principal is not None:
             # Only retry managed work bound to this trusted ingress owner.
@@ -1563,6 +1570,8 @@ async def _lifespan(app: FastAPI):
                 raise
         purposes = ("read", "manual", "automatic", "player", "publication", "inspection") if purpose == "catalog" else (purpose,)
         for selected in purposes:
+            if selected == "automatic" and not automatic_policy.AUTOMATIC_AVAILABLE:
+                continue
             try:
                 auth.authorize(context=context,
                                action=f"core:pipeline_results:{selected}", resource_type="core:pipeline_result", resource_selector=key)
@@ -1679,6 +1688,8 @@ async def _lifespan(app: FastAPI):
             automatic = getattr(app.state, "automatic", None)
             available = [*config.pipelines, *automatic.managed_pipelines] if automatic else config.pipelines
             catalog = [item for item in available if item.name != pipeline.name] + [pipeline]
+            if automatic_policy.suspended_graph(pipeline.graph, automatic_policy.result_producers(catalog)):
+                raise PipelineValidationError("automatic_source_unavailable")
             compiled = pipeline_compiler.compile_many([pipeline], catalog=catalog).pipelines[0]
             bound_node = None
             if pipeline.graph.get("meta", {}).get("result_consumer"):
@@ -1850,7 +1861,7 @@ def create_app() -> FastAPI:
 
     async def bind_automatic_owner(request: Request, owner: str) -> None:
         controller = request.app.state.automatic
-        if not controller.state.awaiting_initial_owner:
+        if not controller.available or not controller.state.awaiting_initial_owner:
             return
         try:
             async with request.app.state.pipelines_orchestrator._reconcile_lock:
@@ -1861,10 +1872,12 @@ def create_app() -> FastAPI:
             # Setup already committed the account. Retry on the next authenticated request.
             logger.warning("Automatic owner binding pending configuration recovery")
 
-    def _automatic_owner(request: Request) -> str:
+    def _automatic_owner(request: Request, *, camera_id: str | None = None) -> str:
         _inspection_owner(request)
         if request.method != "GET":
             _require(request, action="core:pipelines:write")
+        if camera_id is not None:
+            _require(request, action="core:camera:read", resource_type="core:camera", resource_selector=camera_id)
         principal = _auth_context(request).principal
         return request.app.state.auth.automatic_owner_id(principal)
 
@@ -2015,7 +2028,7 @@ def create_app() -> FastAPI:
             except HTTPException as exc:
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
-        if (is_api and principal and principal.role == "owner" and not agent
+        if (is_api and principal and principal.role == "owner" and not agent and request.app.state.automatic.available
                 and path != "/api/health" and request.app.state.automatic.state.awaiting_initial_owner):
             auth.authorize(context=context, action="core:pipelines:read")
             auth.authorize(context=context, action="core:pipelines:write")
@@ -2109,6 +2122,10 @@ def create_app() -> FastAPI:
             )
         return AuthStatusResponse(
             editor_access=editor_access,
+            suspended_activities=bool(
+                principal and principal.role == "owner"
+                and request.app.state.automatic.suspended_activities(auth.automatic_owner_id(principal))
+            ),
             desktop_channel=getattr(request.app.state, "desktop_channel", None),
             mode=auth.mode,
             requires_setup=context.requires_setup,
@@ -4096,6 +4113,8 @@ def create_app() -> FastAPI:
         request: Request, body: PipelinePreviewFrameRequest
     ) -> Response:
         _require(request, action="core:pipelines:read")
+        if automatic_policy.suspended_graph(body.pipeline.graph):
+            raise HTTPException(409, "automatic_source_unavailable")
         reference_capture = body.purpose == "reference"
         reference_owner = None
         if reference_capture:
@@ -5417,8 +5436,11 @@ def create_app() -> FastAPI:
             controller = request.app.state.automatic
             rule = controller.managed_rules.get(automatic_rule_id, {})
             selection = rule.get("summary", {}).get("notice_filter")
-            if not selection:
+            if not selection and controller.available:
                 return {"notifications": [], "next_cursor": None}
+            # Suspended providers no longer discover rules. Historical origin and
+            # the notification's own access scope are still verified below.
+            selection = selection or {}
             if any(key in filters and filters[key] != value for key, value in selection.items()):
                 return {"notifications": [], "next_cursor": None}
             try:

@@ -150,7 +150,7 @@ def intent(capability="vision.presence", *, kind="camera", multiple=False, **con
 
 
 @pytest.fixture
-def review_client(tmp_path, monkeypatch):
+def review_client(tmp_path, legacy_automatic, monkeypatch):
     from test_auth_local import _create_client, _setup_owner
     from toposync_ext_cameras.automatic import register_automatic_planner
     from toposync_ext_cameras.pipelines import operators as camera_operators
@@ -210,7 +210,7 @@ def test_review_checks_effective_models_once_per_server_and_allows_paused_save(r
     assert checks == ["checked"]
 
 
-def test_review_and_manual_flow_keep_managed_activity_running(tmp_path, monkeypatch):
+def test_review_and_manual_flow_keep_managed_activity_running(tmp_path, legacy_automatic, monkeypatch):
     from test_auth_local import _create_client, _setup_owner
     from test_automatic_api import register_capability
 
@@ -874,7 +874,7 @@ def test_targets_expose_places_and_source_references_without_capture_credentials
     assert "private-secret" not in str(targets)
 
 
-def test_automatic_area_target_keeps_identity_and_exposes_only_the_composition_label(tmp_path, monkeypatch):
+def test_automatic_area_target_keeps_identity_and_exposes_only_the_composition_label(tmp_path, legacy_automatic, monkeypatch):
     from test_auth_local import _create_client, _setup_owner
     from toposync_ext_cameras.automatic import register_automatic_planner
 

@@ -63,7 +63,7 @@ def capability(**updates):
 
 
 def test_structural_failures_are_reported_by_service_and_recover_without_configuration_edits(
-    tmp_path, monkeypatch
+    tmp_path, legacy_automatic, monkeypatch
 ):
     with _create_client(tmp_path, monkeypatch) as client:
         _setup_owner(client)
@@ -126,7 +126,7 @@ def test_structural_failures_are_reported_by_service_and_recover_without_configu
         assert recovered["targets"][0]["scope"]["excluded_camera_ids"] == []
 
 
-def test_catalog_tracks_service_operator_and_configuration_revisions(tmp_path, monkeypatch):
+def test_catalog_tracks_service_operator_and_configuration_revisions(tmp_path, legacy_automatic, monkeypatch):
     with _create_client(tmp_path, monkeypatch) as client:
         _setup_owner(client)
         controller = client.app.state.automatic

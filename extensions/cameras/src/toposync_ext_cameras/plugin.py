@@ -103,6 +103,7 @@ from .view_resolver import resolve_ptz_target_view
 from .settings import (
     CamerasExtensionSettings,
     camera_settings_authorization_selectors,
+    requests_video_publication,
     camera_source_has_ptz,
     flatten_camera_device_for_ui,
     get_camera_device,
@@ -366,6 +367,7 @@ class CameraSourceHealthItem(BaseModel):
 
 class CameraSourceHealthResponse(BaseModel):
     shared_ingest_available: bool
+    can_publish_video: bool = False
     updated_at_unix: float
     stale_after_seconds: float
     offline_after_seconds: float
@@ -1571,7 +1573,7 @@ class CamerasExtension(BaseExtension):
         current_settings: Any,
         proposed_settings: Any,
     ) -> list[dict[str, str]]:
-        return [
+        requirements = [
             {
                 "action": "core:camera:configure",
                 "resource_type": "core:camera",
@@ -1582,6 +1584,13 @@ class CamerasExtension(BaseExtension):
                 proposed_settings,
             )
         ]
+        if requests_video_publication(current_settings, proposed_settings):
+            requirements.append({
+                "action": "core:extension:settings:write",
+                "resource_type": "core:extension",
+                "resource_selector": "com.toposync.streaming",
+            })
+        return requirements
 
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
         register_package_element(
@@ -3975,9 +3984,18 @@ class CamerasExtension(BaseExtension):
         @app.get("/api/cameras/runtime/source-health", response_model=CameraSourceHealthResponse)
         async def cameras_source_health(request: Request) -> CameraSourceHealthResponse:
             _require_auth(request, action="core:settings:read")
+            shared = "streaming.ingest.resolve_camera_source" in services.list_ids()
             return CameraSourceHealthResponse.model_validate(
-                {**get_global_source_health_store().snapshot(),
-                 "shared_ingest_available": "streaming.ingest.resolve_camera_source" in services.list_ids()}
+                {
+                    **get_global_source_health_store().snapshot(),
+                    "shared_ingest_available": shared,
+                    "can_publish_video": shared and _is_allowed(
+                        request,
+                        action="core:extension:settings:write",
+                        resource_type="core:extension",
+                        resource_selector="com.toposync.streaming",
+                    ),
+                }
             )
 
         @app.post("/api/cameras/cameras/{camera_id}/sources/{source_id}/capture-observation")

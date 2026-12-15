@@ -2832,7 +2832,8 @@ def create_app() -> FastAPI:
         manager = request.app.state.extensions
         if any(manager.settings_are_private(identifier) for identifier in settings.extensions):
             raise HTTPException(status_code=403, detail="Use the extension's configuration routes")
-        current_settings = await config_store.get_settings()
+        snapshot = await config_store.get_config()
+        current_settings = snapshot.settings
         for extension_id in sorted(set(current_settings.extensions) | set(settings.extensions)):
             if manager.settings_are_private(extension_id):
                 continue
@@ -2846,7 +2847,9 @@ def create_app() -> FastAPI:
                 current_settings=current_extension_settings,
                 proposed_settings=proposed_extension_settings,
             )
-        saved = await config_store.replace_settings(settings, preserve_extension_settings=manager.settings_are_private)
+        saved = await config_store.replace_settings(
+            settings, preserve_extension_settings=manager.settings_are_private, expected_config=snapshot,
+        )
         storage_manager = getattr(request.app.state, "pipeline_storage_manager", None)
         if isinstance(storage_manager, PipelineStorageManager):
             storage_manager.configure(storage_settings_from_core_settings(saved))
@@ -2867,9 +2870,9 @@ def create_app() -> FastAPI:
         config_store: ConfigStore = request.app.state.config_store
         if request.app.state.extensions.settings_are_private(extension_id):
             raise HTTPException(status_code=403, detail="Use the extension's configuration routes")
-        current_application_settings = await config_store.get_settings()
+        snapshot = await config_store.get_config()
         current_extension_settings = dict(
-            current_application_settings.extensions.get(extension_id, {})
+            snapshot.settings.extensions.get(extension_id, {})
         )
         proposed_extension_settings = dict(current_extension_settings)
         proposed_extension_settings.update(patch)
@@ -2879,7 +2882,7 @@ def create_app() -> FastAPI:
             current_settings=current_extension_settings,
             proposed_settings=proposed_extension_settings,
         )
-        settings = await config_store.patch_extension_settings(extension_id, patch)
+        settings = await config_store.patch_extension_settings(extension_id, patch, expected_config=snapshot)
         return ExtensionSettingsResponse(extension_id=extension_id, settings=settings)
 
     @app.get("/api/pipelines/runtime/status", response_model=PipelineRuntimeStatusResponse)

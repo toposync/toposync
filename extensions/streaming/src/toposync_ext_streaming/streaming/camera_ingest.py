@@ -116,6 +116,8 @@ def resolve_camera_ingest_context(
     if not target_camera_id:
         return None
     for device in iter_camera_devices_from_app_settings(app_settings):
+        if not device.get("enabled", True):
+            continue
         current_camera_id = str(device.get("id") or "").strip()
         if current_camera_id != target_camera_id:
             continue
@@ -140,6 +142,8 @@ def build_camera_ingest_definitions(
 
     out: dict[str, CameraIngestDefinition] = {}
     for device in iter_camera_devices_from_app_settings(app_settings):
+        if not device.get("enabled", True):
+            continue
         camera_id = str(device.get("id") or "").strip()
         if not camera_id:
             continue

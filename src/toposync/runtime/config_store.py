@@ -549,6 +549,9 @@ class ConfigStore:
         self._extension_patch_filters = RegistrationTable[
             Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
         ]()
+        self._extension_settings_dependencies = RegistrationTable[
+            tuple[str, Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], dict[str, Any]]]
+        ]()
         self._pipeline_activation_validator: Callable[[Pipeline, AppConfig], Awaitable[None]] | None = None
         self._pipeline_resource_guards: dict[
             str, Callable[[list[Pipeline] | None, list[Pipeline]], Awaitable[None]]
@@ -682,6 +685,34 @@ class ConfigStore:
         if not isinstance(result, dict):
             raise ValueError("extension_settings_must_be_an_object")
         return json.loads(json.dumps(result, allow_nan=False))
+
+    def register_extension_settings_dependency(
+        self,
+        extension_id: str,
+        dependency_id: str,
+        callback: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        """Persist derived records with the settings they depend on, without runtime I/O.
+
+        The owner may only return its own settings. It receives the previous and
+        proposed dependency plus its own proposed settings, all detached.
+        """
+        self._extension_settings_dependencies.register(extension_id, (dependency_id, callback))
+
+    def _derive_extension_settings(
+        self, previous: AppSettings, extensions: dict[str, dict[str, Any]]
+    ) -> None:
+        changes = {}
+        for owner, (dependency, callback) in self._extension_settings_dependencies.visible.items():
+            before = previous.extensions.get(dependency, {})
+            after = extensions.get(dependency, {})
+            if before == after:
+                continue
+            result = callback(copy.deepcopy(before), copy.deepcopy(after), copy.deepcopy(extensions.get(owner, {})))
+            if not isinstance(result, dict):
+                raise ValueError("extension_settings_must_be_an_object")
+            changes[owner] = json.loads(json.dumps(result, allow_nan=False))
+        extensions.update(changes)
 
     @property
     def paths(self) -> UserDataPaths:
@@ -928,8 +959,11 @@ class ConfigStore:
         *,
         preserve_extension_settings: Callable[[str], bool] | None = None,
         preserve_local_core: bool = False,
+        expected_config: AppConfig | None = None,
     ) -> AppSettings:
         async with self._writable_config() as cfg:
+            if expected_config is not None and expected_config is not cfg:
+                raise ConfigRevisionConflictError()
             extensions = {
                 extension_id: self._filter_extension_patch(
                     extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
@@ -940,6 +974,7 @@ class ConfigStore:
             if preserve_extension_settings is not None:
                 extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
                                    if preserve_extension_settings(extension_id)})
+            self._derive_extension_settings(cfg.settings, extensions)
             if preserve_local_core:
                 core = dict(cfg.settings.core)
                 if "timezone" in settings.core:
@@ -962,13 +997,16 @@ class ConfigStore:
         return value
 
     async def patch_extension_settings(
-        self, extension_id: str, patch: dict[str, Any]
+        self, extension_id: str, patch: dict[str, Any], *, expected_config: AppConfig | None = None,
     ) -> dict[str, Any]:
         async with self._writable_config() as cfg:
+            if expected_config is not None and expected_config is not cfg:
+                raise ConfigRevisionConflictError()
             previous = cfg.settings.extensions.get(extension_id, {})
             current = self._filter_extension_patch(extension_id, previous, {**previous, **patch})
             extensions = dict(cfg.settings.extensions)
             extensions[extension_id] = current
+            self._derive_extension_settings(cfg.settings, extensions)
             settings = AppSettings(core=dict(cfg.settings.core), extensions=extensions)
             cfg2 = _build_config(cfg, settings=settings)
             cfg2 = _normalize_config(cfg2)

@@ -1,5 +1,6 @@
 """Persistence boundary for streaming settings. Never call a runtime under the file lock."""
 
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -8,6 +9,9 @@ from pydantic import ValidationError
 
 from toposync.runtime.config_store import AppConfig, ConfigRevisionConflictError, ConfigStore
 
+from ..streaming.ffmpeg_binary import ffmpeg_available
+from ..streaming.mediamtx_binary import find_installed_mediamtx_binary
+from ..streaming.platform import detect_mediamtx_platform
 from .models import (
     EXTENSION_ID,
     StreamingExtensionSettings,
@@ -31,13 +35,28 @@ async def load_settings(store: ConfigStore) -> StreamingExtensionSettings:
     return settings_in(await store.get_config())
 
 
+def _can_start_on_first_run() -> bool:
+    """Do not download executables or start a processing server on first run."""
+    if str(os.getenv("TOPOSYNC_ROLE") or "").strip().lower() == "processing":
+        return False
+    try:
+        engine = find_installed_mediamtx_binary(platform=detect_mediamtx_platform())
+        return engine is not None and os.access(engine, os.X_OK) and ffmpeg_available()
+    except (OSError, RuntimeError):
+        return False
+
+
 async def ensure_streaming_settings_defaults(store: ConfigStore) -> dict[str, Any]:
-    raw = await store.get_extension_settings(EXTENSION_ID)
-    normalized = _stored(raw).model_dump(mode="json")
+    snapshot = await store.get_config()
+    raw = snapshot.settings.extensions.get(EXTENSION_ID)
+    settings = _stored(raw)
+    if raw is None and snapshot.profile_generation >= 1 and _can_start_on_first_run():
+        settings.engine.enabled = True
+    normalized = settings.model_dump(mode="json")
     if raw == normalized:
         return normalized
     return await store.update_extension_settings(
-        EXTENSION_ID, lambda current: _stored(current).model_dump(mode="json")
+        EXTENSION_ID, lambda _: normalized, expected_config=snapshot,
     )
 
 

@@ -233,6 +233,27 @@ class CamerasExtensionSettings(BaseModel):
     devices: list[CameraDeviceSettings] = Field(default_factory=list)
 
 
+def requests_video_publication(current: Any, proposed: Any) -> bool:
+    """A new publication is a separate grant from configuring the device."""
+    def requested(value: Any) -> set[tuple[str, str]]:
+        if isinstance(value, CamerasExtensionSettings):
+            value = value.model_dump(mode="json")
+        devices = value.get("devices") if isinstance(value, dict) else None
+        result = set()
+        for device in devices if isinstance(devices, list) else []:
+            if not isinstance(device, dict) or not isinstance(device.get("sources"), list):
+                continue
+            for source in device["sources"]:
+                if not isinstance(source, dict) or str(source.get("kind") or "video").strip().lower() != "video":
+                    continue
+                metadata = source.get("metadata")
+                if isinstance(metadata, dict) and metadata.get("transmit") is True:
+                    result.add((str(device.get("id") or "").strip(), str(source.get("id") or "").strip()))
+        return result
+
+    return bool(requested(proposed) - requested(current))
+
+
 def camera_settings_authorization_selectors(
     current_settings: Any,
     proposed_settings: Any,

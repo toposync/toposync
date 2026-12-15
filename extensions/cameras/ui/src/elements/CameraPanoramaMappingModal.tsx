@@ -244,7 +244,8 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
       const missingReturnSource = Boolean(returnSourceId && !returnSource);
       const source = returnSource ?? response.sources.find((item) => item.id === response.job?.source_id && item.panorama?.compatible) ?? response.sources.find((item) => item.panorama?.compatible);
       // Resume an existing calibration even if another panorama has since been published.
-      if (!missingReturnSource && (!response.job || invalidJob || response.job.state !== "ready" || returnSource && response.job.source_id !== returnSource.id) && source?.panorama?.compatible) {
+      const preservePoints = invalidJob && Boolean(response.job?.points.length);
+      if (!missingReturnSource && !preservePoints && (!response.job || invalidJob || response.job.state !== "ready" || returnSource && response.job.source_id !== returnSource.id) && source?.panorama?.compatible) {
         const next = await createCameraPanorama(cameraId, { element_id: element.id, source_id: source.id, source_artifact_id: source.panorama.id, source_artifact_revision: source.panorama.revision, reuse_draft: true });
         if (signal?.aborted) return;
         response = { ...response, job: next, blockers: [] };
@@ -521,6 +522,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     await operate("loading", async () => {
       const next = await createCameraPanorama(cameraId, { element_id: element.id, source_id: sourceId, source_artifact_id: artifact.id, source_artifact_revision: artifact.revision, reuse_draft: true, ...(review && job?.source_panorama ? { review_job_id: job.id, review_revision: job.revision } : {}) });
       try { sessionStorage.setItem(returnSourceKey, sourceId); } catch { /* The saved calibration still identifies the source. */ }
+      setContext((value) => value && { ...value, job: next, blockers: [] });
       acceptJob(next); setDrafts([]); setUnsavedPoints(null); setSelectedPointId(null); setScreen("mapping");
     });
   }
@@ -577,11 +579,13 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   if (!open) return null;
   const blockers = context?.blockers ?? [];
   const outdated = blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
+  const spaceChanged = screen === "prepare" && blockers.includes("composition_changed") && Boolean(job?.points.length);
   const preparingReference = onMappingConfirmed && !captureRunning && screen === "prepare";
   const choosingSource = screen === "prepare" && !captureRunning && !sourceId && Boolean(context?.sources.length);
   const imageLabel = onMappingConfirmed ? guidance("mapping_image") : text("panorama");
   const planLabel = onMappingConfirmed ? guidance("mapping_plan") : text("composition");
   const instruction = choosingSource ? text("select_source")
+    : spaceChanged ? text("review_points")
     : preparingReference ? guidance("mapping_prepare")
     : screen === "prepare" ? text(captureRunning ? "preparing_title" : "prepare_title")
     : screen === "active" ? text("active_title")
@@ -651,7 +655,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     <style>{cameraPanoramaStyles}</style>
     <div className="cameraPanoramaMapping" style={{ minHeight: 0, flex: 1, gap: 0 }} ref={bodyRef} data-testid="camera-panorama-mapping" onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
       <div className="cameraPanoramaInstruction">
-        <div>{screen === "mapping" ? <p className="cameraPanoramaSaved">{progress.count === 1 ? guidance("mapping_fit_one", progress) : text("fit_progress", progress)}</p> : null}<h2>{instruction}</h2><p className="cardMeta">{choosingSource ? text("return_source_unavailable") : preparingReference ? guidance("mapping_prepare_help") : screen === "prepare" ? text(captureRunning ? "prepare_help" : "saved_panorama_visual_help") : screen === "active" ? text("active_help") : null}</p></div>
+        <div>{screen === "mapping" ? <p className="cameraPanoramaSaved">{progress.count === 1 ? guidance("mapping_fit_one", progress) : text("fit_progress", progress)}</p> : null}<h2>{instruction}</h2><p className="cardMeta">{choosingSource ? text("return_source_unavailable") : spaceChanged ? text("blocker_composition_changed") : preparingReference ? guidance("mapping_prepare_help") : screen === "prepare" ? text(captureRunning ? "prepare_help" : "saved_panorama_visual_help") : screen === "active" ? text("active_help") : null}</p></div>
         <span className="cameraPanoramaSaved" role="status" aria-live="polite">{loading ? text("loading") : busy ? text(busy) : unsavedPoints ? text("save_pending") : changedDrafts.length ? text(browserDraftSaved ? "pair_draft" : "pair_unsaved") : job && !job.active ? text("draft_saved") : ""}</span>
       </div>
       {screen !== "prepare" && !job?.active ? <nav aria-label={text("point_navigation")} className="cameraPanoramaPointNavigation">
@@ -708,7 +712,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
               {context.sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
             </select>
           </label> : null}
-          {availableSource?.panorama?.compatible ? <button className="primaryButton" disabled={Boolean(busy || recoveryDraft)} onClick={() => void beginMapping()}>{text("continue_calibration")}</button> : availableSource ? <>
+          {availableSource?.panorama?.compatible ? <button className="primaryButton" disabled={Boolean(busy || recoveryDraft)} onClick={() => void beginMapping()}>{text(outdated && job?.points.length ? "start_new_mapping" : "continue_calibration")}</button> : availableSource ? <>
             {availableSource.panorama ? <p role="status">{text("source_geometry_unavailable")}</p> : null}
             {!availableSource.panorama ? <p role="status">{preparingReference && sourceStatus === "source_panorama_missing" ? guidance("mapping_reference_missing") : text(sourceStatus)}</p> : null}
             <button className="primaryButton" disabled={Boolean(busy)} onClick={() => onOpenSettings(sourceId)}>{preparingReference ? guidance("mapping_prepare") : text("prepare_in_camera")}</button>

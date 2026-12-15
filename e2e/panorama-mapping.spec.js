@@ -941,6 +941,9 @@ test("review creates an editable draft and keeps the active calibration", async 
   const fit = await request.put(`${backend}${panoramaPath}/${created.id}/points`, { data: { revision: created.revision, points: known.points } });
   const fitted = await fit.json();
   expect((await request.post(`${backend}${panoramaPath}/${created.id}/activate`, { data: { revision: fitted.revision } })).ok()).toBeTruthy();
+  // A previous client opened a blank draft after an unrelated edit.
+  const blank = await request.post(`${backend}${panoramaPath}`, { data: { element_id: elementId, source_id: "synthetic-wide", source_artifact_id: known.source_artifact_id, source_artifact_revision: known.source_artifact_revision } });
+  expect((await blank.json()).points).toEqual([]);
   const wizard = await openWizard(page);
   await expect(wizard.getByRole("img", { name: "Captured camera panorama", exact: true })).toBeVisible();
   await wizard.getByRole("button", { name: "Edit points", exact: true }).click();
@@ -1407,31 +1410,39 @@ test("mapping images, point saves, camera shortcut and return execute through an
   expect((await fixture(request)).commands).toHaveLength(0);
 });
 
-test("an incompatible source exposes preserved pairs as read-only history", async ({ page, request }) => {
-  const known = await fixture(request);
-  const created = await request.post(`${backend}${panoramaPath}`, { data: { element_id: elementId, source_id: known.source_id, source_artifact_id: known.source_artifact_id, source_artifact_revision: known.source_artifact_revision } });
-  const job = await created.json();
-  expect((await request.put(`${backend}${panoramaPath}/${job.id}/points`, { data: { revision: job.revision, points: known.points.slice(0, 1) } })).ok()).toBeTruthy();
-  await page.route(`**${panoramaPath}?*`, async route => {
-    const response = await route.fetch();
-    const context = await response.json();
-    context.blockers = ["camera_configuration_changed"];
-    context.sources.forEach(source => { if (source.panorama) source.panorama = { id: source.panorama.id, compatible: false, blockers: context.blockers }; });
-    await route.fulfill({ response, json: context });
+for (const blocker of ["camera_configuration_changed", "composition_changed"]) {
+  test(`preserves saved pairs without writing on ${blocker}`, async ({ page, request }) => {
+    const known = await fixture(request);
+    const created = await request.post(`${backend}${panoramaPath}`, { data: { element_id: elementId, source_id: known.source_id, source_artifact_id: known.source_artifact_id, source_artifact_revision: known.source_artifact_revision } });
+    const job = await created.json();
+    expect((await request.put(`${backend}${panoramaPath}/${job.id}/points`, { data: { revision: job.revision, points: known.points.slice(0, 1) } })).ok()).toBeTruthy();
+    await page.route(`**${panoramaPath}?*`, async route => {
+      const response = await route.fetch();
+      const context = await response.json();
+      context.blockers = [blocker];
+      if (blocker === "camera_configuration_changed") {
+        context.sources.forEach(source => { if (source.panorama) source.panorama = { id: source.panorama.id, compatible: false, blockers: context.blockers }; });
+      }
+      await route.fulfill({ response, json: context });
+    });
+    const writes = [];
+    page.on("request", request => { if (["POST", "PUT", "PATCH"].includes(request.method()) && request.url().includes("/panorama")) writes.push(request.url()); });
+    await openCameraEditor(page);
+    await page.getByRole("button", { name: "Continue mapping", exact: true }).click();
+    const wizard = page.getByTestId("camera-panorama-mapping");
+    await wizard.locator("summary").filter({ hasText: /^1 saved point$/ }).click();
+    await expect(wizard.getByText(/These saved pairs are read-only/)).toBeVisible();
+    await expect(wizard.locator("li")).toContainText("Adjustment");
+    await expect(wizard.locator(".cameraPanoramaViews")).toHaveCount(0);
+    expect((await currentJob(request)).points).toEqual(known.points.slice(0, 1));
+    expect(writes).toEqual([]);
+    if (blocker === "composition_changed") {
+      await expect(wizard.getByText(/The space geometry changed/)).toBeVisible();
+      await expect(wizard.getByRole("button", { name: "Start new mapping" })).toBeVisible();
+    }
+    await screenshot(page, blocker === "composition_changed" ? "state-space-changed" : "state-preserved-pairs");
   });
-  const writes = [];
-  page.on("request", request => { if (["POST", "PUT", "PATCH"].includes(request.method()) && request.url().includes("/panorama")) writes.push(request.url()); });
-  await openCameraEditor(page);
-  await page.getByRole("button", { name: "Continue mapping", exact: true }).click();
-  const wizard = page.getByTestId("camera-panorama-mapping");
-  await wizard.locator("summary").filter({ hasText: /^Preserved points \(1\)$/ }).click();
-  await expect(wizard.getByText(/These saved pairs are read-only/)).toBeVisible();
-  await expect(wizard.locator("li")).toContainText("Adjustment");
-  await expect(wizard.locator(".cameraPanoramaViews")).toHaveCount(0);
-  expect((await currentJob(request)).points).toEqual(known.points.slice(0, 1));
-  expect(writes).toEqual([]);
-  await screenshot(page, "state-preserved-pairs");
-});
+}
 
 test.describe("Touch mapping", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });

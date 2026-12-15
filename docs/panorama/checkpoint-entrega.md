@@ -15,6 +15,13 @@ Consultar os presets na panorâmica é uma leitura. Localizá-los com movimento
 é uma ação separada da captura guiada. Pontos estimados continuam sem
 verificação e podem ser ocultados sem alterar o mapeamento.
 
+Na comparação de geometria do espaço, dispositivos do Home Assistant e
+modelos 3D ficam fora das referências de calibração, inclusive em mapas já
+salvos com geometria detalhada. A câmera, a estrutura, os decalques e a
+panorâmica continuam sujeitos à validação. Um rascunho vazio inicial da
+mesma panorâmica não oculta o mapa ativo. Ao detectar uma mudança de
+geometria, o editor mostra os pares salvos antes de iniciar outro mapa.
+
 Quando uma operação de navegação deixa um retorno pendente, o mapeamento
 encaminha o usuário à panorâmica da fonte. A recuperação usa a referência
 da própria operação e exige confirmação antes de mover a câmera.

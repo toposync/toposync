@@ -659,6 +659,50 @@ def test_assisted_draft_resume_and_review_preserve_active_mapping(environment) -
     assert controller.commands == [] and controller.snapshot_calls == 0
 
 
+@pytest.mark.parametrize("element_type", ["com.toposync.home_assistant.item", "com.toposync.models.gltf"])
+def test_non_structural_edit_does_not_hide_saved_panorama_or_reset_review(environment, element_type) -> None:
+    client, controller, service = environment
+    body, _ = saved_source_panorama(client, service)
+    job = client.post(BASE, json=body).json()
+    points = synthetic_points()[:6]
+    fitted = client.put(f"{BASE}/{job['id']}/points", json={"revision": 1, "points": points}).json()
+    active = client.post(f"{BASE}/{job['id']}/activate", json={"revision": fitted["revision"]}).json()
+
+    config = client.portal.call(service.store.get_config).model_copy(deep=True)
+    elements = config.compositions[1].elements
+
+    def context():
+        return client.get(BASE, params={"element_id": "camera-element"}).json()
+
+    elements.append(CompositionElement(id="object", type=element_type))
+    client.portal.call(service.store.save_config, config)
+    assert context()["job"]["solution"]["preview"]["eligible"]
+    # Older clients opened an empty draft after the edit, leaving the active pointer intact.
+    empty = client.post(BASE, json=body).json()
+    assert empty["points"] == []
+    current = context()
+    assert current["blockers"] == []
+    assert current["job"]["active"] and current["job"]["id"] == active["id"]
+    assert current["job"]["solution"]["preview"]["eligible"]
+    assert current["job"]["points"] == points
+
+    review = client.post(BASE, json={**body, "reuse_draft": True, "review_job_id": active["id"],
+                                    "review_revision": active["revision"]}).json()
+    assert review["id"] != empty["id"] and review["points"] == points
+    elements[-1].position.x = 5
+    client.portal.call(service.store.save_config, config)
+    moved = context()
+    assert not moved["blockers"] and moved["job"]["id"] == review["id"]
+    elements.pop()
+    client.portal.call(service.store.save_config, config)
+    assert context()["blockers"] == []
+    assert client.get(f"{BASE}/{active['id']}").json()["solution"]["matrix"] == active["solution"]["matrix"]
+    elements[0].position.x = 5
+    client.portal.call(service.store.save_config, config)
+    assert "composition_changed" in context()["blockers"]
+    assert not controller.commands and controller.snapshot_calls == 0
+
+
 def test_assisted_draft_does_not_reuse_changed_geometry(environment) -> None:
     client, _, service = environment
     body, _ = saved_source_panorama(client, service)

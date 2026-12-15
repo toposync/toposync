@@ -584,6 +584,18 @@ class PanoramaService:
         return {"version": 2, "composition_id": composition.id,
                 "geometry": sorted(geometry, key=lambda item: item["id"])}
 
+    @staticmethod
+    def _calibration_references(binding: dict[str, Any]) -> dict[str, Any]:
+        # Filter both sides: existing v2 snapshots also include devices and decorative models.
+        if not isinstance(binding, dict) or binding.get("version") != 2 or not isinstance(binding.get("geometry"), list):
+            return binding
+        return {**binding, "geometry": [
+            item for item in binding["geometry"]
+            if not isinstance(item, dict) or item.get("type") not in (
+                "com.toposync.home_assistant.item", "com.toposync.models.gltf"
+            )
+        ]}
+
     async def _context(
         self, camera_id: str, element_id: str, *, request: Request | None = None
     ) -> tuple[Any, Any, dict[str, Any]]:
@@ -779,7 +791,8 @@ class PanoramaService:
         binding = self._composition_binding(composition, element)
         saved_binding = job.get("_composition_binding")
         if (composition.id != job["composition_id"]
-            or (saved_binding is not None and saved_binding != binding)
+            or (saved_binding is not None and saved_binding != binding
+                and self._calibration_references(saved_binding) != self._calibration_references(binding))
             or (saved_binding is None
                 and self._composition_digest(composition, element) != job["_composition_digest"])):
             raise _error(
@@ -848,6 +861,16 @@ class PanoramaService:
             and ((job.get("_base_mapping") == pointer and previous.get("job_id") != job["id"])
                  or (pointer and pointer.get("job_id") == job["id"]))
         ]
+        active = next((item for item in candidates if pointer and item["id"] == pointer.get("job_id")
+                       and item["revision"] == pointer.get("revision")), None)
+        if active and active["points"] and active.get("source_panorama"):
+            # Opening a blocked mapping used to create a blank draft over the same panorama.
+            candidates = [item for item in candidates if not (
+                item["state"] == "ready" and item["revision"] == 1 and not item["points"]
+                and item["source_id"] == active["source_id"]
+                and all((item.get("source_panorama") or {}).get(key) == active["source_panorama"][key]
+                        for key in ("id", "revision"))
+            )]
         job = max(candidates, key=lambda value: value["updated_at"]) if candidates else None
         profile = (
             job["profile"]
@@ -980,6 +1003,7 @@ class PanoramaService:
                     if (existing["camera_id"] != camera_id or existing["element_id"] != body.element_id
                         or existing["composition_id"] != composition.id or existing["source_id"] != body.source_id
                         or existing["state"] != "ready" or existing.get("_base_mapping") != active
+                        or (review and not existing["points"])
                         or (active and active.get("job_id") == existing["id"])
                         or (element.props.get("previous_panorama_mapping") or {}).get("job_id") == existing["id"]
                         or existing.get("source_panorama", {}).get("id") != binding["id"]

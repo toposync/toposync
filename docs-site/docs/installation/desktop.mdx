@@ -72,7 +72,7 @@ To [reopen the app](#open), use the application menu, tray or control window.
 
 Wait for your browser to open. If it doesn't open or the port is busy, select **Open Toposync** from the app icon. Use the address it opens. Use separate browser profiles for different local installations.
 
-On first launch, choose your language and select **Create my account**. This account is local. Choose a password different from your camera password. The profile starts empty, without importing Preview data. You can now [set up a notification with a photo](../first-steps/index.mdx#recommended-order).
+On first launch, choose your language and select **Create my account**. This account is local. Choose a password different from your camera password. The profile starts empty, without importing Preview data. In **Settings → Spaces**, enter a name and select **Create space**. See [how to get started](../first-steps/index.mdx#recommended-order).
 
 ## Your first room
 
@@ -84,11 +84,13 @@ Closing the tab leaves the program running. Select **Quit Toposync** to stop it.
 
 On builds with **Notification settings** in the tray menu, open Toposync from its icon and sign in. Leave Desktop running. You can close the browser tabs. Signing out or quitting Desktop stops new system alerts.
 
-By default, Desktop asks the system to show new high-priority notifications. New guided presence alerts use high priority. Older activities without a priority use medium. In **Settings → Notifications**, choose the priorities, turn system alerts off or send a test. This affects this account on this computer. Your Toposync history and list filters stay the same.
+By default, Desktop asks the system to show new high-priority notifications. Review the priority in your flow and check your notification filters. In **Settings → Notifications**, choose the priorities, turn system alerts off or send a test. This affects this account on this computer. Your Toposync history and list filters stay the same.
 
 The banner omits camera names and photos. Where supported, clicking it opens the notifications list. If the test does not appear, check system notification permissions and Do Not Disturb. A successful request does not confirm display. Opening the web interface alone does not enable desktop alerts.
 
 ## Update or remove
+
+**Automatic is suspended in this version.** Existing activity notifications may stop. Before updating, see [how to resume notifications using flows](../user-guide/interface-overview.mdx#automatic-extension-check).
 
 Quit Desktop and make a private backup of the data folder before running the new installer. Remove through Installed Apps on Windows or run `~/.local/opt/toposync-desktop/current/remove` on Mac or Linux. Previous versions occupy space until removal. Data stays in `%LOCALAPPDATA%\Toposync\Desktop\data`, `~/Library/Application Support/Toposync/Desktop/data` or `~/.local/share/toposync/desktop/data` (respecting `XDG_DATA_HOME`).
 

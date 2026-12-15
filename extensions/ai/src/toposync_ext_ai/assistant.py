@@ -195,8 +195,8 @@ def install_assistant_routes(app: FastAPI, router: AiRouter) -> None:
                     "identity, age, intent, capabilities or executable code. If information is ambiguous or a request "
                     "is unsupported, return question explaining the missing choice or limitation in Portuguese; "
                     "do not approximate a different behavior. For area recipes choose an explicit area/composition. "
-                    "cat_litter_use, cat_drinking and people_simple require only camera and source: leave area_id "
-                    "and composition_id empty, even if mapped areas exist. The cat recipes locate their region visually. "
+                    "people_simple requires only camera and source: leave area_id and composition_id empty, "
+                    "even if mapped areas exist. Only choose an area if its source_ids contain the selected source. "
                     "area_presence, area_entry, area_group_entry and doorbell_visitor require an explicit mapped area. "
                     "For doorbell_visitor select only a cached event_signals entry whose human label the user explicitly "
                     "associates with the doorbell; never infer that a motion event or the only signal is a doorbell. "
@@ -221,7 +221,8 @@ def install_assistant_routes(app: FastAPI, router: AiRouter) -> None:
         if selected.source_id not in {s["id"] for s in camera["sources"]}:
             raise HTTPException(422, "A proposta usa uma fonte indisponível.")
         if (selected.area_id or selected.composition_id) and not any(
-            a["id"] == selected.area_id and a["composition_id"] == selected.composition_id for a in camera["areas"]
+            a["id"] == selected.area_id and a["composition_id"] == selected.composition_id
+            and ("source_ids" not in a or selected.source_id in a["source_ids"]) for a in camera["areas"]
         ):
             raise HTTPException(422, "A proposta usa uma área indisponível para esta câmera.")
         signal = None
@@ -248,7 +249,7 @@ def install_assistant_routes(app: FastAPI, router: AiRouter) -> None:
         changes = [catalog["recipes"][selected.preset], f"Câmera: {camera['name']} · fonte: {source['name']}"]
         if selected.area_id:
             area = next(a for a in camera["areas"] if a["id"] == selected.area_id and a["composition_id"] == selected.composition_id)
-            changes.append(f"Área: {area['name']} · composição: {area['composition_name']}")
+            changes.append(f"Área: {area['name']} · espaço: {area['composition_name']}")
         if signal is not None:
             changes.append(f"Sinal associado à campainha: {signal['label']}. Coincidência temporal não comprova quem acionou.")
         if selected.preset.startswith("cat_") or selected.preset == "doorbell_visitor":

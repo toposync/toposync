@@ -1,11 +1,12 @@
 import { DesktopSettings } from "../notifications/DesktopSettings";
 import { isDesktop } from "../../util/desktopNotifications";
-import { compositionErrorKey } from "../compositionSession";
-import type { GuidedSettings } from "../firstSteps";
+import { compositionErrorKey, FirstSpaceConflict } from "../compositionSession";
+import { FirstSpacePanel, SpaceForm } from "../firstSteps";
+import { guardHistory, replace, snapshotPathname, useSearch } from "../router";
 import { useCompositionPositions } from "../geographic/useCompositionPositions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
-import type { GraphicsQuality, HostApi, PipelineOperatorPanel, RenderViewDefinition, SettingsPanel, ThemeDefinition, WallHeightPreset } from "@toposync/plugin-api";
+import type { GraphicsQuality, HostApi, RenderViewDefinition, SettingsPanel, ThemeDefinition, WallHeightPreset } from "@toposync/plugin-api";
 
 import {
   disableManagedExtension,
@@ -27,11 +28,11 @@ import { i18n, resolveLocalizedString } from "../../util/i18n";
 import type { Viewport3DBackground } from "../../util/theme";
 
 import { Icon } from "../Icon";
-import { AutomaticScreen } from "../automatic/AutomaticScreen";
-import { automaticText } from "../automatic/messages";
 
 type Props = {
-  operatorPanels: Record<string, PipelineOperatorPanel>;
+  firstSpacePending: boolean;
+  canManageSpaces: boolean;
+  canEditComposition: boolean;
   backendAvailable: boolean;
   api: HostApi;
   wallHeightPreset: WallHeightPreset;
@@ -44,9 +45,6 @@ type Props = {
   renderViewSettings: Record<string, Record<string, unknown>>;
   onPatchRenderViewSettings: (viewId: string, patch: Record<string, unknown>) => void;
   panels: SettingsPanel[];
-  guide?: GuidedSettings;
-  guideError?: string;
-  onStarted?: () => void;
   themes: ThemeDefinition[];
   themeId: string;
   onSetThemeId: (themeId: string) => void;
@@ -57,7 +55,6 @@ type Props = {
   onPatchExtensionSettings: (extensionId: string, patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
   extensionActivationDiagnostics: Record<string, string>;
   onOpenCollection: (id: string) => void;
-  onOpenManagedNotices: (rule: string) => void;
   onOpenPipelines: () => void;
   onOpenProcessingServers: () => void;
   onOpenAccess: () => void;
@@ -67,7 +64,7 @@ type Props = {
   onCreateComposition: (name: string) => Promise<Composition>;
   onRenameComposition: (compositionId: string, name: string) => Promise<Composition>;
   onDeleteComposition: (compositionId: string) => Promise<void>;
-  onOpenCompositionEditor: (elementId?: string, initialAction?: string) => void;
+  onOpenCompositionEditor: (elementId?: string, initialAction?: string, toolId?: string, toolResourceId?: string) => void;
   canManageAccess: boolean;
   authUser: AuthUser | null;
   onLogout: () => Promise<void>;
@@ -77,13 +74,13 @@ type Props = {
 const VIEW_PANEL_ID = "__view__";
 const COMPOSITIONS_PANEL_ID = "__compositions__";
 const CORE_PANEL_ID = "__core__";
-const AUTOMATIC_PANEL_ID = "__automatic__";
+
 const EXTENSIONS_PANEL_ID = "__extensions__";
 const CAMERAS_PANEL_ID = "com.toposync.cameras";
 const ACTIVE_PANEL_STORAGE_KEY = "toposync.settings.active_panel.v5";
-const PRIMARY_SETTINGS_PANEL_IDS = new Set([CORE_PANEL_ID, COMPOSITIONS_PANEL_ID, CAMERAS_PANEL_ID, AUTOMATIC_PANEL_ID]);
+const PRIMARY_SETTINGS_PANEL_IDS = new Set([COMPOSITIONS_PANEL_ID, CAMERAS_PANEL_ID]);
 
-type ExitAction = `notices:${string}` | `collection:${string}` | "close" | "pipelines" | "processing_servers" | "access" | "logout" | "composition_editor";
+type ExitAction = `collection:${string}` | "close" | "history" | "pipelines" | "processing_servers" | "access" | "logout" | "composition_editor";
 
 type SettingsEntry =
   | {
@@ -108,7 +105,7 @@ function loadActivePanelId(defaultId: string): string {
   if (requestedPanelId) return requestedPanelId;
   try {
     const raw = localStorage.getItem(ACTIVE_PANEL_STORAGE_KEY);
-    if (raw && typeof raw === "string") return raw;
+    if (raw && raw !== "__automatic__") return raw;
   } catch {
     // ignore
   }
@@ -128,6 +125,25 @@ function packageLabel(item: ExtensionManagementItem): string {
   return item.package || item.pip_spec || item.extension_id;
 }
 
+function settingsSaveError(extensionId: string, error: unknown, locale: string): string {
+  if (extensionId !== CAMERAS_PANEL_ID) return error instanceof Error ? error.message : String(error);
+  // Camera validation errors can include submitted URLs or credentials.
+  const status = (error as { status?: number })?.status;
+  const portuguese = locale === "pt-BR";
+  if (status === 403) return portuguese
+    ? "Você não tem permissão para salvar esta câmera."
+    : "You don’t have permission to save this camera.";
+  if (status === 409) return portuguese
+    ? "Houve um conflito ao salvar. Confira a configuração da câmera antes de tentar novamente."
+    : "A conflict prevented saving. Review the camera settings before trying again.";
+  if (status === 422) return portuguese
+    ? "Revise os dados da câmera e das fontes de vídeo antes de salvar."
+    : "Check the camera and video source details before saving.";
+  return portuguese
+    ? "Não foi possível confirmar o salvamento da câmera. Seus dados continuam aqui. Tente novamente."
+    : "Couldn’t confirm the camera was saved. Your changes are still here. Try again.";
+}
+
 export function SettingsScreen({
   backendAvailable,
   api,
@@ -141,9 +157,6 @@ export function SettingsScreen({
   renderViewSettings,
   onPatchRenderViewSettings,
   panels,
-  guide,
-  guideError,
-  onStarted,
   themes,
   themeId,
   onSetThemeId,
@@ -153,9 +166,7 @@ export function SettingsScreen({
   onSetInstallationTimezone,
   onPatchExtensionSettings,
   extensionActivationDiagnostics,
-  operatorPanels,
   onOpenCollection,
-  onOpenManagedNotices,
   onOpenPipelines,
   onOpenProcessingServers,
   onOpenAccess,
@@ -166,15 +177,18 @@ export function SettingsScreen({
   onRenameComposition,
   onDeleteComposition,
   onOpenCompositionEditor,
+  firstSpacePending,
+  canManageSpaces,
+  canEditComposition,
   canManageAccess,
   authUser,
   onLogout,
   onClose,
 }: Props): React.ReactElement {
   const { t, locale, setLocale } = i18n.useI18n();
-  const [automaticDirty, setAutomaticDirty] = useState(false);
-  const [activePanelId, setActivePanelId] = useState<string>(() => loadActivePanelId(CORE_PANEL_ID));
-  const compositionPositions = useCompositionPositions(activePanelId === COMPOSITIONS_PANEL_ID);
+  const search = useSearch();
+  const [activePanelId, setActivePanelId] = useState<string>(() => firstSpacePending ? COMPOSITIONS_PANEL_ID : loadActivePanelId(CORE_PANEL_ID));
+  const compositionPositions = useCompositionPositions(!firstSpacePending && activePanelId === COMPOSITIONS_PANEL_ID);
   const [draftExtensions, setDraftExtensions] = useState<Record<string, Record<string, unknown>>>(() => settings.extensions ?? {});
   const [dirtyExtensions, setDirtyExtensions] = useState<Record<string, boolean>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -207,6 +221,8 @@ export function SettingsScreen({
   const [pendingCompositionEditorId, setPendingCompositionEditorId] = useState<string | null>(null);
   const pendingCompositionElementId = useRef<string | undefined>(undefined);
   const pendingCompositionInitialAction = useRef<string | undefined>(undefined);
+  const pendingTool = useRef<{ id?: string; resourceId?: string }>({});
+  const [createdSpaceId, setCreatedSpaceId] = useState<string | null>(null);
   const lastSettingsRef = useRef<AppSettings>(settings);
 
   async function loadExtensionCatalog(): Promise<void> {
@@ -226,7 +242,7 @@ export function SettingsScreen({
   }
 
   useEffect(() => {
-    if (!backendAvailable) {
+    if (firstSpacePending || !backendAvailable) {
       setExtensionCatalog(null);
       return;
     }
@@ -249,7 +265,7 @@ export function SettingsScreen({
     return () => {
       cancelled = true;
     };
-  }, [backendAvailable]);
+  }, [backendAvailable, firstSpacePending]);
 
   const orderedPanels = useMemo(() => {
     const list = [...panels];
@@ -270,7 +286,7 @@ export function SettingsScreen({
     [locale, renderViews],
   );
 
-  const canDeleteComposition = compositions.length > 1;
+  const canDeleteComposition = canManageSpaces && compositions.length > 1;
 
   const dirtyExtensionIds = useMemo(() => {
     return Object.entries(dirtyExtensions)
@@ -588,36 +604,19 @@ export function SettingsScreen({
     }));
     const primaryExtEntries = extEntries.filter((entry) => entry.id === CAMERAS_PANEL_ID);
     const otherExtEntries = extEntries.filter((entry) => entry.id !== CAMERAS_PANEL_ID);
-    const automaticEntry: SettingsEntry = {
-      kind: "core", id: AUTOMATIC_PANEL_ID, icon: "wand-magic-sparkles",
-      title: automaticText(locale, "title"), desc: automaticText(locale, "description"),
-      render: () => <>
-        <AutomaticScreen onOpenPanel={setActivePanelId} operatorPanels={operatorPanels} onOpenFlows={() => requestExit("pipelines")} onDirtyChange={setAutomaticDirty}
-          onOpenNotices={rule => requestExit(`notices:${rule}`)} onOpenProcessingServers={() => requestExit("processing_servers")}
-          areaPreview={guide?.areaPreview} onStarted={onStarted}
-          renderAutomaticPreparation={props => orderedPanels.map(panel => panel.renderAutomaticPreparation
-            ? <React.Fragment key={panel.id}>{panel.renderAutomaticPreparation(props)}</React.Fragment> : null)} />
-        {orderedPanels.filter(panel => panel.renderAutomaticSettings).map(panel => (
-          <details key={panel.id}>
-            <summary>{resolveLocalizedString(panel.name)}</summary>
-            {panel.renderAutomaticSettings?.()}
-          </details>
-        ))}
-      </>,
-    };
     const desktop: SettingsEntry[] = isDesktop() ? [{
       kind: "core", id: "__desktop_notifications__", icon: "bell",
       title: locale === "pt-BR" ? "Notificações" : "Notifications", desc: "",
       render: () => <DesktopSettings locale={locale} />,
     }] : [];
-    return [...primaryExtEntries, compositionsEntry, automaticEntry, coreEntry, ...desktop, viewEntry, ...otherExtEntries, extensionsEntry];
+    return [compositionsEntry, ...primaryExtEntries, coreEntry, ...desktop, viewEntry, ...otherExtEntries, extensionsEntry];
   }, [
     activeCompositionId,
-    automaticDirty,
-    guide,
-    onStarted,
     backendAvailable,
     canDeleteComposition,
+    canManageSpaces,
+    canEditComposition,
+    firstSpacePending,
     compositionActionId,
     compositionPositions,
     compositionError,
@@ -633,7 +632,6 @@ export function SettingsScreen({
     onCreateComposition,
     onDeleteComposition,
     onOpenCompositionEditor,
-    onOpenManagedNotices,
     onOpenPipelines,
     onRenameComposition,
     onSetGhostWalls,
@@ -644,7 +642,6 @@ export function SettingsScreen({
     onLogout,
     authUser,
     orderedPanels,
-    operatorPanels,
     onPatchRenderViewSettings,
     saving,
     installationTimezone,
@@ -682,6 +679,7 @@ export function SettingsScreen({
     () => entries.filter((entry) => PRIMARY_SETTINGS_PANEL_IDS.has(entry.id)),
     [entries],
   );
+  const coreEntry = entries.find(entry => entry.id === CORE_PANEL_ID);
   const desktopEntry = entries.find(entry => entry.id === "__desktop_notifications__");
   const viewSidebarEntry = useMemo(
     () => entries.find((entry) => entry.id === VIEW_PANEL_ID) ?? null,
@@ -725,17 +723,8 @@ export function SettingsScreen({
       setActivePanelId(panelId);
     }
 
-    function handlePanelLocation(): void {
-      const panelId = new URLSearchParams(window.location.search).get("panel")?.trim();
-      if (panelId && entries.some((entry) => entry.id === panelId)) setActivePanelId(panelId);
-    }
-
     window.addEventListener("toposync:open-settings-panel", handleOpenSettingsPanel);
-    window.addEventListener("popstate", handlePanelLocation);
-    return () => {
-      window.removeEventListener("toposync:open-settings-panel", handleOpenSettingsPanel);
-      window.removeEventListener("popstate", handlePanelLocation);
-    };
+    return () => window.removeEventListener("toposync:open-settings-panel", handleOpenSettingsPanel);
   }, [entries]);
 
   useEffect(() => {
@@ -773,8 +762,13 @@ export function SettingsScreen({
       saving,
       dirty: Boolean(dirtyExtensions[panel.id]),
       saveRevision: saveRevisions[panel.id] ?? 0,
-      saveSettings: () => saveAll(panel.id),
-      firstSteps: guide?.panelId === panel.id ? guide.context : undefined,
+      saveSettings: async () => { await saveAll(panel.id); },
+      discardSettings: () => {
+        if (saving) return;
+        setDraftExtensions(prev => ({ ...prev, [panel.id]: settings.extensions?.[panel.id] ?? {} }));
+        setDirtyExtensions(prev => ({ ...prev, [panel.id]: false }));
+        setSaveError(null);
+      },
       updateSettings: (patch) => updateDraftExtensionSettings(panel.id, patch ?? {}),
     });
   }
@@ -785,12 +779,14 @@ export function SettingsScreen({
     setCompositionActionId("create");
     setCompositionError(null);
     try {
-      await onCreateComposition(name);
+      const created = await onCreateComposition(name);
+      if (!firstSpacePending) setCreatedSpaceId(created.id);
       setNewCompositionName("");
       setEditingCompositionId(null);
       setEditingCompositionName("");
       setConfirmDeleteCompositionId(null);
     } catch (error) {
+      if (error instanceof FirstSpaceConflict) setNewCompositionName("");
       setCompositionError(compositionErrorKey(error, "core.compositions.error.create"));
     } finally {
       setCompositionActionId(null);
@@ -852,7 +848,9 @@ export function SettingsScreen({
         await onActivateComposition(compositionId);
       }
       setCompositionActionId(null);
-      onOpenCompositionEditor(pendingCompositionElementId.current, pendingCompositionInitialAction.current);
+      onOpenCompositionEditor(pendingCompositionElementId.current, pendingCompositionInitialAction.current,
+        pendingTool.current.id, pendingTool.current.resourceId);
+      pendingTool.current = {};
       pendingCompositionElementId.current = undefined;
       pendingCompositionInitialAction.current = undefined;
     } catch (error) {
@@ -861,8 +859,9 @@ export function SettingsScreen({
     }
   }
 
-  function requestOpenSettingsCompositionEditor(compositionId: string, elementId?: string, initialAction?: string): void {
-    if (saving || compositionActionId) return;
+  function requestOpenSettingsCompositionEditor(compositionId: string, elementId?: string, initialAction?: string, toolId?: string, toolResourceId?: string): void {
+    if (saving || compositionActionId || !canEditComposition || firstSpacePending) return;
+    pendingTool.current = { id: toolId, resourceId: toolResourceId };
     pendingCompositionElementId.current = elementId;
     pendingCompositionInitialAction.current = initialAction;
     if (hasUnsavedChanges) {
@@ -875,21 +874,33 @@ export function SettingsScreen({
   }
 
   useEffect(() => {
+    // The session and the busy guard must both reflect the completed POST.
+    if (!createdSpaceId || saving || compositionActionId) return;
+    setCreatedSpaceId(null);
+    if (createdSpaceId !== activeCompositionId) {
+      setCompositionError("core.ui.settings.compositions.error.open_editor");
+    } else if (canEditComposition) requestOpenSettingsCompositionEditor(createdSpaceId);
+    else requestExit("close");
+  }, [activeCompositionId, createdSpaceId, saving, compositionActionId, canEditComposition]);
+
+  useEffect(() => {
     function handleOpenCompositionEditor(event: Event): void {
-      const detail = (event as CustomEvent<{ compositionId?: unknown; elementId?: unknown; initialAction?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ compositionId?: unknown; elementId?: unknown; initialAction?: unknown; toolId?: unknown; toolResourceId?: unknown }>).detail;
       const compositionId = typeof detail?.compositionId === "string" ? detail.compositionId : "";
       if (!compositionId || !compositions.some((composition) => composition.id === compositionId)) return;
       requestOpenSettingsCompositionEditor(compositionId,
         typeof detail?.elementId === "string" ? detail.elementId : undefined,
-        typeof detail?.initialAction === "string" ? detail.initialAction : undefined);
+        typeof detail?.initialAction === "string" ? detail.initialAction : undefined,
+        typeof detail?.toolId === "string" ? detail.toolId : undefined,
+        typeof detail?.toolResourceId === "string" ? detail.toolResourceId : undefined);
     }
 
     window.addEventListener("toposync:open-composition-editor", handleOpenCompositionEditor);
     return () => window.removeEventListener("toposync:open-composition-editor", handleOpenCompositionEditor);
   });
 
-  async function saveAll(onlyPanel?: string): Promise<void> {
-    if (!backendAvailable || saving || dirtyExtensionIds.length === 0) return;
+  async function saveAll(onlyPanel?: string): Promise<boolean> {
+    if (!backendAvailable || saving || dirtyExtensionIds.length === 0) return false;
     setSaving(true);
     setSaveError(null);
 
@@ -902,12 +913,14 @@ export function SettingsScreen({
         setDraftExtensions((prev) => ({ ...prev, [extensionId]: next ?? {} }));
         setDirtyExtensions((prev) => ({ ...prev, [extensionId]: false }));
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
-        break;
+        setSaveError(settingsSaveError(extensionId, err, locale));
+        setSaving(false);
+        return false;
       }
     }
 
     setSaving(false);
+    return true;
   }
 
   function discardAll(): void {
@@ -916,22 +929,67 @@ export function SettingsScreen({
     setSaveError(null);
   }
 
+  useEffect(() => {
+    const panel = new URLSearchParams(search).get("panel");
+    if (panel) setActivePanelId(panel);
+  }, [search]);
+
+  // Section changes share the same draft. A history transition out of Settings
+  // would unmount it before the user could decide what to save.
+  const leavingByHistory = useRef(false);
+  React.useLayoutEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const current = window.location.href;
+    const state = window.history.state;
+    function protectDraft() {
+      if (leavingByHistory.current || snapshotPathname().replace(/\/$/, "") === "/settings") return true;
+      window.history.pushState(state, "", current);
+      if (!saving) {
+        setPendingExitAction("history");
+        setConfirmExitOpen(true);
+      }
+      return false;
+    }
+    function confirmUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    const unguard = guardHistory(protectDraft);
+    window.addEventListener("beforeunload", confirmUnload);
+    return () => {
+      unguard();
+      window.removeEventListener("beforeunload", confirmUnload);
+    };
+  }, [hasUnsavedChanges, saving, search]);
+
   function selectPanel(id: string): void {
     const panel = panels.find(item => item.id === id && item.standalone && item.managesOwnPersistence);
     if (panel) requestExit(`collection:${id}`);
-    else if (id === activePanelId || !automaticDirty || window.confirm(automaticText(locale, "discard"))) setActivePanelId(id);
+    else if (id !== activePanelId) {
+      setActivePanelId(id);
+      replace("/settings?" + new URLSearchParams({ panel: id }));
+    }
   }
 
   function requestExit(action: ExitAction): void {
-    if (saving || (automaticDirty && !window.confirm(automaticText(locale, "discard")))) return;
+    if (saving) return;
     if (action !== "composition_editor") setPendingCompositionEditorId(null);
     if (hasUnsavedChanges) {
       setPendingExitAction(action);
       setConfirmExitOpen(true);
       return;
     }
-    if (action?.startsWith("notices:")) onOpenManagedNotices(action.slice("notices:".length));
-    else if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
+    performExit(action);
+  }
+
+  function performExit(action: ExitAction | null): void {
+    setConfirmExitOpen(false);
+    setPendingExitAction(null);
+    setPendingCompositionEditorId(null);
+    if (action === "history") {
+      leavingByHistory.current = true;
+      window.history.back();
+    } else if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
     else if (action === "pipelines") onOpenPipelines();
     else if (action === "processing_servers") onOpenProcessingServers();
     else if (action === "access") onOpenAccess();
@@ -941,7 +999,6 @@ export function SettingsScreen({
   }
 
   const exitTitle = useMemo(() => {
-    if (pendingExitAction?.startsWith("notices:")) return automaticText(locale, "notices");
     if (pendingExitAction?.startsWith("collection:")) return t("core.ui.collection_open_title");
     if (pendingExitAction === "pipelines") return t("core.ui.settings.confirm_open_pipelines_title");
     if (pendingExitAction === "processing_servers") return t("core.ui.settings.confirm_open_processing_servers_title");
@@ -951,32 +1008,9 @@ export function SettingsScreen({
     return t("core.ui.settings.confirm_close_title");
   }, [pendingExitAction, t, locale]);
 
-  const exitDesc = useMemo(() => {
-    if (
-      pendingExitAction?.startsWith("notices:") || pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
-      pendingExitAction === "processing_servers" ||
-      pendingExitAction === "access" ||
-      pendingExitAction === "logout" ||
-      pendingExitAction === "composition_editor"
-    ) {
-      const suffix = unsavedSectionsLabel ? ` (${unsavedSectionsLabel})` : "";
-      return t("core.ui.settings.confirm_discard_continue_desc", { suffix });
-    }
-    return t("core.ui.settings.confirm_close_desc");
-  }, [pendingExitAction, t, unsavedSectionsLabel]);
-
-  const exitConfirmLabel = useMemo(() => {
-    if (
-      pendingExitAction?.startsWith("notices:") || pendingExitAction?.startsWith("collection:") || pendingExitAction === "pipelines" ||
-      pendingExitAction === "processing_servers" ||
-      pendingExitAction === "access" ||
-      pendingExitAction === "logout" ||
-      pendingExitAction === "composition_editor"
-    ) {
-      return t("core.ui.settings.confirm_discard_continue");
-    }
-    return t("core.ui.settings.discard_and_close");
-  }, [pendingExitAction, t]);
+  const exitDesc = t("core.ui.settings.confirm_discard_continue_desc", {
+    suffix: unsavedSectionsLabel ? ` (${unsavedSectionsLabel})` : "",
+  });
 
   const filteredExtensionItems = useMemo(() => {
     const query = extensionQuery.trim().toLowerCase();
@@ -1041,18 +1075,18 @@ export function SettingsScreen({
     });
   }
 
+  function renderSpaceForm() {
+    return <SpaceForm first={firstSpacePending} name={newCompositionName} error={compositionError}
+      busy={Boolean(compositionActionId) || !backendAvailable}
+      onChange={name => { setNewCompositionName(name); setCompositionError(null); }}
+      onSubmit={createSettingsComposition} />;
+  }
+
   function renderCompositionsPanel(): React.ReactNode {
     const busy = Boolean(compositionActionId);
 
     return (
       <div className="settingsPanel compositionsSettingsPanel">
-        {guide?.start && <div className="card">
-          <div className="cardTitle">{t("core.ui.first_steps.section")}</div>
-          <p className="cardBody">{t("core.ui.first_steps.floor_hint")}</p>
-          <button type="button" className="primaryButton" disabled={busy || saving || hasUnsavedChanges} onClick={guide.start}>
-            {t("core.ui.first_steps.start")}
-          </button>
-        </div>}
         {!backendAvailable ? (
           <div className="card">
             <div className="cardTitle">{t("core.ui.settings.backend_offline_title")}</div>
@@ -1060,35 +1094,10 @@ export function SettingsScreen({
           </div>
         ) : null}
 
-        <form
-          className="compositionsSettingsCreate"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void createSettingsComposition();
-          }}
-        >
-          <label className="field">
-            <span className="label">{t("core.compositions.section.new")}</span>
-            <input
-              className="input"
-              value={newCompositionName}
-              placeholder={t("core.compositions.new.placeholder")}
-              onChange={(event) => setNewCompositionName(event.target.value)}
-              disabled={busy || !backendAvailable}
-            />
-          </label>
-          <button
-            className="primaryButton"
-            type="submit"
-            aria-label={t("core.compositions.aria.create")}
-            disabled={busy || !backendAvailable || !newCompositionName.trim()}
-          >
-            <Icon name="plus" />
-            <span>{t("core.ui.settings.compositions.create")}</span>
-          </button>
-        </form>
-
-        <div className="sectionDivider" />
+        {canManageSpaces && <>
+          {renderSpaceForm()}
+          <div className="sectionDivider" />
+        </>}
 
         <div className="settingsSectionHeader">
           <div>
@@ -1174,7 +1183,7 @@ export function SettingsScreen({
                 <button
                   className="compositionsSettingsMain"
                   type="button"
-                  disabled={busy || !backendAvailable || isConfirmingDelete || isActive}
+                  disabled={busy || !backendAvailable || !canManageSpaces || isConfirmingDelete || isActive}
                   onClick={() => void activateSettingsComposition(composition.id)}
                   aria-label={
                     isActive
@@ -1192,7 +1201,7 @@ export function SettingsScreen({
                 </button>
 
                 <div className="compositionsSettingsActions">
-                  {!isConfirmingDelete && <button type="button" className="iconButton" disabled={busy || !backendAvailable} title={t("core.map.position")} aria-label={`${t("core.map.position")}: ${composition.name}`}
+                  {canEditComposition && (isActive || canManageSpaces) && !isConfirmingDelete && <button type="button" className="iconButton" disabled={busy || !backendAvailable} title={t("core.map.position")} aria-label={`${t("core.map.position")}: ${composition.name}`}
                     onClick={() => requestOpenSettingsCompositionEditor(composition.id, undefined, "georeference")}><Icon name="map-location-dot" /></button>}
                   {isConfirmingDelete ? (
                     <>
@@ -1224,7 +1233,7 @@ export function SettingsScreen({
                         type="button"
                         aria-label={t("core.ui.settings.compositions.aria.open_editor", { name: composition.name })}
                         title={t("core.ui.settings.compositions.open_editor")}
-                        disabled={busy || !backendAvailable}
+                        disabled={busy || !backendAvailable || !canEditComposition || (!isActive && !canManageSpaces)}
                         onClick={() => requestOpenSettingsCompositionEditor(composition.id)}
                       >
                         <Icon name={rowBusy && compositionActionId?.startsWith("editor:") ? "rotate-right" : "pen-to-square"} />
@@ -1234,7 +1243,7 @@ export function SettingsScreen({
                         type="button"
                         aria-label={t("core.compositions.aria.rename")}
                         title={t("core.compositions.aria.rename")}
-                        disabled={busy || !backendAvailable}
+                        disabled={busy || !backendAvailable || !canManageSpaces}
                         onClick={() => {
                           setEditingCompositionId(composition.id);
                           setEditingCompositionName(composition.name);
@@ -1541,8 +1550,17 @@ export function SettingsScreen({
     </option>;
   }
 
+  if (firstSpacePending) {
+    return <FirstSpacePanel onLogout={authUser ? () => requestExit("logout") : undefined}>
+      {renderSpaceForm()}
+    </FirstSpacePanel>;
+  }
+
   // A composition is submitted separately from the extension drafts handled by saveAll.
   const showingSpaces = activeEntry?.id === COMPOSITIONS_PANEL_ID;
+  const showingCameras = activeEntry.id === CAMERAS_PANEL_ID;
+  const cameraSavesInline = showingCameras && new URLSearchParams(search).get("section") === "general" &&
+    dirtyExtensionIds.length === 1 && dirtyExtensions[activeEntry.id];
   const hasSpaceDraft = showingSpaces && (newCompositionName.trim() !== "" ||
     (editingCompositionId !== null && editingCompositionName.trim() !== compositions.find(item => item.id === editingCompositionId)?.name));
 
@@ -1576,6 +1594,7 @@ export function SettingsScreen({
             <optgroup label={t("core.ui.settings.sidebar.main")}>
               {primarySidebarEntries.map(renderMobileOption)}
               <option value="__action_pipelines">{t("core.ui.settings.nav.pipelines.title")}</option>
+              {coreEntry && renderMobileOption(coreEntry)}
             </optgroup>
             <optgroup label={t("core.ui.settings.sidebar.system")}>
               {desktopEntry && renderMobileOption(desktopEntry)}
@@ -1600,6 +1619,7 @@ export function SettingsScreen({
                 t("core.ui.settings.nav.pipelines.title"),
                 t("core.ui.settings.nav.pipelines.desc"),
               )}
+              {coreEntry && renderSidebarEntry(coreEntry)}
             </div>
 
             <div className="settingsSidebarGroup">
@@ -1631,14 +1651,10 @@ export function SettingsScreen({
         </div>
 
         <div className="settingsMain">
-          <div className="settingsHeader">
-            {activeEntry.id !== AUTOMATIC_PANEL_ID && <>
-              <div className="settingsHeaderTitle">{activeEntry.title}</div>
-              {activeEntry.desc && !(guide?.context && guide.panelId === activeEntry.id) ? <div className="settingsHeaderDesc">{activeEntry.desc}</div> : null}
-            </>}
-            {guideError && guide?.panelId === activeEntry.id && <div role="alert" className="errorText">{guideError}</div>}
-            {saveError ? <div className="errorText">{saveError}</div> : null}
-          </div>
+          {!showingCameras && <div className="settingsHeader">
+            <div className="settingsHeaderTitle">{activeEntry.title}</div>
+            {activeEntry.desc ? <div className="settingsHeaderDesc">{activeEntry.desc}</div> : null}
+          </div>}
 
           <div className="settingsContent">
             {panelUnavailable && <p role="status">{t("core.ui.settings.panel_unavailable")}</p>}
@@ -1647,17 +1663,19 @@ export function SettingsScreen({
             ) : activeEntry.kind === "core" ? (
               activeEntry.render()
             ) : activeEntry.kind === "extension" ? (
-              <div key={guide?.context ? "guided-setup" : activeEntry.panel.id}>{renderExtensionPanel(activeEntry.panel)}</div>
+              <div key={activeEntry.panel.id}>{renderExtensionPanel(activeEntry.panel)}</div>
             ) : null}
           </div>
 
           <div className="settingsFooter">
             <div className="settingsFooterStatus">
-              {!backendAvailable ? (
+              {saveError && !confirmExitOpen ? (
+                <span className="settingsSaveError" role="alert">{saveError}</span>
+              ) : !backendAvailable ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.backend_offline_title")}</span>
               ) : saving ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.saving")}</span>
-              ) : automaticDirty || (hasSpaceDraft && !hasUnsavedChanges) ? (
+              ) : hasSpaceDraft && !hasUnsavedChanges ? (
                 <span className="settingsStatusMuted">{t("core.ui.settings.unsaved_changes")}</span>
               ) : hasUnsavedChanges ? (
                 <span className="settingsStatusMuted">
@@ -1671,13 +1689,13 @@ export function SettingsScreen({
               )}
             </div>
 
-            <div className="row" style={{ gap: 10 }}>
+            <div className={cameraSavesInline ? "row settingsInlineActions" : "row"} style={{ gap: 10 }}>
               {hasUnsavedChanges ? (
                 <>
                   <button className="chipButton" type="button" disabled={saving} onClick={() => setConfirmDiscardOpen(true)}>
                     {t("core.ui.settings.discard_changes")}
                   </button>
-                  {!(guide?.context && guide.panelId === activeEntry.id && dirtyExtensionIds.length === 1 && dirtyExtensions[activeEntry.id]) && <button className="primaryButton" type="button" disabled={saving || !backendAvailable} onClick={() => void saveAll()}>
+                  {!cameraSavesInline && <button className="primaryButton" type="button" disabled={saving || !backendAvailable} onClick={() => void saveAll()}>
                     {saving ? t("core.ui.settings.saving") : t("core.ui.settings.save_all_changes")}
                   </button>}
                 </>
@@ -1719,41 +1737,28 @@ export function SettingsScreen({
             <div className="settingsConfirmPanel" role="dialog" aria-modal="true" aria-label={exitTitle}>
               <div className="settingsConfirmTitle">{exitTitle}</div>
               <div className="settingsConfirmDesc">{exitDesc}</div>
+              {saveError && <p className="settingsSaveError" role="alert">{saveError}</p>}
               <div className="rowWrap" style={{ justifyContent: "flex-end", marginTop: 14 }}>
-	                <button
-	                  className="chipButton"
-	                  type="button"
-	                  onClick={() => {
-	                    setConfirmExitOpen(false);
-	                    setPendingExitAction(null);
-	                    setPendingCompositionEditorId(null);
-                        pendingCompositionElementId.current = undefined;
-                        pendingCompositionInitialAction.current = undefined;
-	                  }}
-	                >
-	                  {t("core.actions.cancel")}
-	                </button>
-	                <button
-	                  className="dangerButton"
-	                  type="button"
-	                  onClick={() => {
-	                    const action = pendingExitAction;
-	                    const compositionId = pendingCompositionEditorId;
-	                    discardAll();
-	                    setConfirmExitOpen(false);
-	                    setPendingExitAction(null);
-	                    setPendingCompositionEditorId(null);
-	                    if (action?.startsWith("notices:")) onOpenManagedNotices(action.slice("notices:".length));
-	                    else if (action?.startsWith("collection:")) onOpenCollection(action.slice("collection:".length));
-	                    else if (action === "pipelines") onOpenPipelines();
-	                    else if (action === "processing_servers") onOpenProcessingServers();
-	                    else if (action === "access") onOpenAccess();
-	                    else if (action === "logout") void onLogout();
-	                    else if (action === "composition_editor" && compositionId) void openSettingsCompositionEditor(compositionId);
-	                    else onClose();
-	                  }}
-	                >
-                  {exitConfirmLabel}
+                <button className="chipButton" type="button" disabled={saving} onClick={() => {
+                  setConfirmExitOpen(false);
+                  setPendingExitAction(null);
+                  setPendingCompositionEditorId(null);
+                  pendingCompositionElementId.current = undefined;
+                  pendingCompositionInitialAction.current = undefined;
+                  pendingTool.current = {};
+                }}>
+                  {t("core.ui.settings.continue_editing")}
+                </button>
+                <button className="dangerButton" type="button" disabled={saving} onClick={() => {
+                  discardAll();
+                  performExit(pendingExitAction);
+                }}>
+                  {t("core.ui.settings.discard_changes")}
+                </button>
+                <button className="primaryButton" type="button" disabled={!backendAvailable || saving} onClick={async () => {
+                  if (await saveAll()) performExit(pendingExitAction);
+                }}>
+                  {t(dirtyExtensionIds.length > 1 ? "core.ui.settings.save_all_changes" : "core.ui.settings.save_changes")}
                 </button>
               </div>
             </div>

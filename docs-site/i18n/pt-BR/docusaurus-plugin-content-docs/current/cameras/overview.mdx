@@ -8,13 +8,17 @@ sidebar_position: 1
 
 # Visão geral de câmeras {/* #cameras-overview */}
 
-Câmeras no Toposync são mais do que uma URL de vídeo. Uma câmera pode ter várias
-fontes de vídeo, descoberta e metadados ONVIF, transmissões ao vivo,
-posicionamento físico na composição, controles PTZ e pipelines que transformam
-imagens em eventos.
+Em **Configurações → Câmeras**, abra uma câmera salva. Cada item mostra seu estado e leva diretamente ao ajuste correspondente.
 
-Comece pela fonte da câmera, não por um pipeline manual. Para visualização ao
-vivo normal, o Toposync pode gerar a transmissão e o pipeline contínuo para você.
+| Item | Para que serve |
+| --- | --- |
+| Configurações principais | Apelido, endereço, acesso, ONVIF e teste de conexão. |
+| Fontes da câmera | Vídeos disponíveis, fonte principal e transmissão de cada fonte. |
+| Panorâmica | Imagem de referência, captura, área útil e posições salvas compatíveis. |
+| Mapeamento | Posição da câmera no espaço e calibração entre imagem e planta. |
+| Fluxos e detecções | Receitas, revisão, ativação e resultados. |
+
+Uma câmera nova abre em **Configurações principais**. Veja [como adicionar sua primeira câmera](../first-steps/add-your-first-camera.mdx).
 
 ## Modelo de câmera {/* #the-camera-model */}
 
@@ -26,7 +30,7 @@ As principais peças são:
 - **Papel**: o uso pretendido da fonte: `main`, `sub`, `zoom` ou `custom`.
 - **Publicação**: a escolha de expor uma fonte como transmissão ao vivo.
 - **Transmissão**: o artefato de vídeo ao vivo gerado para o player.
-- **Pipeline implícito**: o pipeline contínuo que mantém uma fonte publicada
+- **Fluxo implícito**: o fluxo contínuo que mantém uma fonte publicada
   alimentando a transmissão.
 
 No fluxo normal, você não deve precisar criar uma `Transmission` manualmente.
@@ -74,16 +78,16 @@ para ela aparecer no dashboard:
 1. uma intenção de publicação;
 2. uma variante de live view;
 3. uma transmissão gerada;
-4. um pipeline implícito contínuo.
+4. um fluxo implícito contínuo.
 
 Veja [Transmissões ao vivo](live-viewing.mdx) para comportamento de transportes,
 estados de reprodução e solução de problemas.
 
-## Pipelines {/* #pipelines */}
+## Fluxos e detecções {/* #pipelines */}
 
-Use publicação automática de câmera para visualização ao vivo comum.
+Para ver vídeo ao vivo, use **Transmitir esta fonte** em **Fontes da câmera**. Para gerar avisos, [crie e ative um fluxo](../first-steps/first-notification.mdx).
 
-Use um pipeline manual quando quiser transformar o vídeo antes de publicá-lo,
+Use um fluxo manual quando quiser transformar o vídeo antes de publicá-lo,
 por exemplo:
 
 - recortar um canto da câmera;
@@ -91,12 +95,12 @@ por exemplo:
 - publicar uma visão focada em detecção;
 - criar uma variante personalizada `main`, `sub`, `zoom` ou `custom`.
 
-Em pipelines manuais, adicione o operador **Transmitir vídeo** e publique essa
+Em fluxos manuais, adicione o operador **Transmitir vídeo** e publique essa
 saída como uma variante visível. Mesmo assim, você não deve precisar criar a
 transmissão técnica manualmente.
 
 [Transmissão cinemática](cinematic-transmission.mdx) é outro assistente opcional
-de pipeline: ela vincula uma transmissão de Streaming existente a um pipeline
+de fluxo: ela vincula uma transmissão de Streaming existente a um fluxo
 gerado e corta entre câmeras a partir de notificações. Esse é um fluxo
 especializado, não a configuração normal de live view de câmera.
 
@@ -107,7 +111,7 @@ intenção criminosa.
 
 ## Mapeamento {/* #mapping */}
 
-Quando a câmera é posicionada em uma composição, o Toposync pode usá-la para
+Quando a câmera é posicionada em um espaço, o Toposync pode usá-la para
 contexto espacial:
 
 - onde a câmera está instalada;

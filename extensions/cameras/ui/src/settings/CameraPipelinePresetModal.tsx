@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 
-import type { HostI18n, Locale } from "@toposync/plugin-api";
+import type { HostI18n } from "@toposync/plugin-api";
 
-import {
-  createCameraPipelinePreset,
-  installProcessingServerVisionModel,
-} from "../api/camerasApi";
+import { createCameraPipelinePreset } from "../api/camerasApi";
+import { mappedForSource, recipeCreationError, recipeNotification, recipeTitle } from "./cameraFlowRecipes";
+import { useRecipeProcessing } from "./useRecipeProcessing";
 import type {
   CameraConfig,
   CameraOnvifOptimization,
@@ -16,21 +15,6 @@ import type {
 } from "../types";
 import { CameraOnvifRecipeOptimization } from "./CameraOnvifRecipeOptimization";
 import { SubModal } from "../ui/SubModal";
-import { useDetectionModelStatus } from "./useDetectionModelStatus";
-import { VisionModelConsentModal } from "./VisionModelConsentModal";
-import { detectorFailureKey, detectorMissingTools, detectorProgress, detectorReason } from "./detectorTranslations";
-import {
-  DEFAULT_DETECTION_MODEL_ID,
-  DEFAULT_DETECTION_MODEL_NAME,
-  canPrepareDetectionModel,
-  findDetectionModel,
-  isActiveDetectionModelInstall,
-  isDetectionModelReady,
-  readDetectionModelCatalog,
-  type DetectionModelCatalogItem,
-} from "./visionModelCatalog";
-
-type TranslateFn = ReturnType<HostI18n["useI18n"]>["t"];
 
 function presetRequiresMapping(preset: CameraPipelinePreset): boolean {
   return preset !== "people_simple";
@@ -48,105 +32,18 @@ function presetSupportsArea(preset: CameraPipelinePreset): boolean {
   return presetConfirmsStop(preset) || preset === "person_vehicle_interaction";
 }
 
-
-function normalizeServerId(value: string | null | undefined): string {
-  return String(value || "local").trim().toLowerCase() || "local";
-}
-
-function serverLabel(server: ProcessingServer): string {
-  const id = normalizeServerId(server.id);
-  const name = String(server.name || "").trim();
-  return name ? `${name} (${id})` : id;
-}
-
-function processingServerLabel(serverId: string, servers: ProcessingServer[], t: TranslateFn): string {
-  const normalized = normalizeServerId(serverId);
-  if (normalized === "local") return t("ext.cameras.settings.ingest.host.local", {}, "Main environment");
-  const server = servers.find((item) => normalizeServerId(item.id) === normalized);
-  return server ? serverLabel(server) : normalized;
-}
-
-function modelAvailabilityLabel(item: DetectionModelCatalogItem, t: TranslateFn): string {
-  if (isDetectionModelReady(item)) return t("ext.cameras.pipeline_preset.model.state.ready", {}, "ready");
-  if (isActiveDetectionModelInstall(item) || item.availability === "preparing") {
-    return t("ext.cameras.pipeline_preset.model.state.preparing", {}, "preparing");
-  }
-  if (item.availability === "incompatible") return t("ext.cameras.pipeline_preset.model.state.incompatible", {}, "incompatible");
-  return t("ext.cameras.pipeline_preset.model.state.needs_prepare", {}, "needs preparation");
-}
-
-function modelOptionLabel(item: DetectionModelCatalogItem, t: TranslateFn): string {
-  const badges = [modelAvailabilityLabel(item, t)];
-  if (item.recommended) badges.unshift(t("ext.cameras.pipeline_preset.model.badge.recommended", {}, "recommended"));
-  return `${item.displayName} (${badges.join(", ")})`;
-}
-
-function modelArtifactLabel(item: DetectionModelCatalogItem | null, t: TranslateFn): string {
-  if (!item) {
-    return t("ext.cameras.pipeline_preset.model.artifact.unknown", {}, "Artifact status unavailable");
-  }
-  if (isDetectionModelReady(item) || item.artifactExists) {
-    return t("ext.cameras.pipeline_preset.model.artifact.ready", {}, "Artifact present");
-  }
-  if (item.availability === "incompatible") {
-    return t("ext.cameras.pipeline_preset.model.artifact.incompatible", {}, "Incompatible with this server");
-  }
-  return t("ext.cameras.pipeline_preset.model.artifact.missing", {}, "Artifact missing");
-}
-
-function modelPreparationLabel(item: DetectionModelCatalogItem | null, t: TranslateFn, locale: Locale): string {
-  if (!item) {
-    return t(
-      "ext.cameras.pipeline_preset.model.preparation.unavailable",
-      { reason: detectorReason("", t) },
-      "Automatic preparation is unavailable: {{reason}}.",
-    );
-  }
-  if (isDetectionModelReady(item)) {
-    return t("ext.cameras.pipeline_preset.model.preparation.not_needed", {}, "No preparation needed.");
-  }
-  if (isActiveDetectionModelInstall(item) || item.availability === "preparing") {
-    return t(
-      "ext.cameras.pipeline_preset.model.preparation.in_progress",
-      { progress: detectorProgress(item.installJob, t, locale) },
-      "Preparation is running. {{progress}}",
-    );
-  }
-  if (canPrepareDetectionModel(item)) {
-    return t(
-      "ext.cameras.pipeline_preset.model.preparation.available",
-      {},
-      "Automatic preparation is available on this server.",
-    );
-  }
-  return t(
-    "ext.cameras.pipeline_preset.model.preparation.unavailable",
-    { reason: detectorReason(item.localBuildReason, t) },
-    "Automatic preparation is unavailable: {{reason}}.",
-  );
-}
-
 const VEHICLE_STOPPED_DEFAULT_SPEED_KMH = 1.0;
 const VEHICLE_STOPPED_DEFAULT_MIN_STATIONARY_SECONDS = 1.25;
 const NOTIFICATION_PRIORITIES: CameraNotificationPriority[] = ["low", "medium", "high"];
-
-function compositionIdForArea(compositions: CameraContextComposition[], areaId: string): string {
-  const normalizedAreaId = String(areaId || "").trim();
-  if (!normalizedAreaId) return "";
-  for (const composition of compositions) {
-    if ((composition.areas ?? []).some((area) => area.id === normalizedAreaId)) {
-      return composition.id;
-    }
-  }
-  return "";
-}
 
 export function CameraPipelinePresetModal({
   open,
   preset,
   camera,
   activeSourceId,
-  mappedCompositions,
+  mappedCompositions: compositions,
+  onMapping,
+  suggestedName, suggestedId,
   processingServers,
   i18n,
   onClose,
@@ -160,7 +57,10 @@ export function CameraPipelinePresetModal({
   processingServers: ProcessingServer[];
   i18n: HostI18n;
   onClose: () => void;
-  onCreated: (pipelineName: string) => void;
+  onCreated: (pipelineName: string, sourceId?: string) => void;
+  onMapping?: () => void;
+  suggestedName?: string;
+  suggestedId?: string;
 }): React.ReactElement | null {
   const { t, locale } = i18n.useI18n();
   const formId = React.useId();
@@ -176,16 +76,11 @@ export function CameraPipelinePresetModal({
   const [notificationPriority, setNotificationPriority] = useState<CameraNotificationPriority>("medium");
   const [enablePtzAttention, setEnablePtzAttention] = useState(false);
   const [nativeTrackingDisabledConfirmed, setNativeTrackingDisabledConfirmed] = useState(false);
-  const [processingServerId, setProcessingServerId] = useState("local");
-  const [modelId, setModelId] = useState(DEFAULT_DETECTION_MODEL_ID);
-  const [modelDetailsOpen, setModelDetailsOpen] = useState(false);
-  const [modelConsentOpen, setModelConsentOpen] = useState(false);
-  const [modelConsentChecked, setModelConsentChecked] = useState(false);
-  const [modelInstallSubmitting, setModelInstallSubmitting] = useState(false);
-  const [modelInstallError, setModelInstallError] = useState<ReturnType<typeof detectorFailureKey> | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const processing = useRecipeProcessing(open, processingServers, t, locale, creating);
+  const mappedCompositions = mappedForSource(compositions, sourceId);
   const videoSources = useMemo(
     () => camera.sources.filter((source) => source.kind === "video" && source.enabled),
     [camera.sources],
@@ -201,8 +96,8 @@ export function CameraPipelinePresetModal({
       null;
     const nextSourceId = nextSource?.id ?? "";
     setSourceId(nextSourceId);
-    setPipelineName("");
-    setCompositionId(mappedCompositions[0]?.id ?? "");
+    setPipelineName(suggestedName || "");
+    setCompositionId(mappedForSource(compositions, nextSourceId)[0]?.id ?? "");
     setAreaId("");
     setOrientationReference("");
     setStoppedSpeedKmh(VEHICLE_STOPPED_DEFAULT_SPEED_KMH);
@@ -210,47 +105,27 @@ export function CameraPipelinePresetModal({
     setNotificationPriority(defaultNotificationPriority(preset));
     setEnablePtzAttention(false);
     setNativeTrackingDisabledConfirmed(false);
-    setProcessingServerId("local");
-    setModelId(DEFAULT_DETECTION_MODEL_ID);
-    setModelDetailsOpen(false);
-    setModelConsentOpen(false);
-    setModelConsentChecked(false);
-    setModelInstallSubmitting(false);
-    setModelInstallError(null);
     setCreating(false);
     setError(null);
-  }, [activeSourceId, camera, mappedCompositions, open, preset, videoSources]);
-
-  const normalizedProcessingServerId = normalizeServerId(processingServerId);
-  const { payload: modelStatusPayload, error: modelStatusError, loading: modelStatusLoading, refresh: refreshModels } =
-    useDetectionModelStatus(open ? normalizedProcessingServerId : null);
-  const detectionModels = useMemo(() => readDetectionModelCatalog(modelStatusPayload), [modelStatusPayload]);
-  const selectedModel = findDetectionModel(detectionModels, modelId) ?? detectionModels[0] ?? null;
-  const selectedModelReady = isDetectionModelReady(selectedModel);
+  }, [activeSourceId, camera.id, open, preset]);
 
   function updateSource(nextSourceId: string): void {
-    const nextSource = videoSources.find((source) => source.id === nextSourceId) ?? null;
     setSourceId(nextSourceId);
-    if (nextSource?.origin.has_ptz !== true) {
-      setEnablePtzAttention(false);
-      setNativeTrackingDisabledConfirmed(false);
-    }
-  }
-
-  function updateArea(nextAreaId: string): void {
-    setAreaId(nextAreaId);
-    const nextCompositionId = compositionIdForArea(mappedCompositions, nextAreaId);
-    if (nextCompositionId) setCompositionId(nextCompositionId);
+    setCompositionId(mappedForSource(compositions, nextSourceId)[0]?.id ?? "");
+    setAreaId("");
+    setEnablePtzAttention(false);
+    setNativeTrackingDisabledConfirmed(false);
+    setError(null);
   }
 
   async function submit(): Promise<void> {
     if (!preset || creating) return;
-    if (createBlockedReasons.length) {
+    if (createDisabled) {
       setError(
         t(
           "ext.cameras.pipeline_preset.model.create_blocked",
           {},
-          "Resolve the blocking items before creating this pipeline.",
+          "Resolve the blocking items before creating this flow.",
         ),
       );
       return;
@@ -262,11 +137,13 @@ export function CameraPipelinePresetModal({
         preset,
         onvif_optimization: onvifOptimization,
         source_id: sourceId,
-        pipeline_name: pipelineName.trim(),
+        ...recipeNotification(preset, locale),
+        display_name: pipelineName.trim() || suggestedName,
+        pipeline_name: pipelineName.trim() === suggestedName ? "" : pipelineName.trim(),
         enabled: false,
-        processing_server_id: processingServerId,
-        model_id: modelId,
-        composition_id: presetRequiresMapping(preset) ? compositionId : "",
+        processing_server_id: processing.processingServerId,
+        model_id: processing.modelId,
+        composition_id: isMappingPreset ? compositionId : "",
         area_id: presetSupportsArea(preset) ? areaId : "",
         stopped_speed_threshold:
           presetConfirmsStop(preset) ? Math.max(0, Number(stoppedSpeedKmh) || 0) / 3.6 : undefined,
@@ -276,32 +153,13 @@ export function CameraPipelinePresetModal({
         notification_priority: notificationPriority,
         enable_ptz_attention: enablePtzAttention,
         ptz_attention_native_tracking_disabled_confirmed: nativeTrackingDisabledConfirmed,
-      });
-      onCreated(response.pipeline_name);
+      }, undefined, suggestedId);
+      onCreated(response.pipeline_name, sourceId);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(recipeCreationError(err, locale));
     } finally {
       setCreating(false);
-    }
-  }
-
-  async function confirmModelInstall(): Promise<void> {
-    if (!selectedModel || modelInstallSubmitting) return;
-    setModelInstallSubmitting(true);
-    setModelInstallError(null);
-    try {
-      await installProcessingServerVisionModel(normalizedProcessingServerId, selectedModel.modelId, {
-        mode: "local_build",
-        acknowledge_upstream_terms: true,
-      });
-      setModelConsentOpen(false);
-      setModelConsentChecked(false);
-      refreshModels();
-    } catch (err) {
-      setModelInstallError(detectorFailureKey(err));
-    } finally {
-      setModelInstallSubmitting(false);
     }
   }
 
@@ -309,33 +167,14 @@ export function CameraPipelinePresetModal({
 
   const isMappingPreset = presetRequiresMapping(preset);
   const isStopPreset = presetConfirmsStop(preset);
-  const title = t(`ext.cameras.pipeline_preset.${preset}.title`);
-  const noSource = videoSources.length === 0;
-  const noMapping = isMappingPreset && mappedCompositions.length === 0;
-  const canOfferPtzAttention = Boolean(
-    isMappingPreset && selectedSource?.origin.has_ptz === true,
-  );
-  const selectedServerLabel = processingServerLabel(normalizedProcessingServerId, processingServers, t);
-  const selectedModelName = selectedModel?.displayName || DEFAULT_DETECTION_MODEL_NAME;
-  const selectedModelId = selectedModel?.modelId || modelId || DEFAULT_DETECTION_MODEL_ID;
-  const selectedModelReason = selectedModel ? detectorReason(selectedModel.localBuildReason, t) : "";
-  const selectedModelMissingTools = selectedModel?.localBuildMissingTools ?? [];
-  const modelStatusHasPayload = Boolean(modelStatusPayload);
-  const modelStatusUnavailable = Boolean(modelStatusError && !modelStatusHasPayload && !selectedModelReady);
-  const modelStatusWaiting = Boolean(!modelStatusHasPayload && !modelStatusError);
-  const showModelReadinessNotice = modelStatusWaiting || modelStatusUnavailable || !selectedModelReady;
+  const title = recipeTitle(preset, locale) || t(`ext.cameras.pipeline_preset.${preset}.title`);
+  const noSource = !videoSources.some(item => item.id === sourceId);
+  const noMapping = isMappingPreset && !mappedCompositions.some(space => space.id === compositionId);
+  // Only lifecycle events can request physical focus from the processing graph.
+  const canOfferPtzAttention = selectedSource?.origin?.has_ptz === true &&
+    (presetSupportsArea(preset) || preset === "presence_area" || preset === "people_quiet");
   const createBlockedReasons: string[] = [];
   if (onvifPending) createBlockedReasons.push(t("ext.cameras.onvif.qualify"));
-  if (noSource) {
-    createBlockedReasons.push(
-      t("ext.cameras.pipeline_preset.blocked.no_source", {}, "Add an active video source before creating a pipeline."),
-    );
-  }
-  if (noMapping) {
-    createBlockedReasons.push(
-      t("ext.cameras.pipeline_preset.blocked.mapping_required", {}, "Map this camera in a composition before using this recipe."),
-    );
-  }
   if (enablePtzAttention && !nativeTrackingDisabledConfirmed) {
     createBlockedReasons.push(
       t(
@@ -345,93 +184,17 @@ export function CameraPipelinePresetModal({
       ),
     );
   }
-  if (modelStatusWaiting) {
-    createBlockedReasons.push(
-      t(
-        "ext.cameras.pipeline_preset.blocked.model_status_loading",
-        { server: selectedServerLabel },
-        "Wait for model status from {{server}}.",
-      ),
-    );
-  } else if (modelStatusUnavailable) {
-    createBlockedReasons.push(
-      t(
-        "ext.cameras.pipeline_preset.blocked.model_status_error",
-        { server: selectedServerLabel },
-        "Refresh model status for {{server}} before creating this pipeline.",
-      ),
-    );
-  } else if (!selectedModel) {
-    createBlockedReasons.push(
-      t("ext.cameras.pipeline_preset.blocked.no_model", {}, "Choose a detection model before creating this pipeline."),
-    );
-  } else if (isActiveDetectionModelInstall(selectedModel)) {
-    createBlockedReasons.push(
-      t(
-        "ext.cameras.pipeline_preset.blocked.model_preparing",
-        { model: selectedModelName, server: selectedServerLabel },
-        "{{model}} is still being prepared on {{server}}.",
-      ),
-    );
-  } else if (!selectedModelReady && canPrepareDetectionModel(selectedModel)) {
-    createBlockedReasons.push(
-      t(
-        "ext.cameras.pipeline_preset.blocked.model_prepare_available",
-        { model: selectedModelName, server: selectedServerLabel },
-        "Prepare {{model}} on {{server}} before creating this pipeline.",
-      ),
-    );
-  } else if (!selectedModelReady) {
-    createBlockedReasons.push(
-      t(
-        "ext.cameras.pipeline_preset.blocked.model_prepare_unavailable",
-        { model: selectedModelName, server: selectedServerLabel },
-        "{{model}} is not ready on {{server}} and automatic preparation is unavailable.",
-      ),
-    );
-  }
-  const createDisabled = creating || createBlockedReasons.length > 0;
-  const modelReadinessStatus = modelStatusWaiting
-    ? t("core.ui.loading", {}, "Loading...")
-    : modelStatusUnavailable
-      ? t(
-          "ext.cameras.pipeline_preset.model.status_unavailable",
-          { server: selectedServerLabel },
-          "Could not load model status from {{server}}.",
-        )
-      : selectedModelReady
-        ? t(
-            "ext.cameras.pipeline_preset.model.ready",
-            { model: selectedModelName, server: selectedServerLabel },
-            "{{model}} is ready on {{server}}.",
-          )
-        : isActiveDetectionModelInstall(selectedModel)
-          ? t(
-              "ext.cameras.pipeline_preset.model.preparing_status",
-              { model: selectedModelName, progress: selectedModel ? detectorProgress(selectedModel.installJob, t, locale) : "" },
-              "{{model}} is being prepared. {{progress}}",
-            )
-          : canPrepareDetectionModel(selectedModel)
-            ? t(
-                "ext.cameras.pipeline_preset.model.missing_actionable",
-                { model: selectedModelName, server: selectedServerLabel },
-                "{{model}} needs preparation on {{server}} before this recipe can create a pipeline.",
-              )
-            : t(
-                "ext.cameras.pipeline_preset.model.missing_manual",
-                { model: selectedModelName, server: selectedServerLabel, reason: selectedModelReason },
-                "{{model}} is not ready on {{server}} and automatic preparation is unavailable: {{reason}}.",
-              );
+  const createDisabled = creating || !processing.ready || noSource || noMapping || createBlockedReasons.length > 0;
+  const proposedName = suggestedName || [title, camera.name || camera.id].join(" · ");
 
   return (
-    <>
-      <SubModal open={open} title={title} closeLabel={t("core.actions.close", {}, "Close")} onClose={() => (creating ? undefined : onClose())} panelStyle={{ width: "min(760px, calc(100vw - 28px))" }}>
-        <div className="settingsPanel">
-          {error ? <div className="errorText">{error}</div> : null}
-          {noSource ? <div className="settingsStatusMuted">{t("ext.cameras.pipelines.no_video_source", {}, "Add an active video source before creating a pipeline.")}</div> : null}
-          {noMapping ? <div className="settingsStatusMuted">{t("ext.cameras.pipelines.mapping_required", {}, "Map this camera in a composition before using this recipe.")}</div> : null}
+    <SubModal open={open} title={title} closeLabel={t("core.actions.close", {}, "Close")}
+      onClose={() => (creating ? undefined : onClose())} panelStyle={{ width: "min(640px, calc(100vw - 28px))" }}>
+      <div className="settingsPanel" style={{ display: "grid", gap: 18, minWidth: 0 }}>
+        <strong>{camera.name || camera.id}{videoSources.length === 1 ? ` · ${videoSources[0].name || videoSources[0].id}` : ""}</strong>
+        {noSource ? <div className="settingsStatusMuted">{t("ext.cameras.pipelines.no_video_source", {}, "Add an active video source before creating a flow.")}</div> : null}
 
-        <div className="rowWrap">
+        {videoSources.length > 1 && (
           <div className="field">
             <label className="label" htmlFor={`${formId}-source`}>{t("ext.cameras.pipeline_preset.source", {}, "Camera source")}</label>
             <select id={`${formId}-source`} className="input" value={sourceId} onChange={(event) => updateSource(event.target.value)} disabled={noSource || creating}>
@@ -442,201 +205,47 @@ export function CameraPipelinePresetModal({
               ))}
             </select>
           </div>
+        )}
+
+        <div className="field">
+          <label className="label" htmlFor={`${formId}-pipeline-name`}>{t("ext.cameras.pipeline_preset.pipeline_name", {}, "Flow name")}</label>
+          <input id={`${formId}-pipeline-name`} className="input" value={pipelineName} maxLength={160} placeholder={proposedName} onChange={(event) => setPipelineName(event.target.value)} disabled={creating} />
         </div>
 
-        <details open={showModelReadinessNotice || undefined}><summary>{t("ext.cameras.cat.advanced")}</summary>
-        <div style={{ display: "grid", gap: "var(--space-4)", paddingTop: "var(--space-3)" }}>
-        <div className="field">
-          <label className="label" htmlFor={`${formId}-pipeline-name`}>{t("ext.cameras.pipeline_preset.pipeline_name", {}, "Pipeline name")}</label>
-          <input id={`${formId}-pipeline-name`} className="input" value={pipelineName} maxLength={160} placeholder={t("ext.cameras.recipe.automatic_name")} onChange={(event) => setPipelineName(event.target.value)} disabled={creating} />
-        </div>
+        {noMapping && <div role="status" className="rowWrap">
+          <span>{locale.startsWith("pt") ? "Mapeie esta fonte no espaço ou escolha outra fonte." : "Map this source in a space or choose another source."}</span>
+          {onMapping && <button type="button" className="chipButton" onClick={onMapping}>{locale.startsWith("pt") ? "Abrir mapeamento" : "Open mapping"}</button>}
+        </div>}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 16 }}>
+          {isMappingPreset ? (
+            <div className="field">
+              <label className="label" htmlFor={`${formId}-composition`}>{t("ext.cameras.pipeline_preset.composition", {}, "Mapped space")}</label>
+              <select id={`${formId}-composition`} className="input" value={compositionId} onChange={(event) => { setCompositionId(event.target.value); setAreaId(""); }} disabled={!mappedCompositions.length || creating}>
+                {mappedCompositions.map((composition) => (
+                  <option key={composition.id} value={composition.id}>
+                    {composition.name || composition.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           <div className="field">
-            <label className="label" htmlFor={`${formId}-processing-server`}>{t("ext.cameras.pipeline_preset.processing_server", {}, "Processing server")}</label>
-            <select id={`${formId}-processing-server`} className="input" value={processingServerId} onChange={(event) => {
-              setProcessingServerId(event.target.value);
-              setModelId(DEFAULT_DETECTION_MODEL_ID);
-              setModelConsentOpen(false);
-              setModelConsentChecked(false);
-              setModelInstallError(null);
-            }} disabled={creating}>
-              <option value="local">{t("ext.cameras.settings.ingest.host.local", {}, "Main environment")}</option>
-              {processingServers
-                .filter((server) => normalizeServerId(server.id) !== "local")
-                .map((server) => {
-                  const id = normalizeServerId(server.id);
-                  return (
-                    <option key={id} value={id}>
-                      {serverLabel(server)}
-                    </option>
-                  );
-                })}
-            </select>
-          </div>
-        <div className="field">
-          <label className="label" htmlFor={`${formId}-model-label`}>{t("ext.cameras.pipeline_preset.model.label", {}, "Detection model")}</label>
-          <div className="cameraPipelineModelSelectRow">
-            <select id={`${formId}-model-label`}
+            <label className="label" htmlFor={`${formId}-notification-priority`}>{t("ext.cameras.pipeline_preset.notification_priority", {}, "Notification priority")}</label>
+            <select id={`${formId}-notification-priority`}
               className="input"
-              value={modelId}
-              onChange={(event) => {
-                setModelId(event.target.value);
-                setError(null);
-                setModelInstallError(null);
-                setModelConsentOpen(false);
-                setModelConsentChecked(false);
-              }}
+              value={notificationPriority}
+              onChange={(event) => setNotificationPriority(event.target.value as CameraNotificationPriority)}
               disabled={creating}
             >
-              {detectionModels.map((item) => (
-                <option key={item.modelId} value={item.modelId}>
-                  {modelStatusHasPayload ? modelOptionLabel(item, t) : item.displayName}
-                </option>
-              ))}
-            </select>
-            <button
-              className={`iconButton${modelDetailsOpen ? " iconButtonPrimary" : ""}`}
-              type="button"
-              aria-label={
-                modelDetailsOpen
-                  ? t("ext.cameras.pipeline_preset.model.details_hide", {}, "Hide model details")
-                  : t("ext.cameras.pipeline_preset.model.details_show", {}, "Show model details")
-              }
-              title={
-                modelDetailsOpen
-                  ? t("ext.cameras.pipeline_preset.model.details_hide", {}, "Hide model details")
-                  : t("ext.cameras.pipeline_preset.model.details_show", {}, "Show model details")
-              }
-              onClick={() => setModelDetailsOpen((value) => !value)}
-              disabled={creating || !modelStatusHasPayload}
-            >
-              <i className="fa-solid fa-circle-info" aria-hidden="true" />
-            </button>
-          </div>
-          {showModelReadinessNotice ? (
-            <div className={`cameraPipelineModelNotice${modelStatusWaiting ? "" : " isAttention"}`} role="status">
-              <div className="cameraPipelineModelNoticeMain">
-                <span className="cameraPipelineModelNoticeIcon" aria-hidden="true">
-                  <i
-                    className={`fa-solid ${
-                      modelStatusWaiting || isActiveDetectionModelInstall(selectedModel)
-                        ? "fa-circle-notch"
-                        : "fa-triangle-exclamation"
-                    }`}
-                  />
-                </span>
-                <div>
-                  <div className="settingsListTitle">
-                    {modelStatusWaiting
-                      ? t("ext.cameras.pipeline_preset.model.notice_checking", {}, "Checking model")
-                      : isActiveDetectionModelInstall(selectedModel)
-                        ? t("ext.cameras.pipeline_preset.model.notice_preparing", {}, "Preparing model")
-                        : modelStatusUnavailable
-                          ? t(
-                              "ext.cameras.pipeline_preset.model.notice_unavailable",
-                              {},
-                              "Model status unavailable",
-                            )
-                          : t("ext.cameras.pipeline_preset.model.notice_required", {}, "Detection model required")}
-                  </div>
-                  <div className="settingsStatusMuted">{modelReadinessStatus}</div>
-                </div>
-              </div>
-              {modelStatusError ? <div className="errorText">{t(`ext.cameras.detector.${modelStatusError}`)}</div> : null}
-              {selectedModel?.installJob?.error ? <div className="errorText">{t(`ext.cameras.detector.${detectorFailureKey(selectedModel.installJob.error)}`)}</div> : null}
-              {!selectedModelReady && selectedModelMissingTools.length ? (
-                <div className="settingsStatusMuted">
-                  {detectorMissingTools(selectedModelMissingTools, t, locale)}
-                </div>
-              ) : null}
-              {modelStatusHasPayload && !selectedModelReady && selectedModel && !canPrepareDetectionModel(selectedModel) && !isActiveDetectionModelInstall(selectedModel) ? (
-                <div className="settingsStatusMuted">
-                  {t(
-                    "ext.cameras.pipeline_preset.model.manual_next_step",
-                    {},
-                    "Choose another ready model, use another processing server, or prepare the model manually in the detection operator.",
-                  )}
-                </div>
-              ) : null}
-              <div className="rowWrap">
-                {canPrepareDetectionModel(selectedModel) ? (
-                  <button
-                    className="primaryButton"
-                    type="button"
-                    disabled={modelInstallSubmitting || creating}
-                    onClick={() => {
-                      setModelInstallError(null);
-                      setModelConsentChecked(false);
-                      setModelConsentOpen(true);
-                    }}
-                  >
-                    {t("ext.cameras.pipeline_preset.model.prepare_auto", {}, "Download and prepare automatically")}
-                  </button>
-                ) : null}
-                {!modelStatusWaiting ? (
-                  <button className="chipButton" type="button" disabled={modelStatusLoading || creating} onClick={refreshModels}>
-                    {t("ext.cameras.pipeline_preset.model.refresh", {}, "Refresh models")}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          {modelDetailsOpen && modelStatusHasPayload ? (
-            <div className="cameraPipelineModelDetails">
-              <div className="settingsList" role="list">
-                <div className="settingsListItem" role="listitem">
-                  <span className="settingsListTitle">
-                    {t("ext.cameras.pipeline_preset.model.selected_server", {}, "Selected server")}
-                  </span>
-                  <span className="settingsListMeta">{selectedServerLabel}</span>
-                </div>
-                <div className="settingsListItem" role="listitem">
-                  <span className="settingsListTitle">
-                    {t("ext.cameras.pipeline_preset.model.selected_model", {}, "Selected model")}
-                  </span>
-                  <span className="settingsListMeta">
-                    {selectedModelName} ({selectedModelId})
-                  </span>
-                </div>
-                <div className="settingsListItem" role="listitem">
-                  <span className="settingsListTitle">{t("ext.cameras.pipeline_preset.model.artifact", {}, "Artifact")}</span>
-                  <span className="settingsListMeta">{modelArtifactLabel(selectedModel, t)}</span>
-                </div>
-                <div className="settingsListItem" role="listitem">
-                  <span className="settingsListTitle">
-                    {t("ext.cameras.pipeline_preset.model.preparation", {}, "Preparation")}
-                  </span>
-                  <span className="settingsListMeta">{modelPreparationLabel(selectedModel, t, locale)}</span>
-                </div>
-              </div>
-              {!showModelReadinessNotice && selectedModel?.installJob?.error ? (
-                <div className="errorText">{t(`ext.cameras.detector.${detectorFailureKey(selectedModel.installJob.error)}`)}</div>
-              ) : null}
-              {!showModelReadinessNotice ? (
-                <div className="rowWrap">
-                  <button className="chipButton" type="button" disabled={modelStatusLoading || creating} onClick={refreshModels}>
-                    {t("ext.cameras.pipeline_preset.model.refresh", {}, "Refresh models")}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-
-        </div>
-        </details>
-
-        {isMappingPreset ? (
-          <div className="field">
-            <label className="label" htmlFor={`${formId}-composition`}>{t("ext.cameras.pipeline_preset.composition", {}, "Mapped composition")}</label>
-            <select id={`${formId}-composition`} className="input" value={compositionId} onChange={(event) => setCompositionId(event.target.value)} disabled={noMapping || creating}>
-              {mappedCompositions.map((composition) => (
-                <option key={composition.id} value={composition.id}>
-                  {composition.name || composition.id}
+              {NOTIFICATION_PRIORITIES.map((priority) => (
+                <option key={priority} value={priority}>
+                  {t(`ext.cameras.pipeline_preset.notification_priority.${priority}`, {}, priority)}
                 </option>
               ))}
             </select>
           </div>
-        ) : null}
+        </div>
 
         {canOfferPtzAttention ? (
           <div className="field">
@@ -648,7 +257,7 @@ export function CameraPipelinePresetModal({
                   setEnablePtzAttention(event.target.checked);
                   if (!event.target.checked) setNativeTrackingDisabledConfirmed(false);
                 }}
-                disabled={creating || noMapping}
+                disabled={creating}
               />
               {t("ext.cameras.pipeline_preset.ptz.enable", {}, "Focus PTZ on this event")}
             </label>
@@ -676,11 +285,11 @@ export function CameraPipelinePresetModal({
           <div className="rowWrap">
             <div className="field">
               <label className="label" htmlFor={`${formId}-area`}>{t("ext.cameras.pipeline_preset.area", {}, "Optional area")}</label>
-              <select id={`${formId}-area`} className="input" value={areaId} onChange={(event) => updateArea(event.target.value)} disabled={noMapping || creating}>
+              <select id={`${formId}-area`} className="input" value={areaId} onChange={(event) => setAreaId(event.target.value)} disabled={noMapping || creating}>
                 <option value="">
-                  {t("ext.cameras.pipeline_preset.area.whole_composition", {}, "Whole mapped composition")}
+                  {t("ext.cameras.pipeline_preset.area.whole_composition", {}, "Whole mapped space")}
                 </option>
-                {mappedCompositions.map((composition) => {
+                {mappedCompositions.filter(space => space.id === compositionId).map((composition) => {
                   const areas = (composition.areas ?? []).filter((area) => Number(area.vertices_count || 0) >= 3);
                   if (!areas.length) return null;
                   return (
@@ -747,28 +356,13 @@ export function CameraPipelinePresetModal({
           </p>
         </details> : null}
 
-        <div className="field">
-          <label className="label" htmlFor={`${formId}-notification-priority`}>{t("ext.cameras.pipeline_preset.notification_priority", {}, "Notification priority")}</label>
-          <select id={`${formId}-notification-priority`}
-            className="input"
-            value={notificationPriority}
-            onChange={(event) => setNotificationPriority(event.target.value as CameraNotificationPriority)}
-            disabled={creating}
-          >
-            {NOTIFICATION_PRIORITIES.map((priority) => (
-              <option key={priority} value={priority}>
-                {t(`ext.cameras.pipeline_preset.notification_priority.${priority}`, {}, priority)}
-              </option>
-            ))}
-          </select>
+        {processing.fields}
+        {preset === "people_simple" && camera.control?.type === "onvif" && <CameraOnvifRecipeOptimization camera={camera} sourceId={sourceId} preset={preset} processingServerId={processing.processingServerId} value={onvifOptimization} onChange={setOnvifOptimization} onPendingChange={setOnvifPending} t={t} disabled={creating} />}
+        <div style={{ display: "grid", gap: 8 }} className="settingsDescription">
+          <span>{t(`ext.cameras.pipeline_preset.${preset}.summary`)}</span>
+          <span>{t("ext.cameras.recipe.saved_disabled")}</span>
         </div>
-
-        <CameraOnvifRecipeOptimization camera={camera} sourceId={sourceId} preset={preset} processingServerId={processingServerId} value={onvifOptimization} onChange={setOnvifOptimization} onPendingChange={setOnvifPending} t={t} disabled={creating} />
-        <p className="settingsDescription">{t("ext.cameras.recipe.saved_disabled")}</p>
-
-        <div className="settingsStatusMuted" style={{ whiteSpace: "normal", overflow: "visible" }}>
-          {t(`ext.cameras.pipeline_preset.${preset}.summary`)}
-        </div>
+        {error && <div role="alert" className="errorText">{error}</div>}
 
         {createBlockedReasons.length ? (
           <div className="settingsStatusMuted" role="status">
@@ -787,33 +381,11 @@ export function CameraPipelinePresetModal({
           <button className="chipButton" type="button" onClick={onClose} disabled={creating}>
             {t("core.actions.cancel", {}, "Cancel")}
           </button>
-          <button className="primaryButton" type="button" onClick={() => void submit()} disabled={createDisabled}>
-            {creating ? t("ext.cameras.pipeline_preset.creating", {}, "Creating...") : t("ext.cameras.pipeline_preset.create", {}, "Create pipeline")}
+          <button className="primaryButton" data-testid="create-camera-flow" type="button" onClick={() => void submit()} disabled={createDisabled}>
+            {creating ? t("ext.cameras.pipeline_preset.creating", {}, "Creating...") : t("ext.cameras.pipeline_preset.create", {}, "Create flow")}
           </button>
         </div>
       </div>
     </SubModal>
-      <VisionModelConsentModal
-        open={modelConsentOpen}
-        serverLabel={processingServerLabel(normalizedProcessingServerId, processingServers, t)}
-        modelName={selectedModelName}
-        runtimeLabel={selectedModel?.localBuildRuntime ?? ""}
-        sourceLabel={selectedModel?.localBuildSourceLabel ?? ""}
-        license={selectedModel?.license}
-        downloadBytes={selectedModel?.downloadBytes}
-        checked={modelConsentChecked}
-        submitting={modelInstallSubmitting}
-        error={modelInstallError ? t(`ext.cameras.detector.${modelInstallError}`) : null}
-        locale={locale}
-        t={t}
-        onToggleChecked={setModelConsentChecked}
-        onClose={() => {
-          setModelConsentOpen(false);
-          setModelConsentChecked(false);
-          setModelInstallError(null);
-        }}
-        onConfirm={() => void confirmModelInstall()}
-      />
-    </>
   );
 }

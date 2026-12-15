@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade Notes
+
+- Automatic activities are paused, including on existing installations. They no longer generate notifications. Flows that use their results also pause. To keep receiving these notifications, create a manual flow in **Flows and detections** and select a camera source.
+- Saved activity settings, notification history and camera privacy restrictions are retained. Independent manual flows and streaming remain available.
+
 ## 0.15.1 - 2026-12-14
 
 - Qualify attested Docker images on CUDA before promoting the exact tested digests.

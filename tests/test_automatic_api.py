@@ -1,9 +1,13 @@
 import copy
 
+import pytest
+
 from test_auth_local import _create_client, _setup_owner
 from toposync.runtime.pipelines import SourceOperatorRuntime
 from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
 from toposync.runtime.config_store import PipelineValidationError
+
+pytestmark = pytest.mark.usefixtures("legacy_automatic")
 
 
 def test_recording_catalog_uses_the_validated_parameter_defaults_and_limits(tmp_path, monkeypatch):

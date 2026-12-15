@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import partial
 
 from fastapi import FastAPI
 
@@ -11,10 +12,11 @@ from toposync.runtime.event_bus import EventBus
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry
 from toposync.runtime.services import ServiceRegistry
 
-from .api.models import normalize_server_id
+from .api.models import EXTENSION_ID, normalize_server_id
 from .api.routes import (
     create_streaming_router,
     ensure_streaming_settings_defaults,
+    prepare_camera_publications,
     reconcile_streaming_publications_for_app,
 )
 from .pipelines import register_streaming_pipeline_operators
@@ -36,6 +38,17 @@ logger = logging.getLogger("toposync.extensions.streaming")
 class StreamingExtension(BaseExtension):
     def __init__(self) -> None:
         super().__init__(package="toposync_ext_streaming")
+
+    def settings_authorization_requirements(
+        self, *, current_settings: object, proposed_settings: object,
+    ) -> list[dict[str, str]]:
+        if current_settings == proposed_settings:
+            return []
+        return [{
+            "action": "core:extension:settings:write",
+            "resource_type": "core:extension",
+            "resource_selector": EXTENSION_ID,
+        }]
 
     def capabilities(self) -> dict[str, object]:
         return {
@@ -72,6 +85,10 @@ class StreamingExtension(BaseExtension):
                     "Set TOPOSYNC_PROCESSING_SERVER_ID to enable distributed host routing."
                 )
             await ensure_streaming_settings_defaults(config_store)
+            config_store.register_extension_settings_dependency(
+                EXTENSION_ID, "com.toposync.cameras",
+                partial(prepare_camera_publications, current_server_id=server_id),
+            )
 
             engine_manager = MediaMtxEngineManager(data_dir=config_store.paths.data_dir)
             register_extension_shutdown_callback(app, engine_manager.stop)

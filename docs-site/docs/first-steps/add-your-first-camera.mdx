@@ -29,13 +29,12 @@ Start with ONVIF when available. It can find video streams for you. A motorized 
 
 ## Add the camera in Toposync {/* #discovery-or-manual-setup */}
 
-1. In the guide or **Settings → Cameras**, select **Find cameras on my network**. If the system asks for local network access, allow it and wait for the search to finish. If cameras have similar names, check the model and compare the address with the one in the camera app before choosing **Add**.
-2. If you just granted access and the list is empty, search again. If the camera still does not appear, choose **Add ONVIF** and enter the manufacturer's device service address in **ONVIF address**. Scanning can fail across networks even when a direct connection works.
-3. For a camera found through the guide, check **Camera address** against the app. Enter the camera's local username and password and choose **Find camera videos**.
-4. If the guide offers **Video to check**, select the image you intend to map. Automatic uses the **Main video**. Changing it may affect existing activities. Check the image and map again after a change.
-5. Name the camera and choose **Save camera** in the guide. Outside the guide, save your changes in Settings.
+Select **Camera** in the [space editor](create-your-first-composition.mdx). If the list is empty, select **Add camera**. You can also start in **Settings → Cameras**.
 
-**If you already have a video address**, choose **I have the video address**. Paste it into the first **RTSP video address** field. Enter the camera credentials if required, then save. **Add another video** is for a second source on the same camera.
+1. Select **Find cameras on my network**. Grant local network access if prompted. Compare the address with the one in the camera app before adding the camera. Try again if you just granted access.
+2. If the camera doesn't appear, select **Add manually** and enter the ONVIF address. If you only have a video address, enter the RTSP URL. With video alone, features such as presets and movement controls need a separate ONVIF connection.
+3. In **Main settings**, give the camera a nickname and enter its local account details. Look up videos if the camera supports ONVIF. Save and test the connection.
+4. Open **Camera sources**. Each source represents one video from the same camera. Check which one is the **Main source** before switching. Changing it can affect existing flows. Check the image and mapping again after switching.
 
 ### Optional video from Frigate
 
@@ -48,12 +47,10 @@ verify which camera profile supplies that video.
 
 ## Check the picture {/* #first-validation */}
 
-1. Check that the camera was saved. In **Settings → Cameras**, choose **Test video** if the test hasn't started yet.
-2. For live viewing, choose **Enable video and test** if the shared video service is off. The first start may need a download. This service also makes other enabled videos available in Toposync. Wait for **Live** and check that the picture changes as you move.
-3. When the shared service is unavailable, the guide connects directly and requests a recent photo when you save. Check the picture. To refresh it, choose **Take a photo**. Automatic still needs to verify continuous video access.
-4. In the guide, choose **This is the right camera** and [place it on the floor plan](#place-the-camera-in-the-composition).
-
-If you still have no picture, reopen the saved camera. Check the video address, the camera account and the selected source before trying again. If the camera offers several views, make sure the default one shows the floor where you want to detect people.
+1. Check that the saved camera shows the expected picture. If the test fails, check the address, credentials and source, then try again on the same camera.
+2. To verify streaming, wait for **Live** and check that the picture changes as you move. If the service requires installation, review the download before authorizing it.
+3. With a direct connection, use **Take a photo** for a recent image. A photo confirms capture at a single point in time. Check continuous playback in [Camera Grid](../cameras/live-viewing.mdx).
+4. If you came from the editor, select **Place in space** and [mark its position on the floor plan](#place-the-camera-in-the-composition).
 
 ### Optional checks for camera events
 
@@ -67,20 +64,16 @@ If the camera moves on its own, [check the movement settings](../cameras/camera-
 
 ## More live viewing options {/* #publish-the-source-for-live-viewing */}
 
-For the dashboard, enable **Stream this source** in **Advanced options** for the videos you want to view. Toposync can create the transmission for you. If you use several sources, a lower resolution video can suit the grid and a higher resolution one can suit full screen.
+Streaming starts enabled on supported new installations. In **Camera sources**, use **Stream this source** to choose which videos to make available. Existing installations keep their saved preferences. See [how to test playback](../cameras/live-viewing.mdx) and try a lower resolution in the grid.
 
-See [Live viewing](../cameras/live-viewing.mdx) if playback stays stuck while connecting.
+## Place the camera in the space {/* #place-the-camera-in-the-composition */}
 
-## Place the camera in the composition {/* #place-the-camera-in-the-composition */}
+Open the space editor and select **Camera** to choose the saved camera. Mark its actual position on the floor plan. It might sit on a wall outside the area you want to watch. If already on the plan, reuse its position.
 
-Open the plan containing the **Garage** area and mark the camera's actual position. The camera might sit on a wall outside the area you want to watch. Choose **Prepare camera image** in the guide. If the camera is already on the plan, reuse its position.
+## Map the picture to the floor plan {/* #map-the-camera-when-you-need-spatial-context */}
 
-## Map the view to the area {/* #map-the-camera-when-you-need-spatial-context */}
+On the camera, open **Panorama** and check the main source. For a fixed camera you can use the current frame. Before capturing a motorized panorama, [check movement controls](../cameras/camera-mapping.mdx#unexpected-movement). Open **Mapping** to [calibrate the camera](../cameras/camera-mapping.mdx#first-area).
 
-You can watch live video without a map. For a notification limited to the Garage, [match points on the floor to the plan](../cameras/camera-mapping.mdx#first-area). Use the current frame for a fixed camera. Check movement settings before capturing a panorama with a motorized one.
+## Choose a flow when needed {/* #build-pipelines-later */}
 
-Then [set up your first notification](first-notification.mdx) in **Automatic**.
-
-## Custom pipelines can wait {/* #build-pipelines-later */}
-
-Automatic handles the first notification. If you later want a different action, such as turning on a light in Home Assistant or rendering a custom view with **Transmit video**, see [Create your first pipelines](first-pipelines.mdx).
+Watching video requires no mapping or detection. To test detection with video alone, open **Flows and detections** on the camera and choose **Simple people detection**. To use an area, see [your first notification](first-notification.mdx). You can also [customize a flow](first-pipelines.mdx).

@@ -151,3 +151,65 @@ def test_legacy_mode_keeps_reopening_even_with_reused_correlation(tmp_path):
         assert all("notification_occurrence_id" not in item.payload for item in records)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("occurrence", [True, False])
+def test_synthesized_close_keeps_flow_images_and_full_access_scope_after_restart(tmp_path, occurrence):
+    async def scenario():
+        path = tmp_path / "notifications.sqlite3"
+        store = NotificationStore(path)
+
+        async def upsert(**values):
+            store.upsert(**values)
+
+        sink = NotifyRuntime(
+            {
+                "dedupe_by_occurrence": occurrence,
+                "dedupe_key_template": "fixed-logical-key",
+                "update_interval_seconds": 60,
+                "include_payload_paths": ["observation"],
+            },
+            PipelineRuntimeDependencies(notifications_upsert=upsert),
+        )
+        initial = packet(Lifecycle.OPEN)
+        initial.payload.update(
+            camera_name="Garage", area_id="entry", observation={"label": "person"},
+            stored_images={"main": [{"rel_path": "scene.webp", "confidence": 0.7}]},
+        )
+        await sink.process_packet(initial, context(pipeline="garage"))
+        before = store.list()[0][0]
+        update = packet(Lifecycle.UPDATE, x=2.0)
+        update.payload.update(
+            entity_activity={"origins": [("camera-two", "sub")]}, area_id="hall",
+            stored_images={"main": [{"rel_path": "subject.webp", "confidence": 0.9}]},
+        )
+        await sink.process_packet(update, context(pipeline="garage"))
+        assert store.list()[0][0] == before  # The last frame is still throttled.
+        await sink.shutdown()
+        store._conn.close()
+        reopened = NotificationStore(path)
+        try:
+            filters = {"@pipeline_name": "garage", "camera_id": "camera-one"}
+            records, _ = reopened.list(data_filter=filters)
+            assert len(records) == 1
+            closed = records[0]
+            assert closed.id == before.id
+            assert closed.payload["status"] == "closed"
+            assert closed.payload["reason"] == "shutdown_synthesized"
+            assert closed.payload["node_id"] == "notify"
+            assert closed.payload["data"]["observation"] == {"label": "person"}
+            assert closed.payload["data"]["camera_name"] == "Garage"
+            assert closed.payload["data_projection"] == before.payload["data_projection"]
+            assert closed.image_path == "subject.webp"
+            assert [item["rel_path"] for item in closed.payload["stored_images"]["main"]] == [
+                "scene.webp", "subject.webp",
+            ]
+            assert closed.payload["access_scope"] == {
+                "camera_ids": ["camera-one", "camera-two"], "area_ids": ["entry", "hall"], "complete": True,
+            }
+            assert reopened.list(data_filter=filters, read_filter=lambda item:
+                "camera-two" not in item["access_scope"]["camera_ids"])[0] == []
+        finally:
+            reopened._conn.close()
+
+    asyncio.run(scenario())

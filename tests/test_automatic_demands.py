@@ -28,7 +28,7 @@ from toposync_ext_home_assistant.automatic import register_automatic_capabilitie
 from test_config_store_external_edits import _create_store
 
 
-def test_automatic_uses_real_consequence_and_pause_preserves_manual_and_video(tmp_path):
+def test_automatic_uses_real_consequence_and_pause_preserves_manual_and_video(tmp_path, legacy_automatic):
     async def scenario():
         store = _create_store(tmp_path)
         await store.replace_settings(

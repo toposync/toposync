@@ -391,13 +391,28 @@ export async function createCameraPipelinePreset(
   cameraId: string,
   body: CameraPipelinePresetRequest,
   signal?: AbortSignal,
+  suggestedId?: string,
 ): Promise<CameraPipelinePresetResponse> {
-  return requestJson<CameraPipelinePresetResponse>(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/pipelines/presets`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
+  try {
+    return await requestJson<CameraPipelinePresetResponse>(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/pipelines/presets`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: signal ?? AbortSignal.timeout(45_000),
+    });
+  } catch (error) {
+    // A lost response must not turn a retry into a second disabled flow.
+    const status = (error as { status?: number })?.status;
+    if (signal?.aborted || (status && status < 500) || (!suggestedId && !body.pipeline_name)) throw error;
+    const result = await fetchCameraPipelines(cameraId, AbortSignal.timeout(10_000)).catch(() => null);
+    if (result?.camera_id !== cameraId) throw error;
+    const match = result.pipelines.find(flow => !flow.enabled && !flow.implicit && !flow.name.startsWith("implicit__")
+      && (!body.display_name || flow.display_name === body.display_name)
+      && (body.pipeline_name ? flow.display_name === body.pipeline_name : flow.name === suggestedId)
+      && (!body.source_id || flow.source_ids?.includes(body.source_id)));
+    if (match) return { pipeline_name: match.name };
+    throw error;
+  }
 }
 
 export async function inspectOnvif(

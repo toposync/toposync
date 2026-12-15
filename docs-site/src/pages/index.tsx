@@ -17,7 +17,7 @@ export default function Home(): JSX.Element {
       description={translate({
         id: 'homepage.description',
         message:
-          'Documentation for Toposync, an open source project for local-first Spatial Home Automation with local intelligence, cameras, spatial events, Home Assistant OS, pipelines, and processing servers.',
+          'Documentation for Toposync, an open source project for local-first Spatial Home Automation with local intelligence, cameras, spatial events, Home Assistant OS, flows, and processing servers.',
       })}>
       <main className={styles.home}>
         <section className={styles.intro}>
@@ -29,7 +29,7 @@ export default function Home(): JSX.Element {
               <Translate id="homepage.heading">Toposync documentation</Translate>
             </Heading>
             <p className={styles.introText}>
-              <Translate id="homepage.introText">Install Toposync, draw a room in 3D or get a notification when someone enters an area you choose.</Translate>
+              <Translate id="homepage.introText">Install Toposync and create your first space. Draw a room, add a camera or set up a notification when you are ready.</Translate>
             </p>
             <div className={styles.actions}>
               <Link className="button button--primary button--lg" to="/docs/installation/desktop">
@@ -79,10 +79,10 @@ export default function Home(): JSX.Element {
                   <Translate id="homepage.firstSteps.kicker">First use</Translate>
                 </span>
                 <Heading as="h3">
-                  <Translate id="homepage.firstSteps.title">Get your first notification or draw a room</Translate>
+                  <Translate id="homepage.firstSteps.title">Create your first space</Translate>
                 </Heading>
                 <p>
-                  <Translate id="homepage.firstSteps.description">Connect a camera to watch an area, or explore the floor plan without a camera.</Translate>
+                  <Translate id="homepage.firstSteps.description">Name your space and open the floor plan. You can add a camera at any time.</Translate>
                 </p>
               </Link>
 
@@ -120,7 +120,7 @@ export default function Home(): JSX.Element {
                   <Translate id="homepage.task.cameras.title">Cameras</Translate>
                 </span>
                 <small>
-                  <Translate id="homepage.task.cameras.description">RTSP, ONVIF, Spatial Camera Mapping, and image processing</Translate>
+                  <Translate id="homepage.task.cameras.description">Video sources, live viewing, panoramas, mapping and detections</Translate>
                 </small>
               </Link>
               <Link className={styles.taskLink} to="/docs/installation/processing-server-linux-macos">

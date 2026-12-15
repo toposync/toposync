@@ -50,6 +50,7 @@ async function mount(name, config, route) {
     const t = (key, params) => (labels[key] || key).replace(/{{([a-z]+)}}/g, (_, token) => String(params[token]));
     const i18n = { useI18n: () => ({ t, locale: "en" }) };
     cache["../../util/i18n"] = { i18n };
+    cache["../../util/desktopNotifications"] = { isDesktop: () => false };
     cache["../../util/api"] = { fetchAutomatic: signal => load("@toposync/plugin-api").requestJson("/api/automatic", { signal }) };
     const source = { AutomaticPassageProfile: "./UnusualPassagePanel", WallPassageReviews: "./PassageGeometryReview" };
     const Component = load(source[name] || "./" + name)[name];
@@ -122,7 +123,7 @@ test("preserves explicit scope on removal, delayed catalog and switching composi
     fail = false;
     await page.getByRole("button", { name: "Refresh" }).click();
     await expect(page.getByText("Could not load these options.")).toHaveCount(0);
-    await page.getByLabel("Composition", { exact: true }).selectOption("garden");
+    await page.getByLabel("Space", { exact: true }).selectOption("garden");
     assert.equal((await saved()).composition_id, "front");
     await page.getByLabel("Barriers to observe").selectOption("specific");
     await page.getByLabel("Garden wall").check();
@@ -184,10 +185,10 @@ test("learns silently by default, opens profiles on demand and confirms deletion
     await expect(page.getByLabel("Enable unusual-passage notifications")).not.toBeChecked();
     assert.equal(calls.length, 0);
     await page.getByText("Local passage history").click();
-    await page.getByLabel("Composition", { exact: true }).selectOption("garden");
+    await page.getByLabel("Space", { exact: true }).selectOption("garden");
     await expect(page.getByText("12 passages · 2.5 hours of estimated coverage")).toBeVisible();
     await expect(page.getByRole("button", { name: "Erase this profile" })).toHaveCount(0);
-    await page.getByLabel("Composition", { exact: true }).selectOption("front");
+    await page.getByLabel("Space", { exact: true }).selectOption("front");
     await page.getByRole("button", { name: "Erase this profile" }).click();
     await page.getByRole("button", { name: "Cancel" }).click();
     assert.equal(calls.filter(row => row[2] === "DELETE").length, 0);
@@ -198,7 +199,7 @@ test("learns silently by default, opens profiles on demand and confirms deletion
   } finally { await page.close(); }
 });
 
-test("managed-only Automatic opens the selected camera's profile in two clicks even while paused", async () => {
+test("the legacy Automatic panel can read the selected camera's existing profile while paused", async () => {
   const profiles = [];
   const capability = "camera.line_protection";
   const rule = (name, camera_id) => ({ id: camera_id, name, camera_id, capability, composition_id: "front",
@@ -206,7 +207,7 @@ test("managed-only Automatic opens the selected camera's profile in two clicks e
   const page = await mount("AutomaticScreen", {}, async (route, url) => {
     if (url.pathname === "/ingress/api/automatic") return route.fulfill({ json: {
       configuration: { enabled: false, revision: 1, intents: [], defaults: {} }, activities: {}, provider_errors: [], targets: [],
-      catalog: [{ id: capability, kind: "observation", managed_only: true, managed_status_operator: "camera.unusual_passage", title: { en: "Protection from the composition" } }],
+      catalog: [{ id: capability, kind: "observation", managed_only: true, managed_status_operator: "camera.unusual_passage", title: { en: "Protection for this space" } }],
       managed: [rule("Driveway", "cam1"), rule("Garden", "cam2")],
     } });
     assert.equal(url.pathname, "/ingress/api/cameras/passage-profile");
@@ -214,7 +215,7 @@ test("managed-only Automatic opens the selected camera's profile in two clicks e
     return route.fulfill({ json: { event_count: 4, observed_seconds: 45, observed_hours: 0, can_erase: true, geometry_suggestions: [] } });
   });
   try {
-    await page.locator("summary").filter({ hasText: "Protection from the composition" }).click();
+    await page.locator("summary").filter({ hasText: "Protection for this space" }).click();
     const garden = page.getByRole("group", { name: "Garden", exact: true });
     await expect(garden.getByText("Local passage history")).toBeVisible();
     assert.deepEqual(profiles, []);

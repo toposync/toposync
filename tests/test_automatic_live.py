@@ -19,6 +19,8 @@ from toposync_ext_cameras.automatic import (
 from toposync_ext_cameras.passage_exposure import register_passage_exposure
 from toposync_ext_cameras.unusual_passage import register_unusual_passage
 
+pytestmark = pytest.mark.usefixtures("legacy_automatic")
+
 
 def test_fresh_owner_pause_restart_and_legacy(tmp_path, monkeypatch):
     with _create_client(tmp_path, monkeypatch) as client:

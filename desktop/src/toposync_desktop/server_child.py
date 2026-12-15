@@ -1,7 +1,7 @@
 """Private subprocess. EOF on the inherited pipe means the controller is gone."""
 
 from contextlib import ExitStack
-from .identity import PREVIEW
+from .identity import PREVIEW, configure_media
 import asyncio
 import os
 from pathlib import Path
@@ -20,6 +20,23 @@ def lock(file):
         import fcntl
 
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def prepare_stable_profile(root):
+    # The pinned stable core predates first-run streaming defaults.
+    from toposync.runtime.config_store import _default_config
+
+    data = root / "data"
+    data.mkdir(exist_ok=True)
+    if any(data.iterdir()):
+        return
+    config = _default_config()
+    config.settings.extensions["com.toposync.streaming"] = {
+        "engine": {"enabled": True, "expose_to_lan": False, "media_auth": {"mode": "signed_proxy"}}
+    }
+    initial = root / "initial.tmp"
+    initial.write_text(config.model_dump_json(), encoding="utf8")
+    initial.replace(data / "config.json")
 
 
 def main():
@@ -67,6 +84,7 @@ def main():
         control = os.dup(0)
         with open(os.devnull, "rb") as empty:
             os.dup2(empty.fileno(), 0)
+        verified_media = configure_media()
         from uvicorn import Config
         from toposync.server import Server
 
@@ -85,6 +103,9 @@ def main():
                 prepare(root)
             except (OSError, ValueError):
                 return 26
+        elif verified_media:
+            prepare_stable_profile(root)
+
         def factory():
             app = create_app()
             if alerts:

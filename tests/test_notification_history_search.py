@@ -173,3 +173,22 @@ def test_areas_with_equal_names_are_distinct_and_labels_do_not_fabricate_associa
         items, _ = runtime.list_sync(data_filter={"area_id":option["value"]})
         assert len(items) == 1
         assert items[0]["payload"]["data"]["area_id"] == option["value"]
+
+
+def test_pipeline_history_matches_only_producer_before_pagination(tmp_path):
+    runtime = NotificationsRuntime(data_dir=tmp_path)
+    payload = {"source": "pipelines", "pipeline_name": "front", "data": {"camera_id": "entry"}}
+    target, _ = runtime.store.upsert(type="event", title="Person", payload=payload, now=100)
+    for other in [
+        {**payload, "source": "manual"},
+        {**payload, "pipeline_name": "front_two"},
+        {**payload, "pipeline_name": "back", "data": {"pipeline_name": "front"}},
+        {**payload, "priority": "silent"},
+    ]:
+        runtime.store.upsert(type="event", title="Person", payload=other, now=101)
+    page, _ = runtime.list_sync(data_filter={"@pipeline_name": "front", "camera_id": "entry"}, limit=1)
+    assert [item["id"] for item in page] == [target.id]
+    assert runtime.list_sync(data_filter={"@pipeline_name": "fr%"})[0] == []
+    # An event may already contain a user-defined field called pipeline_name.
+    events, _ = runtime.list_sync(data_filter={"pipeline_name": "front"})
+    assert [item["payload"]["pipeline_name"] for item in events] == ["back"]

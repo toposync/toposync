@@ -214,6 +214,8 @@ export type FirstStepsProvider = {
 };
 
 export type SettingsPanel = {
+  /** Indicates whether an empty-state action should remain available after drawing. */
+  hasDevices?: (settings: Record<string, unknown>) => boolean;
   firstSteps?: FirstStepsProvider;
   renderAutomaticPreparation?: (props: {
     issue: {code: string; severity: "error" | "warning"; operator: string; processing_server_id: string; model_id?: string};
@@ -243,6 +245,7 @@ export type SettingsPanel = {
     saving?: boolean;
     dirty?: boolean;
     saveSettings?: () => Promise<void>;
+    discardSettings?: () => void;
     firstSteps?: FirstStepsContext;
   }) => import("react").ReactNode;
 };
@@ -277,6 +280,12 @@ export type PipelineOperatorPanel = {
   id: string;
   operatorId: string;
   placement?: "replace" | "after";
+  /** Optional setup for a recipe that explicitly adds this operator. */
+  renderRecipePreparation?: (args: {
+    cameraId?: string;
+    compositionId?: string;
+    onSelectCamera: (cameraId: string) => void;
+  }) => import("react").ReactNode;
   renderSummary?: (config: Record<string, unknown>) => import("react").ReactNode;
   renderStatus?: (status: Record<string, unknown>) => import("react").ReactNode;
   render: (args: {
@@ -484,6 +493,10 @@ export type EditorFileContext = {
 
 export type EditorToolContext = EditorFileContext & {
   i18n: HostI18n;
+  /** Set only after a prepared tool has a valid resource. */
+  resourceId?: string;
+  /** Return to the picker if access or availability changed before placement. */
+  onResourceUnavailable?: () => void;
   getElements: () => CompositionElement[];
   createElement: (
     typeId: string,
@@ -725,6 +738,17 @@ export type CameraRegionEditorProps = {
 };
 
 export type HostUi = {
+  /** Shared editor session. Never switches space or replaces the pipeline draft. */
+  useActiveComposition?: () => {
+    id: string;
+    name: string;
+    elements: CompositionElement[];
+    canEdit: boolean;
+    pendingSave: boolean;
+    saveFailed: boolean;
+    retrySave: () => void;
+    updateElementProps: (elementId: string, patch: Record<string, unknown>) => void;
+  };
   ImageMaskEditor: import("react").ComponentType<ImageMaskEditorProps>;
   openNotificationHistory?: (selection: { id: string; value: string }, returnToNotification?: string) => void;
   /** Draw a region in percent on a snapshot of the explicitly selected source. */
@@ -784,6 +808,18 @@ export type EditorToolGroup = {
   order?: number;
 };
 
+export type EditorToolResource = {
+  id: string;
+  label: string;
+  hint: string;
+};
+
+export type EditorToolPreparation = {
+  resources: EditorToolResource[];
+  message: string;
+  settings?: { panelId: string; label: string; params?: Record<string, string> };
+};
+
 export type EditorTool = {
   emptyCompositionAction?: "room";
   id: string;
@@ -792,6 +828,12 @@ export type EditorTool = {
   icon?: string;
   group?: EditorToolGroup;
   order?: number;
+  /** Adjacent tools sharing the same variant group are presented in one picker. */
+  variants?: { id: string; name: LocalizedString };
+  /** Keep this action accessible with the tool drawer closed. */
+  quickAccess?: LocalizedString;
+  /** Optional read-only selection before arming the tool. No element is created by this operation. */
+  prepare?: (signal: AbortSignal) => Promise<EditorToolPreparation>;
   createSession: (ctx: EditorToolContext) => EditorToolSession;
 };
 

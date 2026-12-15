@@ -54,6 +54,7 @@ async function openPanorama(page) {
   } else {
     await desktop.click();
   }
+  await page.getByTestId("camera-section-panorama").click();
   const section = page.getByTestId("camera-source-panorama");
   await expect(section).toBeVisible();
   await section.scrollIntoViewIfNeeded();
@@ -235,6 +236,8 @@ test("a candidate replaces the current panorama only after explicit review", asy
   }));
 
   const section = await openPanorama(page);
+  await expect(section.locator(".sourcePanoramaImage img").first()).toBeVisible();
+  await screenshot(page, "P07-referencia-atual");
   await section.getByRole("button", { name: "New image", exact: true }).click();
   await expect(section.getByRole("button", { name: "Use new image", exact: true })).toBeEnabled();
   await expect(section.getByRole("button", { name: "New image", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -611,6 +614,24 @@ test("concurrent crop update preserves the draft until the user loads the saved 
   expect((await fixture(request)).events).toHaveLength(effects);
 });
 
+test("navigation points keep preset controls separate from image calibration", async ({ page, request }) => {
+  const section = await ready(page, request);
+  const before = (await fixture(request)).events;
+  await section.locator("summary").filter({ hasText: "Saved navigation points" }).click();
+  const catalog = section.getByTestId("panorama-point-catalog");
+  await catalog.locator("summary").first().click();
+  const presets = catalog.getByRole("button", { name: "Read camera presets", exact: true });
+  await expect(presets).toBeVisible();
+  await presets.scrollIntoViewIfNeeded();
+  await screenshot(page, "P09-posicoes-predefinidas");
+  await pointsEditorTrigger(section).click();
+  const editor = page.getByTestId("panorama-crop-editor");
+  await editor.getByRole("button", { name: "Navigation points", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Read camera presets", exact: true })).toBeVisible();
+  await screenshot(page, "P09-pontos-de-navegacao");
+  expect((await fixture(request)).events).toEqual(before);
+});
+
 test("crop controls fit 375, 768 and 1440 in both themes with visible keyboard focus", async ({ page, request }) => {
   await ready(page, request);
   for (const theme of ["day", "night"]) {
@@ -701,7 +722,7 @@ test("panorama URLs retain the Home Assistant ingress prefix", async () => {
 });
 
 test("settings deep link keeps acquisition and publication on the selected camera and source", async ({ page, request }) => {
-  await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-other-camera&source_id=synthetic-tele");
+  await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-other-camera&source_id=synthetic-tele&section=panorama");
   const section = page.getByTestId("camera-source-panorama");
   await expect(section).toBeVisible();
   await expect(section.getByText("Another synthetic camera · Synthetic tele stream", { exact: true })).toBeVisible();
@@ -1308,6 +1329,8 @@ legacyCaptureTest("usable partial panorama groups limitations without hiding an 
   const before = (await fixture(request)).events;
   await limitations.locator("summary").click();
   await expect(limitations.getByText(/Some regions could not be confirmed/)).toBeVisible();
+  await limitations.scrollIntoViewIfNeeded();
+  await screenshot(page, "P06-cobertura-parcial");
   await expect(section.getByTestId("panorama-approach-status")).toContainText("No qualified automatic approach");
   // An available return is actionable even when process details are collapsed.
   job.can_return = true;
@@ -1341,43 +1364,61 @@ for (const locale of ["en", "pt-BR"]) test(`camera settings hierarchy, technical
       localStorage.setItem("toposync.locale", locale);
       localStorage.setItem("toposync.theme", theme);
     }, { locale, theme });
-    await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-synthetic-camera&source_id=synthetic-wide");
+    await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-synthetic-camera&source_id=synthetic-wide&section=overview");
     const panel = page.locator(".cameraSettingsPanel");
-    const panorama = panel.getByTestId("camera-source-panorama");
-    await expect(panorama.locator(".sourcePanoramaImage")).toBeVisible();
-    expect(await panorama.evaluate(element => Boolean(element.closest(".cameraSourceDetails")))).toBe(true);
+    const section = name => panel.getByTestId("camera-section-" + name);
+    const back = panel.getByTestId("camera-back");
+    await expect(panel.locator(".cameraMenuItem")).toHaveCount(5);
     await expect(panel.getByText(/^(Analyze an audio sample|Analisar amostra de áudio)$/)).toHaveCount(0);
     await expect(panel.getByRole("button", { name: /^(Review mapping|Revisar mapeamento)$/ })).toHaveCount(0);
-    const technical = panel.locator(".cameraTechnicalDetails");
+    await section("panorama").click();
+    const panorama = panel.getByTestId("camera-source-panorama");
+    await expect(panorama.locator(".sourcePanoramaImage")).toBeVisible();
+    await expect(panel.getByTestId("camera-panorama-source")).toHaveValue("synthetic-wide");
+    await back.click();
+    await section("general").click();
+    const technical = panel.locator(".cameraTechnicalDetails").filter({ has: page.locator("dl") });
     await technical.locator("summary").click();
     await expect(technical.getByText("synthetic-device", { exact: true })).toBeVisible();
     await expect(technical.getByText("Synthetic hardware", { exact: true })).toBeVisible();
     await expect(technical.locator("a")).toHaveCount(0);
     await expect(technical.getByRole("textbox", { name: /^(Clock domain|Domínio de relógio)$/ })).toHaveValue("device:source-panorama-synthetic-camera");
-    const recipe = panel.locator(".cameraPipelinePresetCard:not(:disabled)").first();
-    const disabledRecipe = panel.locator(".cameraPipelinePresetCard:disabled").first();
+    await back.click();
+    const recipe = panel.getByTestId("camera-recipe-people_simple");
+    const mappedRecipe = panel.getByTestId("camera-recipe-presence_area");
     const row = panel.locator(".cameraMappingCompositionItem");
     for (const width of [1440, 768, 375, 320]) {
       await page.setViewportSize({ width, height: 1000 });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
-      await recipe.hover();
-      expect(await recipe.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await row.hover().then(() => row.evaluate(element => getComputedStyle(element).backgroundColor)));
-      await recipe.focus();
-      await page.keyboard.press("Shift+Tab");
-      await page.keyboard.press("Tab");
-      await expect(recipe).toBeFocused();
-      expect(await recipe.evaluate(element => getComputedStyle(element).outlineStyle)).not.toBe("none");
-      const disabledColor = await disabledRecipe.evaluate(element => getComputedStyle(element).backgroundColor);
-      await disabledRecipe.hover();
-      expect(await disabledRecipe.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(disabledColor);
+      await section("mapping").click();
+      await row.hover();
+      const hoveredRowColor = await row.evaluate(element => getComputedStyle(element).backgroundColor);
+      await expect(row.getByRole("button")).toHaveCount(2);
       for (const button of await row.getByRole("button").all()) {
         const bounds = await button.boundingBox();
         expect(bounds.width).toBeGreaterThanOrEqual(44);
         expect(bounds.height).toBeGreaterThanOrEqual(44);
       }
-      await panorama.scrollIntoViewIfNeeded();
+      await back.click();
+      await section("pipelines").click();
+      await expect(panel.locator(".cameraPipelinePresetCard")).toHaveCount(12);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+      await recipe.hover();
+      expect(await recipe.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(hoveredRowColor);
+      await recipe.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(recipe).toBeFocused();
+      expect(await recipe.evaluate(element => getComputedStyle(element).outlineStyle)).not.toBe("none");
       await screenshot(page, `settings-${locale}-${theme}-${width}`);
+      await mappedRecipe.press("Enter");
+      const correction = page.getByRole("dialog");
+      await expect(correction.getByRole("button", { name: locale === "en" ? "Open mapping" : "Abrir mapeamento" })).toBeVisible();
+      await expect(correction.getByTestId("create-camera-flow")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(correction).toHaveCount(0);
+      await expect(mappedRecipe).toBeFocused();
+      await back.click();
     }
   }
   expect((await fixture(request)).events).toEqual(events);
@@ -1385,22 +1426,28 @@ for (const locale of ["en", "pt-BR"]) test(`camera settings hierarchy, technical
 });
 
 test("camera technical information stays local and control confirmation persists", async ({ page, request }) => {
-  await openPanorama(page);
+  await page.route("**/api/cameras/cameras/source-panorama-synthetic-camera/snapshot?**", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"/>',
+  }));
+  await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-synthetic-camera&section=general");
   const device = page.getByTestId("camera-device-settings");
-  await device.locator("summary").click();
+  await device.getByText("Technical information", { exact: true }).click();
   await expect(device.getByText("Not provided", { exact: true })).toHaveCount(2);
+  await device.getByText("Motion control", { exact: true }).click();
   const checkbox = device.getByRole("checkbox", { name: "Tracking and automatic camera movements are disabled", exact: true });
   const description = await checkbox.getAttribute("aria-describedby");
   await expect(page.locator(`[id="${description}"]`)).toContainText("monitoring point");
   await checkbox.uncheck();
-  await page.getByRole("button", { name: "Save all changes", exact: true }).click();
+  await page.getByTestId("camera-save-test").click();
   await expect(page.getByText(/^Unsaved:/)).toHaveCount(0);
   await page.reload();
+  await device.getByText("Motion control", { exact: true }).click();
   await expect(checkbox).not.toBeChecked();
   await checkbox.check();
-  await page.getByRole("button", { name: "Save all changes", exact: true }).click();
+  await page.getByTestId("camera-save-test").click();
   await expect(page.getByText(/^Unsaved:/)).toHaveCount(0);
   await page.reload();
+  await device.getByText("Motion control", { exact: true }).click();
   await expect(checkbox).toBeChecked();
   const current = await (await request.get(`${backend}/api/settings`)).json();
   const camera = current.extensions["com.toposync.cameras"].devices[0];
@@ -1408,8 +1455,8 @@ test("camera technical information stays local and control confirmation persists
   camera.onvif = null;
   expect((await request.patch(`${backend}/api/settings/extensions/com.toposync.cameras`, { data: current.extensions["com.toposync.cameras"] })).ok()).toBeTruthy();
   await page.reload();
-  await device.locator("summary").click();
-  await expect(device.locator(".cameraTechnicalDetails").getByText("Manual / no ONVIF", { exact: true })).toBeVisible();
+  await device.getByText("Technical information", { exact: true }).click();
+  await expect(device.locator(".cameraTechnicalDetails").getByText("Video only", { exact: true })).toBeVisible();
   await expect(checkbox).toHaveCount(0);
   expect((await fixture(request)).events).toEqual([]);
 });
@@ -1425,13 +1472,17 @@ test("camera settings discard a late panorama response after changing source and
     await gate;
     await route.fulfill({ response }).catch(() => {}); // The previous source request may already be aborted.
   });
-  await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-synthetic-camera&source_id=synthetic-wide");
+  await page.goto("/settings?panel=com.toposync.cameras&camera_id=source-panorama-synthetic-camera&source_id=synthetic-wide&section=panorama");
   await started;
-  await page.locator(".settingsSourceList").getByRole("button", { name: /^Synthetic tele stream/ }).click();
+  await page.getByTestId("camera-panorama-source").selectOption("synthetic-tele");
   await expect(page.getByTestId("camera-source-panorama")).toContainText("Synthetic courtyard · Synthetic tele stream");
   release();
   await expect(page.getByTestId("camera-source-panorama")).not.toContainText("Synthetic wide stream");
-  await page.locator(".cameraSettingsPanel .settingsSidebar").getByRole("button", { name: /^Another synthetic camera/ }).click();
+  await page.getByTestId("camera-back").click();
+  await page.getByRole("button", { name: "Switch camera", exact: true }).click();
+  await page.locator(".cameraPicker").getByRole("button", { name: /^Another synthetic camera/ }).click();
+  await page.getByTestId("camera-section-panorama").click();
+  await expect(page.getByTestId("camera-panorama-source")).toHaveValue("synthetic-wide");
   await expect(page.getByTestId("camera-source-panorama")).toContainText("Another synthetic camera · Synthetic wide stream");
   expect((await fixture(request)).events).toEqual([]);
 });
@@ -1451,7 +1502,7 @@ test("mapping context separates visual reference, active mapping and unqualified
     for (const width of [320, 375, 768, 1440]) {
       await page.setViewportSize({ width, height: 1000 });
       await page.addInitScript(value => localStorage.setItem("toposync.theme", value), theme);
-      await openPanorama(page);
+      await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${source.camera_id}&section=mapping`);
       const mapping = page.locator(".cameraMappingCompositionItem");
       await expect(mapping).toContainText("Active mapping");
       await expect(mapping).toContainText("Revision 13");

@@ -1,15 +1,15 @@
 ---
-title: Transfer a composition
+title: Transfer a space
 description: Export a selective package, review its dependencies, and import without overwriting existing data.
 ---
 
-Open the composition selector and expand **Transfer composition**. Download the selected composition as a ZIP. The package uses format `toposync-composition`, version `1`. It contains a JSON manifest, the composition, its referenced files and saved camera panorama records.
+Open the space selector and expand **Transfer space**. Download the selected space as a ZIP. The package uses format `toposync-composition`, version `1`. It contains a JSON manifest, the space, its referenced files and saved camera panorama records.
 
 Use [backup and recovery](./backup-recovery.mdx) to preserve the whole installation, including authentication, history, installed inference models and private settings.
 
 ## Choose what to export
 
-Leave pipeline names blank to transfer the map without pipelines. Only the named JSON pipelines and their explicit file references are included. The copies arrive disabled. Review their sources and bindings before enabling them. Selecting a Python pipeline blocks export. Preserve it with a private full backup.
+Leave flow names blank to transfer the map without flows. Only the named JSON flows and their explicit file references are included. The copies arrive disabled. Review their sources and bindings before enabling them. Selecting a Python flow blocks export. Preserve it with a private full backup.
 
 Configure the destination separately. The ZIP excludes global and private extension settings and authentication databases. Toposync removes recognized credential fields, URL credentials, query strings and fragments from the manifest and JSON records. Review any records flagged in the preview. Images and model files can still contain private data. Check them before sharing the ZIP.
 
@@ -22,17 +22,17 @@ For [3D models](../first-steps/add-a-3d-model.mdx#supported-formats), Toposync r
 - The model and all referenced external files must be in the ZIP. This also applies to older version 1 packages. A file with the same name at the destination cannot fill a gap. If a required file is missing or the references cannot be verified, restore the files or reimport the model at the origin, then export a fresh ZIP.
 - A missing model preview image or optional background image produces a warning. You can proceed without that image.
 
-The import preview checks dependencies. After import, open the composition on the destination and check the geometry, textures, images and panoramas before retiring the original installation.
+The import preview checks dependencies. After import, open the space on the destination and check the geometry, textures, images and panoramas before retiring the original installation.
 
 ## Review before importing
 
 1. In the destination installation, configure the required extensions and cameras separately.
 2. Choose the ZIP and select **Preview import**.
 3. For each camera/source dependency, explicitly select an existing destination camera and source. Names are labels, never automatic matches.
-4. Preview again after changing a match. Check the composition, files to create or reuse, conflicts, and pending reviews.
-5. Select **Apply reviewed import**. The composition list refreshes without activating the imported map or any pipeline.
+4. Preview again after changing a match. Check the space, files to create or reuse, conflicts, and pending reviews.
+5. Select **Apply reviewed import**. The space list refreshes without activating the imported map or any flow.
 
-An existing identical composition or file is reused. A different composition with the same identifier, a different file at the same path, or a conflicting panorama pointer blocks import. The tool does not overwrite these conflicts. Review a conflicting destination or use a separate installation instead of deleting existing data to make the transfer pass.
+An existing identical space or file is reused. A different space with the same identifier, a different file at the same path, or a conflicting panorama pointer blocks import. The tool does not overwrite these conflicts. Review a conflicting destination or use a separate installation instead of deleting existing data to make the transfer pass.
 
 If destination configuration changes after preview, import is rejected. Run preview again. File sizes and SHA-256 hashes are checked before applying; absolute paths, parent traversal, symbolic links, duplicate ZIP members, and unsupported records are rejected. The total package/expanded data limit is 256 MiB, with at most 4,096 ZIP members. Larger installations require a full private backup.
 
@@ -44,15 +44,15 @@ Existing destination credentials, unrelated camera settings, and source metadata
 
 Reading video through a relay does not by itself establish optical equivalence. A transferred `ready` record describes persisted evidence, not a fresh physical calibration or coverage test.
 
-When the preview says a restart is required, restart **only Toposync** in a deliberate window, then reopen the composition and its panoramas. Saved panorama jobs are loaded on application startup. Import never starts capture, moves cameras, or restarts Home Assistant.
+When the preview says a restart is required, restart **only Toposync** in a deliberate window, then reopen the space and its panoramas. Saved panorama jobs are loaded on application startup. Import never starts capture, moves cameras, or restarts Home Assistant.
 
 ## HTTP contract
 
-All operations require authentication and composition management permission. Exporting pipelines requires `core:pipelines:read` and importing them requires `core:pipelines:write`. Reading a user file at the origin or comparing an existing one at the destination requires `core:files:read` and access to that file. Applying a package with user files requires `core:files:write`. Camera permissions still apply. Updating source pointers also requires settings write permission.
+All operations require authentication and space management permission. Exporting flows requires `core:pipelines:read` and importing them requires `core:pipelines:write`. Reading a user file at the origin or comparing an existing one at the destination requires `core:files:read` and access to that file. Applying a package with user files requires `core:files:write`. Camera permissions still apply. Updating source pointers also requires settings write permission.
 
 `required_file_missing`, `invalid_element_resources` and `element_provider_required` identify the affected element. During preview, `missing_source_file` and `optional_file_missing` flag missing files for review. Extra files without a declared dependency under `files/` block import (`undeclared_package_file`).
 
-- `GET /api/compositions/{id}/package` downloads the ZIP. Optional `pipelines=name_one,name_two` selects disabled pipeline copies.
+- `GET /api/compositions/{id}/package` downloads the ZIP. Optional `pipelines=name_one,name_two` selects disabled flow copies.
 - `GET /api/compositions/package/sources` lists destination sources the user can manage.
 - `POST /api/compositions/package/preview` accepts the ZIP as the request body.
 - `POST /api/compositions/package/import` accepts the same ZIP and the preview's `X-Package-Sha256` and `X-Destination-Revision` headers.

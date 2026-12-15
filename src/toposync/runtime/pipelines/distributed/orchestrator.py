@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from toposync.runtime.automatic import result_producers, suspended_graph
 from toposync.runtime.config_store import (
     EXTENSION_MANAGEMENT_KEY,
     PROCESSING_SERVERS_KEY,
@@ -343,7 +344,12 @@ class PipelinesOrchestrator:
             desired = [pipeline for pipeline in desired if not demands.pipeline_blocked(pipeline)]
             desired.extend(demands.pipelines())
         services = self._runtime_deps_base.services
-        preparation_errors: dict[str, str] = {}
+        producers = result_producers(pipelines)
+        preparation_errors = {
+            pipeline.name: "automatic_source_unavailable"
+            for pipeline in pipelines if pipeline.enabled and suspended_graph(pipeline.graph, producers)
+        }
+        desired = [pipeline for pipeline in desired if not suspended_graph(pipeline.graph, producers)]
         if services is not None:
             providers = services.list_ids("pipelines.prepare_remote.")
             if providers:

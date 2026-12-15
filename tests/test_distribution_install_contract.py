@@ -40,6 +40,13 @@ def test_distribution_smoke_uses_shared_frontend_builds(monkeypatch) -> None:
     ]
 
 
+def test_default_distribution_includes_streaming_without_other_addons() -> None:
+    smoke = _load_distribution_smoke_script()
+    assert "com.toposync.streaming" in smoke.EXPECTED_EXTENSION_IDS
+    assert "com.toposync.cinematic" not in smoke.EXPECTED_EXTENSION_IDS
+    assert "com.toposync.ai" not in smoke.EXPECTED_EXTENSION_IDS
+
+
 def test_agent_journey_uses_installed_python_without_captures(tmp_path, monkeypatch) -> None:
     smoke = _load_distribution_smoke_script()
     calls = []

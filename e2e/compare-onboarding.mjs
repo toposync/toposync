@@ -1,6 +1,7 @@
 import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { equivalent } from "./onboarding.steps.js";
 
 const root = path.join(homedir(), ".codex", "task-artifacts", "toposync", "onboarding-primeira-notificacao");
 const names = process.argv.slice(2);
@@ -21,7 +22,8 @@ async function readRun(name) {
     if (!/^[\w-]+\.png$/.test(frame.file)) throw new Error("Nome de captura inválido.");
     await access(path.join(folder, frame.file));
     // The original gallery only had file names. Step 14 was renamed when the empty state went away.
-    const id = frame.file.slice(0, -4).replace(/^14-automatico-vazio$/, "14-automatico");
+    const filename = frame.file.slice(0, -4).replace(/^14-automatico-vazio$/, "14-automatico");
+    const id = equivalent[filename] ?? filename;
     if (frames.has(id)) throw new Error(`Captura repetida em ${name}: ${id}`);
     frames.set(id, frame);
   }
@@ -45,13 +47,24 @@ function description({ result, locale }) {
   return [locale, result.profile, size, condition, status, result.revision, result.localChanges && local("mudanças locais", "local changes")]
     .filter(Boolean).map(escape).join(" · ");
 }
-const ids = [...new Set(runs.flatMap(run => [...run.frames.keys()]))].sort();
+const ids = [...new Set([runs[1], runs[0]].flatMap(run => [...run.frames.keys()]))];
 if (!ids.length) throw new Error("As duas rodadas estão sem capturas.");
+function difference(id) {
+  if (runs.every(run => run.frames.has(id))) return "";
+  // A failed or shorter replay does not imply that the feature was removed.
+  if (runs[0].result.journey !== "spaces" && runs[1].result.journey === "spaces") {
+    if (!runs[0].frames.has(id) && !Object.values(equivalent).includes(id) && /^[ECMPFR]\d{2}$/.test(id))
+      return local("Etapa nova", "New step");
+    if (!runs[1].frames.has(id) && /^(?:02-primeira-tela|03-|04-|14-|15-|16[a-z]?-|17[a-z]?-|2[12][a-z]?-)/.test(id))
+      return local("Etapa retirada", "Removed step");
+  }
+  return local("Sem captura nesta rodada", "Not captured in this run");
+}
 const options = ids.map(id => {
   const preferred = comparingLanguages ? 0 : 1;
   const title = runs[preferred].frames.get(id)?.title ?? runs[1 - preferred].frames.get(id).title;
-  const both = runs.every(run => run.frames.has(id));
-  return `<option value="${id}">${escape(title)}${both ? "" : local(" · uma rodada", " · one run")}</option>`;
+  const note = difference(id);
+  return `<option value="${id}">${escape(title)}${note ? " · " + note : ""}</option>`;
 });
 function panel(run, column, id) {
   const frame = run.frames.get(id);
@@ -62,7 +75,8 @@ function panel(run, column, id) {
     <a lang="${run.locale}" href="../${run.name}/index.html">${label} · ${run.name.slice(0, 19).replace("T", " ").replace(/-(\d\d)-(\d\d)$/, ":$1:$2")} UTC</a>
     <p>${description(run)}</p>
     ${frame ? `<h2 lang="${run.locale}">${escape(frame.title)}</h2><a lang="${run.locale}" href="${source}"><img loading="lazy" src="${source}" alt="${escape(frame.title)}"></a>`
-      : `<h2>${local("Sem captura desta etapa na rodada.", "No screenshot for this step in this run.")}</h2>`}
+      : `<h2>${difference(id)}</h2>`}
+    ${frame ? `<p>${escape(frame.action || frame.stage || "")} · ${escape(frame.seconds ?? "—")} s</p>` : ""}
   </article>`;
 }
 const html = `<!doctype html>

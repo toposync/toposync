@@ -1,47 +1,34 @@
 ---
-title: Crie seus primeiros pipelines
-description: "Crie seus primeiros pipelines Toposync a partir de câmeras para Spatial Events, automações simples e notificações."
-keywords: ["toposync", "local-first", "Spatial Events", "Spatial Home Automation", "automação residencial", "primeiros passos", "pipelines", "automação"]
+title: Crie seus primeiros fluxos
+description: "Escolha uma receita para sua câmera e personalize as etapas de detecção, armazenamento e aviso."
+keywords: ["toposync", "local-first", "Spatial Events", "Spatial Home Automation", "automação residencial", "primeiros passos", "fluxos", "automação"]
 image: /img/social-card.png
 sidebar_position: 7
 ---
 
-# Crie seus primeiros pipelines {/* #create-your-first-pipelines */}
+# Crie seus primeiros fluxos {/* #create-your-first-pipelines */}
 
-Um pipeline é um fluxo que recebe uma entrada, processa e produz uma saída. Em termos de primeiro uso, é como uma imagem de câmera vira evento, notificação, imagem armazenada ou ação no Home Assistant.
-
-No Toposync, pipelines de câmera mapeada podem produzir **Spatial Events**: eventos que carregam câmera, área, posição, estado do objeto, lifecycle e contexto de imagem, em vez de apenas uma mensagem genérica de detecção.
-
-Esta página é apenas uma primeira passada. A referência completa de pipelines fica em [Pipelines](../developers/pipelines.mdx).
+Um fluxo recebe uma entrada, processa os dados e produz um resultado. Por exemplo, uma imagem da câmera pode gerar uma ocorrência com foto, um aviso ou uma ação no Home Assistant. O mapeamento acrescenta posição e área às detecções compatíveis.
 
 ## Comece pela câmera {/* #start-from-the-camera */}
 
-O primeiro pipeline mais fácil normalmente começa por uma câmera. Telas de câmera podem oferecer presets ou assistentes que geram um pipeline para casos comuns.
+Em **Configurações → Câmeras**, abra a câmera e escolha **Fluxos e detecções**. Verifique se já existe um fluxo adequado antes de criar outro. Para gerenciar todas as câmeras juntas, abra **Fluxos e detecções** no menu de configurações.
 
-Use esses assistentes quando disponíveis. Eles mantêm o primeiro grafo mais simples e reduzem erros de configuração.
+## Receitas da câmera {/* #camera-presets */}
 
-## Presets de câmera {/* #camera-presets */}
+| Receita | Quando usar |
+| --- | --- |
+| Pessoas e pets por proximidade | Agrupar pessoas, cães e gatos próximos em um espaço calibrado. O histórico inclui uma imagem da cena e um recorte do grupo. |
+| Detecção simples de pessoas | Testar a detecção em todo o vídeo sem mapear a câmera. |
+| Pessoas e pets em uma área | Observar uma região específica da planta. |
+| Pessoas individualmente | Acompanhar cada pessoa separadamente no mapa. |
+| Pessoa parou ou Veículo parou | Observar paradas. Confira a escala e a calibração para avaliar a velocidade. |
 
-Presets de câmera são o ponto de partida mais seguro para pipelines de eventos
-de câmera. Eles também codificam o contrato atual do produto: armazenamento,
-throttle e notificações downstream devem usar `payload.subject.id`, não o id
-bruto do tracker.
-
-| Preset | Mapeamento | Use quando |
-| --- | --- | --- |
-| Detecção simples de pessoas | Não exige | Você quer um primeiro teste ou uma câmera ainda sem mapeamento. |
-| **Spatial Events** individuais de pessoas | Exige | Você quer um evento por pessoa acompanhada, com contexto de câmera, área e posição. |
-| **Spatial Events** agrupados de presença | Exige | Você quer menos notificações durante uma atividade contínua. |
-| Presença por área | Exige | Você quer pessoas ou pets mapeados e agrupados por proximidade na área da câmera. |
-| Veículo parou | Exige | Você quer detecção de veículos com lógica de velocidade/parada. |
-
-Escolha o preset simples enquanto a câmera ainda não estiver calibrada. Escolha
-um preset mapeado quando precisar de áreas, coordenadas de mundo, presença
-agrupada mais silenciosa ou regras baseadas em velocidade.
+Revise a saída e a retenção de imagens antes de ativar o fluxo. Para uma prova completa, siga [Seu primeiro aviso](first-notification.mdx). Se quiser personalizar as etapas, veja a [referência técnica](../developers/pipelines.mdx). Para agrupar os registros da mesma ocorrência, configure armazenamento, limite de frequência e avisos com `payload.subject.id`.
 
 ## Um primeiro grafo simples {/* #a-simple-first-graph */}
 
-Um primeiro pipeline útil pode ser:
+Um primeiro fluxo útil pode ser:
 
 1. Ler uma imagem ou frame de stream da câmera.
 2. Detectar movimento ou objetos.
@@ -53,7 +40,7 @@ Não comece com muitos ramos, muitas câmeras ou modelos customizados. Valide um
 
 ## Use áreas para reduzir ruído {/* #use-areas-to-reduce-noise */}
 
-Áreas são uma das melhores formas de tornar pipelines úteis.
+Áreas são uma das melhores formas de tornar fluxos úteis.
 
 Exemplos:
 
@@ -62,19 +49,19 @@ Exemplos:
 - veículo em `Garagem` talvez importe apenas se parou;
 - movimento perto de `Piscina` pode precisar de outra regra.
 
-Se o pipeline estiver ruidoso, melhore as áreas antes de adicionar mais lógica.
+Se o fluxo estiver ruidoso, melhore as áreas antes de adicionar mais lógica.
 
 ## Observe cruzamentos em um fluxo {/* #line-crossing */}
 
-Depois do mapeamento da câmera e do rastreamento, adicione **Cruzamento de linha**. Escolha a composição e uma ou mais barreiras pelo nome. **Todas as barreiras automáticas** acompanha as alterações na composição. Selecione as categorias que o detector oferece, como pessoas, cães ou carros.
+Depois do mapeamento da câmera e do rastreamento, adicione **Cruzamento de linha**. Escolha o espaço e uma ou mais barreiras pelo nome. A opção **Barreiras padrão** acompanha as alterações no espaço. Selecione as categorias que o detector oferece, como pessoas, cães ou carros.
 
-Conecte a saída `out` a uma notificação para avisar sobre travessias restritas. Use `passages` para receber todas as passagens observadas, inclusive por portas e portões. Para compará-las com a rotina anterior, use **Passagem incomum** e conecte o tempo de observação qualificada à entrada `exposure`. Em **Histórico local de passagens**, você pode consultar o número de passagens e as horas observadas por câmera e composição.
+Conecte a saída `out` a uma notificação para avisar sobre travessias restritas. Use `passages` para receber todas as passagens observadas, inclusive por portas e portões. Para compará-las com a rotina anterior, use **Passagem incomum** e conecte o tempo de observação qualificada à entrada `exposure`. Em **Histórico local de passagens**, você pode consultar o número de passagens e as horas observadas por câmera e espaço.
 
-Quando mais de um fluxo ou o Automático aprende com a mesma barreira, vista e categoria, vale o menor prazo de retenção entre os que estão aprendendo. Reduzir esse prazo encurta a retenção dos registros existentes. Ao aumentá-lo, as novas observações passam a formar um histórico mais longo e as anteriores mantêm seus prazos.
+Quando mais de um fluxo aprende com a mesma barreira, vista e categoria, vale o menor prazo de retenção entre os que estão aprendendo. Reduzir esse prazo encurta a retenção dos registros existentes. Ao aumentá-lo, as novas observações passam a formar um histórico mais longo e as anteriores mantêm seus prazos.
 
 [Desenhe e nomeie as barreiras](add-walls-and-areas.mdx#mark-permitted-crossings)
 
-Para alimentar a entrada `exposure`, habilite a cobertura de passagens no operador de mapeamento da câmera. Ligue uma segunda saída desse mapeamento a **Cobertura de observação de passagens** antes do rastreamento. Selecione a mesma composição, barreiras e categorias nos dois ramos. Um quadro analisado e vazio conta como tempo de observação quando os dois lados da barreira estão visíveis. Uma barreira que se estende para fora do enquadramento pode registrar cruzamentos e continuar com zero horas comparáveis.
+Para alimentar a entrada `exposure`, habilite a cobertura de passagens no operador de mapeamento da câmera. Ligue uma segunda saída desse mapeamento a **Cobertura de observação de passagens** antes do rastreamento. Selecione o mesmo espaço, barreiras e categorias nos dois ramos. Um quadro analisado e vazio conta como tempo de observação quando os dois lados da barreira estão visíveis. Uma barreira que se estende para fora do enquadramento pode registrar cruzamentos e continuar com zero horas comparáveis.
 
 O processador remoto usa a calibração salva na origem. Uma câmera panorâmica móvel também precisa da referência visual correspondente no processador. Quando a referência está ausente ou desatualizada, o fluxo indica que os cruzamentos dessa vista estão indisponíveis.
 

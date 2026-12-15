@@ -5,7 +5,7 @@ import { ADD_HOME_ASSISTANT_TOOL_ID, DEFAULT_AIRFLOW_INTENSITY, DEFAULT_LAMP_COL
 const TOOL_GROUP_DEVICES: NonNullable<EditorTool["group"]> = {
   id: "devices",
   name: { key: "core.ui.tools.group.devices", fallback: "Devices" },
-  order: 40,
+  order: 20,
 };
 
 export function createAddHomeAssistantTool(i18n: HostI18n): EditorTool {

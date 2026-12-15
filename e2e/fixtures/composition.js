@@ -6,7 +6,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function compositionFixture(page) {
+async function compositionFixture(page, { locale = "en", renderMode = "2d" } = {}) {
   const composition = { id: "persistence-fixture", name: "Persistence fixture", elements: [] };
   const other = { id: "other", name: "Other space", elements: [] };
   const records = new Map([composition, other].map(value => [value.id, value]));
@@ -19,10 +19,10 @@ async function compositionFixture(page) {
     active_composition_id: current.id,
     compositions: [...records.values()].map(({ id, name }) => ({ id, name })),
   });
-  await page.addInitScript(() => {
-    localStorage.setItem("toposync.locale", "en");
-    localStorage.setItem("toposync.render_mode.v1", "2d");
-  });
+  await page.addInitScript(({ locale, renderMode }) => {
+    localStorage.setItem("toposync.locale", locale);
+    localStorage.setItem("toposync.render_mode.v1", renderMode);
+  }, { locale, renderMode });
   await page.route("**/api/**", async route => {
     const request = route.request();
     const method = request.method();
@@ -83,12 +83,12 @@ async function compositionFixture(page) {
   return fixture;
 }
 
-const selector = page => page.getByRole("button", { name: "Composition: Persistence fixture", exact: true });
+const selector = page => page.getByRole("button", { name: "Space: Persistence fixture", exact: true });
 const otherSpace = page => page.locator(".compositionSelectButton").filter({ hasText: "Other space" });
 
 async function editAndDraw(page, name = "Persistence fixture") {
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Composition: " + name, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Space: " + name, exact: true })).toBeVisible();
   await page.locator('button[aria-label="Edit"]').click();
   await page.getByRole("button", { name: "Measure", exact: true }).click();
   const canvas = page.locator("canvas.viewportCanvas");

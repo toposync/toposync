@@ -88,6 +88,7 @@ from .pipelines.postprocess import (  # noqa: PLC2701
     CameraMappingCalibratedView,
     CameraMappingProjectionModel,
     _control_point_set_from_calibrated_view_record,
+    _control_point_set_matches_source_scope,
     _parse_calibrated_views_as_control_point_sets,
     _parse_mapping_control_point_sets_from_props,
 )
@@ -103,6 +104,7 @@ from .view_resolver import resolve_ptz_target_view
 from .settings import (
     CamerasExtensionSettings,
     camera_settings_authorization_selectors,
+    requests_video_publication,
     camera_source_has_ptz,
     flatten_camera_device_for_ui,
     get_camera_device,
@@ -255,18 +257,18 @@ PRESET_PIPELINE_NAME_PARTS = {
 PRESET_PIPELINE_LABELS = {
     "visual_state": "Sensor visual",
     "audio_anomaly": "Som acima da referência",
-    "area_presence": "Presença em área",
-    "area_entry": "Entrada em área",
+    "area_presence": "Pessoas e pets em uma área",
+    "area_entry": "Entrada em uma área",
     "area_group_entry": "Pessoas entrando juntas",
-    "doorbell_visitor": "Visitante e sinal de campainha",
+    "doorbell_visitor": "Visitante e campainha",
     "cat_litter_use": "Atividade na caixa de areia",
     "cat_drinking": "Gato bebendo água",
-    "people_simple": "Detecção de pessoas",
-    "people_individual": "Ocorrências individuais de pessoas",
+    "people_simple": "Detecção simples de pessoas",
+    "people_individual": "Pessoas individualmente",
     "people_quiet": "Presença agrupada de pessoas e pets",
-    "presence_area": "Grupos por proximidade",
-    "vehicle_stopped": "Veículo parado",
-    "person_stopped": "Pessoa parada",
+    "presence_area": "Pessoas e pets por proximidade",
+    "vehicle_stopped": "Veículo parou",
+    "person_stopped": "Pessoa parou",
     "person_vehicle_interaction": "Pessoa próxima de veículo",
 }
 
@@ -366,6 +368,7 @@ class CameraSourceHealthItem(BaseModel):
 
 class CameraSourceHealthResponse(BaseModel):
     shared_ingest_available: bool
+    can_publish_video: bool = False
     updated_at_unix: float
     stale_after_seconds: float
     offline_after_seconds: float
@@ -761,6 +764,7 @@ class CameraPipelineExecutionObservation(BaseModel):
 
 class CameraPipelineSummary(BaseModel):
     name: str
+    implicit: bool = False
     display_name: str = ""
     enabled: bool = True
     processing_server_id: str = "local"
@@ -806,6 +810,7 @@ class CameraPipelinePresetRequest(BaseModel):
     audio_peer: AudioPeerSource | None = None
     retain_audio: bool = False
     pipeline_name: str = Field(default="", max_length=160)
+    display_name: str = Field(default="", max_length=160)
     enabled: bool = False
     processing_server_id: str = "local"
     model_id: str = ""
@@ -1571,7 +1576,7 @@ class CamerasExtension(BaseExtension):
         current_settings: Any,
         proposed_settings: Any,
     ) -> list[dict[str, str]]:
-        return [
+        requirements = [
             {
                 "action": "core:camera:configure",
                 "resource_type": "core:camera",
@@ -1582,6 +1587,13 @@ class CamerasExtension(BaseExtension):
                 proposed_settings,
             )
         ]
+        if requests_video_publication(current_settings, proposed_settings):
+            requirements.append({
+                "action": "core:extension:settings:write",
+                "resource_type": "core:extension",
+                "resource_selector": "com.toposync.streaming",
+            })
+        return requirements
 
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
         register_package_element(
@@ -3975,9 +3987,18 @@ class CamerasExtension(BaseExtension):
         @app.get("/api/cameras/runtime/source-health", response_model=CameraSourceHealthResponse)
         async def cameras_source_health(request: Request) -> CameraSourceHealthResponse:
             _require_auth(request, action="core:settings:read")
+            shared = "streaming.ingest.resolve_camera_source" in services.list_ids()
             return CameraSourceHealthResponse.model_validate(
-                {**get_global_source_health_store().snapshot(),
-                 "shared_ingest_available": "streaming.ingest.resolve_camera_source" in services.list_ids()}
+                {
+                    **get_global_source_health_store().snapshot(),
+                    "shared_ingest_available": shared,
+                    "can_publish_video": shared and _is_allowed(
+                        request,
+                        action="core:extension:settings:write",
+                        resource_type="core:extension",
+                        resource_selector="com.toposync.streaming",
+                    ),
+                }
             )
 
         @app.post("/api/cameras/cameras/{camera_id}/sources/{source_id}/capture-observation")
@@ -5435,39 +5456,86 @@ class CamerasExtension(BaseExtension):
                 })
             return {"elements": elements}
 
+        async def _camera_element_mappings(
+            composition: Any, camera_id: str, camera: dict[str, Any] | None,
+        ) -> list[dict[str, Any]]:
+            """Compute which elements a source-scoped pipeline can actually use."""
+            elements = [
+                element for element in composition.elements
+                if element.props.get("camera_id") == camera_id
+            ]
+            if not elements:
+                return []
+            sources = list(iter_camera_sources(camera, kind="video", enabled_only=True)) if camera else []
+            enabled_ids = {source["id"] for source in sources}
+            # The runtime looks up a panorama by space and camera, without an element ID.
+            # A pointer anywhere in this space takes precedence over every legacy set.
+            pointers = [element for element in elements if element.props.get("panorama_mapping") is not None]
+            legacy_sets = {} if pointers else {
+                element.id: [
+                    item for item in _parse_mapping_control_point_sets_from_props(element.props)
+                    if len(item.control_points) >= 4
+                ]
+                for element in elements
+            }
+            legacy_ambiguous = sum(bool(items) for items in legacy_sets.values()) > 1
+            result = []
+            for element in elements:
+                mapping = await panorama_service.mapping_summary(
+                    camera_id=camera_id, composition_id=composition.id, element=element
+                )
+                reason = mapping["live_mapping_reason"]
+                live_ids: list[str] = []
+                if len(pointers) > 1:
+                    reason = "ambiguous_panorama_mapping"
+                elif pointers:
+                    if mapping["mapping"] == "active" and not reason:
+                        if mapping["source_id"] in enabled_ids:
+                            live_ids = [mapping["source_id"]]
+                        else:
+                            reason = "panorama_source_mismatch"
+                elif legacy_ambiguous:
+                    reason = "ambiguous_composition"
+                elif legacy_sets.get(element.id):
+                    live_ids = [
+                        source["id"] for source in sources if any(
+                            _control_point_set_matches_source_scope(
+                                item, source_id=source["id"], source_role=source.get("role"),
+                                source_view_id=source.get("view_id"),
+                            ) for item in legacy_sets[element.id]
+                        )
+                    ]
+                    if not live_ids:
+                        reason = "panorama_source_mismatch"
+                mapping.update(live_mapping=bool(live_ids), live_mapping_reason=None if live_ids else reason,
+                               live_source_ids=live_ids)
+                result.append({
+                    "id": element.id,
+                    "name": str(element.name or "").strip() or element.id,
+                    "control_points_pairs": mapping["control_points_pairs"],
+                    "has_mapping": mapping["mapping"] == "active",
+                    "mapping": mapping,
+                })
+            return result
+
         @app.get("/api/cameras/cameras/{camera_id}/contexts")
         async def camera_contexts(request: Request, camera_id: str) -> dict[str, Any]:
             await _raise_if_request_disconnected(request)
             cid = str(camera_id or "").strip()
             if not cid:
                 raise HTTPException(status_code=400, detail="camera_id is required")
+            _require_auth(request, action="core:compositions:read")
+            _require_auth(request, action="core:camera:read", resource_type="core:camera", resource_selector=cid)
 
             store = _config_store(request)
             cfg = await store.get_config()
+            camera = get_camera_device(cfg.settings.extensions.get("com.toposync.cameras", {}), camera_id=cid)
             await _raise_if_request_disconnected(request)
 
             compositions_out: list[dict[str, Any]] = []
             for composition in cfg.compositions:
                 await _raise_if_request_disconnected(request)
-                camera_elements: list[dict[str, Any]] = []
-                for element in composition.elements:
-                    await _raise_if_request_disconnected(request)
-                    props = element.props if isinstance(element.props, dict) else {}
-                    if str(props.get("camera_id", "")).strip() != cid:
-                        continue
-                    mapping = await panorama_service.mapping_summary(
-                        camera_id=cid, composition_id=composition.id, element=element
-                    )
-                    camera_elements.append(
-                        {
-                            "id": element.id,
-                            "name": str(element.name or "").strip() or element.id,
-                            "control_points_pairs": mapping["control_points_pairs"],
-                            "has_mapping": mapping["mapping"] == "active",
-                            "mapping": mapping,
-                        }
-                    )
-
+                camera_elements = await _camera_element_mappings(composition, cid, camera)
                 if not camera_elements:
                     continue
 
@@ -5476,31 +5544,15 @@ class CamerasExtension(BaseExtension):
                     await _raise_if_request_disconnected(request)
                     if str(element.type or "").strip() != "com.toposync.structural.area":
                         continue
-                    props = element.props if isinstance(element.props, dict) else {}
-                    vertices = props.get("vertices")
-                    if not isinstance(vertices, list) or len(vertices) < 3:
-                        continue
-                    points: list[dict[str, float]] = []
-                    for vertex in vertices:
-                        await _raise_if_request_disconnected(request)
-                        if not isinstance(vertex, dict):
-                            continue
-                        try:
-                            x = float(vertex.get("x"))
-                            z = float(vertex.get("z"))
-                        except Exception:
-                            continue
-                        if not math.isfinite(x) or not math.isfinite(z):
-                            continue
-                        points.append({"x": x, "z": z})
-                    if len(points) < 3:
-                        continue
                     if not _is_allowed(
                         request,
                         action="core:area:read",
                         resource_type="core:area",
                         resource_selector=f"{composition.id}.{element.id}",
                     ):
+                        continue
+                    points = _area_points_from_element(element)
+                    if not points:
                         continue
                     name = str(element.name or "").strip()
                     areas.append(
@@ -5560,9 +5612,11 @@ class CamerasExtension(BaseExtension):
                     return candidate
                 suffix += 1
 
-        def _preset_display_name(camera: dict[str, Any], preset: str, pipelines: list[Pipeline]) -> str:
+        def _preset_display_name(
+            camera: dict[str, Any], preset: str, pipelines: list[Pipeline], display_name: str = "",
+        ) -> str:
             camera_label = str(camera.get("name") or "").strip() or "Câmera"
-            base = f"{PRESET_PIPELINE_LABELS[preset]} · {camera_label}"[:160]
+            base = display_name.strip() or f"{PRESET_PIPELINE_LABELS[preset]} · {camera_label}"[:160]
             existing_labels = {pipeline.display_name or pipeline.name for pipeline in pipelines}
             candidate = base
             suffix = 2
@@ -5572,43 +5626,25 @@ class CamerasExtension(BaseExtension):
                 suffix += 1
             return candidate
 
-        def _default_mapped_composition_id(cfg: Any, *, camera_id: str) -> str | None:
-            cid = str(camera_id or "").strip()
-            if not cid:
-                return None
-            for composition in getattr(cfg, "compositions", []):
-                for element in getattr(composition, "elements", []):
-                    props = (
-                        element.props if isinstance(getattr(element, "props", None), dict) else {}
-                    )
-                    if str(props.get("camera_id", "")).strip() != cid:
-                        continue
-                    control_point_sets = _parse_mapping_control_point_sets_from_props(props)
-                    if any(len(item.control_points) >= 4 for item in control_point_sets):
-                        return str(getattr(composition, "id", "") or "").strip() or None
-            return None
-
-        def _composition_has_camera_mapping(
-            cfg: Any, *, camera_id: str, composition_id: str
-        ) -> bool:
-            cid = str(camera_id or "").strip()
-            comp_id = str(composition_id or "").strip()
-            if not cid or not comp_id:
-                return False
-            for composition in getattr(cfg, "compositions", []):
-                if str(getattr(composition, "id", "") or "").strip() != comp_id:
+        async def _mapped_compositions(
+            cfg: Any, *, camera_id: str, source_id: str, composition_id: str,
+        ) -> set[str]:
+            camera = get_camera_device(cfg.settings.extensions.get("com.toposync.cameras", {}), camera_id=camera_id)
+            eligible = set()
+            reasons = set()
+            for composition in cfg.compositions:
+                if composition_id and composition.id != composition_id:
                     continue
-                for element in getattr(composition, "elements", []):
-                    props = (
-                        element.props if isinstance(getattr(element, "props", None), dict) else {}
-                    )
-                    if str(props.get("camera_id", "")).strip() != cid:
-                        continue
-                    control_point_sets = _parse_mapping_control_point_sets_from_props(props)
-                    if any(len(item.control_points) >= 4 for item in control_point_sets):
-                        return True
-                return False
-            return False
+                for element in await _camera_element_mappings(composition, camera_id, camera):
+                    mapping = element["mapping"]
+                    if source_id in mapping["live_source_ids"]:
+                        eligible.add(composition.id)
+                    else:
+                        reasons.add(mapping["live_mapping_reason"] or "panorama_source_mismatch")
+            if not eligible:
+                reason = next(iter(reasons)) if len(reasons) == 1 else "panorama_validation_required"
+                raise HTTPException(409, f"Mapping preset requires a valid live mapping for this source ({reason}).")
+            return eligible
 
         def _area_points_from_element(element: Any) -> list[dict[str, float]]:
             props = element.props if isinstance(getattr(element, "props", None), dict) else {}
@@ -5630,21 +5666,13 @@ class CamerasExtension(BaseExtension):
             return points if len(points) >= 3 else []
 
         def _resolve_mapped_camera_area(
-            cfg: Any, *, camera_id: str, area_id: str, composition_id: str = ""
+            cfg: Any, *, eligible: set[str], area_id: str
         ) -> tuple[str, dict[str, Any]] | None:
-            cid = str(camera_id or "").strip()
-            selected_area_id = str(area_id or "").strip()
-            selected_composition_id = str(composition_id or "").strip()
-            if not cid or not selected_area_id:
-                return None
+            selected_area_id = area_id.strip()
             matches: list[tuple[str, dict[str, Any]]] = []
-            for composition in getattr(cfg, "compositions", []):
-                comp_id = str(getattr(composition, "id", "") or "").strip()
-                if selected_composition_id and comp_id != selected_composition_id:
-                    continue
-                if not comp_id or not _composition_has_camera_mapping(
-                    cfg, camera_id=cid, composition_id=comp_id
-                ):
+            for composition in cfg.compositions:
+                comp_id = composition.id
+                if comp_id not in eligible:
                     continue
                 for element in getattr(composition, "elements", []):
                     if str(getattr(element, "id", "") or "").strip() != selected_area_id:
@@ -5665,6 +5693,15 @@ class CamerasExtension(BaseExtension):
                         "drop_when_unmapped": True,
                     }))
             return matches[0] if len(matches) == 1 else None
+
+        def _implicit_pipeline(pipeline: Pipeline) -> bool:
+            graph = pipeline.graph if isinstance(pipeline.graph, dict) else {}
+            meta = graph.get("meta") if isinstance(graph.get("meta"), dict) else {}
+            automatic = meta.get("automatic") if isinstance(meta.get("automatic"), dict) else {}
+            streaming = meta.get("streaming") if isinstance(meta.get("streaming"), dict) else {}
+            return (pipeline.name.strip().startswith("implicit__")
+                    or (isinstance(automatic.get("intent_id"), str) and bool(automatic["intent_id"]))
+                    or str(streaming.get("generated_by") or "").strip() in {"stream_publication", "camera_live_view"})
 
         def _pipeline_source_ids_for_camera(
             pipeline: Pipeline, *, camera_id: str
@@ -6188,6 +6225,7 @@ class CamerasExtension(BaseExtension):
             if not cid:
                 raise HTTPException(status_code=400, detail="camera_id is required")
 
+            _require_auth(request, action="core:camera:read", resource_type="core:camera", resource_selector=cid)
             store = _config_store(request)
             pipelines_out: list[CameraPipelineSummary] = []
             pipelines = await store.list_pipelines()
@@ -6210,6 +6248,7 @@ class CamerasExtension(BaseExtension):
                 pipelines_out.append(
                     CameraPipelineSummary(
                         name=pipeline.name,
+                        implicit=_implicit_pipeline(pipeline),
                         display_name=pipeline.display_name or pipeline.name,
                         enabled=bool(pipeline.enabled),
                         processing_server_id=str(pipeline.processing_server_id or "local").strip()
@@ -6276,11 +6315,10 @@ class CamerasExtension(BaseExtension):
                 raise HTTPException(status_code=400, detail="orientation_reference requires person_stopped")
             if body.audio_peer is not None and preset != "audio_anomaly":
                 raise HTTPException(400, "A second audio source requires the audio recipe")
-            if preset == "audio_anomaly":
-                _require_auth(request, action="core:camera:read", resource_type="core:camera", resource_selector=cid)
-                if body.audio_peer is not None:
-                    _require_auth(request, action="core:camera:read", resource_type="core:camera",
-                                  resource_selector=body.audio_peer.camera_id)
+            _require_auth(request, action="core:camera:read", resource_type="core:camera", resource_selector=cid)
+            if body.audio_peer is not None:
+                _require_auth(request, action="core:camera:read", resource_type="core:camera",
+                              resource_selector=body.audio_peer.camera_id)
             store = _config_store(request)
             compiler: PipelineGraphCompiler = request.app.state.pipeline_graph_compiler
 
@@ -6344,6 +6382,10 @@ class CamerasExtension(BaseExtension):
                 body.enable_ptz_attention
             )
             if requires_mapping:
+                _require_auth(request, action="core:compositions:read")
+                eligible = await _mapped_compositions(
+                    cfg, camera_id=cid, source_id=source_id, composition_id=composition_id
+                )
                 if preset in {"area_presence", "area_entry", "area_group_entry", "doorbell_visitor"} and not str(body.area_id or "").strip():
                     raise HTTPException(status_code=400, detail="Choose a mapped area for this recipe")
                 if (
@@ -6351,26 +6393,17 @@ class CamerasExtension(BaseExtension):
                     and str(body.area_id or "").strip()
                 ):
                     resolved_area = _resolve_mapped_camera_area(
-                        cfg,
-                        camera_id=cid,
-                        area_id=str(body.area_id or "").strip(),
-                        composition_id=composition_id,
+                        cfg, eligible=eligible, area_id=str(body.area_id or "").strip(),
                     )
                     if resolved_area is None:
-                        raise HTTPException(
-                            status_code=409,
-                            detail="Selected area must belong to a mapped composition for this camera.",
-                        )
+                        raise HTTPException(409, "Selected area must belong to one mapped composition for this camera.")
                     composition_id, area_restriction_config = resolved_area
-                if not composition_id:
-                    composition_id = _default_mapped_composition_id(cfg, camera_id=cid) or ""
-                if not _composition_has_camera_mapping(
-                    cfg, camera_id=cid, composition_id=composition_id
-                ):
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Mapping preset requires this camera to have at least four mapped points in a composition.",
-                    )
+                    _require_auth(request, action="core:area:read", resource_type="core:area",
+                                  resource_selector=f"{composition_id}.{body.area_id.strip()}")
+                elif len(eligible) == 1:
+                    composition_id = next(iter(eligible))
+                else:
+                    raise HTTPException(409, "Choose one mapped space for this camera.")
 
             if preset == "doorbell_visitor":
                 _require_auth(request, action="core:settings:read")
@@ -6523,7 +6556,8 @@ class CamerasExtension(BaseExtension):
 
             pipeline = Pipeline(
                 name=pipeline_name,
-                display_name=requested_name or _preset_display_name(camera, preset, existing_pipelines),
+                display_name=(body.display_name.strip() or requested_name) if requested_name
+                else _preset_display_name(camera, preset, existing_pipelines, body.display_name),
                 enabled=False,
                 processing_server_id=processing_server_id,
                 editor_mode="interactive",
@@ -6535,6 +6569,15 @@ class CamerasExtension(BaseExtension):
                 compiler.compile_pipeline(pipeline)
             except GraphCompileError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            # Model checks and event discovery may have awaited external work.
+            if requires_mapping:
+                current = await store.get_config()
+                await _mapped_compositions(current, camera_id=cid, source_id=source_id, composition_id=composition_id)
+                if area_restriction_config is not None and _resolve_mapped_camera_area(
+                    current, eligible={composition_id}, area_id=body.area_id.strip()
+                ) != (composition_id, area_restriction_config):
+                    raise HTTPException(409, "Selected area changed. Review the recipe again.")
 
             return pipeline
 
@@ -6566,39 +6609,43 @@ class CamerasExtension(BaseExtension):
             ext = await _read_ext_settings(request)
             cfg = await _config_store(request).get_config()
             cameras = []
+            can_read_spaces = _is_allowed(request, action="core:compositions:read")
             for camera in ext.get("devices", []):
                 cid = str(camera.get("id") or "")
+                if not _is_allowed(request, action="core:camera:read", resource_type="core:camera", resource_selector=cid):
+                    continue
                 sources = [{"id": source["id"], "name": source.get("name") or source["id"]}
-                           for source in camera.get("sources", [])
-                           if source.get("enabled") and source.get("kind") == "video"]
+                           for source in iter_camera_sources(camera, kind="video", enabled_only=True)]
                 if not sources:
                     continue
                 areas = []
-                for composition in cfg.compositions:
-                    if not _composition_has_camera_mapping(cfg, camera_id=cid, composition_id=composition.id):
+                for composition in cfg.compositions if can_read_spaces else []:
+                    elements = await _camera_element_mappings(composition, cid, camera)
+                    source_ids = sorted({sid for entry in elements for sid in entry["mapping"]["live_source_ids"]})
+                    if not source_ids:
                         continue
                     for element in composition.elements:
-                        if element.type == "com.toposync.structural.area" and _area_points_from_element(element):
-                            areas.append({"id": element.id, "name": element.name,
+                        if element.type != "com.toposync.structural.area" or not _area_points_from_element(element):
+                            continue
+                        if _is_allowed(request, action="core:area:read", resource_type="core:area",
+                                       resource_selector=f"{composition.id}.{element.id}"):
+                            areas.append({"id": element.id, "name": element.name, "source_ids": source_ids,
                                           "composition_id": composition.id, "composition_name": composition.name})
                 cameras.append({"id": cid, "name": camera.get("name") or cid,
                                 "sources": sources, "areas": areas,
                                 "event_signals": [{key: item.get(key, "") for key in ("topic", "item_name", "label")}
                                                   for item in onvif_event_manager.cached_boolean_descriptors(cid)]})
             return {"cameras": cameras, "recipes": {
-                "doorbell_visitor": "Visitante na área durante sinal associado explicitamente à campainha; não confirma quem acionou, identidade ou profissão",
-                "cat_litter_use": "Atividade observada de gato na caixa de areia; não comprova eliminação",
-                "cat_drinking": "Atividade observada de gato bebendo água; não mede ingestão",
-                "area_presence": "Pessoa, gato ou cão em área mapeada; sem inferir idade ou identidade",
-                "area_entry": "Entrada após observar o sujeito fora e dentro da área mapeada",
-                "area_group_entry": "Duas ou mais pessoas distintas entrando na mesma área em até cinco segundos; sem inferir parentesco",
+                "presence_area": "Pessoas e pets agrupados por proximidade no espaço mapeado",
                 "people_simple": "Detecção e acompanhamento de pessoas sem exigir mapa",
-                "people_individual": "Ocorrências individuais de pessoas mapeadas",
-                "people_quiet": "Presença agrupada de pessoas e pets mapeados",
-                "presence_area": "Presença mapeada agrupada por proximidade",
-                "vehicle_stopped": "Veículo parado com velocidade e duração observadas",
+                "area_presence": "Pessoa, gato ou cão em área mapeada, sem inferir idade ou identidade",
+                "area_entry": "Entrada após observar o sujeito fora e dentro da área mapeada",
                 "person_stopped": "Pessoa parada com velocidade e duração observadas",
-                "person_vehicle_interaction": "Pessoa permanecendo próxima de veículo; sem inferir intenção",
+                "vehicle_stopped": "Veículo parado com velocidade e duração observadas",
+                "people_individual": "Ocorrências individuais de pessoas mapeadas",
+                "person_vehicle_interaction": "Pessoa permanecendo próxima de veículo, sem inferir intenção",
+                "doorbell_visitor": "Visitante na área durante sinal associado à campainha. Não identifica quem acionou.",
+                "area_group_entry": "Duas ou mais pessoas distintas entrando na mesma área em até cinco segundos, sem inferir parentesco",
             }}
 
         services.register("cameras.pipelines.catalog", camera_recipe_catalog)

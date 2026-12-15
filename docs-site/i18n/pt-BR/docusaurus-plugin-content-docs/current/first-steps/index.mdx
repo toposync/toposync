@@ -1,6 +1,6 @@
 ---
 title: Primeiros passos
-description: "Receba um aviso com foto ao entrar em uma área ou desenhe um cômodo em 3D sem câmera."
+description: "Crie seu espaço e escolha o que fazer depois. Desenhe a planta, adicione uma câmera ou configure um aviso."
 keywords: ["toposync", "local-first", "automação residencial", "primeiros passos", "começando", "Toposync"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,29 +8,23 @@ sidebar_position: 1
 
 # Primeiros passos {/* #first-steps */}
 
-Se ainda não abriu o aplicativo, [instale o Toposync Desktop](../installation/desktop.mdx). No primeiro acesso, crie sua conta local com uma senha diferente da senha da câmera. Escolha o que quer fazer primeiro.
+Depois de [instalar o Toposync Desktop](../installation/desktop.mdx), crie sua conta local. Use uma senha diferente da senha da câmera.
 
-- [Quero receber um aviso com foto](#recommended-order) quando alguém entrar em uma área.
-- [Quero desenhar um cômodo](add-walls-and-areas.mdx#first-room) e vê-lo em 3D, sem câmera.
+## Crie seu primeiro espaço {/* #recommended-order */}
 
-Use um local privado autorizado. O Toposync está em teste. Confira os [cuidados com dados e dispositivos](../introduction/alpha-testing.mdx#safe-testing-posture).
+Em **Configurações → Espaços**, digite um **Nome do espaço**, como **Casa**, e escolha **Criar espaço**. O editor abre com a planta vazia. Pronto. Você pode voltar depois, mesmo sem desenhar nada.
 
-## Receba um aviso com foto {/* #recommended-order */}
+O [espaço](create-your-first-composition.mdx) reúne a planta, os ambientes, as áreas e os dispositivos. Se já existe um espaço, abra-o em **Espaços** para continuar.
 
-Comece com uma câmera fixa que mostre o chão. Tenha em mãos o usuário e a senha locais da câmera. Na tela inicial, escolha **Configurar meu primeiro aviso**.
+## Por onde continuar {/* #start-small */}
 
-1. [Desenhe a área](create-your-first-composition.mdx). Use a planta vazia que já vem no Toposync. Um retângulo chamado **Garagem** basta para começar.
-2. [Adicione a câmera](add-your-first-camera.mdx). Confira a imagem e, se for uma foto, tire outra após mudar de posição. Marque na planta onde a câmera está instalada.
-3. [Relacione a imagem com a planta](../cameras/camera-mapping.mdx#first-area). Marque quatro lugares do chão nas duas vistas. Confira um quinto lugar na prévia.
-4. [Configure o primeiro aviso](first-notification.mdx). No **Automático**, escolha detectar pessoas na Garagem, prepare a detecção se necessário e decida se quer guardar fotos.
-5. [Teste o aviso](first-notification.mdx#test-the-notification). Passe pela área, abra o aviso e encontre a mesma foto no histórico da atividade.
+- **Desenhar** · [Crie um ambiente](add-walls-and-areas.mdx#first-room) com piso e paredes em um gesto. Use **Área** para delimitar uma região sem paredes.
+- **Ver vídeo** · Escolha **Câmera** no editor ou [adicione uma câmera](add-your-first-camera.mdx) em **Configurações → Câmeras**. Confira a imagem ao vivo.
+- **Testar uma detecção** · Abra **Fluxos e detecções** na câmera e escolha **Detecção simples de pessoas**. O teste usa o vídeo inteiro e dispensa o mapeamento.
+- **Receber um aviso sobre uma área** · [Calibre a câmera](../cameras/camera-mapping.mdx#first-area), [crie e ative um fluxo](first-notification.mdx) e [teste o aviso](first-notification.mdx#test-the-notification).
 
-## Agora não? {/* #start-small */}
-
-Escolha **Agora não** para sair do guia. Para reabri-lo, entre em **Configurações → Espaços**. Se aparecer **Continuar configuração** na tela inicial, você também pode voltar por ali. Aproveite a área ou a câmera que já salvou. Se já salvou a atividade, abra a existente no **Automático**.
-
-Para desenvolvedores, o [teste com vídeo de exemplo](test-without-real-camera.mdx) exige ferramentas adicionais. Uma imagem parada permite praticar o mapeamento, mas não comprova uma passagem.
+Use um local privado onde tenha permissão para testar. Veja [como proteger os dados e os dispositivos](../introduction/alpha-testing.mdx#safe-testing-posture). Para desenvolvedores, o [teste com vídeo de exemplo](test-without-real-camera.mdx) exige ferramentas adicionais.
 
 ## O que acrescentar depois {/* #what-matters-first */}
 
-Quando o aviso funcionar, você pode [adicionar paredes e áreas](add-walls-and-areas.mdx), [posicionar um modelo 3D](add-a-3d-model.mdx) ou [conectar o Home Assistant](connect-home-assistant.mdx). Para personalizar ações, explore [seus primeiros pipelines](first-pipelines.mdx) e os [próximos passos](next-steps.mdx).
+Você pode [adicionar um modelo 3D](add-a-3d-model.mdx), [conectar o Home Assistant](connect-home-assistant.mdx), [personalizar os fluxos](first-pipelines.mdx) ou explorar os [próximos passos](next-steps.mdx).

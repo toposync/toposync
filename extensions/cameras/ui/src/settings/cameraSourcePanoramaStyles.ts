@@ -38,6 +38,7 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaPreview { display: grid; gap: var(--space-2); justify-items: center; }
 .sourcePanoramaPreview > img { max-width: 100%; max-height: 300px; object-fit: contain; }
 .sourcePanoramaPreview > figcaption { color: var(--color-text-muted); font-size: var(--font-size-12); }
+.sourcePanoramaImageLayout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .sourcePanoramaImage { position: relative; overflow: hidden; margin-inline: auto; background: var(--color-canvas2d-background); border-radius: var(--radius-control); }
 .sourcePanoramaImage > img { display: block; position: absolute; max-width: none; object-fit: fill; }
 .sourcePanoramaFacts { display: grid; gap: var(--space-2); margin: 0; font-size: var(--font-size-14); }
@@ -75,7 +76,7 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaTelemetry caption { text-align: left; padding-block: var(--space-2); }
 .sourcePanoramaTelemetry th, .sourcePanoramaTelemetry td { padding: var(--space-2); text-align: left; border-bottom: 1px solid var(--color-border-subtle); font-variant-numeric: tabular-nums; }
 .sourcePanoramaTelemetry th { min-width: 90px; }
-.sourcePanoramaPreviewViewport { width: 100%; height: clamp(260px, 45vh, 520px); background: var(--color-canvas2d-background); border-radius: var(--radius-control); }
+.sourcePanoramaPreviewViewport { width: 100%; min-height: clamp(160px, 26vw, 260px); max-height: clamp(260px, 45vh, 520px); background: var(--color-canvas2d-background); border-radius: var(--radius-control); }
 .sourcePanoramaCropViewport { width: 100%; height: clamp(260px, 45vh, 520px); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); background: var(--color-canvas2d-background); }
 .sourcePanoramaCropStage { position: relative; overflow: hidden; touch-action: none; user-select: none; }
 .sourcePanoramaCropStage.isDrawing { cursor: crosshair; }
@@ -98,7 +99,7 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaHandle:focus-visible { outline-offset: -4px; background: var(--color-surface-solid); }
 .sourcePanoramaFirstCorner { position: absolute; transform: translate(-50%, -50%) scale(var(--viewport-inverse-scale, 1)); width: 16px; height: 16px; border: 3px solid var(--color-surface-solid); outline: 1px solid var(--color-text-primary); border-radius: 50%; pointer-events: none; }
 .sourcePanoramaEditorWorkspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); align-items: start; gap: var(--space-4); }
-.sourcePanoramaEditorCanvas, .sourcePanoramaPoints, .sourcePanoramaPointInspector { display: grid; min-width: 0; gap: var(--space-3); }
+.sourcePanoramaPointTools, .sourcePanoramaEditorCanvas, .sourcePanoramaPoints, .sourcePanoramaPointInspector { display: grid; min-width: 0; gap: var(--space-3); }
 .sourcePanoramaPointList { display: grid; gap: var(--space-1); list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; }
 .sourcePanoramaPointRow { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; padding: var(--space-2); text-align: start; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--color-text-primary); }
 .sourcePanoramaPointRow > span:last-child { display: grid; min-width: 0; gap: var(--space-1); overflow-wrap: anywhere; }
@@ -119,6 +120,8 @@ export const cameraSourcePanoramaStyles = `
   .sourcePanoramaPointList { max-height: 240px; }
 }
 @media (max-width: 600px) {
+  .sourcePanoramaHistoryLabel { display: none; }
+  .sourcePanoramaCropViewport { height: clamp(180px, 29dvh, 260px); }
   .sourcePanoramaDialog { width: calc(100vw - 8px); max-height: calc(100dvh - 8px); border-radius: var(--radius-control); }
   .sourcePanoramaDialog > .sourcePanoramaCrop { max-height: calc(100dvh - 10px); }
   .sourcePanoramaEditorContent { padding: var(--space-3); gap: var(--space-3); }

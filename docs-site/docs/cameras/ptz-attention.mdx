@@ -10,13 +10,13 @@ sidebar_position: 3.5
 
 Semantic PTZ attention keeps a camera focused on a relevant event instead of
 following every person, bicycle, or vehicle that passes through the image. It
-consumes an explicit event lifecycle, resolves a composition target through the
+consumes an explicit event lifecycle, resolves a space target through the
 selected source panorama, holds attention while the event remains active, and
 returns to an explicit mapped point after the event closes. Zoom stays fixed.
 
 Start in shadow mode. The software implementation does not certify hardware:
 physical attention remains blocked until arrival and return have been qualified
-for the exact source identity, composition, panorama geometry and mapping revision.
+for the exact source identity, space, panorama geometry and mapping revision.
 
 PTZ attention is not a crime classifier. A relation such as people remaining near
 a vehicle can justify a closer view, but it does not prove theft or malicious
@@ -38,7 +38,7 @@ For each physical PTZ device, the attention runtime can:
 
 This is different from camera firmware autotracking. Firmware autotracking reacts
 to motion inside the camera. PTZ attention reacts to semantic events produced by
-Toposync pipelines and uses their complete lifecycle.
+Toposync flows and uses their complete lifecycle.
 
 ## Safety model {/* #safety-model */}
 
@@ -68,12 +68,12 @@ wide recording or another fixed observer whenever possible.
 Before creating a profile:
 
 1. Add the camera and select its enabled PTZ video source.
-2. Save a compatible source panorama and activate its validated mapping in a composition.
+2. Save a compatible source panorama and activate its validated mapping in a space.
 3. Define a simple attention polygon and a return point strictly inside it. Keep the entire permitted region inside the mapping support.
-4. Produce events with stable identifiers, complete lifecycles and composition coordinates.
+4. Produce events with stable identifiers, complete lifecycles and space coordinates.
 5. Review decisions in shadow mode. Physical qualification is a separate stage; selecting live mode cannot bypass it.
 
-See [Camera mapping](camera-mapping.mdx) and [Pipelines](../developers/pipelines.mdx).
+See [Camera mapping](camera-mapping.mdx) and [Flows](../developers/pipelines.mdx).
 
 ### Dual-lens and TrackMix cameras {/* #dual-lens-and-trackmix-cameras */}
 
@@ -89,7 +89,7 @@ in shadow mode until same-head transition and reacquisition have been validated.
 A separate fixed observer avoids this feedback loop. Live profiles whose observer
 and actuator use the same Camera require a persisted acknowledgement in the profile;
 choosing a different source on that Camera does not bypass the gate because both
-sources still share the physical head. A later pipeline change to a same-head
+sources still share the physical head. A later flow change to a same-head
 observer is blocked until that acknowledgement is saved.
 
 Framing is verified on the source selected by the profile. A successful wide-lens
@@ -107,7 +107,7 @@ Choose only semantic event sources that expose:
 
 - a stable event identifier;
 - `OPEN`, `UPDATE`, and `CLOSE` lifecycle packets;
-- a world anchor or envelope in composition coordinates. Image-only boxes and
+- a world anchor or envelope in space coordinates. Image-only boxes and
   preferred legacy views are rejected by panorama profiles;
 - enough persistence to distinguish a relevant event from ordinary passing
   traffic.
@@ -119,7 +119,7 @@ only arbitrates already-qualified events.
 ### 2. Camera and mapping {/* #configure-camera-and-views */}
 
 Choose the physical camera, its video source, and the current panorama mapping
-in the composition. Enter the return point as X/Z coordinates and the permitted
+in the space. Enter the return point as X/Z coordinates and the permitted
 region as at least three X/Z pairs, one vertex per line. Crossed, repeated or
 degenerate vertices are rejected. Events on the boundary or whose envelope extends
 outside the region are rejected.
@@ -161,7 +161,7 @@ from recorded shadow decisions.
 
 Use `shadow` first. Software validation never enables physical movement by itself.
 
-## Connect a pipeline {/* #connect-a-pipeline */}
+## Connect a flow {/* #connect-a-pipeline */}
 
 Add `ptz_attention.request` after the operator that produces the qualified event.
 The operator runs on the main Toposync server because it creates an external
@@ -304,7 +304,7 @@ reliable.
 2. Confirm that fast passers and targets outside the region are rejected.
 3. Test changed capture generations, pause, manual takeover and revised mappings in simulation.
 4. Qualify physical arrival, return and cancellation separately before live use.
-5. Repeat physical qualification after a source, composition or geometry change; there is no automatic promotion.
+5. Repeat physical qualification after a source, space or geometry change; there is no automatic promotion.
 
 Do not rely on this alpha feature for unattended security monitoring, access
 control, emergency response, or any automation where a missed event or unexpected
@@ -316,5 +316,5 @@ movement could cause harm.
 - [Camera mapping](camera-mapping.mdx)
 - [Live viewing](live-viewing.mdx)
 - [Image processing](image-processing.mdx)
-- [Pipelines](../developers/pipelines.mdx)
+- [Flows](../developers/pipelines.mdx)
 - [Architecture](../developers/architecture.mdx)

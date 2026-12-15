@@ -18,6 +18,7 @@ from starlette.responses import Response, StreamingResponse
 
 from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager, register_extension_services
+from toposync.runtime.automatic import result_producers, suspended_graph
 from toposync.runtime.config_api import install_config_error_handler
 from toposync.runtime.config_store import AppSettings, ConfigStore, Pipeline, UserDataPaths
 from toposync.runtime.event_bus import EventBus
@@ -356,7 +357,8 @@ class ProcessingServerRuntime:
                 await self._config_store.replace_settings(
                     parsed.settings, preserve_extension_settings=preserve_local, preserve_local_core=True,
                 )
-            desired = [p for p in parsed.pipelines if getattr(p, "enabled", True) is not False]
+            producers = result_producers(parsed.pipelines)
+            desired = [p for p in parsed.pipelines if p.enabled and not suspended_graph(p.graph, producers)]
             await self._reconcile(desired)
 
     async def release_config(self, stream_instance_id: str) -> bool:

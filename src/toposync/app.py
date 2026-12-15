@@ -26,6 +26,7 @@ from toposync.runtime.pipelines.editing import PipelineEditRequest, PipelineRead
 from toposync.runtime.pipelines.inspection_api import install_inspection_routes
 from toposync.runtime.pipelines.demands import ResourceDemandRegistry
 from toposync.runtime.pipelines.demand_api import install_demand_routes
+from toposync.runtime import automatic as automatic_policy
 from toposync.runtime.automatic_api import install_automatic_routes
 from toposync.runtime.automatic_runtime import AutomaticController
 from starlette.routing import get_route_path
@@ -500,6 +501,8 @@ class CompositionSummary(BaseModel):
 class CompositionsIndexResponse(BaseModel):
     active_composition_id: str
     compositions: list[CompositionSummary]
+    first_space_pending: bool
+    can_manage: bool
 
 
 class CreateCompositionRequest(BaseModel):
@@ -514,6 +517,7 @@ class PatchCompositionMetaRequest(BaseModel):
 
 class RenameCompositionRequest(BaseModel):
     name: str
+    first_space: bool = False
 
 
 class DeleteCompositionResponse(BaseModel):
@@ -1082,6 +1086,7 @@ class EditorAccess(BaseModel):
 
 class AuthStatusResponse(BaseModel):
     editor_access: EditorAccess | None = None
+    suspended_activities: bool = False
     desktop_channel: Literal["preview"] | None = None
     mode: str
     requires_setup: bool
@@ -1527,10 +1532,15 @@ async def _lifespan(app: FastAPI):
     app.state.pipeline_stats_store = pipeline_stats_store
     app.state.pipeline_inspection = PipelineInspectionStore()
     def authorize_result(user_id: str, key: str, purpose: str) -> bool:
-        if user_id == "bypass" and auth.mode == "bypass":
-            return True
         entry = app.state.pipeline_demands.outputs.get(key)
         info = entry[0].graph.get("meta", {}).get("automatic", {}) if entry else {}
+        if not automatic_policy.AUTOMATIC_AVAILABLE and (
+            purpose == "automatic" or info.get("intent_id") or info.get("managed")
+            or (not entry and key.startswith("automatic."))
+        ):
+            return False
+        if user_id == "bypass" and auth.mode == "bypass":
+            return True
         principal = auth.automatic_ingress_principal(user_id)
         if principal is not None:
             # Only retry managed work bound to this trusted ingress owner.
@@ -1563,6 +1573,8 @@ async def _lifespan(app: FastAPI):
                 raise
         purposes = ("read", "manual", "automatic", "player", "publication", "inspection") if purpose == "catalog" else (purpose,)
         for selected in purposes:
+            if selected == "automatic" and not automatic_policy.AUTOMATIC_AVAILABLE:
+                continue
             try:
                 auth.authorize(context=context,
                                action=f"core:pipeline_results:{selected}", resource_type="core:pipeline_result", resource_selector=key)
@@ -1679,6 +1691,8 @@ async def _lifespan(app: FastAPI):
             automatic = getattr(app.state, "automatic", None)
             available = [*config.pipelines, *automatic.managed_pipelines] if automatic else config.pipelines
             catalog = [item for item in available if item.name != pipeline.name] + [pipeline]
+            if automatic_policy.suspended_graph(pipeline.graph, automatic_policy.result_producers(catalog)):
+                raise PipelineValidationError("automatic_source_unavailable")
             compiled = pipeline_compiler.compile_many([pipeline], catalog=catalog).pipelines[0]
             bound_node = None
             if pipeline.graph.get("meta", {}).get("result_consumer"):
@@ -1850,7 +1864,7 @@ def create_app() -> FastAPI:
 
     async def bind_automatic_owner(request: Request, owner: str) -> None:
         controller = request.app.state.automatic
-        if not controller.state.awaiting_initial_owner:
+        if not controller.available or not controller.state.awaiting_initial_owner:
             return
         try:
             async with request.app.state.pipelines_orchestrator._reconcile_lock:
@@ -1861,10 +1875,12 @@ def create_app() -> FastAPI:
             # Setup already committed the account. Retry on the next authenticated request.
             logger.warning("Automatic owner binding pending configuration recovery")
 
-    def _automatic_owner(request: Request) -> str:
+    def _automatic_owner(request: Request, *, camera_id: str | None = None) -> str:
         _inspection_owner(request)
         if request.method != "GET":
             _require(request, action="core:pipelines:write")
+        if camera_id is not None:
+            _require(request, action="core:camera:read", resource_type="core:camera", resource_selector=camera_id)
         principal = _auth_context(request).principal
         return request.app.state.auth.automatic_owner_id(principal)
 
@@ -2015,7 +2031,7 @@ def create_app() -> FastAPI:
             except HTTPException as exc:
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
-        if (is_api and principal and principal.role == "owner" and not agent
+        if (is_api and principal and principal.role == "owner" and not agent and request.app.state.automatic.available
                 and path != "/api/health" and request.app.state.automatic.state.awaiting_initial_owner):
             auth.authorize(context=context, action="core:pipelines:read")
             auth.authorize(context=context, action="core:pipelines:write")
@@ -2109,6 +2125,10 @@ def create_app() -> FastAPI:
             )
         return AuthStatusResponse(
             editor_access=editor_access,
+            suspended_activities=bool(
+                principal and principal.role == "owner"
+                and request.app.state.automatic.suspended_activities(auth.automatic_owner_id(principal))
+            ),
             desktop_channel=getattr(request.app.state, "desktop_channel", None),
             mode=auth.mode,
             requires_setup=context.requires_setup,
@@ -2812,7 +2832,8 @@ def create_app() -> FastAPI:
         manager = request.app.state.extensions
         if any(manager.settings_are_private(identifier) for identifier in settings.extensions):
             raise HTTPException(status_code=403, detail="Use the extension's configuration routes")
-        current_settings = await config_store.get_settings()
+        snapshot = await config_store.get_config()
+        current_settings = snapshot.settings
         for extension_id in sorted(set(current_settings.extensions) | set(settings.extensions)):
             if manager.settings_are_private(extension_id):
                 continue
@@ -2826,7 +2847,9 @@ def create_app() -> FastAPI:
                 current_settings=current_extension_settings,
                 proposed_settings=proposed_extension_settings,
             )
-        saved = await config_store.replace_settings(settings, preserve_extension_settings=manager.settings_are_private)
+        saved = await config_store.replace_settings(
+            settings, preserve_extension_settings=manager.settings_are_private, expected_config=snapshot,
+        )
         storage_manager = getattr(request.app.state, "pipeline_storage_manager", None)
         if isinstance(storage_manager, PipelineStorageManager):
             storage_manager.configure(storage_settings_from_core_settings(saved))
@@ -2847,9 +2870,9 @@ def create_app() -> FastAPI:
         config_store: ConfigStore = request.app.state.config_store
         if request.app.state.extensions.settings_are_private(extension_id):
             raise HTTPException(status_code=403, detail="Use the extension's configuration routes")
-        current_application_settings = await config_store.get_settings()
+        snapshot = await config_store.get_config()
         current_extension_settings = dict(
-            current_application_settings.extensions.get(extension_id, {})
+            snapshot.settings.extensions.get(extension_id, {})
         )
         proposed_extension_settings = dict(current_extension_settings)
         proposed_extension_settings.update(patch)
@@ -2859,7 +2882,7 @@ def create_app() -> FastAPI:
             current_settings=current_extension_settings,
             proposed_settings=proposed_extension_settings,
         )
-        settings = await config_store.patch_extension_settings(extension_id, patch)
+        settings = await config_store.patch_extension_settings(extension_id, patch, expected_config=snapshot)
         return ExtensionSettingsResponse(extension_id=extension_id, settings=settings)
 
     @app.get("/api/pipelines/runtime/status", response_model=PipelineRuntimeStatusResponse)
@@ -4096,6 +4119,8 @@ def create_app() -> FastAPI:
         request: Request, body: PipelinePreviewFrameRequest
     ) -> Response:
         _require(request, action="core:pipelines:read")
+        if automatic_policy.suspended_graph(body.pipeline.graph):
+            raise HTTPException(409, "automatic_source_unavailable")
         reference_capture = body.purpose == "reference"
         reference_owner = None
         if reference_capture:
@@ -5173,10 +5198,12 @@ def create_app() -> FastAPI:
     async def list_compositions(request: Request) -> CompositionsIndexResponse:
         _require(request, action="core:compositions:read")
         config_store: ConfigStore = request.app.state.config_store
-        active_id, compositions = await config_store.list_compositions()
+        config = await config_store.get_config()
         return CompositionsIndexResponse(
-            active_composition_id=active_id,
-            compositions=[CompositionSummary.from_composition(c) for c in compositions],
+            active_composition_id=config.active_composition_id,
+            compositions=[CompositionSummary.from_composition(c) for c in config.compositions],
+            first_space_pending=config.first_space_pending,
+            can_manage=allowed(request, "core:compositions:manage"),
         )
 
     @app.get("/api/maps/compositions", response_model=list[Composition])
@@ -5245,7 +5272,11 @@ def create_app() -> FastAPI:
 
         config_store: ConfigStore = request.app.state.config_store
         try:
-            return await config_store.rename_composition(composition_id, name=name)
+            return await config_store.rename_composition(composition_id, name=name, first_space=body.first_space)
+        except ValueError as exc:
+            if str(exc) != "first_space_changed":
+                raise
+            raise HTTPException(status_code=409, detail="first_space_changed") from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Unknown composition") from exc
 
@@ -5417,8 +5448,11 @@ def create_app() -> FastAPI:
             controller = request.app.state.automatic
             rule = controller.managed_rules.get(automatic_rule_id, {})
             selection = rule.get("summary", {}).get("notice_filter")
-            if not selection:
+            if not selection and controller.available:
                 return {"notifications": [], "next_cursor": None}
+            # Suspended providers no longer discover rules. Historical origin and
+            # the notification's own access scope are still verified below.
+            selection = selection or {}
             if any(key in filters and filters[key] != value for key, value in selection.items()):
                 return {"notifications": [], "next_cursor": None}
             try:

@@ -118,7 +118,7 @@ test("address search is manual and navigation never changes composition metadata
   await page.getByRole("button", { name: "Disable external background", exact: true }).click();
   await expect(page.locator(".leaflet-control-attribution").getByRole("link", { name: "OpenStreetMap", exact: true })).toBeVisible();
   expect(await firstMetadata(request)).toEqual(before);
-  await page.getByRole("button", { name: "Frame compositions", exact: true }).click();
+  await page.getByRole("button", { name: "Frame spaces", exact: true }).click();
   await page.getByRole("dialog", { name: "Position on map" }).getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByRole("button", { name: "First switch", exact: true })).toBeVisible();
@@ -135,7 +135,7 @@ test("device location and denial keep metadata and manual navigation available",
   await page.getByRole("button", { name: "My location", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "approximate accuracy of 7 metres" })).toBeVisible();
   expect(await firstMetadata(request)).toEqual(before);
-  await page.getByRole("button", { name: "Frame compositions", exact: true }).click();
+  await page.getByRole("button", { name: "Frame spaces", exact: true }).click();
   await context.clearPermissions();
   await page.evaluate(() => { navigator.geolocation.getCurrentPosition = (_ok, fail) => fail({ code: 1 }); });
   await page.getByRole("button", { name: "My location", exact: true }).click();
@@ -171,9 +171,9 @@ test("only explicit controls operate an entity and another composition opens its
   await page.keyboard.press("Escape");
   await zoomOut(page, 2);
   await page.getByRole("button", { name: "Second switch", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Controls in another composition" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Controls in another space" })).toBeVisible();
   expect(commands).toHaveLength(1);
-  await page.getByRole("button", { name: "Open composition controls", exact: true }).click();
+  await page.getByRole("button", { name: "Open space controls", exact: true }).click();
   await expect(page.getByRole("dialog").filter({ hasText: "switch.geographic-second" })).toBeVisible();
   expect(commands).toHaveLength(1);
 });
@@ -327,7 +327,7 @@ test("editor saving preserves unrelated metadata and rejects a concurrent anchor
   await page.getByRole("button", { name: "Position on map", exact: true }).click();
   await request.patch(`${backend}/api/compositions/geographic-first/meta`, { data: { changes: { georeference: { ...metadata.georeference, latitude: -27.5954 } }, expected: { georeference: metadata.georeference } } });
   await page.getByRole("button", { name: "Save position", exact: true }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "composition changed elsewhere" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "space changed elsewhere" })).toBeVisible();
   expect((await firstMetadata(request)).georeference.latitude).toBe(-27.5954);
   expect(commands).toHaveLength(0);
 });
@@ -609,18 +609,18 @@ test.describe('simplified main map', () => {
   test('the composition selector centers the chosen composition and explains a missing position', async ({ page, request }) => {
     await openMap(page);
     const initial = await page.getByRole('button', { name: 'First switch', exact: true }).boundingBox();
-    await page.getByRole('button', { name: 'Composition: First', exact: true }).click();
+    await page.getByRole('button', { name: 'Space: First', exact: true }).click();
     await page.locator('.compositionSelectButton').filter({ hasText: 'Second' }).click();
-    await expect(page.getByRole('button', { name: 'Composition: Second', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Space: Second', exact: true })).toBeVisible();
     await expect(page.locator('[data-composition-id="geographic-second"].isSelected')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Second switch', exact: true })).toBeInViewport();
     const second = await page.getByRole('button', { name: 'Second switch', exact: true }).boundingBox();
     expect(Math.abs(second.x - initial.x)).toBeLessThan(200);
     expect((await (await request.get(`${backend}/api/composition`)).json()).id).toBe('geographic-second');
-    await page.getByRole('button', { name: 'Composition: Second', exact: true }).click();
+    await page.getByRole('button', { name: 'Space: Second', exact: true }).click();
     await page.locator('.compositionSelectButton').filter({ hasText: 'First' }).click();
     await expect(page.getByRole('button', { name: 'First switch', exact: true })).toBeInViewport();
-    await page.getByRole('button', { name: 'Composition: First', exact: true }).click();
+    await page.getByRole('button', { name: 'Space: First', exact: true }).click();
     await page.locator('.compositionSelectButton').filter({ hasText: 'Unpositioned' }).click();
     await expect(page.getByRole('dialog').getByText(/Unpositioned has no geographic position/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Position on map: Unpositioned', exact: true })).toBeVisible();

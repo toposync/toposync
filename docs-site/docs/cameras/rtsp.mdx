@@ -54,8 +54,8 @@ local webcam for hardware-like development input.
 2. Add one RTSP source.
 3. Verify snapshot or video access.
 4. Assign a source role such as `main` or `sub`.
-5. Enable live viewing only after the source is stable.
-6. Place the camera in a composition when you are ready for **Spatial Camera Mapping**.
+5. In **Camera sources**, check **Stream this source** and test playback in the grid.
+6. Place the camera in a space when you are ready for **Spatial Camera Mapping**.
 
 If the camera exposes multiple RTSP streams, use the lower-resolution stream as
 `sub` for grids and the higher-resolution stream as `main` for fullscreen
@@ -106,7 +106,7 @@ the container or add-on runtime, not `localhost`.
 ### Stream opens but live view is unstable {/* #unstable-live-view */}
 
 Start with a lower-resolution stream and validate [Live viewing](live-viewing.mdx)
-before adding vision or processing pipelines.
+before adding vision or processing flows.
 
 ## External relay and camera control {/* #external-relay-and-camera-control */}
 

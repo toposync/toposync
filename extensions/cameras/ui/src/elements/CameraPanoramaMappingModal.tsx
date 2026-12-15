@@ -122,6 +122,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const cursorCandidate = useRef<PreviewCursor | null>(null);
   const touchInspection = useRef(false);
   const draftKey = `toposync.panorama-point.${cameraId}.${element.id}`;
+  const returnSourceKey = `toposync.panorama-source.${cameraId}.${element.id}`;
   const points = unsavedPoints ?? job?.points ?? [];
   const navigationPoints = [...points.map((point) => drafts.find((draft) => draft.id === point.id) ?? point), ...drafts.filter((draft) => !points.some((point) => point.id === draft.id))];
   const pending = screen === "mapping" ? navigationPoints.find((point) => point.id === selectedPointId) ?? null : null;
@@ -243,23 +244,26 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
       if (signal?.aborted) return;
       const invalidJob = response.blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
       let returnSourceId: string | null = null;
-      try { returnSourceId = sessionStorage.getItem(`toposync.panorama-source.${cameraId}.${element.id}`); } catch { /* Browser storage can be unavailable. */ }
+      try { returnSourceId = sessionStorage.getItem(returnSourceKey); } catch { /* Browser storage can be unavailable. */ }
       if (guidedSource && !response.sources.some(source => source.id === guidedSource)) {
         throw new CameraPanoramaRequestError("camera_configuration_changed", "", 409);
       }
       const returnSource = response.sources.find(source => source.id === (guidedSource || returnSourceId));
+      const missingReturnSource = Boolean(returnSourceId && !returnSource);
       const source = returnSource ?? response.sources.find((item) => item.id === response.job?.source_id && item.panorama?.compatible) ?? response.sources.find((item) => item.panorama?.compatible);
       // Resume an existing calibration even if another panorama has since been published.
-      if ((!response.job || invalidJob || response.job.state !== "ready" || returnSource && response.job.source_id !== returnSource.id) && source?.panorama?.compatible) {
+      if (!missingReturnSource && (!response.job || invalidJob || response.job.state !== "ready" || returnSource && response.job.source_id !== returnSource.id) && source?.panorama?.compatible) {
         const next = await createCameraPanorama(cameraId, { element_id: element.id, source_id: source.id, source_artifact_id: source.panorama.id, source_artifact_revision: source.panorama.revision, reuse_draft: true });
         if (signal?.aborted) return;
         response = { ...response, job: next, blockers: [] };
       }
       setVerifyingAim(false);
       setContext(response); acceptJob(response.job);
-      setScreen(returnSource && !returnSource.panorama?.compatible ? "prepare" : response.blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker)) ? "prepare" : initialScreen(response.job));
+      const needsPreparation = missingReturnSource || (returnSource && !returnSource.panorama?.compatible) ||
+        response.blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
+      setScreen(needsPreparation ? "prepare" : initialScreen(response.job));
       const selectedSource = returnSource ?? response.sources.find((source) => source.id === response.job?.source_id) ?? response.sources.find((source) => source.panorama?.compatible) ?? response.sources[0];
-      setSourceId(returnSource?.id ?? response.job?.source_id ?? selectedSource?.id ?? "");
+      setSourceId(missingReturnSource ? "" : selectedSource?.id ?? "");
       setSelectedCheck(null);
       setDrafts([]); setSelectedPointId(null); setUnsavedPoints(null); setUndo([]); setRecoveryDraft(null);
       try {
@@ -272,14 +276,14 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
           const selectable = [...(changed ?? response.job?.points ?? []), ...restored];
           const selected = selectable.find((point) => point.id === cached.selectedPointId) ?? candidate ?? restored[0];
           setDrafts(restored); setSelectedPointId(selected?.id ?? null); setUnsavedPoints(changed);
-          if (selected && initialScreen(response.job) !== "prepare" && (initialScreen(response.job) !== "active" || restored.length > 0 || changed) && !response.job?.active) setScreen("mapping");
+          if (!needsPreparation && selected && initialScreen(response.job) !== "prepare" && (initialScreen(response.job) !== "active" || restored.length > 0 || changed) && !response.job?.active) setScreen("mapping");
           if (restored.some((point) => point.panorama || point.world) || changed) setNotice("restored");
         } else if (stored && (cached?.pending || cached?.drafts?.length || cached?.unsavedPoints)) setRecoveryDraft(stored);
       } catch { /* A damaged browser draft cannot replace the server record. */ }
     } catch (failure) {
       if (!signal?.aborted) setError(failure ?? "request_failed");
     } finally { if (!signal?.aborted) setLoading(false); }
-  }, [acceptJob, cameraId, draftKey, element.id, guidedSource]);
+  }, [acceptJob, cameraId, draftKey, element.id, guidedSource, returnSourceKey]);
 
   useEffect(() => {
     if (!open || !cameraId) return;
@@ -532,6 +536,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     if (!artifact?.compatible) { if (review) setScreen("prepare"); return; }
     await operate("loading", async () => {
       const next = await createCameraPanorama(cameraId, { element_id: element.id, source_id: sourceId, source_artifact_id: artifact.id, source_artifact_revision: artifact.revision, reuse_draft: true, ...(review && job?.source_panorama ? { review_job_id: job.id, review_revision: job.revision } : {}) });
+      try { sessionStorage.setItem(returnSourceKey, sourceId); } catch { /* The saved calibration still identifies the source. */ }
       acceptJob(next); setDrafts([]); setUnsavedPoints(null); setSelectedPointId(null); setScreen("mapping");
     });
   }
@@ -589,9 +594,11 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const blockers = context?.blockers ?? [];
   const outdated = blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
   const preparingReference = onMappingConfirmed && !captureRunning && screen === "prepare";
+  const choosingSource = screen === "prepare" && !captureRunning && !sourceId && Boolean(context?.sources.length);
   const imageLabel = onMappingConfirmed ? guidance("mapping_image") : text("panorama");
   const planLabel = onMappingConfirmed ? guidance("mapping_plan") : text("composition");
-  const instruction = preparingReference ? guidance("mapping_prepare")
+  const instruction = choosingSource ? text("select_source")
+    : preparingReference ? guidance("mapping_prepare")
     : screen === "prepare" ? text(captureRunning ? "preparing_title" : "prepare_title")
     : screen === "active" ? text("active_title")
     : exploring ? text(completePoints.length >= MINIMUM_FIT_POINTS ? "explore_title" : "link_title")
@@ -662,7 +669,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     <style>{cameraPanoramaStyles}</style>
     <div className="cameraPanoramaMapping" style={{ minHeight: 0, flex: 1, gap: 0 }} ref={bodyRef} data-testid="camera-panorama-mapping" onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
       <div className="cameraPanoramaInstruction">
-        <div>{screen === "mapping" ? <p className="cameraPanoramaSaved">{progress.count === 1 ? guidance("mapping_fit_one", progress) : text("fit_progress", progress)}</p> : null}<h2>{instruction}</h2><p className="cardMeta">{preparingReference ? guidance("mapping_prepare_help") : screen === "prepare" ? text(captureRunning ? "prepare_help" : "saved_panorama_visual_help") : screen === "active" ? text("active_help") : null}</p></div>
+        <div>{screen === "mapping" ? <p className="cameraPanoramaSaved">{progress.count === 1 ? guidance("mapping_fit_one", progress) : text("fit_progress", progress)}</p> : null}<h2>{instruction}</h2><p className="cardMeta">{choosingSource ? text("return_source_unavailable") : preparingReference ? guidance("mapping_prepare_help") : screen === "prepare" ? text(captureRunning ? "prepare_help" : "saved_panorama_visual_help") : screen === "active" ? text("active_help") : null}</p></div>
         <span className="cameraPanoramaSaved" role="status" aria-live="polite">{loading ? text("loading") : busy ? text(busy) : unsavedPoints ? text("save_pending") : changedDrafts.length ? text(browserDraftSaved ? "pair_draft" : "pair_unsaved") : job && !job.active ? text("draft_saved") : ""}</span>
       </div>
       {screen !== "prepare" && !job?.active ? <nav aria-label={text("point_navigation")} className="cameraPanoramaPointNavigation">
@@ -707,12 +714,18 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
       {notice && notice !== "place_saved" ? <p className="cardMeta" role="status" aria-live="polite">{text(notice)}</p> : null}
       {loading ? <div className="cameraPanoramaEmpty"><span>{text("loading")}</span></div> : screen === "prepare" ? <>
         {captureRunning ? <section className="card"><div className="cardBody cameraPanoramaMapping"><strong>{job?.state === "processing" ? text("processing") : job?.progress.total === 1 ? guidance("mapping_single_capture", captureProgress) : text("capture_progress", captureProgress)}</strong><progress className="cameraPanoramaProgress" max={job?.progress.total || 1} value={job?.state === "processing" ? undefined : job?.progress.captured ?? 0} /><p className="cardMeta">{text("capture_background")}</p><button className="chipButton" disabled={Boolean(busy)} onClick={() => void operate("cancelling", async () => { await mutate("cancel"); })}>{text("stop_capture")}</button></div></section> : <section className="card"><div className="cardBody cameraPanoramaMapping">
-          {(context?.sources.length ?? 0) > 1 ? <label className="label">{text("source")}<select className="input" value={sourceId} onChange={(event) => setSourceId(event.target.value)}>{context?.sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}</select></label> : null}
+          {context?.sources.length ? <label className="field" style={{ maxWidth: "24rem", minWidth: 0 }}>
+            <span className="label">{text("source")}</span>
+            <select className="input" value={sourceId} onChange={(event) => setSourceId(event.target.value)}>
+              {choosingSource ? <option disabled value="">{text("select_source")}</option> : null}
+              {context.sources.map((source) => <option key={source.id} value={source.id}>{source.label}</option>)}
+            </select>
+          </label> : null}
           {availableSource?.panorama?.compatible ? <button className="primaryButton" disabled={Boolean(busy || recoveryDraft)} onClick={() => void beginMapping()}>{text("continue_calibration")}</button> : availableSource ? <>
             {availableSource.panorama ? <p role="status">{text("source_geometry_unavailable")}</p> : null}
             {!availableSource.panorama ? <p role="status">{preparingReference && sourceStatus === "source_panorama_missing" ? guidance("mapping_reference_missing") : text(sourceStatus)}</p> : null}
             <button className="primaryButton" disabled={Boolean(busy)} onClick={() => onOpenSettings(sourceId)}>{preparingReference ? guidance("mapping_prepare") : text("prepare_in_camera")}</button>
-          </> : loading || !context ? null : <p role="status">{text("blocker_video_source_required")}</p>}
+          </> : loading || !context || context.sources.length ? null : <p role="status">{text("blocker_video_source_required")}</p>}
           {job?.points.length ? <details><summary>{job.points.length === 1 ? guidance("mapping_preserved_point", { count: 1 }) : text("preserved_points", { count: job.points.length.toLocaleString(locale) })}</summary>
             <p className="cardMeta">{text("preserved_points_help")}</p>
             <ol>{job.points.map((point, index) => <li key={point.id}>

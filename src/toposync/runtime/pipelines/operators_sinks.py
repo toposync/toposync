@@ -9,6 +9,7 @@ import time
 import struct
 import zlib
 from collections import OrderedDict, deque
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -1052,6 +1053,7 @@ class _NotifyState:
     duration_valid: bool = True
     notification_occurrence_id: str | None = None
     pending_close: dict[str, Any] | None = None
+    last_projection: dict[str, Any] = field(default_factory=dict)
     last_emit_monotonic: float = 0.0
     last_signature: str = ""
     last_title: str = ""
@@ -1499,6 +1501,15 @@ class NotifyRuntime(SinkRuntime):
         elif has_revision or isinstance(derivative, dict):
             state.pending_close = {**write, "payload": {**payload, "status": "closed",
                 "lifecycle": Lifecycle.CLOSE.value, "reason": "last_confirmed_evidence"}}
+        else:
+            # A synthesized close replaces the stored payload. Keep the last
+            # confirmed public projection, never the packet or ephemeral image.
+            # Access, media and timing continue to accumulate during throttling.
+            state.last_projection = deepcopy({
+                key: value for key, value in payload.items()
+                if key not in {"access_scope", "event", "trail", "spatial_history",
+                               "spatial_status", "stored_images", "ephemeral_image_status"}
+            })
 
         return []
 
@@ -1528,6 +1539,7 @@ class NotifyRuntime(SinkRuntime):
                         or state.last_image_path
                     ),
                     payload={
+                        **state.last_projection,
                         "source": "pipelines",
                         "access_scope": state.public_scope(),
                         **(
@@ -1539,11 +1551,13 @@ class NotifyRuntime(SinkRuntime):
                         "priority": state.last_priority or self._config.priority,
                         "realtime": bool(self._config.realtime),
                         "reason": "shutdown_synthesized",
+                        "stored_images": state.stored_images,
                         "event": state.event(),
                         "trail": list(state.trail),
                         "spatial_history": state.spatial_history.snapshot(),
                         **({"spatial_status": dict(state.spatial_status)} if state.spatial_status else {}),
-                        **({"data": {"historical_evidence": state.historical_evidence}}
+                        **({"data": {**state.last_projection.get("data", {}),
+                                     "historical_evidence": state.historical_evidence}}
                            if self._config.historical_evidence_paths else {}),
                     },
                     dedupe_key=state.store_dedupe_key,

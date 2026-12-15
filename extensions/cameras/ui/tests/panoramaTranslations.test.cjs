@@ -17,6 +17,25 @@ const { camerasTranslations } = require(path.join(temporaryDirectory, "translati
 const { sourcePanoramaTranslations } = require(path.join(temporaryDirectory, "settings/sourcePanoramaTranslations.js"));
 after(() => fs.rmSync(temporaryDirectory, { recursive: true, force: true }));
 
+test("camera setup distinguishes the space, floor plan, calibration and manual flows", () => {
+  for (const [locale, main, floorPlan, calibrate, flows, simple, proximity] of [
+    ["en", "Main source", "Floor plan", "Calibrate camera", "Flows and detections", "Simple people detection", "People and pets by proximity"],
+    ["pt-BR", "Fonte principal", "Planta", "Calibrar câmera", "Fluxos e detecções", "Detecção simples de pessoas", "Pessoas e pets por proximidade"],
+  ]) {
+    const labels = camerasTranslations[locale];
+    assert.equal(labels["ext.cameras.settings.sources.default"], main);
+    assert.equal(labels["ext.cameras.panorama.composition"], floorPlan);
+    assert.equal(labels["ext.cameras.panorama.calibrate_camera"], calibrate);
+    assert.equal(labels["ext.cameras.mapping.open_mapping"], calibrate);
+    assert.equal(labels["ext.cameras.pipelines.title"], flows);
+    assert.equal(labels["ext.cameras.pipeline_preset.people_simple.title"], simple);
+    assert.equal(labels["ext.cameras.pipeline_preset.presence_area.title"], proximity);
+    for (const key of ["noProfiles", "defaultHelp", "photo"]) {
+      assert.doesNotMatch(labels["ext.cameras.video." + key], /Automático|Automatic|advanced options|opções avançadas/i);
+    }
+  }
+});
+
 test("camera locales have matching keys and interpolation parameters", () => {
   const { en, "pt-BR": pt } = camerasTranslations;
   assert.deepEqual(Object.keys(pt).sort(), Object.keys(en).sort());

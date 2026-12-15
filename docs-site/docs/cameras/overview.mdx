@@ -8,13 +8,17 @@ sidebar_position: 1
 
 # Cameras overview {/* #cameras-overview */}
 
-Cameras in Toposync are more than a video URL. A camera can have multiple video
-sources, ONVIF discovery and metadata, live transmissions, physical placement in
-a composition, PTZ controls, and pipelines that turn images into events.
+In **Settings → Cameras**, select a saved camera. Each item shows its status and opens the corresponding settings.
 
-Start from the camera source, not from a manual pipeline. For normal live
-viewing, Toposync can generate the transmission and the continuous pipeline for
-you.
+| Item | What it covers |
+| --- | --- |
+| Main settings | Nickname, address, access, ONVIF and connection test. |
+| Camera sources | Available videos, main source and streaming for each source. |
+| Panorama | Reference image, capture, useful area and compatible presets. |
+| Mapping | Camera placement in the space and calibration between image and floor plan. |
+| Flows and detections | Recipes, review, activation and results. |
+
+A new camera opens in **Main settings**. See [how to add your first camera](../first-steps/add-your-first-camera.mdx).
 
 ## The camera model {/* #the-camera-model */}
 
@@ -27,7 +31,7 @@ The main pieces are:
   `custom`.
 - **Publication**: the choice to expose a source as a live transmission.
 - **Transmission**: the generated live video artifact used by the player.
-- **Implicit pipeline**: the continuous pipeline that keeps a published camera
+- **Implicit flow**: the continuous flow that keeps a published camera
   source feeding its transmission.
 
 In the regular flow, you should not need to create a `Transmission` manually.
@@ -75,16 +79,16 @@ that source to appear in the dashboard:
 1. a publication intent;
 2. a live-view variant;
 3. a generated transmission;
-4. a continuous implicit pipeline.
+4. a continuous implicit flow.
 
 See [Live viewing](live-viewing.mdx) for transport behavior, playback states,
 and troubleshooting.
 
-## Pipelines {/* #pipelines */}
+## Flows and detections {/* #pipelines */}
 
-Use automatic camera publication for ordinary live viewing.
+To watch live video, use **Stream this source** in **Camera sources**. To generate notifications, [create and activate a flow](../first-steps/first-notification.mdx).
 
-Use a manual pipeline when you want to transform the video before publishing it,
+Use a manual flow when you want to transform the video before publishing it,
 for example:
 
 - crop one corner of a camera;
@@ -92,13 +96,13 @@ for example:
 - publish a detection-focused view;
 - create a custom `main`, `sub`, `zoom`, or `custom` variant.
 
-In manual pipelines, add the **Transmit video** operator and publish that output
+In manual flows, add the **Transmit video** operator and publish that output
 as a visible variant. You still should not need to create the technical
 transmission by hand.
 
 [Cinematic transmission](cinematic-transmission.mdx) is another optional
-pipeline helper: it links an existing Streaming transmission to a generated
-pipeline and cuts between cameras from notifications. That is a specialized
+flow helper: it links an existing Streaming transmission to a generated
+flow and cuts between cameras from notifications. That is a specialized
 workflow, not the normal camera live-view setup.
 
 [Semantic PTZ attention](ptz-attention.mdx) is a different workflow. It consumes
@@ -108,7 +112,7 @@ It does not follow every moving object and does not infer criminal intent.
 
 ## Mapping {/* #mapping */}
 
-When the camera is placed in a composition, Toposync can use it for spatial
+When the camera is placed in a space, Toposync can use it for spatial
 context:
 
 - where the camera is installed;

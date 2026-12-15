@@ -9,7 +9,7 @@ from toposync.runtime import extension_management as management
 
 @pytest.mark.parametrize("operation", ["disable", "remove"])
 def test_extension_change_revokes_before_ack_preserves_history_and_dependencies(
-    tmp_path, monkeypatch, operation
+    tmp_path, legacy_automatic, monkeypatch, operation
 ):
     calls, package_calls = [], []
     installed = True

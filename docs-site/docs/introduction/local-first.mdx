@@ -8,7 +8,7 @@ sidebar_position: 3
 
 # Local-first {/* #local-first */}
 
-Toposync is local-first by default. The main product path runs the backend, UI, extensions, settings, files, and pipeline state in the user's own environment.
+Toposync is local-first by default. The main product path runs the backend, UI, extensions, settings, files, and flow state in the user's own environment.
 
 Local-first does not mean isolated from everything else. Toposync can integrate with Home Assistant, cameras, processing servers, and optional external services. It means the local system should remain the center of ownership and operation.
 
@@ -18,10 +18,10 @@ In a normal installation, Toposync stores and operates locally:
 
 - configuration and settings;
 - users, sessions, and access grants;
-- compositions, walls, areas, and elements;
+- spaces, walls, areas, and elements;
 - camera registry and mapping data;
 - uploaded files, images, models, and generated artifacts;
-- pipeline definitions, telemetry, snapshots, and storage;
+- flow definitions, telemetry, snapshots, and storage;
 - extension data created by installed extensions.
 
 The active data directory depends on the installation path. See [File locations](../reference/file-locations.mdx) for platform-specific paths.
@@ -60,7 +60,7 @@ The origin remains responsible for configuration and orchestration. The processi
 
 ## External services {/* #external-services */}
 
-Toposync should not require an external service to start, load the UI, manage a home, load extensions, run local pipelines, or integrate with Home Assistant on the same network.
+Toposync should not require an external service to start, load the UI, manage a home, load extensions, run local flows, or integrate with Home Assistant on the same network.
 
 If optional services are added later, they should be additive. They should not change the local-first baseline.
 

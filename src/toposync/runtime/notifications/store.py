@@ -33,7 +33,8 @@ def parse_data_filter(value: str | dict[str, str] | None) -> dict[str, str]:
         raise ValueError("Notification data filter must contain at most eight fields")
     for key, item in value.items():
         if (not isinstance(key, str) or len(key) > 256 or len(key.split(".")) > 16
-                or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", key) is None
+                or (key != "@pipeline_name"
+                    and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", key) is None)
                 or not isinstance(item, str) or not 1 <= len(item) <= 512):
             raise ValueError("Notification data filters require simple field paths and nonempty text values")
     return dict(value)
@@ -420,6 +421,13 @@ class NotificationStore:
             params.extend(requested_types)
 
         for key, value in parse_data_filter(data_filter).items():
+            if key == "@pipeline_name":
+                # Match the producing flow, never a user-provided field in its event data.
+                where_sql.append("CASE WHEN json_valid(payload_json) THEN "
+                                 "json_extract(payload_json, '$.source') = 'pipelines' AND "
+                                 "json_extract(payload_json, '$.pipeline_name') = ? ELSE 0 END")
+                params.append(value)
+                continue
             path = f"$.data.{key}"
             if key in {"camera_id", "area_id"}:
                 collection = "$.data.occurrence.evidence" if key == "camera_id" else "$.data.occurrence.scope.area_ids"

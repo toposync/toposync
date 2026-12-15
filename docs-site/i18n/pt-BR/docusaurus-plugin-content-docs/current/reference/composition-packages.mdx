@@ -1,15 +1,15 @@
 ---
-title: Transferir uma composição
+title: Transferir um espaço
 description: Exporte um pacote seletivo, revise suas dependências e importe preservando os dados existentes.
 ---
 
-Abra o seletor de composições e expanda **Transferir composição**. Baixe a composição selecionada em ZIP. O pacote usa o formato `toposync-composition`, versão `1`. Ele contém um manifesto JSON, a composição, os arquivos referenciados e os registros salvos de panoramas das câmeras.
+Abra o seletor de espaços e expanda **Transferir espaço**. Baixe a espaço selecionado em ZIP. O pacote usa o formato `toposync-composition`, versão `1`. Ele contém um manifesto JSON, o espaço, os arquivos referenciados e os registros salvos de panoramas das câmeras.
 
 Use [backup e recuperação](./backup-recovery.mdx) para preservar a instalação inteira, inclusive autenticação, histórico, modelos de inferência instalados e configurações privadas.
 
 ## Escolher o conteúdo
 
-Deixe o campo de nomes vazio para transferir o mapa sem pipelines. Só entram os pipelines JSON indicados e os arquivos que eles referenciam explicitamente. As cópias chegam desativadas. Revise as fontes e os vínculos antes de ativá-las. Selecionar um pipeline Python bloqueia a exportação. Para preservá-lo, faça um backup integral privado.
+Deixe o campo de nomes vazio para transferir o mapa sem fluxos. Só entram os fluxos JSON indicados e os arquivos que eles referenciam explicitamente. As cópias chegam desativadas. Revise as fontes e os vínculos antes de ativá-las. Selecionar um fluxo Python bloqueia a exportação. Para preservá-lo, faça um backup integral privado.
 
 Configure o destino separadamente. O ZIP exclui as configurações globais, as configurações privadas das extensões e os bancos de autenticação. O Toposync remove do manifesto e dos registros JSON os campos de credenciais reconhecidos, além de credenciais, parâmetros de consulta e fragmentos de URLs. Confira os registros sinalizados na prévia. Imagens e arquivos de modelos ainda podem conter dados privados. Revise-os antes de compartilhar o ZIP.
 
@@ -22,17 +22,17 @@ Para [modelos 3D](../first-steps/add-a-3d-model.mdx#supported-formats), o Toposy
 - O ZIP precisa conter o modelo e todos os arquivos externos referenciados. Isso vale também para pacotes antigos da versão 1. O Toposync recusa pacotes incompletos mesmo que já exista um arquivo de mesmo nome no destino. Se faltar um arquivo obrigatório ou não for possível conferir as referências, restaure os arquivos ou importe o modelo novamente na origem e exporte um novo ZIP.
 - Se faltar a imagem de prévia do modelo ou uma imagem de fundo opcional, aparece um aviso. É possível continuar sem essa imagem.
 
-A prévia de importação confere as dependências. Depois de importar, abra a composição no destino e confira a geometria, as texturas, as imagens e os panoramas antes de desativar a instalação original.
+A prévia de importação confere as dependências. Depois de importar, abra o espaço no destino e confira a geometria, as texturas, as imagens e os panoramas antes de desativar a instalação original.
 
 ## Revisar antes de importar
 
 1. Configure separadamente as extensões e câmeras necessárias no destino.
 2. Escolha o ZIP e selecione **Visualizar importação**.
 3. Para cada dependência de câmera/fonte, escolha explicitamente uma câmera e fonte existentes no destino. Nomes são rótulos; não produzem correspondência automática.
-4. Gere nova prévia após alterar uma correspondência. Confira composição, arquivos a criar ou reutilizar, conflitos e revisões pendentes.
-5. Selecione **Aplicar importação revisada**. A lista de composições é atualizada sem ativar o mapa importado ou qualquer pipeline.
+4. Gere nova prévia após alterar uma correspondência. Confira espaço, arquivos a criar ou reutilizar, conflitos e revisões pendentes.
+5. Selecione **Aplicar importação revisada**. A lista de espaços é atualizada sem ativar o mapa importado ou qualquer fluxo.
 
-Uma composição ou arquivo idêntico já existente é reutilizado. Uma composição diferente com o mesmo identificador, um arquivo diferente no mesmo caminho ou uma referência de panorama conflitante bloqueia a importação. A ferramenta não sobrescreve esses conflitos. Revise o destino conflitante ou use outra instalação, preservando os dados anteriores.
+Um espaço ou arquivo idêntico já existente é reutilizado. Um espaço diferente com o mesmo identificador, um arquivo diferente no mesmo caminho ou uma referência de panorama conflitante bloqueia a importação. A ferramenta não sobrescreve esses conflitos. Revise o destino conflitante ou use outra instalação, preservando os dados anteriores.
 
 Se a configuração do destino mudar depois da prévia, a importação será rejeitada. Gere nova prévia. Tamanhos e hashes SHA-256 são conferidos antes da aplicação; caminhos absolutos, travessia de diretórios, links simbólicos, entradas ZIP duplicadas e registros não permitidos são rejeitados. O limite do pacote e dos dados expandidos é 256 MiB, com até 4.096 entradas ZIP. Instalações maiores exigem backup integral privado.
 
@@ -44,15 +44,15 @@ Credenciais existentes, configurações de outras câmeras e metadados das fonte
 
 Ler vídeo por relay não comprova equivalência óptica. Um registro `ready` transferido descreve evidência persistida, sem certificar novamente a calibração física ou a cobertura.
 
-Quando a prévia indicar reinício necessário, reinicie **somente o Toposync** em uma janela deliberada; depois reabra a composição e seus panoramas. Registros de captura salvos são carregados na inicialização. A importação não inicia capturas, move câmeras ou reinicia o Home Assistant.
+Quando a prévia indicar reinício necessário, reinicie **somente o Toposync** em uma janela deliberada; depois reabra o espaço e seus panoramas. Registros de captura salvos são carregados na inicialização. A importação não inicia capturas, move câmeras ou reinicia o Home Assistant.
 
 ## Contrato HTTP
 
-Todas as operações exigem autenticação e permissão para gerenciar composições. Exportar pipelines exige `core:pipelines:read` e importá-los exige `core:pipelines:write`. Ler um arquivo de usuário na origem ou comparar um arquivo existente no destino exige `core:files:read` e acesso ao arquivo. Aplicar um pacote com arquivos de usuário exige `core:files:write`. As permissões de câmera continuam valendo. Atualizar referências das fontes também exige permissão de escrita nas configurações.
+Todas as operações exigem autenticação e permissão para gerenciar espaços. Exportar fluxos exige `core:pipelines:read` e importá-los exige `core:pipelines:write`. Ler um arquivo de usuário na origem ou comparar um arquivo existente no destino exige `core:files:read` e acesso ao arquivo. Aplicar um pacote com arquivos de usuário exige `core:files:write`. As permissões de câmera continuam valendo. Atualizar referências das fontes também exige permissão de escrita nas configurações.
 
 `required_file_missing`, `invalid_element_resources` e `element_provider_required` identificam o elemento afetado. Na prévia, `missing_source_file` e `optional_file_missing` sinalizam arquivos ausentes para revisão. Arquivos extras sem dependência declarada em `files/` bloqueiam a importação (`undeclared_package_file`).
 
-- `GET /api/compositions/{id}/package` baixa o ZIP. O parâmetro opcional `pipelines=nome_um,nome_dois` seleciona cópias desativadas dos pipelines.
+- `GET /api/compositions/{id}/package` baixa o ZIP. O parâmetro opcional `pipelines=nome_um,nome_dois` seleciona cópias desativadas dos fluxos.
 - `GET /api/compositions/package/sources` lista fontes do destino que o usuário pode gerenciar.
 - `POST /api/compositions/package/preview` recebe o ZIP no corpo da requisição.
 - `POST /api/compositions/package/import` recebe o mesmo ZIP e os cabeçalhos `X-Package-Sha256` e `X-Destination-Revision` retornados pela prévia.

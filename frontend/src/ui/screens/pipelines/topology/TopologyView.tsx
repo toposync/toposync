@@ -167,6 +167,7 @@ export function TopologyView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [estimateHands, setEstimateHands] = useState(false);
   const [spatialObservation, setSpatialObservation] = useState(false);
+  const [spatialCameraId, setSpatialCameraId] = useState("");
   const [humanMotionNeedsModels, setHumanMotionNeedsModels] = useState(false);
   const [installingPalm, setInstallingPalm] = useState(false);
   const catalogRequest = useRef<AbortController | null>(null);
@@ -401,6 +402,7 @@ export function TopologyView({
           return;
         }
         const config: Record<string, unknown> = { ...operator.defaults, ...item.defaultsOverride };
+        if (item.operatorId === "camera.source" && spatialObservation && spatialCameraId) config.camera_id = spatialCameraId;
         if (item.operatorId === "camera.source" && hands) config.fps = 12;
         if (item.operatorId === "vision.detect") config.model_id = models.detection;
         if (item.operatorId === "vision.pose_estimate") {
@@ -731,7 +733,7 @@ export function TopologyView({
   useEffect(() => {
     if (!paletteOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       setPaletteOpen(false);
       setOperatorQuery("");
@@ -882,6 +884,9 @@ export function TopologyView({
                 {operatorsById["camera.person_ground_estimate"] && operatorsById["camera.pointing_target"] &&
                   <label><input type="checkbox" checked={spatialObservation} onChange={event => setSpatialObservation(event.target.checked)} />
                     {t("core.ui.pipelines.human_motion.include_map")}</label>}
+                {spatialObservation && operatorPanels["camera.person_ground_estimate"]?.renderRecipePreparation?.({
+                  cameraId: interactiveCameraId, compositionId: cameraCompositionId, onSelectCamera: setSpatialCameraId,
+                })}
                 <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
                   <strong>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</strong>
                   <span>{t(preparingHumanMotion ? "core.ui.pipelines.human_motion.checking" : "core.ui.pipelines.recipe_description.vision.observe_human_motion")}</span>

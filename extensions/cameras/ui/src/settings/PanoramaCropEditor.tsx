@@ -31,20 +31,20 @@ export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, l
   const visible = (point: PanoramaEditorPoint) => pointInsidePanoramaCrop(point, crop, periodic);
   if (failed) return <p className="sourcePanoramaError" role="alert">{errorLabel}</p>;
   const ratio = artifact.width * crop.u_width / (artifact.height * crop.v_height);
-  return <div>
+  return <div className="sourcePanoramaImageLayout">
     <div className="sourcePanoramaActions" role="toolbar" aria-label={text("image_tools")}>
-      <button className="iconButton" type="button" aria-label={text("image_zoom_out")} disabled={zoom <= 0.5} onClick={() => controller.current?.zoomBy(1 / 1.25)}>−</button>
-      <button className="iconButton" type="button" aria-label={text("image_zoom_in")} disabled={zoom >= 16} onClick={() => controller.current?.zoomBy(1.25)}>+</button>
-      <button className="chipButton" type="button" onClick={() => controller.current?.fit()}>{text("fit_view")}</button>
+      <button className="iconButton" type="button" aria-label={text("image_zoom_out")} title={text("image_zoom_out")} disabled={zoom <= 0.5} onClick={() => controller.current?.zoomBy(1 / 1.25)}><i className="fa-solid fa-minus" aria-hidden="true" /></button>
+      <button className="iconButton" type="button" aria-label={text("image_zoom_in")} title={text("image_zoom_in")} disabled={zoom >= 16} onClick={() => controller.current?.zoomBy(1.25)}><i className="fa-solid fa-plus" aria-hidden="true" /></button>
+      <button className="chipButton" type="button" onClick={() => controller.current?.fit()}><i className="fa-solid fa-expand" aria-hidden="true" /> {text("fit_view")}</button>
     </div>
-    <ui.NavigableViewport className="sourcePanoramaPreviewViewport" label={label} contentKey={`${artifact.image_url}:${crop.u_start}:${crop.u_width}:${crop.v_start}:${crop.v_height}`} contentSize={{ width: artifact.width * crop.u_width, height: artifact.height * crop.v_height }} controllerRef={controller} onViewChange={(state) => setZoom(state.zoom)}>
+    <ui.NavigableViewport className="sourcePanoramaPreviewViewport" style={{ aspectRatio: ratio }} label={label} contentKey={`${artifact.image_url}:${crop.u_start}:${crop.u_width}:${crop.v_start}:${crop.v_height}`} contentSize={{ width: artifact.width * crop.u_width, height: artifact.height * crop.v_height }} controllerRef={controller} onViewChange={(state) => setZoom(state.zoom)}>
     <div className="sourcePanoramaImage" role={points ? "group" : "img"} aria-label={label} style={{ aspectRatio: ratio, width: "100%", height: "100%" }}>
     {(artifact.projection === "image_plane" ? [0] : [0, 1]).map((copy) => <img key={copy} src={resolveToposyncUrl(artifact.image_url)} alt="" aria-hidden="true" draggable={false} onError={() => setFailed(true)} style={{ width: `${100 / crop.u_width}%`, height: `${100 / crop.v_height}%`, left: `${(copy - crop.u_start) * 100 / crop.u_width}%`, top: `${-crop.v_start * 100 / crop.v_height}%` }} />)}
     {points?.map((point, index) => visible(point) ? <button key={point.id} type="button" className={`sourcePanoramaPointMarker is-${point.estimated ? "estimated" : point.status}`} aria-pressed={point.id === selectedId} aria-label={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} title={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} style={{ left: `${(periodic ? wrapPanoramaCoordinate(point.u! - crop.u_start) : point.u! - crop.u_start) / crop.u_width * 100}%`, top: `${(point.v! - crop.v_start) / crop.v_height * 100}%` }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelectedId(point.id); }}><span>{index + 1}</span></button> : null)}
     </div>
     </ui.NavigableViewport>
     <p className="cardMeta">{text("navigation_help")}</p>
-    {points ? <>
+    {points?.length ? <>
       <p className="cardMeta">{text("points_preview_help")}</p>
       {selected ? <p role="status"><strong>{panoramaPointLabel(selected, points.indexOf(selected), text)}</strong> · {panoramaPointState(selected, text)}{selected.u !== null && selected.v !== null && !visible(selected) ? ` · ${text("point_outside_view")}` : ""}</p> : null}
       {points.length ? <details className="sourcePanoramaDetails"><summary>{text("points_preview_list", { count: points.length })}</summary><ul className="sourcePanoramaPointList">{points.map((point, index) => <li key={point.id}><button type="button" className="sourcePanoramaPointRow" aria-pressed={point.id === selectedId} onClick={() => setSelectedId(point.id)}><span className={`sourcePanoramaPointSymbol is-${point.estimated ? "estimated" : point.status}`} aria-hidden="true">{index + 1}</span><span><strong>{panoramaPointLabel(point, index, text)}</strong><span className="cardMeta">{panoramaPointState(point, text)}</span></span></button></li>)}</ul></details> : null}
@@ -83,7 +83,7 @@ const HANDLES: Array<{ key: Exclude<PanoramaCropHandle, "move">; horizontal: num
   { key: "sw", horizontal: 0, vertical: 1 }, { key: "s", horizontal: 0.5, vertical: 1 }, { key: "se", horizontal: 1, vertical: 1 },
 ];
 
-export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, editingLocked = false, contextLabel, feedback, text, locale, points, catalogRevision, coverage,
+export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, editingLocked = false, contextLabel, feedback, pointInfo, text, locale, points, catalogRevision, coverage,
   persistenceOptions = ["preset"], presetCapacity = null, preparing = false, prepareDisabledReason, onPrepare, onApply, onDeletePoints, onStopPreparation, onSave, onClose }: {
   ui: HostUi;
   artifact: CameraSourcePanoramaArtifact;
@@ -92,6 +92,7 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
   editingLocked?: boolean;
   contextLabel: string;
   feedback?: React.ReactNode;
+  pointInfo?: React.ReactNode;
   text: PanoramaTranslate;
   locale: string;
   points?: PanoramaEditorPoint[];
@@ -335,12 +336,12 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
       <button className="chipButton" type="button" data-panorama-initial-focus disabled={editingDisabled} aria-pressed={mode === "area"} onClick={() => changeMode("area")}><i className="fa-solid fa-crop-simple" aria-hidden="true" /> {text("draw_area")}</button>
       {points ? <button className="chipButton" type="button" disabled={imageError} aria-pressed={mode === "points"} onClick={() => changeMode("points")}><i className="fa-solid fa-location-dot" aria-hidden="true" /> {text("points_title")}</button> : null}
       <button className="chipButton" type="button" disabled={imageError} aria-pressed={mode === "navigate"} onClick={() => changeMode("navigate")}><i className="fa-solid fa-hand" aria-hidden="true" /> {text("move_view")}</button>
-      <button className="chipButton" type="button" disabled={editingDisabled || !history.past.length} onClick={() => travel("undo")}><i className="fa-solid fa-rotate-left" aria-hidden="true" /> {text("undo")}</button>
-      <button className="chipButton" type="button" disabled={editingDisabled || !history.future.length} onClick={() => travel("redo")}><i className="fa-solid fa-rotate-right" aria-hidden="true" /> {text("redo")}</button>
+      <button className="chipButton" type="button" disabled={editingDisabled || !history.past.length} aria-label={text("undo")} title={text("undo")} onClick={() => travel("undo")}><i className="fa-solid fa-rotate-left" aria-hidden="true" /><span className="sourcePanoramaHistoryLabel">{text("undo")}</span></button>
+      <button className="chipButton" type="button" disabled={editingDisabled || !history.future.length} aria-label={text("redo")} title={text("redo")} onClick={() => travel("redo")}><i className="fa-solid fa-rotate-right" aria-hidden="true" /><span className="sourcePanoramaHistoryLabel">{text("redo")}</span></button>
       <button className="chipButton" type="button" disabled={editingDisabled} onClick={() => { cancelGesture(); updateCrop(FULL_PANORAMA_CROP); setSeamOffset(0); }}>{text("whole_image")}</button>
-      <button className="iconButton" type="button" aria-label={text("image_zoom_out")} disabled={zoom <= 0.5} onClick={() => { cancelGesture(); navigation.current?.zoomBy(1 / 1.25); }}><i className="fa-solid fa-minus" aria-hidden="true" /></button>
-      <button className="iconButton" type="button" aria-label={text("image_zoom_in")} disabled={zoom >= 16} onClick={() => { cancelGesture(); navigation.current?.zoomBy(1.25); }}><i className="fa-solid fa-plus" aria-hidden="true" /></button>
-      <button className="chipButton" type="button" onClick={() => { cancelGesture(); navigation.current?.fit(); }}>{text("fit_view")}</button>
+      <button className="iconButton" type="button" aria-label={text("image_zoom_out")} title={text("image_zoom_out")} disabled={zoom <= 0.5} onClick={() => { cancelGesture(); navigation.current?.zoomBy(1 / 1.25); }}><i className="fa-solid fa-minus" aria-hidden="true" /></button>
+      <button className="iconButton" type="button" aria-label={text("image_zoom_in")} title={text("image_zoom_in")} disabled={zoom >= 16} onClick={() => { cancelGesture(); navigation.current?.zoomBy(1.25); }}><i className="fa-solid fa-plus" aria-hidden="true" /></button>
+      <button className="chipButton" type="button" onClick={() => { cancelGesture(); navigation.current?.fit(); }}><i className="fa-solid fa-expand" aria-hidden="true" /> {text("fit_view")}</button>
     </div>
     {pointNotice || (points && !coverage) ? <p className="sourcePanoramaNotice" role="status">{text(pointNotice || "point_coverage_unavailable")}</p> : null}
     {imageError ? <p className="sourcePanoramaError" role="alert">{text("image_failed")}</p> : null}
@@ -370,7 +371,8 @@ export function PanoramaCropEditor({ ui, artifact, busy, saveDisabled = false, e
       <button type="button" className="chipButton" disabled={editingDisabled} onClick={() => adjust("s", 0, -0.01)}>{text("shorter")}</button><button type="button" className="chipButton" disabled={editingDisabled} onClick={() => adjust("s", 0, 0.01)}>{text("taller")}</button>
     </div></details> : null}
     </div>
-    {points ? <div>
+    {points ? <div className="sourcePanoramaPointTools">
+      {pointInfo}
       {deleting ? <section className="sourcePanoramaNotice" role="group" aria-label={text("points_delete_confirmation")} aria-busy={submitting === "delete"}>
         <h3>{text("points_delete_confirmation")}</h3>
         <p>{text(deleting.length === 1 ? "point_delete_explanation" : "points_delete_explanation", { count: deleting.length.toLocaleString(locale), camera: contextLabel })}</p>

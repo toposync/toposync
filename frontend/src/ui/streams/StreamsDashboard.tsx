@@ -42,6 +42,7 @@ type GridMode = "2x2" | "3x3";
 export type StreamsDashboardContext = StreamingCameraLiveContext;
 
 type Props = {
+  videoSetup?: { label: string; open: () => void };
   sourceId?: string;
   controls?: boolean;
   onFrame?: (frame: LiveViewFrame | null) => void;
@@ -3934,6 +3935,7 @@ export function StreamsDashboard(props: Props): React.ReactElement {
 }
 
 function AvailableStreamsDashboard({
+  videoSetup,
   sourceId, controls = true, onFrame,
   uiVisible,
   isActive,
@@ -4354,8 +4356,11 @@ function AvailableStreamsDashboard({
         <div className="main2dCenterHint">
           <div className="card">
             <div className="cardBody">
-              {t("core.ui.streams.empty", {}, "Nenhuma transmissão ao vivo habilitada. Crie em Configurações > Transmissões.")}
+              {t("core.ui.camera_live.empty_title")}
             </div>
+            {videoSetup && <button className="chipButton" type="button" onClick={videoSetup.open}>
+              {videoSetup.label}
+            </button>}
           </div>
         </div>
       ) : null}

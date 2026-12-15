@@ -14,7 +14,7 @@ For ports, see [Ports](ports.mdx). For environment variables, see [Environment v
 
 ## Data directory rules {/* #data-directory-rules */}
 
-Toposync has one main data directory. It contains local configuration, user files, generated files, runtime databases, pipeline state, and extension-specific data.
+Toposync has one main data directory. It contains local configuration, user files, generated files, runtime databases, flow state, and extension-specific data.
 
 Effective resolution order:
 
@@ -45,14 +45,14 @@ Inside the data directory:
 
 | Path | Purpose |
 | --- | --- |
-| `config.json` | Main local configuration store, including settings, composition state, pipelines, and processing server registrations. |
-| `files/` | Uploaded files, user-managed assets, generated files, and pipeline artifacts. |
-| `files/pipeline_snapshots/` | Pipeline step snapshots used by previews and diagnostics. |
+| `config.json` | Main local configuration store, including settings, space state, flows, and processing server registrations. |
+| `files/` | Uploaded files, user-managed assets, generated files, and flow artifacts. |
+| `files/pipeline_snapshots/` | Flow step snapshots used by previews and diagnostics. |
 | `auth/auth.sqlite3` | Local auth database. |
 | `notifications/notifications.sqlite3` | Notification storage. |
-| `storage/pipeline_storage.sqlite3` | Pipeline key/value storage. |
+| `storage/pipeline_storage.sqlite3` | Flow key/value storage. |
 | `ptz_attention/attention.sqlite3` | PTZ Attention profiles, decisions, and focus-session history. SQLite may keep `-wal` and `-shm` companion files beside it while Toposync is running. |
-| `telemetry/*.tlm1` | Pipeline telemetry snapshots. |
+| `telemetry/*.tlm1` | Flow telemetry snapshots. |
 | `runtime/` | Runtime-generated files and extension runtime state. |
 | `runtime/cameras/ptz-control.json` | Persisted PTZ fencing counters used to reject stale camera-control commands after a restart. |
 | `vision-models/` | Official or installed vision model artifacts. |
@@ -136,7 +136,7 @@ Useful add-on paths inside the container:
 | `/data/runtime/streaming/` | Streaming runtime configs and diagnostics. |
 | `/data/runtime/streaming/addon-network.json` | Add-on network snapshot used by streaming diagnostics. |
 
-If the add-on is using too much disk, start by checking `files/`, pipeline snapshots, and generated media artifacts.
+If the add-on is using too much disk, start by checking `files/`, flow snapshots, and generated media artifacts.
 
 ## Windows processing service {/* #windows-processing-service */}
 
@@ -198,7 +198,7 @@ Compare the previous and current actual mounts before changing credentials. Foll
 
 ### Home Assistant disk usage is growing
 
-Check the add-on data directory for generated files, pipeline snapshots, streaming runtime files, and large uploaded assets.
+Check the add-on data directory for generated files, flow snapshots, streaming runtime files, and large uploaded assets.
 
 ### The processing service was reinstalled but old data remains
 

@@ -1,6 +1,6 @@
 ---
 title: Toposync app
-description: "Understand the planned Toposync app for iPhone, iPad, Android, Apple TV, and Android TV, including 3D view, streams, Picture-in-Picture, notifications, and RoomPlan-assisted compositions."
+description: "Understand the planned Toposync app for iPhone, iPad, Android, Apple TV, and Android TV, including 3D view, streams, Picture-in-Picture, notifications, and RoomPlan-assisted spaces."
 keywords: ["toposync", "app", "iOS", "iPhone", "iPad", "Android", "Apple TV", "Android TV", "RoomPlan", "Picture-in-Picture", "streams"]
 image: /img/social-card.png
 sidebar_position: 1
@@ -8,7 +8,7 @@ sidebar_position: 1
 
 # Toposync app {/* #toposync-app */}
 
-The Toposync app is planned, but it is still in development. The current public product focus is the local Toposync server, web UI, Home Assistant OS add-on, cameras, pipelines, and processing servers.
+The Toposync app is planned, but it is still in development. The current public product focus is the local Toposync server, web UI, Home Assistant OS add-on, cameras, flows, and processing servers.
 
 The app should complement the web UI and the Home Assistant sidebar with native
 phone and TV experiences for viewing, notifications, Picture-in-Picture, and
@@ -28,7 +28,7 @@ The exact release order is not finalized. Compatibility details will be document
 
 ## Intended role {/* #intended-role */}
 
-The app is expected to connect to a Toposync server that runs locally or through an approved access path. It should not replace the server. The server remains responsible for configuration, extensions, files, pipelines, cameras, events, and processing orchestration.
+The app is expected to connect to a Toposync server that runs locally or through an approved access path. It should not replace the server. The server remains responsible for configuration, extensions, files, flows, cameras, events, and processing orchestration.
 
 The app should focus on interaction surfaces that benefit from native mobile or TV behavior.
 
@@ -41,14 +41,14 @@ The current product direction includes:
 - Picture-in-Picture for transmissions where the platform supports it;
 - notifications with event, camera, image, and area context;
 - safer access to the local Toposync instance from the device;
-- RoomPlan-assisted composition creation on supported iPhone and iPad devices, using Apple RoomPlan API where available;
+- RoomPlan-assisted space creation on supported iPhone and iPad devices, using Apple RoomPlan API where available;
 - TV-friendly viewing for streams, events, and spatial context.
 
 These capabilities are not a release promise. They describe the direction of the app work while the project is still alpha.
 
-## RoomPlan and composition creation {/* #roomplan-and-composition-creation */}
+## RoomPlan and space creation {/* #roomplan-and-composition-creation */}
 
-On supported iPhone and iPad devices, Apple RoomPlan API may help create or accelerate the first composition. The idea is to use native room scanning as an assistant, not as the only source of truth.
+On supported iPhone and iPad devices, Apple RoomPlan API may help create or accelerate the first space. The idea is to use native room scanning as an assistant, not as the only source of truth.
 
 Users should still be able to refine walls, areas, images, models, cameras, and mapping inside Toposync after importing or generating an initial structure.
 
@@ -62,9 +62,9 @@ those surfaces.
 The web UI is the current path for:
 
 - installation validation;
-- first composition setup;
+- first space setup;
 - camera setup and calibration;
-- pipeline authoring;
+- flow authoring;
 - Home Assistant integration;
 - extension-driven UI.
 
@@ -79,6 +79,6 @@ The app is not documented as a supported installation path yet. Treat app-relate
 For now, start with:
 
 - [Choose your installation](../installation/choose-your-installation.mdx)
-- [Create your first composition](../first-steps/create-your-first-composition.mdx)
+- [Create your first space](../first-steps/create-your-first-composition.mdx)
 - [Add your first camera](../first-steps/add-your-first-camera.mdx)
 - [Camera mapping](../cameras/camera-mapping.mdx)

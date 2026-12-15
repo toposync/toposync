@@ -3,7 +3,7 @@
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import Field
@@ -26,6 +26,12 @@ class AutomaticFlowRequest(AutomaticValue):
     production_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
+class CameraPrivacyUpdate(AutomaticValue):
+    expected_revision: int = Field(ge=0)
+    camera_id: str = Field(min_length=1, max_length=128)
+    blocked: bool = Field(strict=True)
+
+
 class AutomaticRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -46,6 +52,37 @@ class AutomaticRoute(APIRoute):
 def install_automatic_routes(app: FastAPI, owner) -> None:
     router = APIRouter(route_class=AutomaticRoute)
 
+    def activity_owner(request: Request):
+        actor = owner(request)
+        if request.method != "GET" and not request.app.state.automatic.available:
+            raise HTTPException(409, "automatic_suspended")
+        return actor
+
+    @router.get("/api/automatic/privacy")
+    async def privacy(request: Request, response: Response):
+        actor = owner(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        controller = request.app.state.automatic
+        async with request.app.state.pipelines_orchestrator._reconcile_lock:
+            await controller.prepare_config(await controller.store.get_config())
+            return controller.camera_privacy(actor)
+
+    @router.patch("/api/automatic/privacy")
+    async def change_privacy(request: Request, response: Response, body: CameraPrivacyUpdate):
+        actor = owner(request, camera_id=body.camera_id)
+        response.headers["Cache-Control"] = "private, no-store"
+        controller = request.app.state.automatic
+        orchestrator = request.app.state.pipelines_orchestrator
+        async with orchestrator._reconcile_lock:
+            try:
+                await controller.set_camera_privacy(**body.model_dump())
+            except PipelineAlreadyExistsError as error:
+                raise HTTPException(409, "camera_privacy_revision_changed") from error
+            except ValueError as error:
+                raise HTTPException(422, "invalid_camera_privacy") from error
+            await orchestrator._reconcile_plan()
+            return controller.camera_privacy(actor)
+
     @router.get("/api/automatic/positions")
     async def positions(request: Request, response: Response, composition_id: str):
         owner(request)
@@ -59,8 +96,7 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
 
     @router.get("/api/automatic")
     @router.post("/api/automatic/providers/retry")
-    async def status(request: Request, response: Response):
-        owner(request)
+    async def status(request: Request, response: Response, actor: str = Depends(activity_owner)):
         response.headers["Cache-Control"] = "no-store"
         controller = request.app.state.automatic
         orchestrator = request.app.state.pipelines_orchestrator
@@ -73,16 +109,17 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
                 orchestrator._activation_errors, orchestrator._last_error,
                 activation_issues=orchestrator._activation_issues,
             )
-            snapshot["catalog"] = list(controller.capabilities.values())
-            snapshot["targets"] = await controller.targets(config)
-            await controller.add_diagnostics(snapshot)
+            snapshot["catalog"] = list(controller.capabilities.values()) if controller.available else []
+            snapshot["targets"] = await controller.targets(config) if controller.available else []
+            if controller.available:
+                await controller.add_diagnostics(snapshot)
             snapshot.update(controller.provider_status())
             snapshot["manual_flows"] = dict(controller.demands.flow_status)
             return snapshot
 
     @router.post("/api/automatic/{intent_id}/flow")
-    async def use_in_flow(request: Request, intent_id: str, body: AutomaticFlowRequest, response: Response):
-        actor = owner(request)
+    async def use_in_flow(request: Request, intent_id: str, body: AutomaticFlowRequest, response: Response,
+                          actor: str = Depends(activity_owner)):
         response.headers["Cache-Control"] = "no-store"
         controller = request.app.state.automatic
         orchestrator = request.app.state.pipelines_orchestrator
@@ -165,8 +202,8 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             return {"pipeline": pipeline, "status": registry.flow_status.get(name)}
 
     @router.post("/api/automatic/preview")
-    async def preview(request: Request, body: AutomaticUpdate, response: Response):
-        owner(request)
+    async def preview(request: Request, body: AutomaticUpdate, response: Response,
+                      actor: str = Depends(activity_owner)):
         response.headers["Cache-Control"] = "no-store"
         controller = request.app.state.automatic
         async with request.app.state.pipelines_orchestrator._reconcile_lock:
@@ -189,8 +226,8 @@ def install_automatic_routes(app: FastAPI, owner) -> None:
             }
 
     @router.put("/api/automatic")
-    async def update(request: Request, body: AutomaticUpdate, response: Response):
-        actor = owner(request)
+    async def update(request: Request, body: AutomaticUpdate, response: Response,
+                     actor: str = Depends(activity_owner)):
         response.headers["Cache-Control"] = "no-store"
         controller = request.app.state.automatic
         orchestrator = request.app.state.pipelines_orchestrator

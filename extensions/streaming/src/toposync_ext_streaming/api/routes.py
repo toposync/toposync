@@ -49,7 +49,9 @@ from ..streaming.go2rtc_manager import Go2RtcSidecarManager, Go2RtcSidecarStatus
 from ..streaming.http_client import request_json, request_raw
 from ..streaming.camera_ingest import (
     build_camera_ingest_definitions,
+    camera_ingest_policy_for_source,
     iter_camera_devices_from_app_settings,
+    iter_camera_video_sources,
     resolve_camera_video_source,
 )
 from ..streaming.ingest_resolver import CameraIngestResolver
@@ -4638,34 +4640,44 @@ def _pick_default_variant_id(
     return variants[0].id
 
 
-def _reconcile_publication_specs(
+def _camera_publication_specs(
     *,
     settings: StreamingExtensionSettings,
-    app_settings: Any,
+    devices: list[dict[str, Any]],
     current_server_id: str,
-    pipelines: list[Pipeline] | None = None,
+    previous_sources: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> list[StreamPublicationSpec]:
-    existing_by_id = {publication.id: publication for publication in settings.publications}
-    next_publications: list[StreamPublicationSpec] = []
-    seen_camera_publication_ids: set[str] = set()
-    seen_pipeline_publication_ids: set[str] = set()
-    camera_devices_by_id = {
-        str(device.get("id") or "").strip(): device
-        for device in iter_camera_devices_from_app_settings(app_settings)
-        if str(device.get("id") or "").strip()
-    }
-
-    for device in iter_camera_devices_from_app_settings(app_settings):
+    existing_by_id = {item.id: item for item in settings.publications if item.owner_kind == "camera_source"}
+    seen_ids: set[str] = set()
+    next_publications = []
+    for device in devices:
         camera_id = str(device.get("id") or "").strip()
         if not camera_id:
             continue
         live_view_id = _camera_live_view_id(device)
-        for source in _enabled_camera_video_sources(device):
+        for source in iter_camera_video_sources(device):
             source_id = str(source.get("id") or "").strip()
+            if not source_id:
+                continue
             publication_id = _source_publication_id(camera_id=camera_id, source_id=source_id)
-            seen_camera_publication_ids.add(publication_id)
+            if publication_id in seen_ids:
+                raise HTTPException(status_code=422, detail="Ambiguous camera source identity")
+            seen_ids.add(publication_id)
             existing = existing_by_id.get(publication_id)
-            payload = existing.model_dump(mode="python") if existing is not None else {}
+            metadata = source.get("metadata")
+            preference = metadata.get("transmit") if isinstance(metadata, dict) else None
+            direct = camera_ingest_policy_for_source(source).mode == "direct"
+            previous = previous_sources.get((camera_id, source_id)) if previous_sources is not None else None
+            new_source = previous_sources is not None and previous is None
+            if existing is not None and not new_source:
+                payload = existing.model_dump(mode="python")
+                if direct and previous is not None and camera_ingest_policy_for_source(previous).mode != "direct":
+                    payload["enabled"] = existing.enabled and preference is True
+            else:
+                # The initial save requires an explicit, authorized opt-in. Legacy
+                # records without an intent retain the old reconciliation behavior.
+                legacy = preference is None and not new_source
+                payload = {"enabled": legacy or (preference is True and not direct)}
             label = str(payload.get("label") or "").strip()
             if not label or label == publication_id:
                 label = _source_publication_label(source)
@@ -4686,6 +4698,75 @@ def _reconcile_publication_specs(
                 }
             )
             next_publications.append(StreamPublicationSpec.model_validate(payload))
+
+    return next_publications
+
+
+def prepare_camera_publications(
+    previous: dict[str, Any],
+    proposed: dict[str, Any],
+    streaming: dict[str, Any],
+    *,
+    current_server_id: str,
+) -> dict[str, Any]:
+    """Commit intent with the camera. Withdraw stale outputs, never start a reader here."""
+    devices = proposed.get("devices", [])
+    if not isinstance(devices, list) or any(not isinstance(device, dict) for device in devices):
+        raise HTTPException(status_code=422, detail="Invalid camera list")
+    old_devices = previous.get("devices") or []
+    previous_sources = {
+        (str(device.get("id") or "").strip(), str(source.get("id") or "").strip()): source
+        for device in old_devices if isinstance(device, dict)
+        for source in iter_camera_video_sources(device)
+    }
+    settings = validated_settings(streaming)
+    publications = _camera_publication_specs(
+        settings=settings,
+        devices=devices,
+        current_server_id=current_server_id,
+        previous_sources=previous_sources,
+    )
+    publications.extend(item for item in settings.publications if item.owner_kind == "pipeline_output")
+    active_sources = {
+        (str(device.get("id") or "").strip(), str(source.get("id") or "").strip())
+        for device in devices if device.get("enabled", True)
+        for source in iter_camera_video_sources(device, enabled_only=True)
+    }
+    active = {
+        item.id for item in publications if item.enabled and item.owner_kind == "camera_source"
+        and (item.camera_id, item.camera_source_id) in active_sources
+    }
+    transmissions = [
+        item for item in settings.transmissions
+        if not (
+            (item.model_extra or {}).get("generated_by") == "stream_publication"
+            and str((item.model_extra or {}).get("publication_id") or "").startswith("camera:")
+            and (item.model_extra or {}).get("publication_id") not in active
+        )
+    ]
+    saved, _ = _merge_generated_publication_artifacts(
+        settings=settings, publications=publications, live_views=settings.camera_live_views, transmissions=transmissions,
+    )
+    return saved.model_dump(mode="json")
+
+
+def _reconcile_publication_specs(
+    *,
+    settings: StreamingExtensionSettings,
+    app_settings: Any,
+    current_server_id: str,
+    pipelines: list[Pipeline] | None = None,
+) -> list[StreamPublicationSpec]:
+    existing_by_id = {publication.id: publication for publication in settings.publications}
+    next_publications = _camera_publication_specs(
+        settings=settings, devices=iter_camera_devices_from_app_settings(app_settings), current_server_id=current_server_id,
+    )
+    seen_pipeline_publication_ids: set[str] = set()
+    camera_devices_by_id = {
+        str(device.get("id") or "").strip(): device
+        for device in iter_camera_devices_from_app_settings(app_settings)
+        if str(device.get("id") or "").strip()
+    }
 
     for pipeline in pipelines or []:
         graph = pipeline.graph if isinstance(pipeline.graph, dict) else {}
@@ -4810,8 +4891,6 @@ def _reconcile_publication_specs(
                 continue
             next_publications.append(publication)
             continue
-        if publication.id in seen_camera_publication_ids:
-            continue
 
     next_publications.sort(key=lambda item: (item.owner_kind, item.camera_id or "", item.role, item.label, item.id))
     return next_publications
@@ -4853,10 +4932,12 @@ def _build_artifacts_from_publications(
             source = resolve_camera_video_source(
                 device,
                 source_id=publication.camera_source_id,
-                enabled_only=True,
+                enabled_only=False,
             )
             if source is None:
                 warnings.append(f"Camera source not found for publication '{publication.id}'.")
+                continue
+            if not device.get("enabled", True) or not source.get("enabled", True):
                 continue
             live_view_id = live_view_id or _camera_live_view_id(device)
             live_view_name = _camera_live_name(device)
@@ -5489,12 +5570,12 @@ async def _upsert_stream_publication_pipelines(
     compiler = getattr(app.state, "pipeline_graph_compiler", None)
     created_or_updated: list[str] = []
     deleted_any = False
-    active_publication_ids = {publication.id for publication in publications if publication.enabled}
     transmissions_by_publication_id = {
         str((transmission.model_extra or {}).get("publication_id") or "").strip(): transmission
         for transmission in transmissions
         if str((transmission.model_extra or {}).get("publication_id") or "").strip()
     }
+    active_publication_ids = set(transmissions_by_publication_id)
 
     for publication in publications:
         if not publication.enabled or publication.owner_kind != "camera_source":
@@ -5994,12 +6075,10 @@ def create_streaming_router() -> APIRouter:
         camera_id: str | None = None,
     ) -> list[StreamPublicationSpec]:
         _require_auth(request, action="core:settings:read")
-        config_store = _config_store(request)
-        settings = await _load_settings(config_store)
-        app_settings = await config_store.get_settings()
+        snapshot = await _config_store(request).get_config()
         publications = _reconcile_publication_specs(
-            settings=settings,
-            app_settings=app_settings,
+            settings=settings_in(snapshot),
+            app_settings=snapshot.settings,
             current_server_id=_current_server_id(request),
         )
         selected_camera_id = str(camera_id or "").strip()

@@ -1,17 +1,29 @@
 const { test, expect } = require("@playwright/test");
 const cameraId = "source-panorama-synthetic-camera";
 
-async function openCameras(page, locale = "en") {
+async function openCameras(page, locale, section) {
   await page.addInitScript(locale => {
     localStorage.setItem("toposync.locale", locale);
     localStorage.setItem("toposync.theme", locale === "en" ? "topo-day" : "topo-night");
   }, locale);
-  await page.route("**/api/processing-servers/local/status", route => route.fulfill({ json: {
-    vision: { task_catalogs: { detection: { items: [{ model_id: "rfdetr_det_medium", display_name: "RF-DETR Medium", availability: "available", artifact_exists: true }] } } },
-  } }));
-  await page.goto("/settings");
-  if (page.viewportSize().width < 800) await page.locator(".settingsMobileNavigation select").selectOption("com.toposync.cameras");
-  else await page.getByRole("button", { name: locale === "en" ? /^Cameras\b/ : /^Câmeras\b/ }).click();
+  const model = { model_id: "rfdetr_det_medium", display_name: "RF-DETR Medium", availability: "available", artifact_exists: true };
+  await page.route("**/api/processing-servers/local/status", route => route.fulfill({
+    json: { ok: true, status: { vision: { task_catalogs: { detection: { items: [model] } } } } },
+  }));
+  const params = new URLSearchParams({
+    panel: "com.toposync.cameras", camera_id: cameraId, section, source_id: "synthetic-wide",
+  });
+  await page.goto(`/settings?${params}`);
+}
+
+async function openPeopleRecipe(page) {
+  await openCameras(page, "en", "pipelines");
+  const recipe = page.getByTestId("camera-recipe-people_simple");
+  const create = page.getByRole("button", { name: "Create flow", exact: true });
+  await recipe.or(create).first().waitFor();
+  if (await create.isVisible()) await create.click();
+  await expect(recipe).toContainText("Simple people detection");
+  await recipe.click();
 }
 
 for (const [locale, width] of [["en", 1440], ["pt-BR", 375], ["pt-BR", 320]]) {
@@ -19,8 +31,8 @@ for (const [locale, width] of [["en", 1440], ["pt-BR", 375], ["pt-BR", 320]]) {
     await page.setViewportSize({ width, height: 900 });
     const requests = [];
     page.on("request", request => requests.push([request.method(), request.url()]));
-    await openCameras(page, locale);
-    await page.locator(".cameraTechnicalDetails summary").click();
+    await openCameras(page, locale, "general");
+    await page.getByText(locale === "en" ? "Technical information" : "Informações técnicas", { exact: true }).click();
     await page.getByRole("button", { name: locale === "en" ? "ONVIF resources" : "Recursos ONVIF", exact: true }).click();
     const dialog = page.getByRole("dialog").filter({ has: page.getByText(locale === "en" ? "ONVIF resources · Synthetic courtyard" : "Recursos ONVIF · Synthetic courtyard", { exact: true }) });
     await expect(dialog.getByText(/Synthetic · Fixture · 1/)).toBeVisible();
@@ -38,11 +50,10 @@ for (const [locale, width] of [["en", 1440], ["pt-BR", 375], ["pt-BR", 320]]) {
 }
 
 test("people recipe saves a disabled pipeline with the qualified ONVIF gate", async ({ page, request }) => {
-  await openCameras(page);
-  await page.getByRole("button", { name: /People detection/ }).click();
+  await openPeopleRecipe(page);
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Use camera detection to start analysis", { exact: true }).check();
-  const create = dialog.getByRole("button", { name: "Create pipeline", exact: true });
+  const create = dialog.getByRole("button", { name: "Create flow", exact: true });
   await expect(create).toBeDisabled();
   const signals = dialog.getByLabel("Observed event from this video source");
   await signals.click();
@@ -81,8 +92,7 @@ test("recipe observes idle events and keeps its checkbox through interruptions",
     const observation = await response.json();
     await route.fulfill({ json: { ...observation, available: connected, states: connected ? observation.states : [] } });
   });
-  await openCameras(page);
-  await page.getByRole("button", { name: /People detection/ }).click();
+  await openPeopleRecipe(page);
   const dialog = page.getByRole("dialog");
   const checkbox = dialog.getByLabel("Use camera detection to start analysis", { exact: true });
   await expect(checkbox).toBeVisible();
@@ -99,7 +109,7 @@ test("recipe observes idle events and keeps its checkbox through interruptions",
   await dialog.getByRole("option", { name: /Motion.*RuleEngine/ }).click();
   const qualify = dialog.getByLabel(/I verified that this signal covers people/);
   await qualify.check();
-  const create = dialog.getByRole("button", { name: "Create pipeline", exact: true });
+  const create = dialog.getByRole("button", { name: "Create flow", exact: true });
   await expect(create).toBeEnabled();
   connected = false;
   await expect(create).toBeDisabled();
@@ -137,8 +147,7 @@ test("recipe lists compatible signals with details and excludes vendor or other-
     const observation = await response.json();
     await route.fulfill({ json: { ...observation, states: signals(observation.states[0]) } });
   });
-  await openCameras(page);
-  await page.getByRole("button", { name: /People detection/ }).click();
+  await openPeopleRecipe(page);
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Use camera detection to start analysis", { exact: true }).check();
   await dialog.getByLabel("Observed event from this video source").click();

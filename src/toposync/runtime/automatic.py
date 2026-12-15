@@ -11,6 +11,52 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 MAX_MANAGED_PREPARATIONS = 4096
 LIVE_OBSERVATION = "core.live_observation"
+# Release policy, deliberately independent of saved preferences and client input.
+AUTOMATIC_AVAILABLE = False
+
+
+def result_producers(pipelines):
+    # Drafts also pass here before the compiler reports schema errors.
+    producers = {}
+    for pipeline in pipelines:
+        meta = pipeline.graph.get("meta")
+        if isinstance(meta, dict) and isinstance(meta.get("outputs"), list):
+            for output in meta["outputs"]:
+                if isinstance(output, dict) and isinstance(output.get("key"), str):
+                    producers[output["key"]] = pipeline
+    return producers
+
+
+def suspended_graph(graph: dict, producers=None) -> bool:
+    """Follow aliases to their saved producer, including legacy managed results."""
+    if AUTOMATIC_AVAILABLE:
+        return False
+    pending, seen = [graph], set()
+    while pending:
+        current = pending.pop()
+        meta = current.get("meta")
+        origin = meta.get("automatic") if isinstance(meta, dict) else None
+        if isinstance(origin, dict) and (origin.get("intent_id") or origin.get("managed")):
+            return True
+        if not isinstance(current.get("nodes"), list):
+            continue
+        for node in current["nodes"]:
+            if not isinstance(node, dict) or node.get("operator") != "core.result_input":
+                continue
+            config = node.get("config")
+            key = config.get("key") if isinstance(config, dict) else None
+            if not isinstance(key, str) or key in seen:
+                continue
+            seen.add(key)
+            producer = producers.get(key) if producers else None
+            if producer is not None:
+                pending.append(producer.graph)
+            elif key.startswith("automatic."):
+                # Managed providers are never instantiated during suspension.
+                # A real manual producer with a similar key is still independent.
+                return True
+    return False
+
 
 SensitiveFeature = Literal["tracking", "recognition", "audio", "external", "actuation"]
 

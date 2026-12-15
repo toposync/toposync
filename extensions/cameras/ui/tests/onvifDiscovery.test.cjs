@@ -9,7 +9,7 @@ const modules = {
   "plugin-api": fs.readFileSync(path.resolve(__dirname, "../../../../frontend/packages/plugin-api/basePath.js"), "utf8"),
 };
 for (const file of [
-  "settings/CamerasSettingsPanel.tsx", "api/camerasApi.ts", "parsing.ts", "constants.ts",
+  "settings/CamerasSettingsPanel.tsx", "settings/CameraWorkspace.tsx", "settings/CameraVideoCheck.tsx", "api/camerasApi.ts", "parsing.ts", "constants.ts",
   "translations.ts", "live/livePanoramaTranslations.ts",
   ...fs.readdirSync(path.resolve(__dirname, "../src/settings"))
     .filter(name => name.endsWith(".ts")).map(name => "settings/" + name),
@@ -40,7 +40,7 @@ async function mount(context, locale) {
   await page.evaluate(({ locale, modules }) => {
     window.__TOPOSYNC_PUBLIC_BASE_PATH__ = "/ingress";
     const cache = { react: React };
-    for (const name of ["SubModal", "VisionModelConsentModal", "CameraSourcePanoramaSection",
+    for (const name of ["SubModal", "VisionModelConsentModal", "CameraFlowsSection", "CameraSourcePanoramaSection",
       "CameraPipelinePresetModal", "CameraObservationPresetModal", "CameraOnvifResourcesModal"]) {
       cache[name] = { [name]: () => null };
     }
@@ -79,9 +79,9 @@ async function mount(context, locale) {
     assert.equal(route.request().method(), "POST");
     assert.equal(route.request().url(), "http://camera.test/ingress/api/cameras/onvif/discover");
     assert.deepEqual(route.request().postDataJSON(), { timeout_ms: 6400, max_rounds: 4, force: true, exclude_known: true });
-    return async (response, status = 200) => {
+    return async (response, status = 200, cancelled = false) => {
       await route.fulfill({ status, json: { devices: [], ...response } });
-      await expect(scan).toBeEnabled();
+      if (!cancelled) await expect(scan).toBeEnabled();
       assert.equal(requests.length, clicks);
       assert.deepEqual(errors, []);
     };
@@ -143,7 +143,7 @@ test("ONVIF discovery waits for local access, keeps partial results and clears s
 
 test("a scan keeps manual controls in place and distinguishes cameras with the same name", async context => {
   const { page, button, start } = await mount(context, "pt-BR");
-  const manual = button("Já tenho o endereço do vídeo");
+  const manual = button("Adicionar manualmente");
   const position = await manual.boundingBox();
   const finish = await start();
   await expect(button("Procurando…")).toBeDisabled();
@@ -186,11 +186,12 @@ test("choosing manual entry cancels pending discovery without reviving stale sug
   const { page, button, start, errors } = await mount(context, "pt-BR");
   const cancelled = await deliverCancelledRequests(page);
   const finish = await start();
-  await button("Já tenho o endereço do vídeo").click();
+  await button("Adicionar manualmente").click();
+  await button("Usar endereço do vídeo").click();
   const address = page.getByLabel("Endereço do vídeo RTSP");
   await address.fill("rtsp://manual.test/main");
-  await expect(button("Procurar câmeras na minha rede")).toBeEnabled();
-  await finish({ devices: [{ device_id: "late", name: "Atrasada", xaddr: "http://late.test/onvif" }] });
+  await expect(button("Procurar câmeras na minha rede")).toHaveCount(0);
+  await finish({ devices: [{ device_id: "late", name: "Atrasada", xaddr: "http://late.test/onvif" }] }, 200, true);
   await cancelled(0);
   await expect(button(/Atrasada/)).toHaveCount(0);
   await expect(address).toHaveValue("rtsp://manual.test/main");
@@ -221,6 +222,8 @@ test("late profile success or error cannot replace a newer camera, its credentia
   await inspect.click();
   await expect.poll(() => requests.length).toBe(2);
   assert.equal(requests[1].request().postDataJSON().xaddr, first);
+  // Reopen the search in history before the first request has finished.
+  await page.evaluate(() => { history.pushState(null, "", "?section=add"); window.dispatchEvent(new PopStateEvent("popstate")); });
   await suggestion("second.test").click();
   await expect(address).toHaveValue(second);
   await expect(user).toHaveValue("");
@@ -237,7 +240,8 @@ test("late profile success or error cannot replace a newer camera, its credentia
   assert.deepEqual(await page.evaluate(() => window.settings.devices.map(c => [c.onvif.username, c.sources.length])),
     [["one", 0], ["two", 0]]);
 
-  await page.locator(".settingsSidebar .settingsListItem").first().click();
+  await page.goBack();
+  await page.goBack();
   await expect(address).toHaveValue(first);
   await requests[2].fulfill({ status: 502, json: { detail: "unauthorized" } });
   await cancelled(2);
@@ -254,7 +258,7 @@ test("late profile success or error cannot replace a newer camera, its credentia
 test("discarding the draft invalidates its pending inspection", async context => {
   const { page, button, requests, errors } = await mount(context, "pt-BR");
   const cancelled = await deliverCancelledRequests(page);
-  await button("Adicionar ONVIF").click();
+  await button("Adicionar manualmente").click();
   await page.locator("#camera-onvif-address").fill("http://discard.test/onvif");
   await button("Buscar vídeos da câmera").click();
   await expect.poll(() => requests.length).toBe(1);
@@ -290,7 +294,7 @@ test("discovery rephrases plural results and an existing permission error when t
 
 test("a denied camera profile lookup is explained in both languages without leaking device errors", async context => {
   const { page, button, requests, errors } = await mount(context, "en");
-  await button("Add ONVIF").click();
+  await button("Add manually").click();
   await button("Find camera videos").click();
   await expect(page.getByRole("alert")).toContainText("Enter the camera address");
   await page.getByLabel("ONVIF address", { exact: true }).fill("https://camera.test/onvif");

@@ -1,37 +1,34 @@
 ---
-title: Create your first composition
+title: Create your first space
 description: "Use the floor plan in Toposync to mark a first area and place your camera. Add a tracing image or walls when you need them."
-keywords: ["toposync", "local-first", "home automation", "first steps", "composition", "floor plan"]
+keywords: ["toposync", "local-first", "home automation", "first steps", "space", "floor plan"]
 image: /img/social-card.png
 sidebar_position: 2
 ---
 
-# Create your first composition {/* #create-your-first-composition */}
+# Create your first space {/* #create-your-first-composition */}
 
-A **composition** is your map of a place. The floor plan, cameras and named areas all belong to the same map. The name of an area will help you recognize where something happened when you open a notification.
+A **space** can represent your home, a floor or a shop. You draw the floor plan and position cameras and devices in that space. A **room** combines an area and its walls. An **area** marks a region on the floor plan, such as the garage entrance.
 
-If you just want a room with walls, [start without a camera](add-walls-and-areas.mdx#first-room).
+In **Settings → Spaces**, enter a **Space name** and select **Create space**. The editor opens the floor plan for that space. To continue a drawing, open the space you already have.
 
 ## Draw one area {/* #suggested-first-composition */}
 
-1. Start the [first notification guide](index.mdx#recommended-order). On a new installation, use the empty floor plan called **Ground floor**. If you already have a plan, open the one that contains the camera's location.
-2. Mark two opposite corners of the part of the floor you want to watch. For a garage, it helps to know where the gate meets the driveway. If the area is already on your plan, use **Choose an area** instead.
-3. If you see **Finish area**, select it to open the area details. Name the area **Garage**. Check its boundaries and adjust the shape so that it excludes the sidewalk if you only want notifications inside the gate.
-4. Choose **Save area and connect camera**. [Add one camera](add-your-first-camera.mdx) and place it near its real location.
+1. For walls and a floor, choose [Rectangular room](add-walls-and-areas.mdx#first-room). To mark a region only, open **Area** and choose **Rectangular area**.
+2. Mark two opposite corners. For a garage, consider where the gate meets the driveway. Use a freeform shape if you need more corners.
+3. Give the area a name, such as **Garage**, and check that the sidewalk lies outside its boundary. Wait for the save confirmation.
 
-Outside the guide, open the floor plan editor and choose **Rectangular area** to draw the same shape.
-
-A floor plan image, walls and 3D objects can wait. If the area has an unusual shape, see [walls and areas](add-walls-and-areas.mdx) for more drawing options.
+Next, you can [add a camera](add-your-first-camera.mdx) or [draw more walls and areas](add-walls-and-areas.mdx).
 
 ## What you can add {/* #what-you-can-add */}
 
-The default product can add several kinds of elements to a composition:
+The default product can add several kinds of elements to a space:
 
 - **Images**: floor-plan overlays, tracing references, screenshots, and visual guides.
 - **Walls**: simple 2D wall segments that help define the structure.
 - **Areas**: named regions such as entrance, pool, garage, living room, backyard, sidewalk, or gate.
 - **3D models**: lightweight `GLB` or `GLTF` objects placed in the scene.
-- **Cameras**: positioned cameras that can later be used with streams, snapshots, and pipelines.
+- **Cameras**: positioned cameras that can later be used with streams, snapshots, and flows.
 - **Home Assistant entities**: lights, switches, sensors, covers, and other entities when Home Assistant is connected.
 
 Start with only the layers that help you understand the space.
@@ -67,6 +64,6 @@ Approximate scale is usually enough for the first version. You can refine it lat
 - Prefer larger meaningful areas over many tiny areas at the beginning.
 - Keep tracing images private and avoid committing them to the repository.
 - If you use a screenshot from another platform, treat it as a local reference image for your own setup.
-- Revisit the composition after adding the first camera, because the camera view often reveals which areas matter.
+- Revisit the space after adding the first camera, because the camera view often reveals which areas matter.
 
 Continue to [Add your first camera](add-your-first-camera.mdx).

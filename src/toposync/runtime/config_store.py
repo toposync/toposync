@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator
 
+from . import automatic as automatic_policy
 from .automatic import LIVE_OBSERVATION, AutomaticState
 from .registrations import RegistrationTable, collecting
 
@@ -204,6 +205,9 @@ class ProcessingServer(BaseModel):
 
 class AppConfig(BaseModel):
     schema_version: int = Field(default=1, ge=1)
+    # Profiles predating these defaults must never be enrolled on upgrade.
+    profile_generation: int = Field(default=0, ge=0)
+    first_space_pending: bool = False
     compositions: list[Composition] = Field(default_factory=list)
     active_composition_id: str = "ground"
     settings: AppSettings = Field(default_factory=AppSettings)
@@ -366,9 +370,14 @@ class UserDataPaths:
 
 def _default_config() -> AppConfig:
     composition = _default_composition()
-    automatic = AutomaticState(enabled=True, defaults={LIVE_OBSERVATION: {"enabled": True}})
+    automatic = AutomaticState(
+        enabled=automatic_policy.AUTOMATIC_AVAILABLE,
+        defaults={LIVE_OBSERVATION: {"enabled": automatic_policy.AUTOMATIC_AVAILABLE}},
+    )
     return AppConfig(
         schema_version=1,
+        profile_generation=1,
+        first_space_pending=True,
         compositions=[composition],
         active_composition_id=composition.id,
         settings=_normalize_settings(AppSettings(core={"automatic": automatic.model_dump(mode="json")})),
@@ -397,6 +406,8 @@ def _normalize_config(config: AppConfig) -> AppConfig:
 
     return AppConfig(
         schema_version=config.schema_version,
+        profile_generation=config.profile_generation,
+        first_space_pending=config.first_space_pending and config.compositions == [_default_composition()],
         compositions=compositions,
         active_composition_id=active_id,
         settings=_normalize_settings(config.settings),
@@ -512,6 +523,10 @@ def _build_config(
 ) -> AppConfig:
     return AppConfig(
         schema_version=base.schema_version,
+        profile_generation=base.profile_generation,
+        # Any explicit drawing, metadata or name write takes ownership of the space,
+        # including saves from older clients that don't know about the first-use form.
+        first_space_pending=base.first_space_pending and compositions is None,
         compositions=list(base.compositions if compositions is None else compositions),
         active_composition_id=base.active_composition_id
         if active_composition_id is None
@@ -533,6 +548,9 @@ class ConfigStore:
         self._runtime_next_probe = 0.0
         self._extension_patch_filters = RegistrationTable[
             Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+        ]()
+        self._extension_settings_dependencies = RegistrationTable[
+            tuple[str, Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], dict[str, Any]]]
         ]()
         self._pipeline_activation_validator: Callable[[Pipeline, AppConfig], Awaitable[None]] | None = None
         self._pipeline_resource_guards: dict[
@@ -667,6 +685,34 @@ class ConfigStore:
         if not isinstance(result, dict):
             raise ValueError("extension_settings_must_be_an_object")
         return json.loads(json.dumps(result, allow_nan=False))
+
+    def register_extension_settings_dependency(
+        self,
+        extension_id: str,
+        dependency_id: str,
+        callback: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        """Persist derived records with the settings they depend on, without runtime I/O.
+
+        The owner may only return its own settings. It receives the previous and
+        proposed dependency plus its own proposed settings, all detached.
+        """
+        self._extension_settings_dependencies.register(extension_id, (dependency_id, callback))
+
+    def _derive_extension_settings(
+        self, previous: AppSettings, extensions: dict[str, dict[str, Any]]
+    ) -> None:
+        changes = {}
+        for owner, (dependency, callback) in self._extension_settings_dependencies.visible.items():
+            before = previous.extensions.get(dependency, {})
+            after = extensions.get(dependency, {})
+            if before == after:
+                continue
+            result = callback(copy.deepcopy(before), copy.deepcopy(after), copy.deepcopy(extensions.get(owner, {})))
+            if not isinstance(result, dict):
+                raise ValueError("extension_settings_must_be_an_object")
+            changes[owner] = json.loads(json.dumps(result, allow_nan=False))
+        extensions.update(changes)
 
     @property
     def paths(self) -> UserDataPaths:
@@ -812,7 +858,19 @@ class ConfigStore:
             await self._persist_locked(cfg)
             return cfg
 
+    async def save_camera_privacy(self, blocked_camera_ids: list[str], *, expected_config: AppConfig) -> AutomaticState:
+        """Persist only camera restrictions without rebuilding or reviewing any activities."""
+        async with self._writable_config(expected=expected_config) as config:
+            original = config.settings.core.get("automatic", {})
+            updated = {**original, "blocked_camera_ids": blocked_camera_ids, "revision": original.get("revision", 0) + 1}
+            state = AutomaticState.model_validate(updated)
+            settings = config.settings.model_copy(update={"core": {**config.settings.core, "automatic": updated}})
+            await self._persist_locked(_build_config(config, settings=settings))
+            return state
+
     async def bind_initial_automatic_owner(self, owner: str) -> None:
+        if not automatic_policy.AUTOMATIC_AVAILABLE:
+            return
         async with self._writable_config() as config:
             state = AutomaticState.model_validate(config.settings.core.get("automatic", {}))
             if not state.awaiting_initial_owner:
@@ -901,8 +959,11 @@ class ConfigStore:
         *,
         preserve_extension_settings: Callable[[str], bool] | None = None,
         preserve_local_core: bool = False,
+        expected_config: AppConfig | None = None,
     ) -> AppSettings:
         async with self._writable_config() as cfg:
+            if expected_config is not None and expected_config is not cfg:
+                raise ConfigRevisionConflictError()
             extensions = {
                 extension_id: self._filter_extension_patch(
                     extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
@@ -913,6 +974,7 @@ class ConfigStore:
             if preserve_extension_settings is not None:
                 extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
                                    if preserve_extension_settings(extension_id)})
+            self._derive_extension_settings(cfg.settings, extensions)
             if preserve_local_core:
                 core = dict(cfg.settings.core)
                 if "timezone" in settings.core:
@@ -935,13 +997,16 @@ class ConfigStore:
         return value
 
     async def patch_extension_settings(
-        self, extension_id: str, patch: dict[str, Any]
+        self, extension_id: str, patch: dict[str, Any], *, expected_config: AppConfig | None = None,
     ) -> dict[str, Any]:
         async with self._writable_config() as cfg:
+            if expected_config is not None and expected_config is not cfg:
+                raise ConfigRevisionConflictError()
             previous = cfg.settings.extensions.get(extension_id, {})
             current = self._filter_extension_patch(extension_id, previous, {**previous, **patch})
             extensions = dict(cfg.settings.extensions)
             extensions[extension_id] = current
+            self._derive_extension_settings(cfg.settings, extensions)
             settings = AppSettings(core=dict(cfg.settings.core), extensions=extensions)
             cfg2 = _build_config(cfg, settings=settings)
             cfg2 = _normalize_config(cfg2)
@@ -1031,7 +1096,11 @@ class ConfigStore:
                 if _path_stamp(self._paths.config_path) != self._config_stamp:
                     raise ValueError("package_destination_changed")
                 # Cancelar o cliente não cancela a escrita atômica já iniciada em outra thread.
-                persistence = asyncio.create_task(self._persist_locked(candidate))
+                imported = candidate.model_copy(update={
+                    "first_space_pending": False,
+                    "profile_generation": current.profile_generation,
+                })
+                persistence = asyncio.create_task(self._persist_locked(imported))
                 cancelled = await _wait_for_completion(persistence)
                 persistence.result()
                 committed = True
@@ -1136,8 +1205,14 @@ class ConfigStore:
             await self._persist_locked(cfg2)
             return composition
 
-    async def rename_composition(self, composition_id: str, *, name: str) -> Composition:
+    async def rename_composition(self, composition_id: str, *, name: str, first_space: bool = False) -> Composition:
         async with self._writable_config() as cfg:
+            if first_space and (
+                not cfg.first_space_pending
+                or composition_id != cfg.active_composition_id
+                or cfg.compositions != [_default_composition()]
+            ):
+                raise ValueError("first_space_changed")
             compositions: list[Composition] = []
             updated: Composition | None = None
             for c in cfg.compositions:
@@ -1281,6 +1356,8 @@ class ConfigStore:
     @staticmethod
     def _require_manual_pipeline(pipeline: Pipeline, config: AppConfig) -> None:
         intent_id = pipeline.graph.get("meta", {}).get("automatic", {}).get("intent_id")
+        if intent_id and not automatic_policy.AUTOMATIC_AVAILABLE:
+            raise PipelineValidationError("automatic_suspended")
         if intent_id in {
             item.id for item in AutomaticState.model_validate(config.settings.core.get("automatic", {})).intents
         }:

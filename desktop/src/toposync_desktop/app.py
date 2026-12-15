@@ -275,8 +275,8 @@ class Controller(QWidget):
         details = SUMMARY
         if PREVIEW:
             details += "\n" + tr(
-                "Streaming and AI start disabled. Enable in Settings.",
-                "Streaming e IA começam desativados. Ative em Configurações.",
+                "New profiles start with local streaming. Enable AI in Settings.",
+                "Novos perfis começam com transmissão local. Ative a IA em Configurações.",
             )
         QMessageBox.information(self, TITLE, details)
 

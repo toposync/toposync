@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 
 const sources = {};
 for (const file of [
-  "settings/CamerasSettingsPanel.tsx", "settings/CameraVideoCheck.tsx", "settings/cameraVideoSetup.ts",
+  "settings/CamerasSettingsPanel.tsx", "settings/CameraWorkspace.tsx", "settings/CameraVideoCheck.tsx", "settings/cameraVideoSetup.ts",
   "translations.ts", "live/livePanoramaTranslations.ts", "api/camerasApi.ts", "parsing.ts", "constants.ts",
   ...fs.readdirSync(path.resolve(__dirname, "../src/settings")).filter(name => name.endsWith(".ts")).map(name => "settings/" + name),
 ]) {
@@ -37,13 +37,13 @@ async function fixture(context, shared = true) {
     }
     const endpoint = url.pathname.slice("/ingress/api".length);
     if (request.method() !== "GET") writes.push(endpoint);
-    if (endpoint === "/cameras/runtime/source-health") return route.fulfill({ json: { sources: [], shared_ingest_available: shared } });
+    if (endpoint === "/cameras/runtime/source-health") return route.fulfill({ json: { sources: [], shared_ingest_available: shared, can_publish_video: shared } });
     if (!shared && endpoint.startsWith("/streams/")) errors.push(endpoint);
     if (endpoint === "/cameras/onvif/discover") return route.fulfill({ json: { devices: [] } });
     if (endpoint === "/cameras/rtsp/probe") return route.fulfill({ json: { status: "unauthorized", latency_ms: 25 } });
     if (endpoint === "/cameras/onvif/inspect") return route.fulfill({ json: {
       xaddr: "https://video.test/onvif",
-      profiles: [{ token: "main", name: "Wide" }, { token: "sub", name: "Detail" }],
+      profiles: [{ token: "sub", name: "Detail" }, { token: "main", name: "Wide" }],
     } });
     if (endpoint.endsWith("/snapshot")) {
       assert.equal(url.searchParams.get("source_id"), "main");
@@ -69,7 +69,7 @@ async function fixture(context, shared = true) {
   await page.evaluate(sources => {
     window.__TOPOSYNC_PUBLIC_BASE_PATH__ = "/ingress";
     const cache = { react: React, useDetectionModelStatus: { useDetectionModelStatus: () => ({}) } };
-    for (const name of ["CameraSourcePanoramaSection", "CameraPipelinePresetModal", "SubModal",
+    for (const name of ["CameraFlowsSection", "CameraSourcePanoramaSection", "CameraPipelinePresetModal", "SubModal",
       "CameraObservationPresetModal", "CameraOnvifResourcesModal", "DetectionModelPreparation"]) {
       cache[name] = { [name]: () => null, PrepareDetectionModelButton: () => null };
     }
@@ -107,6 +107,7 @@ async function fixture(context, shared = true) {
       return panel.render({
         settings, i18n, saving, saveRevision: revision, savedSettings: window.saved, dirty: settings !== window.saved,
         updateSettings: setSettings,
+        discardSettings: () => setSettings(window.saved),
         saveSettings: async () => {
           setSaving(true);
           await new Promise(resolve => { window.finishSave = resolve; });
@@ -114,7 +115,6 @@ async function fixture(context, shared = true) {
           setRevision(value => value + 1);
           setSaving(false);
         },
-        firstSteps: { areaName: "Entrada", onVideoConfirmed: (...ids) => { window.confirmed = ids; root.unmount(); } },
       });
     }
     root.render(React.createElement(React.StrictMode, null, React.createElement(Host)));
@@ -123,15 +123,16 @@ async function fixture(context, shared = true) {
   return { page, button, writes, errors };
 }
 
-test("guided camera saves once, uses the right player over ingress and releases it after confirmation", async context => {
+test("camera form saves once, uses the right player over ingress and releases it after confirmation", async context => {
   const { page, button, writes, errors } = await fixture(context);
-  await button("Já tenho o endereço do vídeo").click();
+  await button("Adicionar manualmente").click();
+  await button("Usar endereço do vídeo").click();
   const address = page.getByLabel("Endereço do vídeo RTSP");
   await address.fill("https://wrong.test");
-  assert.equal(await button("Salvar câmera").isEnabled(), false);
+  assert.equal(await button("Salvar e testar").isEnabled(), false);
   await address.fill("rtsp://user:private@video.test/main");
   assert.equal(await address.getAttribute("type"), "password");
-  await button("Salvar câmera").click();
+  await button("Salvar e testar").click();
   await button("Salvando câmera…").waitFor();
   await page.waitForTimeout(250);
   assert.deepEqual(writes, []);
@@ -152,7 +153,10 @@ test("guided camera saves once, uses the right player over ingress and releases 
   await page.getByText("Ao vivo", { exact: true }).waitFor();
   await confirm.click();
   await page.waitForFunction(() => !window.player);
-  assert.deepEqual(await page.evaluate(() => window.confirmed), [camera.id, "main"]);
+  await page.getByTestId("camera-overview").waitFor();
+  assert.equal(await page.locator(".cameraMenuItem").count(), 5);
+  assert.ok(camera.sources[0].metadata.transmit);
+  assert.doesNotMatch(page.url(), /private|user:|rtsp/);
   assert.deepEqual(writes, ["/streams/reconcile", "/streams/engine/start"]);
   assert.deepEqual(errors, []);
 });
@@ -163,7 +167,8 @@ test("ONVIF discovery is requested explicitly and an empty result leaves manual 
   assert.deepEqual(writes, []);
   await button("Procurar câmeras na minha rede").click();
   await page.getByText(/Nenhuma câmera nova encontrada/).waitFor();
-  await button("Já tenho o endereço do vídeo").click();
+  await button("Adicionar manualmente").click();
+  await button("Usar endereço do vídeo").click();
   await page.getByLabel("Endereço do vídeo RTSP").waitFor();
   assert.deepEqual(writes, ["/cameras/onvif/discover"]);
   assert.deepEqual(errors, []);
@@ -171,10 +176,11 @@ test("ONVIF discovery is requested explicitly and an empty result leaves manual 
 
 test("direct server remains direct, verifies a decoded fresh photo and does not claim live playback", async context => {
   const { page, button, writes, errors } = await fixture(context);
-  await button("Já tenho o endereço do vídeo").click();
+  await button("Adicionar manualmente").click();
+  await button("Usar endereço do vídeo").click();
   await page.getByLabel("Endereço do vídeo RTSP").fill("rtsp://video.test/external");
   await page.getByRole("checkbox", { name: /Usar meu servidor/ }).check();
-  await button("Salvar câmera").click();
+  await button("Salvar e testar").click();
   await page.evaluate(() => window.finishSave());
   await page.getByText(/^Foto recente/).waitFor();
   assert.equal(await page.getByText("Ao vivo", { exact: true }).count(), 0);
@@ -186,9 +192,10 @@ test("direct server remains direct, verifies a decoded fresh photo and does not 
 
 test("without streaming the default is direct, verifies a decoded fresh photo and does not claim live playback", async context => {
   const { page, button, writes, errors } = await fixture(context, false);
-  await button("Já tenho o endereço do vídeo").click();
+  await button("Adicionar manualmente").click();
+  await button("Usar endereço do vídeo").click();
   await page.getByLabel("Endereço do vídeo RTSP").fill("rtsp://video.test/external");
-  await button("Salvar câmera").click();
+  await button("Salvar e testar").click();
   await page.evaluate(() => window.finishSave());
   await page.getByText(/^Foto recente/).waitFor();
   assert.equal(await page.getByText("Ao vivo", { exact: true }).count(), 0);
@@ -200,16 +207,23 @@ test("without streaming the default is direct, verifies a decoded fresh photo an
 
 test("switching ONVIF profiles requires a deliberate change to the main video before saving", async context => {
   const { page, button, writes, errors } = await fixture(context);
-  await button("Adicionar ONVIF").click();
+  await button("Adicionar manualmente").click();
   await page.getByLabel("Endereço ONVIF").fill("https://video.test/onvif");
   await button("Buscar vídeos da câmera").click();
   const selector = page.getByLabel("Vídeo para conferir");
   assert.equal(await selector.inputValue(), "main");
+  const transmit = page.getByRole("checkbox", { name: /Transmitir esta fonte/ });
+  assert.equal(await transmit.count(), 2);
+  assert.ok(await transmit.nth(0).isChecked());
+  assert.ok(await transmit.nth(1).isChecked());
+  await transmit.nth(1).uncheck();
+  assert.ok(await transmit.nth(0).isChecked());
+  assert.equal(await transmit.nth(1).isChecked(), false);
   await selector.selectOption("sub");
-  assert.equal(await button("Salvar câmera").isEnabled(), false);
+  assert.equal(await button("Salvar e testar").isEnabled(), false);
   assert.match(await page.locator("body").innerText(), /Confira a imagem e o mapeamento novamente/);
   await button("Usar Detail como vídeo principal").click();
-  assert.equal(await button("Salvar câmera").isEnabled(), true);
+  assert.equal(await button("Salvar e testar").isEnabled(), true);
   assert.equal(await selector.inputValue(), "sub");
   assert.deepEqual(writes, ["/cameras/onvif/inspect"]);
   assert.deepEqual(errors, []);
@@ -219,7 +233,8 @@ test("switching language preserves the saved camera, active video and accessible
   const { page, button, writes, errors } = await fixture(context);
   await page.waitForFunction(() => window.switchLanguage);
   await page.evaluate(() => window.switchLanguage("en"));
-  await button("I have the video address").click();
+  await button("Add manually").click();
+  await button("Use video address").click();
   await page.getByLabel("Nickname").fill("Entrance");
   const address = page.getByLabel("RTSP video address");
   await address.fill("http://invalid.test");
@@ -227,7 +242,7 @@ test("switching language preserves the saved camera, active video and accessible
   assert.equal(await address.getAttribute("aria-describedby"), "camera-video-address-help");
   await address.fill("rtsp://video.test/main");
   await page.getByLabel("Video username", { exact: true }).fill("sample");
-  await button("Save camera").click();
+  await button("Save and test").click();
   await page.evaluate(() => window.finishSave());
   await button("Enable video and test").click();
   await page.waitForFunction(() => window.player);
@@ -237,7 +252,7 @@ test("switching language preserves the saved camera, active video and accessible
   const saved = await page.evaluate(() => { window.original = window.player; return window.saved; });
   assert.equal(saved.devices[0].sources[0].name, "Main");
   const confirm = button("This is the right camera");
-  assert.equal(await confirm.getAttribute("aria-describedby"), "camera-video-status camera-video-next");
+  assert.equal(await confirm.getAttribute("aria-describedby"), "camera-video-status");
   await confirm.focus();
   await page.evaluate(() => window.switchLanguage("pt-BR"));
   await page.getByText("Ao vivo", { exact: true }).waitFor();
@@ -252,9 +267,10 @@ test("switching language preserves the saved camera, active video and accessible
 
 test("advanced camera diagnostics stay accessible and localized without repeating a probe", async context => {
   const { page, button, writes, errors } = await fixture(context);
-  await button("Já tenho o endereço do vídeo").click();
+  await button("Adicionar manualmente").click();
+  await button("Usar endereço do vídeo").click();
   await page.getByLabel("Endereço do vídeo RTSP").fill("rtsp://video.test/main");
-  await page.getByText("Opções avançadas", { exact: true }).click();
+  await page.evaluate(() => { history.pushState(null, "", "?section=sources"); window.dispatchEvent(new PopStateEvent("popstate")); });
   await page.getByLabel("Nome da fonte", { exact: true }).fill("Entrada");
   await button("Testar RTSP").click();
   await page.getByText(/A câmera recusou o acesso/).waitFor();
@@ -264,5 +280,38 @@ test("advanced camera diagnostics stay accessible and localized without repeatin
   assert.equal(await page.getByLabel("Source name", { exact: true }).inputValue(), "Entrada");
   assert.doesNotMatch(await page.locator(".cameraSourceDetails").innerText(), /ext\.cameras\.|\{\{|unauthorized|padrão/);
   assert.deepEqual(writes, ["/cameras/rtsp/probe"]);
+  assert.deepEqual(errors, []);
+});
+
+test("pasting a video address recognizes the source, clears old credentials and keeps the entered name", async context => {
+  const { page, button, writes, errors } = await fixture(context);
+  await button("Adicionar manualmente").click();
+  await page.locator("#camera-name").fill("Entrada");
+  await page.locator("#camera-onvif-username").fill("first-user");
+  await page.locator("#camera-onvif-password").fill("first-secret");
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator("#camera-onvif-address").fill("rtsps://video.test/main");
+  await page.locator("#camera-video-address").waitFor();
+  assert.equal(await page.locator("#camera-name").inputValue(), "Entrada");
+  assert.equal(await page.locator("#camera-video-username").inputValue(), "");
+  assert.equal(await page.locator("#camera-video-password").inputValue(), "");
+  assert.doesNotMatch(page.url(), /first-user|first-secret|rtsps/);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
+
+test("the browser back button keeps the unsaved camera until the operator discards it", async context => {
+  const { page, button, writes, errors } = await fixture(context);
+  await button("Adicionar manualmente").click();
+  await page.locator("#camera-name").fill("Keep this name");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.goBack();
+  assert.equal(await page.locator("#camera-name").inputValue(), "Keep this name");
+  page.once("dialog", dialog => dialog.accept());
+  await page.goBack();
+  await page.getByTestId("camera-manual").waitFor();
+  await page.getByTestId("camera-manual").click();
+  assert.notEqual(await page.locator("#camera-name").inputValue(), "Keep this name");
+  assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
 });

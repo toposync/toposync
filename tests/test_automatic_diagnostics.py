@@ -124,7 +124,7 @@ def test_native_and_video_diagnostics_remain_independent_and_drop_private_fields
 
 @pytest.mark.parametrize("failure", ["exception", "schema"])
 def test_diagnostics_api_batches_active_intents_excludes_paused_and_caches_failure(
-    tmp_path, monkeypatch, failure
+    tmp_path, legacy_automatic, monkeypatch, failure
 ):
     with _create_client(tmp_path, monkeypatch) as client:
         _setup_owner(client)

@@ -7,7 +7,8 @@ const { chromium } = require("playwright");
 
 const sources = {};
 for (const file of [
-  "settings/DetectionModelPreparation.tsx", "settings/VisionModelConsentModal.tsx", "settings/detectorTranslations.ts",
+  "constants.ts", "settings/CameraFlowsSection.tsx", "settings/CameraObservationPresetModal.tsx",
+  "settings/cameraFlowRecipes.ts", "settings/useRecipeProcessing.tsx", "settings/DetectionModelPreparation.tsx", "settings/VisionModelConsentModal.tsx", "settings/detectorTranslations.ts",
   "settings/useDetectionModelStatus.ts", "settings/visionModelCatalog.ts", "ui/SubModal.tsx", "api/camerasApi.ts", "parsing.ts",
   "translations.ts", "live/livePanoramaTranslations.ts", "settings/sourcePanoramaTranslations.ts",
   "settings/catActivityTranslations.ts", "settings/audioTranslations.ts", "settings/onvifTranslations.ts",
@@ -38,6 +39,9 @@ async function fixture(context) {
     const request = route.request();
     if (request.method() === "GET") reads.push(new URL(request.url()));
     requests.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), method: request.method() });
+    if (request.method() === "POST" && request.url().endsWith("/pipelines/presets")) {
+      return route.fulfill({ json: { pipeline_name: "garage_flow" } });
+    }
     if (request.method() === "POST") {
       model.install_job = { status: "downloading", progress_pct: 37 };
       return route.fulfill({ json: { ok: true } });
@@ -80,6 +84,23 @@ async function fixture(context) {
       open: true, preset: "people_simple", activeSourceId: "main", mappedCompositions: [], processingServers: [], i18n,
       camera: { id: "camera", sources: [{ id: "main", name: "Main", enabled: true, kind: "video", origin: {} }] },
     }));
+    window.showFlowCatalog = (overrides = {}) => {
+      const camera = {
+        id: "garage", name: "Garagem", control: { type: "manual" },
+        sources: [
+          { id: "main", name: "Main", enabled: true, kind: "video", origin: { has_ptz: true } },
+          { id: "low", name: "Low", enabled: true, kind: "video", origin: {} },
+        ],
+      };
+      root.render(React.createElement(load("CameraFlowsSection").CameraFlowsSection, {
+        camera, cameras: [camera], i18n, ui: {}, activeSourceId: "low", persisted: true,
+        processingServers: [], cameraPipelines: { camera_id: camera.id, pipelines: [] },
+        cameraContexts: { camera_id: camera.id, compositions: [] },
+        onReload: () => { window.flowReloads = (window.flowReloads || 0) + 1; },
+        onOpenSection: section => { window.correction = section; root.render(null); },
+        ...overrides,
+      }));
+    };
     window.refreshes = 0;
     window.show = changes => root.render(render({
       issue: { operator: "vision.detect", code: "vision_model_artifact_missing", severity: "error",
@@ -250,7 +271,7 @@ test("the camera recipe keeps the open consent when changing languages and trans
   const { page, model, posts } = await fixture(context);
   model.install_job = { status: "failed", error: "No space left on /private/path" };
   await page.evaluate(() => window.showRecipe());
-  const recipe = page.getByRole("dialog", { name: "Detecção de pessoas" });
+  const recipe = page.getByRole("dialog", { name: "Detecção simples de pessoas" });
   await recipe.getByText(/Falta espaço/).waitFor();
   await recipe.getByRole("button", { name: /Baixar e preparar/ }).click();
   await page.getByRole("dialog", { name: "Preparar detecção" }).getByRole("checkbox").check();
@@ -258,7 +279,64 @@ test("the camera recipe keeps the open consent when changing languages and trans
   const dialog = page.getByRole("dialog", { name: "Prepare detection" });
   await dialog.getByRole("button", { name: "Close" }).waitFor();
   assert.equal(await dialog.getByRole("checkbox", { name: /I authorize Toposync/ }).isChecked(), true);
-  await page.getByRole("dialog", { name: "People detection" }).getByText(/not enough free space/).waitFor();
+  await page.getByRole("dialog", { name: "Simple people detection" }).getByText(/not enough free space/).waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(), /private\/path|No space left|Falta espaço/);
   assert.equal(posts().length, 0);
+});
+
+test("a missing map is explained, and returning restores the same recipe and compatible source", async context => {
+  const { page, posts, model } = await fixture(context);
+  Object.assign(model, { availability: "available", artifact_exists: true });
+  await page.evaluate(() => window.showFlowCatalog({ cameraPipelines: null, cameraPipelinesLoading: true }));
+  await page.getByRole("status").waitFor();
+  assert.equal(await page.locator(".cameraPipelinePresetCard").count(), 0);
+  await page.evaluate(() => window.showFlowCatalog());
+  const grouped = page.getByTestId("camera-recipe-presence_area");
+  await grouped.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Pessoas e pets por proximidade" });
+  await dialog.getByRole("button", { name: "Abrir mapeamento" }).click();
+  await page.waitForFunction(() => window.correction === "mapping");
+  await page.evaluate(() => window.showFlowCatalog({ cameraContexts: {
+    camera_id: "garage", compositions: [{
+      id: "home", name: "Casa", areas: [],
+      camera_elements: [{ has_mapping: true, mapping: { live_mapping: true, live_source_ids: ["main"] } }],
+    }],
+  } }));
+  const create = dialog.getByTestId("create-camera-flow");
+  await page.waitForFunction(() => document.querySelector('[data-testid="create-camera-flow"]:enabled'));
+  assert.equal(posts().length, 0);
+  const selected = dialog.locator('select[id$="-source"]');
+  assert.equal(await selected.inputValue(), "main");
+  await selected.selectOption("low");
+  assert.equal(await create.isDisabled(), true);
+  await selected.selectOption("main");
+  await create.click();
+  await page.waitForURL("**/ingress/settings/pipelines/garage_flow?**");
+  const query = new URL(page.url()).searchParams;
+  assert.equal(query.get("review"), "1");
+  assert.equal(query.get("camera_id"), "garage");
+  assert.equal(query.get("source_id"), "main");
+  assert.equal(await page.evaluate(() => window.flowReloads), 1);
+  assert.equal(posts().length, 1);
+  const body = posts()[0].body;
+  assert.equal(body.enabled, false);
+  assert.equal(body.display_name, "Pessoas e pets por proximidade · Garagem");
+  assert.equal(body.composition_id, "home");
+  assert.equal(body.enable_ptz_attention, false);
+});
+
+test("an existing disabled flow stays actionable and audio setup needs no detector or automatic retention", async context => {
+  const { page, requests } = await fixture(context);
+  await page.evaluate(() => window.showFlowCatalog({ cameraPipelines: { camera_id: "garage", pipelines: [
+    { name: "implicit__live", enabled: true }, { name: "explicit", display_name: "Entrada", enabled: false },
+  ] } }));
+  await page.getByRole("button", { name: "Revisar e ativar" }).waitFor();
+  assert.equal(await page.locator(".cameraPipelinePresetCard").count(), 0);
+  await page.getByRole("button", { name: "Criar fluxo" }).click();
+  await page.getByTestId("camera-recipe-audio_anomaly").click();
+  const dialog = page.getByRole("dialog", { name: "Som acima da referência" });
+  assert.equal(await dialog.getByRole("checkbox").isChecked(), false);
+  assert.equal(await dialog.getByTestId("create-camera-flow").isDisabled(), true);
+  assert.equal(requests.length, 0);
 });

@@ -35,7 +35,7 @@ def _read_image(client, path):
     return response.content
 
 
-def test_automatic_area_records_separate_visits_and_reopens_image_after_restart(tmp_path, monkeypatch):
+def test_automatic_area_records_separate_visits_and_reopens_image_after_restart(tmp_path, legacy_automatic, monkeypatch):
     incoming = asyncio.Queue()
     processed = Queue()
 

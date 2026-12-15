@@ -1,43 +1,95 @@
-.screenRoot > .overlayLeft[hidden] { display: none; }
-.firstStepsWelcome {
-  position: absolute;
-  inset: 78px 16px 16px;
-  z-index: var(--z-viewport-overlay);
-  display: grid;
-  place-items: center;
-  overflow: auto;
-  pointer-events: none;
+.firstSpace {
+  overflow-y: auto;
 }
-.firstStepsWelcome > .card {
-  box-sizing: border-box;
-  width: min(100%, 460px);
-  padding: clamp(20px, 4vw, 34px);
+.firstSpace .settingsTopbar {
+  flex-wrap: wrap;
+}
+.firstSpace .settingsTopbar .input {
+  width: auto;
+  margin-left: auto;
+}
+.firstSpaceBody {
+  width: min(100%, 570px);
+  padding: 32px 24px;
+  margin: auto;
+}
+.firstSpaceBody h1 {
+  margin: 0 0 12px;
+  font-size: clamp(24px, 5vw, 32px);
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+}
+.compositionsSettingsCreate .field {
+  margin: 0;
+}
+.firstSpaceBody .field .label {
+  font-size: 14px;
+}
+.firstSpaceBody .input {
+  font-size: 16px;
+}
+.firstSpaceBody .compositionsSettingsCreate {
+  padding: 14px;
+  margin: 0 -14px;
+  border-radius: var(--radius-control);
+}
+.firstSpaceBody .input, .firstSpaceBody .primaryButton {
+  min-height: 44px;
+}
+.firstSpaceBody .primaryButton {
+  min-width: 184px;
+  justify-content: center;
+}
+.firstSpaceBody a {
+  color: var(--muted);
+  text-underline-offset: 3px;
+}
+.firstSpaceBody a:hover, .firstSpaceBody a:focus-visible {
+  color: var(--text);
+}
+.firstSpaceFeedback {
+  min-height: 1.75em;
+  color: color-mix(in srgb, var(--color-danger) 82%, var(--text));
+}
+.highlightSpaceForm {
+  animation: spaceFocus 1.5s ease-in-out 2;
+}
+@keyframes spaceFocus {
+  50% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .highlightSpaceForm {
+    animation: none;
+    outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  }
+}
+.accountNotice.card {
+  position: absolute;
+  z-index: var(--z-modal, 10);
+  bottom: 18px;
+  right: 18px;
+  width: min(400px, calc(100% - 36px));
   background: var(--panelSolid);
-  box-shadow: var(--shadow);
-  pointer-events: auto;
-}
-.firstStepsWelcome h1 { margin: 0; font-size: 1.6rem; line-height: 1.15; }
-.firstStepsWelcome p { margin: 12px 0; line-height: 1.5; }
-.firstStepsHint { font-size: .88rem; color: var(--muted); }
-.firstStepsHint a { display: block; width: fit-content; margin-top: 4px; color: var(--text); }
-.firstStepsBar.card {
-  box-sizing: border-box;
-  position: absolute;
-  z-index: var(--z-viewport-overlay);
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: max(18px, env(safe-area-inset-bottom));
-  width: min(calc(100% - 32px), 460px);
   padding: 16px;
-  background: var(--panelSolid);
   box-shadow: var(--shadow);
 }
-.firstStepsBar .cardBody, .firstStepsArea p { line-height: 1.45; margin-block: 6px; }
-:is(.firstStepsWelcome, .firstStepsBar, .firstStepsArea) .row { flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-:is(.firstStepsWelcome, .firstStepsBar, .firstStepsArea) button { min-height: 42px; white-space: normal; }
-.firstStepsPreview { display: flex; align-items: center; gap: 16px; margin: 10px 0; color: var(--muted); }
-.firstStepsPreview svg { flex: 0 0 100px; height: 78px; }
-@media (max-height: 520px) {
-  .firstStepsWelcome { align-items: start; }
-  .firstStepsBar.card { left: 10px; width: 40%; transform: none; max-height: 55%; overflow: auto; }
+.appShell:has(.emptyHint) .accountNotice.card {
+  bottom: auto;
+  top: 112px;
+}
+.accountNotice .toolbarActions,
+.emptyHint .toolbarActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.settingsMain:has([data-settings-action="cancel"]) .settingsFooter > .settingsInlineActions {
+  display: none;
+}
+.settingsSaveError {
+  color: color-mix(in srgb, var(--color-danger) 82%, var(--text));
+  overflow-wrap: anywhere;
+  max-height: 4.5em;
+  overflow: auto;
 }

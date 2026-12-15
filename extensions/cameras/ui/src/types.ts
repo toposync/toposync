@@ -89,6 +89,7 @@ export type CameraConfig = {
 export type CamerasIndex = {
   cameras: Array<{
     id: string;
+    enabled?: boolean;
     name: string;
     control?: CameraControlConfig;
     sources?: CameraSourceConfig[];
@@ -145,6 +146,7 @@ export type CameraSourceHealthItem = {
 
 export type CameraSourceHealthResponse = {
   shared_ingest_available?: boolean;
+  can_publish_video?: boolean;
   updated_at_unix: number;
   stale_after_seconds: number;
   offline_after_seconds: number;
@@ -443,6 +445,9 @@ export type CameraContextCameraElement = {
     mapping: "active" | "draft" | "review_required" | "absent";
     positioning: "available" | "unqualified" | "not_applicable";
     reason: string | null;
+    live_mapping?: boolean;
+    live_mapping_reason?: string | null;
+    live_source_ids?: string[];
     control_points_pairs: number;
   };
   has_mapping: boolean;
@@ -480,6 +485,7 @@ export type CameraNotificationPriority = "low" | "medium" | "high";
 
 export type CameraPipelineSummary = {
   name: string;
+  implicit?: boolean;
   display_name?: string;
   enabled: boolean;
   processing_server_id?: string;
@@ -506,6 +512,7 @@ export type CameraPipelinePresetRequest = {
   retain_audio?: boolean;
   source_id?: string;
   pipeline_name?: string;
+  display_name?: string;
   enabled?: boolean;
   processing_server_id?: string;
   model_id?: string;

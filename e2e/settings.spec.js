@@ -24,14 +24,14 @@ async function openCompositionSettings(page) {
   await page.getByRole("button", { name: /^Spaces\b/ }).click();
   const panel = page.locator(".compositionsSettingsPanel");
   await expect(panel).toBeVisible();
-  await expect(panel.getByText("Your compositions", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Your spaces", { exact: true })).toBeVisible();
   return panel;
 }
 
 async function openCompositions(page) {
   await page.goto("/");
-  await page.getByRole("button", { name: /^Composition:/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Compositions" });
+  await page.getByRole("button", { name: /^Space:/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Spaces" });
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -146,30 +146,30 @@ test("compositions can be created, renamed, and deleted", async ({ page, request
   try {
     const dialog = await openCompositions(page);
 
-    await dialog.getByPlaceholder("Name (e.g. Ground, Upstairs...)").fill(createdName);
+    await dialog.getByPlaceholder("Home").fill(createdName);
     const createReq = page.waitForResponse(
       (resp) => resp.url().includes("/api/compositions") && resp.request().method() === "POST" && resp.status() === 200,
     );
-    await dialog.getByRole("button", { name: "Create composition", exact: true }).click();
+    await dialog.getByRole("button", { name: "Create space", exact: true }).click();
     const createRes = await createReq;
     const created = await createRes.json().catch(() => ({}));
     if (created?.id) compositionId = created.id;
-    await expect(page.getByRole("dialog", { name: "Compositions" })).toBeHidden();
+    await expect(page.getByRole("dialog", { name: "Spaces" })).toBeHidden();
 
-    await expect(page.getByRole("button", { name: new RegExp(`^Composition: ${escapeRegExp(createdName)}$`) })).toBeVisible();
+    await expect(page.getByRole("button", { name: new RegExp(`^Space: ${escapeRegExp(createdName)}$`) })).toBeVisible();
 
-    const listRes = await request.get("http://127.0.0.1:8000/api/compositions");
+    const listRes = await request.get("/api/compositions");
     expect(listRes.ok()).toBeTruthy();
     const listData = await listRes.json();
     expect(listData?.compositions?.some((c) => c?.name === createdName)).toBeTruthy();
 
-    await page.getByRole("button", { name: /^Composition:/ }).click();
-    const dialog2 = page.getByRole("dialog", { name: "Compositions" });
+    await page.getByRole("button", { name: /^Space:/ }).click();
+    const dialog2 = page.getByRole("dialog", { name: "Spaces" });
     await expect(dialog2).toBeVisible();
 
     const selectButton = dialog2.getByRole("button", { name: createdName, exact: true });
     const row = selectButton.locator("..");
-    await row.getByRole("button", { name: "Rename composition", exact: true }).click();
+    await row.getByRole("button", { name: "Rename space", exact: true }).click();
     const saveName = dialog2.getByRole("button", { name: "Save name", exact: true });
     await expect(saveName).toBeVisible();
     const editingRow = saveName.locator("..").locator("..");
@@ -186,21 +186,21 @@ test("compositions can be created, renamed, and deleted", async ({ page, request
     await expect(renamedSelect).toBeVisible();
 
     const deleteRow = renamedSelect.locator("..");
-    await deleteRow.getByRole("button", { name: "Delete composition", exact: true }).click();
+    await deleteRow.getByRole("button", { name: "Delete space", exact: true }).click();
     const deleteReq = page.waitForResponse(
       (resp) => resp.url().includes("/api/compositions/") && resp.request().method() === "DELETE" && resp.status() === 200,
     );
     await dialog2.getByRole("button", { name: "Confirm delete", exact: true }).click();
     await deleteReq;
 
-    const listRes2 = await request.get("http://127.0.0.1:8000/api/compositions");
+    const listRes2 = await request.get("/api/compositions");
     expect(listRes2.ok()).toBeTruthy();
     const listData2 = await listRes2.json();
     expect(listData2?.compositions?.some((c) => c?.name === renamedName)).toBeFalsy();
   } finally {
     if (compositionId) {
       try {
-        await request.delete(`http://127.0.0.1:8000/api/compositions/${encodeURIComponent(compositionId)}`);
+        await request.delete(`/api/compositions/${encodeURIComponent(compositionId)}`);
       } catch {
         // ignore cleanup errors
       }
@@ -208,7 +208,7 @@ test("compositions can be created, renamed, and deleted", async ({ page, request
   }
 });
 
-test("compositions can be managed from settings and opened in the editor", async ({ page, request }) => {
+test("creating a space in settings opens its editor before renaming or deleting it", async ({ page, request }) => {
   const createdName = `E2E settings ${Date.now()}`;
   const renamedName = `${createdName} renamed`;
   let compositionId = null;
@@ -216,20 +216,22 @@ test("compositions can be managed from settings and opened in the editor", async
   try {
     const panel = await openCompositionSettings(page);
 
-    await panel.getByPlaceholder("Name (e.g. Ground, Upstairs...)").fill(createdName);
+    await panel.getByPlaceholder("Home").fill(createdName);
     const createReq = page.waitForResponse(
       (resp) => resp.url().includes("/api/compositions") && resp.request().method() === "POST" && resp.status() === 200,
     );
-    await panel.getByRole("button", { name: "Create composition", exact: true }).click();
+    await panel.getByRole("button", { name: "Create space", exact: true }).click();
     const createRes = await createReq;
     const created = await createRes.json().catch(() => ({}));
     if (created?.id) compositionId = created.id;
 
+    await expect(page.getByLabel("Space drawing area", { exact: true })).toBeVisible();
+    await openCompositionSettings(page);
     const createdRow = panel.locator(".compositionsSettingsRow").filter({ hasText: createdName });
     await expect(createdRow).toBeVisible();
     await expect(createdRow.getByText("Active", { exact: true })).toBeVisible();
 
-    await createdRow.getByRole("button", { name: "Rename composition", exact: true }).click();
+    await createdRow.getByRole("button", { name: "Rename space", exact: true }).click();
     const renameInput = panel.locator(".compositionsSettingsRow input.input");
     await expect(renameInput).toBeVisible();
     await renameInput.fill(renamedName);
@@ -249,21 +251,21 @@ test("compositions can be managed from settings and opened in the editor", async
     const panel2 = await openCompositionSettings(page);
     const deleteRow = panel2.locator(".compositionsSettingsRow").filter({ hasText: renamedName });
     await expect(deleteRow).toBeVisible();
-    await deleteRow.getByRole("button", { name: "Delete composition", exact: true }).click();
+    await deleteRow.getByRole("button", { name: "Delete space", exact: true }).click();
     const deleteReq = page.waitForResponse(
       (resp) => resp.url().includes("/api/compositions/") && resp.request().method() === "DELETE" && resp.status() === 200,
     );
     await deleteRow.getByRole("button", { name: "Confirm delete", exact: true }).click();
     await deleteReq;
 
-    const listRes = await request.get("http://127.0.0.1:8000/api/compositions");
+    const listRes = await request.get("/api/compositions");
     expect(listRes.ok()).toBeTruthy();
     const listData = await listRes.json();
     expect(listData?.compositions?.some((c) => c?.name === renamedName)).toBeFalsy();
   } finally {
     if (compositionId) {
       try {
-        await request.delete(`http://127.0.0.1:8000/api/compositions/${encodeURIComponent(compositionId)}`);
+        await request.delete(`/api/compositions/${encodeURIComponent(compositionId)}`);
       } catch {
         // ignore cleanup errors
       }
@@ -275,27 +277,27 @@ test("wall tool can create a wall and persist to backend", async ({ page, reques
   const name = `E2E wall ${Date.now()}`;
   let compositionId = null;
   try {
-    const createRes = await request.post("http://127.0.0.1:8000/api/compositions", { data: { name } });
+    const createRes = await request.post("/api/compositions", { data: { name } });
     expect(createRes.ok()).toBeTruthy();
     const created = await createRes.json();
     expect(created?.id).toBeTruthy();
     compositionId = created.id;
 
     const activateRes = await request.post(
-      `http://127.0.0.1:8000/api/compositions/${encodeURIComponent(compositionId)}/activate`,
+      `/api/compositions/${encodeURIComponent(compositionId)}/activate`,
     );
     expect(activateRes.ok()).toBeTruthy();
 
-    const beforeRes = await request.get("http://127.0.0.1:8000/api/composition");
+    const beforeRes = await request.get("/api/composition");
     expect(beforeRes.ok()).toBeTruthy();
     const beforeComp = await beforeRes.json();
     const beforeElements = Array.isArray(beforeComp?.elements) ? beforeComp.elements : [];
     const beforeWalls = beforeElements.filter((el) => el?.type === "com.toposync.structural.wall").length;
 
     await page.goto("/");
-    await expect(page.getByRole("button", { name: new RegExp(`^Composition: ${escapeRegExp(name)}$`) })).toBeVisible();
+    await expect(page.getByRole("button", { name: new RegExp(`^Space: ${escapeRegExp(name)}$`) })).toBeVisible();
 
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByLabel("Edit", { exact: true }).click();
     await expect(page.getByRole("button", { name: "Back", exact: true })).toBeVisible();
 
     const wallTool = page.getByRole("button", { name: "Wall", exact: true });
@@ -313,7 +315,7 @@ test("wall tool can create a wall and persist to backend", async ({ page, reques
 
     await expect
       .poll(async () => {
-        const res = await request.get("http://127.0.0.1:8000/api/composition");
+        const res = await request.get("/api/composition");
         if (!res.ok()) return -1;
         const comp = await res.json();
         const elements = Array.isArray(comp?.elements) ? comp.elements : [];
@@ -323,7 +325,7 @@ test("wall tool can create a wall and persist to backend", async ({ page, reques
   } finally {
     if (compositionId) {
       try {
-        await request.delete(`http://127.0.0.1:8000/api/compositions/${encodeURIComponent(compositionId)}`);
+        await request.delete(`/api/compositions/${encodeURIComponent(compositionId)}`);
       } catch {
         // ignore cleanup errors
       }

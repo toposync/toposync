@@ -55,7 +55,7 @@ for(const qualification of ['qualified','pending','ambiguous','wrong-source','le
  await page.locator('summary').click();
  await page.getByRole('combobox',{name:'Câmera PTZ',exact:true}).selectOption('camera');
  await page.getByRole('combobox',{name:'Fonte de controle PTZ',exact:true}).selectOption('wide');
- const composition=page.getByRole('combobox',{name:'Composição calibrada',exact:true});
+ const composition=page.getByRole('combobox',{name:'Espaço calibrado',exact:true});
  if(qualification==='wrong-source'){
   await expect(composition.locator('option')).toHaveCount(1);
  }else{
@@ -66,7 +66,7 @@ for(const qualification of ['qualified','pending','ambiguous','wrong-source','le
    await expect(page.locator('.pipelinesInlineError')).toContainText('está indisponível');
   }else if(qualification==='qualified'||qualification==='legacy'){
    await expect(page.locator('.pipelinesInlineError')).toHaveCount(0);
-   await expect(page.getByText(qualification==='legacy'?'Após o evento, a câmera retorna à primeira vista calibrada desta composição.':'A origem de retorno vem da ida e volta verificada da panorâmica selecionada.',{exact:true})).toBeVisible();
+   await expect(page.getByText(qualification==='legacy'?'Após o evento, a câmera retorna à primeira vista calibrada deste espaço.':'A origem de retorno vem da ida e volta verificada da panorâmica selecionada.',{exact:true})).toBeVisible();
   }else{
    await expect(page.locator('.pipelinesInlineError')).toContainText('qualificação física');
    await expect(page.getByText('A origem de retorno vem da ida e volta verificada da panorâmica selecionada.',{exact:true})).toHaveCount(0);

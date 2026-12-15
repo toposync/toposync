@@ -88,6 +88,20 @@ with urllib.request.urlopen(request, timeout=60.0) as response, open(temp_path, 
 os.replace(temp_path, target)
 mode = os.stat(target).st_mode
 os.chmod(target, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+# Use the release and checksum verification from the selected streaming wheel.
+import sys
+from pathlib import Path
+
+(wheel,) = glob.glob("/wheelhouse/toposync_ext_streaming-*.whl")
+sys.path.insert(0, wheel)
+from toposync_ext_streaming.streaming.mediamtx_binary import extract_mediamtx_binary
+from toposync_ext_streaming.streaming.platform import MediaMTXPlatform
+
+machine = "x64" if arch == "amd64" else "arm64"
+platform = MediaMTXPlatform("linux", machine, "linux-" + machine, "mediamtx")
+verified = extract_mediamtx_binary(data_dir=Path("/tmp"), platform=platform)
+shutil.copy(verified, "/go2rtc/mediamtx")
 PY
 
 
@@ -110,10 +124,12 @@ ENV VIRTUAL_ENV=/opt/toposync/.venv
 ENV PATH="/opt/toposync/.venv/bin:${PATH}"
 ENV TOPOSYNC_DATA_DIR=/data
 ENV TOPOSYNC_STREAMING_ENGINE_CACHE_DIR=/data/runtime
+ENV TOPOSYNC_STREAMING_ENGINE_PATH=/usr/local/bin/mediamtx
 ENV TOPOSYNC_STREAMING_GO2RTC_PATH=/usr/local/bin/go2rtc
 
 COPY --from=wheel-build /wheelhouse /wheelhouse
 COPY --from=go2rtc-build /go2rtc/go2rtc /usr/local/bin/go2rtc
+COPY --from=go2rtc-build /go2rtc/mediamtx /usr/local/bin/mediamtx
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates tini ffmpeg \
@@ -161,10 +177,12 @@ ENV VIRTUAL_ENV=/opt/toposync/.venv
 ENV PATH="/opt/toposync/.venv/bin:${PATH}"
 ENV TOPOSYNC_DATA_DIR=/data
 ENV TOPOSYNC_STREAMING_ENGINE_CACHE_DIR=/data/runtime
+ENV TOPOSYNC_STREAMING_ENGINE_PATH=/usr/local/bin/mediamtx
 ENV TOPOSYNC_STREAMING_GO2RTC_PATH=/usr/local/bin/go2rtc
 
 COPY --from=wheel-build /wheelhouse /wheelhouse
 COPY --from=go2rtc-build /go2rtc/go2rtc /usr/local/bin/go2rtc
+COPY --from=go2rtc-build /go2rtc/mediamtx /usr/local/bin/mediamtx
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv python3-pip python3-dev tini ffmpeg build-essential cmake ninja-build git pkg-config curl ${TOPOSYNC_APT_PACKAGES} \

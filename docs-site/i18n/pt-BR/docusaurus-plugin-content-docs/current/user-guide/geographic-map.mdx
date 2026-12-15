@@ -1,23 +1,23 @@
 ---
 title: Mapa geográfico
-description: Posicione composições e visualize seus elementos e acontecimentos espaciais no mapa geográfico.
+description: Posicione espaços e visualize seus elementos e acontecimentos espaciais no mapa geográfico.
 sidebar_position: 2
 ---
 
 # Mapa geográfico
 
 Escolha **Mapa** no seletor de renderização da tela principal para visualizar
-as composições posicionadas geograficamente. Composições sem posição aparecem
-identificadas separadamente. As coordenadas internas e a calibração das câmeras
+os espaços posicionados geograficamente. Espaços sem posição aparecem
+identificados separadamente. As coordenadas internas e a calibração das câmeras
 permanecem preservadas.
 
-Para posicionar uma composição, abra seu editor e escolha **Mapa**. Encontre a
+Para posicionar um espaço, abra seu editor e escolha **Mapa**. Encontre a
 região, clique para definir a origem ou arraste a cruz, e ajuste orientação e
 escala. **Salvar posição** confirma a alteração. Uma edição concorrente da
 mesma origem precisa ser resolvida reabrindo o mapa.
 
 **Endereço ou lugar** e **Minha localização** apenas navegam pelo mapa.
-Não reposicionam nem salvam a composição. **Voltar às composições** retorna
+Não reposicionam nem salvam o espaço. **Enquadrar espaços** retorna
 às posições configuradas. A localização do dispositivo exige permissão do
 navegador e uma conexão segura; a política de permissões do quadro incorporado
 do Home Assistant também pode restringi-la.
@@ -26,7 +26,7 @@ do Home Assistant também pode restringi-la.
 
 O OpenStreetMap fornece o fundo opcional. O navegador pergunta antes de carregá-lo
 e lembra a escolha para esse provedor e essa instalação do Toposync. Desativar
-o fundo interrompe novas requisições; as composições locais continuam visíveis.
+o fundo interrompe novas requisições; os espaços locais continuam visíveis.
 O mapa permite ampliar até o nível 22, aumentando os blocos de imagem acima da
 resolução nativa disponível. Isso não acrescenta precisão topográfica.
 
@@ -75,6 +75,6 @@ posição ausente ou expirada não é substituída por uma localização estimad
 Selecione um marcador para abrir os detalhes do acontecimento ou os controles do
 elemento. Clique duplo e pressão longa também abrem os controles sem operar o
 dispositivo. Comandos exigem uma ação explícita dentro dos controles.
-Elementos sobrepostos apresentam uma escolha. Controles de outra composição
+Elementos sobrepostos apresentam uma escolha. Controles de outro espaço
 pedem a troca explícita de contexto e preservam permissões e confirmações
 existentes. Abrir ou navegar pelo mapa não aciona hardware.

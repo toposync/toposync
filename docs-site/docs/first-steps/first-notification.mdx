@@ -1,49 +1,36 @@
 ---
 title: Your first notification
-description: "Use Automatic to find people in a marked area, get a notification in Toposync and reopen the saved image."
+description: "Choose a detection recipe, review and activate the flow, then check the notification in history."
 sidebar_position: 2.4
 pagination_prev: cameras/camera-mapping
 ---
 
 # Your first notification {/* #first-notification */}
 
-Say you want to know when someone enters the **Garage**. In Toposync, an **activity** describes what to watch for, where and when. **Automatic** runs it even after you close the page, provided Toposync is running and the camera is connected.
-
-Start with a [camera mapped to the Garage](../cameras/camera-mapping.mdx#first-area). Keep the area in view. The detector analyzes the whole camera picture. The boundary you drew determines which people trigger a notification.
-
-The notification stays in your Toposync account. If the Desktop menu has **Notification settings**, you can also enable system notifications. The menu test checks the system notification request. Walk through the area to test the camera.
+In **Settings → Cameras**, select the [camera you tested](add-your-first-camera.mdx#first-validation) and open **Flows and detections**. Adding a camera does not start detection. A flow defines what to observe and which result to keep.
 
 ## Choose what to save {/* #choose-what-to-save */}
 
-1. Continue from the mapped area to **Automatic**. If you start in **Settings → Automatic**, choose **Add activity**. To change a saved activity, edit it instead of adding a second one.
-2. Check that the activity is for people in the **Garage** and uses the camera you tested. If the entire camera view is selected, change the place to the area on your floor plan. For a first test, let it run whenever the activity is on.
-3. The guide already selects **Show in Toposync notifications**. Confirm that destination if you used **Add activity**. The notification stays inside Toposync. No message goes to your phone. **Record only** leaves the event out of the notification list.
-4. For a photo, choose **Save images with this notification**. With the initial settings, Toposync keeps cropped pictures of the person on this computer for up to 24 hours. They expire sooner if the event expires first. Choose **Text only** in the guide to skip photos.
-5. Select **Review activity**. Check the area, camera, schedule, destination and image retention time.
+1. For a test without mapping, choose **Simple people detection**. It uses the entire video. To group nearby people and pets, use **People and pets by proximity** and select the [calibrated space](../cameras/camera-mapping.mdx#first-area). To limit observation to the garage, choose the **Garage** area.
+2. Check the flow name and source. Review whether the output saves images in history and which notification priority it uses. Choose a location where you have permission to keep images.
+3. If the recipe needs a detection model, review the server, terms and file size before authorizing the download. Wait for the model to be ready.
 
-## Prepare detection and start {/* #prepare-and-start */}
+## Activate the flow {/* #prepare-and-start */}
 
-Toposync chooses a detector to find people in the picture. If it's already available, skip the download. If you're asked to prepare it locally, choose **Prepare detection on this computer**. Check the file size, terms and destination. Authorize the download if you agree, leave Toposync running and wait for the activity review to confirm that detection is ready.
-
-Choose **Save and start observing**. If Automatic was paused, check which other activities would resume before agreeing. To postpone installation or activation, choose **Save for later**. Return to the saved activity in **Automatic** when ready.
+Create the flow. It starts disabled. Review the camera and expected result, then choose **Activate flow** to start. To fix a setting, choose **Edit flow** and try activating the same flow again.
 
 ## Test the notification {/* #test-the-notification */}
 
-1. Wait for the activity to receive camera images. While staying in view, walk outside the marked area first. Check that this activity stays quiet.
-2. Walk into the Garage and stay there for a few seconds. Select **Open notification** on the activity. This route also works if a priority filter hides the notification in the main list.
-3. Check the place and time. If you chose photos, wait for the picture to finish saving and check that it shows the right event.
-4. Leave the area. After the event ends, return to the activity and choose **View notifications for Garage**. Find the same time and open the event again while it's still available.
-5. To check again later, pause the activity, quit Desktop and reopen it. Before the picture expires, return to the activity history and compare the time and photo. Check the history even if the initial screen has not shown a notification yet.
+1. Wait for the flow to receive images. To test a boundary, walk outside the marked area first while remaining in view. Check that this flow stays quiet.
+2. Enter the area and remain visible for a few seconds. Select **View detections** on the flow and open the corresponding notification.
+3. Check the time, place and photo, if available. Leave the area and look up the same event in history before it expires.
+4. To stop new detections, pause the flow in **Flows and detections**. Retention periods still apply to history.
 
-To try another passage, leave the area, wait for the last event to end and choose **Test notifications for Garage** when the option appears.
-
-Use **Pause activity** to stop new notifications from that activity. Existing images keep their original expiry time. **Resume activity** starts it again when Automatic is on.
+The Desktop notification test checks operating system delivery. To verify the camera, run the test above while Toposync is running.
 
 ## If something is missing {/* #if-something-is-missing */}
 
-| What you see | What to check |
-| --- | --- |
-| An extension is unavailable | [Check extensions in Automatic](../user-guide/interface-overview.mdx#automatic-extension-check) before creating another activity. |
-| Waiting for an image | [Check the live picture](add-your-first-camera.mdx#first-validation) from the camera used by this activity. Make sure both Automatic and the activity are running. |
-| No notification, or one from the sidewalk | Confirm that the detector is ready and the activity uses the intended area. [Check another floor point](../cameras/camera-mapping.mdx#first-area), especially near the boundary. |
-| A notification without a photo | Check whether saving was enabled before the event. If the picture is still being saved, wait. If saving fails, the notification remains available. Check free space and data folder permissions before testing again. If it has expired, try a new passage after checking the retention time. |
+- **No image** · Check [streaming](../cameras/live-viewing.mdx) and the source selected in the flow.
+- **No notification** · Check execution, the detection model, permissions and priority filters in the list. If the event appears on the wrong side of the gate, [check calibration](../cameras/camera-mapping.mdx#first-area).
+- **No photo** · Check the flow output, image expiry and available disk space. Events may remain in history after the image has expired.
+- **After an update** · Automatic activities are suspended. See [how to resume notifications using flows](../user-guide/interface-overview.mdx#automatic-extension-check).

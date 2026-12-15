@@ -471,7 +471,7 @@ def test_admission_retains_observed_start_without_extending_time_at_close(tmp_pa
 
 
 @pytest.mark.parametrize("notice", ["simulated", "in_app"])
-def test_automatic_api_records_overlapping_objectives_and_exports_the_same_events(tmp_path, monkeypatch, notice):
+def test_automatic_api_records_overlapping_objectives_and_exports_the_same_events(tmp_path, legacy_automatic, monkeypatch, notice):
     import time
     from test_auth_local import _create_client, _setup_owner
     from test_automatic_api import register_capability
@@ -529,7 +529,7 @@ def test_automatic_api_records_overlapping_objectives_and_exports_the_same_event
             assert len(manifest.json()["evidence"]) == 2
 
 
-def test_record_preparation_rejects_a_provider_without_evidence_before_starting(tmp_path, monkeypatch):
+def test_record_preparation_rejects_a_provider_without_evidence_before_starting(tmp_path, legacy_automatic, monkeypatch):
     from test_auth_local import _create_client, _setup_owner
     from test_automatic_api import register_capability
 

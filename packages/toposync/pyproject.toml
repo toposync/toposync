@@ -16,6 +16,7 @@ dependencies = [
   "toposync-ext-ptz-attention==0.15.1",
   "toposync-ext-vision==0.15.1",
   "toposync-ext-spatial-video==0.15.1",
+  "toposync-ext-streaming==0.15.1",
   "onnxruntime>=1.30,<2",
 ]
 
@@ -36,3 +37,4 @@ toposync-ext-cameras = { path = "../../extensions/cameras" }
 toposync-ext-ptz-attention = { path = "../../extensions/ptz_attention" }
 toposync-ext-vision = { path = "../../extensions/vision" }
 toposync-ext-spatial-video = { path = "../../extensions/spatial_video" }
+toposync-ext-streaming = { path = "../../extensions/streaming" }

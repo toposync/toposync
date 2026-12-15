@@ -20,6 +20,7 @@ export const structuralTranslations = {
     "ext.structural.pool.desc": "Swimming pool (hole) in 2D.",
 
     "ext.structural.tools.wall": "Wall",
+    "ext.structural.tools.room": "Room",
     "ext.structural.tools.wall_opening": "Opening",
     "ext.structural.tools.wall_opening_desc": "Floor-to-ceiling wall cutout. Hover a wall, click and drag to size. Click to place default width. Hold Shift for symmetric sizing.",
     "ext.structural.tools.wall_door": "Door",
@@ -90,6 +91,7 @@ export const structuralTranslations = {
     "ext.structural.pool.desc": "Piscina (buraco) em 2D.",
 
     "ext.structural.tools.wall": "Parede",
+    "ext.structural.tools.room": "Ambiente",
     "ext.structural.tools.wall_opening": "Abertura",
     "ext.structural.tools.wall_opening_desc": "Recorte do piso ao teto. Passe sobre a parede, clique e arraste para dimensionar. Clique para largura padrão. Segure Shift para simetria.",
     "ext.structural.tools.wall_door": "Porta",

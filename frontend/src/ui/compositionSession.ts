@@ -20,7 +20,10 @@ export class CompositionSaveError extends Error {
   }
 }
 
+export class FirstSpaceConflict extends Error {}
+
 export function compositionErrorKey(error: unknown, fallback: string): string {
+  if (error instanceof FirstSpaceConflict) return "core.ui.settings.compositions.first_conflict";
   return error instanceof CompositionSaveError ? "core.compositions.save." + error.reason : fallback;
 }
 
@@ -53,6 +56,7 @@ export class CompositionSession {
   private saving?: { revision: number; promise: Promise<void> };
   private uncertain?: Switch;
   private pendingCreation?: { name: string; id: string };
+  private unconfirmedFirstSpace?: { name: string; id: string };
   private connected = true;
 
   constructor(initial: Composition) {
@@ -92,6 +96,7 @@ export class CompositionSession {
     this.stopTimer();
     this.uncertain = undefined;
     this.pendingCreation = undefined;
+    this.unconfirmedFirstSpace = undefined;
     this.confirmed = this.state.revision + 1;
     this.publish({
       generation: this.state.generation + 1, revision: this.confirmed,
@@ -199,6 +204,49 @@ export class CompositionSession {
       composition: id === this.current.id ? withLabel(this.current, updated) : this.current,
     });
     return updated;
+  });
+
+  private async readFirstSpace(): Promise<Composition | null> {
+    const attempted = this.unconfirmedFirstSpace;
+    if (!attempted) return null;
+    const index = await listCompositions();
+    if (index.first_space_pending) {
+      this.unconfirmedFirstSpace = undefined;
+      return null;
+    }
+    const active = await getComposition();
+    if (index.active_composition_id !== active.id) throw new Error("inconsistent_index");
+    this.accept(active, index.compositions);
+    if (active.id !== attempted.id || active.name !== attempted.name) throw new FirstSpaceConflict();
+    return active;
+  }
+
+  createFirst = (name: string) => this.afterSave(async () => {
+    this.publish({ transitionPending: true });
+    try {
+      // A previous PATCH may have committed while the client was offline.
+      const confirmed = await this.readFirstSpace();
+      if (confirmed) {
+        if (confirmed.name !== name) throw new FirstSpaceConflict();
+        return confirmed;
+      }
+      const { id } = this.current;
+      this.unconfirmedFirstSpace = { id, name };
+      try {
+        const space = await renameComposition(id, name, true);
+        this.accept(space);
+        return space;
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        if (!status || status >= 500 || status === 409) {
+          const result = await this.readFirstSpace();
+          if (result) return result;
+        } else this.unconfirmedFirstSpace = undefined;
+        throw error;
+      }
+    } finally {
+      this.publish({ transitionPending: false });
+    }
   });
 
   private async reconcile(operation: Switch): Promise<Composition> {

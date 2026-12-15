@@ -32,6 +32,9 @@ test("the camera preset recovers from a gateway error without reporting an old m
       "./useDetectionModelStatus": "settings/useDetectionModelStatus.ts",
       "../api/camerasApi": "api/camerasApi.ts",
       "../parsing": "parsing.ts",
+      "./useRecipeProcessing": "settings/useRecipeProcessing.tsx",
+      "./DetectionModelPreparation": "settings/DetectionModelPreparation.tsx",
+      "./cameraFlowRecipes": "settings/cameraFlowRecipes.ts",
       "./preset": "settings/CameraPipelinePresetModal.tsx",
     };
     const modules = {};
@@ -61,7 +64,7 @@ test("the camera preset recovers from a gateway error without reporting an old m
           load("./detectorTranslations").detectorTranslations.en[key] || fallback || key }) },
       }));
     }, modules);
-    const create = page.getByRole("button", { name: "Create pipeline" });
+    const create = page.getByRole("button", { name: "Create flow" });
     await page.getByText(/not ready.*automatic preparation is unavailable/).first().waitFor();
     assert.equal(await create.isDisabled(), true);
     await page.getByRole("button", { name: "Refresh models" }).click();
@@ -70,7 +73,7 @@ test("the camera preset recovers from a gateway error without reporting an old m
     assert.equal(await page.getByText(/not ready.*automatic preparation is unavailable/).count(), 0);
     assert.equal(await page.getByText(/Choose another ready model/).count(), 0);
     assert.equal(await create.isDisabled(), true);
-    await page.waitForFunction(() => Array.from(document.querySelectorAll("button")).some(button => button.textContent === "Create pipeline" && !button.disabled));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll("button")).some(button => button.textContent === "Create flow" && !button.disabled));
     assert.equal(calls, 3);
   } finally {
     await browser.close();

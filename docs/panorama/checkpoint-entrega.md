@@ -1,5 +1,29 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Referência, calibração e fluxos — 15/12/2026
+
+A ficha separa a referência salva, a cobertura, a calibração no espaço e a
+capacidade de apontar. A prévia e a criação de fluxos usam o mapa ativo da
+mesma câmera, fonte, instância e revisão. Uma foto plana de câmera móvel não
+habilita a localização ao vivo. Uma revisão vencida ou duas referências
+concorrentes impedem recorrer silenciosamente aos pontos antigos. Os pontos
+de navegação continuam separados dos pares de calibração.
+
+Os ensaios locais de `test_camera_pipeline_presets.py` reproduziram a recusa
+de uma receita após ativar um mapa exclusivamente por foto fixa. Com a
+correção, quatro pares aceitos pelo serviço permitem gerar a prévia e salvar
+o fluxo desativado. Uma fonte diferente, uma revisão incompatível e uma
+mudança do mapa durante a preparação do modelo são recusadas.
+
+O Playwright usou somente câmeras simuladas. Os cenários de
+`source-panorama.spec.js`, `panorama-mapping.spec.js` e
+`navigable-viewport.spec.js` verificaram a comparação de imagens, cobertura
+parcial, zoom, recorte, teclado, toque, troca de câmera e fonte, retorno ao
+rascunho e recuperação de erro de gravação. O editor de geometria métrica
+foi acessado pela opção espacial de pose e gestos com oito pares por teclado.
+Esses ensaios não comprovam cobertura real, precisão física, capacidade de
+movimento nem retorno à posição original. Não houve nova aquisição física.
+
 ## Publicação no Windows — 14/12/2026
 
 Se o Windows bloquear a troca de pasta de uma referência já verificada,

@@ -4436,9 +4436,62 @@ video {
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 
-.railScrollTools {
-  flex: 0 0 auto;
-  max-height: 50%;
+.compositionEditorRoot .rail {
+  gap: var(--space-2);
+}
+
+.compositionEditorRoot .rail > .sectionDivider {
+  margin: 0;
+}
+
+.compositionEditorRoot .rail > .railScroll {
+  flex: 1 0 clamp(86px, 21vh, 224px);
+  padding: 4px;
+}
+
+.toolScrollArea {
+  display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
+  position: relative;
+}
+
+.railScroll.railScrollTools {
+  padding: 4px 18px 4px 4px;
+  scrollbar-width: none;
+}
+
+.railScrollTools::-webkit-scrollbar {
+  display: none;
+}
+
+.toolScrollTrack {
+  position: absolute;
+  inset: 4px 0 4px auto;
+  width: 14px;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.toolScrollTrack::before {
+  content: "";
+  position: absolute;
+  inset: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-subtle);
+}
+
+.toolScrollTrack > div {
+  margin-inline: auto;
+  width: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-muted);
+  cursor: grab;
+}
+
+.toolScrollTrack:active > div {
+  cursor: grabbing;
+  background: var(--color-text-primary);
 }
 
 .railTitle {
@@ -7327,53 +7380,45 @@ video {
   background-clip: padding-box;
 }
 
-.elementButtonGrid {
+.toolGroups,
+.editorToolVariants,
+.toolGroup.isBasic {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.toolGroups {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  gap: var(--space-2);
 }
 
 .toolGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: contents;
 }
 
-.toolGroupTitle {
-  padding: 0 4px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 750;
-  line-height: 1.2;
-  letter-spacing: 0;
-  text-transform: uppercase;
+.toolGroup.isBasic {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.editorToolVariants {
+  grid-column: 1 / -1;
+  padding-inline-start: var(--space-2);
+  border-inline-start: 2px solid var(--color-accent-border);
 }
 
 .elementTypeButton {
-  min-height: 48px;
-  padding: 8px 10px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.03));
-  color: var(--text);
+  min-height: 44px;
+  padding: 6px 9px;
   cursor: pointer;
   text-align: left;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate));
-  -webkit-backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate));
-  position: relative;
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  gap: 7px;
+}
+
+.toolGroup.isBasic .elementTypeButton {
+  justify-content: center;
+  font-size: var(--font-size-12);
+  padding-inline: 5px;
 }
 
 .elementTypeButton:hover:not(:disabled):not([aria-disabled="true"]) {
@@ -7391,18 +7436,14 @@ video {
 }
 
 .toolLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
   min-width: 0;
-  flex: 1 1 auto;
-}
-
-.toolLabel > span {
-  min-width: 0;
-  line-height: 1.15;
+  line-height: 1.2;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.elementTypeButton[aria-expanded] .toolLabel {
+  flex: 1;
 }
 
 .toolIcon {
@@ -7415,18 +7456,6 @@ video {
 .elementTypeButton:hover:not(:disabled):not([aria-disabled="true"]) .toolIcon,
 .elementTypeButton.isSelected .toolIcon {
   color: var(--color-text-primary);
-}
-
-.elementTypeButtonHint {
-  color: var(--color-text-muted);
-  flex: 0 0 14px;
-  font-weight: 600;
-  font-size: 12px;
-  text-align: right;
-}
-
-.elementTypeButtonHint i {
-  color: var(--color-accent-teal);
 }
 
 .layerRow {
@@ -9178,6 +9207,80 @@ select {
   gap: 6px;
 }
 
+.compositionEditorRoot.isPicking > .viewportCanvas {
+  pointer-events: none;
+}
+
+.editorShortLabel {
+  display: none;
+}
+
+.editorResourcePicker {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.editorResourcePicker > :first-child {
+  min-height: 2.6em;
+  line-height: 1.3;
+}
+
+.editorResourcePicker .choiceItem {
+  overflow-wrap: anywhere;
+}
+
+.editorResourcePicker .primaryButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.editorShortcuts,
+.editorPlacementHint {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: var(--z-viewport-overlay);
+  max-width: calc(100% - 28px);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.editorPlacementHint {
+  background: var(--color-surface-frost-ultra);
+  border: 1px solid var(--color-border-subtle);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  backdrop-filter: blur(var(--frost-blur-small));
+  font-size: var(--font-size-13);
+}
+
+.editorPlacementHint > span {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 801px) {
+  .compositionEditorRoot > .overlayTopRight {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .compositionEditorRoot:not(.isControlsCollapsed) > :is(.overlayTopRight, .editorPlacementHint) {
+    max-width: calc(100% - var(--notification-rail-width) - 28px);
+  }
+}
+
+.compositionEditorRoot > .overlayTopRight > .chipButton {
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
 /* Keep editor controls in their own layout tracks on narrow screens. */
 @media (max-width: 800px) {
   .compositionEditorRoot {
@@ -9223,12 +9326,24 @@ select {
     background: var(--color-application-background);
   }
 
-  .compositionEditorRoot .elementButtonGrid {
+  .compositionEditorRoot :is(.toolGroups, .editorToolVariants) {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .compositionEditorRoot .toolLabel > span {
-    overflow-wrap: normal;
+  .compositionEditorRoot .toolGroup.isBasic .toolLabel {
+    display: none;
+  }
+
+  .compositionEditorRoot .toolGroup.isBasic {
+    gap: 4px;
+  }
+
+  .compositionEditorRoot:not(.isControlsCollapsed) > .editorPlacementHint {
+    display: none;
+  }
+
+  .editorPlacementHint button {
+    min-height: 44px;
   }
 
   .compositionEditorRoot .layerRow {
@@ -9276,6 +9391,32 @@ select {
 
   .compositionEditorRoot.isControlsCollapsed > .viewportCanvas {
     grid-column: 1;
+  }
+}
+
+@media (max-width: 560px) {
+  .compositionEditorRoot > .overlayTopRight {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px 66px;
+    gap: 6px;
+  }
+
+  .compositionEditorRoot > .overlayTopRight > button {
+    width: 100%;
+    padding-inline: 6px;
+  }
+
+  .compositionControlsToggle,
+  .compositionNameButton {
+    grid-column: span 2;
+  }
+
+  .editorFullLabel {
+    display: none;
+  }
+
+  .editorShortLabel {
+    display: inline;
   }
 }
 

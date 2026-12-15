@@ -139,3 +139,92 @@ def test_metadata_api_requires_expected_values_and_preserves_active(tmp_path: Pa
         assert client.patch(route, json={"changes": {"georeference": {}}, "expected": {"georeference": None}}).status_code == 409
         assert client.get("/api/composition").json()["id"] == second["id"]
         assert client.patch("/api/compositions/missing/meta", json={"changes": {}, "expected": {}}).status_code == 404
+
+
+def test_first_space_claim_is_conditional_and_persists_the_explicit_default_name(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        index = client.get("/api/compositions").json()
+        assert index["first_space_pending"] is True
+        assert index["can_manage"] is True
+        assert index["active_composition_id"] == "ground"
+        url = "/api/compositions/ground"
+        assert client.patch(url, json={"name": "  ", "first_space": True}).status_code == 400
+        assert client.get("/api/compositions").json() == index
+        first = client.patch(url, json={"name": "  Térreo  ", "first_space": True})
+        assert first.status_code == 200
+        assert first.json()["meta"] == {}
+        assert client.patch(url, json={"name": "Second tab", "first_space": True}).status_code == 409
+        assert client.get("/api/compositions").json() == {
+            "first_space_pending": False, "can_manage": True, "active_composition_id": "ground",
+            "compositions": [{"id": "ground", "name": "Térreo"}],
+        }
+
+    restored = asyncio.run(_create_store(tmp_path).get_config())
+    assert not restored.first_space_pending
+    assert restored.compositions == [Composition(id="ground", name="Térreo")]
+
+
+def test_first_space_is_never_required_of_a_member_without_management(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        client.post("/api/access/users", json={
+            "username": "reader", "display_name": "Reader", "role": "member", "password": "password123",
+        }).raise_for_status()
+        client.cookies.clear()
+        client.post("/api/auth/login", json={
+            "username": "reader", "password": "password123", "device_label": "pytest",
+        }).raise_for_status()
+        index = client.get("/api/compositions").json()
+        assert index["first_space_pending"] is True
+        assert index["can_manage"] is False
+        response = client.patch("/api/compositions/ground", json={"name": "Forbidden", "first_space": True})
+        assert response.status_code == 403
+        assert client.get("/api/compositions").json() == index
+
+
+def test_preferences_preserve_pending_and_legacy_profiles_never_opt_in(tmp_path):
+    import json
+
+    store = _create_store(tmp_path)
+    initial = asyncio.run(store.get_config())
+    asyncio.run(store.replace_settings(initial.settings))
+    restored = asyncio.run(_create_store(tmp_path).get_config())
+    assert restored.first_space_pending
+    legacy = json.loads(restored.model_dump_json())
+    del legacy["first_space_pending"]
+    store.paths.config_path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert not asyncio.run(_create_store(tmp_path).get_config()).first_space_pending
+
+
+def test_older_clients_complete_first_space_on_any_deliberate_write(tmp_path):
+    import pytest
+
+    async def check(action: str):
+        store = _create_store(tmp_path / action)
+        initial = await store.get_active_composition()
+        if action == "save":
+            await store.set_active_composition(initial)
+        elif action == "metadata":
+            await store.patch_composition_meta(initial.id, changes={"source": "imported"}, expected={"source": None})
+        elif action == "rename":
+            await store.rename_composition(initial.id, name="Home")
+        elif action == "new":
+            await store.create_composition(name="Second", composition_id="second")
+            await store.delete_composition("second")
+        elif action == "import":
+            from toposync.runtime.composition_packages import revision
+
+            config = await store.get_config()
+            await store.import_composition_package(config, expected_revision=revision(config), files={})
+        reopened = _create_store(tmp_path / action)
+        assert not (await reopened.get_config()).first_space_pending
+        with pytest.raises(ValueError, match="first_space_changed"):
+            await reopened.rename_composition(initial.id, name="Other tab", first_space=True)
+
+    for action in ("save", "metadata", "rename", "new", "import"):
+        asyncio.run(check(action))

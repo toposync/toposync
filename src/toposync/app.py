@@ -501,6 +501,8 @@ class CompositionSummary(BaseModel):
 class CompositionsIndexResponse(BaseModel):
     active_composition_id: str
     compositions: list[CompositionSummary]
+    first_space_pending: bool
+    can_manage: bool
 
 
 class CreateCompositionRequest(BaseModel):
@@ -515,6 +517,7 @@ class PatchCompositionMetaRequest(BaseModel):
 
 class RenameCompositionRequest(BaseModel):
     name: str
+    first_space: bool = False
 
 
 class DeleteCompositionResponse(BaseModel):
@@ -5192,10 +5195,12 @@ def create_app() -> FastAPI:
     async def list_compositions(request: Request) -> CompositionsIndexResponse:
         _require(request, action="core:compositions:read")
         config_store: ConfigStore = request.app.state.config_store
-        active_id, compositions = await config_store.list_compositions()
+        config = await config_store.get_config()
         return CompositionsIndexResponse(
-            active_composition_id=active_id,
-            compositions=[CompositionSummary.from_composition(c) for c in compositions],
+            active_composition_id=config.active_composition_id,
+            compositions=[CompositionSummary.from_composition(c) for c in config.compositions],
+            first_space_pending=config.first_space_pending,
+            can_manage=allowed(request, "core:compositions:manage"),
         )
 
     @app.get("/api/maps/compositions", response_model=list[Composition])
@@ -5264,7 +5269,11 @@ def create_app() -> FastAPI:
 
         config_store: ConfigStore = request.app.state.config_store
         try:
-            return await config_store.rename_composition(composition_id, name=name)
+            return await config_store.rename_composition(composition_id, name=name, first_space=body.first_space)
+        except ValueError as exc:
+            if str(exc) != "first_space_changed":
+                raise
+            raise HTTPException(status_code=409, detail="first_space_changed") from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Unknown composition") from exc
 

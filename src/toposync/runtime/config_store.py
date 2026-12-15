@@ -205,6 +205,9 @@ class ProcessingServer(BaseModel):
 
 class AppConfig(BaseModel):
     schema_version: int = Field(default=1, ge=1)
+    # Profiles predating these defaults must never be enrolled on upgrade.
+    profile_generation: int = Field(default=0, ge=0)
+    first_space_pending: bool = False
     compositions: list[Composition] = Field(default_factory=list)
     active_composition_id: str = "ground"
     settings: AppSettings = Field(default_factory=AppSettings)
@@ -373,6 +376,8 @@ def _default_config() -> AppConfig:
     )
     return AppConfig(
         schema_version=1,
+        profile_generation=1,
+        first_space_pending=True,
         compositions=[composition],
         active_composition_id=composition.id,
         settings=_normalize_settings(AppSettings(core={"automatic": automatic.model_dump(mode="json")})),
@@ -401,6 +406,8 @@ def _normalize_config(config: AppConfig) -> AppConfig:
 
     return AppConfig(
         schema_version=config.schema_version,
+        profile_generation=config.profile_generation,
+        first_space_pending=config.first_space_pending and config.compositions == [_default_composition()],
         compositions=compositions,
         active_composition_id=active_id,
         settings=_normalize_settings(config.settings),
@@ -516,6 +523,10 @@ def _build_config(
 ) -> AppConfig:
     return AppConfig(
         schema_version=base.schema_version,
+        profile_generation=base.profile_generation,
+        # Any explicit drawing, metadata or name write takes ownership of the space,
+        # including saves from older clients that don't know about the first-use form.
+        first_space_pending=base.first_space_pending and compositions is None,
         compositions=list(base.compositions if compositions is None else compositions),
         active_composition_id=base.active_composition_id
         if active_composition_id is None
@@ -1047,7 +1058,11 @@ class ConfigStore:
                 if _path_stamp(self._paths.config_path) != self._config_stamp:
                     raise ValueError("package_destination_changed")
                 # Cancelar o cliente não cancela a escrita atômica já iniciada em outra thread.
-                persistence = asyncio.create_task(self._persist_locked(candidate))
+                imported = candidate.model_copy(update={
+                    "first_space_pending": False,
+                    "profile_generation": current.profile_generation,
+                })
+                persistence = asyncio.create_task(self._persist_locked(imported))
                 cancelled = await _wait_for_completion(persistence)
                 persistence.result()
                 committed = True
@@ -1152,8 +1167,14 @@ class ConfigStore:
             await self._persist_locked(cfg2)
             return composition
 
-    async def rename_composition(self, composition_id: str, *, name: str) -> Composition:
+    async def rename_composition(self, composition_id: str, *, name: str, first_space: bool = False) -> Composition:
         async with self._writable_config() as cfg:
+            if first_space and (
+                not cfg.first_space_pending
+                or composition_id != cfg.active_composition_id
+                or cfg.compositions != [_default_composition()]
+            ):
+                raise ValueError("first_space_changed")
             compositions: list[Composition] = []
             updated: Composition | None = None
             for c in cfg.compositions:

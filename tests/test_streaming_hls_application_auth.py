@@ -25,6 +25,7 @@ def signed_hls_app(request, tmp_path, monkeypatch):
     ingress = context.startswith(("ingress", "proxy"))
     proxy = context.startswith("proxy")
     prefix = "/api/hassio_ingress/laboratory" if ingress else ""
+    monkeypatch.setenv("TOPOSYNC_ROLE", "core")
     monkeypatch.setenv("TOPOSYNC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("TOPOSYNC_NO_FRONTEND", "1")
     monkeypatch.setenv(

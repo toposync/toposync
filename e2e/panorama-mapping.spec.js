@@ -254,10 +254,16 @@ for (const locale of ["en", "pt-BR"]) {
     await page.getByRole("button", { name: english ? "Add node" : "Adicionar nó", exact: true }).click();
     const recipe = page.getByRole("group", { name: english ? "Observe pose and gestures" : "Observar pose e gestos" });
     await expect(recipe).toBeHidden();
-    const group = page.locator(".pipelineExperimental summary");
+    const experimental = page.locator(".pipelineExperimental");
+    const group = experimental.locator("summary");
+    const identityLabels = english
+      ? ["Link visit to recognition", "Extract identity evidence", "Recognize people and pets"]
+      : ["Vincular visita ao reconhecimento", "Extrair evidência de identidade", "Reconhecer pessoas e pets"];
     await expect(group).toHaveText(english ? "Experimental features" : "Recursos experimentais");
+    for (const label of identityLabels) await expect(page.getByText(label, { exact: true })).toBeHidden();
     await group.click();
     await expect(recipe).toBeVisible();
+    for (const label of identityLabels) await expect(experimental.getByText(label, { exact: true })).toBeVisible();
     await expect(recipe.getByRole("checkbox")).toHaveCount(1);
     await recipe.getByRole("checkbox").check();
     await expect(page.locator(".pipelineTopologyPaletteList")).not.toContainText(/Metric geometry|Geometria métrica|Calibrar chão|Include and record body|Incluir e registrar corpo/i);
@@ -266,6 +272,12 @@ for (const locale of ["en", "pt-BR"]) {
     await search.fill("pose");
     await expect(recipe).toBeVisible();
     await expect(recipe.getByRole("checkbox")).toBeChecked();
+    for (const label of identityLabels) {
+      await search.fill(label);
+      await expect(experimental.getByText(label, { exact: true })).toBeVisible();
+      await expect(page.locator(".pipelineTopologyPaletteList").getByText(label, { exact: true })).toHaveCount(1);
+    }
+    await screenshot(page, "experimental-identity-" + locale);
   });
 }
 
@@ -1039,7 +1051,7 @@ test("i18n preserves point drafts and localizes errors, help and pair progress",
 });
 
 
-test("a saved navigation failure remains visible after reopening the point wizard", async ({ page, request }) => {
+test("a saved navigation failure offers recovery only in panorama settings after confirmation", async ({ page, request }) => {
   const known = await fixture(request);
   const created = await request.post(`${backend}${panoramaPath}`, { data: {
     element_id: elementId, source_id: "synthetic-wide",
@@ -1047,16 +1059,102 @@ test("a saved navigation failure remains visible after reopening the point wizar
     source_artifact_revision: known.source_artifact_revision,
   } });
   expect(created.ok()).toBeTruthy();
+  const saved = await currentJob(request);
+  const navigation = { phase: "failed", physical_state: "stopped", can_return: true, error_code: "return_framing_unconfirmed" };
+  const pending = { ...saved, navigation, stop_confirmed: true };
   await page.route(`**${panoramaPath}?*`, async route => {
     const response = await route.fetch();
     const body = await response.json();
-    body.job.navigation = { phase: "failed", physical_state: "stopped", can_return: true,
-                            error_code: "return_framing_unconfirmed" };
+    body.job = pending;
     await route.fulfill({ response, json: body });
+  });
+  const path = `**${panoramaPath}/${saved.id}`;
+  await page.route(path, route => route.fulfill({ json: pending }));
+  const returns = [];
+  await page.route(path + "/return-framing", async route => {
+    returns.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ...pending, navigation: { phase: "complete", physical_state: "restored", can_return: false } } });
   });
   const wizard = await openWizard(page);
   await expect(wizard.getByText("The return was attempted, but the original framing could not be confirmed.", { exact: true })).toBeVisible();
   await expect(wizard.getByRole("button", { name: "Return to original framing", exact: true })).toHaveCount(0);
+  await screenshot(page, "recovery-link");
+  await wizard.getByRole("button", { name: "Open framing recovery in Panorama" }).click();
+  const panel = page.getByTestId("mapping-recovery");
+  const restore = panel.getByRole("button", { name: "Return to original framing" });
+  await expect(restore).toBeEnabled();
+  await screenshot(page, "recovery-confirm");
+  page.once("dialog", dialog => dialog.dismiss());
+  await restore.click();
+  expect(returns).toEqual([]);
+  page.once("dialog", dialog => dialog.accept());
+  await restore.click();
+  await expect(panel).toContainText("Original framing recovered and visually checked.");
+  await expect(restore).toHaveCount(0);
+  expect(returns).toEqual([{ revision: saved.revision }]);
+  await screenshot(page, "recovery-done");
+  await page.route(path, route => route.fulfill({ json: { ...pending, source_id: "different-source" } }));
+  await page.reload();
+  await expect(panel).toContainText("does not match");
+  await expect(restore).toHaveCount(0);
+  expect(returns).toHaveLength(1);
+  expect((await fixture(request)).commands).toHaveLength(0);
+});
+
+test("framing recovery waits for a confirmed stop and ignores a late response after cancellation", async ({ page, request }) => {
+  const known = await fixture(request);
+  const created = await request.post(`${backend}${panoramaPath}`, { data: {
+    element_id: elementId, source_id: "synthetic-wide",
+    source_artifact_id: known.source_artifact_id, source_artifact_revision: known.source_artifact_revision,
+  } });
+  expect(created.ok()).toBeTruthy();
+  const saved = await currentJob(request);
+  const target = `**${panoramaPath}/${saved.id}`;
+  const navigation = { phase: "failed", physical_state: "stopped", can_return: true };
+  let stopped = false;
+  const commands = [];
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  await page.route(target, route => route.fulfill({ json: { ...saved, navigation, stop_confirmed: stopped } }));
+  await page.route(target + "/return-framing", async route => {
+    commands.push("return");
+    await pending;
+    await route.fulfill({ json: { ...saved, stop_confirmed: true, navigation: { phase: "complete", physical_state: "restored", can_return: false } } });
+  });
+  await page.route(target + "/cancel", route => {
+    commands.push("stop");
+    return route.fulfill({ json: { ...saved, navigation, stop_confirmed: true } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("toposync.locale", "pt-BR"));
+  await page.goto("/settings?" + new URLSearchParams({
+    panel: "com.toposync.cameras", section: "panorama", camera_id: cameraId, source_id: saved.source_id,
+    return_composition_id: saved.composition_id, return_element_id: elementId, mapping_recovery: saved.id,
+  }));
+  const panel = page.getByTestId("mapping-recovery");
+  const restore = panel.getByRole("button", { name: "Voltar ao enquadramento inicial" });
+  await expect(panel).toContainText("não confirmou a parada");
+  await expect(restore).toHaveCount(0);
+  stopped = true;
+  await panel.getByRole("button", { name: "Verificar novamente" }).click();
+  await expect(restore).toBeEnabled();
+  expect(commands).toEqual([]);
+  page.once("dialog", dialog => dialog.accept());
+  await restore.click();
+  await expect.poll(() => commands).toEqual(["return"]);
+  const stop = panel.getByRole("button", { name: "Parar câmera" });
+  await expect.poll(() => stop.evaluate(button => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return [y + 5, y + height - 5].every(row => document.elementFromPoint(x + width / 2, row) === button);
+  })).toBe(true);
+  await screenshot(page, "recovery-mobile");
+  await stop.click();
+  await expect(restore).toBeEnabled();
+  const returned = page.waitForResponse(response => response.url().endsWith("/return-framing"));
+  finish();
+  await (await returned).finished();
+  await expect(restore).toBeEnabled();
+  expect(commands).toEqual(["return", "stop"]);
   expect((await fixture(request)).commands).toHaveLength(0);
 });
 
@@ -1816,7 +1914,8 @@ test("continuous mapping keeps both views stable and centres only a pinned targe
     await page.mouse.up();
   }
   await pointNavigation(wizard).hover();
-  await expect(wizard.getByTestId('panorama-preview-status')).toContainText('Target outside');
+  await expect(wizard.getByTestId('panorama-preview-status')).toHaveText('Target outside the other panel. Use Center target there.');
+  await screenshot(page, 'pinned-target-offscreen');
   const geometry = () => wizard.locator('.cameraPanoramaViewport, .cameraPanoramaFooter').evaluateAll(elements => elements.map(element => {
     const {x,y,width,height}=element.getBoundingClientRect();
     return {x,y,width,height,scrollWidth:element.scrollWidth,scrollHeight:element.scrollHeight};

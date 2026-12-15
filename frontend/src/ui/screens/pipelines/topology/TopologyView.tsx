@@ -136,6 +136,7 @@ const experimentalOperators = new Set([
   "vision.gesture_recognize",
   "vision.identity_context",
   "vision.identity_evidence",
+  "vision.recognize_identity",
 ]);
 
 export function TopologyView({
@@ -229,8 +230,7 @@ export function TopologyView({
       .filter((operator) => {
         if (!query) return true;
         return `${operator.id} ${prettyOperatorName(operator.id)} ${prettyOperatorDescription(operator)}`.toLowerCase().includes(query);
-      })
-      .slice(0, 80);
+      });
   }, [operatorOptions, operatorQuery]);
   const experimentalOptions = filteredOperatorOptions.filter(operator => experimentalOperators.has(operator.id));
   const renderOperator = (operator: (typeof operatorOptions)[number]) => {
@@ -874,7 +874,7 @@ export function TopologyView({
                 onChange={(event) => setOperatorQuery(event.target.value)}
               />
               <div className="pipelineTopologyPaletteList">
-                {filteredOperatorOptions.filter(operator => !experimentalOperators.has(operator.id)).map(renderOperator)}
+                {filteredOperatorOptions.filter(operator => !experimentalOperators.has(operator.id)).slice(0, 80).map(renderOperator)}
                 {(showHumanRecipe || experimentalOptions.length > 0) && (
                   <details className="pipelineExperimental" key={operatorQuery.trim() ? "search" : "browse"} open={operatorQuery.trim() ? true : undefined}>
                     <summary>{t("core.ui.pipelines.topology.experimental")}</summary>

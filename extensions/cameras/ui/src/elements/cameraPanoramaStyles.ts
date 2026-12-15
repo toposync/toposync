@@ -51,10 +51,6 @@ button.cameraPanoramaMarker { pointer-events: none; }
 .cameraPanoramaActions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .cameraPanoramaError { padding: var(--space-3); border: 1px solid var(--color-danger); border-radius: var(--radius-control); display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .cameraPanoramaProgress { width: 100%; accent-color: var(--color-accent-teal); height: 8px; }
-.cameraPanoramaCheckImage { max-height: 320px; width: 100%; object-fit: contain; display: block; background: var(--color-canvas2d-background); }
-.cameraPanoramaTarget { position: relative; width: fit-content; max-width: 100%; margin-inline: auto; }
-.cameraPanoramaTarget .cameraPanoramaCheckImage { width: auto; height: auto; max-width: 100%; max-height: 320px; object-fit: fill; }
-.cameraPanoramaTargetCross { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; border: 2px solid var(--color-surface-solid); border-radius: 50%; transform: translate(-50%, -50%) scale(var(--viewport-inverse-scale, 1)); box-shadow: 0 0 0 1px var(--color-text-primary); pointer-events: none; }
 .cameraPanoramaSaved { font-size: var(--font-size-12); color: var(--color-text-muted); }
 .cameraPanoramaPointNavigation { min-width: 0; display: flex; flex-shrink: 0; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
 .cameraPanoramaPointNavigation .cameraPanoramaPairs { min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px; }

@@ -31,6 +31,7 @@ const { CameraSourcePanoramaSection } = load("CameraSourcePanoramaSection.tsx", 
   react: React,
   "@toposync/plugin-api": { resolveToposyncUrl: (value) => value },
   "../api/camerasApi": { CameraPanoramaRequestError },
+  "./MappingRecovery": load("MappingRecovery.tsx", { react: React, "../api/camerasApi": { CameraPanoramaRequestError } }),
   "./PanoramaCropEditor": { PanoramaImage: () => null },
   "./panoramaCrop": { FULL_PANORAMA_CROP: crop, panoramaPreviewCrop: () => crop, validPanoramaCrop: () => false, samePanoramaCrop: () => true },
   "./useCameraSourcePanorama": {

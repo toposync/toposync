@@ -1089,7 +1089,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     if (page.viewportSize().width >= 1366) {
       await expect(wizard.locator(".cameraPanoramaViews")).toBeInViewport({ ratio: 0.99 });
     }
-    await capture("11-mapeamento-aberto", local("11 · As duas vistas do mapeamento", "11 · Both mapping views"));
+    await capture("11-mapeamento-aberto", local("11 · Panorâmica e planta", "11 · Panorama and floor plan"));
     const points = camera.mappingPoints;
     if (!points || points.length < 4) throw new Error(local(
       "O perfil precisa de quatro pares reconhecíveis no chão para continuar o mapeamento.",

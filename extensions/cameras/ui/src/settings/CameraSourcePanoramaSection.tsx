@@ -263,13 +263,14 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
         {motionBlocked ? <button type="button" className="chipButton" disabled={Boolean(busy)} onClick={refresh}>{text("check_again")}</button> : null}
       </div> : null}
   </details>;
+  const pointsNeedAttention = Boolean(pointRunning || pointActions.pendingRequest || pointActions.actionError
+    || pointActions.connectionError || (pointActions.latestJob && pointActions.latestJob.status !== "completed"));
+  const collapsePoints = guided && !editingArtifact && !pointsNeedAttention;
   const pointsPanel = <CameraNavigationPointsPanel catalog={pointCatalog} loading={pointActions.loading} connectionError={pointActions.connectionError}
     actionError={pointActions.actionError} busy={pointActions.busy} job={pointActions.latestJob} text={text} diagnostic={diagnostic} locale={locale}
     disabled={!enabled || running || !pointsAvailable} editing={Boolean(editingArtifact)} pendingKind={pointActions.pendingRequest?.kind} pendingStopped={pointActions.pendingRequest?.stopRequested}
-    updateActions={guided ? null : updateActions} onRefresh={() => void pointActions.refreshInventory()} onRecognize={() => void pointActions.recognize()} onStop={() => void pointActions.stop()}
+    withinDisclosure={collapsePoints} updateActions={guided ? null : updateActions} onRefresh={() => void pointActions.refreshInventory()} onRecognize={() => void pointActions.recognize()} onStop={() => void pointActions.stop()}
     onResume={() => void pointActions.resume()} onRetryPending={() => void pointActions.retryPending()} />;
-  const pointsNeedAttention = Boolean(pointRunning || pointActions.pendingRequest || pointActions.actionError
-    || pointActions.connectionError || pointActions.latestJob?.status === "recovery_required");
   const editorPointInfo = pointsAvailable && !pointsNeedAttention ? <>
     {pointsPanel}
     <p className="cardMeta">{text(pointCatalog?.capabilities.status !== "announced" ? "points_capability_refresh" : pointOptions[0] === "visual" ? "points_no_fast_movement" : "points_capability_unverified")}</p>
@@ -492,7 +493,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           {!staticImage && !isCandidate(artifact) && onOpenLive ? <button className="chipButton" type="button" onClick={() => onOpenLive(artifact)}>{t("ext.cameras.recipe.panorama_live")}</button> : null}
         </div>
       </> : !guided && canScan && !running && !loading ? <div className="sourcePanoramaEmpty"><i className="fa-solid fa-panorama" aria-hidden="true" /><h3>{text("empty_title")}</h3><p>{text("empty_help")}</p></div> : null}
-      {!editingArtifact && (pointsAvailable || pointActions.latestJob || pointActions.pendingRequest) ? guided && !pointsNeedAttention
+      {!editingArtifact && (pointsAvailable || pointActions.latestJob || pointActions.pendingRequest) ? collapsePoints
         ? <details className="sourcePanoramaDetails"><summary>{text("points_catalog_title")}</summary>{pointsPanel}</details> : pointsPanel : null}
       {!guided && artifact && !staticImage ? <p role="status" className="cardMeta" data-testid="panorama-approach-status">{text(artifact.approach?.status === "qualified" ? "approach_qualified" : artifact.approach?.status === "candidate" ? "approach_candidate" : "approach_unavailable")}</p> : null}
       {artifact || job?.telemetry || issueCodes.length || job?.issues?.length || canCleanup || busy === "cleanup" || cleanupNotice ? <details className="sourcePanoramaDetails" data-testid="panorama-diagnostics"><summary ref={detailsSummary}>{text("details")}</summary>

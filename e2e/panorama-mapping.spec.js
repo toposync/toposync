@@ -242,15 +242,9 @@ test.beforeEach(async ({ page, request }) => {
 });
 
 for (const locale of ["en", "pt-BR"]) {
-  test(`${locale}: ground calibration keeps keyboard focus through all eight point pairs`, async ({ page }) => {
+  test(`${locale}: experimental pose has no second calibration or physical camera controls`, async ({ page }) => {
     const english = locale === "en";
     await page.addInitScript(value => localStorage.setItem("toposync.locale", value), locale);
-    await page.route(`**/api/cameras/cameras/${cameraId}/snapshot?**`, route => route.fulfill({
-      contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"/>',
-    }));
-    await page.route(`**/api/cameras/cameras/${cameraId}/ptz/status?**`, route =>
-      route.fulfill({ json: { camera_id: cameraId, status: { move_status: "idle", pan: 0, tilt: 0, zoom: 0 } } }));
     await page.goto("/settings/pipelines");
     const name = english ? "Pose at the entrance" : "Pose na entrada";
     await page.locator("#pipeline-create-name").fill(name + " · " + new Date().toISOString().slice(11, 19));
@@ -259,47 +253,19 @@ for (const locale of ["en", "pt-BR"]) {
     await screenshot(page, "fluxos-editor-global-" + locale);
     await page.getByRole("button", { name: english ? "Add node" : "Adicionar nó", exact: true }).click();
     const recipe = page.getByRole("group", { name: english ? "Observe pose and gestures" : "Observar pose e gestos" });
-    const geometry = recipe.getByRole("button", { name: english ? "Metric geometry" : "Geometria métrica", exact: true });
-    await expect(geometry).toHaveCount(0);
-    await recipe.getByRole("checkbox", { name: english ? /Include and record body/ : /Incluir e registrar corpo/ }).check();
-    await expect(recipe.getByText(/Validação simulada/)).toBeVisible();
-    await expect(recipe.getByRole("combobox")).toHaveValue(elementId);
-    await expect(geometry).toBeEnabled();
-    await screenshot(page, "geometria-fluxo-" + locale);
-    await geometry.click();
-    const image = page.getByRole("form", { name: english ? "Image coordinates" : "Coordenadas na imagem" });
-    const map = page.getByRole("form", { name: english ? "Map coordinates" : "Coordenadas na planta" });
-    const markButton = index => {
-      const label = index < 6
-        ? (english ? `Mark fit point ${index + 1} of 6` : `Marcar ponto de ajuste ${index + 1} de 6`)
-        : (english ? `Mark check point ${index - 5} of 2` : `Marcar ponto de conferência ${index - 5} de 2`);
-      return page.getByRole("button", { name: label, exact: true });
-    };
-    const first = markButton(0);
-    await expect(first).toBeEnabled();
-    await first.focus();
-    await page.keyboard.press("Enter");
-    await image.getByRole("button", { name: english ? "Cancel point" : "Cancelar marcação" }).press("Enter");
-    await expect(first).toBeFocused();
-
-    for (let index = 0; index < 8; index++) {
-      await expect(markButton(index)).toBeFocused();
-      await page.keyboard.press("Enter");
-      const x = 1 + index % 4, z = 1 + Math.floor(index / 4);
-      for (const [form, horizontal, vertical] of [[image, x / 5, z / 3], [map, x, z]]) {
-        const inputs = form.getByRole("spinbutton");
-        await expect(inputs.first()).toBeFocused();
-        await inputs.first().fill(String(horizontal));
-        await inputs.nth(1).fill(String(vertical));
-        await page.keyboard.press("Enter");
-      }
-    }
-    await expect(page.getByText(english ? "Fit: 6/6 · Check: 2/2" : "6/6 ajuste · 2/2 conferência", { exact: true })).toBeVisible();
-    await expect(page.getByRole("status").and(page.locator('[tabindex="-1"]'))).toBeFocused();
-    await screenshot(page, "geometria-oito-pares-" + locale);
-    await page.keyboard.press("Escape");
-    await expect(geometry).toBeFocused();
-    await expect(recipe.getByRole("checkbox", { name: english ? /Include and record body/ : /Incluir e registrar corpo/ })).toBeChecked();
+    await expect(recipe).toBeHidden();
+    const group = page.locator(".pipelineExperimental summary");
+    await expect(group).toHaveText(english ? "Experimental features" : "Recursos experimentais");
+    await group.click();
+    await expect(recipe).toBeVisible();
+    await expect(recipe.getByRole("checkbox")).toHaveCount(1);
+    await recipe.getByRole("checkbox").check();
+    await expect(page.locator(".pipelineTopologyPaletteList")).not.toContainText(/Metric geometry|Geometria métrica|Calibrar chão|Include and record body|Incluir e registrar corpo/i);
+    await screenshot(page, "experimental-" + locale);
+    const search = page.locator('input[name="operator_search"]');
+    await search.fill("pose");
+    await expect(recipe).toBeVisible();
+    await expect(recipe.getByRole("checkbox")).toBeChecked();
   });
 }
 
@@ -968,6 +934,7 @@ test("review creates an editable draft and keeps the active calibration", async 
   await wizard.getByRole("button", { name: "Edit points", exact: true }).click();
   await expect(wizard.getByRole("img", { name: "Captured camera panorama", exact: true })).toBeVisible();
   const draft = await currentJob(request);
+  await screenshot(page, "mapping-review");
   expect(draft.id).not.toBe(created.id);
   expect(draft.points).toEqual(known.points);
   expect(draft.active).toBe(false);
@@ -1089,7 +1056,7 @@ test("a saved navigation failure remains visible after reopening the point wizar
   });
   const wizard = await openWizard(page);
   await expect(wizard.getByText("The return was attempted, but the original framing could not be confirmed.", { exact: true })).toBeVisible();
-  await expect(wizard.getByRole("button", { name: "Return to original framing", exact: true })).toBeVisible();
+  await expect(wizard.getByRole("button", { name: "Return to original framing", exact: true })).toHaveCount(0);
   expect((await fixture(request)).commands).toHaveLength(0);
 });
 
@@ -1638,6 +1605,7 @@ test("review preserves incomplete drafts and approximate fits can be accepted", 
   expect(blocked.solution.quality.warnings).toContain("approximate_fit");
   await page.evaluate(key => localStorage.removeItem(key), draftKey);
   wizard = await openWizard(page);
+  await screenshot(page, "approximate-pairs");
   await expect(pointButton(wizard, 7, "check").locator(".cameraPanoramaPairState")).toHaveAttribute("aria-label", "Approximate fit — explore the result");
   await expect(pointButton(wizard, 1)).not.toContainText("✓");
   await expect(wizard.getByRole("button", { name: "Use this mapping", exact: true })).toBeEnabled();
@@ -1692,7 +1660,7 @@ test("fourth unsaved pair starts ghosts, pinned probes survive navigation and in
   const wizard = await openWizard(page);
   await focusCamera(wizard);
   await enterPoint(wizard, known.points[3]);
-  await expect(wizard.getByTestId("panorama-preview-status")).toHaveText("Move the pointer or tap to compare the two views");
+  await expect(wizard.getByTestId("panorama-preview-status")).toHaveText("Move the pointer or tap to compare the panorama and floor plan");
   await wizard.getByRole("button", { name: "Finish adjustment", exact: true }).click();
   const canvas = planPanel(wizard).locator("canvas");
   await wizard.locator(".cameraPanoramaImageContent").click({ position: await imagePosition(wizard, known.points[6].panorama) });
@@ -1936,6 +1904,7 @@ test("saved reference leaves room for zoom controls and continues to mapping", a
 test("camera settings shortcut opens mapping once and preserves saved pairs without camera commands", async ({ page, request }) => {
   const known = await fixture(request);
   const mapping = await openSettingsMapping(page, request);
+  await screenshot(page, "mapping-from-camera");
   await mapping.focus();
   await page.keyboard.press("Enter");
   const wizard = page.getByTestId("camera-panorama-mapping");

@@ -178,12 +178,12 @@ async function openSection(page) {
   await page.goto(settingsPath);
   const section = page.getByTestId("camera-source-panorama");
   await expect(section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]')).toBeVisible();
-  await expect(section.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeEnabled();
+  await expect(section.getByRole("button", { name: "Camera points and positions", exact: true })).toBeEnabled();
   return section;
 }
 
 async function openEditor(page, section = page.getByTestId("camera-source-panorama"), preparing = false) {
-  await section.getByRole("button", { name: "Edit useful area and points", exact: true }).click();
+  await section.getByRole("button", { name: "Camera points and positions", exact: true }).click();
   const editor = page.getByTestId("panorama-crop-editor");
   await expect(editor).toBeVisible();
   if (preparing) await expect(editor.getByRole("button", { name: "Add point", exact: true })).toBeDisabled();
@@ -194,7 +194,7 @@ async function openEditor(page, section = page.getByTestId("camera-source-panora
 async function closeEditor(page, editor) {
   await editor.getByRole("button", { name: "Close editor", exact: true }).first().click();
   await expect(page.getByTestId("panorama-crop-dialog")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Camera points and positions", exact: true })).toBeFocused();
 }
 
 test("opening and selecting points is read-only; camera inventory refresh is explicit", async ({ page, points }) => {
@@ -203,7 +203,14 @@ test("opening and selecting points is read-only; camera inventory refresh is exp
   const preview = section.locator('.sourcePanoramaImage[aria-label="Saved camera panorama"]');
   await expect(preview).toHaveAttribute("role", "group");
   const previewMarker = preview.getByRole("button", { name: "Courtyard gate · Return verified", exact: true });
+  const toggle = section.getByRole("button", { name: "Show points", exact: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await toggle.click();
+  await expect(previewMarker).toHaveCount(0);
+  await section.screenshot({ path: test.info().outputPath("panorama-without-pins.png") });
+  await toggle.click();
   await previewMarker.click();
+  await section.screenshot({ path: test.info().outputPath("panorama-with-pins.png") });
   await expect(previewMarker).toHaveAttribute("aria-pressed", "true");
   expect(points.writes()).toEqual([]);
   const editor = await openEditor(page, section);
@@ -215,7 +222,7 @@ test("opening and selecting points is read-only; camera inventory refresh is exp
   await expect(marker).toHaveAttribute("aria-pressed", "true");
   expect(points.writes()).toEqual([]);
   await closeEditor(page, editor);
-  await section.getByText("Update panorama and camera points", { exact: true }).click();
+  await section.locator("summary").filter({ hasText: /^Saved navigation points$/ }).click();
   await section.getByRole("button", { name: "Read camera presets", exact: true }).click();
   await expect.poll(() => points.requests.filter(entry => entry.refresh === "true").length).toBe(1);
   expect(points.writes()).toEqual([]);
@@ -332,6 +339,7 @@ test("combined recognition shows one progress panel and publishes located pins b
     }).observe(element, { subtree: true, childList: true, characterData: true });
   });
   const clock = progress.getByText(/^Time in this run:/);
+  await page.screenshot({ path: testInfo.outputPath("recognition-running.png") });
   const elapsed = await clock.textContent();
   const observation = progress.getByText(/^Last physical observation:/);
   const previousObservation = await observation.textContent();
@@ -557,7 +565,7 @@ for (const theme of ["topo-day", "topo-night"]) for (const width of [375, 768, 1
     await testInfo.attach(`navigation-points-${width}-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("panorama-crop-dialog")).toHaveCount(0);
-    await expect(section.getByRole("button", { name: "Edit useful area and points", exact: true })).toBeFocused();
+    await expect(section.getByRole("button", { name: "Camera points and positions", exact: true })).toBeFocused();
     expect(points.writes()).toEqual([]);
   });
 }

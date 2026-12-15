@@ -1475,8 +1475,6 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     <TopologyView
                       preparingHumanMotion={preparingHumanMotion}
                       setPreparingHumanMotion={setPreparingHumanMotion}
-                      suggestHumanMotion={draft.name === cameraDraft?.name}
-                      cameraCompositionId={draft.name === cameraDraft?.name ? cameraDraft?.composition : undefined}
                       pipelineName={draft.name}
                       graph={topologyGraph}
                       graphText={graphText}

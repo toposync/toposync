@@ -40,7 +40,7 @@ async function state(request) {
 
 async function deferPresetRecognition(section) {
   await expect(section.getByText("Getting the saved panorama…", { exact: true })).not.toBeVisible();
-  const recognition = section.getByRole("checkbox", { name: "Map existing presets after capturing the panorama (may move the camera)", exact: true });
+  const recognition = section.getByRole("checkbox", { name: "Include saved camera positions. The camera may move to locate each position.", exact: true });
   if (await recognition.isVisible()) await recognition.uncheck();
 }
 
@@ -287,6 +287,7 @@ test("unverified automation requires explicit confirmation and saves the first i
   await page.setViewportSize({ width: 390, height: 844 });
   await fixture(request, "scenario", { scenario: "hold", automation: "unknown" });
   const section = await openPanorama(page);
+  await expect(section.getByRole("checkbox", { name: /Include saved camera positions/ })).toHaveCount(0);
   const generate = section.getByTestId("panorama-generate");
   await expect(generate).toHaveText("Confirm and create");
   await expect(generate).toHaveAttribute("data-requires-confirmation", "true");
@@ -619,7 +620,6 @@ test("navigation points keep preset controls separate from image calibration", a
   const before = (await fixture(request)).events;
   await section.locator("summary").filter({ hasText: "Saved navigation points" }).click();
   const catalog = section.getByTestId("panorama-point-catalog");
-  await catalog.locator("summary").first().click();
   const presets = catalog.getByRole("button", { name: "Read camera presets", exact: true });
   await expect(presets).toBeVisible();
   await presets.scrollIntoViewIfNeeded();

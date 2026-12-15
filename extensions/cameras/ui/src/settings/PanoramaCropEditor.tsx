@@ -27,6 +27,7 @@ export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, l
   const [zoom, setZoom] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const periodic = artifact.projection !== "image_plane";
+  const [showPoints, setShowPoints] = useState(true);
   const selected = points?.find((point) => point.id === selectedId);
   const visible = (point: PanoramaEditorPoint) => pointInsidePanoramaCrop(point, crop, periodic);
   if (failed) return <p className="sourcePanoramaError" role="alert">{errorLabel}</p>;
@@ -36,18 +37,23 @@ export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, l
       <button className="iconButton" type="button" aria-label={text("image_zoom_out")} title={text("image_zoom_out")} disabled={zoom <= 0.5} onClick={() => controller.current?.zoomBy(1 / 1.25)}><i className="fa-solid fa-minus" aria-hidden="true" /></button>
       <button className="iconButton" type="button" aria-label={text("image_zoom_in")} title={text("image_zoom_in")} disabled={zoom >= 16} onClick={() => controller.current?.zoomBy(1.25)}><i className="fa-solid fa-plus" aria-hidden="true" /></button>
       <button className="chipButton" type="button" onClick={() => controller.current?.fit()}><i className="fa-solid fa-expand" aria-hidden="true" /> {text("fit_view")}</button>
+      {points?.some(visible) && (
+        <button type="button" className="chipButton" aria-pressed={showPoints} onClick={() => setShowPoints(value => !value)}>
+          <i className={showPoints ? "fa-solid fa-eye" : "fa-solid fa-eye-slash"} aria-hidden="true" /> {text("show_points")}
+        </button>
+      )}
     </div>
     <ui.NavigableViewport className="sourcePanoramaPreviewViewport" style={{ aspectRatio: ratio }} label={label} contentKey={`${artifact.image_url}:${crop.u_start}:${crop.u_width}:${crop.v_start}:${crop.v_height}`} contentSize={{ width: artifact.width * crop.u_width, height: artifact.height * crop.v_height }} controllerRef={controller} onViewChange={(state) => setZoom(state.zoom)}>
     <div className="sourcePanoramaImage" role={points ? "group" : "img"} aria-label={label} style={{ aspectRatio: ratio, width: "100%", height: "100%" }}>
     {(artifact.projection === "image_plane" ? [0] : [0, 1]).map((copy) => <img key={copy} src={resolveToposyncUrl(artifact.image_url)} alt="" aria-hidden="true" draggable={false} onError={() => setFailed(true)} style={{ width: `${100 / crop.u_width}%`, height: `${100 / crop.v_height}%`, left: `${(copy - crop.u_start) * 100 / crop.u_width}%`, top: `${-crop.v_start * 100 / crop.v_height}%` }} />)}
-    {points?.map((point, index) => visible(point) ? <button key={point.id} type="button" className={`sourcePanoramaPointMarker is-${point.estimated ? "estimated" : point.status}`} aria-pressed={point.id === selectedId} aria-label={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} title={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} style={{ left: `${(periodic ? wrapPanoramaCoordinate(point.u! - crop.u_start) : point.u! - crop.u_start) / crop.u_width * 100}%`, top: `${(point.v! - crop.v_start) / crop.v_height * 100}%` }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelectedId(point.id); }}><span>{index + 1}</span></button> : null)}
+    {showPoints && points?.map((point, index) => visible(point) ? <button key={point.id} type="button" className={`sourcePanoramaPointMarker is-${point.estimated ? "estimated" : point.status}`} aria-pressed={point.id === selectedId} aria-label={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} title={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} style={{ left: `${(periodic ? wrapPanoramaCoordinate(point.u! - crop.u_start) : point.u! - crop.u_start) / crop.u_width * 100}%`, top: `${(point.v! - crop.v_start) / crop.v_height * 100}%` }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelectedId(point.id); }}><span>{index + 1}</span></button> : null)}
     </div>
     </ui.NavigableViewport>
     <p className="cardMeta">{text("navigation_help")}</p>
     {points?.length ? <>
-      <p className="cardMeta">{text("points_preview_help")}</p>
+      {showPoints && <p className="cardMeta">{text("points_preview_help")}</p>}
       {selected ? <p role="status"><strong>{panoramaPointLabel(selected, points.indexOf(selected), text)}</strong> · {panoramaPointState(selected, text)}{selected.u !== null && selected.v !== null && !visible(selected) ? ` · ${text("point_outside_view")}` : ""}</p> : null}
-      {points.length ? <details className="sourcePanoramaDetails"><summary>{text("points_preview_list", { count: points.length })}</summary><ul className="sourcePanoramaPointList">{points.map((point, index) => <li key={point.id}><button type="button" className="sourcePanoramaPointRow" aria-pressed={point.id === selectedId} onClick={() => setSelectedId(point.id)}><span className={`sourcePanoramaPointSymbol is-${point.estimated ? "estimated" : point.status}`} aria-hidden="true">{index + 1}</span><span><strong>{panoramaPointLabel(point, index, text)}</strong><span className="cardMeta">{panoramaPointState(point, text)}</span></span></button></li>)}</ul></details> : null}
+      {points.length ? <details className="sourcePanoramaDetails"><summary>{text("points_preview_list", { count: points.length })}</summary><ul className="sourcePanoramaPointList">{points.map((point, index) => <li key={point.id}><button type="button" className="sourcePanoramaPointRow" aria-pressed={point.id === selectedId} onClick={() => { setShowPoints(true); setSelectedId(point.id); }}><span className={`sourcePanoramaPointSymbol is-${point.estimated ? "estimated" : point.status}`} aria-hidden="true">{index + 1}</span><span><strong>{panoramaPointLabel(point, index, text)}</strong><span className="cardMeta">{panoramaPointState(point, text)}</span></span></button></li>)}</ul></details> : null}
     </> : null}
   </div>;
 }

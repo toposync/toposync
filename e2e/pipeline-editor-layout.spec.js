@@ -206,6 +206,7 @@ test("saving waits for the observation recipe to resolve on the selected server"
   });
   try {
     await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.locator(".pipelineExperimental summary").click();
     await page.locator(".pipelineTopologyPaletteList").getByRole("button", { name: /Observe pose and gestures/ }).click();
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     expect(fixture.saves).toHaveLength(0);
@@ -253,6 +254,7 @@ for (const existing of [false, true]) {
     await installGestureRecipeFixture(page);
     await openPipelineEditor(page);
     await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.locator(".pipelineExperimental summary").click();
     await page.getByLabel("Estimate hands for wave recognition").check();
     await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
     if (existing) await expect(page.getByText(/camera rate is too low for palm waves/)).toBeVisible();
@@ -273,6 +275,7 @@ for (const scenario of ["body", "install", "repair"]) {
     });
     await openPipelineEditor(page);
     await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.locator(".pipelineExperimental summary").click();
     await page.getByLabel("Estimate hands for wave recognition").check();
     await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
     await expect(page.getByText("Body pose is ready. Palm waves require two models.", { exact: false }).first()).toBeVisible();
@@ -310,6 +313,7 @@ for (const locale of ["en", "pt-BR"]) {
       await page.evaluate(locale => localStorage.setItem("toposync.locale", locale), locale);
       await page.reload();
       await page.getByRole("button", { name: locale === "en" ? "Add node" : "Adicionar nó", exact: true }).click();
+      await page.locator(".pipelineExperimental summary").click();
       const recipe = page.getByRole("group", { name: locale === "en" ? "Observe pose and gestures" : "Observar pose e gestos" });
       const hands = recipe.getByRole("checkbox").first();
       await recipe.locator("label").first().click();
@@ -318,8 +322,7 @@ for (const locale of ["en", "pt-BR"]) {
       await page.keyboard.press("Space");
       await expect(hands).not.toBeChecked();
       await page.keyboard.press("Tab");
-      await expect(recipe.getByRole("checkbox").last()).toBeFocused();
-      await page.keyboard.press("Tab");
+      await expect(recipe.getByRole("checkbox")).toHaveCount(1);
       await expect(recipe.getByRole("button")).toBeFocused();
       await expect(recipe.locator("button span")).toBeVisible();
       expect(await recipe.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
@@ -337,6 +340,7 @@ test("a failed catalog can be retried without losing the body-only choice", asyn
   await installGestureRecipeFixture(page, { availability: "manifest_only", artifact_exists: false });
   await openPipelineEditor(page);
   await page.getByRole("button", { name: "Add node", exact: true }).click();
+  await page.locator(".pipelineExperimental summary").click();
   await page.getByLabel("Estimate hands for wave recognition").check();
   await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
   const url = "**/api/processing-servers/local/status";
@@ -370,6 +374,7 @@ test("changing servers discards a late recipe catalog", async ({ page }) => {
   });
   try {
     await page.getByRole("button", { name: "Add node", exact: true }).click();
+    await page.locator(".pipelineExperimental summary").click();
     await page.getByRole("button", { name: /Observe pose and gestures/ }).click();
     await started;
     await page.locator("#pipeline-processing-server").selectOption("remote");

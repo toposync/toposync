@@ -44,7 +44,8 @@ button.cameraPanoramaMarker { pointer-events: none; }
 .cameraPanoramaPair { display: flex; align-items: center; border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); overflow: hidden; }
 .cameraPanoramaPair button { position: relative; display: grid; place-items: center; width: 48px; height: 48px; border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
 .cameraPanoramaPairNumber { font-size: var(--font-size-18, 18px); font-weight: 700; line-height: 1; }
-.cameraPanoramaPairState { position: absolute; right: 3px; top: 3px; font-size: 9px; }
+.cameraPanoramaPairState { position: absolute; right: 2px; top: 2px; font-size: 10px; }
+.cameraPanoramaPairState.isApproximate { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: #f7c667; color: #452700; }
 .cameraPanoramaPair.isSelected { border-color: var(--color-accent-teal); background: var(--color-accent-background-soft); }
 .cameraPanoramaFooter { flex-shrink: 0; margin-top: var(--space-3); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); padding: var(--space-3); background: var(--color-surface-solid); box-shadow: var(--shadow-elevation-1); }
 .cameraPanoramaActions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }

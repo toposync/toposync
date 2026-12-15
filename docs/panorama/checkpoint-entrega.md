@@ -9,6 +9,12 @@ habilita a localização ao vivo. Uma revisão vencida ou duas referências
 concorrentes impedem recorrer silenciosamente aos pontos antigos. Os pontos
 de navegação continuam separados dos pares de calibração.
 
+A calibração no espaço usa apenas a referência salva e a planta. O editor
+não pede vistas, comandos de movimento nem geometria métrica de pose.
+Consultar os presets na panorâmica é uma leitura. Localizá-los com movimento
+é uma ação separada da captura guiada. Pontos estimados continuam sem
+verificação e podem ser ocultados sem alterar o mapeamento.
+
 Os ensaios locais de `test_camera_pipeline_presets.py` reproduziram a recusa
 de uma receita após ativar um mapa exclusivamente por foto fixa. Com a
 correção, quatro pares aceitos pelo serviço permitem gerar a prévia e salvar

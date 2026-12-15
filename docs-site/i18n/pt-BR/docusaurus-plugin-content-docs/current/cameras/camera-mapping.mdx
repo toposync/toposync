@@ -91,7 +91,7 @@ A aquisição salva respostas causais dos movimentos junto à geometria final da
 
 Pontos de navegação preparados complementam a panorâmica salva. Presets verificados da câmera e posições absolutas locais podem encurtar movimentos posteriores; a imagem continua determinando onde a câmera realmente chegou. Abrir configurações, selecionar um marcador e editar a área útil não movimenta a câmera.
 
-A calibração métrica continua separada: mapear o chão não fornece altura da câmera nem pose tridimensional. Os registros métricos existentes continuam legíveis. Uma panorâmica ativa também impede a atenção de escolher silenciosamente um preset de vista obsoleto; o resolvedor canônico devolve raio e revisão sem mover a câmera. Os perfis de atenção agora escolhem o mapeamento panorâmico, uma região explícita e um ponto de retorno. A integração de software está disponível em simulação; chegada e retorno físicos exigem qualificação separada. Para análise espacial de pose e gestos, abra **Fluxos e detecções**, edite o fluxo e adicione o nó de pose e gestos. Escolha a opção espacial e abra **Geometria métrica** para o espaço e o elemento da câmera selecionados. Os registros existentes permanecem em `metric_calibrations`.
+Em **Fluxos e detecções → Adicionar nó → Recursos experimentais**, a análise de pose e gestos usa a imagem. Os fluxos antigos preservam suas referências métricas. O mapa panorâmico não determina sozinho a posição tridimensional do corpo.
 
 ## Comece pelo posicionamento {/* #start-with-placement */}
 
@@ -101,52 +101,21 @@ fácil de encontrar e explicar o que ela enxerga.
 
 Depois do posicionamento, escolha **Calibrar câmera** para conferir a imagem de referência e começar a marcar os pontos.
 
-## Modelo legado: correspondências no chão {/* #ground-correspondence-mapping */}
+## Conferir os pontos na planta {/* #ground-correspondence-mapping */}
 
-O modelo legado de vistas não deforma a imagem. Ele mapeia apenas o chão que pode ser
-provado por pontos correspondentes:
+Escolha **Calibrar câmera** no espaço ou abra **Mapeamento** na câmera. Os dois caminhos usam a mesma panorâmica salva. Marque pelo menos quatro lugares bem distribuídos, um de cada vez, na imagem e na planta. A calibração não movimenta a câmera.
 
-1. capture um quadro atual;
-2. clique em um marco estável **no chão** da imagem;
-3. clique no mesmo marco no espaço;
-4. adicione seis pares de ajuste e depois dois pares independentes de verificação;
-5. salve somente quando as verificações passarem.
+Toque em outro lugar do chão para conferir onde ele aparece na planta. Se houver um aviso de ajuste aproximado, selecione o número destacado e confira a posição nas duas superfícies.
 
-A imagem continua visualmente intacta. Os marcadores numerados têm o mesmo
-significado nos dois lados e o polígono hachurado no espaço é a única área
-que produz coordenadas de mundo. Um ponto acima do horizonte, como o céu, não
-tem interseção finita com o plano do chão e fica deliberadamente sem mapeamento.
+## Fonte da imagem {/* #lenses-and-frame-identity */}
 
-Use os dois controles de rotação ao lado de **Planta** quando a orientação dela
-estiver invertida em relação à câmera. Eles giram apenas a apresentação da
-calibração em passos de 90°; os cliques são convertidos de volta para as
-coordenadas reais do espaço e a orientação escolhida é salva com a vista.
-
-Arrastar um marcador altera somente aquele marcador; não há cantos, alças de
-borda ou correções locais por malha neste fluxo.
-
-Uma vista fica pronta somente com ao menos seis pontos de ajuste, 80% de
-inliers, 5% de cobertura da imagem e dois pontos de verificação a no máximo
-0,5 m de sua posição conhecida no mundo. Essas verificações são independentes
-dos pontos usados no ajuste.
-
-## Lentes e identidade do quadro {/* #lenses-and-frame-identity */}
-
-O mapper primeiro normaliza a lente e depois ajusta o plano do chão. Uma fonte
-pode informar perfil retilíneo, Brown ou olho de peixe KB4. Sem um perfil
-verificado, o fluxo usa o padrão retilíneo e as verificações independentes
-decidem se ele é aceitável.
-
-Cada vista salva fica vinculada ao `view_id` físico, à fonte e à geometria da
-imagem. O mesmo nome de papel não basta: stream principal, zoom, recorte,
-espelhado ou outra lente precisam de calibração própria.
+Ao trocar a fonte ou atualizar a panorâmica, confira a referência antes de salvar. Uma posição de navegação não substitui um par de pontos da calibração.
 
 ## Preparar pontos de navegação {/* #navigation-points */}
 
-Em **Configurações → Câmeras**, escolha a câmera e a transmissão. Gere uma
-panorâmica ou abra a imagem salva. Se aparecer **Mapear presets após a captura (pode movimentar a câmera)**, você pode deixar essa opção desmarcada. Visitar essas posições movimenta a câmera e pode ficar para depois. Presets localizados aparecem como marcadores na imagem.
-Os que ainda não têm localização confirmada permanecem na lista, com seu
-resultado ou motivo.
+Depois de salvar a panorâmica, abra **Configurações → Câmeras → Panorâmica → Pontos de navegação salvos**. Consulte os presets para ver quais ainda precisam ser localizados. Mapeá-los pode movimentar a câmera e é opcional para a calibração.
+
+Use **Exibir pontos** para mostrar ou ocultar os marcadores. As posições ainda não localizadas continuam na lista.
 
 Um marcador tracejado de **Posição estimada — não verificada** pode aparecer
 quando os pontos já verificados fornecem evidência suficiente para relacionar
@@ -159,7 +128,7 @@ uma panorâmica parcial. Ele pode permanecer sem localização mesmo funcionando
 na câmera. Selecionar a área útil não amplia a cobertura fotografada. Você pode
 continuar usando os pontos verificados na região coberta sem descartar a panorâmica.
 
-1. Abra **Editar área útil e pontos**, selecione a área útil e marque os
+1. Abra **Pontos e posições da câmera**, selecione a área útil e marque os
    destinos desejados. Selecionar um marcador existente apenas mostra seus
    detalhes. Nomes são opcionais; nomes locais não renomeiam presets na câmera.
 2. Use **Salvar rascunho** para guardar as edições sem movimentar a câmera.
@@ -172,7 +141,7 @@ continuar usando os pontos verificados na região coberta sem descartar a panor�
    nem a panorâmica salva. **Retornar câmera ao enquadramento inicial** faz a
    recuperação sem retomar pontos pendentes; retomar a preparação é outra ação.
 
-Para começar de novo, abra **Editar área útil e pontos** e escolha **Excluir todos
+Para começar de novo, abra **Pontos e posições da câmera** e escolha **Excluir todos
 os pontos…**. Você também pode selecionar um ponto existente e usar **Excluir ponto**.
 A confirmação informa a quantidade de pontos e presets vinculados. Ao confirmar,
 esses presets também são apagados da câmera, inclusive os criados no aplicativo
@@ -210,7 +179,7 @@ publicadas pelo ONVIF, por si só, não fornecem uma conversão calibrada para c
 ponto da panorâmica. Mesmo um movimento absoluto pode precisar de refinamento
 pela imagem. Câmeras com controles limitados podem demorar mais na preparação.
 
-Em **Atualizar panorâmica e pontos da câmera**, **Consultar presets da câmera**
+Em **Pontos de navegação salvos**, **Consultar presets da câmera**
 apenas atualiza o inventário. A ação que mostra a quantidade, como **Movimentar câmera e mapear 2 presets**, visita os
 destinos existentes para localizá-los. Importar presets não os sobrescreve nem
 os apaga. Se a consulta falhar, o último inventário permanece visível como

@@ -37,7 +37,11 @@ test("bundled host loads installed extension remotes", async ({ page, request })
   expect(remoteUrls).toEqual([...expectedRemoteUrls].sort());
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /^Composition:/ })).toBeVisible();
+  await page.getByRole("textbox", { name: "Space name", exact: true }).fill("Studio");
+  await page.getByRole("button", { name: "Create space", exact: true }).click();
+  await expect(page.getByLabel("Space drawing area", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Space: Studio", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 
   await expect

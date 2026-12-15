@@ -37,7 +37,24 @@ def probe_match(message_id, device_url):
     </s:Envelope>""".encode()
 
 
-def media_responses(device_url, media_url, rtsp_port):
+def media_responses(device_url, media_url, rtsp_port, multiple=False):
+    # Distinct optical sources. Reuse the local video, never an external camera.
+    def stream_profile(token, name):
+        return f"""<trt:Profiles token="{token}" fixed="true">
+            <tt:Name>{name}</tt:Name>
+            <tt:VideoSourceConfiguration token="source-{token}">
+              <tt:SourceToken>video-{token}</tt:SourceToken>
+            </tt:VideoSourceConfiguration>
+            <tt:VideoEncoderConfiguration token="encoder-{token}">
+              <tt:Encoding>H264</tt:Encoding>
+              <tt:Resolution><tt:Width>1280</tt:Width><tt:Height>720</tt:Height></tt:Resolution>
+              <tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit></tt:RateControl>
+            </tt:VideoEncoderConfiguration>
+          </trt:Profiles>"""
+
+    profiles = stream_profile("main", "HD")
+    if multiple:
+        profiles += stream_profile("secondary", "HD 2")
     return {
         ("/onvif/device_service", f"{{{DEVICE}}}GetDeviceInformation"): """
           <tds:GetDeviceInformationResponse>
@@ -53,18 +70,8 @@ def media_responses(device_url, media_url, rtsp_port):
           <tds:GetCapabilitiesResponse><tds:Capabilities>
             <tt:Media><tt:XAddr>{media_url}</tt:XAddr></tt:Media>
           </tds:Capabilities></tds:GetCapabilitiesResponse>""",
-        ("/onvif/media_service", f"{{{MEDIA}}}GetProfiles"): """
-          <trt:GetProfilesResponse><trt:Profiles token="main" fixed="true">
-            <tt:Name>HD</tt:Name>
-            <tt:VideoSourceConfiguration token="source-main">
-              <tt:SourceToken>video-main</tt:SourceToken>
-            </tt:VideoSourceConfiguration>
-            <tt:VideoEncoderConfiguration token="encoder-main">
-              <tt:Encoding>H264</tt:Encoding>
-              <tt:Resolution><tt:Width>1280</tt:Width><tt:Height>720</tt:Height></tt:Resolution>
-              <tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit></tt:RateControl>
-            </tt:VideoEncoderConfiguration>
-          </trt:Profiles></trt:GetProfilesResponse>""",
+        ("/onvif/media_service", f"{{{MEDIA}}}GetProfiles"):
+            f"<trt:GetProfilesResponse>{profiles}</trt:GetProfilesResponse>",
         ("/onvif/media_service", f"{{{MEDIA}}}GetStreamUri"): f"""
           <trt:GetStreamUriResponse><trt:MediaUri>
             <tt:Uri>rtsp://{HOST}:{rtsp_port}/onboarding</tt:Uri>
@@ -103,16 +110,21 @@ class CameraHandler(BaseHTTPRequestHandler):
         if method is None:
             return self.send_error(400)
         body = self.server.responses.get((self.path, method.tag))
-        if not body or (method.tag == f"{{{MEDIA}}}GetStreamUri"
-                        and method.findtext("{*}ProfileToken") != "main"):
+        if not body:
             return self.send_error(404)
+        if method.tag == f"{{{MEDIA}}}GetStreamUri":
+            token = method.findtext("{*}ProfileToken")
+            if self.server.multiple and token == "secondary":
+                body = body.replace("/onboarding</tt:Uri>", "/onboarding?view=2</tt:Uri>")
+            elif token != "main":
+                return self.send_error(404)
         response = f"""<s:Envelope xmlns:s="{SOAP}" xmlns:tds="{DEVICE}"
             xmlns:trt="{MEDIA}" xmlns:tt="http://www.onvif.org/ver10/schema">
             <s:Body>{body}</s:Body></s:Envelope>"""
         self.respond("application/soap+xml; charset=utf-8", response.encode())
 
 
-def serve(port, rtsp_port, silent):
+def serve(port, rtsp_port, silent, multiple=False):
     device_url = f"http://{HOST}:{port}/onvif/device_service"
     media_url = f"http://{HOST}:{port}/onvif/media_service"
     health = {"probes": 0, "replies": 0, "first_reply_ms": None}
@@ -121,7 +133,8 @@ def serve(port, rtsp_port, silent):
         discovery.bind((HOST, port))
         with ThreadingHTTPServer((HOST, port), CameraHandler) as http:
             http.health = health
-            http.responses = media_responses(device_url, media_url, rtsp_port)
+            http.multiple = multiple
+            http.responses = media_responses(device_url, media_url, rtsp_port, multiple)
             while True:
                 readable, _, _ = select.select([http, discovery], [], [])
                 if http in readable:
@@ -156,7 +169,8 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=25276)
     parser.add_argument("--rtsp-port", type=int, default=25275)
     parser.add_argument("--silent", action="store_true")
+    parser.add_argument("--multiple", action="store_true")
     args = parser.parse_args()
     if not (0 < args.port <= 65535 and 0 < args.rtsp_port <= 65535):
         parser.error("Ports must be between 1 and 65535")
-    serve(args.port, args.rtsp_port, args.silent)
+    serve(args.port, args.rtsp_port, args.silent, args.multiple)

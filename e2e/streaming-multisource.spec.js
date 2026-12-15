@@ -53,7 +53,7 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
               kind: "video",
               role: "main",
               view_id: "front",
-              origin: { type: "rtsp", rtsp_url: "rtsp://10.0.0.10/high" },
+              origin: { type: "rtsp", rtsp_url: "rtsp://127.0.0.1:1/high" },
               video: { width: 1920, height: 1080, fps: 20, codec: "H264" },
               ingest: { mode: "centralized", host_server_id: "local" },
             },
@@ -65,7 +65,7 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
               kind: "video",
               role: "sub",
               view_id: "front",
-              origin: { type: "rtsp", rtsp_url: "rtsp://10.0.0.10/low" },
+              origin: { type: "rtsp", rtsp_url: "rtsp://127.0.0.1:1/low" },
               video: { width: 640, height: 360, fps: 10, codec: "H264" },
               ingest: { mode: "direct", host_server_id: "local" },
             },
@@ -100,16 +100,16 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
     createdTransmissionId = createdTransmission.id;
     expect(createdTransmission?.camera_controls?.camera_source_id).toBe("sub");
 
-    await page.goto("/settings");
+    await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&section=overview`);
     await expect(page.getByText("Settings", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /^Cameras\b/ }).click();
-
-    await expect(page.getByText("Camera sources", { exact: true })).toBeVisible();
+    await page.getByTestId("camera-section-sources").click();
+    await expect(page.locator("#camera-settings-title")).toHaveText("Camera sources");
     await expect(page.getByRole("button", { name: new RegExp(`^${escapeRegExp(highName)}\\b`) })).toBeVisible();
     await page.getByRole("button", { name: new RegExp(`^${escapeRegExp(lowName)}\\b`) }).click();
-    const ingestSelect = page.locator("label", { hasText: "Camera input" }).locator("..").locator("select");
+    const ingestSelect = page.getByLabel("Camera input", { exact: true });
     await expect(ingestSelect).toHaveValue("direct");
-    await expect(page.getByText("Configured URL", { exact: true })).toBeVisible();
+    await page.getByText("Input details", { exact: true }).click();
+    await expect(page.getByText(/^Configured origin .*127\.0\.0\.1:1\/low/)).toBeVisible();
     await expect(page.getByText(/^Each consuming flow connects to this URL\./)).toBeVisible();
 
     await page.getByRole("button", { name: /^Streams\b/ }).click();
@@ -125,8 +125,8 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
     await expect(streamSourceSelect).toHaveValue("sub");
     await expect(streamSourceSelect.locator("option:checked")).toHaveText(new RegExp(`^${escapeRegExp(lowName)} .*640x360$`));
 
-    await page.getByRole("button", { name: "Create pipeline for this stream", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Create pipeline" });
+    await page.getByRole("button", { name: "Create flow for this stream", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Create flow" });
     await expect(dialog).toBeVisible();
     const wizardSourceSelect = dialog.locator("label", { hasText: "Camera source" }).locator("..").locator("select");
     await expect(wizardSourceSelect).toHaveValue("sub");
@@ -139,7 +139,7 @@ test("multi-source camera settings feed ingest, stream controls, and the stream 
     const wizardResponse = page.waitForResponse(
       (resp) => resp.url().includes("/api/streams/wizard/create-pipeline") && resp.request().method() === "POST",
     );
-    await dialog.getByRole("button", { name: "Create pipeline", exact: true }).click();
+    await dialog.getByRole("button", { name: "Create flow", exact: true }).click();
     const requestPayload = JSON.parse((await wizardRequest).postData() || "{}");
     expect(requestPayload.camera_id).toBe(cameraId);
     expect(requestPayload.camera_source_id).toBe("sub");

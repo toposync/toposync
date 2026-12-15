@@ -30,7 +30,7 @@ async function drop(page, name) {
 async function switchSpaces(page, returnToOrigin = false) {
   await selector(page).click();
   await otherSpace(page).click();
-  const other = page.getByRole("button", { name: "Composition: Other space", exact: true });
+  const other = page.getByRole("button", { name: "Space: Other space", exact: true });
   await expect(other).toBeVisible();
   if (returnToOrigin) {
     await other.click();

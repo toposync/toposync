@@ -54,7 +54,7 @@ async function openCameraEditor(page, locale = "en") {
 
 async function openWizard(page) {
   await openCameraEditor(page);
-  await page.getByRole("button", { name: /^(Map in composition|Continue mapping|View mapping)$/, exact: true }).click();
+  await page.getByRole("button", { name: /^(Calibrate camera|Continue mapping|View mapping)$/, exact: true }).click();
   const wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard).toBeVisible();
   await expect(wizard.locator(".cameraPanoramaViews")).toHaveCount(1);
@@ -99,7 +99,7 @@ async function reviewLegacyPanorama(page, request, evidencePrefix = "recovery") 
 
 const draftKey = `toposync.panorama-point.${cameraId}.${elementId}`;
 const panoramaPanel = wizard => wizard.getByRole("group", { name: /^Panorama: use arrow keys/ });
-const planPanel = wizard => wizard.getByRole("group", { name: /^Composition: use arrow keys/ });
+const planPanel = wizard => wizard.getByRole("group", { name: /^Floor plan: use arrow keys/ });
 const saveButton = wizard => wizard.getByRole("button", { name: "Confirm pair", exact: true });
 const pointNavigation = wizard => wizard.getByRole("navigation", { name: "Places", exact: true });
 const pointButton = (wizard, number, role = "fit") => pointNavigation(wizard).getByRole("button", { name: `Adjust place ${number}`, exact: true });
@@ -119,9 +119,9 @@ async function showMappingPanel(wizard, name) {
 }
 
 async function focusCamera(wizard) {
-  await showMappingPanel(wizard, "Composition");
+  await showMappingPanel(wizard, "Floor plan");
   await expect(planPanel(wizard)).toBeVisible();
-  const whole = wizard.getByRole("button", { name: "Whole composition", exact: true });
+  const whole = wizard.getByRole("button", { name: "Whole floor plan", exact: true });
   if (await whole.isVisible()) await whole.click();
   const focus = wizard.getByRole("button", { name: "Focus camera", exact: true });
   if (await focus.isVisible()) {
@@ -140,7 +140,7 @@ async function focusCamera(wizard) {
     await page.mouse.move(bounds.x + bounds.width / 2 - 170, bounds.y + bounds.height / 2, { steps: 6 });
     await page.mouse.up();
   }
-  await expect(wizard.getByRole("button", { name: "Whole composition", exact: true })).toBeVisible();
+  await expect(wizard.getByRole("button", { name: "Whole floor plan", exact: true })).toBeVisible();
 }
 
 async function planPosition(wizard, world, rotation = 0) {
@@ -159,7 +159,7 @@ async function planPosition(wizard, world, rotation = 0) {
 }
 
 async function markPlan(wizard, world) {
-  await showMappingPanel(wizard, "Composition");
+  await showMappingPanel(wizard, "Floor plan");
   await planPanel(wizard).locator("canvas").click({ position: await planPosition(wizard, world) });
 }
 
@@ -251,8 +251,22 @@ for (const locale of ["en", "pt-BR"]) {
     }));
     await page.route(`**/api/cameras/cameras/${cameraId}/ptz/status?**`, route =>
       route.fulfill({ json: { camera_id: cameraId, status: { move_status: "idle", pan: 0, tilt: 0, zoom: 0 } } }));
-    await openCameraEditor(page, locale);
-    await page.getByRole("button", { name: english ? "Calibrate ground and metric geometry" : "Calibrar chão e geometria métrica" }).click();
+    await page.goto("/settings/pipelines");
+    const name = english ? "Pose at the entrance" : "Pose na entrada";
+    await page.locator("#pipeline-create-name").fill(name + " · " + new Date().toISOString().slice(11, 19));
+    await page.locator(".pipelinesCreate").getByRole("button", { name: english ? "Create" : "Criar" }).click();
+    await expect(page.getByRole("button", { name: english ? "Add node" : "Adicionar nó", exact: true })).toBeVisible();
+    await screenshot(page, "fluxos-editor-global-" + locale);
+    await page.getByRole("button", { name: english ? "Add node" : "Adicionar nó", exact: true }).click();
+    const recipe = page.getByRole("group", { name: english ? "Observe pose and gestures" : "Observar pose e gestos" });
+    const geometry = recipe.getByRole("button", { name: english ? "Metric geometry" : "Geometria métrica", exact: true });
+    await expect(geometry).toHaveCount(0);
+    await recipe.getByRole("checkbox", { name: english ? /Include and record body/ : /Incluir e registrar corpo/ }).check();
+    await expect(recipe.getByText(/Validação simulada/)).toBeVisible();
+    await expect(recipe.getByRole("combobox")).toHaveValue(elementId);
+    await expect(geometry).toBeEnabled();
+    await screenshot(page, "geometria-fluxo-" + locale);
+    await geometry.click();
     const image = page.getByRole("form", { name: english ? "Image coordinates" : "Coordenadas na imagem" });
     const map = page.getByRole("form", { name: english ? "Map coordinates" : "Coordenadas na planta" });
     const markButton = index => {
@@ -282,6 +296,10 @@ for (const locale of ["en", "pt-BR"]) {
     }
     await expect(page.getByText(english ? "Fit: 6/6 · Check: 2/2" : "6/6 ajuste · 2/2 conferência", { exact: true })).toBeVisible();
     await expect(page.getByRole("status").and(page.locator('[tabindex="-1"]'))).toBeFocused();
+    await screenshot(page, "geometria-oito-pares-" + locale);
+    await page.keyboard.press("Escape");
+    await expect(geometry).toBeFocused();
+    await expect(recipe.getByRole("checkbox", { name: english ? /Include and record body/ : /Incluir e registrar corpo/ })).toBeChecked();
   });
 }
 
@@ -317,8 +335,8 @@ for (const [input, width] of [["keyboard", 1280], ["touch", 390]]) {
       await activate(edit);
       const editor = page.getByRole("dialog", { name: "Edit: Câmera simulada", exact: true });
       await expect(editor).toBeVisible();
-      await expect(editor.getByRole("button", { name: "Calibrate ground and metric geometry", exact: true })).toBeVisible();
-      const calibrate = editor.getByRole("button", { name: "Map in composition", exact: true });
+      await expect(editor.getByRole("button", { name: /Calibrate ground|Metric geometry|Observe pose|Keep separate metric/ })).toHaveCount(0);
+      const calibrate = editor.getByRole("button", { name: "Calibrate camera", exact: true });
       const target = await calibrate.boundingBox();
       expect(target.height).toBeGreaterThanOrEqual(44);
       expect(await editor.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
@@ -337,6 +355,33 @@ for (const [input, width] of [["keyboard", 1280], ["touch", 390]]) {
     });
   });
 }
+
+test("camera calibration awaits a persisted element and recovers from a save error", async ({ page }) => {
+  await openCameraEditor(page);
+  const editor = page.getByRole("dialog", { name: "Edit: Câmera simulada", exact: true });
+  const camera = page.locator("#camera-element-camera");
+  const calibrate = editor.getByRole("button", { name: "Calibrate camera", exact: true });
+  await expect(camera).toHaveValue(cameraId);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let failed = false;
+  await page.route("**/api/composition", async route => {
+    if (route.request().method() !== "PUT" || failed) return route.continue();
+    await pending;
+    failed = true;
+    await route.fulfill({ status: 503, json: { detail: "synthetic" } });
+  });
+  const saving = page.waitForRequest(request => request.url().endsWith("/api/composition") && request.method() === "PUT");
+  await camera.selectOption("");
+  await camera.selectOption(cameraId);
+  await saving;
+  await expect(calibrate).toBeDisabled();
+  await expect(editor.getByText("Saving…", { exact: true })).toBeVisible();
+  release();
+  await editor.getByRole("button", { name: /Draft could not be saved/ }).click();
+  await calibrate.click();
+  await expect(page.getByTestId("camera-panorama-mapping").getByRole("img", { name: "Captured camera panorama" })).toBeVisible();
+});
 
 test("panorama mapping keeps paired image markers aligned across responsive layouts", async ({ page, request }) => {
   const known = await fixture(request);
@@ -610,7 +655,7 @@ test("bidirectional provisional previews follow independent locations without sa
   }
   await screenshot(page, "preview-01-provisional-1440-day");
   for (const rotation of [90, 180, 270, 0]) {
-    await wizard.getByRole("button", { name: "Rotate composition by 90 degrees", exact: true }).click();
+    await wizard.getByRole("button", { name: "Rotate floor plan by 90 degrees", exact: true }).click();
     // Rotation redraws the canvas asynchronously; locate the reference again after each redraw.
     await expect.poll(async () => {
       await hoverFloorReference(known.points[6].world, rotation);
@@ -757,7 +802,7 @@ test("revision conflict reload preserves the rejected draft separately from the 
 test("a saved source panorama starts a point pair without capture or optical inputs", async ({ page, request }) => {
   const known = await fixture(request);
   await openCameraEditor(page);
-  await page.getByRole("button", { name: /^(Map in composition|Continue mapping|View mapping)$/, exact: true }).click();
+  await page.getByRole("button", { name: /^(Calibrate camera|Continue mapping|View mapping)$/, exact: true }).click();
   const wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard.getByRole("button", { name: "Use saved panorama", exact: true })).toHaveCount(0);
   await wizard.getByRole("button", {name: "Add point", exact: true}).click();
@@ -861,7 +906,13 @@ test("an old unfinished preparation uses the available source panorama", async (
 test("missing panorama links to camera preparation and returns to the same composition editor", async ({ page, request }) => {
   let published = false;
   const captureRequests = [];
-  page.on("request", request => { if (request.method() === "POST" && request.url().includes("/sources/")) captureRequests.push(request.url()); });
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    // Checking motion capabilities in the panorama detail does not acquire an image.
+    if (request.method() === "POST" && path.includes("/sources/") && !path.endsWith("/panorama/prepare")) {
+      captureRequests.push(request.url());
+    }
+  });
   await page.route(`**${panoramaPath}?*`, async route => {
     const response = await route.fetch();
     const context = await response.json();
@@ -875,7 +926,7 @@ test("missing panorama links to camera preparation and returns to the same compo
     await route.fulfill({ response, json: state });
   });
   await openCameraEditor(page);
-  await page.getByRole("button", { name: /^(Map in composition|Continue mapping|View mapping)$/, exact: true }).click();
+  await page.getByRole("button", { name: /^(Calibrate camera|Continue mapping|View mapping)$/, exact: true }).click();
   const wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard.getByTestId("camera-source-panorama")).toHaveCount(0);
   await expect(wizard.getByRole("button", { name: "Generate panorama", exact: true })).toHaveCount(0);
@@ -888,16 +939,16 @@ test("missing panorama links to camera preparation and returns to the same compo
   // The absent state is injected; preparation below uses the real saved
   // synthetic artifact and the configuration endpoint, without acquiring images.
   await page.reload();
-  await page.getByRole("button", { name: "Edit useful area and points", exact: true }).click();
+  await page.getByRole("button", { name: "Camera points and positions", exact: true }).click();
   const savedSelection = page.waitForResponse(response => response.url().endsWith("/sources/synthetic-wide/panorama/points/apply") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Apply configuration", exact: true }).click();
   expect((await savedSelection).ok()).toBeTruthy();
   await page.getByRole("button", { name: "Close editor", exact: true }).first().click();
-  await page.getByRole("button", { name: "Return to composition", exact: true }).click();
+  await page.getByRole("button", { name: "Return to space", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit: Câmera simulada", exact: true });
   await expect(editor).toBeVisible();
-  await expect(editor.getByRole("button", { name: "Calibrate ground and metric geometry", exact: true })).toBeVisible();
-  await editor.getByRole("button", { name: "Map in composition", exact: true }).click();
+  await expect(editor.getByRole("button", { name: /Calibrate ground|Metric geometry|Observe pose|Keep separate metric/ })).toHaveCount(0);
+  await editor.getByRole("button", { name: "Calibrate camera", exact: true }).click();
   await expect(wizard.getByRole("img", { name: "Captured camera panorama", exact: true })).toBeVisible();
   expect(captureRequests.map(url => new URL(url).pathname)).toEqual([
     `/api/cameras/cameras/${cameraId}/sources/synthetic-wide/panorama/points/apply`,
@@ -941,7 +992,7 @@ test("incompatible panorama offers a camera shortcut without embedding preparati
   const writes = [];
   page.on("request", request => { if (request.method() === "POST" && request.url().includes("/panorama")) writes.push(request.url()); });
   await openCameraEditor(page);
-  await page.getByRole("button", { name: /^(Map in composition|Continue mapping|View mapping)$/, exact: true }).click();
+  await page.getByRole("button", { name: /^(Calibrate camera|Continue mapping|View mapping)$/, exact: true }).click();
   const wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard.getByTestId("camera-source-panorama")).toHaveCount(0);
   await expect(wizard.getByText("The saved panorama needs a compatibility review before it can be mapped. Its image and existing points are preserved.", { exact: true })).toBeVisible();
@@ -972,7 +1023,7 @@ test("panorama request and image helpers retain the Home Assistant ingress prefi
 test("i18n preserves point drafts and localizes errors, help and pair progress", async ({ page, request }) => {
   const known = await fixture(request);
   await openCameraEditor(page);
-  await page.getByRole("button", { name: /^(Map in composition|Continue mapping|View mapping)$/, exact: true }).click();
+  await page.getByRole("button", { name: /^(Calibrate camera|Continue mapping|View mapping)$/, exact: true }).click();
   let wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard.getByRole("button", { name: "Use saved panorama", exact: true })).toHaveCount(0);
   await focusCamera(wizard);
@@ -983,12 +1034,12 @@ test("i18n preserves point drafts and localizes errors, help and pair progress",
   await page.reload();
   await page.getByRole("button", { name: "Editar", exact: true }).click();
   await page.getByText("Câmera simulada", { exact: true }).dblclick();
-  await page.getByRole("button", { name: /^(Mapear na composição|Continuar mapeamento|Ver mapeamento)$/, exact: true }).click();
+  await page.getByRole("button", { name: /^(Calibrar câmera|Continuar mapeamento|Ver mapeamento)$/, exact: true }).click();
   wizard = page.getByTestId("camera-panorama-mapping");
   await expect(wizard.getByRole("navigation", { name: "Pontos", exact: true })).toBeVisible();
   await expect(wizard.locator("xpath=ancestor::*[@role='dialog']").getByRole("button", { name: "Fechar", exact: true })).toBeVisible();
   await expect(wizard.getByRole("group", { name: /^Panorâmica: use as setas/ })).toBeVisible();
-  await expect(wizard.getByRole("group", { name: /^Composição: use as setas/ })).toBeVisible();
+  await expect(wizard.getByRole("group", { name: /^Planta: use as setas/ })).toBeVisible();
   await expect(wizard.getByRole("button", { name: "Confirmar par", exact: true })).toBeEnabled();
   expect((await browserDraft(page)).drafts[0]).toEqual(pending);
 
@@ -1083,6 +1134,7 @@ for (const view of ["360 View 2D", "360 View 3D"]) {
     await screenshot(page, `area-${view.endsWith("2D") ? "2d" : "3d"}-before`);
     await openCameraEditor(page);
     const editor = page.getByRole("dialog", { name: "Edit: Câmera simulada", exact: true });
+    await editor.locator("summary").filter({ hasText: "360 area crop" }).click();
     const area = editor.getByRole("combobox", { name: "360 area crop", exact: true });
     await expect(area).toBeEnabled();
     await area.click();
@@ -1095,6 +1147,7 @@ for (const view of ["360 View 2D", "360 View 3D"]) {
     expect(clipped).toBeGreaterThan(before * .1);
     await screenshot(page, `area-${view.endsWith("2D") ? "2d" : "3d"}-clipped`);
     await openCameraEditor(page);
+    await editor.locator("summary").filter({ hasText: "360 area crop" }).click();
     await expect(editor.getByText("Recorte de teste", { exact: true })).toBeVisible();
     await area.focus();
     await area.press("Backspace");
@@ -1154,6 +1207,25 @@ test("image loading and failure explain recovery without losing the saved pairs"
   expect((await fixture(request)).commands).toHaveLength(0);
 });
 
+test("a removed source asks for a new choice before resuming calibration", async ({ page, request }) => {
+  await openCameraEditor(page);
+  const key = `toposync.panorama-source.${cameraId}.${elementId}`;
+  await page.evaluate(key => sessionStorage.setItem(key, "removed-source"), key);
+  await page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
+  const wizard = page.getByTestId("camera-panorama-mapping");
+  await expect(wizard.getByText("The previous source is no longer available. Choose a source to continue.")).toBeVisible();
+  await expect(wizard.getByRole("combobox")).toHaveValue("");
+  await expect(wizard.getByRole("button", { name: "Continue mapping", exact: true })).toHaveCount(0);
+  expect(await currentJob(request)).toBeNull();
+  await screenshot(page, "M11-fonte-indisponivel");
+  await wizard.getByRole("combobox").selectOption("synthetic-wide");
+  await wizard.getByRole("button", { name: "Continue mapping", exact: true }).click();
+  await expect(wizard.getByRole("img", { name: "Captured camera panorama", exact: true })).toBeVisible();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBe("synthetic-wide");
+  expect((await currentJob(request)).source_id).toBe("synthetic-wide");
+  expect((await fixture(request)).commands).toHaveLength(0);
+});
+
 test("camera preparation returns to the selected source even when another source has a panorama", async ({ page, request }) => {
   let returned = false;
   await page.route(`**${panoramaPath}?*`, async route => {
@@ -1163,18 +1235,40 @@ test("camera preparation returns to the selected source even when another source
     await route.fulfill({ response, json: context });
   });
   await openCameraEditor(page);
-  await page.getByRole("button", { name: "Map in composition", exact: true }).click();
+  await page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
   const wizard = page.getByTestId("camera-panorama-mapping");
   await wizard.getByRole("combobox").selectOption("synthetic-detail");
   await wizard.getByRole("button", { name: "Prepare panorama in camera settings", exact: true }).click();
   await expect(page).toHaveURL(/source_id=synthetic-detail/);
   returned = true;
-  await page.getByRole("button", { name: "Return to composition", exact: true }).click();
-  await page.getByRole("button", { name: "Map in composition", exact: true }).click();
+  await page.getByRole("button", { name: "Return to space", exact: true }).click();
+  await page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
   await expect(wizard.getByRole("combobox")).toHaveValue("synthetic-detail");
   await expect(wizard.getByRole("button", { name: "Prepare panorama in camera settings", exact: true })).toBeVisible();
   await expect(wizard.locator(".cameraPanoramaViews")).toHaveCount(0);
   expect(await currentJob(request)).toBeNull();
+  expect((await fixture(request)).commands).toHaveLength(0);
+});
+
+test("changing the source in camera settings returns to calibration with that source", async ({ page, request }) => {
+  await page.route(`**${panoramaPath}?*`, async route => {
+    const response = await route.fetch();
+    const context = await response.json();
+    context.sources.forEach(source => { source.panorama = null; });
+    await route.fulfill({ response, json: context });
+  });
+  await openCameraEditor(page);
+  await page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
+  const wizard = page.getByTestId("camera-panorama-mapping");
+  await wizard.getByRole("combobox").selectOption("synthetic-detail");
+  await wizard.getByRole("button", { name: "Prepare panorama in camera settings", exact: true }).click();
+  const source = page.getByTestId("camera-panorama-source");
+  await expect(source).toHaveValue("synthetic-detail");
+  await page.unroute(`**${panoramaPath}?*`);
+  await source.selectOption("synthetic-wide");
+  await page.getByRole("button", { name: "Continue mapping", exact: true }).click();
+  await expect(wizard.getByRole("img", { name: "Captured camera panorama", exact: true })).toBeVisible();
+  expect((await currentJob(request)).source_id).toBe("synthetic-wide");
   expect((await fixture(request)).commands).toHaveLength(0);
 });
 
@@ -1197,7 +1291,7 @@ for (const [status, message] of [
     const writes = [];
     page.on("request", request => { if (["POST", "PUT", "PATCH"].includes(request.method()) && request.url().includes("/panorama")) writes.push(request.url()); });
     await openCameraEditor(page);
-    await page.getByRole("button", { name: "Map in composition", exact: true }).click();
+    await page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
     const wizard = page.getByTestId("camera-panorama-mapping");
     await expect(wizard.getByRole("status").filter({ hasText: message })).toBeVisible();
     await expect(wizard.getByRole("button", { name: "Prepare panorama in camera settings", exact: true })).toBeEnabled();
@@ -1220,7 +1314,7 @@ test("mapping images, point saves, camera shortcut and return execute through an
   await page.goto(`${prefix}/`);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByText("Câmera simulada", { exact: true }).dblclick();
-  await page.getByRole("button", { name: "Map in composition", exact: true }).click();
+  await page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
   const wizard = page.getByTestId("camera-panorama-mapping");
   const image = wizard.getByRole("img", { name: "Captured camera panorama", exact: true });
   await expect(image).toHaveJSProperty("naturalWidth", 1024);
@@ -1242,7 +1336,7 @@ test("mapping images, point saves, camera shortcut and return execute through an
   await wizard.getByRole("button", { name: "Prepare this source’s panorama", exact: true }).click();
   expect(new URL(page.url()).pathname).toBe(`${prefix}/settings`);
   await expect(page.getByTestId("camera-source-panorama")).toBeVisible();
-  await page.getByRole("button", { name: "Return to composition", exact: true }).click();
+  await page.getByRole("button", { name: "Return to space", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Edit: Câmera simulada", exact: true })).toBeVisible();
   expect(new URL(page.url()).pathname).toBe(`${prefix}/`);
   expect((await fixture(request)).commands).toHaveLength(0);
@@ -1284,23 +1378,23 @@ test.describe("Touch mapping", () => {
     const seeded = await seedPoints(request, pairs);
     const wizard = await openWizard(page);
     if (await wizard.getByRole("button", {name: "Finish adjustment", exact: true}).isVisible()) await wizard.getByRole("button", {name: "Finish adjustment", exact: true}).tap();
-    await wizard.getByRole("button", {name:"Composition", exact:true}).tap();
+    await wizard.getByRole("button", {name:"Floor plan", exact:true}).tap();
     await focusCamera(wizard);
     const image = wizard.locator(".cameraPanoramaImageContent");
     const canvas = planPanel(wizard).locator("canvas");
     await wizard.getByRole("button", {name:"Panorama", exact:true}).tap();
     await image.tap({ position: await imagePosition(wizard, known.points[6].panorama) });
-    await wizard.getByRole("button", {name:"Composition", exact:true}).tap();
+    await wizard.getByRole("button", {name:"Floor plan", exact:true}).tap();
     await expect(canvas).toHaveAttribute("data-panorama-ghost-world", /./);
     await canvas.tap({ position: await planPosition(wizard, known.points[6].world) });
     await expect(wizard.getByTestId("plan-probe")).toBeVisible();
     await wizard.getByRole("button", {name:"Panorama", exact:true}).tap();
     await expect(wizard.getByTestId("panorama-ghost")).toBeVisible();
-    await wizard.getByRole("button", {name:"Composition", exact:true}).tap();
+    await wizard.getByRole("button", {name:"Floor plan", exact:true}).tap();
     await planPanel(wizard).press("ArrowRight");
     await wizard.getByRole("button", {name:"Panorama", exact:true}).tap();
     await expect(wizard.getByTestId("panorama-ghost")).toBeVisible();
-    await wizard.getByRole("button", {name:"Composition", exact:true}).tap();
+    await wizard.getByRole("button", {name:"Floor plan", exact:true}).tap();
     await planPanel(wizard).press("Escape");
     await wizard.getByRole("button", {name:"Panorama", exact:true}).tap();
     await expect(wizard.getByTestId("panorama-ghost")).toHaveCount(0);
@@ -1318,10 +1412,10 @@ test.describe("Touch mapping", () => {
     if (await tools.getAttribute("aria-expanded") === "false") await tools.tap();
     await page.getByRole("button", { name: /^Câmera simulada/ }).tap();
     await page.getByRole("button", { name: "Editar Câmera simulada", exact: true }).tap();
-    await page.getByRole("button", { name: "Mapear na composição", exact: true }).tap();
+    await page.getByRole("button", { name: "Calibrar câmera", exact: true }).tap();
     const wizard = page.getByTestId("camera-panorama-mapping");
     const imagePanel = wizard.getByRole("group", { name: /^Panorâmica: use/ });
-    const worldPanel = wizard.getByRole("group", { name: /^Composição: use/ });
+    const worldPanel = wizard.getByRole("group", { name: /^Planta: use/ });
     const image = imagePanel.locator("img");
     const confirm = wizard.getByRole("button", { name: "Confirmar par", exact: true });
     const client = await page.context().newCDPSession(page);
@@ -1359,9 +1453,9 @@ test.describe("Touch mapping", () => {
     await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...touchA, x: touchA.x - 10 }, { ...touchB, x: touchB.x + 10 }] });
     await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     expect((await browserDraft(page))?.drafts).toEqual(untouched?.drafts);
-    await wizard.getByRole("button", {name:"Composição", exact:true}).tap();
+    await wizard.getByRole("button", {name:"Planta", exact:true}).tap();
     await worldPanel.scrollIntoViewIfNeeded();
-    await wizard.getByRole("button", { name: "Composição inteira", exact: true }).tap();
+    await wizard.getByRole("button", { name: "Planta inteira", exact: true }).tap();
     await wizard.getByRole("button", { name: "Focar câmera", exact: true }).tap();
     await worldPanel.scrollIntoViewIfNeeded();
     const canvas = worldPanel.locator("canvas");
@@ -1413,7 +1507,7 @@ test.describe("Touch mapping", () => {
       await expect(confirm).toBeDisabled();
       await confirm.scrollIntoViewIfNeeded();
       await fullyVisible(confirm);
-      await wizard.getByRole("button", {name:"Composição", exact:true}).tap();
+      await wizard.getByRole("button", {name:"Planta", exact:true}).tap();
       await worldPanel.scrollIntoViewIfNeeded();
       bounds = await canvas.boundingBox();
       const visiblePlan = await visibleBounds(worldPanel);
@@ -1465,12 +1559,12 @@ test.describe("Touch mapping", () => {
 
 test("incompatible navigation point catalog explains recovery and disabled controls do not animate", async ({ page, request }) => {
   await page.route(`**/sources/synthetic-wide/panorama/points?*`, route => route.fulfill({ status: 409, json: { detail: { code: "source_panorama_changed", message: "Changed" } } }));
-  await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&source_id=synthetic-wide`);
+  await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&source_id=synthetic-wide&section=panorama`);
   const section = page.getByTestId("panorama-point-catalog");
   await expect(section).toBeVisible();
   await expect(section).toContainText("not compatible with the current source");
   await expect(section).not.toContainText("Wait for connection recovery");
-  const button = page.getByRole("button", { name: "Edit useful area and points", exact: true });
+  const button = page.getByRole("button", { name: "Camera points and positions", exact: true });
   await expect(button).toBeDisabled();
   await button.hover({ force: true });
   const before = await button.evaluate(element => {
@@ -1569,7 +1663,7 @@ test("composition rotation preserves marking coordinates and review preserves na
   const world = { x: 5.8, z: 1.2 };
   for (const rotation of [90, 180, 270, 0]) {
     const before = await browserDraft(page);
-    await wizard.getByRole("button", { name: "Rotate composition by 90 degrees", exact: true }).click();
+    await wizard.getByRole("button", { name: "Rotate floor plan by 90 degrees", exact: true }).click();
     expect((await browserDraft(page)).drafts).toEqual(before.drafts);
     await canvas.click({ position: await planPosition(wizard, world, rotation) });
     const marked = (await browserDraft(page)).drafts[0].world;
@@ -1609,7 +1703,7 @@ test("fourth unsaved pair starts ghosts, pinned probes survive navigation and in
   const requests = [];
   page.on("request", request => { if (/\/(preview|points)$/.test(new URL(request.url()).pathname)) requests.push(request.url()); });
   for (let turn = 0; turn < 4; turn++) {
-    await wizard.getByRole("button", { name: "Rotate composition by 90 degrees", exact: true }).click();
+    await wizard.getByRole("button", { name: "Rotate floor plan by 90 degrees", exact: true }).click();
     await expect(canvas).toHaveAttribute("data-panorama-ghost-world", pinned);
   }
   await wizard.getByRole("button", { name: "Enlarge image", exact: true }).click();
@@ -1723,7 +1817,7 @@ test("continuous mapping keeps both views stable and centres only a pinned targe
   await expect(wizard.locator('.cameraPanoramaView')).toHaveCount(2);
   await expect(wizard.getByRole('button', {name: 'Use this mapping', exact: true})).toBeEnabled();
   const centerImage = wizard.getByRole('button', {name: 'Center target in panorama', exact: true});
-  const centerPlan = wizard.getByRole('button', {name: 'Center target in composition', exact: true});
+  const centerPlan = wizard.getByRole('button', {name: 'Center target in floor plan', exact: true});
   await expect(centerImage).toBeDisabled();
   await expect(centerPlan).toBeDisabled();
   const image = wizard.locator('.cameraPanoramaImageContent');
@@ -1813,9 +1907,31 @@ test("two-digit place controls stay centred and responsive without decorative sa
 
 async function openSettingsMapping(page, request) {
   const composition = await (await request.get(`${backend}/api/composition`)).json();
-  await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}`);
-  return page.getByRole("button", { name: `Map camera in composition ${composition.name}`, exact: true });
+  await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&section=mapping`);
+  return page.getByRole("button", { name: `Calibrate camera in ${composition.name}`, exact: true });
 }
+
+test("saved reference leaves room for zoom controls and continues to mapping", async ({ page, request }) => {
+  await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&section=panorama`);
+  await expect(page.getByTestId("camera-panorama-source")).toHaveValue("synthetic-wide");
+  const image = page.locator(".sourcePanoramaImageLayout").first();
+  await expect(image.locator("img").first()).toBeVisible();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate(element => {
+      const toolbar = element.querySelector('[role="toolbar"]').getBoundingClientRect();
+      const viewport = element.querySelector(".sourcePanoramaPreviewViewport").getBoundingClientRect();
+      return viewport.top - toolbar.bottom;
+    })).toBeGreaterThanOrEqual(12);
+    await expect.poll(() => image.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    await screenshot(page, "panoramica-e-zoom-" + width);
+  }
+  await page.getByRole("button", { name: "Continue mapping", exact: true }).click();
+  await expect(page).toHaveURL(/section=mapping/);
+  await expect(page.getByRole("button", { name: /Calibrate camera in/ })).toBeVisible();
+  expect((await fixture(request)).commands).toEqual([]);
+});
 
 test("camera settings shortcut opens mapping once and preserves saved pairs without camera commands", async ({ page, request }) => {
   const known = await fixture(request);
@@ -1831,9 +1947,10 @@ test("camera settings shortcut opens mapping once and preserves saved pairs with
   await page.keyboard.press("Escape");
   await expect(wizard).toHaveCount(0);
   const editor = page.getByRole("dialog", { name: "Edit: Câmera simulada", exact: true });
-  await editor.getByRole("button", { name: /^(Map in composition|Continue mapping|View mapping)$/ }).click();
+  await editor.getByRole("button", { name: /^(Calibrate camera|Continue mapping|View mapping)$/ }).click();
   await expect(wizard).toBeVisible();
   await expect(wizard.locator(".cameraPanoramaPair")).toHaveCount(1);
+  await screenshot(page, "M08-rascunho-reaberto");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(editor).toHaveCount(0);
@@ -1853,7 +1970,7 @@ test("camera settings mapping requires an explicit element choice when the camer
   expect((await request.put(`${backend}/api/composition`, { data: composition })).ok()).toBeTruthy();
   const mapping = await openSettingsMapping(page, request);
   await expect(mapping).toBeDisabled();
-  await page.getByRole("combobox", { name: `Camera element in composition ${composition.name}`, exact: true }).selectOption(second.id);
+  await page.getByRole("combobox", { name: `Camera element in space ${composition.name}`, exact: true }).selectOption(second.id);
   await expect(mapping).toBeEnabled();
   await mapping.click();
   await expect(page.getByRole("dialog", { name: `Edit: ${second.name}`, exact: true })).toBeVisible();
@@ -1863,18 +1980,21 @@ test("camera settings mapping requires an explicit element choice when the camer
 
 test("camera settings mapping cancellation keeps the draft and ordinary editor navigation", async ({ page, request }) => {
   const composition = await (await request.get(`${backend}/api/composition`)).json();
-  const mapping = await openSettingsMapping(page, request);
-  const name = page.getByTestId("camera-device-settings").locator("input.input").first();
+  await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&section=general`);
+  const name = page.locator("#camera-name");
   await name.fill("Unsaved synthetic camera");
-  await mapping.click();
+  const discard = page.getByRole("button", { name: "Discard changes", exact: true });
+  await discard.click();
   const confirmation = page.locator(".settingsConfirmPanel");
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(name).toHaveValue("Unsaved synthetic camera");
   await expect(page.getByTestId("camera-panorama-mapping")).toHaveCount(0);
-  await page.getByRole("button", { name: `Open composition editor for ${composition.name}`, exact: true }).click();
-  await expect(confirmation).toBeVisible();
+  await discard.click();
   await confirmation.locator(".dangerButton").click();
+  await page.getByTestId("camera-back").click();
+  await page.getByTestId("camera-section-mapping").click();
+  await page.getByRole("button", { name: `Open space editor for ${composition.name}`, exact: true }).click();
   await expect(page).not.toHaveURL(/settings/);
   await expect(page.getByTestId("camera-panorama-mapping")).toHaveCount(0);
   expect((await fixture(request)).commands).toEqual([]);
@@ -1893,8 +2013,8 @@ test("camera settings mapping activates the target composition before opening it
     other.elements = [second];
     expect((await request.put(`${backend}/api/composition`, { data: other })).ok()).toBeTruthy();
     expect((await request.post(`${backend}/api/compositions/${original.id}/activate`)).ok()).toBeTruthy();
-    await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}`);
-    await page.getByRole("button", { name: `Map camera in composition ${other.name}`, exact: true }).click();
+    await page.goto(`/settings?panel=com.toposync.cameras&camera_id=${cameraId}&section=mapping`);
+    await page.getByRole("button", { name: `Calibrate camera in ${other.name}`, exact: true }).click();
     await expect(page.getByRole("dialog", { name: `Edit: ${second.name}`, exact: true })).toBeVisible();
     await expect(page.getByTestId("camera-panorama-mapping")).toBeVisible();
     expect((await (await request.get(`${backend}/api/composition`)).json()).id).toBe(other.id);

@@ -9,17 +9,30 @@ Câmeras, use `node scripts/build-extension-ui.mjs cameras`.
 npx playwright test --config playwright.onboarding.config.js
 ```
 
-O roteiro cria a conta local, marca uma área na planta, procura a câmera na rede,
-escolhe a sugestão, consulta os vídeos oferecidos pelo aparelho,
-confere a imagem ao vivo e posiciona a câmera. Em seguida, salva a referência,
-associa quatro pontos no chão, configura o Automático e escolhe guardar imagens.
-O destino é **Mostrar nas notificações do Toposync** (`notice=in_app`). A prova
-completa exige abrir o aviso da atividade com uma imagem legível e encontrar a
-mesma ocorrência depois de recarregar a página, mantendo o filtro de prioridade.
-O teste compara os bytes da foto guardada. No perfil virtual, pausa a atividade,
-sai da conta e volta a entrar, consulta a foto na nova sessão e retoma a atividade
-original. O cenário de entrada e saída em posições controladas fica em
-`tests/test_automatic_area_notice.py`.
+O roteiro cria uma conta local, dá nome ao primeiro espaço e desenha um
+ambiente. Confere a persistência de quatro paredes e uma área. A ferramenta
+Câmera abre o cadastro. A descoberta ONVIF consulta uma câmera virtual e a
+transmissão padrão precisa entregar quadros decodificados no navegador.
+
+Em seguida, o teste percorre os cinco itens da ficha, posiciona a câmera,
+salva uma foto de referência, associa quatro pares de pontos e confirma o mapa.
+Cria **Pessoas e pets por proximidade** desativado, revisa a receita e ativa o
+fluxo. Exige processamento observado para a mesma câmera e fonte, abre o aviso
+no histórico do fluxo, compara os bytes da foto após recarregar e pausa o fluxo.
+A publicação de vídeo implícita fica fora da contagem de fluxos do usuário.
+
+| Caminho | Variáveis antes do comando |
+| --- | --- |
+| Percurso principal com mapa e receita recomendada | Sem variáveis extras |
+| Dois espaços e dois perfis virtuais, com uma fonte sem mapa compatível | `TOPOSYNC_ONBOARDING_MULTIPLE=1` |
+| Detecção simples por endereço de vídeo, sem posicionar ou calibrar | `TOPOSYNC_ONBOARDING_RECIPE=people_simple TOPOSYNC_ONBOARDING_DISCOVERY=manual` |
+| Descoberta sem resposta, câmera direta e foto | `TOPOSYNC_ONBOARDING_DISCOVERY=empty TOPOSYNC_ONBOARDING_STREAMING=disabled` |
+| Repetir a conferência da foto após reiniciar e entrar de novo | `TOPOSYNC_ONBOARDING_RESTART=1` |
+
+Para reproduzir a jornada guiada de versões antigas que ainda oferecem
+o Automático, use `TOPOSYNC_ONBOARDING_LEGACY=1` com a versão correspondente.
+Esse modo mantém os testes antigos da atividade, das ocorrências e da bandeja
+do Desktop. Ele não habilita o Automático na instalação atual.
 
 ## Ler uma rodada e repetir
 
@@ -27,12 +40,20 @@ O terminal imprime o caminho da galeria. A galeria `index.html`, as capturas da
 janela inteira e o resultado estruturado `resultado.json` ficam em
 `~/.codex/task-artifacts/toposync/onboarding-primeira-notificacao/<execucao>/`.
 Confira `status`, `stage`, `reason` quando houver, `locale`, `viewport` e `detectorSource`.
-Uma rodada **bloqueada** no consentimento mede o acesso à preparação do
-detector e a opção de salvar para depois. Só o diagnóstico explícito `clean`
-pode terminar nesse ponto sem erro do Playwright. Só conte como prova completa
-uma rodada concluída com identificadores da atividade, da ocorrência, da
-notificação e da imagem. O diagnóstico limitado à referência também pode terminar
-como concluído.
+Em `journey: spaces`, a prova completa precisa de `pipeline`, `execution` com
+estado `observed`, `notificationId`, `photoHash` e a tela `F12` com o fluxo
+pausado. O percurso espacial também exige `panoramaResult.imagesVerified` e
+a confirmação do mapa em `M10`. Uma rodada limitada à referência pode concluir
+sem fluxo. Um ensaio explícito `clean` pode terminar **bloqueado** por falta
+de detector, mesmo quando o teste de consentimento foi aprovado.
+
+As telas com prefixos `E`, `C`, `P`, `M` e `F` registram espaço, câmera,
+panorâmica, mapeamento e fluxos. Cada entrada de `frames` traz ação,
+resultado, arquivo e tempo. `milestonesMs` mede os marcos desde o início do teste.
+`interactions` soma pressões do ponteiro e Enter, retornos, acessos a links de
+ajuda e erros JavaScript. `createShift` e `scanShift` medem o deslocamento
+em pixels durante o envio e a busca. A rodada automatizada inclui o tempo de
+captura das telas e não mede o tempo de aprendizado de uma pessoa.
 
 Cada invocação cria um diretório privado, dados novos, servidores próprios e
 um contexto de navegador vazio. A rodada usa autenticação real. Para repetir,
@@ -85,7 +106,7 @@ do sistema. A câmera simulada fornece um perfil de vídeo do servidor RTSP da r
 | `TOPOSYNC_ONBOARDING_DISCOVERY=manual` | A rodada entra diretamente pelo endereço, sem descoberta de aparelhos. Com um perfil ONVIF, ainda consulta os vídeos no aparelho configurado. |
 | Perfil físico ONVIF em `auto` | Buscar na rede real, escolher um único aparelho compatível com o endereço previamente conferido e validar o preenchimento automático antes de usar as credenciais. Se o aparelho faltar ou a lista for ambígua, interromper a rodada. Um perfil com apenas RTSP segue pelo endereço do vídeo. |
 
-Use as capturas `05a1`, `05a2` e `05a3` para conferir a espera, o resultado e a
+Use as capturas `C03`, `C04` e `C05` para conferir a espera, o resultado e a
 escolha, quando aplicáveis. Somente a escolha explícita abre o cadastro.
 Confira o bloco `discovery` em `resultado.json`. No ensaio virtual com resposta
 tardia, espere a primeira resposta perto de 3,2 segundos e o término perto
@@ -124,7 +145,9 @@ as duas pastas no lugar. Escolha a etapa na lista ou use as setas do teclado.
 Em comparações bilíngues, cada coluna identifica o idioma da respectiva rodada.
 Os controles usam o idioma da primeira pasta. O comparador considera as
 rodadas antigas sem `locale` como português do Brasil.
-Uma captura ausente em uma rodada deixa o lado correspondente identificado.
+Ao comparar o roteiro anterior com o de espaços, o comparador agrupa somente
+etapas equivalentes. Identifica as etapas novas, as retiradas e as que
+ficaram sem captura.
 Confira o perfil, o tamanho da janela e o detector antes de atribuir uma
 diferença ao produto. As primeiras galerias de diagnóstico não registravam
 todas essas condições.
@@ -162,8 +185,9 @@ verificada durante a jornada.
 
 Em `clean`, uma cópia privada da extensão e de seus manifestos impede que o
 resolvedor encontre os pesos ao lado do manifesto original. A rodada confirma
-a ausência (`missing`) e exige que o Automático informe a falta do modelo.
-O modo recusa um detector fornecido. Por padrão o teste cancela o pedido de consentimento e verifica que a atividade fica pausada. Para testar a preparação real, **somente com autorização para
+a ausência (`missing`) e exige que a receita informe a falta do modelo.
+O modo recusa um detector fornecido. Quando a preparação está disponível,
+o teste abre o consentimento, cancela e confirma que o fluxo ainda não pode ser criado. Para testar a preparação real, **somente com autorização para
 baixar e preparar o modelo neste computador**, execute uma rodada separada.
 
 ```sh
@@ -183,7 +207,11 @@ usar vídeo em loop, defina `TOPOSYNC_ONBOARDING_VIDEO` e configure os pares par
 esse vídeo em um perfil local chamado `virtual`. O detector e o armazenamento
 usam o servidor real da rodada.
 
-A imagem parada verifica o caminho até uma detecção. Para validar os limites
+O publicador local usa a mesma cena do início até a ativação. Em seguida,
+alterna a imagem com o quadro de espera para exercitar o filtro de movimento.
+No cenário com dois perfis, ambos reaproveitam a mesma cena com identificadores
+de fonte distintos. O registro é produzido pelo detector e pelo servidor.
+A simulação não comprova cobertura física. Para validar os limites
 da área, use vídeo autorizado com intervalos conhecidos de chão vazio, pessoa
 fora, passagem dentro, saída e nova entrada. Fixe a área e os pontos antes do
 ensaio. Confira se há detecção também fora da área antes de interpretar a
@@ -222,7 +250,7 @@ use `"scan": true` no perfil e defina `TOPOSYNC_ONBOARDING_WAIT_FOR_OPERATOR=1`
 com `TOPOSYNC_ONBOARDING_PANORAMA_ONLY=1`. A primeira opção faz o teste
 aguardar. A autorização não fica salva na configuração da câmera.
 
-1. Confira o vídeo em `07-video-ao-vivo.png`, o enquadramento de partida e as
+1. Confira o vídeo em `C10.png`, o enquadramento de partida e as
    posições salvas. Siga o [protocolo físico](../docs/panorama/protocolo-aceitacao-fisica.md).
 2. Se tudo estiver confirmado, escreva o nome exato do perfil, por exemplo
    `garagem`, no arquivo `confirmar-varredura-uma-vez` dentro do diretório novo
@@ -254,14 +282,10 @@ oferece configurar o aviso por área. O resultado esperado na galeria é
 **bloqueado**. Essa rodada não comprova movimento, retorno ou detecção.
 
 Mantenha o arquivo que contém credenciais fora do repositório. Na rodada
-completa, aguarde a mensagem do terminal de que o Automático espera uma
-passagem. A instrução na tela para entrar na área aparece quando o vídeo está
-disponível, mesmo que ainda não haja uma detecção. Passe pela área mapeada
-com os pés visíveis e permaneça alguns segundos à vista da câmera. Após dois minutos a orientação muda e a busca continua. A rodada
-física aguarda até dez minutos. Sem ocorrência, o resultado fica
-**inconclusivo** e o teste reprova. Um aviso gravado que não aparece na
-tela em até vinte segundos é uma falha de apresentação. Verifique se a passagem ocorreu,
-o enquadramento e a área antes de atribuir a causa ao detector.
+completa, aguarde a confirmação de execução do fluxo. Passe pela área mapeada
+com os pés visíveis e permaneça alguns segundos à vista da câmera. A rodada
+física aguarda até dez minutos. Verifique a passagem, o enquadramento e a
+área antes de atribuir a causa de uma falha ao detector.
 
 A rodada completa exige abrir a ocorrência com imagem na interface e reabrir
 o mesmo aviso após recarregar o navegador. Os tempos da galeria incluem a
@@ -283,8 +307,8 @@ TOPOSYNC_ONBOARDING_MODEL=ready npx playwright test --config playwright.onboardi
 ```
 
 A opção de reinício encerra o servidor da rodada e inicia outro com a mesma
-pasta. Após entrar novamente, o teste confirma a atividade, a ocorrência,
-o identificador e os bytes da foto, registra as telas 23 e 24 e pausa a atividade.
+pasta. Após entrar novamente, o teste reabre a foto no histórico do fluxo,
+confere o conteúdo da imagem e verifica a persistência da pausa.
 O reinício também pode ser usado com a câmera física direta. O teste de desenvolvimento usa arquivos
 locais do projeto. No pacote distribuído, `desktop/tests/activity_media.py`
 verifica a gravação, leitura após reabrir o catálogo e exclusão com o Python
@@ -316,7 +340,10 @@ com download autorizado. Sem essa opção, o teste verifica o adiamento. O
 processo do servidor é reiniciado pela rodada completa. A abertura do Desktop
 pelo atalho e o comportamento da bandeja precisam de validação nativa separada.
 
-### Primeiro aviso tardio no Desktop
+### Primeiro aviso tardio no Desktop legado
+
+As provas de aviso nativo e espera abaixo pertencem à jornada do Desktop
+anterior. Selecione `TOPOSYNC_ONBOARDING_LEGACY=1` para executá-las.
 
 Para o cenário virtual com espera, aponte `TOPOSYNC_ONBOARDING_MEDIAMTX`
 para o executável local do servidor de teste e `FFMPEG_EXE` para o publicador.

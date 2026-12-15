@@ -48,7 +48,7 @@ test("a failed draft save prevents positioning a different composition until the
   await editAndDraw(page);
   await expect.poll(() => fixture.writes.length).toBe(1);
   await selector(page).click();
-  const dialog = page.getByRole("dialog", { name: "Compositions" });
+  const dialog = page.getByRole("dialog", { name: "Spaces" });
   const position = dialog.getByRole("button", { name: "Position on map: Other space" });
   await position.click();
   held.resolve();
@@ -71,7 +71,7 @@ test("positioning from the main screen opens only the space confirmed after a fa
   const fixture = await mapFixture(page);
   await page.goto("/");
   await selector(page).click();
-  const selectorDialog = page.getByRole("dialog", { name: "Compositions" });
+  const selectorDialog = page.getByRole("dialog", { name: "Spaces" });
   const position = selectorDialog.getByRole("button", { name: "Position on map: Other space" });
   const activeReads = [];
   fixture.read = (route, current) => {
@@ -81,7 +81,7 @@ test("positioning from the main screen opens only the space confirmed after a fa
   await page.route(`**/api/compositions/${fixture.other.id}/activate`, route =>
     route.fulfill({ status: 500, json: { detail: "internal activation error" } }), { times: 1 });
   await position.click();
-  await expect(selectorDialog.getByRole("alert")).toHaveText("Could not open this composition. Try again.");
+  await expect(selectorDialog.getByRole("alert")).toHaveText("Could not open this space. Try again.");
   expect(activeReads).toEqual([fixture.composition.id]);
   expect(fixture.actions).toEqual([]);
   await expect(page.getByRole("dialog", { name: "Position on map" })).toHaveCount(0);
@@ -120,7 +120,7 @@ test("position changes wait for the previous save and a conflict retains the man
   } finally {
     held.resolve();
   }
-  await expect(dialog.getByRole("alert")).toContainText("composition changed elsewhere");
+  await expect(dialog.getByRole("alert")).toContainText("space changed elsewhere");
   await expect(dialog.getByLabel("Latitude", { exact: true })).toHaveValue("-27.5");
   fixture.conflict = false;
   await dialog.getByRole("button", { name: "Save position", exact: true }).click();
@@ -165,7 +165,7 @@ test("a metadata response cannot acknowledge an extension edit completed while t
   await expect(selector(page)).toBeVisible();
   await page.locator('button[aria-label="Edit"]').click();
   await page.getByRole("button", { name: "Pending operation", exact: true }).click();
-  await page.getByLabel("Composition drawing area", { exact: true }).click();
+  await page.getByLabel("Space drawing area", { exact: true }).click();
   const held = deferred();
   fixture.holdPatch = held.promise;
   const dialog = await editPosition(page);

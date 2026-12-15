@@ -58,7 +58,7 @@ async function openPackage(page, { prefix = "", locale = "en" } = {}) {
     state, panel, file,
     review: panel.getByRole("button", { name: /Preview import|Visualizar importação/ }),
     apply: panel.getByRole("button", { name: /Apply reviewed import|Aplicar importação revisada/ }),
-    download: panel.getByRole("button", { name: /Download selected composition|Baixar composição selecionada/ }),
+    download: panel.getByRole("button", { name: /Download selected space|Baixar espaço selecionado/ }),
     error: panel.getByRole("alert"),
   };
 }
@@ -109,7 +109,7 @@ test("optional files allow a single import and a failed refresh only retries the
   await expect(error).toHaveCount(0);
   await expect(apply).toBeDisabled();
   state.index = { json: { active_composition_id: "current", compositions: [{ id: "studio", name: "New studio" }] } };
-  await panel.getByRole("button", { name: "Refresh composition list" }).click();
+  await panel.getByRole("button", { name: "Refresh space list" }).click();
   await expect(page.locator(".compositionSelectButton").filter({ hasText: "New studio" })).toBeVisible();
   expect(state.calls.import).toHaveLength(1);
 });
@@ -182,7 +182,7 @@ test("an unconfirmed response never reports success or permits a blind retry", a
     await expect(apply).toBeEnabled();
     state.responses.import = { json: result };
     await apply.click();
-    await expect(error).toContainText(/confirm.*composition list/i);
+    await expect(error).toContainText(/confirm.*space list/i);
     await expect(panel).not.toContainText("Imported.");
     await expect(apply).toBeDisabled();
   }

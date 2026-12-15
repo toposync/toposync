@@ -15,9 +15,16 @@ if (installed) {
   process.env.TOPOSYNC_ONBOARDING_RESTART = "1";
 }
 const camera = process.env.TOPOSYNC_ONBOARDING_CAMERA || "virtual";
+const legacy = process.env.TOPOSYNC_ONBOARDING_LEGACY === "1";
+const recipe = process.env.TOPOSYNC_ONBOARDING_RECIPE || "presence_area";
+if (!["presence_area", "people_simple"].includes(recipe) || (legacy && recipe === "people_simple"))
+  throw new Error("Escolha presence_area ou people_simple para a jornada de espaços.");
 const locale = process.env.TOPOSYNC_ONBOARDING_LOCALE || "pt-BR";
 if (!["pt-BR", "en"].includes(locale)) throw new Error("Escolha pt-BR ou en para a jornada.");
 const discovery = process.env.TOPOSYNC_ONBOARDING_DISCOVERY || "auto";
+const multiple = process.env.TOPOSYNC_ONBOARDING_MULTIPLE === "1";
+if (multiple && (legacy || camera !== "virtual" || discovery !== "auto" || recipe !== "presence_area"))
+  throw new Error("O ensaio com dois espaços e duas fontes exige câmera virtual por descoberta e receita espacial.");
 if (!["auto", "manual", "empty"].includes(discovery) || (camera !== "virtual" && discovery === "empty")) {
   throw new Error("Escolha auto, manual ou empty. O cenário sem respostas exige a câmera virtual.");
 }
@@ -142,7 +149,8 @@ if (camera === "virtual") {
   const media = process.env.TOPOSYNC_ONBOARDING_MEDIAMTX;
   const fixture = media && installed
     ? quote(installed) + " -I -B e2e/onboarding_stream.py " + quote(media) + " " + cameraPort + " " + quote(runDirectory)
-    : null;
+    : !installed && !legacy && !video
+      ? quote(python) + " -B e2e/onboarding_stream.py bundled " + cameraPort + " " + quote(runDirectory) : null;
   servers.push({
     command: fixture || quote(python) + " " + cameraCommand + " --port " + cameraPort +
       " --strict-port --path onboarding --data-dir " + quote(path.join(runDirectory, "virtual-camera")),
@@ -153,7 +161,7 @@ if (camera === "virtual") {
 if (localDiscovery) {
   servers.push({
     command: quote(python) + " e2e/onboarding_onvif.py --port " + onvifPort +
-      " --rtsp-port " + cameraPort + (discovery === "empty" ? " --silent" : ""),
+      " --rtsp-port " + cameraPort + (discovery === "empty" ? " --silent" : "") + (multiple ? " --multiple" : ""),
     url: "http://127.0.0.1:" + onvifPort + "/health",
     env: {},
   });

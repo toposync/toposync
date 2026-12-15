@@ -33,7 +33,7 @@ test("measurement edits, undo and redo still save after composition hydration", 
     await page.setViewportSize({ width, height: 900 });
     await page.getByRole("button", { name: /^Tools and layers:/ }).focus();
     await page.keyboard.press("Shift+Tab");
-    await expect(page.getByLabel("Composition drawing area", { exact: true })).toBeFocused();
+    await expect(page.getByLabel("Space drawing area", { exact: true })).toBeFocused();
     expect(await canvas.evaluate(element => element.matches(":focus-visible"))).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(false);
     await page.screenshot({ path: testInfo.outputPath(`canvas-focus-${width}.png`), animations: "disabled" });
@@ -53,7 +53,7 @@ for (const action of ["activate", "create"]) {
     await expect.poll(() => fixture.writes.length).toBe(1);
     await selector(page).click();
     const dialog = page.getByRole("dialog");
-    const create = dialog.getByRole("button", { name: "Create composition", exact: true });
+    const create = dialog.getByRole("button", { name: "Create space", exact: true });
     const target = action === "activate" ? otherSpace(page) : create;
     if (action === "create") await dialog.locator(".compositionCreateRow input").fill("New space");
     await target.click();
@@ -68,7 +68,7 @@ for (const action of ["activate", "create"]) {
     await target.press("Enter");
     await expect(dialog).toHaveCount(0);
     const name = action === "activate" ? "Other space" : "New space";
-    await expect(page.getByRole("button", { name: "Composition: " + name, exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Space: " + name, exact: true })).toBeVisible();
     await page.waitForTimeout(650);
     expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
     expect(fixture.actions).toHaveLength(1);
@@ -126,10 +126,10 @@ for (const action of ["activate", "create"]) {
     fixture.afterOperation = route => route.abort();
     if (action === "create") {
       await page.locator(".compositionCreateRow input").fill("New space");
-      await page.getByRole("button", { name: "Create composition", exact: true }).click();
+      await page.getByRole("button", { name: "Create space", exact: true }).click();
     } else await otherSpace(page).click();
     const name = action === "create" ? "New space" : "Other space";
-    await expect(page.getByRole("button", { name: "Composition: " + name, exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Space: " + name, exact: true })).toBeVisible();
     await page.waitForTimeout(650);
     expect(fixture.actions).toHaveLength(1);
     expect(fixture.writes).toEqual([]);
@@ -142,7 +142,7 @@ test("a lost creation and unavailable confirmation survive a second attempt with
   await selector(page).click();
   const dialog = page.getByRole("dialog");
   await dialog.locator(".compositionCreateRow input").fill("Studio");
-  const create = dialog.getByRole("button", { name: "Create composition" });
+  const create = dialog.getByRole("button", { name: "Create space" });
   fixture.afterOperation = route => route.abort();
   fixture.read = route => route.abort();
   await create.click();
@@ -151,7 +151,7 @@ test("a lost creation and unavailable confirmation survive a second attempt with
   fixture.read = null;
   await create.press("Enter");
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Composition: Studio" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Space: Studio" })).toBeVisible();
   expect(fixture.actions).toEqual(["POST /api/compositions"]);
   expect(fixture.writes).toEqual([]);
 });
@@ -171,9 +171,9 @@ for (const operation of ["rename", "delete"]) {
     const dialog = page.getByRole("dialog");
     const active = dialog.locator(".compositionRow").filter({ has: page.locator(".isActive") });
     if (operation === "rename") {
-      await active.getByRole("button", { name: "Rename composition" }).click();
+      await active.getByRole("button", { name: "Rename space" }).click();
       await dialog.locator(".compositionRow input").fill("Studio");
-    } else await active.getByRole("button", { name: "Delete composition" }).click();
+    } else await active.getByRole("button", { name: "Delete space" }).click();
     const apply = dialog.getByRole("button", { name: operation === "rename" ? "Save name" : "Confirm delete" });
     await apply.click();
     held.resolve();
@@ -184,7 +184,7 @@ for (const operation of ["rename", "delete"]) {
     const name = operation === "rename" ? "Studio" : "Other space";
     await expect(dialog.locator(".compositionSelectButton.isActive")).toContainText(name);
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "Composition: " + name })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Space: " + name })).toBeVisible();
     await page.waitForTimeout(600);
     expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
     expect(fixture.actions).toEqual([(operation === "rename" ? "PATCH" : "DELETE") + " /api/compositions/" + fixture.composition.id]);
@@ -239,7 +239,7 @@ test("an incomplete activation response is checked against the server before ent
     return route.fulfill({ json: current });
   };
   await otherSpace(page).click();
-  await expect(page.getByRole("button", { name: "Composition: Other space" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Space: Other space" })).toBeVisible();
   expect(checks).toBe(1);
   expect(fixture.actions).toHaveLength(1);
   expect(fixture.writes).toEqual([]);

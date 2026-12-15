@@ -478,7 +478,7 @@ def test_recipe_preview_compiles_without_persisting_or_enabling(tmp_path, monkey
         assert created.status_code == 200, created.text
         saved = client.get(f"/api/pipelines/{created.json()['pipeline_name']}").json()
         assert saved["graph"] == proposed["graph"]
-        assert saved["display_name"] == proposed["display_name"] == "Entrada em área · Entrada Principal"
+        assert saved["display_name"] == proposed["display_name"] == "Entrada em uma área · Entrada Principal"
 
 
 @pytest.mark.parametrize("camera_name", ["Entrada Principal", "Câmera " + "á" * 180])
@@ -500,7 +500,7 @@ def test_recipe_default_names_distinguish_siblings_without_changing_existing_nam
             assert len(pipeline["display_name"]) <= 160
             assert pipeline["enabled"] is False
             saved.append(pipeline)
-        assert saved[0]["display_name"] == f"Detecção de pessoas · {camera_name}"[:160]
+        assert saved[0]["display_name"] == f"Detecção simples de pessoas · {camera_name}"[:160]
         assert saved[1]["display_name"].endswith(" (2)")
         assert saved[1]["name"] != saved[0]["name"]
         assert client.get("/api/pipelines/" + saved[0]["name"]).json() == saved[0]
@@ -521,6 +521,65 @@ def test_recipe_custom_name_keeps_spaces_and_accents(tmp_path, monkeypatch, name
         assert pipeline["name"].isidentifier() and len(pipeline["name"]) <= 120
         assert client.post(route, json=body).status_code == 409
         assert client.post(route, json={**body, "pipeline_name": "a" * 161}).status_code == 422
+
+
+def test_recipe_localized_title_preserves_identifiers_and_implicit_origin(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+        route = "/api/cameras/cameras/cam1/pipelines"
+        body = {"preset": "people_simple", "display_name": "Simple person detection · Entrance"}
+        result = client.post(route + "/presets", json=body)
+        assert result.status_code == 200, result.text
+        name = result.json()["pipeline_name"]
+        assert name == "entrada_principal_deteccao_simples_de_pessoas"
+        assert client.get("/api/pipelines/" + name).json()["display_name"] == body["display_name"]
+        store = client.app.state.config_store
+        saved = client.portal.call(store.list_pipelines)[0]
+
+        async def with_implicit_flows():
+            return [saved, *[
+                saved.model_copy(update={"name": identifier, "graph": {**saved.graph, "meta": meta}})
+                for identifier, meta in [
+                    ("implicit__camera", {}), ("event", {"automatic": {"intent_id": "intent"}}),
+                    ("live", {"streaming": {"generated_by": "camera_live_view"}}),
+                    ("stream", {"streaming": {"generated_by": "stream_publication"}}),
+                ]
+            ]]
+
+        monkeypatch.setattr(store, "list_pipelines", with_implicit_flows)
+        summaries = client.get(route).json()["pipelines"]
+        assert {item["name"] for item in summaries if item["implicit"]} == {"implicit__camera", "event", "live", "stream"}
+        assert [item["name"] for item in summaries if not item["implicit"]] == [name]
+
+
+def test_camera_mapping_and_pipeline_authorization(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+        _add_mapped_composition(client, with_area=True)
+        route = "/api/cameras/cameras/cam1"
+        authorize = client.app.state.auth.authorize
+        denied = "core:area:read"
+
+        def selective(*args, **kwargs):
+            if kwargs.get("action") == denied:
+                raise HTTPException(403, "Denied")
+            return authorize(*args, **kwargs)
+
+        monkeypatch.setattr(client.app.state.auth, "authorize", selective)
+        context = client.get(route + "/contexts").json()["compositions"][0]
+        assert context["areas"] == []
+        assert context["camera_elements"][0]["mapping"]["live_source_ids"] == ["main"]
+        assert client.post(route + "/pipelines/presets", json={"preset": "area_presence", "area_id": "area-1"}).status_code == 403
+        denied = "core:compositions:read"
+        assert client.get(route + "/contexts").status_code == 403
+        assert client.post(route + "/pipelines/presets/preview", json={"preset": "presence_area"}).status_code == 403
+        assert client.post(route + "/pipelines/presets/preview", json={"preset": "people_simple"}).status_code == 200
+        denied = "core:camera:read"
+        assert client.get(route + "/contexts").status_code == 403
+        assert client.get(route + "/pipelines").status_code == 403
+        assert client.post(route + "/pipelines/presets", json={"preset": "people_simple"}).status_code == 403
 
 
 def test_assistant_creates_reviewed_recipe_and_undo_preserves_concurrent_changes(tmp_path, monkeypatch):
@@ -553,7 +612,7 @@ def test_assistant_creates_reviewed_recipe_and_undo_preserves_concurrent_changes
         _configure_camera(client)
         applied = client.post(f"/api/ai/assistant/apply/{proposed['proposal_id']}")
         assert applied.status_code == 200, applied.text
-        assert applied.json()["pipeline"]["display_name"] == "Entrada em área · Entrada Principal"
+        assert applied.json()["pipeline"]["display_name"] == "Entrada em uma área · Entrada Principal"
         saved = applied.json()["pipeline"]
         assert saved["enabled"] is False
         assert _node_config(saved, "camera.area_occurrence")["mode"] == "entry"
@@ -784,6 +843,122 @@ def _prepare_preset_prerequisites(client: TestClient, preset: str) -> None:
     _configure_camera(client)
     if preset in CAMERA_PIPELINE_PRESETS_REQUIRING_MAPPING:
         _add_mapped_composition(client)
+
+
+def test_fixed_camera_panorama_is_eligible_for_mapped_recipes(tmp_path, monkeypatch):
+    import time
+
+    import numpy as np
+
+    async def capture_frame(*_args):
+        return {"image": np.full((120, 200, 3), 80, np.uint8),
+                "capture_evidence": {"capture_instance": "synthetic", "generation": 1, "sequence": 1}}
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+        devices = client.get("/api/settings").json()["extensions"]["com.toposync.cameras"]["devices"]
+        main = devices[0]["sources"][0]
+        devices[0]["sources"].append({**main, "id": "alternate", "name": "Alternate", "is_default": False,
+                                     "role": "sub", "view_id": "alternate",
+                                     "origin": {"type": "rtsp", "rtsp_url": "rtsp://example.local/alternate"}})
+        assert client.patch("/api/settings/extensions/com.toposync.cameras", json={"devices": devices}).status_code == 200
+        _add_mapped_composition(client, with_area=True)
+        space = client.get("/api/composition").json()
+        legacy = space["elements"][0]["props"].pop("control_point_sets")
+        assert client.put("/api/composition", json=space).status_code == 200
+        monkeypatch.setattr(client.app.state.camera_source_panorama, "capture_frame", capture_frame)
+        camera = "/api/cameras/cameras/cam1"
+        source = camera + "/sources/main/panorama"
+        response = client.post(source + "/jobs", json={"operation": "capture_static", "idempotency_key": "fixed-reference"})
+        assert response.status_code == 200, response.text
+        identifier = response.json()["job"]["id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            captured = client.get(f"/api/cameras/panorama-jobs/{identifier}").json()["job"]
+            if captured["status"] in {"ready", "failed"}:
+                break
+            time.sleep(.01)
+        assert captured["status"] == "ready", captured
+        artifact = client.get(source).json()["active"]
+        response = client.post(camera + "/panorama", json={"element_id": "cam-element", "source_id": "main",
+            "source_artifact_id": artifact["id"], "source_artifact_revision": artifact["revision"]})
+        assert response.status_code == 200, response.text
+        job = response.json()
+        path = f"{camera}/panorama/{job['id']}"
+        points = [{"id": str(index), "panorama": {"x": u, "y": v}, "world": {"x": u * 10, "z": v * 10}}
+                  for index, (u, v) in enumerate([(.1, .1), (.9, .1), (.9, .9), (.1, .9)])]
+        response = client.put(path + "/points", json={"revision": job["revision"], "points": points})
+        assert response.status_code == 200, response.text
+        response = client.post(path + "/activate", json={"revision": response.json()["revision"]})
+        assert response.status_code == 200, response.text
+        assert response.json()["active"] and not response.json()["permissions"]["aim_enabled"]
+        movable = response.json()
+        movable["source_panorama"]["geometry"]["framing"] = "movable"
+        assert client.app.state.camera_panorama._live_mapping_reason(movable) == "panorama_fixed_framing_required"
+
+        def mapping():
+            return client.get(camera + "/contexts").json()["compositions"][0]["camera_elements"][0]["mapping"]
+
+        assert mapping()["mapping"] == "active"
+        presets = camera + "/pipelines/presets"
+        body = {"preset": "presence_area", "source_id": "main"}
+        preview = client.post(presets + "/preview", json=body)
+        assert preview.status_code == 200, preview.text
+        assert _node_config(preview.json()["pipeline"], "camera.camera_mapping")["composition_id"] == "yard"
+        assert mapping()["live_mapping"] and mapping()["live_source_ids"] == ["main"]
+        for route in [presets, presets + "/preview"]:
+            wrong_source = client.post(route, json={**body, "source_id": "alternate"})
+            assert wrong_source.status_code == 409 and "panorama_source_mismatch" in wrong_source.text
+        assert client.post(presets, json=body).status_code == 200
+        assert client.post(presets, json={"preset": "area_presence", "area_id": "area-1"}).status_code == 200
+
+        # A stale or ambiguous pointer must never fall back to legacy projections.
+        space = client.get("/api/composition").json()
+        element = space["elements"][0]
+        element["props"]["control_point_sets"] = legacy
+        space["elements"].append({**element, "id": "other-instance"})
+        assert client.put("/api/composition", json=space).status_code == 200
+        assert mapping()["live_mapping_reason"] == "ambiguous_panorama_mapping"
+        assert client.post(presets + "/preview", json=body).status_code == 409
+        space["elements"].pop()
+        element["props"]["panorama_mapping"]["revision"] += 1
+        assert client.put("/api/composition", json=space).status_code == 200
+        assert mapping()["live_mapping_reason"] == "panorama_revision_mismatch"
+        assert client.post(presets, json=body).status_code == 409
+        assert client.post(presets, json={"preset": "people_simple"}).status_code == 200
+
+
+def test_recipe_revalidates_live_mapping_after_detector_check(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _prepare_preset_prerequisites(client, "presence_area")
+
+        async def change_mapping(store, **_kwargs):
+            config = (await store.get_config()).model_copy(deep=True)
+            for space in config.compositions:
+                for element in space.elements:
+                    element.props.pop("control_point_sets", None)
+            await store.save_config(config)
+
+        monkeypatch.setattr(cameras_plugin_mod, "_ensure_camera_preset_detection_model_ready", change_mapping)
+        route = "/api/cameras/cameras/cam1/pipelines"
+        response = client.post(route + "/presets", json={"preset": "presence_area"})
+        assert response.status_code == 409
+        assert client.get(route).json()["pipelines"] == []
+
+
+def test_recipe_requires_a_unique_mapped_legacy_instance(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _prepare_preset_prerequisites(client, "presence_area")
+        space = client.get("/api/composition").json()
+        space["elements"].append({**space["elements"][0], "id": "second-camera"})
+        assert client.put("/api/composition", json=space).status_code == 200
+        route = "/api/cameras/cameras/cam1"
+        elements = client.get(route + "/contexts").json()["compositions"][0]["camera_elements"]
+        assert all(item["mapping"]["live_mapping_reason"] == "ambiguous_composition" for item in elements)
+        assert client.post(route + "/pipelines/presets/preview", json={"preset": "presence_area"}).status_code == 409
+        space["elements"][1]["props"] = {"camera_id": "cam1"}
+        assert client.put("/api/composition", json=space).status_code == 200
+        assert client.post(route + "/pipelines/presets/preview", json={"preset": "presence_area"}).status_code == 200
 
 
 @pytest.mark.parametrize("preset", CAMERA_PIPELINE_PRESETS)

@@ -2465,6 +2465,22 @@ class PanoramaService:
             return {"applies": True, "reason": error.detail["code"]}
         return {"applies": True, "job": await self._public(job, pointer=pointer)}
 
+    @staticmethod
+    def _live_mapping_reason(job: dict[str, Any]) -> str | None:
+        """Static requirements of the frame mapper. Per-frame evidence is checked at runtime."""
+        if not job.get("active") or not job["permissions"]["map_validated"]:
+            return "panorama_validation_required"
+        reference = job.get("source_panorama")
+        if reference and not reference.get("compatible"):
+            return "panorama_source_mismatch"
+        projection = job["solution"].get("type")
+        if projection == "panorama_image_plane_v1":
+            if not reference or reference.get("geometry", {}).get("framing") != "fixed":
+                return "panorama_fixed_framing_required"
+        elif projection != "panorama_ray_plane_v1":
+            return "panorama_invalid_calibration"
+        return None
+
     async def mapping_summary(self, *, camera_id: str, composition_id: str, element: Any) -> dict[str, Any]:
         """Persisted configuration only; never opens a stream or contacts a device."""
         pointer = element.props.get("panorama_mapping")
@@ -2522,6 +2538,7 @@ class PanoramaService:
             "mapping": "active" if job else "draft" if draft and not reason else "review_required" if reason or active["applies"] or element.props.get("calibrated_views") or element.props.get("control_point_sets") else "absent",
             "positioning": "not_applicable" if ((job or draft or {}).get("source_panorama") or {}).get("geometry", {}).get("projection") == "image_plane" else "available" if job and job["permissions"]["aim_enabled"] else "unqualified",
             "reason": reason,
+            "live_mapping_reason": self._live_mapping_reason(job) if job else reason or "panorama_validation_required",
             "control_points_pairs": len((job or draft or {}).get("points", [])),
         }
 

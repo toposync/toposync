@@ -25,6 +25,11 @@ def serve():
         subprocess.run([desktop, "-I", "-B", "-c",
                         "from toposync_desktop.identity import PREVIEW; assert not PREVIEW"], check=True)
         command = [desktop, "-I", "-B", "-m", "toposync_desktop.server_child", str(profile), str(port)]
+    native = os.getenv("TOPOSYNC_ONBOARDING_NATIVE") == "1"
+    if native:
+        if not desktop:
+            raise SystemExit("Native onboarding needs the Desktop interpreter")
+        command = [desktop, "-I", "-B", str(Path(__file__).with_name("onboarding_controller.py")), str(profile), str(port), str(run)]
     restart = run / "restart"
     for attempt in range(2):
         process = subprocess.Popen(command, stdin=subprocess.PIPE if desktop else None)

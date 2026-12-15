@@ -280,7 +280,7 @@ addEventListener("keydown", event => {
 </script></html>`);
   }
   return {
-    state, update,
+    state, update, setPage(next) { page = next; },
     async capture(identifier, title) {
       if (profile === "virtual" && !process.env.TOPOSYNC_ONBOARDING_CAMERA_CONFIG && identifier !== "bloqueio") {
         const copy = await page.evaluate(() => [
@@ -325,7 +325,15 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
   const { capture, state } = evidence;
   await evidence.update();
   try {
-    await page.goto("/");
+    const native = process.env.TOPOSYNC_ONBOARDING_NATIVE === "1";
+    const proofPath = path.join(directory, "desktop-open");
+    async function launch() {
+      await expect.poll(() => fs.access(proofPath).then(() => true, () => false), {timeout: 30000}).toBe(true);
+      const proof = await fs.readFile(proofPath, "utf8");
+      await fs.unlink(proofPath);
+      return "#desktop=" + proof;
+    }
+    await page.goto(native ? "/" + await launch() : "/");
     const createOwner = button(page, local("Criar minha conta", "Create my account"));
     await expect(createOwner).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("lang", locale);
@@ -352,6 +360,31 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     expect(initial.managed_owner_id).toBeTruthy();
     expect(initial.defaults["core.live_observation"].enabled).toBe(true);
     await capture("02-primeira-tela", local("02 · Primeira tela", "02 · Welcome screen"));
+    if (native) {
+      expect(new URL(page.url()).hash).toBe("");
+      const home = page.url();
+      await page.goto("/settings?panel=__desktop_notifications__");
+      const enabled = page.getByRole("checkbox", { name: local("Mostrar avisos neste computador", "Show notifications on this computer") });
+      const priority = page.getByRole("combobox", { name: local("Quais avisos receber", "Notifications to receive") });
+      await expect(enabled).toBeChecked();
+      await expect(priority).toHaveValue("high");
+      await capture("02a-avisos", local("02a · Avisos neste computador", "02a · Notifications on this computer"));
+      if (profile === "virtual") {
+        await enabled.click();
+        await expect(priority).toBeDisabled();
+        await page.reload();
+        await expect(enabled).toBeEnabled();
+        await expect(enabled).not.toBeChecked();
+        await enabled.click();
+        await expect(priority).toBeEnabled();
+        await priority.selectOption("medium");
+        await expect(priority).toHaveValue("medium");
+        await priority.selectOption("high");
+        await expect(priority).toHaveValue("high");
+      }
+      await page.goto(home);
+      await expect(start).toBeVisible();
+    }
     const camera = await cameraSettings();
     const areaName = camera.areaName || local("Garagem", "Garage");
     const activityName = local("Presença · ", "Presence · ") + areaName;
@@ -602,7 +635,8 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     state.previewMs = Date.now() - reviewStart;
     const [activity] = Object.values(preview.activities);
     const missing = activity?.issues?.some(issue => issue.code === "vision_model_artifact_missing");
-    const save = button(page, local("Salvar e começar a observar", "Save and start observing"));
+    const startObserving = local("Salvar e começar a observar", "Save and start observing");
+    const save = button(page, startObserving);
     if (process.env.TOPOSYNC_ONBOARDING_MODEL === "clean") expect(missing).toBe(true);
     if (process.env.TOPOSYNC_ONBOARDING_MODEL_SOURCE !== "missing") expect(Boolean(missing)).toBe(false);
     if (missing) {
@@ -690,8 +724,8 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     await expect(button(page, local("Pausar atividade", "Pause activity"))).toBeVisible();
     await capture("17-automatico-ativado", local("17 · Atividade iniciada", "17 · Activity started"));
     state.stage = local("Abrir o aviso interno com imagem", "Open the in-app notification with an image");
-    const notice = page.locator(".automaticNotice");
-    const first = button(notice, local("Abrir aviso", "Open notification"));
+    let notice = page.locator(".automaticNotice");
+    let first = button(notice, local("Abrir aviso", "Open notification"));
     // "Observando" requires a recent result. A quiet scene with healthy video
     // already lets the operator perform the first walk through the area.
     const walk = notice.getByText(local(/Entre na área .+ e fique alguns segundos à vista da câmera/, /Walk through .+ and stay in view for a few seconds/));
@@ -704,6 +738,14 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       }
     }
     const delay = Number(process.env.TOPOSYNC_ONBOARDING_PASSAGE_SECONDS || 0);
+    if (native) {
+      expect(intent.consequence.parameters.notice_priority).toBe("high");
+      const prefs = await page.request.get("/api/desktop/notifications", {headers: {"X-Toposync-Desktop": "1"}});
+      expect(await prefs.json()).toMatchObject({enabled: true, minimum_priority: "high"});
+      expect(delay).toBeGreaterThan(120);
+    }
+    const context = page.context();
+    const returnUrl = page.url();
     const observed = Date.now();
     const limit = profile === "virtual" ? delay * 1000 + 120_000 : 600_000;
     const since = result.activation_started_at;
@@ -713,9 +755,23 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     let registered;
     while (true) {
       const elapsed = Date.now() - observed;
-      const visible = await first.isVisible();
+      if (native && page.isClosed()) {
+        const banner = await fs.readFile(path.join(directory, "desktop-banner"), "utf8").catch(() => "");
+        if (banner) {
+          expect(banner.trim().split("\n")).toHaveLength(1);
+          state.desktopRequestMs = elapsed;
+          page = await context.newPage();
+          page.on("pageerror", () => { pageErrors++; });
+          evidence.setPage(page);
+          await page.goto(returnUrl);
+          notice = page.locator(".automaticNotice");
+          await button(notice, local(/Ver avisos de/, /View notifications for/)).click();
+          first = notice.locator(".automaticNoticeHistory [data-occurrence-id]").first();
+        }
+      }
+      const visible = !page.isClosed() && await first.isVisible();
       if (!registered) {
-        const answer = await page.request.get("/api/activity?" + params, { timeout: 10000 });
+        const answer = await context.request.get("/api/activity?" + params, { timeout: 10000 });
         expect(answer.ok()).toBe(true);
         const item = (await answer.json()).occurrences[0];
         if (item) {
@@ -740,6 +796,11 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       }
       if (delay && elapsed >= delay * 1000 && !state.releasedMs) {
         expect(state.firstRecordMs).toBeUndefined();
+        if (native) {
+          await page.close();
+          expect(context.pages()).toHaveLength(0);
+          await fs.writeFile(path.join(directory, "tabs-closed"), "", {flag: "wx"});
+        }
         state.releasedMs = elapsed;
         if (profile === "virtual") await fs.writeFile(path.join(directory, "passage"), "", {flag: "wx"});
         console.log(local("Pode passar agora.", "Walk through now."));
@@ -749,8 +810,9 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
         state.reason = state.firstRecordMs != null ? "Occurrence without notification" : "No occurrence during observation";
         throw new Error(state.reason);
       }
-      await page.waitForTimeout(1000);
+      await new Promise(resolve => setTimeout(resolve, 1000));
     }
+    if (native) expect(state.desktopRequestMs).toBeGreaterThan(state.releasedMs);
     if (delay) expect(state.releasedMs).toBeGreaterThanOrEqual(delay * 1000);
     state.displayedMs = Date.now() - observed;
     await expect(first).toHaveAttribute("data-occurrence-id", registered.id);
@@ -773,7 +835,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
     };
     const readFilter = () => page.evaluate(() => localStorage.getItem("toposync.notifications_filter.v2"));
     const filterBefore = await readFilter();
-    state.imageId = await openOccurrence(first);
+    state.imageId = await openOccurrence(native ? button(first, local("Abrir aviso", "Open notification")) : first);
     expect(await readFilter()).toEqual(filterBefore);
     await expect(notice.getByText(local("Este aviso está fora do filtro atual.", "This notification is outside your current filter."))).toHaveCount(0);
     expect(state.imageId).toBeTruthy();
@@ -813,8 +875,9 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       await button(notice, local("Voltar", "Back")).click();
       await button(notice, local("Voltar", "Back")).click();
       await resume.click();
-      await expect(save).toBeEnabled();
-      await save.click();
+      const confirmResume = button(page, startObserving);
+      await expect(confirmResume).toBeEnabled();
+      await confirmResume.click();
       await expect(pause).toBeEnabled();
       const again = await (await page.request.get("/api/automatic")).json();
       expect(again.configuration.intents.map(item => item.id)).toEqual([state.activityId]);
@@ -830,7 +893,7 @@ test(local("instalação limpa até a primeira notificação com imagem", "clean
       await fs.writeFile(path.join(directory, "restart"), "", { flag: "wx" });
       await expect.poll(() => fs.access(path.join(directory, "restarted")).then(() => true, () => false),
         { timeout: 90_000 }).toBe(true);
-      await page.goto(location);
+      await page.goto(native ? location + await launch() : location);
       await page.locator("#loginUsername").fill("onboarding");
       await page.locator("#loginPassword").fill(password);
       await button(page, local("Entrar", "Sign in")).click();

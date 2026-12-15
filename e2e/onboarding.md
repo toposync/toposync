@@ -336,3 +336,15 @@ passagem, do primeiro registro, da notificação e da exibição. A leitura
 independente do histórico não abre a tela do aviso. A aprovação exige que
 a interface mostre o mesmo registro por conta própria e que os bytes da
 foto persistam após o reinício.
+
+### Aviso com as abas fechadas
+
+No cenário com o Python do Desktop instalado e bandeja disponível, use
+`TOPOSYNC_ONBOARDING_NATIVE=1` e `TOPOSYNC_ONBOARDING_PASSAGE_SECONDS=151`.
+A rodada abre o controlador em um perfil exclusivo. Deixe a área vazia até
+“Pode passar agora”. O teste fecha as abas antes da passagem e confere um
+único pedido de aviso do controlador, a ocorrência, o aviso interno e a foto
+após reiniciar. O arquivo `desktop-banner` indica um pedido à bandeja.
+Confira separadamente se o sistema exibiu o aviso e se o clique abriu a lista.
+Não compartilhe o diretório ativo, que pode conter uma prova de abertura
+temporária e imagens privadas.

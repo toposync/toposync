@@ -800,3 +800,14 @@
 .pipelineHumanRecipe input { flex: none; }
 .pipelineTopologyPaletteList .pipelineHumanRecipe button { cursor: pointer; }
 .pipelineTopologyPaletteList .pipelineHumanRecipe button span { white-space: normal; overflow: visible; }
+
+.pipelineExperimental { min-width: 0; }
+.pipelineExperimental summary {
+  padding: 12px 8px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.pipelineExperimentalList { display: grid; gap: 6px; }
+.pipelineExperimentalList > * { min-width: 0; }
+.pipelineHumanRecipe { border-radius: 8px; }

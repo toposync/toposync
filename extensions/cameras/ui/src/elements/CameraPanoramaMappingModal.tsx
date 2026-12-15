@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { isActiveModalFocus, resolveToposyncUrl } from "@toposync/plugin-api";
 import type { CompositionElement, EditorToolSession, HostI18n, ToposyncHost, Viewport2DContext, NavigableViewportController } from "@toposync/plugin-api";
 
-import { CameraPanoramaRequestError, aimCameraPanorama, createCameraPanorama, deleteCameraPanorama, fetchCameraPanoramaContext, fetchCameraPanoramaJob, fetchCameraSourcePanorama, restoreCameraPanorama, updateCameraPanorama } from "../api/camerasApi";
+import { CameraPanoramaRequestError, createCameraPanorama, deleteCameraPanorama, fetchCameraPanoramaContext, fetchCameraPanoramaJob, fetchCameraSourcePanorama, restoreCameraPanorama, updateCameraPanorama } from "../api/camerasApi";
 import { createUniqueId } from "../parsing";
 import type { CameraPanoramaContext, CameraPanoramaJob, CameraPanoramaPoint } from "../types";
 import { SubModal } from "../ui/SubModal";
@@ -81,27 +81,23 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const [mobileView, setMobileView] = useState<"image" | "plan">("image");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState("");
-  const [verifyingAim, setVerifyingAim] = useState(false);
   const [screen, setScreen] = useState<MappingScreen>("prepare");
   const [sourceId, setSourceId] = useState("");
   const [sourceStatus, setSourceStatus] = useState("loading");
   const [drafts, setDrafts] = useState<PendingPoint[]>([]);
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const exploring = screen === "mapping" && selectedPointId === null;
-  const consulting = exploring || (screen === "active" && !verifyingAim);
+  const consulting = exploring || screen === "active";
   const [unsavedPoints, setUnsavedPoints] = useState<CameraPanoramaPoint[] | null>(null);
   const [undo, setUndo] = useState<CameraPanoramaPoint[][]>([]);
-  const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
   const [checkImageReadyId, setCheckImageReadyId] = useState<string | null>(null);
   const [imageZoom, setImageZoom] = useState(1);
   const [planRotation, setPlanRotation] = useState<0 | 90 | 180 | 270>(0);
   const [planFit, setPlanFit] = useState<"camera" | "content">(onMappingConfirmed ? "content" : "camera");
   const [keyboardImage, setKeyboardImage] = useState<ImagePoint | null>(null);
   const [keyboardWorld, setKeyboardWorld] = useState<WorldPoint | null>(null);
-  const [aimTarget, setAimTarget] = useState<WorldPoint | null>(null);
   const [previewCursor, setPreviewCursor] = useState<PreviewCursor | null>(null);
   const [planPreviewCenter, setPlanPreviewCenter] = useState<WorldPoint | null>(null);
   const [coverage, setCoverage] = useState<{ url: string; mask: PanoramaCoverageMask } | null>(null);
@@ -128,9 +124,6 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const pending = screen === "mapping" ? navigationPoints.find((point) => point.id === selectedPointId) ?? null : null;
   const changedDrafts = drafts.filter((draft) => !samePoint(draft, job?.points.find((point) => point.id === draft.id)));
   const selectedChanged = Boolean(pending && !samePoint(pending, job?.points.find((point) => point.id === pending.id)));
-  const checks = job?.checks.filter((check) => check.revision === job.revision) ?? [];
-  const selectedCheckId = pending && !selectedChanged ? pending.id : selectedCheck;
-  const currentCheck = checks.find((check) => check.point_id === selectedCheckId);
   const captureRunning = job?.state === "capturing" || job?.state === "processing";
   const editingLocked = Boolean(loading || busy || captureRunning || job?.active || recoveryDraft);
   const canActivate = job?.permissions?.can_activate === true;
@@ -257,14 +250,12 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
         if (signal?.aborted) return;
         response = { ...response, job: next, blockers: [] };
       }
-      setVerifyingAim(false);
       setContext(response); acceptJob(response.job);
       const needsPreparation = missingReturnSource || (returnSource && !returnSource.panorama?.compatible) ||
         response.blockers.some((blocker) => !["absolute_position_control_required", "optical_and_axis_profile_required"].includes(blocker));
       setScreen(needsPreparation ? "prepare" : initialScreen(response.job));
       const selectedSource = returnSource ?? response.sources.find((source) => source.id === response.job?.source_id) ?? response.sources.find((source) => source.panorama?.compatible) ?? response.sources[0];
       setSourceId(missingReturnSource ? "" : selectedSource?.id ?? "");
-      setSelectedCheck(null);
       setDrafts([]); setSelectedPointId(null); setUnsavedPoints(null); setUndo([]); setRecoveryDraft(null);
       try {
         const stored = localStorage.getItem(draftKey);
@@ -357,9 +348,6 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     try { await action(); }
     catch (failure) {
       setError(failure ?? "request_failed");
-      if (["checking", "aiming", "returning_camera"].includes(label) && jobRef.current) {
-        try { acceptJob(await fetchCameraPanoramaJob(cameraId, jobRef.current.id)); } catch { /* Preserve the original operation error. */ }
-      }
     }
     finally { operationRef.current = false; setBusy(null); }
   }
@@ -402,7 +390,6 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   function selectPoint(point: PendingPoint): void {
     if (loading || busy || recoveryDraft) return;
     setSelectedPointId(point.id); setScreen("mapping");
-    setSelectedCheck(point.id);
     setKeyboardImage(null); setKeyboardWorld(null);
   }
 
@@ -440,13 +427,12 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   function placeWorld(world: WorldPoint): void {
     if (busy) return;
     if (consulting) { previewAt({ from: "plan", point: world }, true); return; }
-    if (screen === "active" && job?.active) { if (!job.source_panorama && verifyingAim) setAimTarget(world); return; }
     if (!pending || editingLocked || recoveryDraft) return;
     setPending((value) => value ? { ...value, world } : null);
   }
 
-  const overlayData = useRef({ points: navigationPoints, pending, placeWorld, selectPoint, previewAt, editingLocked, screen, exploring, active: job?.active, keyboardWorld, aimTarget, ghostWorld, originWorld: previewCursor?.from === "plan" && projector ? previewCursor.point : null, selectedChanged, polygon: displaySolution?.support_polygon ?? [] });
-  overlayData.current = { points: navigationPoints, pending, placeWorld, selectPoint, previewAt, editingLocked, screen, exploring, active: job?.active, keyboardWorld, aimTarget, ghostWorld, originWorld: previewCursor?.from === "plan" && projector ? previewCursor.point : null, selectedChanged, polygon: displaySolution?.support_polygon ?? [] };
+  const overlayData = useRef({ points: navigationPoints, pending, placeWorld, selectPoint, previewAt, editingLocked, screen, exploring, active: job?.active, keyboardWorld, ghostWorld, originWorld: previewCursor?.from === "plan" && projector ? previewCursor.point : null, selectedChanged, polygon: displaySolution?.support_polygon ?? [] });
+  overlayData.current = { points: navigationPoints, pending, placeWorld, selectPoint, previewAt, editingLocked, screen, exploring, active: job?.active, keyboardWorld, ghostWorld, originWorld: previewCursor?.from === "plan" && projector ? previewCursor.point : null, selectedChanged, polygon: displaySolution?.support_polygon ?? [] };
   const session = useMemo<EditorToolSession>(() => ({
     // The existing navigate mode forwards clicks after rejecting pan gestures.
     onPointerEvent: (event) => {
@@ -487,14 +473,13 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
       current.points.forEach((point) => { if (point.world && point.id !== current.pending?.id) draw(point.world, pointLabel(point, current.points)); });
       if (current.pending?.world) draw(current.pending.world, pointLabel(current.pending, current.points), current.selectedChanged, true);
       if (current.keyboardWorld) draw(current.keyboardWorld, "+", true);
-      if (current.aimTarget) draw(current.aimTarget, "+");
       const probe = current.ghostWorld ?? current.originWorld;
       const position = probe ? viewport.worldToScreen(probe) : null;
       setPlanProbe(previous => previous?.x === position?.x && previous?.y === position?.y ? previous : position);
 
     },
     getCursor: () => overlayData.current.pending || (overlayData.current.screen === "active" || overlayData.current.exploring) ? "crosshair" : "grab",
-  }), [points, drafts, pending, editingLocked, screen, exploring, job?.active, keyboardWorld, aimTarget, ghostWorld?.x, ghostWorld?.z, previewCursor, displaySolution, probePulse]);
+  }), [points, drafts, pending, editingLocked, screen, exploring, job?.active, keyboardWorld, ghostWorld?.x, ghostWorld?.z, previewCursor, displaySolution, probePulse]);
 
   function onPlanKey(event: React.KeyboardEvent<HTMLElement>): void {
     if (event.target !== event.currentTarget || busy) return;
@@ -605,10 +590,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
     : pending ? text(pending.panorama && pending.world ? "confirm_pair" : pending.panorama ? "choose_plan" : pending.world ? "choose_panorama" : "choose_either", { number: pointNumber })
     : text("link_title");
   const dirty = Boolean(changedDrafts.length || unsavedPoints);
-  const physicalBlocked = job?.permissions ? !job.permissions.can_verify_aim : Boolean(job?.physical_blockers?.length);
-  const checkLens = currentCheck?.evidence?.lens ?? job?.profile?.lens;
-  const physicalOperation = busy === "checking" || busy === "aiming" || busy === "returning_camera";
-  const failure = error ?? job?.error ?? (!physicalOperation && job?.navigation?.phase === "failed" && job.navigation.error_code ? { code: job.navigation.error_code } : null);
+  const failure = error ?? job?.error ?? (job?.navigation?.phase === "failed" && job.navigation.error_code ? { code: job.navigation.error_code } : null);
   const failureKey = typeof failure === "string" ? failure : failure && typeof failure === "object" && "code" in failure && typeof failure.code === "string" ? `error_${failure.code}` : "request_failed";
   const failureDetails = failure && typeof failure === "object" && "message" in failure && typeof failure.message === "string" ? failure.message : "";
   const extrapolated = Boolean(projector && previewCursor && (ghostWorld || ghostImage) && !insideSupport(ghostWorld?.x ?? (previewCursor.from === "plan" ? previewCursor.point.x : 0), ghostWorld?.z ?? (previewCursor.from === "plan" ? previewCursor.point.z : 0), displaySolution?.support_polygon ?? []));
@@ -618,7 +600,8 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
   const reasons = quality?.reasons ?? [];
   const degrees = (radians: number) => (radians * 180 / Math.PI).toLocaleString(locale, { maximumFractionDigits: 2 });
   const incomplete = navigationPoints.some((point) => !point.panorama || !point.world);
-  const activationStatus = incomplete ? text("complete_or_remove") : calculating ? text("preview_pending_changes") : reasons.length ? reasons.map((reason) => t(`ext.cameras.panorama.reason_${reason}`, {}, text("diagnostic_unknown"))).join(" ") : dirty ? text("save_and_accept_help") : canActivate ? guidance("mapping_check") : text("preview_unavailable");
+  const checkMapping = quality?.point_errors?.some(entry => pointError(entry.id)) ? text("review_pairs") : guidance("mapping_check");
+  const activationStatus = incomplete ? text("complete_or_remove") : calculating ? text("preview_pending_changes") : reasons.length ? reasons.map((reason) => t(`ext.cameras.panorama.reason_${reason}`, {}, text("diagnostic_unknown"))).join(" ") : dirty ? text("save_and_accept_help") : canActivate ? checkMapping : text("preview_unavailable");
   const diagnostics = screen !== "prepare" && !job?.active && (reasons.length || quality?.warnings?.length) ? <section className="cameraPanoramaDiagnostics" aria-label={text("diagnostic_title")}>
     {reasons.length ? <ul>{reasons.map((reason) => <li key={reason}>{t(`ext.cameras.panorama.reason_${reason}`, {}, text("diagnostic_unknown"))}</li>)}</ul> : <p>{text("approximate_fit")}</p>}
     {quality?.point_errors?.some((entry) => pointError(entry.id)) ? <details><summary>{text("diagnostic_title")}</summary><ul className="cameraPanoramaResiduals">{quality.point_errors.filter((entry) => pointError(entry.id)).map((entry) => {
@@ -679,8 +662,7 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
             const state = !point.panorama || !point.world ? "point_incomplete" : changed ? "point_modified" : pointError(point.id) ? "point_review" : evidence ? "point_consistent" : "point_not_evaluated";
             return <li key={point.id} className={`cameraPanoramaPair ${point.id === selectedPointId && screen === "mapping" ? "isSelected" : ""}`}>
               <button type="button" disabled={Boolean(busy || recoveryDraft)} aria-pressed={point.id === selectedPointId && screen === "mapping"} onClick={() => selectPoint(point)} aria-label={text("edit_place", { number: pointLabel(point, navigationPoints) })} title={text(state)}>
-
-                <span className="cameraPanoramaPairNumber">{pointLabel(point, navigationPoints)}</span>{state === "point_incomplete" || state === "point_modified" || state === "point_review" ? <i className={`cameraPanoramaPairState fa-solid fa-${state === "point_review" ? "exclamation" : state === "point_incomplete" ? "circle-half-stroke" : "pen"}`} aria-label={text(state)} /> : null}<span className="srOnly">{text(state)}</span>
+                <span className="cameraPanoramaPairNumber">{pointLabel(point, navigationPoints)}</span>{state === "point_incomplete" || state === "point_modified" || state === "point_review" ? <i className={`cameraPanoramaPairState ${state === "point_review" ? "isApproximate" : ""} fa-solid fa-${state === "point_review" ? "exclamation" : state === "point_incomplete" ? "circle-half-stroke" : "pen"}`} aria-label={text(state)} /> : null}<span className="srOnly">{text(state)}</span>
               </button>
             </li>;
           })}</ol>
@@ -699,12 +681,6 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
           {selectedChanged ? <><button className="primaryButton" disabled={!pending.panorama || !pending.world || editingLocked} onClick={() => void saveCurrentPoint()}>{text("confirm_place")}</button><button className="chipButton" disabled={Boolean(busy)} onClick={cancelCurrentChanges}>{text("cancel_pair")}</button></> : null}<button className="chipButton" disabled={Boolean(busy)} onClick={exploreMapping}>{text("finish_adjustment")}</button>
         </div> : null}
       </section> : null}
-      {physicalOperation ? <button className="chipButton" disabled={stopping} onClick={() => {
-        if (!jobRef.current || stopping) return;
-        setStopping(true);
-        void updateCameraPanorama(cameraId, jobRef.current.id, "cancel", { revision: jobRef.current.revision }).then(acceptJob).catch(setError).finally(() => setStopping(false));
-      }}>{text(stopping ? "cancelling" : "stop_camera")}</button> : null}
-      {job?.navigation?.can_return ? <button className="chipButton" disabled={Boolean(busy)} onClick={() => void operate("returning_camera", async () => { await mutate("return-framing"); setNotice("camera_framing_restored"); })}>{text("return_camera_framing")}</button> : null}
       {failure ? <div className="cameraPanoramaError" role="alert"><span>{t(`ext.cameras.panorama.${failureKey}`, {}, text("request_failed"))}</span>{failureDetails ? <details><summary>{text("details")}</summary><p>{failureDetails}</p></details> : null}{unsavedPoints ? <button className="chipButton" disabled={Boolean(busy)} onClick={() => { if (pending?.panorama && pending.world) void saveCurrentPoint(); else void savePoints(unsavedPoints); }}>{text("retry_save")}</button> : null}{loading || captureRunning ? null : <button className="chipButton" disabled={Boolean(busy)} onClick={() => void reloadSavedRevision()}>{text("reload")}</button>}</div> : null}
       {recoveryDraft ? <div className="cameraPanoramaError" role="alert"><span>{text("draft_revision_changed")}</span><button className="chipButton" onClick={() => {
         const url = URL.createObjectURL(new Blob([recoveryDraft], { type: "application/json" }));
@@ -778,23 +754,16 @@ export function CameraPanoramaMappingModal({ open, onClose, onOpenSettings, onAc
         <p className="cardMeta">{text(quality?.status === "ready" ? "support_help" : "support_provisional")}</p>
         {diagnostics}
         {screen === "mapping" ? <>
-          {verifyingAim && physicalBlocked ? <p className="cardMeta" role="status">{text("physical_geometry_unavailable")}</p> : null}
-          {verifyingAim && selectedCheckId && !selectedChanged && !physicalBlocked ? <section className="card"><div className="cardBody cameraPanoramaMapping">
-            <strong>{text("check_place", { number: pointNumber })}</strong><p className="cardMeta">{text("physical_check")}</p>
-            <button className={!currentCheck && !dirty && job?.solution?.quality.status === "ready" ? "primaryButton" : "chipButton"} disabled={Boolean(busy || dirty) || job?.solution?.quality.status !== "ready"} onClick={() => void operate("checking", async () => { await mutate("check", { point_id: selectedCheckId }); })}>{text("point_camera")}</button>
-            {currentCheck?.image_url && checkLens ? <><div className="cameraPanoramaTarget"><img className="cameraPanoramaCheckImage" src={resolveToposyncUrl(currentCheck.image_url)} alt={text("check_image_alt")} onLoad={() => setCheckImageReadyId(currentCheck.id)} onError={() => { setCheckImageReadyId(null); setError("image_failed"); }} /><span className="cameraPanoramaTargetCross" aria-hidden="true" style={{ left: `${checkLens.cx / checkLens.width * 100}%`, top: `${checkLens.cy / checkLens.height * 100}%` }} /></div><p>{text("check_question")}</p><div className="cameraPanoramaActions">{(["correct", "offset", "unverifiable"] as const).map((result) => <button key={result} className={result === "correct" && currentCheck.result !== "correct" && !dirty ? "primaryButton" : "chipButton"} disabled={Boolean(busy || dirty) || checkImageReadyId !== currentCheck.id} onClick={() => void operate("saving", async () => { await mutate("check-result", { point_id: currentCheck.point_id, check_id: currentCheck.id, result }); setNotice(`result_${result}`); })}>{text(`answer_${result}`)}</button>)}</div></> : null}
-          </div></section> : null}
           <div className="cameraPanoramaActions">
 
             {undo.length ? <button className="chipButton" disabled={editingLocked} onClick={() => { const previous = undo[undo.length - 1]; void savePoints(previous, false).then((saved) => { if (saved) { setUndo((history) => history.slice(0, -1)); setSelectedPointId(previous[0]?.id ?? null); } }); }}>{text("undo")}</button> : null}
           </div><details><summary>{text("point_help")}</summary><p className="cardMeta">{text("placement_help")}</p><p className="cardMeta">{text("pair_help")}</p><p className="cardMeta">{text("point_help_details")}</p><p className="cardMeta">{text("keyboard_help")}</p>{job?.solution?.quality.reasons.length ? <ul>{job.solution.quality.reasons.map((reason) => <li key={reason}>{t(`ext.cameras.panorama.reason_${reason}`, {}, text("review_geometry"))}</li>)}</ul> : null}</details>
-        </> : job?.active ? <>{!job.source_panorama && job.permissions?.can_verify_aim !== false ? <details onToggle={(event) => setVerifyingAim(event.currentTarget.open)}><summary>{text("verify_camera_pointing")}</summary><div className="cameraPanoramaActions"><p className="cardMeta">{text(aimTarget ? "aim_selected" : "choose_aim")}</p><button className={aimTarget ? "primaryButton" : "chipButton"} disabled={!aimTarget || Boolean(busy) || job.permissions?.aim_enabled === false} onClick={() => void operate("aiming", async () => { if (aimTarget) { acceptJob(await aimCameraPanorama(cameraId, element.id, aimTarget)); setNotice("aim_complete"); } })}>{text("point_camera")}</button>{job.permissions?.aim_enabled === false ? <><p className="cardMeta">{text("visual_aim_not_verified")}</p><button className="chipButton" disabled={Boolean(busy)} onClick={() => { const point = navigationPoints[0]; if (point) { setVerifyingAim(true); selectPoint(point); } }}>{text("verify_camera_pointing")}</button></> : null}<button className="chipButton" onClick={close}>{text("return_camera_options")}</button></div></details> : null}</> : null}
+        </> : null}
       </>}
       {context?.active && !outdated && (screen === "prepare" || context.active.job_id !== job?.id) ? <div className="cameraPanoramaActions"><button className="chipButton" disabled={Boolean(busy || dirty)} onClick={() => void operate("loading", async () => { const activeJob = await fetchCameraPanoramaJob(cameraId, context.active!.job_id); if (!activeJob.active) throw new CameraPanoramaRequestError("active_changed", "", 409); acceptJob(activeJob); setDrafts([]); setScreen("active"); })}>{text("view_active")}</button><p className="cardMeta">{text("new_panorama_help")}</p></div> : null}
       {job ? <details><summary>{text("details")}</summary>
       {job?.active && context?.previous && screen === "active" ? <button className="chipButton" disabled={Boolean(busy)} onClick={() => void operate("restoring", async () => { const restored = await restoreCameraPanorama(cameraId, element.id, job.id, job.revision); acceptJob(restored); setContext((value) => value ? { ...value, previous: { job_id: job.id, revision: job.revision }, active: { job_id: restored.id, revision: restored.revision } } : value); onActivate(restored); setNotice("restored_mapping"); })}>{text("restore_previous")}</button> : null}
       {job?.active && screen === "active" ? <button className="chipButton" onClick={() => onOpenSettings(job.source_id)}>{t("ext.cameras.source_panorama.open_settings")}</button> : null}
-      {job?.aim_image_url && screen === "active" ? <img className="cameraPanoramaCheckImage" src={resolveToposyncUrl(job.aim_image_url)} alt={text("check_image_alt")} /> : null}
       {job && !job.active && !captureRunning ? <details><summary>{text("discard_draft")}</summary><p className="cardMeta">{text(job.points.length === 1 ? "discard_draft_help_one" : "discard_draft_help", { count: job.points.length.toLocaleString(locale) })}</p><button className="dangerButton" disabled={Boolean(busy)} onClick={() => void operate("discarding", async () => { const result = await deleteCameraPanorama(cameraId, job.id, job.revision); if (!result.deleted) throw new CameraPanoramaRequestError("panorama_request_failed", "", 400); localStorage.removeItem(draftKey); setDrafts([]); setSelectedPointId(null); setUnsavedPoints(null); await load(); })}>{text("confirm_discard")}</button></details> : null}
       {job ? <><p className="cardMeta">{text("revision", { revision: job.revision })} · {new Date(typeof job.updated_at === "number" ? job.updated_at * 1000 : job.updated_at).toLocaleString(locale)}</p><p className="cardMeta">{text("support_help")}</p>{job.coverage_url ? <img src={resolveToposyncUrl(job.coverage_url)} alt={text("coverage_alt")} style={{ maxWidth: "100%", maxHeight: 120 }} /> : null}</> : null}
       </details> : null}

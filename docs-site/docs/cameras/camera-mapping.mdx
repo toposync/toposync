@@ -76,7 +76,7 @@ Acquisition now saves causal movement responses with the final reconstruction ge
 
 Prepared navigation points complement the saved panorama. Verified camera presets and local absolute positions can shorten a later movement; visual checks still determine where the camera actually arrived. Opening settings, selecting a marker and editing the useful area do not move the camera.
 
-Metric calibration remains a separate resource: a ground mapping does not supply camera height or three-dimensional extrinsics. Existing metric records remain readable. An active panorama also prevents attention from silently selecting an obsolete view preset; the canonical target resolver returns a ray and revision without moving the camera. Attention profiles now select the panorama mapping, an explicit region and return point. Software integration is available in shadow; physical arrival and return require separate qualification. For spatial pose and gesture analysis, open **Flows and detections**, edit the flow and add a pose and gesture node. Choose the spatial option and open **Metric geometry** for the selected space and camera element. Existing records remain available in `metric_calibrations`.
+Open **Flows and detections → Add node → Experimental features** to analyze pose and gestures in the image. Existing flows retain their metric references. The panoramic map alone cannot determine three-dimensional body position.
 
 ## Static image mapping smoke {/* #static-image-mapping-smoke */}
 
@@ -102,50 +102,21 @@ easy to find and explain what it sees.
 
 After placement, select **Calibrate camera** to check the reference image and start matching points.
 
-## Metric geometry for spatial pose and gesture analysis {/* #ground-correspondence-mapping */}
+## Check points on the floor plan {/* #ground-correspondence-mapping */}
 
-The older snapshot correspondence model described in this section is separate from the panorama assistant above:
+Choose **Calibrate camera** in the space or open **Mapping** in the camera settings. Both use the same saved panorama. Mark at least four well-spaced places on the image and the floor plan, one pair at a time. Calibration does not move the camera.
 
-1. capture a current frame;
-2. click a stable mark on the **ground** in the image;
-3. click that same mark on the space;
-4. add six fit pairs, then two independent check pairs;
-5. save only after the check pairs pass.
+Tap another spot on the floor to check its position on the plan. If the fit is approximate, select a highlighted number and check its position on both surfaces.
 
-The image remains visually unchanged. Numbered markers mean the same thing on
-both surfaces, and the shaded polygon on the space is the only region
-that can produce world coordinates. A point above the horizon, such as sky,
-has no finite intersection with the ground plane and is deliberately unmapped.
+## Image source {/* #lenses-and-frame-identity */}
 
-Use the two rotation controls beside **Floor plan** when the plan is reversed
-relative to the camera. They turn only the calibration presentation in 90°
-steps; pointer input is converted back to real space coordinates, and
-the selected orientation is saved with the calibrated view.
-
-Dragging a marker changes that marker only; there are no corners, edge handles,
-or local mesh corrections in this workflow.
-
-A view is ready only with at least six fit points, 80% fit inliers, 5% image
-coverage, and two check points each no farther than 0.5 m from their known
-world position. These checks are independent of the points used to fit.
-
-## Lenses and frame identity {/* #lenses-and-frame-identity */}
-
-The mapper first normalizes the lens and then fits the ground plane. A source
-can provide a rectilinear, Brown distortion, or fisheye KB4 lens profile. When
-no verified profile is available, the workflow uses the rectilinear default and
-the independent checks decide whether it is acceptable.
-
-Every saved view is bound to its physical `view_id`, source, and image geometry.
-The same role name is not enough: a main, zoom, crop, mirrored stream, or a
-different lens needs its own calibration.
+Check the reference when you switch sources or update the panorama. A saved navigation position cannot replace a pair of calibration points.
 
 ## Prepare navigation points {/* #navigation-points */}
 
-In **Settings → Cameras**, choose the camera and video source. Generate a panorama
-or open the saved one. If you see **Map existing presets after capturing the panorama (may move the camera)**, you can leave it off. Visiting the saved positions moves the camera and can wait until later.
-Located presets appear as markers on the image. Presets without a confirmed
-location remain in the list, with their result or reason.
+After saving the panorama, open **Settings → Cameras → Panorama → Saved navigation points**. Read the presets to see which ones still need to be located. Mapping them may move the camera and is optional for calibration.
+
+Use **Show points** to toggle the markers. Positions that could not be located remain in the list.
 
 A dashed **Estimated position — not verified** marker can appear when previously
 verified points provide enough evidence to relate native camera positions to the
@@ -158,7 +129,7 @@ partial panorama. It can remain unlocated even when the preset itself works.
 Selecting the useful area does not extend photographic coverage. You can keep
 using verified points in the covered region without discarding that panorama.
 
-1. Open **Edit useful area and points**, select the useful area and mark
+1. Open **Camera points and positions**, select the useful area and mark
    the destinations you want. Selecting an existing marker only shows its details.
    Names are optional, and local names do not rename presets on the camera.
 2. Use **Save draft** to keep your edits without moving the camera.
@@ -171,7 +142,7 @@ using verified points in the covered region without discarding that panorama.
    saved panorama. **Return camera to the starting view** performs recovery
    without resuming pending points; resuming preparation is a separate action.
 
-To start over, open **Edit useful area and points** and choose **Delete all points…**.
+To start over, open **Camera points and positions** and choose **Delete all points…**.
 You can also select an existing point and choose **Delete point**. The confirmation
 shows the number of points and linked camera presets. Confirming deletes those
 presets from the camera too, including ones created in its own app; other apps lose
@@ -207,7 +178,7 @@ coordinates alone do not provide a calibrated conversion from every panorama
 pixel. Even an absolute move may need visual refinement. Cameras with limited
 movement controls may need more time during preparation.
 
-Under **Update panorama and camera points**, **Read camera presets** only updates
+Under **Saved navigation points**, **Read camera presets** only updates
 the inventory. The action showing a count, such as **Move camera and map 2 presets**, visits existing destinations to
 locate them. Importing presets does not overwrite or delete them. If a read
 fails, the last inventory remains visible as outdated. Changes to the source,

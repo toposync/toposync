@@ -5,19 +5,17 @@ Recurso experimental, composto por operadores de visão e câmera. Estimativas n
 ## Configuração inicial
 
 Para começar com pose e gestos de imagem, abra **Fluxos e detecções**, crie um fluxo desativado e escolha
-**Adicionar nó → Observar pose e gestos**. O preset consulta os modelos instalados
+**Adicionar nó → Recursos experimentais → Observar pose e gestos**. O preset consulta os modelos instalados
 no servidor selecionado e prepara câmera, detecção contínua, pose, acompanhamento,
 gestos e notificação textual. Escolha a câmera na primeira etapa. A prévia de imagem e o registro das coordenadas têm controles separados na etapa de notificação.
 Se faltar detector compatível ou pose, o rascunho permanece intacto e o editor
 oferece preparar os modelos. Também é possível partir somente de uma etapa de câmera.
-Para uma vista calibrada, selecione **Incluir e registrar corpo, pés e alvos apontados no mapa calibrado** antes de aplicar o preset. Ele usa MediaPipe Pose 33, vincula o estimador à composição e acrescenta hipóteses de pé oculto. A seleção de alvo usa o braço de um único gesto de apontar confirmado. O raio precisa intersectar a mesma entidade durante 0,3 segundo. Uma mudança de episódio, vista ou revisão do mapa reinicia essa confirmação. O mesmo ocorre se faltar a evidência de captura, se a imagem vencer ou se o intervalo sem receber quadros da pessoa ultrapassar a idade máxima configurada. Sem a calibração correspondente, os componentes espaciais informam o motivo da indisponibilidade. As filas após o rastreador conservam a última atualização de cada pessoa.
 
-No editor de fluxos, escolha o servidor de processamento antes de preparar os modelos. Adicione as etapas nesta ordem:
+Para um fluxo novo, a receita prepara esta sequência de análise de imagem.
 
 ```text
-Usar câmera -> Detectar objetos (anotar todos os quadros) -> Estimar pose
- -> Acompanhar objetos -> Estimar pessoa e pés no mapa
- -> Reconhecer gestos ao longo do tempo -> Estimar alvo apontado no mapa
+Usar câmera → Detectar objetos → Estimar pose → Acompanhar objetos
+ → Reconhecer gestos ao longo do tempo → Notificar
 ```
 
 O detector fornece as pessoas; a pose não instala outro detector ou rastreador. Use `MediaPipe Pose 33` em Estimar pose e limite o número de pessoas conforme o orçamento da máquina. O artefato é baixado antes da execução, verificado pelo hash do manifesto e instalado no servidor escolhido. Ausente, incompatível ou com download falho não deve aparecer como pronto.
@@ -40,19 +38,11 @@ Os scores dos landmarks são respostas SimCC brutas, não probabilidades e não 
 
 RTMPose-M Halpe26 não fornece profundidade nem landmarks 3D relativos. Portanto, não habilita apontamento espacial e não comprova consistência tridimensional de apoio para prever pés ocultos. MediaPipe permanece disponível para o caminho experimental que exige sua saída 3D relativa. Pré-processamento e decoder RTMPose seguem a transformação afim Python MMPose com padding 1,25 e entrada RGB 192×256, não o recorte arredondado do SDK MMDeploy. CPU é o único provider avaliado. Não há qualificação de precisão anatômica, gestos, oclusões ou paridade com o checkpoint PyTorch.
 
-## Calibração e grandezas distintas
+## Mapeamento e estimativas espaciais
 
-Posicione a câmera no espaço e mantenha esse espaço ativo. No editor de **Fluxos e detecções**, abra **Adicionar nó → Observar pose e gestos** e marque a opção de incluir o corpo, os pés e os alvos no mapa. Confira o espaço, escolha a câmera na planta e abra **Geometria métrica**. Se a câmera aparece várias vezes, escolha a instância a calibrar. É preciso ter permissão para editar o espaço.
+Para localizar detecções, abra **Mapeamento** na câmera ou **Calibrar câmera** no espaço. Marque os mesmos lugares na panorâmica salva e na planta. A prévia começa com quatro pares bem distribuídos. Confira uma posição diferente antes de usar o mapeamento. A calibração não move a câmera.
 
-Fechar a janela preserva o rascunho e devolve o foco à receita. A geometria fica no elemento do espaço, independentemente de salvar ou ativar o fluxo. Ativar uma vista atualiza sua entrada em `metric_calibrations` e preserva as outras vistas publicadas. Se houver referências antigas, a ação **Manter referências métricas separadas** permite copiá-las explicitamente. A calibração pela imagem e a geometria métrica têm estados separados. Uma transformação plana pronta não implica extrínsecos de câmera nem altura de ombro conhecida.
-
-Informe parâmetros medidos da lente da fonte e resolução correspondentes. Os valores `fx/cx` são divididos por largura menos um; `fy/cy`, por altura menos um. Coeficientes de distorção são adimensionais e devem ser preenchidos, inclusive zeros medidos. Identidade permite o mapeamento plano legado, mas não fornece intrínsecos métricos. Dimensões sugeridas pela configuração da fonte não comprovam a resolução de uma calibração medida.
-
-A imagem precisa ter sido decodificada pelo navegador e pertencer à fonte e vista atuais. Resoluções divergentes bloqueiam marcação e ativação; o editor mostra as dimensões observadas sem redimensionar intrínsecos automaticamente. Corrija a fonte ou informe a calibração correspondente. Alterar parâmetros invalida a solução anterior.
-
-A marcação aceita clique ou teclado. Após **Marcar**, informe a posição horizontal e vertical da imagem entre 0 e 1, confirme e indique X e Z em metros na planta. **Salvar par** usa a mesma correspondência da marcação por clique.
-
-Use ao menos seis pontos de ajuste no chão e dois pontos independentes de conferência. Pontos da imagem e do mapa precisam representar o mesmo lugar físico; não marque correspondências arbitrárias para obter estado pronto. Não extrapole além do domínio validado. Câmeras móveis exigem evidência de vista compatível no instante da imagem.
+Os fluxos experimentais existentes podem conter `camera.person_ground_estimate` e `camera.pointing_target`. Eles continuam editáveis e dependem de referências métricas compatíveis já registradas. Os registros `metric_calibrations` e as referências anteriores permanecem armazenados. A panorâmica por si só não determina a escala e a posição tridimensional do corpo. Sem os dados necessários, a estimativa espacial fica indisponível. A receita de pose e gestos opera na imagem e não exige essa preparação.
 
 As saídas espaciais distinguem:
 

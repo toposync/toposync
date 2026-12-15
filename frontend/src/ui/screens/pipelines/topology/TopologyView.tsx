@@ -17,10 +17,10 @@ import "@xyflow/react/dist/style.css";
 import "./topology.css";
 
 import type { CamerasIndexResponse, GraphRuntimeInfo, PipelineAlert, PipelineOperatorDefinition } from "../../../../util/api";
-import { getComposition, getProcessingServerStatus } from "../../../../util/api";
+import { getProcessingServerStatus } from "../../../../util/api";
 import { i18n } from "../../../../util/i18n";
 import { isRecord, buildGraphFromInteractiveSteps, buildInteractiveStepsFromGraph, createInteractiveStep, prettyOperatorDescription, prettyOperatorName } from "../utils";
-import { PIPELINE_OPERATOR_RECIPES, type PipelineOperatorRecipeStep } from "../constants";
+import { PIPELINE_OPERATOR_RECIPES } from "../constants";
 import { readTaskCatalog, readPalmModels, PalmModelControls, installPoseArtifact, type VisionModelCatalogItem } from "../editor/panels/VisionPanels";
 import { selectHumanMotionModels } from "../editor/panels/visionCatalogSelection";
 import type { SelectOption, TelemetryFieldInspectorRequest } from "../types";
@@ -55,8 +55,6 @@ const EDGE_INSERT_THRESHOLD = 72;
 type Props = {
   preparingHumanMotion: boolean;
   setPreparingHumanMotion: (value: boolean) => void;
-  suggestHumanMotion?: boolean;
-  cameraCompositionId?: string;
   pipelineName: string;
   graph: unknown;
   graphText: string;
@@ -133,11 +131,16 @@ function TopologyInternalsUpdater({ nodes }: { nodes: TopologyNode[] }): null {
   return null;
 }
 
+const experimentalOperators = new Set([
+  "vision.pose_estimate",
+  "vision.gesture_recognize",
+  "vision.identity_context",
+  "vision.identity_evidence",
+]);
+
 export function TopologyView({
   preparingHumanMotion,
   setPreparingHumanMotion,
-  suggestHumanMotion,
-  cameraCompositionId,
   pipelineName,
   graph,
   graphText,
@@ -166,8 +169,6 @@ export function TopologyView({
   const [operatorQuery, setOperatorQuery] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [estimateHands, setEstimateHands] = useState(false);
-  const [spatialObservation, setSpatialObservation] = useState(false);
-  const [spatialCameraId, setSpatialCameraId] = useState("");
   const [humanMotionNeedsModels, setHumanMotionNeedsModels] = useState(false);
   const [installingPalm, setInstallingPalm] = useState(false);
   const catalogRequest = useRef<AbortController | null>(null);
@@ -223,12 +224,33 @@ export function TopologyView({
   const filteredOperatorOptions = useMemo(() => {
     const query = operatorQuery.trim().toLowerCase();
     return operatorOptions
+      // Existing spatial nodes remain editable, but new ones require the retired metric setup.
+      .filter(operator => operator.id !== "camera.person_ground_estimate" && operator.id !== "camera.pointing_target")
       .filter((operator) => {
         if (!query) return true;
         return `${operator.id} ${prettyOperatorName(operator.id)} ${prettyOperatorDescription(operator)}`.toLowerCase().includes(query);
       })
       .slice(0, 80);
   }, [operatorOptions, operatorQuery]);
+  const experimentalOptions = filteredOperatorOptions.filter(operator => experimentalOperators.has(operator.id));
+  const renderOperator = (operator: (typeof operatorOptions)[number]) => {
+    const label = prettyOperatorName(operator.id) || operator.id;
+    const description = prettyOperatorDescription(operator) || operator.id;
+    const ariaLabel = description && description !== operator.id ? `${label}. ${description}` : label;
+    return (
+      <button
+        aria-label={ariaLabel}
+        draggable
+        key={operator.id}
+        type="button"
+        onClick={() => addOperator(operator)}
+        onDragStart={(event) => handleOperatorDragStart(event, operator)}
+      >
+        <strong>{label}</strong>
+        <span title={description || operator.id}>{description || operator.id}</span>
+      </button>
+    );
+  };
   const graphIdentityKey = built.ok ? `${pipelineName}:${built.model.summary.graphUid}` : `${pipelineName}:unsupported`;
   const sourceNodes = built.ok && canEdit ? mergeNodePositions(built.model.nodes, canvasNodes) : built.ok ? built.model.nodes : [];
   const nodesById = useMemo(() => new Map(sourceNodes.map((node) => [node.id, node])), [sourceNodes]);
@@ -319,7 +341,6 @@ export function TopologyView({
     setPreparingHumanMotion(false);
     setPalmSetup(null);
     setInstallingPalm(false);
-    setSpatialObservation(false);
     setEstimateHands(false);
     setHumanMotionNeedsModels(false);
     setCatalogRetry(null);
@@ -355,14 +376,14 @@ export function TopologyView({
       if (!response.ok || !detection || !pose) throw new Error("Catalog unavailable");
       const models = selectHumanMotionModels({
         serverId: snapshot.processingServerId, responseServerId: snapshot.processingServerId, responseOk: response.ok,
-        detection: detection.items, pose: spatialObservation ? pose.items.filter(item => item.modelId === "mediapipe_pose_33") : pose.items,
+        detection: detection.items, pose: pose.items,
       });
       if (!models) {
         setHumanMotionNeedsModels(true);
         const invalid = [...detection.items.filter(item => item.classesSource === "coco80"),
-          ...pose.items.filter(item => item.modelId === "mediapipe_pose_33" || (!spatialObservation && item.modelId === "rtmpose_halpe26"))]
+          ...pose.items.filter(item => item.modelId === "mediapipe_pose_33" || item.modelId === "rtmpose_halpe26")]
           .find(item => item.artifactExists && item.availability === "incompatible");
-        const reason = invalid ? "repair_required" : spatialObservation ? "metric_models_required" : "models_required";
+        const reason = invalid ? "repair_required" : "models_required";
         setActionError(t("core.ui.pipelines.human_motion." + reason, { server: processingServerId, model: invalid?.displayName ?? "" }));
         return;
       }
@@ -377,24 +398,7 @@ export function TopologyView({
       const recipe = PIPELINE_OPERATOR_RECIPES.find(item => item.id === "recipe.vision.observe_human_motion")!;
       const steps = [...parsed.steps];
       const used = new Set(steps.map(step => step.nodeId));
-      const recipeSteps: PipelineOperatorRecipeStep[] = [];
       for (const item of recipe.steps) {
-        if (spatialObservation && item.operatorId === "vision.gesture_recognize") {
-          let composition: string | undefined;
-          try { composition = cameraCompositionId || (await getComposition()).id; }
-          catch { /* Report a composition-specific error below. */ }
-          if (!isCurrent()) return;
-          if (!composition) { setActionError(t("core.ui.pipelines.human_motion.composition_required")); return; }
-          recipeSteps.push({ operatorId: "camera.person_ground_estimate", defaultsOverride: {
-            complete_hidden_feet: true, mapping: { composition_id: composition, ptz_state_fetch: { enabled: false } },
-          } });
-        }
-        if (spatialObservation && item.operatorId === "core.notify") recipeSteps.push({
-          operatorId: "camera.pointing_target", defaultsOverride: { arm: "gesture" },
-        });
-        recipeSteps.push(item);
-      }
-      for (const item of recipeSteps) {
         if (item.operatorId === "camera.source" && steps.length) continue;
         const operator = operatorsById[item.operatorId];
         if (!operator) {
@@ -402,7 +406,6 @@ export function TopologyView({
           return;
         }
         const config: Record<string, unknown> = { ...operator.defaults, ...item.defaultsOverride };
-        if (item.operatorId === "camera.source" && spatialObservation && spatialCameraId) config.camera_id = spatialCameraId;
         if (item.operatorId === "camera.source" && hands) config.fps = 12;
         if (item.operatorId === "vision.detect") config.model_id = models.detection;
         if (item.operatorId === "vision.pose_estimate") {
@@ -411,11 +414,6 @@ export function TopologyView({
         }
         if (item.operatorId === "core.notify") {
           config.title = t(recipe.labelKey);
-          if (spatialObservation && Array.isArray(config.include_payload_paths)) {
-            config.include_payload_paths = [...config.include_payload_paths, "spatial.person_ground", "spatial.pointing",
-              "spatial.camera.status", "spatial.camera.frame_packet_id", "spatial.camera.camera_id",
-              "spatial.camera.composition_id", "spatial.camera.physical_view_id", "spatial.camera.geometry.calibration_digest"];
-          }
         }
         steps.push(createInteractiveStep(item.operatorId, config, used));
       }
@@ -816,8 +814,6 @@ export function TopologyView({
               t("core.ui.pipelines.topology.not_validated", {}, "Not validated")
             )}
           </span>
-          {suggestHumanMotion && canEdit && nodes.length === 1 && <button type="button" className="pillButton" disabled={preparingHumanMotion}
-            onClick={() => { setOperatorQuery(t("core.ui.pipelines.recipe_name.vision.observe_human_motion")); setPaletteOpen(true); }}>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</button>}
           <button className="pillButton" type="button" disabled={!canEdit} onClick={() => setPaletteOpen((prev) => !prev)}>
             <i className="fa-solid fa-plus" aria-hidden="true" />
             {t("core.ui.pipelines.topology.add_node", {}, "Add node")}
@@ -878,37 +874,22 @@ export function TopologyView({
                 onChange={(event) => setOperatorQuery(event.target.value)}
               />
               <div className="pipelineTopologyPaletteList">
-                {showHumanRecipe && <fieldset className="pipelineHumanRecipe" aria-label={t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}>
-                  <label><input type="checkbox" checked={estimateHands}
-                  onChange={event => setEstimateHands(event.target.checked)} />{t("core.ui.pipelines.panels.pose.estimate_hands")}</label>
-                {operatorsById["camera.person_ground_estimate"] && operatorsById["camera.pointing_target"] &&
-                  <label><input type="checkbox" checked={spatialObservation} onChange={event => setSpatialObservation(event.target.checked)} />
-                    {t("core.ui.pipelines.human_motion.include_map")}</label>}
-                {spatialObservation && operatorPanels["camera.person_ground_estimate"]?.renderRecipePreparation?.({
-                  cameraId: interactiveCameraId, compositionId: cameraCompositionId, onSelectCamera: setSpatialCameraId,
-                })}
-                <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
-                  <strong>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</strong>
-                  <span>{t(preparingHumanMotion ? "core.ui.pipelines.human_motion.checking" : "core.ui.pipelines.recipe_description.vision.observe_human_motion")}</span>
-                </button></fieldset>}
-                {filteredOperatorOptions.map((operator) => {
-                  const label = prettyOperatorName(operator.id) || operator.id;
-                  const description = prettyOperatorDescription(operator) || operator.id;
-                  const ariaLabel = description && description !== operator.id ? `${label}. ${description}` : label;
-                  return (
-                    <button
-                      aria-label={ariaLabel}
-                      draggable
-                      key={operator.id}
-                      type="button"
-                      onClick={() => addOperator(operator)}
-                      onDragStart={(event) => handleOperatorDragStart(event, operator)}
-                    >
-                      <strong>{label}</strong>
-                      <span title={description || operator.id}>{description || operator.id}</span>
-                    </button>
-                  );
-                })}
+                {filteredOperatorOptions.filter(operator => !experimentalOperators.has(operator.id)).map(renderOperator)}
+                {(showHumanRecipe || experimentalOptions.length > 0) && (
+                  <details className="pipelineExperimental" key={operatorQuery.trim() ? "search" : "browse"} open={operatorQuery.trim() ? true : undefined}>
+                    <summary>{t("core.ui.pipelines.topology.experimental")}</summary>
+                    <div className="pipelineExperimentalList">
+                      {showHumanRecipe && <fieldset className="pipelineHumanRecipe" aria-label={t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}>
+                        <label><input type="checkbox" checked={estimateHands}
+                        onChange={event => setEstimateHands(event.target.checked)} />{t("core.ui.pipelines.panels.pose.estimate_hands")}</label>
+                      <button type="button" disabled={preparingHumanMotion} onClick={() => void prepareHumanMotion()}>
+                        <strong>{t("core.ui.pipelines.recipe_name.vision.observe_human_motion")}</strong>
+                        <span>{t(preparingHumanMotion ? "core.ui.pipelines.human_motion.checking" : "core.ui.pipelines.recipe_description.vision.observe_human_motion")}</span>
+                      </button></fieldset>}
+                      {experimentalOptions.map(renderOperator)}
+                    </div>
+                  </details>
+                )}
                 {filteredOperatorOptions.length === 0 && !showHumanRecipe ? (
                   <div className="pipelineTopologyPaletteEmpty">
                     {t("core.ui.pipelines.topology.no_operators", {}, "No operators found.")}

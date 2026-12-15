@@ -1,7 +1,6 @@
 import { StationaryObservationSummary, supportsStationaryObservation, stationaryObservationTranslations } from "./notifications/StationaryObservationSummary";
 import React from "react";
 import { AutomaticNativeObservationPanel, AutomaticObservationStatus } from "./pipelines/AutomaticNativeObservationPanel";
-import { MetricGeometryPanel } from "./pipelines/MetricGeometryPanel";
 import { LineCrossingPanel } from "./pipelines/LineCrossingPanel";
 import { AutomaticPassageProfile, UnusualPassagePanel } from "./pipelines/UnusualPassagePanel";
 import { WallPassageReviews } from "./pipelines/PassageGeometryReview";
@@ -27,11 +26,6 @@ import { humanObservationTranslations } from "./notifications/humanObservationTr
 import { AudioObservationDetails, audioHistoryTranslations, supportsAudioObservation } from "./notifications/AudioObservationDetails";
 
 export function activate(host: ToposyncHost): void {
-  host.registerPipelineOperatorPanel({
-    id: "com.toposync.cameras.metric-geometry", operatorId: "camera.person_ground_estimate", placement: "after",
-    renderRecipePreparation: props => <MetricGeometryPanel host={host} {...props} />,
-    render: () => null,
-  });
   host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.automatic-native", operatorId: "camera.onvif_state_gate", placement: "after",
     renderStatus: status => <AutomaticObservationStatus status={status} i18n={host.i18n} />,
     renderSummary: config => <p>{host.i18n.t(config.enabled === true ? "ext.cameras.automatic.native.qualified" : "ext.cameras.automatic.native.continuous")}{config.enabled === true && <><br />{host.i18n.t(config.fallback_to_video === true ? "ext.cameras.automatic.native.fallback" : "ext.cameras.automatic.native.no_fallback")}</>}</p>,

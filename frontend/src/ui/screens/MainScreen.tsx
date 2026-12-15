@@ -68,7 +68,7 @@ type Props = {
   historyAssistants?: NotificationHistoryAssistant[];
   historyRequest?: { selection: { id: string; value: string }; returnToNotification?: string } | null;
   onHistoryRequestHandled: () => void;
-  onReturnToAutomatic?: () => void;
+  onReturnFromHistory?: () => void;
   onOpenHistoryNotification: (id: string) => Promise<void>;
   notificationsError?: boolean;
   notifications: Notification[];
@@ -90,10 +90,10 @@ type Props = {
   api: HostApi;
   updateElement: (elementId: string, patch: CompositionElementPatch) => void;
   geographicView: React.MutableRefObject<GeographicView | null>;
-  firstSteps?: React.ReactNode;
   collectionButtons?: React.ReactNode;
   canEditComposition: boolean;
-  roomToolId?: string;
+  canManageSpaces: boolean;
+  videoSetup?: { label: string; open: () => void };
   onAddCamera?: () => void;
   onEditComposition: (initialAction?: string, elementId?: string, toolId?: string) => void;
   onOpenPipelines: () => void;
@@ -413,7 +413,7 @@ export function MainScreen({
   historyAssistants = [],
   historyRequest,
   onHistoryRequestHandled,
-  onReturnToAutomatic,
+  onReturnFromHistory,
   onOpenHistoryNotification,
   notificationsError = false,
   notifications,
@@ -435,9 +435,8 @@ export function MainScreen({
   api,
   updateElement,
   geographicView,
-  canEditComposition, roomToolId, onAddCamera,
+  canEditComposition, canManageSpaces, videoSetup, onAddCamera,
   onEditComposition,
-  firstSteps,
   collectionButtons,
   onOpenPipelines,
   onOpenSettings,
@@ -496,7 +495,7 @@ export function MainScreen({
   const selectedNotificationRef = useRef<HTMLButtonElement | null>(null);
   const noticeTrigger = useRef<HTMLButtonElement | null>(null);
   const [notificationsExpanded, setNotificationsExpanded] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(() => Boolean(onReturnToAutomatic) || new URLSearchParams(window.location.search).get("notices") === "1" || loadNotificationsOpen());
+  const [notificationsOpen, setNotificationsOpen] = useState(() => Boolean(onReturnFromHistory) || new URLSearchParams(window.location.search).get("notices") === "1" || loadNotificationsOpen());
   const notificationsToggleRef = useRef<HTMLButtonElement | null>(null);
   const detailsWereOpen = useRef(false);
   useEffect(() => {
@@ -508,6 +507,10 @@ export function MainScreen({
     detailsWereOpen.current = isNotificationDetailsOpen;
   }, [isNotificationDetailsOpen, notificationsOpen]);
   const filter = notificationsFilter;
+  const isFlowHistory = Boolean(onReturnFromHistory && filter.dataFilter?.["@pipeline_name"]);
+  const closeHistoryLabel = isFlowHistory
+    ? locale.startsWith("pt") ? "Voltar ao fluxo" : "Back to flow"
+    : t("core.ui.notifications.aria_close");
   const setFilter = onNotificationsFilterChange;
   const [isFilterPopoverOpen, setIsFilterPopoverOpen] = useState(false);
   const [periodResetRevision, setPeriodResetRevision] = useState(0);
@@ -654,6 +657,17 @@ export function MainScreen({
   );
 
   const selectedThumbnail = activeNotification ? notificationThumbnailUrl(activeNotification) : null;
+  const firstFlowNoticeReviewed = useRef(false);
+  useEffect(() => {
+    if (!isFlowHistory || firstFlowNoticeReviewed.current || notificationsLoading || notificationsError) return;
+    if (!notifications.length) {
+      firstFlowNoticeReviewed.current = true;
+      return;
+    }
+    if (!activeNotification || activeNotification.id !== notifications[0].id) return;
+    firstFlowNoticeReviewed.current = true;
+    setIsNotificationDetailsOpen(true);
+  }, [isFlowHistory, notificationsLoading, notificationsError, notifications, activeNotification]);
   const activeNotificationImages = useMemo(() => {
     if (!activeNotification) return [];
     return notificationImageItems(activeNotification).filter((item) => !failedNotificationImageUrls.has(item.url.trim()));
@@ -916,7 +930,7 @@ export function MainScreen({
   }, [renderMode, routeCameraLiveViewId]);
 
   useEffect(() => {
-    if (onReturnToAutomatic || renderMode !== "camera-live" || routeCameraLiveViewId !== null || cameraLiveViewsLoading) return;
+    if (onReturnFromHistory || renderMode !== "camera-live" || routeCameraLiveViewId !== null || cameraLiveViewsLoading) return;
     const rememberedLiveViewId = readLastCameraLiveViewId();
     const rememberedEnabled = rememberedLiveViewId
       ? enabledCameraLiveViews.find((item) => String(item.id || "").trim() === rememberedLiveViewId)
@@ -929,16 +943,16 @@ export function MainScreen({
     if (!nextLiveViewId) return;
     if (selectedCameraLiveViewId !== nextLiveViewId) setSelectedCameraLiveViewId(nextLiveViewId);
     replace(buildCameraLivePath(nextLiveViewId));
-  }, [cameraLiveViewsLoading, enabledCameraLiveViews, onReturnToAutomatic, renderMode, routeCameraLiveViewId, selectedCameraLiveViewId]);
+  }, [cameraLiveViewsLoading, enabledCameraLiveViews, onReturnFromHistory, renderMode, routeCameraLiveViewId, selectedCameraLiveViewId]);
 
   useEffect(() => {
-    if (onReturnToAutomatic) return;
+    if (onReturnFromHistory) return;
     try {
       localStorage.setItem(NOTIFICATIONS_OPEN_STORAGE_KEY, notificationsOpen ? "1" : "0");
     } catch {
       // ignore
     }
-  }, [notificationsOpen, onReturnToAutomatic]);
+  }, [notificationsOpen, onReturnFromHistory]);
 
   useEffect(() => {
     notificationPaginationUserEngagedRef.current = false;
@@ -1132,13 +1146,12 @@ export function MainScreen({
     onViewportReady();
   }, [onViewportReady, viewportLoadingMessage]);
 
-  const showCompositionHint = !onReturnToAutomatic && !isLiveCameraRenderMode(renderMode) && renderMode !== "geographic"
+  const showCompositionHint = !onReturnFromHistory && !isLiveCameraRenderMode(renderMode) && renderMode !== "geographic"
     && !viewportLoadingMessage && activeRenderView?.requiresCompositionElements !== false;
-  const showFirstSteps = Boolean(firstSteps && showCompositionHint);
   useEffect(() => {
-    if (onReturnToAutomatic || !notificationsOpen || showFirstSteps || notificationsCount.unread_total <= 0) return;
+    if (onReturnFromHistory || !notificationsOpen || notificationsCount.unread_total <= 0) return;
     onNotificationsViewed();
-  }, [showFirstSteps, notificationsOpen, notificationsCount.unread_total, onNotificationsViewed, onReturnToAutomatic]);
+  }, [notificationsOpen, notificationsCount.unread_total, onNotificationsViewed, onReturnFromHistory]);
 
   return (
     <div className={`screenRoot${renderMode === "geographic" ? " geographicScreen" : ""}${notificationsExpanded ? " notificationsExpanded" : ""}`}>
@@ -1223,9 +1236,10 @@ export function MainScreen({
               })}
             </div>
           ) : renderMode === "streams" ? (
-            <StreamsDashboard uiVisible={streamsOverlayVisible} isActive={renderMode === "streams"} />
+            <StreamsDashboard videoSetup={videoSetup} uiVisible={streamsOverlayVisible} isActive={renderMode === "streams"} />
           ) : renderMode === "camera-live" ? (
             <StreamsDashboard
+              videoSetup={videoSetup}
               uiVisible={streamsOverlayVisible}
               isActive={renderMode === "camera-live"}
               embedded={true}
@@ -1304,7 +1318,13 @@ export function MainScreen({
           <Icon name="diagram-project" />
         </button>
         {!isLiveCameraRenderMode(renderMode) ? <PipelineInspectionPanel /> : null}
-        {!isLiveCameraRenderMode(renderMode) ? (
+        {onAddCamera && !onReturnFromHistory && !isLiveCameraRenderMode(renderMode) &&
+          (elements.length > 0 || (!viewportLoadingMessage && !showCompositionHint)) && (
+          <button className="chipButton" type="button" onClick={onAddCamera}>
+            <Icon name="video" /> {t("core.ui.empty.camera")}
+          </button>
+        )}
+        {canEditComposition && !isLiveCameraRenderMode(renderMode) ? (
           <button
             className="iconButton iconButtonPrimary"
             type="button"
@@ -1318,7 +1338,6 @@ export function MainScreen({
       </div>
 
       <div
-        hidden={showFirstSteps}
         className={[
           "overlayLeft",
           notificationsOpen ? "isOpen" : "isCollapsed",
@@ -1333,7 +1352,7 @@ export function MainScreen({
             <div className="railHeader">
               {renderMode === "geographic" && <button type="button" className="iconButton geographicListToggle" aria-expanded={notificationsExpanded}
                 aria-label={t(notificationsExpanded ? "core.map.events_compact" : "core.map.events_expand")} onClick={() => setNotificationsExpanded(value => !value)}><Icon name={notificationsExpanded ? "chevron-down" : "chevron-up"} /></button>}
-              <div className="railTitle">{t(onReturnToAutomatic ? "core.ui.notifications.managed_title" : "core.ui.notifications")}</div>
+              <div className="railTitle">{isFlowHistory ? (locale.startsWith("pt") ? "Detecções do fluxo" : "Flow detections") : t("core.ui.notifications")}</div>
               <div className="row">
                 <button
                   className={["iconButton", isNotificationDetailsOpen ? "iconButtonPrimary" : ""].filter(Boolean).join(" ")}
@@ -1344,7 +1363,7 @@ export function MainScreen({
                     if (!activeNotification) return;
                     setNotificationImageIndex(0);
                     setIsNotificationDetailsOpen(true);
-                    if (!onReturnToAutomatic && activeNotification.type === "occurrences.activity") setNotificationsOpen(false);
+                    if (!onReturnFromHistory && activeNotification.type === "occurrences.activity") setNotificationsOpen(false);
                   }}
                   disabled={!activeNotification}
                 >
@@ -1353,7 +1372,7 @@ export function MainScreen({
 
 
 
-                {!onReturnToAutomatic && <button
+                {!onReturnFromHistory && <button
                   ref={filterButtonRef}
                   className={["iconButton", filterRestrictive ? "iconButtonPrimary" : ""].filter(Boolean).join(" ")}
                   type="button"
@@ -1367,9 +1386,9 @@ export function MainScreen({
                 <button
                   className="iconButton notificationsCollapseButton"
                   type="button"
-                  aria-label={t(onReturnToAutomatic ? "core.ui.notifications.return_to_automatic" : "core.ui.notifications.aria_close")}
-                  title={t(onReturnToAutomatic ? "core.ui.notifications.return_to_automatic" : "core.ui.notifications.aria_close")}
-                  onClick={onReturnToAutomatic ?? (() => setNotificationsOpen(false))}
+                  aria-label={isFlowHistory && isNotificationDetailsOpen ? t("core.ui.notifications.aria_close") : closeHistoryLabel}
+                  title={closeHistoryLabel}
+                  onClick={onReturnFromHistory ?? (() => setNotificationsOpen(false))}
                 >
                   <Icon name="chevron-left" />
                 </button>
@@ -1590,7 +1609,7 @@ export function MainScreen({
                       onSelectNotification(n.id);
                       if (renderMode === "geographic") { setNotificationsExpanded(false); }
                       else if (shouldAutoCloseNotificationsAfterSelect()) {
-                        if (!onReturnToAutomatic) setNotificationsOpen(false);
+                        if (!onReturnFromHistory) setNotificationsOpen(false);
                         setNotificationImageIndex(0);
                         setIsNotificationDetailsOpen(true);
                       }
@@ -1679,12 +1698,12 @@ export function MainScreen({
         )}
       </div>
 
-      {showFirstSteps ? firstSteps : showCompositionHint && elements.length === 0 ? (
+      {showCompositionHint && elements.length === 0 ? (
         <div className="emptyHint">
           <div className="card">
             <div className="cardTitle">{t("core.ui.empty_title")}</div>
             {(canEditComposition || onAddCamera) && <div className="toolbarActions">
-              {canEditComposition && <button className="primaryButton" type="button" onClick={() => onEditComposition(undefined, undefined, roomToolId)}>{t(roomToolId ? "core.ui.empty.room" : "core.actions.edit")}</button>}
+              {canEditComposition && <button className="primaryButton" type="button" onClick={() => onEditComposition()}>{t("core.ui.empty.room")}</button>}
               {onAddCamera && <button className="chipButton" type="button" onClick={onAddCamera}>{t("core.ui.empty.camera")}</button>}
             </div>}
           </div>
@@ -1718,7 +1737,7 @@ export function MainScreen({
                     <span className="choiceDesc">{renderViewText(view.description, "")}</span>
                   </button>
                   {availability && <div className="renderViewAvailability"><p className="muted">{renderViewText(availability.reason, "")}</p>
-                    {!availability.available && <button className="chipButton" type="button" onClick={() => { setIsRenderModalOpen(false); onEditComposition(availability.initialAction, availability.elementId); }}>{t("core.actions.edit")}</button>}
+                    {!availability.available && canEditComposition && <button className="chipButton" type="button" onClick={() => { setIsRenderModalOpen(false); onEditComposition(availability.initialAction, availability.elementId); }}>{t("core.actions.edit")}</button>}
                   </div>}
                 </div>;
               })}
@@ -1728,12 +1747,16 @@ export function MainScreen({
       </Modal>
 
       <CompositionSelectorModal
+        canManage={canManageSpaces}
         requirePosition={renderMode === "geographic"}
         open={isCompositionModalOpen}
         compositions={compositions}
         activeCompositionId={activeCompositionId}
         onClose={() => setIsCompositionModalOpen(false)}
-        onPosition={async id => { if (id !== activeCompositionId) await onActivateComposition(id); onEditComposition("georeference"); }}
+        onPosition={canEditComposition ? async id => {
+          if (id !== activeCompositionId) await onActivateComposition(id);
+          onEditComposition("georeference");
+        } : undefined}
         onActivate={onActivateComposition}
         onImported={onRefreshCompositions}
         onCreate={onCreateComposition}
@@ -1764,11 +1787,9 @@ export function MainScreen({
             </div>
           ) : null}
           {!cameraLiveViewsLoading && enabledCameraLiveViews.length === 0 ? (
-            <div className="choiceItem" aria-disabled="true">
-              <div className="choiceTitle">{t("core.ui.camera_live.empty_title", {}, "No live cameras")}</div>
-              <div className="choiceDesc">
-                {t("core.ui.camera_live.empty_desc", {}, "Create or enable a live view in Settings > Streams.")}
-              </div>
+            <div className="choiceItem">
+              <div className="choiceTitle">{t("core.ui.camera_live.empty_title")}</div>
+              {videoSetup && <button className="chipButton" type="button" onClick={videoSetup.open}>{videoSetup.label}</button>}
             </div>
           ) : null}
           {enabledCameraLiveViews.map((liveView) => {
@@ -1831,6 +1852,9 @@ export function MainScreen({
         {activeNotification ? (
           <div className="notificationDetailsRoot">
             <div className="notificationDetailsHeader">
+              {isFlowHistory && <button className="chipButton" style={{ justifySelf: "start" }} type="button" onClick={onReturnFromHistory}>
+                <Icon name="chevron-left" /> {closeHistoryLabel}
+              </button>}
               <div className="notificationDetailsTitle">{notificationTitle(activeNotification)}</div>
               {activeNotificationSubtitle ? <div className="notificationDetailsSubtitle">{activeNotificationSubtitle}</div> : null}
               {activeNotification.description ? <div className="notificationDetailsDescription">{notificationDescription(activeNotification)}</div> : null}

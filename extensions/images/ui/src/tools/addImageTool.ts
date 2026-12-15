@@ -9,7 +9,7 @@ type Mode = "overlay" | "tracing";
 const TOOL_GROUP_REFERENCES: NonNullable<EditorTool["group"]> = {
   id: "references",
   name: { key: "core.ui.tools.group.references", fallback: "References" },
-  order: 10,
+  order: 40,
 };
 
 function createAddImageTool(i18n: HostI18n, mode: Mode): EditorTool {

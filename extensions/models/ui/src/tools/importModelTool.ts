@@ -11,10 +11,10 @@ import { debugLog } from "../debug";
 import { IMPORT_MODEL_TOOL_ID, MODEL_ELEMENT_TYPE_ID } from "../constants";
 import { stripFileExtension } from "../preview/modelPreview";
 
-const TOOL_GROUP_REFERENCES: NonNullable<EditorTool["group"]> = {
-  id: "references",
-  name: { key: "core.ui.tools.group.references", fallback: "References" },
-  order: 10,
+const TOOL_GROUP_OBJECTS: NonNullable<EditorTool["group"]> = {
+  id: "objects",
+  name: { key: "ext.models.tool.import", fallback: "3D model" },
+  order: 60,
 };
 
 export function createImportModelTool(i18n: HostI18n, ui: HostUi): EditorTool {
@@ -23,7 +23,7 @@ export function createImportModelTool(i18n: HostI18n, ui: HostUi): EditorTool {
     name: { key: "ext.models.tool.import", fallback: "3D model" },
     description: { key: "ext.models.tool.hint", fallback: "Click to import a model or generate one from an object image." },
     icon: "cube",
-    group: TOOL_GROUP_REFERENCES,
+    group: TOOL_GROUP_OBJECTS,
     order: 30,
     createSession: (toolContext) => {
       const input = document.createElement("input");

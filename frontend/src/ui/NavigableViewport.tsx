@@ -54,17 +54,18 @@ export function NavigableViewport(props: NavigableViewportProps): React.ReactEle
     const current = element.current;
     if (!current) return;
     let initialized = false;
-    function resize() {
-      if (!current || !current.clientWidth || !current.clientHeight) return;
-      size.current = { width: current.clientWidth, height: current.clientHeight };
+    function resize({ width, height }: NavigationSize) {
+      if (width <= 0 || height <= 0) return;
+      size.current = { width, height };
       if (!initialized) controller.current!.fit();
       else if (fitted.current) controller.current!.fit(fittedBounds.current);
       else publish(view.current); // Keep the inspected content point and absolute magnification.
       initialized = true;
       setMeasured(true);
     }
-    resize();
-    const observer = new ResizeObserver(resize);
+    resize({ width: current.clientWidth, height: current.clientHeight });
+    // Aspect-ratio layouts can have fractional pixels. Rounding the center shifts a pinned point.
+    const observer = new ResizeObserver(([entry]) => resize(entry.contentRect));
     observer.observe(current);
     return () => observer.disconnect();
   }, [props.contentKey, props.contentSize.width, props.contentSize.height]);

@@ -1,7 +1,6 @@
-import { LivePositionsProvider } from "./automatic/LivePositions";
 import { CompositionHistory } from "./compositionHistory";
 import { Icon } from "./Icon";
-import { CompositionSession } from "./compositionSession";
+import { CompositionSession, FirstSpaceConflict } from "./compositionSession";
 import { CompositionSaveNotice } from "./CompositionSaveNotice";
 import { FileDropNotice } from "./editor/FileDropNotice";
 import { ConfigurationNotice } from "./ConfigurationNotice";
@@ -20,7 +19,7 @@ import type {
   ViewSettings,
   WallHeightPreset,
 } from "@toposync/plugin-api";
-import { useFirstSteps } from "./firstSteps";
+import { AccountNotice } from "./firstSteps";
 import { resolveToposyncUrl } from "@toposync/plugin-api";
 
 import {
@@ -64,7 +63,7 @@ import {
   type BuiltinThemeId,
   type Viewport3DBackground,
 } from "../util/theme";
-import { collectionPath, getPreviousPathname, navigate, replace, usePathname } from "./router";
+import { collectionPath, getPreviousPathname, navigate, replace, usePathname, useSearch } from "./router";
 import { Viewport2D } from "./Viewport2D";
 import { NavigableViewport } from "./NavigableViewport";
 import { ImageMaskEditor } from "./screens/pipelines/editor/panels/ImageDrawModals";
@@ -88,6 +87,16 @@ import { StreamTransportDebugScreen } from "./streams/StreamTransportDebugScreen
 
 type Screen = "main" | "editor";
 const AUTOMATIC_NOTICES_PREFIX = "/notifications/automatic/";
+const PIPELINE_NOTICES_PREFIX = "/notifications/pipelines/";
+
+function pipelineHistoryScope(pathname: string): string | null {
+  if (!pathname.startsWith(PIPELINE_NOTICES_PREFIX)) return null;
+  const name = pathname.slice(PIPELINE_NOTICES_PREFIX.length);
+  try {
+    const decoded = decodeURIComponent(name);
+    return decoded.length <= 120 && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(decoded) ? decoded : "";
+  } catch { return ""; }
+}
 
 const NOTIFICATIONS_QUERY_DEBOUNCE_MS = 250;
 const VIEW_SETTINGS_STORAGE_KEY = "toposync.view.v1";
@@ -217,6 +226,10 @@ function notificationMatchesDataFilter(notification: Notification, filter: Notif
   }
   const data = asRecord(asRecord(notification.payload).data);
   return Object.entries(filter.dataFilter ?? {}).every(([path, expected]) => {
+    if (path === "@pipeline_name") {
+      const payload = asRecord(notification.payload);
+      return payload.source === "pipelines" && payload.pipeline_name === expected;
+    }
     let value: unknown = data;
     for (const key of path.split(".")) {
       const record = asRecord(value);
@@ -305,6 +318,7 @@ function mergeElement(el: CompositionElement, patch: CompositionElementPatch): C
 }
 
 type AppProps = {
+  suspendedActivities?: boolean;
   authUser: AuthUser | null;
   authMode: string;
   editorAccess?: import("../util/api").AuthStatus["editor_access"];
@@ -389,10 +403,16 @@ function upsertNotificationInState(
   };
 }
 
-export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): React.ReactElement {
+export function App({ authUser, authMode, editorAccess, suspendedActivities, onLogout }: AppProps): React.ReactElement {
   useLayoutEffect(() => { if (authUser) connectDesktop(); }, [authUser]);
   const { locale } = i18n.useI18n();
   const pathname = usePathname();
+  const search = useSearch();
+  const [firstSpacePending, setFirstSpacePending] = useState(false);
+  const [canManageSpaces, setCanManageSpaces] = useState<boolean>();
+  const [editorInitialToolResourceId, setEditorInitialToolResourceId] = useState<string>();
+  const toolSettingsOpen = useRef(false);
+  const firstSpaceCreated = useRef(false);
   const [screen, setScreen] = useState<Screen>("main");
   const geographicView = useRef<GeographicView | null>(null);
   const editorReturnPath = useRef<string | null>(null);
@@ -414,9 +434,13 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   });
   const [savedNotificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => loadNotificationsFilter());
   const automaticRuleId = pathname.startsWith(AUTOMATIC_NOTICES_PREFIX) ? pathname.slice(AUTOMATIC_NOTICES_PREFIX.length) : null;
-  const notificationsFilter = useMemo<NotificationsFilter>(() => automaticRuleId === null ? savedNotificationsFilter : {
+  const pipelineName = pipelineHistoryScope(pathname);
+  const scopedHistory = pipelineName !== null || automaticRuleId !== null;
+  const notificationsFilter = useMemo<NotificationsFilter>(() => pipelineName !== null ? {
+    priorities: ["high", "medium", "low"], types: [], query: "", dataFilter: { "@pipeline_name": pipelineName || "!invalid!" },
+  } : automaticRuleId === null ? savedNotificationsFilter : {
     priorities: ["high", "medium", "low"], types: [], query: "", automaticRuleId: automaticRuleId || "unavailable",
-  }, [automaticRuleId, savedNotificationsFilter]);
+  }, [pipelineName, automaticRuleId, savedNotificationsFilter]);
   const [notificationsRequestFilter, setNotificationsRequestFilter] = useState<NotificationsFilter>(notificationsFilter);
   const [notificationsSearchStatus, setNotificationsSearchStatus] = useState<import("../util/api").NotificationSearchStatus>();
   const [notificationsCursor, setNotificationsCursor] = useState<number | null>(null);
@@ -647,6 +671,10 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     elementTypesStore.notify();
   }, [elementTypesById, elementTypesStore]);
 
+  const canConfigure = authMode === "bypass" || authUser?.role === "owner" || authUser?.role === "admin";
+  const canEditComposition = editorAccess?.composition ?? canConfigure;
+  const compositionWriteAccess = useRef(canEditComposition);
+  compositionWriteAccess.current = canEditComposition;
   const host: ExtensionServices = useMemo(
     () => ({
       api: {
@@ -657,6 +685,27 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
       },
       i18n,
       ui: {
+        useActiveComposition: () => {
+          const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+          const { id, name, elements } = snapshot.composition;
+          const canEdit = () => compositionWriteAccess.current && snapshot.generation > 0
+            && session.canEdit(snapshot.generation) && session.current.id === id;
+          return {
+            id, name, elements, canEdit: canEdit(),
+            pendingSave: ["dirty", "saving", "newer"].includes(snapshot.saveState),
+            saveFailed: snapshot.saveState === "failed",
+            retrySave: () => { if (canEdit()) session.retrySave(); },
+            updateElementProps(elementId, patch) {
+              const current = session.current;
+              if (!canEdit() || !current.elements.some(element => element.id === elementId)) return;
+              session.edit({
+                ...current,
+                elements: current.elements.map(element => element.id === elementId
+                  ? { ...element, props: { ...element.props, ...patch } } : element),
+              });
+            },
+          };
+        },
         openNotificationHistory: (selection, returnToNotification) => {
           setHistoryRequest({ selection, returnToNotification });
           navigate("/");
@@ -769,6 +818,11 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         if (cancelled) return;
 
         session.accept(fromBackend, index.compositions);
+        setCanManageSpaces(index.can_manage);
+        const needsSpace = Boolean(index.can_manage && index.first_space_pending);
+        setFirstSpacePending(needsSpace);
+        // Naming the first space does not depend on an extension settings request.
+        if (needsSpace) setCompositionLoaded(true);
         setBackendAvailable(true);
         try {
           const loaded = await getSettings();
@@ -777,6 +831,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           console.error("Failed to load settings from backend", err);
         }
       } catch (err) {
+        if (cancelled) return;
         console.error("Failed to load composition from backend", err);
         setBackendAvailable(false);
       } finally {
@@ -876,7 +931,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   }, [activeNotification]);
 
   useEffect(() => {
-    if (!backendAvailable) return;
+    if (!backendAvailable || firstSpacePending) return;
     notificationsCountAbortRef.current?.abort();
     const controller = new AbortController();
     notificationsCountAbortRef.current = controller;
@@ -895,7 +950,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     return () => {
       controller.abort();
     };
-  }, [backendAvailable, notificationsSyncRevision]);
+  }, [backendAvailable, firstSpacePending, notificationsSyncRevision]);
 
   useEffect(() => {
     if (!backendAvailable) return;
@@ -969,16 +1024,22 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   }, [abortNotificationListRequests, backendAvailable, mainViewportReady, notificationsRequestFilter, notificationHistoryFilters, allExtensionsLoaded, notificationsSyncRevision]);
 
   useEffect(() => {
+    if (scopedHistory) {
+      const loaded = notificationsLoadedFilterRef.current;
+      if (!loaded || !notificationFiltersEqual(loaded, notificationsFilter)) return;
+      if (!notifications.some(item => item.id === activeNotificationId)) setActiveNotificationId(notifications[0]?.id ?? null);
+      return;
+    }
     if (activeNotificationId && (notificationsState.byId[activeNotificationId] || historySource?.id === activeNotificationId)) return;
     if (notifications.length > 0) {
       setActiveNotificationId(notifications[0].id);
       return;
     }
     if (activeNotificationId) setActiveNotificationId(null);
-  }, [activeNotificationId, historySource, notifications, notificationsState.byId]);
+  }, [activeNotificationId, historySource, notifications, notificationsState.byId, scopedHistory, notificationsFilter]);
 
   useEffect(() => {
-    if (!backendAvailable) return;
+    if (!backendAvailable || firstSpacePending) return;
 
     let closed = false;
     // This global stream is intentionally separate from the selected-notification stream below.
@@ -1038,7 +1099,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           const now = Date.now();
           const idle = now - lastUserInteractionTsRef.current > 12_000;
           const allowAuto = !notificationDetailsOpenRef.current && (!hasManualNotificationSelectionRef.current || idle);
-          if (allowAuto && !notificationsFilterRef.current.automaticRuleId) setActiveNotificationId(notif.id);
+          if (allowAuto && !notificationsFilterRef.current.automaticRuleId && !notificationsFilterRef.current.dataFilter?.["@pipeline_name"]) setActiveNotificationId(notif.id);
         }
       } catch (err) {
         console.warn("Failed to parse notifications SSE", err);
@@ -1056,7 +1117,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
       window.removeEventListener("toposync:activity-changed", activityChanged);
       es.close();
     };
-  }, [backendAvailable, upsertNotification, abortNotificationListRequests]);
+  }, [backendAvailable, firstSpacePending, upsertNotification, abortNotificationListRequests]);
 
   useEffect(() => {
     if (!backendAvailable) return;
@@ -1357,10 +1418,17 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
   }, []);
 
   const normalizedPathname = useMemo(() => {
-    const raw = pathname || "/";
+    const raw = firstSpacePending ? "/settings" : pathname || "/";
     if (raw.length > 1 && raw.endsWith("/")) return raw.slice(0, -1);
     return raw;
-  }, [pathname]);
+  }, [firstSpacePending, pathname]);
+
+  useLayoutEffect(() => {
+    if (firstSpacePending) replace("/settings?panel=__compositions__");
+    else if (pathname === "/settings" && new URLSearchParams(search).get("panel") === "__automatic__") {
+      replace("/settings/pipelines");
+    }
+  }, [pathname, search, firstSpacePending]);
 
   const collectionPanels = Object.values(settingsPanelsById).filter(panel => panel.standalone && panel.managesOwnPersistence);
   const collection = collectionPanels.find(panel => collectionPath(panel.id) === normalizedPathname);
@@ -1372,50 +1440,99 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     if (normalizedPathname === "/settings" && new URLSearchParams(location.search).has("panel")) replace(collectionPath(id));
     else navigate(collectionPath(id));
   };
-  const scopedPageLoaded = automaticRuleId === null || notificationsLoadedFilterRef.current?.automaticRuleId === automaticRuleId;
+  const scopedPageLoaded = !scopedHistory || Boolean(notificationsLoadedFilterRef.current &&
+    notificationFiltersEqual(notificationsLoadedFilterRef.current, notificationsFilter));
   const visibleHistory = scopedPageLoaded ? notifications : [];
-  const selectedInScope = automaticRuleId === null || visibleHistory.some(item => item.id === activeNotificationId);
+  const selectedInScope = !scopedHistory || visibleHistory.some(item => item.id === activeNotificationId);
   const lastNonSettingsPathRef = useRef<string>("/");
   useEffect(() => {
-    if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/") && !normalizedPathname.startsWith(AUTOMATIC_NOTICES_PREFIX)) lastNonSettingsPathRef.current = normalizedPathname;
-  }, [normalizedPathname, screen]);
+    if (screen === "main" && !normalizedPathname.startsWith("/settings") && !normalizedPathname.startsWith("/collections/") && !scopedHistory) lastNonSettingsPathRef.current = normalizedPathname;
+  }, [normalizedPathname, screen, scopedHistory]);
 
-  const roomTool = Object.values(editorToolsById).find(tool => tool.emptyCompositionAction === "room");
   const cameraPanel = Object.values(settingsPanelsById).find(panel => panel.emptyCompositionAction === "camera");
-  const canConfigure = authMode === "bypass" || authUser?.role === "owner" || authUser?.role === "admin";
+  const canOpenToolSettings = useCallback((id: string) => Boolean(settingsPanelsById[id]) &&
+    (editorAccess?.settings_panels.includes(id) ?? canConfigure), [settingsPanelsById, editorAccess, canConfigure]);
+  const cameraSettings = cameraPanel && canOpenToolSettings(cameraPanel.id) ? cameraPanel : undefined;
+  const noCameras = cameraSettings?.hasDevices?.(settings.extensions?.[cameraSettings.id] ?? {}) === false;
+  const streamingPanel = settingsPanelsById["com.toposync.streaming"];
+  const videoSetupPanel = noCameras ? cameraSettings
+    : streamingPanel && canOpenToolSettings(streamingPanel.id) ? streamingPanel : cameraSettings;
+  const addCamera = cameraSettings && noCameras
+    ? () => navigate("/settings?" + new URLSearchParams({ panel: cameraSettings.id, section: "add" }))
+    : undefined;
   const openSettings = useCallback(() => navigate("/settings"), []);
   const openPipelinesSettings = useCallback(() => navigate("/settings/pipelines"), []);
   const openProcessingServersSettings = useCallback(() => navigate("/settings/processing-servers"), []);
   const openAccessSettings = useCallback(() => navigate("/settings/access"), []);
-  const openCompositionEditorFromSettings = useCallback((elementId?: string, initialAction?: string) => {
-    editorReturnPath.current = normalizedPathname;
-    setEditorReturnElementId(elementId ?? null);
+  const editorActive = screen === "editor" && !scopedHistory && !normalizedPathname.startsWith("/settings") &&
+    !normalizedPathname.startsWith("/collections/") && !normalizedPathname.startsWith("/streams/debug");
+  const openToolSettings = useCallback(async (panel: string, params: Record<string, string>) => {
+    if (!canOpenToolSettings(panel)) throw new Error("settings_panel_unavailable");
+    await session.confirm();
     setEditorInitialToolId(undefined);
+    setEditorInitialToolResourceId(undefined);
+    // The router publishes synchronously. Keep this editor mounted before it does.
+    toolSettingsOpen.current = true;
+    navigate("/settings?" + new URLSearchParams({ ...params, panel }));
+  }, [canOpenToolSettings, session]);
+  const openCompositionEditorFromSettings = useCallback((elementId?: string, initialAction?: string, toolId?: string, toolResourceId?: string) => {
+    if (!canEditComposition) return;
+    if (!toolSettingsOpen.current) {
+      const query = new URLSearchParams(window.location.search);
+      const retained = new URLSearchParams();
+      for (const key of ["panel", "camera_id", "source_id", "section", "return_composition_id", "return_element_id", "return_tool_id"]) {
+        const value = query.get(key);
+        if (value) retained.set(key, value);
+      }
+      editorReturnPath.current = normalizedPathname + (retained.size ? "?" + retained : "");
+    }
+    setEditorReturnElementId(elementId ?? null);
+    setEditorInitialToolId(toolId);
+    setEditorInitialToolResourceId(toolResourceId);
     setEditorInitialAction(initialAction);
-    replace("/");
     setScreen("editor");
-  }, [normalizedPathname]);
+    replace("/");
+  }, [normalizedPathname, canEditComposition]);
 
   useEffect(() => {
     if (normalizedPathname.startsWith("/settings")) {
       setEditorReturnElementId(null);
       setEditorInitialAction(undefined);
-    }
-  }, [normalizedPathname]);
+    } else if (editorActive) toolSettingsOpen.current = false;
+  }, [normalizedPathname, editorActive]);
 
-  const openManagedNotices = useCallback((rule: string) => {
-    window.history.replaceState({ ...window.history.state, automaticNoticeRule: rule }, "");
-    navigate(AUTOMATIC_NOTICES_PREFIX + encodeURIComponent(rule));
-  }, []);
-  const returnToAutomatic = useCallback(() => {
-    if (getPreviousPathname() === "/settings") window.history.back();
-    else replace("/settings?panel=__automatic__");
-  }, []);
-  const closeSettings = useCallback(() => {
-    if (new URLSearchParams(window.location.search).get("guided") === "1") {
+  const createFirstSpace = useCallback(async (name: string) => {
+    try {
+      const created = await session.createFirst(name);
       editorReturnPath.current = null;
-      setScreen("main");
+      // Leave the guarded route after React has committed the completed profile.
+      firstSpaceCreated.current = true;
+      setFirstSpacePending(false);
+      setScreen(canEditComposition ? "editor" : "main");
+      return created;
+    } catch (error) {
+      if (error instanceof FirstSpaceConflict) setFirstSpacePending(false);
+      throw error;
     }
+  }, [session, canEditComposition]);
+
+  useLayoutEffect(() => {
+    if (firstSpacePending || !firstSpaceCreated.current) return;
+    firstSpaceCreated.current = false;
+    replace("/");
+  }, [firstSpacePending]);
+
+  const returnFromHistory = useCallback(() => {
+    if (!pipelineName) return replace("/?notices=1");
+    const query = new URLSearchParams(search);
+    const retained = new URLSearchParams({ review: "1" });
+    for (const key of ["return_panel", "camera_id", "source_id"]) {
+      const value = query.get(key);
+      if (value) retained.set(key, value);
+    }
+    replace(`/settings/pipelines/${encodeURIComponent(pipelineName)}?${retained}`);
+  }, [pipelineName, search]);
+  const closeSettings = useCallback(() => {
     replace(lastNonSettingsPathRef.current || "/");
   }, []);
 
@@ -1428,34 +1545,14 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     replace("/settings");
   }, []);
 
-  const guidePanel = Object.values(settingsPanelsById).find(panel => panel.firstSteps && (
-    !editorAccess || (editorAccess.composition && editorAccess.settings_panels.includes(panel.id))
-  ));
-  const guide = useFirstSteps({
-    // Restore the correct session on mount, but only offer the guide once its data is ready.
-    userId: authMode === "bypass" || authUser?.role === "owner" ? authUser?.id ?? "local" : undefined,
-    panel: compositionLoaded && backendAvailable ? guidePanel : undefined,
-    tools: Object.keys(editorToolsById),
-    settings: guidePanel ? settings.extensions?.[guidePanel.id] ?? {} : {},
-    compositionId: composition.id,
-    elements: composition.elements,
-    isNew: allExtensionsLoaded && compositions.length === 1 && composition.elements.length === 0 && !notificationsCount.total,
-    openEditor(elementId, action) {
-      editorReturnPath.current = null;
-      setEditorReturnElementId(elementId ?? null);
-      setEditorInitialToolId(undefined);
-      setEditorInitialAction(action);
-      replace("/");
-      setScreen("editor");
-    },
-    save: session.confirm,
-    leaveEditor() {
-      editorReturnPath.current = null;
-      setScreen("main");
-    },
-  });
-  const editorGuide = guide.editor?.stage === "mapping" && editorInitialAction !== guide.editor.provider.mappingAction
-    ? undefined : guide.editor;
+  if (!compositionLoaded) return <div className="main2dCenterHint" role="status">{i18n.t("core.ui.loading")}</div>;
+  if (!backendAvailable && canConfigure && (normalizedPathname === "/" || normalizedPathname === "/settings")) {
+    return <div className="main2dCenterHint"><div className="card">
+      <p role="alert">{i18n.t("core.ui.settings.backend_offline_title")}</p>
+      <button className="primaryButton" type="button" onClick={() => window.location.reload()}>{i18n.t("core.actions.retry")}</button>
+      {authUser && <button className="chipButton" type="button" onClick={() => void onLogout()}>{i18n.t("core.actions.sign_out")}</button>}
+    </div></div>;
+  }
 
   return (
     <StreamingAvailabilityContext.Provider value={streamingAvailability}>
@@ -1463,6 +1560,8 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
     <ExtensionActivationNotice {...notice} />
     <div className="appShell" tabIndex={-1}>
       <FileDropNotice key={authUser?.id ?? authMode} />
+      <AccountNotice key={authUser?.id ?? authMode} userId={authUser?.id ?? "local"}
+        suspended={suspendedActivities && !firstSpacePending && screen === "main" && normalizedPathname === "/"} />
       <CompositionSaveNotice session={session} />
       {normalizedPathname.startsWith("/collections/") ? (
         <main className="collectionPage">
@@ -1510,12 +1609,10 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
         />
       ) : normalizedPathname.startsWith("/settings") ? (
         <SettingsScreen
-          guide={guide.settings}
-          guideError={guide.error}
-          onStarted={guide.finish}
-          onOpenManagedNotices={openManagedNotices}
+          firstSpacePending={firstSpacePending}
+          canManageSpaces={canManageSpaces ?? canConfigure}
+          canEditComposition={canEditComposition}
           onOpenCollection={openCollection}
-          operatorPanels={pipelineOperatorPanelsByOperatorId}
           backendAvailable={backendAvailable}
           api={host.api}
           wallHeightPreset={wallHeightPreset}
@@ -1543,7 +1640,7 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
           onActivateComposition={session.activate}
-          onCreateComposition={createNewComposition}
+          onCreateComposition={firstSpacePending ? createFirstSpace : createNewComposition}
           onRenameComposition={session.rename}
           onDeleteComposition={session.remove}
           onOpenCompositionEditor={openCompositionEditorFromSettings}
@@ -1552,15 +1649,13 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onLogout={onLogout}
           onClose={closeSettings}
         />
-      ) : screen === "main" ? (
-        <LivePositionsProvider compositionId={authMode === "bypass" || authUser?.role === "owner" ? activeCompositionId : ""}>
-        <MainScreen key={automaticRuleId ?? "main"}
-          onReturnToAutomatic={automaticRuleId !== null ? returnToAutomatic : undefined}
+      ) : screen === "main" || scopedHistory ? (
+        <MainScreen key={scopedHistory ? pathname : "main"}
+          onReturnFromHistory={scopedHistory ? returnFromHistory : undefined}
           collectionButtons={collectionPanels.map(panel => <button key={panel.id} className="iconButton" type="button"
             title={resolveLocalizedString(panel.name)} aria-label={resolveLocalizedString(panel.name)} onClick={() => openCollection(panel.id)}>
             <Icon name={panel.icon ?? "images"} />
           </button>)}
-          firstSteps={guide.main}
           compositionName={compositionLabel}
           georeference={composition.meta?.georeference}
           compositions={compositionLabels}
@@ -1589,10 +1684,10 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           activeNotification={selectedInScope ? activeNotification : null}
           notificationsLoading={notificationsLoading || !scopedPageLoaded && !notificationsError}
           renderViews={Object.values(renderViewsById)}
-          onNotificationsFilterChange={setNotificationsFilter}
+          onNotificationsFilterChange={next => { if (!scopedHistory) setNotificationsFilter(next); }}
           onNotificationsSearchRefresh={() => {
             const next = { ...notificationsFilter, timeRange: resolveNotificationPeriod(notificationsFilter.period) };
-            if (!automaticRuleId) setNotificationsFilter(next);
+            if (!scopedHistory) setNotificationsFilter(next);
             setNotificationsRequestFilter(next);
           }}
           onSelectNotification={selectNotification}
@@ -1602,10 +1697,22 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           api={host.api}
           updateElement={updateElement}
           geographicView={geographicView}
-          canEditComposition={editorAccess?.composition ?? canConfigure}
-          roomToolId={roomTool?.id}
-          onAddCamera={cameraPanel && (editorAccess?.settings_panels.includes(cameraPanel.id) ?? canConfigure) ? () => navigate("/settings?panel=" + encodeURIComponent(cameraPanel.id)) : undefined}
-          onEditComposition={(initialAction, elementId, toolId) => { setEditorInitialToolId(toolId); editorReturnPath.current = null; setEditorReturnElementId(elementId ?? null); setEditorInitialAction(initialAction); setScreen("editor"); }}
+          canManageSpaces={canManageSpaces ?? canConfigure}
+          canEditComposition={canEditComposition}
+          onAddCamera={addCamera}
+          videoSetup={videoSetupPanel ? {
+            label: addCamera ? i18n.t("core.ui.empty.camera") : resolveLocalizedString(videoSetupPanel.name),
+            open: addCamera ?? (() => navigate("/settings?panel=" + encodeURIComponent(videoSetupPanel.id))),
+          } : undefined}
+          onEditComposition={(initialAction, elementId, toolId) => {
+            if (!canEditComposition) return;
+            setEditorInitialToolId(toolId);
+            setEditorInitialToolResourceId(undefined);
+            editorReturnPath.current = null;
+            setEditorReturnElementId(elementId ?? null);
+            setEditorInitialAction(initialAction);
+            setScreen("editor");
+          }}
           onOpenPipelines={openPipelinesSettings}
           onOpenSettings={openSettings}
           onRefreshCompositions={session.refresh}
@@ -1615,57 +1722,59 @@ export function App({ authUser, authMode, editorAccess, onLogout }: AppProps): R
           onDeleteComposition={session.remove}
           onViewportReady={markMainViewportReady}
         />
-        </LivePositionsProvider>
-      ) : screen === "editor" ? (
-        <CompositionEditorScreen
-          guide={editorGuide}
-          elementEditorPanels={Object.values(elementEditorPanels)}
-          initialEditingElementId={editorReturnElementId}
-          initialToolId={editorInitialToolId}
-          initialEditingAction={editorInitialAction}
-          activeNotification={activeNotification}
-          notificationRenderers={notificationRenderers}
-          georeference={composition.meta?.georeference}
-          compositionSession={generation}
-          transitionPending={transitionPending || saveState === "uncertain"}
-          onSaveGeoreference={(georeference, expected) => session.patchPosition(georeference, expected, drawingHistory.record)}
-          compositionName={compositionLabel}
-          compositions={compositionLabels}
-          activeCompositionId={activeCompositionId}
-          elements={composition.elements}
-          elementTypesById={elementTypesById}
-          api={host.api}
-          fileDropHandlers={fileDropHandlers}
-          createElement={createElement}
-          editorTools={Object.values(editorToolsById)}
-          updateElement={updateElement}
-          reorderElements={reorderElements}
-          removeElement={removeElement}
-          onBeginUndoGroup={drawingHistory.begin}
-          onEndUndoGroup={drawingHistory.end}
-          onUndo={undo}
-          onRedo={redo}
-          onExit={() => {
-            setEditorReturnElementId(null);
-            setEditorInitialAction(undefined);
-            setScreen("main");
-            if (!editorGuide && editorReturnPath.current) replace(editorReturnPath.current);
-            guide.exit?.();
-            editorReturnPath.current = null;
-          }}
-          onOpenSettings={openSettings}
-          onOpenAutomatic={targetId => {
-            editorReturnPath.current = null;
-            setScreen("main");
-            navigate(`/settings?${new URLSearchParams({ panel: "__automatic__", automatic_target: targetId })}`);
-          }}
-          onRefreshCompositions={session.refresh}
-          onActivateComposition={session.activate}
-          onCreateComposition={createNewComposition}
-          onRenameComposition={session.rename}
-          onDeleteComposition={session.remove}
-        />
       ) : null}
+      {(editorActive || (screen === "editor" && toolSettingsOpen.current)) && (
+        <div style={{ display: editorActive ? "contents" : "none" }}>
+          <CompositionEditorScreen
+            canManageSpaces={canManageSpaces ?? canConfigure}
+            editorActive={editorActive}
+            canOpenToolSettings={canOpenToolSettings}
+            onOpenToolSettings={openToolSettings}
+            initialToolResourceId={editorInitialToolResourceId}
+            elementEditorPanels={Object.values(elementEditorPanels)}
+            initialEditingElementId={editorReturnElementId}
+            initialToolId={editorInitialToolId}
+            initialEditingAction={editorInitialAction}
+            activeNotification={activeNotification}
+            notificationRenderers={notificationRenderers}
+            georeference={composition.meta?.georeference}
+            compositionSession={generation}
+            transitionPending={transitionPending || saveState === "uncertain"}
+            onSaveGeoreference={(georeference, expected) => session.patchPosition(georeference, expected, drawingHistory.record)}
+            compositionName={compositionLabel}
+            compositions={compositionLabels}
+            activeCompositionId={activeCompositionId}
+            elements={composition.elements}
+            elementTypesById={elementTypesById}
+            api={host.api}
+            fileDropHandlers={fileDropHandlers}
+            createElement={createElement}
+            editorTools={Object.values(editorToolsById)}
+            updateElement={updateElement}
+            reorderElements={reorderElements}
+            removeElement={removeElement}
+            onBeginUndoGroup={drawingHistory.begin}
+            onEndUndoGroup={drawingHistory.end}
+            onUndo={undo}
+            onRedo={redo}
+            onExit={() => {
+              setEditorReturnElementId(null);
+              setEditorInitialAction(undefined);
+              setScreen("main");
+              if (editorReturnPath.current) replace(editorReturnPath.current);
+              setEditorInitialToolId(undefined);
+              setEditorInitialToolResourceId(undefined);
+              editorReturnPath.current = null;
+            }}
+            onOpenSettings={openSettings}
+            onRefreshCompositions={session.refresh}
+            onActivateComposition={session.activate}
+            onCreateComposition={createNewComposition}
+            onRenameComposition={session.rename}
+            onDeleteComposition={session.remove}
+          />
+        </div>
+      )}
     </div>
     </StreamingAvailabilityContext.Provider>
   );

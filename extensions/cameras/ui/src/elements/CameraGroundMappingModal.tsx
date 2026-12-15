@@ -263,6 +263,9 @@ export function CameraGroundMappingModal({
   initialDraftViews,
   onSaveDraft,
   onActivate,
+  saving,
+  saveFailed,
+  retrySave,
 }: {
   open: boolean;
   onClose: () => void;
@@ -275,6 +278,9 @@ export function CameraGroundMappingModal({
   initialDraftViews: unknown;
   onSaveDraft: (views: unknown[]) => void;
   onActivate: (views: unknown[]) => void;
+  saving: boolean;
+  saveFailed: boolean;
+  retrySave: () => void;
 }): React.ReactElement | null {
   const { t } = i18n.useI18n();
   const [views, setViews] = useState<CameraRayGroundCalibratedView[]>([]);
@@ -1165,7 +1171,8 @@ export function CameraGroundMappingModal({
     <SubModal
       open
       onClose={closeMapping}
-      title="Mapear câmera"
+      title={t("ext.cameras.editor.ground_calibration") + " · " + (element.name || cameraId)}
+      closeLabel={t("core.actions.close")}
       panelStyle={{ width: "min(1440px, calc(100vw - 28px))", height: "calc(100dvh - 28px)", maxHeight: "calc(100dvh - 28px)" }}
       bodyStyle={{ padding: 0, minHeight: 0 }}
     >
@@ -1198,7 +1205,8 @@ export function CameraGroundMappingModal({
           </div>
           <div className="rowWrap" style={{ gap: 6 }}>
             {selectedSourceHasPtz ? <button className="chipButton" type="button" aria-expanded={isPtzControlsOpen} onClick={() => setIsPtzControlsOpen((value) => !value)}>{isPtzControlsOpen ? "Fechar PTZ" : "Posicionar PTZ"}</button> : null}
-            <span className="cardMeta" role="status" aria-live="polite">{t(draftSaveState === "saving" ? "ext.cameras.ground_lens.saving_draft" : "ext.cameras.ground_lens.saved_draft")}</span>
+            {saveFailed ? <button type="button" className="chipButton" onClick={retrySave}>{t("ext.cameras.metric.save_failed")}</button>
+              : <span className="cardMeta" role="status" aria-live="polite">{t(saving || draftSaveState === "saving" ? "ext.cameras.ground_lens.saving_draft" : "ext.cameras.ground_lens.saved_draft")}</span>}
             <button className="chipButton" type="button" disabled={!undo.length} onClick={() => {
               const previous = undo[undo.length - 1];
               setRedo((history) => [...history, viewsRef.current.map(cloneView)]);

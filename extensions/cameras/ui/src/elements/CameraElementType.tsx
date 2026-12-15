@@ -23,21 +23,16 @@ import {
 import { CAMERA_ELEMENT_TYPE_ID } from "../constants";
 import {
   readCalibratedViews,
-  legacyMetricCalibrations,
   readRecord,
   readString,
   summarizeCalibratedViewQuality,
 } from "../parsing";
 import type {
   CameraCalibratedView,
-  CameraConnectionType,
   CameraPanoramaContext,
   CameraPanoramaJob,
-  CameraSourceConfig,
-  CameraSourceRole,
   CamerasIndex,
 } from "../types";
-import { CameraGroundMappingModal } from "./CameraGroundMappingModal";
 import { CameraPanoramaMappingModal } from "./CameraPanoramaMappingModal";
 
 function roundRectPath(
@@ -224,13 +219,6 @@ function cameraBounds(element: CompositionElement): BoundsXZ {
     maxZ: element.position.z + 0.42,
   };
 }
-
-type CameraSnapshotSourceOption = Pick<
-  CameraSourceConfig,
-  "id" | "name" | "enabled" | "is_default" | "kind" | "role" | "view_id" | "origin" | "video" | "ingest" | "metadata"
-> & {
-  has_ptz?: boolean;
-};
 
 export function createCameraElementType(host: ToposyncHost): ElementType {
   const i18n = host.i18n;
@@ -491,7 +479,6 @@ function CameraEditor({
 }): React.ReactElement {
   const { t } = i18n.useI18n();
   const props = readRecord(element.props);
-  const metricRecords = legacyMetricCalibrations(props);
   const selectedCameraId = readString(props.camera_id).trim();
   const existingCalibratedViews = useMemo(() => {
     return readCalibratedViews(props.calibrated_views, element.position);
@@ -502,12 +489,16 @@ function CameraEditor({
     [existingCalibratedViews, props.panorama_mapping],
   );
   const spatialClipAreaId = readSpatialVideoClipAreaId(props);
-  const [isGroundMappingOpen, setIsGroundMappingOpen] = useState(false);
+  const space = host.ui.useActiveComposition?.();
+  const awaitingSave = Boolean(space?.pendingSave || space?.saveFailed);
   const [isPanoramaMappingOpen, setIsPanoramaMappingOpen] = useState(false);
+  const requestedMapping = useRef(initialAction === "panorama-mapping");
   useEffect(() => {
-    // Open after the host editor has registered its modal focus layer.
-    if (initialAction === "panorama-mapping") setIsPanoramaMappingOpen(true);
-  }, [initialAction]);
+    // The service resolves the camera and element from the persisted space.
+    if (!requestedMapping.current || awaitingSave || !selectedCameraId) return;
+    requestedMapping.current = false;
+    setIsPanoramaMappingOpen(true);
+  }, [awaitingSave, selectedCameraId]);
   const [legacyPanoramaContext, setLegacyPanoramaContext] = useState<CameraPanoramaContext | null>(null);
   const [panoramaContextStatus, setPanoramaContextStatus] = useState<"loading" | "ready" | "unknown">("loading");
   const [activePanorama, setActivePanorama] = useState<CameraPanoramaJob | null>(null);
@@ -516,6 +507,7 @@ function CameraEditor({
   const [indexErrorMessage, setIndexErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    if (awaitingSave) return;
     setLegacyPanoramaContext(null);
     setActivePanorama(null);
     setPanoramaContextStatus(selectedCameraId ? "loading" : "ready");
@@ -534,7 +526,7 @@ function CameraEditor({
       .then(() => { if (!controller.signal.aborted) setPanoramaContextStatus("ready"); })
       .catch(() => { if (!controller.signal.aborted) setPanoramaContextStatus("unknown"); });
     return () => controller.abort();
-  }, [selectedCameraId, element.id]);
+  }, [selectedCameraId, element.id, awaitingSave]);
 
   useEffect(() => {
     let cancelled = false;
@@ -551,52 +543,7 @@ function CameraEditor({
     };
   }, []);
 
-  const cameraOptions = useMemo(() => {
-    const cameras = camerasIndex?.cameras ?? [];
-    return cameras
-      .map((camera) => {
-        const sources = Array.isArray((camera as any).sources)
-          ? ((camera as any).sources as any[])
-              .map((source) => ({
-                id: readString(source?.id).trim(),
-                name: readString(source?.name).trim(),
-                enabled: source?.enabled !== false,
-                is_default: source?.is_default === true,
-                kind: (readString(source?.kind).trim() || "video") as CameraSourceConfig["kind"],
-                role: (readString(source?.role).trim() || "custom") as CameraSourceRole,
-                view_id: readString(source?.view_id).trim() || readString(source?.id).trim(),
-                has_ptz: source?.has_ptz === true || source?.origin?.has_ptz === true,
-                origin: {
-                  type: source?.origin?.type === "onvif_profile" ? "onvif_profile" : "rtsp",
-                  rtsp_url: "",
-                  profile_token: null,
-                  profile_name: readString(source?.origin?.profile_name).trim() || null,
-                  has_ptz: source?.has_ptz === true || source?.origin?.has_ptz === true,
-                  metadata: {},
-                },
-                video: {
-                  width: typeof source?.video?.width === "number" ? source.video.width : null,
-                  height: typeof source?.video?.height === "number" ? source.video.height : null,
-                  fps: typeof source?.video?.fps === "number" ? source.video.fps : null,
-                  codec: readString(source?.video?.codec).trim() || null,
-                },
-                ingest: {
-                  mode: "direct",
-                  host_server_id: "",
-                },
-                metadata: {},
-              }))
-              .filter((source) => Boolean(source.id)) as CameraSnapshotSourceOption[]
-          : [];
-        return {
-          id: readString((camera as any).id),
-          name: readString((camera as any).name),
-          connectionType: readString((camera as any).control?.type).trim().toLowerCase() as CameraConnectionType | "",
-          sources,
-        };
-      })
-      .filter((camera) => Boolean(camera.id));
-  }, [camerasIndex]);
+  const cameraOptions = camerasIndex?.cameras ?? [];
   const selectedCamera = useMemo(
     () => cameraOptions.find((camera) => camera.id === selectedCameraId) ?? null,
     [cameraOptions, selectedCameraId],
@@ -608,9 +555,10 @@ function CameraEditor({
       || readString(readRecord(props.panorama_mapping).source_id)
       || legacyPanoramaContext?.job?.source_id
       || readString(props.source_id)
-      || selectedCamera?.sources.find((source) => source.enabled && source.is_default)?.id
-      || selectedCamera?.sources.find((source) => source.enabled)?.id;
-    const parameters = new URLSearchParams({ panel: "com.toposync.cameras", camera_id: selectedCameraId });
+      || selectedCamera?.sources?.find((source) => source.enabled && source.kind === "video" && source.is_default)?.id
+      || selectedCamera?.sources?.find((source) => source.enabled && source.kind === "video" && source.role === "main")?.id
+      || selectedCamera?.sources?.find((source) => source.enabled && source.kind === "video")?.id;
+    const parameters = new URLSearchParams({ panel: "com.toposync.cameras", section: "panorama", camera_id: selectedCameraId });
     if (sourceId) {
       parameters.set("source_id", sourceId);
       try { sessionStorage.setItem(`toposync.panorama-source.${selectedCameraId}.${element.id}`, sourceId); }
@@ -650,7 +598,7 @@ function CameraEditor({
   }, [element.id, elementTypesById, elements, readyCalibratedViews, panoramaFootprint]);
   const selectedAreaClipOption = areaClipOptions.find((option) => option.value === spatialClipAreaId) ?? null;
   const areaClipDisabled = !selectedCameraId || !hasAreaMapping || areaClipOptions.length === 0;
-  const areaClipInvalid = Boolean(spatialClipAreaId && !selectedAreaClipOption);
+  const areaClipInvalid = Boolean(spatialClipAreaId && !selectedAreaClipOption && panoramaContextStatus === "ready");
 
   function updateSpatialVideoClipArea(nextAreaId: string) {
     const existingSpatialVideo = readRecord(props.spatial_video);
@@ -672,14 +620,15 @@ function CameraEditor({
         </div>
       ) : null}
 
-      {cameraOptions.length === 0 ? (
+      {camerasIndex && cameraOptions.length === 0 ? (
         <div className="card">
           <div className="cardBody">{t("ext.cameras.editor.no_cameras")}</div>
         </div>
       ) : (
         <div className="field">
-          <label className="label">{t("ext.cameras.editor.camera")}</label>
+          <label className="label" htmlFor="camera-element-camera">{t("ext.cameras.editor.camera")}</label>
           <select
+            id="camera-element-camera"
             className="input"
             value={selectedCameraId}
             onChange={(event) => {
@@ -704,12 +653,14 @@ function CameraEditor({
       <div className="field">
         <label className="label">{t("ext.cameras.panorama.mapping_label")}</label>
         <div className="rowWrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
-          <div className="cardMeta">
-            {t(panoramaContextStatus === "loading" ? "ext.cameras.action.loading" : panoramaContextStatus === "unknown" ? "ext.cameras.mapping.unknown" : activePanorama?.active && activePanorama.permissions?.can_activate
+          <div className="cardMeta" role="status">
+            {space?.saveFailed ? <button className="chipButton" type="button" onClick={space.retrySave}>
+              {t("ext.cameras.metric.save_failed")}
+            </button> : t(awaitingSave ? "ext.cameras.panorama.saving" : panoramaContextStatus === "loading" ? "ext.cameras.action.loading" : panoramaContextStatus === "unknown" ? "ext.cameras.mapping.unknown" : activePanorama?.active && activePanorama.permissions?.can_activate
               ? "ext.cameras.mapping.active"
               : props.panorama_mapping || existingCalibratedViews.length
                 ? "ext.cameras.mapping.review_required" : "ext.cameras.mapping.absent")}
-            {activePanorama?.active ? ` · ${t(activePanorama.solution?.type === "panorama_image_plane_v1" ? "ext.cameras.mapping.positioning_not_applicable" : activePanorama.permissions?.aim_enabled
+            {!awaitingSave && activePanorama?.active ? ` · ${t(activePanorama.solution?.type === "panorama_image_plane_v1" ? "ext.cameras.mapping.positioning_not_applicable" : activePanorama.permissions?.aim_enabled
               ? "ext.cameras.mapping.positioning_available" : "ext.cameras.mapping.positioning_unqualified")}` : ""}
           </div>
 
@@ -717,9 +668,10 @@ function CameraEditor({
             className="primaryButton"
             style={{ minHeight: 44, whiteSpace: "normal" }}
             type="button"
-            disabled={!selectedCameraId}
+            disabled={!selectedCameraId || awaitingSave}
             onClick={() => setIsPanoramaMappingOpen(true)}
           >
+            <i className="fa-solid fa-map-location-dot" aria-hidden="true" />
             {t(readRecord(props.panorama_mapping).status === "ready"
               ? "ext.cameras.panorama.review_calibration"
               : legacyPanoramaContext?.job?.points.length
@@ -729,28 +681,11 @@ function CameraEditor({
         </div>
       </div>
 
-      <button className="chipButton" type="button" disabled={!selectedCameraId}
-        onClick={() => setIsGroundMappingOpen(true)}>
-        {t("ext.cameras.editor.ground_calibration")}
-      </button>
-
-      {metricRecords.length > 0 ? <div className="field">
-        <p className="cardMeta">{t("ext.cameras.mapping.metric_preservation")}</p>
-        <button className="chipButton" type="button" onClick={() => update({ props: { metric_calibrations: metricRecords } })}>
-          {t("ext.cameras.mapping.metric_separate")}
-        </button>
-      </div> : null}
-
-      {selectedCameraId && <button type="button" className="chipButton" onClick={() => {
-        const query = new URLSearchParams({ camera_id: selectedCameraId, recipe: "observe_human_motion" });
-        if (compositionId) query.set("composition_id", compositionId);
-        close();
-        window.history.pushState({}, "", resolveToposyncUrl("/settings/pipelines?" + query));
-        window.dispatchEvent(new Event("popstate"));
-      }}>{t("ext.cameras.human.observe")}</button>}
-
-      <div className="field">
-        <label className="label">{t("ext.cameras.editor.spatial_clip")}</label>
+      <details className="field" open={areaClipInvalid || undefined}>
+        <summary className="label" style={{ cursor: "pointer", minHeight: 44, paddingBlock: 12, boxSizing: "border-box" }}>
+          {t("ext.cameras.editor.spatial_clip")}
+          {selectedAreaClipOption ? ` · ${selectedAreaClipOption.label}` : ""}
+        </summary>
         <Select<CameraAreaClipOption, false>
           aria-label={t("ext.cameras.editor.spatial_clip")}
           styles={cameraAreaSelectStyles}
@@ -769,45 +704,36 @@ function CameraEditor({
               : t("ext.cameras.editor.spatial_clip_hint")}
         </div>
         {areaClipInvalid ? (
-          <div className="cardMeta" style={{ marginTop: 4, color: "rgb(251,191,36)" }}>
-            {t("ext.cameras.editor.spatial_clip_invalid")}
+          <div className="rowWrap" style={{ marginTop: 6 }}>
+            <span className="cardMeta" role="alert">{t("ext.cameras.editor.spatial_clip_invalid")}</span>
+            <button type="button" className="chipButton" onClick={() => updateSpatialVideoClipArea("")}>
+              {t("ext.cameras.editor.clear_crop")}
+            </button>
           </div>
         ) : null}
-      </div>
+      </details>
 
       <div className="sectionDivider" />
 
       <div className="rowWrap" style={{ justifyContent: "space-between" }}>
         <button
-          className="dangerButton"
+          className="chipButton"
+          style={{ minHeight: 44, color: "color-mix(in srgb, var(--color-danger) 82%, var(--color-text-primary))" }}
           type="button"
           onClick={() => {
             remove();
             close();
           }}
         >
-          {t("core.actions.delete")}
+          <i className="fa-solid fa-minus" aria-hidden="true" />
+          {t("ext.cameras.editor.remove_from_space")}
         </button>
 
-        <button className="primaryButton" type="button" onClick={close}>
+        <button className="chipButton" style={{ minHeight: 44 }} type="button" onClick={close}>
           {t("core.actions.close")}
         </button>
       </div>
 
-      {isGroundMappingOpen && <CameraGroundMappingModal
-        key={selectedCameraId}
-        open
-        onClose={() => setIsGroundMappingOpen(false)}
-        host={host}
-        i18n={i18n}
-        element={element}
-        cameraId={selectedCameraId}
-        cameraSources={selectedCamera?.sources ?? []}
-        initialViews={props.metric_calibrations ?? metricRecords}
-        initialDraftViews={props.camera_mapping_draft_views}
-        onSaveDraft={(views) => update({ props: { camera_mapping_draft_views: views } })}
-        onActivate={(views) => update({ props: { metric_calibrations: views } })}
-      />}
       <CameraPanoramaMappingModal
         key={JSON.stringify([compositionId, element.id, selectedCameraId])}
         open={isPanoramaMappingOpen}

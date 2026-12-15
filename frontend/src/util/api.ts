@@ -24,6 +24,8 @@ export type CompositionSummary = {
 };
 
 export type CompositionsIndex = {
+  first_space_pending?: boolean;
+  can_manage?: boolean;
   active_composition_id: string;
   compositions: CompositionSummary[];
 };
@@ -135,6 +137,7 @@ export type AuthUser = {
 };
 
 export type AuthStatus = {
+  suspended_activities?: boolean;
   editor_access?: { composition: boolean; settings_panels: string[] } | null;
   desktop_channel?: "preview" | null;
   mode: "enforced" | "bypass" | string;
@@ -1782,9 +1785,9 @@ export async function activateComposition(id: string): Promise<Composition> {
   ), id);
 }
 
-export async function renameComposition(id: string, name: string): Promise<Composition> {
+export async function renameComposition(id: string, name: string, firstSpace = false): Promise<Composition> {
   return checkComposition(await compositionRequest(
-    `/api/compositions/${encodeURIComponent(id)}`, jsonRequest("PATCH", { name }),
+    `/api/compositions/${encodeURIComponent(id)}`, jsonRequest("PATCH", firstSpace ? { name, first_space: true } : { name }),
   ), id);
 }
 

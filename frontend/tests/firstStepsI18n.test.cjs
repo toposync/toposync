@@ -66,7 +66,7 @@ function harness({ language = "en-US", stored, setup = true, storageBlocked = fa
 
 test("first steps and live video have both languages and the same placeholders before fallback", () => {
   const { en, "pt-BR": pt } = harness().translationsByLocale;
-  const scope = /^(activity\.|core\.ui\.(access\.agents|auth|first_steps|notifications|streams|composition|settings)\.)/;
+  const scope = /^(activity\.|core\.compositions\.|core\.ui\.(access\.agents|auth|tools|notifications|streams|composition|settings)\.)/;
   const keys = new Set([...Object.keys(pt), ...Object.keys(en)].filter(key => scope.test(key)));
   for (const screen of ["auth/AuthGate", "firstSteps", "streams/StreamsDashboard", "notifications/AutomaticNotice", "screens/AgentAccessPanel"]) {
     const source = fs.readFileSync(path.resolve(__dirname, "../src/ui", screen + ".tsx"), "utf8");
@@ -85,6 +85,24 @@ test("first steps and live video have both languages and the same placeholders b
   assert.equal(en["core.ui.streams.health.live_label"], "Live");
 });
 
+test("the editor, space selector and settings use the same names in both languages", () => {
+  const { i18n } = harness();
+  for (const [locale, space, create, flows] of [
+    ["pt-BR", "Espaço", "Criar espaço", "Fluxos e detecções"],
+    ["en", "Space", "Create space", "Flows and detections"],
+  ]) {
+    i18n.setLocale(locale);
+    const { t } = i18n.useI18n();
+    assert.equal(t("core.ui.composition"), space);
+    assert.equal(t("core.compositions.modal.title"), space + "s");
+    assert.equal(t("core.ui.settings.sections.compositions"), space + "s");
+    assert.equal(t("core.compositions.aria.create"), create);
+    assert.equal(t("core.ui.settings.compositions.create"), create);
+    assert.equal(t("core.ui.settings.nav.pipelines.title"), flows);
+    assert.equal(t("core.ui.pipelines.title"), flows);
+  }
+});
+
 function nodes(tree) {
   if (!tree || typeof tree !== "object") return [];
   if (Array.isArray(tree)) return tree.flatMap(nodes);
@@ -95,7 +113,7 @@ test("browser preference, saved language and late translations refresh the shell
   const { i18n, document, storage } = harness({ language: "en-US", stored: "pt-BR" });
   assert.equal(document.documentElement.lang, "pt-BR");
   const first = i18n.useI18n();
-  assert.equal(first.t("core.ui.first_steps.start"), "Configurar meu primeiro aviso");
+  assert.equal(first.t("core.ui.settings.compositions.first_title"), "Crie seu primeiro espaço");
   assert.equal(first.t("core.ui.settings.sections.compositions"), "Espaços");
   assert.equal(first.t("core.ui.notifications.details.meta.subject_type"), "Tipo de item detectado");
   const changes = [];
@@ -104,11 +122,11 @@ test("browser preference, saved language and late translations refresh the shell
   const next = i18n.useI18n();
   assert.notEqual(first.t, next.t);
   assert.equal(storage.getItem(), "en");
-  assert.equal(next.t("core.ui.first_steps.start"), "Set up my first notification");
+  assert.equal(next.t("core.ui.settings.compositions.first_title"), "Create your first space");
   assert.equal(next.t("core.ui.settings.sections.compositions"), "Spaces");
   assert.equal(next.t("core.ui.notifications.details.meta.subject_id"), "Subject ID");
-  assert.equal(next.t("core.ui.first_steps.place", { camera: "Câmera {{area}}", area: "André & Joe" }),
-    "Mark the position of Câmera {{area}} relative to André & Joe.");
+  assert.equal(next.t("core.ui.settings.compositions.aria.active", { name: "Câmera {{area}} & Joe" }),
+    "Câmera {{area}} & Joe is the active space");
   const bundle = { en: { "fixture.name": "New label" } };
   i18n.registerTranslations(bundle);
   assert.notEqual(i18n.useI18n(), next);
@@ -170,11 +188,10 @@ for (const setup of [true, false]) test(`language change preserves ${setup ? "se
 
 test("first-use help follows the selected language and links only to the public guide", () => {
   const { documentationUrl, i18n } = harness();
-  for (const [locale, prefix, label] of [["pt-BR", "/pt-BR", "Agora não"], ["en", "", "Not now"]]) {
+  for (const [locale, prefix, label] of [["pt-BR", "/pt-BR", "Como criar meu espaço"], ["en", "", "How to create a space"]]) {
     i18n.setLocale(locale);
     const { t } = i18n.useI18n();
-    const hint = t("core.ui.first_steps.room_hint", { dismiss: t("core.ui.first_steps.dismiss") });
-    assert.ok(hint.includes(label));
+    assert.equal(t("core.ui.settings.compositions.first_help"), label);
     assert.equal(documentationUrl(i18n.getLocale(), "firstSteps"), `https://docs.toposync.com${prefix}/docs/first-steps/`);
     assert.equal(documentationUrl(i18n.getLocale(), "installation"), `https://docs.toposync.com${prefix}/docs/installation/choose-your-installation/`);
   }

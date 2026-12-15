@@ -48,19 +48,27 @@ import { findNearestWallEndpoint, findNearestWallNode } from "../wallGeometry";
 const TOOL_GROUP_STRUCTURE: NonNullable<EditorTool["group"]> = {
   id: "structure",
   name: { key: "core.ui.tools.group.structure", fallback: "Structure" },
-  order: 20,
+  order: 10,
 };
 
-const TOOL_GROUP_AREAS: NonNullable<EditorTool["group"]> = {
-  id: "areas",
-  name: { key: "core.ui.tools.group.areas", fallback: "Areas" },
+const TOOL_GROUP_OPENINGS: NonNullable<EditorTool["group"]> = {
+  id: "openings",
+  name: { key: "core.ui.tools.group.openings", fallback: "Openings and boundaries" },
   order: 30,
 };
+
+const TOOL_GROUP_POOLS: NonNullable<EditorTool["group"]> = {
+  id: "pools",
+  name: { key: "ext.structural.pool.name", fallback: "Pool" },
+  order: 50,
+};
+
+const AREA_VARIANTS = { id: "area", name: { key: "ext.structural.area.name", fallback: "Area" } };
 
 export function createStructuralTools(i18n: HostI18n): EditorTool[] {
   return [
     createWallTool(i18n),
-    createBoundaryTool(i18n, TOOL_GROUP_STRUCTURE),
+    createBoundaryTool(i18n, TOOL_GROUP_OPENINGS),
     createWallOpeningTool(i18n, { kind: "door" }),
     createWallOpeningTool(i18n, { kind: "gate" }),
     createWallOpeningTool(i18n, { kind: "window" }),
@@ -323,7 +331,7 @@ function createWallOpeningTool(
       fallback: style.descriptionFallback,
     },
     icon: style.icon,
-    group: TOOL_GROUP_STRUCTURE,
+    group: TOOL_GROUP_OPENINGS,
     order: style.order,
     createSession: (toolContext) => {
       let hoverWall: WallTarget | null = null;
@@ -593,7 +601,7 @@ function createWallTool(i18n: HostI18n): EditorTool {
     name: { key: "ext.structural.tools.wall", fallback: "Wall" },
     icon: "grip-lines",
     group: TOOL_GROUP_STRUCTURE,
-    order: 10,
+    order: 30,
     createSession: (toolContext) => {
       let startPoint: PlanePoint | null = null;
       let currentPoint: PlanePoint | null = null;
@@ -700,8 +708,10 @@ function createAreaRectangleTool(
       fallback: options.withWalls ? "Rectangular room" : "Rectangular area",
     },
     icon: options.withWalls ? "border-all" : "vector-square",
-    group: TOOL_GROUP_AREAS,
-    order: options.withWalls ? 10 : 30,
+    group: TOOL_GROUP_STRUCTURE,
+    quickAccess: options.withWalls ? { key: "ext.structural.tools.room", fallback: "Room" } : undefined,
+    variants: options.withWalls ? undefined : AREA_VARIANTS,
+    order: options.withWalls ? 10 : 40,
     createSession: (toolContext) => {
       let startPoint: PlanePoint | null = null;
       let currentPoint: PlanePoint | null = null;
@@ -811,7 +821,7 @@ function createPoolSquareTool(i18n: HostI18n): EditorTool {
       fallback: "Rectangular pool",
     },
     icon: "water-ladder",
-    group: TOOL_GROUP_AREAS,
+    group: TOOL_GROUP_POOLS,
     order: 50,
     createSession: (toolContext) => {
       let startPoint: PlanePoint | null = null;
@@ -915,8 +925,9 @@ function createAreaPolygonTool(
       fallback: options.withWalls ? "Freeform room" : "Freeform area",
     },
     icon: options.withWalls ? "object-group" : "draw-polygon",
-    group: TOOL_GROUP_AREAS,
-    order: options.withWalls ? 20 : 40,
+    group: TOOL_GROUP_STRUCTURE,
+    variants: options.withWalls ? undefined : AREA_VARIANTS,
+    order: options.withWalls ? 20 : 50,
     createSession: (toolContext) => {
       const vertices: PlanePoint[] = [];
       let hoverPoint: PlanePoint | null = null;
@@ -1055,7 +1066,7 @@ function createPoolPolygonTool(i18n: HostI18n): EditorTool {
       fallback: "Freeform pool",
     },
     icon: "water",
-    group: TOOL_GROUP_AREAS,
+    group: TOOL_GROUP_POOLS,
     order: 60,
     createSession: (toolContext) => {
       const vertices: PlanePoint[] = [];

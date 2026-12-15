@@ -9,6 +9,7 @@ import { Icon } from "./Icon";
 import { CompositionPackagePanel } from "./CompositionPackagePanel";
 
 type Props = {
+  canManage?: boolean;
   open: boolean;
   compositions: CompositionSummary[];
   activeCompositionId: string;
@@ -23,6 +24,7 @@ type Props = {
 };
 
 export function CompositionSelectorModal({
+  canManage = true,
   open,
   compositions,
   activeCompositionId,
@@ -154,33 +156,36 @@ export function CompositionSelectorModal({
 
   return (
     <Modal open={open} title={t("core.compositions.modal.title")} onClose={onClose}>
-      <div className="modalSectionTitle">{t("core.compositions.section.new")}</div>
-      <div className="compositionCreateRow">
-        <input
-          className="input"
-          value={newName}
-          placeholder={t("core.compositions.new.placeholder")}
-          onChange={(e) => setNewName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void handleCreate();
-          }}
-          disabled={busy}
-        />
-        <button
-          className="iconButton iconButtonPrimary"
-          type="button"
-          onClick={() => void handleCreate()}
-          aria-label={t("core.compositions.aria.create")}
-          disabled={busy || !newName.trim()}
-        >
-          <Icon name="plus" />
-        </button>
-      </div>
+      {canManage && <>
+        <div className="modalSectionTitle">{t("core.compositions.section.new")}</div>
+        <div className="compositionCreateRow">
+          <input
+            className="input"
+            aria-label={t("core.compositions.section.new")}
+            value={newName}
+            placeholder={t("core.compositions.new.placeholder")}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleCreate();
+            }}
+            disabled={busy}
+          />
+          <button
+            className="iconButton iconButtonPrimary"
+            type="button"
+            onClick={() => void handleCreate()}
+            aria-label={t("core.compositions.aria.create")}
+            disabled={busy || !newName.trim()}
+          >
+            <Icon name="plus" />
+          </button>
+        </div>
 
-      <div className="sectionDivider" />
+        <div className="sectionDivider" />
 
-      <CompositionPackagePanel compositionId={activeCompositionId} onImported={onImported} />
-      <div className="sectionDivider" />
+        <CompositionPackagePanel compositionId={activeCompositionId} onImported={onImported} />
+        <div className="sectionDivider" />
+      </>}
 
       <div className="modalSectionTitle">{t("core.compositions.section.list")}</div>
       <div className="compositionList">
@@ -245,7 +250,7 @@ export function CompositionSelectorModal({
                 }`}
                 type="button"
                 onClick={() => void handleActivate(c.id)}
-                disabled={busy || isConfirmingDelete}
+                disabled={busy || isConfirmingDelete || !canManage}
               >
                 <span className="compositionName">{mainLabel}{!isConfirmingDelete && positions?.[c.id] !== undefined && <small className="compositionPositionStatus">{t(positions[c.id] ? "core.map.positioned" : "core.map.not_positioned")}</small>}</span>
                 {isActive && !isConfirmingDelete ? (
@@ -256,9 +261,9 @@ export function CompositionSelectorModal({
               </button>
 
               <div className="compositionActions">
-                {onPosition && !isConfirmingDelete && <button type="button" className="iconButton" disabled={busy} aria-label={`${t("core.map.position")}: ${c.name}`} title={t("core.map.position")}
+                {onPosition && (canManage || isActive) && !isConfirmingDelete && <button type="button" className="iconButton" disabled={busy} aria-label={`${t("core.map.position")}: ${c.name}`} title={t("core.map.position")}
                   onClick={() => void handlePosition(c.id)}><Icon name="map-location-dot" /></button>}
-                {isConfirmingDelete ? (
+                {!canManage ? null : isConfirmingDelete ? (
                   <>
                     <button
                       className="iconButton"

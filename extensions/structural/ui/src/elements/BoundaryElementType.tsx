@@ -17,7 +17,7 @@ export function createBoundaryElementType(i18n: HostI18n): ElementType {
       const vertices = readBoundaryVertices(element.props.vertices);
       if (selected) drawDrawingTolerance(ctx, viewport, vertices, element.props.drawing_tolerance_m);
       ctx.save();
-      ctx.strokeStyle = element.props.crossing_automatic === false ? "#64748b" : "#2563eb";
+      ctx.strokeStyle = "#2563eb";
       ctx.lineWidth = 2;
       ctx.setLineDash([8, 4]);
       drawOpenPath(ctx, viewport, vertices);

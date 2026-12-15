@@ -268,6 +268,12 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
     disabled={!enabled || running || !pointsAvailable} editing={Boolean(editingArtifact)} pendingKind={pointActions.pendingRequest?.kind} pendingStopped={pointActions.pendingRequest?.stopRequested}
     updateActions={guided ? null : updateActions} onRefresh={() => void pointActions.refreshInventory()} onRecognize={() => void pointActions.recognize()} onStop={() => void pointActions.stop()}
     onResume={() => void pointActions.resume()} onRetryPending={() => void pointActions.retryPending()} />;
+  const pointsNeedAttention = Boolean(pointRunning || pointActions.pendingRequest || pointActions.actionError
+    || pointActions.connectionError || pointActions.latestJob?.status === "recovery_required");
+  const editorPointInfo = pointsAvailable && !pointsNeedAttention ? <>
+    {pointsPanel}
+    <p className="cardMeta">{text(pointCatalog?.capabilities.status !== "announced" ? "points_capability_refresh" : pointOptions[0] === "visual" ? "points_no_fast_movement" : "points_capability_unverified")}</p>
+  </> : null;
   const physicalPointJob = pointRunning ? pointActions.latestJob : job?.preset_recognition?.progress;
   const cameraStatusText = physicalPointJob && isNavigationPointJobRunning(physicalPointJob) ? text(`points_job_physical_${physicalPointJob.physical_state}`) : text(cameraFact);
   const recognitionProgress = job?.preset_recognition?.progress;
@@ -375,7 +381,14 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
   return <section className="card sourcePanorama" data-testid="camera-source-panorama" aria-label={text("title")}>
     <style>{cameraSourcePanoramaStyles}</style>
     <div className="cardBody">
-      <div className="sourcePanoramaHeading"><div><h2>{text("title")}</h2><p>{cameraName} · {sourceName}</p></div>{artifact ? <span className="cardMeta">{creationDate(artifact.created_at, locale)}</span> : null}</div>
+      <div className="sourcePanoramaHeading">
+        <div>
+          <h3>{text(!artifact ? "reference_image" : isCandidate(artifact) ? "reference_candidate"
+            : staticImage ? "reference_photo" : "reference_panorama")}</h3>
+          <p>{cameraName} · {sourceName}</p>
+        </div>
+        {artifact ? <span className="cardMeta">{creationDate(artifact.created_at, locale)}</span> : null}
+      </div>
       {!enabled ? <p className="sourcePanoramaNotice">{text("source_unavailable")}</p> : null}
       {!running && movementCapture && job.status === "interrupted" && job.physical_state === "stopped"
         ? <p role="status" className="sourcePanoramaSuccess">{text("motion_stop_confirmed")}</p> : null}
@@ -447,12 +460,11 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           onDeletePoints={pointsAvailable ? pointActions.deletePoints : undefined}
           catalogRevision={pointCatalog?.revision}
           onPrepare={pointsAvailable ? (crop, points) => applySelection(crop, points, true) : undefined}
-          onStopPreparation={() => void pointActions.stop()} feedback={<>
-          {pointsAvailable ? pointsPanel : !cropOnly && !staticImage ? <p className="sourcePanoramaNotice">{text("points_geometry_required")}</p> : null}
+          onStopPreparation={() => void pointActions.stop()} pointInfo={editorPointInfo} feedback={<>
+          {pointsAvailable ? pointsNeedAttention && pointsPanel : !cropOnly && !staticImage ? <p className="sourcePanoramaNotice">{text("points_geometry_required")}</p> : null}
           {notice && pointsAvailable ? <p className="sourcePanoramaSuccess" role="status">{text(notice)}</p> : null}
           {pointsAvailable && coverageLoading ? <p role="status">{text("points_coverage_loading")}</p> : null}
           {pointsAvailable && (coverageFailed || !editingArtifact.coverage_url) ? <p className="sourcePanoramaNotice" role="status">{text("points_coverage_failed")}</p> : null}
-          {pointsAvailable ? <p className="cardMeta">{text(pointCatalog?.capabilities.status !== "announced" ? "points_capability_refresh" : pointOptions[0] === "visual" ? "points_no_fast_movement" : "points_capability_unverified")}</p> : null}
           {editingReview ? <p className="sourcePanoramaNotice" role="status" data-testid="panorama-crop-quality-warning">{text(`quality_${editingReview}_warning`)}</p> : null}
           {actionError ? <div className="sourcePanoramaError" role="alert"><p>{actionErrorMessage}</p>{requestError?.message ? <details><summary>{text("original_diagnostic")}</summary><p>{requestError.message}</p></details> : null}</div> : null}
           {editingStale || pointDraftConflict ? <div className="sourcePanoramaNotice" role="status"><p>{text(pointDraftConflict ? "points_draft_conflict" : "crop_changed")}</p><button type="button" className="chipButton" onClick={() => artifact ? openEditor(artifact) : closeEditor()}>{text("reload_selection")}</button></div> : null}
@@ -480,8 +492,8 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           {!staticImage && !isCandidate(artifact) && onOpenLive ? <button className="chipButton" type="button" onClick={() => onOpenLive(artifact)}>{t("ext.cameras.recipe.panorama_live")}</button> : null}
         </div>
       </> : !guided && canScan && !running && !loading ? <div className="sourcePanoramaEmpty"><i className="fa-solid fa-panorama" aria-hidden="true" /><h3>{text("empty_title")}</h3><p>{text("empty_help")}</p></div> : null}
-      {!editingArtifact && (pointsAvailable || pointActions.latestJob || pointActions.pendingRequest) ? guided && !pointRunning && !pointActions.pendingRequest && !pointActions.actionError && pointActions.latestJob?.status !== "recovery_required"
-        ? <details className="sourcePanoramaDetails"><summary>{text("manage_points")}</summary>{pointsPanel}</details> : pointsPanel : null}
+      {!editingArtifact && (pointsAvailable || pointActions.latestJob || pointActions.pendingRequest) ? guided && !pointsNeedAttention
+        ? <details className="sourcePanoramaDetails"><summary>{text("points_catalog_title")}</summary>{pointsPanel}</details> : pointsPanel : null}
       {!guided && artifact && !staticImage ? <p role="status" className="cardMeta" data-testid="panorama-approach-status">{text(artifact.approach?.status === "qualified" ? "approach_qualified" : artifact.approach?.status === "candidate" ? "approach_candidate" : "approach_unavailable")}</p> : null}
       {artifact || job?.telemetry || issueCodes.length || job?.issues?.length || canCleanup || busy === "cleanup" || cleanupNotice ? <details className="sourcePanoramaDetails" data-testid="panorama-diagnostics"><summary ref={detailsSummary}>{text("details")}</summary>
         {!showJob && job && job.operation !== "verify_control" ? <p>{captureSummary}</p> : null}

@@ -8,6 +8,7 @@ import type {
   EditorFileDropEvent,
   EditorTool,
   EditorToolSession,
+  EditorToolResource,
   ElementType,
   ElementEditorPanel,
   FileDropHandler,
@@ -18,7 +19,8 @@ import type {
 import type { Composition, CompositionSummary } from "../../util/api";
 import { i18n, resolveLocalizedString } from "../../util/i18n";
 
-import type { GuidedEditor } from "../firstSteps";
+import { EditorToolPicker } from "../editor/EditorToolPicker";
+import { ToolScrollArea } from "../editor/ToolScrollArea";
 import { Modal } from "../Modal";
 import { CompositionSelectorModal } from "../CompositionSelectorModal";
 import { Icon } from "../Icon";
@@ -30,7 +32,11 @@ import { Viewport2D } from "../Viewport2D";
 import { drawMeasurementLine2D, MEASUREMENT_LINE_ELEMENT_TYPE_ID } from "../editor/measurementLineElementType";
 
 type Props = {
-  guide?: GuidedEditor;
+  editorActive?: boolean;
+  canManageSpaces?: boolean;
+  initialToolResourceId?: string;
+  canOpenToolSettings?: (panelId: string) => boolean;
+  onOpenToolSettings?: (panelId: string, params: Record<string, string>) => Promise<void>;
   initialEditingElementId?: string | null;
   initialEditingAction?: string;
   initialToolId?: string;
@@ -59,7 +65,6 @@ type Props = {
   onRedo: () => void;
   onExit: () => void;
   onOpenSettings: () => void;
-  onOpenAutomatic: (targetId: string) => void;
   onActivateComposition: (compositionId: string) => Promise<Composition>;
   onRefreshCompositions: () => Promise<void>;
   onCreateComposition: (name: string) => Promise<Composition>;
@@ -189,13 +194,13 @@ const TOOL_GROUP_BASIC: ToolGroupMeta = {
 const TOOL_GROUP_REFERENCES: ToolGroupMeta = {
   id: "references",
   name: { key: "core.ui.tools.group.references", fallback: "References" },
-  order: 10,
+  order: 40,
 };
 
 const TOOL_GROUP_STRUCTURE: ToolGroupMeta = {
   id: "structure",
   name: { key: "core.ui.tools.group.structure", fallback: "Structure" },
-  order: 20,
+  order: 10,
 };
 
 const TOOL_GROUP_AREAS: ToolGroupMeta = {
@@ -207,7 +212,7 @@ const TOOL_GROUP_AREAS: ToolGroupMeta = {
 const TOOL_GROUP_DEVICES: ToolGroupMeta = {
   id: "devices",
   name: { key: "core.ui.tools.group.devices", fallback: "Devices" },
-  order: 40,
+  order: 20,
 };
 
 const TOOL_GROUP_OTHER: ToolGroupMeta = {
@@ -230,7 +235,11 @@ function finiteOrder(value: number | undefined, fallback: number): number {
 }
 
 export function CompositionEditorScreen({
-  guide,
+  editorActive = true,
+  canManageSpaces,
+  initialToolResourceId,
+  canOpenToolSettings,
+  onOpenToolSettings,
   initialEditingElementId,
   initialToolId,
   initialEditingAction,
@@ -259,7 +268,6 @@ export function CompositionEditorScreen({
   onRedo,
   onExit,
   onOpenSettings,
-  onOpenAutomatic,
   onActivateComposition,
   onRefreshCompositions,
   onCreateComposition,
@@ -273,25 +281,13 @@ export function CompositionEditorScreen({
   const [editingElementId, setEditingElementId] = useState<string | null>(initialEditingElementId ?? null);
   const [editingInitialAction, setEditingInitialAction] = useState(initialEditingAction);
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
-  const drawArea = guide?.stage === "area";
-  const positionCamera = guide?.stage === "position";
-  const guidedTool = drawArea ? guide.provider.areaTool : positionCamera ? guide.provider.placementTool : undefined;
-  const [guidedId, setGuidedId] = useState<string | null>(null);
-  const [savingStep, setSavingStep] = useState(false);
-  const [stepError, setStepError] = useState(false);
-  const [selectedToolId, setSelectedToolId] = useState<string>(guidedTool ?? initialToolId ?? CORE_TOOL_NAVIGATE_ID);
-  const guidedElement = elements.find(element => element.id === guidedId);
-  const guidedAreas = drawArea ? elements.filter(element => element.type === guide.provider.areaType && element.id !== guidedId) : [];
-  const finishStep = async (id: string) => {
-    if (savingStep || !guide) return;
-    setSavingStep(true);
-    setStepError(false);
-    try { await guide.complete(id); }
-    catch {
-      setStepError(true);
-    } finally { setSavingStep(false); }
-  };
-  const [isControlsOpen, setIsControlsOpen] = useState(() => !guidedTool && (typeof window === "undefined" || !window.matchMedia("(max-width: 800px)").matches));
+  const [selectedToolId, setSelectedToolId] = useState(initialToolResourceId ? CORE_TOOL_NAVIGATE_ID : initialToolId ?? CORE_TOOL_NAVIGATE_ID);
+  const [resource, setResource] = useState<{
+    toolId: string; compositionId: string; choice: EditorToolResource; hasAlternatives: boolean;
+  } | null>(null);
+  const [picker, setPicker] = useState<{ toolId: string; preferredId?: string; requireChoice?: boolean } | null>(null);
+  const [openVariants, setOpenVariants] = useState<string | null>(null);
+  const [isControlsOpen, setIsControlsOpen] = useState(() => typeof window === "undefined" || !window.matchMedia("(max-width: 800px)").matches);
   const controlsToggle = useRef<HTMLButtonElement>(null);
   const controlsPanel = useRef<HTMLDivElement>(null);
   const closeControls = useCallback(() => {
@@ -397,7 +393,7 @@ export function CompositionEditorScreen({
     [activeCompositionId],
   );
 
-  const fileSession = useEditorFileSession(activeCompositionId, compositionSession, transitionPending);
+  const fileSession = useEditorFileSession(activeCompositionId, compositionSession, transitionPending || !editorActive);
   const onDropFiles = useCallback((event: EditorFileDropEvent) => {
     if (!fileSession.signal) return;
     void dispatchFileDrop(fileDropHandlers, event, {
@@ -606,27 +602,50 @@ export function CompositionEditorScreen({
     return groups;
   }, [locale, tools]);
 
+  const initialPreparation = initialToolId && toolsById[initialToolId]?.prepare;
+  useEffect(() => {
+    if (editorActive && initialToolId && initialPreparation) {
+      setPicker({ toolId: initialToolId, preferredId: initialToolResourceId });
+    }
+  }, [editorActive, initialToolId, initialToolResourceId, initialPreparation]);
+  useEffect(() => {
+    if (editorActive && initialEditingElementId) {
+      setEditingElementId(initialEditingElementId);
+      setEditingInitialAction(initialEditingAction);
+    }
+  }, [editorActive, initialEditingElementId, initialEditingAction]);
+  React.useLayoutEffect(() => {
+    if (!editorActive || !isControlsOpen) return;
+    const panel = controlsPanel.current;
+    const target = openVariants ? ".editorToolVariants" : '.railScrollTools button[aria-pressed="true"]';
+    panel?.querySelector(target)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [editorActive, isControlsOpen, selectedToolId, openVariants]);
+  React.useLayoutEffect(() => {
+    if (!editorActive || !isControlsOpen || selectedElementIds.length !== 1) return;
+    controlsPanel.current?.querySelector(".layerMainButton.isSelected")?.closest(".layerRow")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [editorActive, isControlsOpen, selectedElementIds, isBackgroundOpen, isWallsOpen, isAreasOpen, isMeasurementsOpen]);
+
+  const pickerTool = picker && toolsById[picker.toolId];
+  const activeResource = resource?.toolId === selectedToolId && resource.compositionId === activeCompositionId
+    ? resource.choice : undefined;
+  const resetTool = useCallback(() => {
+    setResource(null);
+    setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
+  }, []);
   // Keep an in-progress gesture when the host refreshes its callbacks or tool list.
   const selectedTool = toolsById[selectedToolId];
-  const editor = useRef({ elements, createElement, updateElement, removeElement, guide });
+  const editor = useRef({ elements, createElement, updateElement, removeElement });
   React.useLayoutEffect(() => {
-    editor.current = { elements, createElement, updateElement, removeElement, guide };
+    editor.current = { elements, createElement, updateElement, removeElement };
   });
   React.useLayoutEffect(() => {
-    if (selectedToolId && !selectedTool) {
-      setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
+    if (!selectedTool || (selectedTool.prepare && !activeResource)) {
+      resetTool();
       setActiveToolSession(null);
       return;
     }
-
-    if (selectedToolId === CORE_TOOL_NAVIGATE_ID || selectedToolId === CORE_TOOL_SELECT_ID) {
-      setActiveToolSession(null);
-      return;
-    }
-
-    const tool = selectedTool;
-    if (!tool) {
-      setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
+    if (!editorActive || selectedToolId === CORE_TOOL_NAVIGATE_ID || selectedToolId === CORE_TOOL_SELECT_ID) {
       setActiveToolSession(null);
       return;
     }
@@ -636,29 +655,23 @@ export function CompositionEditorScreen({
       setActiveToolSession(null);
       return;
     }
-    const session = tool.createSession({
+    const session = selectedTool.createSession({
       signal,
       reportFileIssue: reportFileDrop,
       i18n,
       getElements: () => editor.current.elements,
-      createElement: (type, init) => {
-        if (signal.aborted) return null;
-        const { guide, createElement } = editor.current;
-        const placement = guide?.placement;
-        if (positionCamera && placement && type === guide?.provider.placementType) {
-          return createElement(type, { ...init, name: placement.name, props: { ...init?.props, ...placement.props } });
-        }
-        return createElement(type, init);
+      resourceId: activeResource?.id,
+      onResourceUnavailable: () => {
+        if (signal.aborted) return;
+        resetTool();
+        setPicker({ toolId: selectedToolId, preferredId: activeResource?.id, requireChoice: true });
       },
+      createElement: (type, init) => signal.aborted ? null : editor.current.createElement(type, init),
       updateElement: (...args) => editor.current.updateElement(...args),
       removeElement: (...args) => editor.current.removeElement(...args),
       openEditor: (elementId) => {
         if (signal.aborted) return;
-        if (guidedTool === selectedToolId) {
-          setGuidedId(elementId);
-          setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
-          if (positionCamera) return;
-        }
+        if (activeResource) resetTool();
         setEditingElementId(elementId);
       },
       closeEditor: () => setEditingElementId(null),
@@ -666,7 +679,7 @@ export function CompositionEditorScreen({
     setActiveToolSession(session);
 
     return () => session.dispose?.();
-  }, [activeCompositionId, fileSession, guidedTool, positionCamera, selectedToolId, selectedTool]);
+  }, [activeCompositionId, fileSession, editorActive, activeResource, selectedToolId, selectedTool, resetTool]);
 
   const editingElement = useMemo(
     () => (editingElementId ? elements.find((e) => e.id === editingElementId) ?? null : null),
@@ -872,13 +885,70 @@ export function CompositionEditorScreen({
       : null
   );
 
+  function closeVariants() {
+    if (openVariants) {
+      controlsPanel.current?.querySelector<HTMLButtonElement>('.elementTypeButton[aria-expanded="true"]')?.focus();
+    }
+    setOpenVariants(null);
+  }
+
+  function selectTool(tool: EditorTool) {
+    if (tool.variants) closeVariants();
+    else setOpenVariants(null);
+    if (tool.prepare && selectedToolId !== tool.id) {
+      setPicker({ toolId: tool.id });
+      return;
+    }
+    setPicker(null);
+    setResource(null);
+    setSelectedToolId(tool.id === selectedToolId && tool.id !== CORE_TOOL_SELECT_ID ? CORE_TOOL_NAVIGATE_ID : tool.id);
+    if (isControlsOpen && window.matchMedia("(max-width: 800px)").matches) closeControls();
+  }
+
+  function toolButton(tool: EditorTool, quick = false) {
+    const name = resolveLocalizedString(quick ? tool.quickAccess : tool.name);
+    const description = resolveLocalizedString(tool.description);
+    const selected = selectedToolId === tool.id;
+    return (
+      <button key={tool.id} type="button" className={`elementTypeButton${selected ? " isSelected" : ""}`}
+        aria-label={name} aria-pressed={selected} title={description ? `${name}\n${description}` : name}
+        onClick={() => selectTool(tool)}>
+        {tool.icon && <Icon name={tool.icon} className="toolIcon" />}
+        <span className="toolLabel">{name}</span>
+      </button>
+    );
+  }
+
+  function renderTool(tool: EditorTool, group: ToolGroupView) {
+    if (!tool.variants) return toolButton(tool);
+    const { id, name } = tool.variants;
+    const variants = group.tools.filter(item => item.variants?.id === id);
+    if (variants[0] !== tool) return null;
+    if (variants.length === 1) return toolButton(tool);
+    const expanded = openVariants === id;
+    const selected = variants.some(item => item.id === selectedToolId);
+    return (
+      <Fragment key={id}>
+        <button className={`elementTypeButton${selected ? " isSelected" : ""}`} type="button"
+          aria-expanded={expanded} aria-pressed={selected} onClick={() => setOpenVariants(expanded ? null : id)}>
+          {tool.icon && <Icon name={tool.icon} className="toolIcon" />}
+          <span className="toolLabel">{resolveLocalizedString(name)}</span>
+          <Icon name={expanded ? "chevron-up" : "chevron-down"} />
+        </button>
+        {expanded && <div className="editorToolVariants">{variants.map(item => toolButton(item))}</div>}
+      </Fragment>
+    );
+  }
+
+  const selectedToolName = resolveLocalizedString(selectedTool?.name);
   return (
-    <div className={`screenRoot compositionEditorRoot${isControlsOpen ? "" : " isControlsCollapsed"}`}>
+    <div className={`screenRoot compositionEditorRoot${isControlsOpen ? "" : " isControlsCollapsed"}${pickerTool ? " isPicking" : ""}`}>
       {isMapOpen && <GeoreferenceEditor activeNotification={activeNotification} notificationRenderers={notificationRenderers} compositionId={activeCompositionId} value={georeference} elements={elements} elementTypesById={elementTypesById} onSave={onSaveGeoreference} onClose={() => setIsMapOpen(false)} />}
       <Viewport2D
         elements={elements}
         elementTypesById={elementTypesById}
-        activeToolSession={activeToolSession}
+        activeToolSession={editorActive && !pickerTool ? activeToolSession : null}
+        enableKeyboardShortcuts={editorActive && !pickerTool}
         interactionMode={selectedToolId === CORE_TOOL_NAVIGATE_ID ? "navigate" : "select"}
         onDropFiles={onDropFiles}
         hiddenElementIds={hiddenElementIds}
@@ -898,55 +968,62 @@ export function CompositionEditorScreen({
         onRedo={onRedo}
       />
 
-      {guidedTool && !editingElement && (
-        <section className="firstStepsBar card" aria-live="polite">
-          <strong>{drawArea ? t("core.ui.first_steps.area") : t("core.ui.first_steps.position")} · {compositionName}</strong>
-          <div className="cardBody">{drawArea
-            ? (guidedElement ? guidedElement.name : t("core.ui.first_steps.draw"))
-            : t("core.ui.first_steps.place", { camera: guide?.placement?.name, area: guide?.area?.name })}</div>
-          {guidedAreas.length > 0 && !guidedElement && <label className="field">{t("core.ui.first_steps.existing")}
-            <select className="input" value="" onChange={event => {
-              if (!event.target.value) return;
-              setSelectedToolId(CORE_TOOL_NAVIGATE_ID);
-              setGuidedId(event.target.value);
-              setEditingElementId(event.target.value);
-            }}><option value="">{t("core.ui.first_steps.choose")}</option>
-            {guidedAreas.map(item => <option key={item.id} value={item.id}>{item.name || t("core.element_editor.name")}</option>)}</select>
-          </label>}
-          {guidedElement && <div className="row">
-            <button type="button" className="primaryButton" disabled={savingStep} onClick={() => drawArea ? setEditingElementId(guidedElement.id) : void finishStep(guidedElement.id)}>
-              {drawArea ? t("core.ui.first_steps.finish_area") : t("core.ui.first_steps.prepare")}
-            </button>
-            {positionCamera && <button className="chipButton" type="button" disabled={savingStep} onClick={() => {
-              removeElement(guidedElement.id); setGuidedId(null); setSelectedToolId(guidedTool);
-            }}>{t("core.ui.first_steps.reposition")}</button>}
-          </div>}
-          {!guidedElement && selectedToolId !== guidedTool && <button type="button" className="chipButton" onClick={() => setSelectedToolId(guidedTool)}>
-            {t("core.ui.first_steps.continue")}</button>}
-          {stepError && <div className="errorText" role="alert">{t("core.ui.first_steps.save_failed")}</div>}
-        </section>
+      {editorActive && picker && pickerTool && (
+        <EditorToolPicker tool={pickerTool} preferredId={picker.preferredId} requireChoice={picker.requireChoice}
+          canConfigure={canOpenToolSettings}
+          onConfigure={onOpenToolSettings && ((panelId, params) => onOpenToolSettings(panelId, {
+            ...params, return_tool_id: picker.toolId, return_composition_id: activeCompositionId,
+          }))}
+          onChoose={(choice, hasAlternatives) => {
+            setResource({ toolId: picker.toolId, compositionId: activeCompositionId, choice, hasAlternatives });
+            setSelectedToolId(picker.toolId);
+            setPicker(null);
+            if (isControlsOpen && window.matchMedia("(max-width: 800px)").matches) closeControls();
+          }}
+          onCancel={() => setPicker(null)}
+        />
+      )}
+      {activeResource ? (
+        <div className="editorPlacementHint">
+          <span role="status">{activeResource.hint}</span>
+          {resource?.hasAlternatives && <button className="chipButton" type="button" onClick={() => setPicker({ toolId: selectedToolId, requireChoice: true })}>
+            {t("core.ui.tools.change")}
+          </button>}
+          <button className="chipButton" type="button" onClick={resetTool}>{t("core.actions.cancel")}</button>
+        </div>
+      ) : !isControlsOpen && (
+        <div className="editorShortcuts">
+          {groupedTools.flatMap(group => group.tools.filter(tool => tool.quickAccess).map(tool => toolButton(tool, true)))}
+        </div>
       )}
       <div className="overlayTopRight" style={{ zIndex: "calc(var(--z-viewport-overlay) + 1)" }}
         onKeyDown={event => { if (event.key === " ") event.stopPropagation(); }}
         onKeyUp={event => { if (event.key === " ") event.stopPropagation(); }}>
         <button ref={controlsToggle} className="chipButton compositionControlsToggle" type="button"
+          aria-label={`${t("core.ui.editor.tools_and_layers")}: ${selectedToolName}`}
           aria-expanded={isControlsOpen} aria-controls="composition-editor-controls"
           title={t(isControlsOpen ? "core.ui.editor.hide_controls" : "core.ui.editor.show_controls")}
           onClick={() => isControlsOpen ? closeControls() : setIsControlsOpen(true)}>
           <Icon name={isControlsOpen ? "chevron-left" : "chevron-right"} />
-          {t("core.ui.editor.tools_and_layers")}: {resolveLocalizedString(toolsById[selectedToolId]?.name)}
+          <span className="editorFullLabel"> {t("core.ui.editor.tools_and_layers")}: </span>
+          <span className="editorShortLabel"> {t("core.ui.tools")} · </span>
+          {selectedToolName}
         </button>
-        {!guidedTool && <><button className="chipButton" type="button" onClick={() => setIsMapOpen(true)}><Icon name="map-location-dot" /> {t("core.map.position")}</button>
-        <button className="chipButton" type="button" onClick={() => setIsRenderModalOpen(true)}>
-          {t("core.ui.rendering")}: 2D
+        <button className="chipButton" type="button" onClick={() => setIsMapOpen(true)}
+          aria-label={t("core.map.position")} title={t("core.map.position")}>
+          <Icon name="map-location-dot" /><span className="editorFullLabel"> {t("core.map.position")}</span>
         </button>
-        <button className="chipButton" type="button" onClick={() => setIsCompositionModalOpen(true)}>
+        <button className="chipButton" type="button" onClick={() => setIsRenderModalOpen(true)}
+          aria-label={`${t("core.ui.rendering")}: 2D`}>
+          <span className="editorFullLabel">{t("core.ui.rendering")}: </span>2D
+        </button>
+        <button className="chipButton compositionNameButton" type="button" onClick={() => setIsCompositionModalOpen(true)}>
           {t("core.ui.composition")}: {compositionName}
         </button>
         <button className="iconButton" type="button" aria-label={t("core.ui.settings.aria")} onClick={onOpenSettings}>
           <Icon name="gear" />
-        </button></>}
-        <button className="primaryButton" type="button" disabled={savingStep} onClick={onExit}>
+        </button>
+        <button className="primaryButton" type="button" onClick={onExit}>
           {t("core.actions.back")}
         </button>
       </div>
@@ -954,58 +1031,25 @@ export function CompositionEditorScreen({
       <div className="overlayLeft" id="composition-editor-controls" ref={controlsPanel} hidden={!isControlsOpen}
         onKeyDown={event => {
           event.stopPropagation();
-          if (event.key === "Escape") { event.preventDefault(); closeControls(); }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (openVariants) closeVariants();
+            else closeControls();
+          }
         }}
         onKeyUp={event => event.stopPropagation()}>
         <div className="rail">
           <div className="railTitle">{t("core.ui.tools")}</div>
-          {tools.length === 0 ? (
-            <div className="card">
-              <div className="cardBody">{t("core.ui.element_types_empty")}</div>
+          <ToolScrollArea label={t("core.ui.tools")}>
+            <div className="toolGroups">
+              {groupedTools.map(group => (
+                <div key={group.id} className={group.id === TOOL_GROUP_BASIC.id ? "toolGroup isBasic" : "toolGroup"}
+                  role="group" aria-label={resolveLocalizedString(group.name)}>
+                  {group.tools.map(tool => renderTool(tool, group))}
+                </div>
+              ))}
             </div>
-          ) : (
-            <div className="railScroll railScrollTools">
-              <div className="toolGroups">
-                {groupedTools.map((group) => (
-                  <div className="toolGroup" key={group.id}>
-                    <div className="toolGroupTitle">{resolveLocalizedString(group.name)}</div>
-                    <div className="elementButtonGrid">
-                      {group.tools.map((tool) => {
-                        const isSelected = selectedToolId === tool.id;
-                        const toolName = resolveLocalizedString(tool.name);
-                        const toolDescription = resolveLocalizedString(tool.description);
-                        const toolTitle = toolDescription ? `${toolName}\n${toolDescription}` : toolName;
-                        return (
-                          <button
-                            className={["elementTypeButton", isSelected ? "isSelected" : ""].join(" ")}
-                            key={tool.id}
-                            type="button"
-                            aria-pressed={isSelected}
-                            title={toolTitle}
-                            onClick={() => {
-                              setSelectedToolId((prev) => {
-                                if (tool.id === CORE_TOOL_NAVIGATE_ID) return CORE_TOOL_NAVIGATE_ID;
-                                if (tool.id === CORE_TOOL_SELECT_ID) return CORE_TOOL_SELECT_ID;
-                                return prev === tool.id ? CORE_TOOL_NAVIGATE_ID : tool.id;
-                              });
-                              if (window.matchMedia("(max-width: 800px)").matches) closeControls();
-                            }}
-                          >
-                            <span className="toolLabel">
-                              {tool.icon ? <Icon name={tool.icon} className="toolIcon" /> : null}
-                              <span>{toolName}</span>
-                            </span>
-                            <span className="elementTypeButtonHint">{isSelected ? <Icon name="check" /> : null}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
+          </ToolScrollArea>
           <div className="sectionDivider" />
 
           <div className="railTitle">{t("core.ui.layers")}</div>
@@ -1445,11 +1489,6 @@ export function CompositionEditorScreen({
                           <button className="layerDeleteButton" type="button" onClick={() => removeElement(el.id)}>
                             {t("core.actions.delete")}
                           </button>
-                          <button className="chipButton" type="button"
-                            aria-label={`${t("core.ui.automatic.add_in_area")} · ${title}`}
-                            onClick={() => onOpenAutomatic(`area:${activeCompositionId}:${el.id}`)}>
-                            {t("core.ui.automatic.add_in_area")}
-                          </button>
                           {renderLayerEditAction(el.id, title)}
                         </div>
                       );
@@ -1486,6 +1525,7 @@ export function CompositionEditorScreen({
       </Modal>
 
       <CompositionSelectorModal
+        canManage={canManageSpaces}
         open={isCompositionModalOpen}
         compositions={compositions}
         activeCompositionId={activeCompositionId}
@@ -1500,35 +1540,14 @@ export function CompositionEditorScreen({
 
       <Modal
         open={Boolean(editingElement)}
-        title={drawArea && editingElement?.id === guidedId ? t("core.ui.first_steps.question") : editingTitle}
-        onClose={() => { if (!savingStep) setEditingElementId(null); }}
+        title={editingTitle}
+        onClose={() => setEditingElementId(null)}
       >
-        {editingElement && drawArea && editingElement.id === guidedId ? (
-          <form className="firstStepsArea" onSubmit={event => {
-            event.preventDefault();
-            if (editingElement.name.trim()) void finishStep(editingElement.id);
-          }}>
-            <label className="field">
-              {t("core.ui.first_steps.name")}
-              <input autoFocus className="input" required value={editingElement.name} disabled={savingStep}
-                placeholder={t("core.ui.first_steps.example")} onChange={event => updateElement(editingElement.id, { name: event.target.value })} />
-            </label>
-            <p className="cardBody">{t("core.ui.first_steps.next")}</p>
-            {stepError && <div className="errorText" role="alert">{t("core.ui.first_steps.save_failed")}</div>}
-            <div className="row">
-              <button type="submit" className="primaryButton" disabled={savingStep || !editingElement.name.trim()}>
-                {t("core.ui.first_steps.connect")}</button>
-              <button type="button" className="chipButton" disabled={savingStep} onClick={() => setEditingElementId(null)}>
-                {t("core.ui.first_steps.adjust")}</button>
-            </div>
-          </form>
-        ) : editingElement ? (
+        {editingElement ? (
           editingType?.renderEditorModal ? (
             editingType.renderEditorModal({
               compositionId: activeCompositionId,
               initialAction: editingInitialAction,
-              onMappingConfirmed: guide?.stage === "mapping" && guide.cameraId && guide.provider.matches(editingElement, guide.cameraId)
-                ? () => guide.complete(editingElement.id) : undefined,
               element: editingElement,
               elements,
               elementTypesById,

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { PipelineOperatorPanel, PipelineReviewPanel, SettingsPanel } from "@toposync/plugin-api";
 
 import { i18n, resolveLocalizedString } from "../../util/i18n";
-import { navigate, replace, snapshotPathname, usePathname } from "../router";
+import { navigate, replace, snapshotPathname, usePathname, useSearch } from "../router";
 import type {
   CamerasIndexResponse,
   Pipeline,
@@ -218,6 +218,18 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   const { t, locale } = i18n.useI18n();
   const pathname = usePathname();
   const routePipelineName = pipelineNameFromPipelinesPath(pathname);
+  const query = new URLSearchParams(useSearch());
+  const text = (pt: string, en: string) => locale.startsWith("pt") ? pt : en;
+  const [editingFlow, setEditingFlow] = useState<string | null>(null);
+  const returnPanel = query.get("return_panel");
+  function backToPanel() {
+    const cameraId = query.get("camera_id");
+    const sourceId = query.get("source_id");
+    if (!returnPanel || !cameraId) return onClose();
+    const settings = new URLSearchParams({ panel: returnPanel, section: "pipelines", camera_id: cameraId });
+    if (sourceId) settings.set("source_id", sourceId);
+    replace(`/settings?${settings}`);
+  }
   const isAggregateHome = routePipelineName == null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -248,9 +260,8 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
 
   const [createName, setCreateName] = useState("");
   const [cameraDraft, setCameraDraft] = useState<{ name: string; composition?: string }>();
-  const cameraQuery = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
-  const requestedCamera = isAggregateHome && cameraQuery.get("recipe") === "observe_human_motion"
-    ? camerasIndex.cameras.find(camera => camera.id === cameraQuery.get("camera_id")) : undefined;
+  const requestedCamera = isAggregateHome && query.get("recipe") === "observe_human_motion"
+    ? camerasIndex.cameras.find(camera => camera.id === query.get("camera_id")) : undefined;
 
   const [draft, setDraft] = useState<Pipeline | null>(null);
   const [saving, setSaving] = useState(false);
@@ -292,7 +303,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     return pipelines.find((pipeline) => pipeline.name === selectedName) ?? null;
   }, [pipelines, selectedName]);
   const explicitPipelines = useMemo(() => pipelines.filter((pipeline) => !isImplicitPipeline(pipeline)).sort(comparePipelinesByName), [pipelines]);
-  const implicitPipelines = useMemo(() => pipelines.filter(isImplicitPipeline).sort(comparePipelinesByName), [pipelines]);
+  const implicitPipelines = useMemo(() => pipelines.filter(item => isImplicitPipeline(item) && !isAutomaticPipeline(item)).sort(comparePipelinesByName), [pipelines]);
   const selectedIsImplicitPipeline = useMemo(
     () => Boolean(selectedName && implicitPipelines.some((pipeline) => pipeline.name === selectedName)),
     [implicitPipelines, selectedName],
@@ -530,6 +541,11 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     if (mode === "interactive" && !interactiveWarning && interactiveGraph.graph) return interactiveGraph.graph;
     return draft.graph;
   }, [draft, graphText, interactiveGraph.graph, interactiveWarning, mode]);
+  const reviewingFlow = Boolean(query.get("review") === "1" && draft && !isDraftReadOnly && !isPythonLocked
+    && routePipelineName === draft.name && editingFlow !== draft.name && reviewPanels.some(panel => panel.supports(draft.graph)));
+  const reviewGraph = reviewingFlow ? draft?.graph : topologyGraph;
+  const activationError = draft && runtimeGraphInfo?.status?.activation_errors?.[draft.name];
+  const unavailableSource = activationError === "automatic_source_unavailable";
   const pipelineIngestNotices = useMemo(() => {
     if (!draft) return [];
     const pipelineServerId = normalizeServerId(draft.processing_server_id);
@@ -625,15 +641,15 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   }, [draft]);
 
   const validateResolvedGraph = async (
-    graph: Record<string, unknown>, compiledAlerts?: PipelineAlert[], allowDisabledDraft = false,
+    graph: Record<string, unknown>, compiledAlerts?: PipelineAlert[], allowDisabledDraft = false, candidate = draft,
   ): Promise<{ ok: true; diagnosticError?: string } | { ok: false; message: string }> => {
-    if (!draft) return { ok: false, message: t("core.ui.pipelines.error.no_selection") };
+    if (!candidate) return { ok: false, message: t("core.ui.pipelines.error.no_selection") };
 
     setTopologyValidationLoading(true);
     setTopologyValidationError(null);
     setTopologyValidationSuccessAt(null);
     try {
-      const output = compiledAlerts === undefined ? await compilePipeline({ ...draft, graph }, { signal: AbortSignal.timeout(30_000) }) : { alerts: compiledAlerts };
+      const output = compiledAlerts === undefined ? await compilePipeline({ ...candidate, graph }, { signal: AbortSignal.timeout(30_000) }) : { alerts: compiledAlerts };
       const nextAlerts = Array.isArray(output.alerts) ? output.alerts : [];
       setRecommendations(nextAlerts);
       setRecommendationsError(null);
@@ -643,7 +659,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
         const message = localized.message || blocking.message || blocking.code;
         setTopologyValidationError(message);
         setTopologyValidationSuccessAt(null);
-        if (allowDisabledDraft && draft.enabled === false) return { ok: true, diagnosticError: message };
+        if (allowDisabledDraft && candidate.enabled === false) return { ok: true, diagnosticError: message };
         return { ok: false, message };
       }
       setTopologyValidationSuccessAt(Date.now());
@@ -890,7 +906,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
         pipeline.graph = result.graph;
       }
       const created = await createPipeline({ ...pipeline, display_name: name });
-      setCameraDraft(camera ? { name: created.name, composition: cameraQuery.get("composition_id") || undefined } : undefined);
+      setCameraDraft(camera ? { name: created.name, composition: query.get("composition_id") || undefined } : undefined);
       setPipelines((prev) => sortPipelinesForDisplay([...prev, created]));
       setSelectedName(created.name);
       if (compactLayout) closeSidebar();
@@ -900,10 +916,10 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     } finally { setSaving(false); }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (enabled?: boolean) => {
     if (!draft || saving || preparingHumanMotion) return;
     if (isDraftReadOnly) {
-      setError(t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here."));
+      setError(t("core.ui.pipelines.read_only.error", {}, "System flows are read-only here."));
       return;
     }
     setSaving(true);
@@ -913,7 +929,18 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       let updated: Pipeline;
       let diagnosticError: string | null = null;
 
-      if (mode === "python") {
+      if (enabled !== undefined) {
+        if (!reviewingFlow || !isRecord(draft.graph)) return;
+        // Review and toggle the exact saved graph, independent of visual editor conversion.
+        updated = { ...draft, enabled };
+        if (enabled) {
+          const validation = await validateResolvedGraph(draft.graph, undefined, false, updated);
+          if (!validation.ok) {
+            setError(validation.message);
+            return;
+          }
+        }
+      } else if (mode === "python") {
         if (!pythonText.trim()) {
           setError(t("core.ui.pipelines.editor.error.python_source_required"));
           return;
@@ -962,7 +989,12 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       }
 
       try {
-        const saved = await putPipeline(draft.name, updated);
+        const saved = await putPipeline(draft.name, updated).catch(async error => {
+          if (enabled === undefined || error?.message === "pipeline_revision_conflict" || error?.message === "pipeline_revision_required") throw error;
+          const actual = await getPipeline(updated.name).catch(() => null);
+          if (actual?.enabled === enabled && actual.revision !== draft.revision) return actual;
+          throw error;
+        });
         setPipelines((prev) =>
           sortPipelinesForDisplay(prev.map((pipeline) => (pipeline.name === saved.name ? saved : pipeline))),
         );
@@ -996,7 +1028,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   const handleDelete = async () => {
     if (!draft) return;
     if (isDraftReadOnly) {
-      setError(t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here."));
+      setError(t("core.ui.pipelines.read_only.error", {}, "System flows are read-only here."));
       return;
     }
     if (!confirm(t("core.ui.pipelines.confirm_delete", { name: draft.display_name || draft.name }))) return;
@@ -1013,7 +1045,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   const renderPipelineListItem = (pipeline: Pipeline): React.ReactElement => {
     const implicit = isImplicitPipeline(pipeline);
     const metaParts = [
-      isAutomaticPipeline(pipeline) ? t("core.ui.pipelines.status.automatic") : pipeline.enabled === false ? t("core.ui.pipelines.status.disabled") : t("core.ui.pipelines.status.enabled"),
+      pipeline.enabled === false ? t("core.ui.pipelines.status.disabled") : t("core.ui.pipelines.status.enabled"),
       pipeline.processing_server_id ?? "local",
       implicit ? t("core.ui.pipelines.status.read_only", {}, "read-only") : "",
     ].filter(Boolean);
@@ -1042,17 +1074,17 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   return (
     <div className="pipelinesRoot screenRoot" ref={element => { if (element) element.inert = saving; }} aria-busy={saving}>
       <div className="pipelinesTopbar">
-        <button className="iconButton" type="button" onClick={onClose} aria-label={t("core.actions.back", {}, "Back")}>
+        <button className="iconButton" type="button" onClick={backToPanel} aria-label={returnPanel ? text("Voltar à câmera", "Back to camera") : t("core.actions.back", {}, "Back")}>
           <i className="fa-solid fa-arrow-left" aria-hidden="true" />
         </button>
         <div className="pipelinesTitle">{t("core.ui.pipelines.title")}</div>
         <div className="pipelinesTopbarRight">
           {isAggregateHome ? (
             <div className="pipelinesFlag">{t("core.ui.pipelines.telemetry.aggregate.scope", {}, "All pipelines")}</div>
-          ) : draft ? (
+          ) : draft && !reviewingFlow ? (
             <div className="pipelinesFlag">{draft.display_name || draft.name}</div>
           ) : null}
-          {compactLayout ? (
+          {compactLayout && !reviewingFlow ? (
             <button
               ref={sidebarToggleRef}
               className={["iconButton", sidebarOpen ? "isActive" : ""].filter(Boolean).join(" ")}
@@ -1072,6 +1104,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       <div
         className={[
           "pipelinesBody",
+          reviewingFlow ? "pipelinesBodyAggregate" : "",
           compactLayout ? "isCompact" : "",
           compactLayout && sidebarOpen ? "isSidebarOpen" : "",
         ]
@@ -1087,7 +1120,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
             onClick={closeSidebar}
           />
         ) : null}
-        <div className="pipelinesSidebar" id="pipeline-list">
+        <div className="pipelinesSidebar" id="pipeline-list" style={reviewingFlow ? { display: "none" } : undefined}>
           <div className="pipelinesSidebarHeader">
             <div className="pipelinesSidebarTitle">{t("core.ui.pipelines.title")}</div>
           </div>
@@ -1120,12 +1153,12 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   aria-controls="pipelines-generated-list"
                   title={
                     showGeneratedPipelines
-                      ? t("core.ui.pipelines.generated.hide", {}, "Hide generated pipelines")
-                      : t("core.ui.pipelines.generated.show", {}, "Show generated pipelines")
+                      ? t("core.ui.pipelines.generated.hide", {}, "Hide system flows")
+                      : t("core.ui.pipelines.generated.show", {}, "Show system flows")
                   }
                 >
                   <span className="pipelinesListDisclosureLabel">
-                    {t("core.ui.pipelines.generated.separator", {}, "Generated pipelines")}
+                    {t("core.ui.pipelines.generated.separator", {}, "System flows")}
                   </span>
                   <i className={`fa-solid ${showGeneratedPipelines ? "fa-chevron-up" : "fa-chevron-down"}`} aria-hidden="true" />
                 </button>
@@ -1175,7 +1208,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
               <div className="cardBody">{t("core.ui.pipelines.empty")}</div>
             </div>
           ) : (
-            <div className="pipelinesEditorInner">
+            <div className="pipelinesEditorInner" style={reviewingFlow ? { width: "100%", maxWidth: 800, marginInline: "auto", gap: 16 } : undefined}>
               {error ? (
                 <div className="card cardDanger" role="alert">
                   <div className="cardBody">{error}</div>
@@ -1196,7 +1229,28 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                   finally { setSaving(false); }
                 }}>{t("core.ui.pipelines.conflict_reload")}</button>
               </div></div>}
-              <div className="pipelinesEditorHeader">
+              {reviewingFlow ? <div className="pipelinesEditorHeader">
+                <div className="pipelinesEditorIdentity">
+                  <div className="pipelinesEditorTitle">{draft.display_name || draft.name}</div>
+                  <span className="pipelinesHint">{t(draft.enabled ? "core.ui.pipelines.status.enabled" : "core.ui.pipelines.status.disabled")}</span>
+                </div>
+                <div className="pipelinesEditorActions" style={{ flexWrap: "wrap" }}>
+                  <button className="pillButton" type="button" onClick={() => setEditingFlow(draft.name)} disabled={saving}>
+                    <i className="fa-solid fa-pen" aria-hidden="true" />{text("Editar fluxo", "Edit flow")}
+                  </button>
+                  <button className={draft.enabled ? "pillButton" : "pillButton pillButtonPrimary"} type="button"
+                    data-testid={draft.enabled ? "pause-reviewed-flow" : "activate-reviewed-flow"}
+                    onClick={() => void handleSave(!draft.enabled)} disabled={saving || Boolean(conflictDraft) || preparingHumanMotion}>
+                    <i className={draft.enabled ? "fa-solid fa-pause" : "fa-solid fa-play"} aria-hidden="true" />
+                    {draft.enabled ? text("Pausar fluxo", "Pause flow") : text("Ativar fluxo", "Activate flow")}
+                  </button>
+                  {draft.enabled && !activationError && Boolean(executionObservation?.last_completed_at) && <button
+                    type="button" className="pillButton pillButtonPrimary" data-testid="view-flow-detections"
+                    onClick={() => navigate(`/notifications/pipelines/${encodeURIComponent(draft.name)}?${query}`)}>
+                    <i className="fa-regular fa-images" aria-hidden="true" />{text("Ver detecções", "View detections")}
+                  </button>}
+                </div>
+              </div> : <div className="pipelinesEditorHeader">
                 <div className="pipelinesEditorIdentity">
                   <div className="pipelinesEditorTitle">{draft.display_name || draft.name}</div>
                   <label className="pipelinesInlineToggle">
@@ -1218,7 +1272,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     type="button"
                     onClick={() => void handleSave()}
                     disabled={isDraftReadOnly || saving || preparingHumanMotion}
-                    title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here.") : undefined}
+                    title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "System flows are read-only here.") : undefined}
                   >
                     <i className="fa-solid fa-floppy-disk" aria-hidden="true" />
                     {t(saving ? "core.ui.pipelines.saving" : "core.actions.save")}
@@ -1246,7 +1300,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                         type="button"
                         onClick={() => setDuplicateOpen(true)}
                         disabled={isDraftReadOnly}
-                        title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here.") : undefined}
+                        title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "System flows are read-only here.") : undefined}
                       >
                         <i className="fa-solid fa-copy" aria-hidden="true" />
                         {t("core.ui.pipelines.actions.duplicate")}
@@ -1256,7 +1310,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                         type="button"
                         onClick={() => void handleDelete()}
                         disabled={isDraftReadOnly}
-                        title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "Generated pipelines are read-only here.") : undefined}
+                        title={isDraftReadOnly ? t("core.ui.pipelines.read_only.error", {}, "System flows are read-only here.") : undefined}
                       >
                         <i className="fa-solid fa-trash" aria-hidden="true" />
                         {t("core.actions.delete")}
@@ -1264,15 +1318,22 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     </div>
                   </details>
                 </div>
-              </div>
+              </div>}
 
+              {unavailableSource && <div className="pipelinesAlertRow isError" role="status">
+                <span>{text("A fonte deste fluxo está suspensa. Escolha outra fonte ou crie um fluxo manual.", "This flow's source is suspended. Choose another source or create a manual flow.")}</span>
+                <button type="button" className="chipButton" onClick={() => {
+                  setEditingFlow(draft.name);
+                  if (compactLayout) setSidebarOpen(true);
+                  requestAnimationFrame(() => document.getElementById("pipeline-create-name")?.focus());
+                }}>{text("Criar fluxo manual", "Create manual flow")}</button>
+              </div>}
               {isDraftReadOnly ? (
                 <div className="pipelinesAlertRow isInfo">
                   <div className="pipelinesAlertBadge">{t("core.ui.pipelines.read_only.badge", {}, "Read-only")}</div>
                   <div className="pipelinesAlertText">
                     <div className="pipelinesAlertMessage">
-                      {t("core.ui.pipelines.read_only.message", {}, "This generated pipeline is managed by its source and can only be inspected here.")}
-                      {isAutomaticPipeline(draft) && <button className="chipButton" onClick={() => navigate("/settings?panel=__automatic__")}>{t("core.ui.pipelines.open_automatic")}</button>}
+                      {t("core.ui.pipelines.read_only.message", {}, "This system flow is managed by its source. You can inspect it here.")}
                     </div>
                   </div>
                 </div>
@@ -1354,14 +1415,14 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     </div>
                   </div>
                 </div>
-              ) : selectedServerStatusLoading ? (
+              ) : selectedServerStatusLoading && !reviewingFlow ? (
                 <div className="pipelinesHint">{t("core.ui.pipelines.processing_server_status.checking")}</div>
               ) : null}
 
-              {reviewPanels.filter(panel => panel.supports(topologyGraph)).map(panel => <React.Fragment key={panel.id}>{panel.render(topologyGraph)}</React.Fragment>)}
+              {reviewPanels.filter(panel => panel.supports(reviewGraph)).map(panel => <React.Fragment key={panel.id}>{panel.render(reviewGraph)}</React.Fragment>)}
               {selected && draft.enabled !== selected.enabled ? (
                 <p className="pipelinesHint" role="status">{t(draft.enabled ? "core.ui.pipelines.activation_pending" : "core.ui.pipelines.deactivation_pending")}</p>
-              ) : selected?.enabled ? <div className="pipelinesHint" role="status" style={{ display: "grid", gap: 6 }}>
+              ) : selected?.enabled ? <div className="pipelinesHint" data-testid="reviewed-flow-execution" data-state={activationError ? "blocked" : executionObservation?.state ?? "unknown"} role="status" style={{ display: "grid", gap: 6 }}>
                 <span>{t(runtimeGraphInfo?.status?.activation_errors?.[draft.name]
                   ? "core.ui.pipelines.execution_blocked" : executionObservation
                     ? `core.ui.pipelines.execution.${executionObservation.state}` : "core.ui.pipelines.execution_unknown")}</span>
@@ -1374,7 +1435,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                 : recommendations.some(alert => alert.severity === "error" || alert.code === "operator_diagnostics_failed")
                   ? <p className="pipelinesHint" role="status">{t("core.ui.pipelines.disabled_with_issues")}</p> : null}
 
-              <details className="pipelinesAdvancedEditor" key={draft.name} open={reviewPanels.some(panel => panel.supports(topologyGraph)) ? undefined : true}>
+              {!reviewingFlow && <details className="pipelinesAdvancedEditor" key={draft.name} open={editingFlow !== draft.name && reviewPanels.some(panel => panel.supports(topologyGraph)) ? undefined : true}>
                 <summary onKeyDown={(event) => {
                   if (event.key === " ") event.stopPropagation();
                 }}>{t("core.ui.pipelines.advanced_editor")}</summary>
@@ -1457,7 +1518,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
                     readOnly={isDraftReadOnly}
                   />
                 </div>
-              </details>
+              </details>}
             </div>
             )}
         </div>

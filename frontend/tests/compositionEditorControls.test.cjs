@@ -10,7 +10,7 @@ const filename = path.resolve(__dirname, "../src/ui/screens/CompositionEditorScr
 const nodes = tree => !tree || typeof tree !== "object" ? [] : Array.isArray(tree) ? tree.flatMap(nodes)
   : [tree, ...nodes(tree.props?.children)];
 
-function harness(width, { elements = [], elementTypesById = {}, elementEditorPanels = [] } = {}) {
+function harness(width, { elements = [], elementTypesById = {}, elementEditorPanels = [], ...overrides } = {}) {
   let cursor = 0, focused = 0;
   const state = [];
   const hooks = { ...React,
@@ -43,12 +43,12 @@ function harness(width, { elements = [], elementTypesById = {}, elementEditorPan
   vm.runInContext(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, context);
-  const props = { elements, elementTypesById, elementEditorPanels, editorTools: [], fileDropHandlers: [], activeCompositionId: "room", compositions: [] };
+  const props = { elements, elementTypesById, elementEditorPanels, editorTools: [], fileDropHandlers: [], activeCompositionId: "room", compositions: [], ...overrides };
   const render = () => { cursor = 0; return context.exports.CompositionEditorScreen(props); };
   const find = predicate => nodes(render()).find(predicate);
   const toggle = () => find(node => node.props?.["aria-controls"] === "composition-editor-controls");
   toggle().ref.current = { focus: () => { focused += 1; } };
-  return { render, find, toggle, focused: () => focused,
+  return { props, render, find, toggle, focused: () => focused,
     panel: () => find(node => node.props?.id === "composition-editor-controls"),
     viewport: () => find(node => node.type === Viewport2D),
   };
@@ -120,4 +120,57 @@ test("an editor contribution sees only the supported element in its owning compo
   open("wall");
   assert.equal(calls.at(-1).compositionId, "room");
   assert.equal(calls.at(-1).element, elements[0]);
+});
+
+const editorTools = [
+  { id: "camera", name: "Camera", quickAccess: "Camera", group: { id: "devices" }, prepare: async () => ({ resources: [] }) },
+  { id: "room", name: "Rectangular room", quickAccess: "Room", group: { id: "structure" }, order: 10 },
+  { id: "wall", name: "Wall", group: { id: "structure" }, order: 20 },
+  { id: "rect", name: "Rectangle", group: { id: "structure" }, order: 30, variants: { id: "area", name: "Area" } },
+  { id: "poly", name: "Polygon", group: { id: "structure" }, order: 40, variants: { id: "area", name: "Area" } },
+  { id: "reference", name: "Reference", group: { id: "references" } },
+];
+
+test("the tool grid puts structure and devices first, preserves separate area tools and leaves the canvas unchanged", () => {
+  const h = harness(1366, { editorTools });
+  const visible = () => nodes(h.panel()).filter(node => node.type === "button").map(node => node.key);
+  assert.deepEqual(visible(), ["core.navigate", "core.select", "core.measure_line", "room", "wall", null, "camera", "reference"]);
+  h.find(node => node.key === "area").props.children[0].props.onClick();
+  assert.deepEqual(visible().slice(6, 8), ["rect", "poly"]);
+  h.find(node => node.key === "poly").props.onClick();
+  assert.equal(h.find(node => node.key === "rect"), undefined);
+  assert.equal(h.find(node => node.key === "area").props.children[0].props["aria-pressed"], true);
+  assert.equal(h.viewport().props.elements.length, 0);
+});
+
+test("collapsed controls keep quick actions and ignore canvas shortcuts while choosing a resource or configuring it", async () => {
+  const settings = [];
+  const h = harness(390, { editorTools, onOpenToolSettings: async (...args) => settings.push(args) });
+  const shortcuts = () => nodes(h.find(node => node.props?.className === "editorShortcuts")).filter(node => node.type === "button");
+  assert.deepEqual(shortcuts().map(node => node.props["aria-label"]), ["Room", "Camera"]);
+  shortcuts()[0].props.onClick();
+  shortcuts()[1].props.onClick();
+  const picker = () => h.find(node => node.props?.tool?.id === "camera");
+  assert.equal(h.viewport().props.enableKeyboardShortcuts, false);
+  picker().props.onCancel();
+  assert.equal(h.viewport().props.enableKeyboardShortcuts, true);
+  assert.equal(shortcuts()[0].props["aria-pressed"], true);
+  shortcuts()[1].props.onClick();
+  await picker().props.onConfigure("settings", { section: "add" });
+  assert.equal(settings[0][0], "settings");
+  assert.deepEqual({ ...settings[0][1] }, { section: "add", return_tool_id: "camera", return_composition_id: "room" });
+  h.props.editorActive = false;
+  assert.equal(h.viewport().props.enableKeyboardShortcuts, false);
+  assert.equal(picker(), undefined);
+  h.props.editorActive = true;
+  picker().props.onChoose({ id: "chosen", label: "West", hint: "Place West" }, true);
+  const hint = () => h.find(node => node.props?.className === "editorPlacementHint");
+  assert.equal(hint().props.children[0].props.children, "Place West");
+  assert.equal(h.viewport().props.elements.length, 0);
+  hint().props.children[1].props.onClick();
+  assert.equal(picker().props.requireChoice, true);
+  picker().props.onCancel();
+  hint().props.children[2].props.onClick();
+  assert.equal(hint(), undefined);
+  assert.equal(h.viewport().props.interactionMode, "navigate");
 });

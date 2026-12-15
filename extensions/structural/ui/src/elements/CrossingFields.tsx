@@ -32,11 +32,6 @@ export function CrossingFields({ element, update, i18n }: {
       <span className="label">{t("core.element_editor.name")}</span>
       <input className="input" value={element.name} onChange={event => update({ name: event.target.value })} />
     </label>
-    <label className="checkboxRow">
-      <input type="checkbox" checked={element.props.crossing_automatic !== false}
-        onChange={event => update({ props: { crossing_automatic: event.target.checked } })} />
-      <span>{t("ext.structural.crossing.automatic")}</span>
-    </label>
     <ToleranceField i18n={i18n} value={element.props.drawing_tolerance_m}
       onChange={value => update({ props: { drawing_tolerance_m: value } })} />
   </>;

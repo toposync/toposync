@@ -14,8 +14,8 @@ function nodesOf(graph: unknown): Node[] {
 }
 const known = new Set([
   "camera.source", "camera.audio_source", "camera.audio_features", "camera.audio_occurrence", "camera.audio_group", "camera.audio_correlation",
-  "camera.area_occurrence", "camera.area_restriction", "camera.camera_mapping", "camera.image_crop", "camera.motion_gate", "camera.velocity_estimation",
-  "core.debounce", "core.fps_reducer", "core.notify", "core.stationary_event", "core.store_images", "core.throttle",
+  "camera.area_occurrence", "camera.area_restriction", "camera.recent_onvif_event", "camera.onvif_state_gate", "camera.camera_mapping", "camera.image_crop", "camera.image_resize", "camera.motion_gate", "camera.velocity_estimation",
+  "core.category_gate", "core.velocity_throttle", "core.debounce", "core.fps_reducer", "core.notify", "core.stationary_event", "core.store_images", "core.throttle",
   "ai.condition_filter", "ai.smart_crop", "vision.crop_objects", "vision.detect", "vision.group_events", "vision.spatial_relation_event", "vision.track", "ptz_attention.request",
 ]);
 export function supportsRecipeReview(graph: unknown): boolean {
@@ -62,7 +62,14 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
     return () => controller.abort();
   }, []);
   const sources = nodes.filter(node => node.operator === "camera.source" || node.operator === "camera.audio_source");
+  const categories = nodes.find(node => node.operator === "core.category_gate" && node.config.mode === "include")?.config.categories;
   const hasSpatialRelation = nodes.some(node => node.operator === "vision.spatial_relation_event");
+  const storedImages = nodes.filter(node => node.operator === "core.store_images");
+  const savesSceneAndCrop = storedImages.some(node => node.config.input_artifact_name === "main") &&
+    storedImages.some(node => node.config.input_artifact_name === "subject_crop");
+  const priority = nodes.find(node => node.operator === "core.notify")?.config.priority;
+  const priorityLabel = priority === "high" ? text("Alta", "High") : priority === "low" ? text("Baixa", "Low") :
+    priority === "medium" ? text("Média", "Medium") : null;
   const physical = nodes.some(node => node.operator === "ptz_attention.request");
   function areaName(node: Node, area = node.config.area as SavedArea | undefined): string {
     if (!node.config.composition_id) return area?.name || text("Área sem nome", "Unnamed area");
@@ -78,8 +85,8 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
     }
     return current?.name || text("Área indisponível ou sem acesso", "Area unavailable or inaccessible");
   }
-  return <section className="card" aria-label={text("Revisar fluxo", "Review pipeline")}><div className="cardBody" style={{ display: "grid", gap: 16 }}>
-    <strong>{text("Revisar fluxo", "Review pipeline")}</strong>
+  return <section className="card" aria-label={text("Revisar fluxo", "Review flow")}><div className="cardBody" style={{ display: "grid", gap: 16 }}>
+    <strong>{text("Revisar fluxo", "Review flow")}</strong>
     {sources.map(node => { const camera = cameras?.find(item => item.id === node.config.camera_id); const source = camera?.sources?.find(item => item.id === node.config.source_id);
       return <div key={node.id}><strong>{text("Fonte", "Source")}</strong><div>{cameras === null && !failed ? text("Conferindo fonte…", "Checking source…") : camera?.name || text("Câmera indisponível ou sem nome", "Camera unavailable or unnamed")} · {source?.name || text("Fonte indisponível ou sem nome", "Source unavailable or unnamed")}</div></div>;
     })}
@@ -93,18 +100,27 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
           : node.operator === "vision.group_events" ? (node.config.mode === "proximity" ? text("Agrupamento por proximidade", "Grouping by proximity") : text("Atividade agrupada", "Grouped activity"))
           : node.operator === "camera.area_occurrence" ? `${node.config.mode === "entry" ? text("Entrada", "Entry") : text("Presença", "Presence")} · ${areaName(node)}`
           : text("Detecção visual", "Visual detection")}
-        {Array.isArray(node.config.categories) ? ` · ${node.config.categories.map(category => ({ person: text("pessoa", "person"), cat: text("gato", "cat"), dog: text("cão", "dog"), car: text("carro", "car"), truck: text("caminhão", "truck"), bus: text("ônibus", "bus"), motorcycle: text("motocicleta", "motorcycle"), bicycle: text("bicicleta", "bicycle") })[String(category)] || String(category)).join(", ")}` : ""}
+        {Array.isArray(node.config.categories) ? ` · ${(node.operator === "vision.detect" && Array.isArray(categories) ? categories : node.config.categories).map(category => ({ person: text("pessoa", "person"), cat: text("gato", "cat"), dog: text("cão", "dog"), car: text("carro", "car"), truck: text("caminhão", "truck"), bus: text("ônibus", "bus"), motorcycle: text("motocicleta", "motorcycle"), bicycle: text("bicicleta", "bicycle") })[String(category)] || String(category)).join(", ")}` : ""}
+        {node.operator === "vision.group_events" && node.config.mode === "proximity" &&
+          typeof node.config.group_distance_meters === "number" && Number.isFinite(node.config.group_distance_meters) &&
+          <span> · {new Intl.NumberFormat(locale).format(node.config.group_distance_meters)} m.
+            {" "}{text("Essa distância pode reunir pessoas e pets de cômodos diferentes.", "This distance may group people and pets in different rooms.")}</span>}
         {typeof (node.config.minimum_duration_seconds ?? node.config.min_stationary_seconds ?? node.config.dwell_seconds) === "number" ? ` · ${text("duração mínima", "minimum duration")}: ${new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format((node.config.minimum_duration_seconds ?? node.config.min_stationary_seconds ?? node.config.dwell_seconds) as number)} s` : ""}
       </p>)}
       {nodes.filter(node => node.operator === "camera.area_restriction").map(node => <p key={node.id} style={{ margin: "8px 0 0" }}>{text("Área", "Area")}: {node.config.composition_id
         ? areasOf(node).map(area => areaName(node, area)).join(", ")
         : String(node.config.area_label || node.config.area_name || text("Área mapeada selecionada", "Selected mapped area"))}</p>)}
-      {nodes.filter(node => node.operator === "camera.image_crop").map(node => <p key={node.id} style={{ margin: "8px 0 0" }}>{text("Região fixa na imagem", "Fixed image region")}: {String(node.config.left)}–{String(node.config.right)}% {text("da largura", "of width")}; {String(node.config.top)}–{String(node.config.bottom)}% {text("da altura", "of height")}. {text("Revise a região se a câmera mudou de posição.", "Review this region if the camera moved.")}</p>)}
+      {nodes.filter(node => node.operator === "camera.recent_onvif_event" || node.operator === "camera.onvif_state_gate").map(node =>
+        <p key={node.id} style={{ margin: "8px 0 0" }}>{text("Sinal ONVIF", "ONVIF signal")} · {String(node.config.topic || node.config.item_name || "")}
+          {typeof node.config.hold_seconds === "number" ? ` · ${node.config.hold_seconds} s` : ""}</p>)}
+      {nodes.filter(node => node.operator === "camera.image_crop" && ["left", "top", "right", "bottom"].every(field => typeof node.config[field] === "number")).map(node => <p key={node.id} style={{ margin: "8px 0 0" }}>{text("Região fixa na imagem", "Fixed image region")}: {String(node.config.left)}–{String(node.config.right)}% {text("da largura", "of width")}; {String(node.config.top)}–{String(node.config.bottom)}% {text("da altura", "of height")}. {text("Revise a região se a câmera mudou de posição.", "Review this region if the camera moved.")}</p>)}
     </div>
-    <div><strong>{text("Saída", "Output")}</strong><p style={{ margin: "8px 0 0" }}>{text("Ocorrência no histórico", "History occurrence")}{nodes.some(node => node.operator === "core.store_images") ? text(" com imagem registrada", " with a saved image") : ""}.</p>
+    <div><strong>{text("Saída", "Output")}</strong><p style={{ margin: "8px 0 0" }}>{text("Ocorrência no histórico", "History occurrence")}{savesSceneAndCrop ? text(" com a cena e o recorte do grupo", " with the scene and a crop of the group")
+      : storedImages.length ? text(" com imagem registrada", " with a saved image") : ""}.</p>
+      {priorityLabel && <p style={{ margin: "8px 0 0" }}>{text("Prioridade do aviso", "Notification priority")} · {priorityLabel}</p>}
       {nodes.filter(node => ["camera.audio_occurrence", "camera.audio_group"].includes(node.operator)).map(node => <p key={node.id} style={{ margin: "8px 0 0" }}>{node.config.retain_audio ? text("Trecho privado de áudio retido por até 24 horas.", "Private audio clip retained for up to 24 hours.") : text("Sem retenção de áudio para escuta posterior.", "No audio retention for later playback.")}</p>)}
     </div>
     {physical && <p role="alert">{text("Esta receita solicita movimento da câmera. Revise o controle físico e a autorização antes de habilitar.", "This recipe requests camera movement. Review physical control and authorization before enabling.")}</p>}
-    <p style={{ margin: 0 }}>{text("Habilitar e salvar inicia o processamento. A configuração não comprova reconhecimento, cobertura, identidade ou funcionamento; confira os primeiros acontecimentos.", "Enabling and saving starts processing. Configuration does not prove recognition, coverage, identity or operation; review the first events.")}</p>
+    <p style={{ margin: 0 }}>{text("Ativar o fluxo inicia o processamento. A configuração não comprova reconhecimento. Confira as primeiras detecções.", "Activating the flow starts processing. Configuration does not prove recognition. Review the first detections.")}</p>
   </div></section>;
 }

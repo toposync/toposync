@@ -2,16 +2,18 @@ import React, { useEffect, useState } from "react";
 import { requestJson, resolveToposyncUrl, type HostUi } from "@toposync/plugin-api";
 import type { CameraConfig, CameraPipelinePresetRequest } from "../types";
 import { createCameraPipelinePreset } from "../api/camerasApi";
-import { CameraOnvifRecipeOptimization } from "./CameraOnvifRecipeOptimization";
+import { mappedForSource, recipeCreationError, recipeNotification, recipeTitle } from "./cameraFlowRecipes";
+import { useRecipeProcessing } from "./useRecipeProcessing";
 import { SubModal } from "../ui/SubModal";
 import type { CameraPipelinePresetModal } from "./CameraPipelinePresetModal";
 
 export function CameraObservationPresetModal({
-  open, preset, camera, cameras = [], activeSourceId, mappedCompositions, processingServers, i18n, onClose, onCreated, ui,
+  open, preset, camera, cameras = [], activeSourceId, mappedCompositions: compositions, onMapping, suggestedName, suggestedId, processingServers, i18n, onClose, onCreated, ui,
 }: React.ComponentProps<typeof CameraPipelinePresetModal> & { ui?: HostUi; cameras?: CameraConfig[] }): React.ReactElement | null {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
   const sources = camera.sources.filter((source) => source.enabled && source.kind === "video");
   const [sourceId, setSourceId] = useState("");
+  const mappedCompositions = mappedForSource(compositions, sourceId);
   const regionContext = JSON.stringify([camera.control, sources.find(source => source.id === sourceId)]);
   const [region, setRegion] = useState<CameraPipelinePresetRequest["observation_region"]>();
   const [regionEditorOpen, setRegionEditorOpen] = useState(false);
@@ -38,7 +40,7 @@ export function CameraObservationPresetModal({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setSourceId(sources.find((source) => source.id === activeSourceId)?.id || sources[0]?.id || "");
-    setName("");
+    setName(suggestedName || "");
     setAreaId("");
     setCategories(["person", "cat", "dog"]);
     setSignalId("");
@@ -69,11 +71,15 @@ export function CameraObservationPresetModal({
   const regionReady = Boolean(regionAvailable && region && region.snapshot_binding.camera_id === camera.id && region.snapshot_binding.source_id === sourceId);
   const selectedSignal = signals.find(item => JSON.stringify([item.topic, item.item_name]) === signalId);
   const area = visitor || preset === "area_presence" || preset === "area_entry" || preset === "area_group_entry";
+  const processing = useRecipeProcessing(open && area, processingServers, t, locale, saving);
   if (!open || (!area && !audio && !visual && preset !== "cat_litter_use" && preset !== "cat_drinking")) return null;
   const selectedArea = mappedCompositions.flatMap(composition => (composition.areas ?? []).map(item => ({...item, compositionId: composition.id}))).find(item => JSON.stringify([item.compositionId, item.id]) === areaId);
   const key = visual ? "ext.cameras.visualState" : audio ? "ext.cameras.audioRecipe" : visitor ? "ext.cameras.visitor" : area ? `ext.cameras.area.${preset === "area_presence" ? "presence" : preset === "area_group_entry" ? "group" : "entry"}` : `ext.cameras.cat.${preset === "cat_litter_use" ? "litter" : "water"}`;
+  const blocked = saving || !sourceId || !preset || (area && (!selectedArea || !processing.ready))
+    || (visitor && !selectedSignal) || (audio && (!reference || Boolean(peerId && (!selectedPeer || !peerReference))))
+    || (selectableCategories && categories.length === 0) || (cat && !regionReady);
   async function save(): Promise<void> {
-    if (saving || !sourceId || !preset || (area && !selectedArea) || (visitor && !selectedSignal) || (audio && (!reference || (peerId && (!selectedPeer || !peerReference)))) || (selectableCategories && categories.length === 0) || (cat && !regionReady)) return;
+    if (blocked || !preset) return;
     setSaving(true);
     setError(null);
     try {
@@ -99,28 +105,36 @@ export function CameraObservationPresetModal({
         observation_region: cat ? region : undefined,
         retain_audio: audio && retainAudio,
         area_categories: selectableCategories ? categories : undefined,
-        preset, source_id: sourceId, pipeline_name: name.trim(), enabled: false,
+        ...recipeNotification(preset, locale),
+        display_name: name.trim() || suggestedName,
+        preset, source_id: sourceId, pipeline_name: name.trim() === suggestedName ? "" : name.trim(), enabled: false,
         event_topic: selectedSignal?.topic, event_item_name: selectedSignal?.item_name,
-        processing_server_id: visual ? "local" : serverId, area_id: selectedArea?.id ?? "", composition_id: selectedArea?.compositionId ?? "",
-      });
-      onCreated(result.pipeline_name);
+        processing_server_id: area ? processing.processingServerId : visual ? "local" : serverId,
+        model_id: area ? processing.modelId : undefined, area_id: selectedArea?.id ?? "", composition_id: selectedArea?.compositionId ?? "",
+      }, undefined, suggestedId);
+      onCreated(result.pipeline_name, sourceId);
       onClose();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError(caught instanceof Error && caught.message === t("ext.cameras.audioRecipe.invalid")
+        ? caught.message : recipeCreationError(caught, locale));
     } finally {
       setSaving(false);
     }
   }
-  return <><SubModal open={open && !regionEditorOpen} title={t(`${key}.title`)} onClose={() => { if (!saving) onClose(); }}
-    panelStyle={{ width: "min(540px, calc(100vw - 28px))" }}>
-    <p>{t(`${key}.description`)}</p>
-    <p>{t(visual ? "ext.cameras.visualState.setup" : audio ? "ext.cameras.audioRecipe.limits" : "ext.cameras.cat.preview")}</p>
+  return <><SubModal open={open && !regionEditorOpen} title={recipeTitle(preset, locale) || t(`${key}.title`)} closeLabel={t("core.actions.close")} onClose={() => { if (!saving) onClose(); }}
+    panelStyle={{ width: "min(640px, calc(100vw - 28px))" }} bodyStyle={{ display: "grid", gap: 18, minWidth: 0 }}>
+    <strong>{camera.name || camera.id}{sources.length === 1 ? ` · ${sources[0].name || sources[0].id}` : ""}</strong>
+    <div className="field"><label className="label" htmlFor="cat-recipe-name">{t("ext.cameras.cat.name")}</label>
+      <input id="cat-recipe-name" className="input" maxLength={160} placeholder={suggestedName} value={name} onChange={event => setName(event.target.value)} disabled={saving} />
+    </div>
+    <div className="settingsDescription">{t(`${key}.description`)}</div>
+    {!area && <div className="settingsDescription">{t(visual ? "ext.cameras.visualState.setup" : audio ? "ext.cameras.audioRecipe.limits" : "ext.cameras.cat.preview")}</div>}
     {sources.length > 1 ? <div className="field">
       <label className="label" htmlFor="cat-recipe-source">{t("ext.cameras.cat.source")}</label>
-      <select id="cat-recipe-source" className="input" value={sourceId} onChange={(event) => { setSourceId(event.target.value); setReference(null); }} disabled={saving}>
+      <select id="cat-recipe-source" className="input" value={sourceId} onChange={(event) => { setSourceId(event.target.value); setAreaId(""); setReference(null); }} disabled={saving}>
         {sources.map((source) => <option key={source.id} value={source.id}>{source.name || source.id}</option>)}
       </select>
-    </div> : (audio || visual) && sources.length === 1 ? <p><strong>{t("ext.cameras.cat.source")}: </strong>{camera.name || camera.id} · {sources[0].name || sources[0].id}</p> : null}
+    </div> : null}
     {audio && <label className="field"><span className="label">{t("ext.cameras.audioRecipe.reference")}</span>
       <input key={sourceId} type="file" accept=".wav,audio/wav" disabled={saving} style={{ maxWidth: "100%" }}
         onChange={event => { setReference(event.target.files?.[0] ?? null); setError(null); }} />
@@ -163,6 +177,10 @@ export function CameraObservationPresetModal({
         </optgroup>)}
       </select>
     </label> : cat ? <p className="settingsStatusMuted" style={{ whiteSpace: "normal", overflow: "visible" }}>{t("ext.cameras.cat.profile")}</p> : null}
+    {area && !mappedCompositions.some(space => space.areas.some(item => item.vertices_count >= 3)) && <div className="rowWrap" role="status">
+      <span>{locale.startsWith("pt") ? "Esta fonte precisa de uma área mapeada." : "This source needs a mapped area."}</span>
+      {onMapping && <button type="button" className="chipButton" onClick={onMapping}>{locale.startsWith("pt") ? "Abrir mapeamento" : "Open mapping"}</button>}
+    </div>}
     {selectableCategories && <fieldset disabled={saving} style={{ margin: "0 0 16px", padding: 0, border: 0, minWidth: 0 }}>
       <legend className="label" style={{ padding: 0 }}>{t("ext.cameras.area.categories")}</legend>
       {(["person", "cat", "dog"] as const).map(category => <label key={category} style={{ display: "inline-flex", alignItems: "center", gap: 8, minHeight: 44, marginRight: 16 }}>
@@ -179,24 +197,20 @@ export function CameraObservationPresetModal({
       </select>
       {loadingSignals ? <span role="status">{t("ext.cameras.visitor.loading")}</span> : signalsUnavailable || !signals.length ? <span role="status">{t("ext.cameras.visitor.unavailable")}</span> : null}
     </label>}
-    <details><summary>{t("ext.cameras.cat.advanced")}</summary>
-      <div style={{ display: "grid", gap: "var(--space-4)", paddingTop: "var(--space-3)" }}>
-      {!visual && <label className="field"><span className="label">{t("ext.cameras.pipeline_preset.processing_server", {}, "Processing server")}</span>
-        <select className="input" value={serverId} onChange={event => setServerId(event.target.value)} disabled={saving}>
-          {processingServers.map(server => <option key={server.id} value={server.id}>{server.name || server.id}</option>)}
-        </select>
-      </label>}
-      <div className="field"><label className="label" htmlFor="cat-recipe-name">{t("ext.cameras.cat.name")}</label>
-        <input id="cat-recipe-name" className="input" maxLength={160} placeholder={t("ext.cameras.recipe.automatic_name")} value={name} onChange={(event) => setName(event.target.value)} disabled={saving} />
-      </div>
-      </div>
-    </details>
-    {preset && !visual ? <CameraOnvifRecipeOptimization camera={camera} sourceId={sourceId} preset={preset} processingServerId={serverId} t={t} disabled={saving} onChange={() => {}} /> : null}
-    <p className="settingsStatusMuted" style={{ whiteSpace: "normal", overflow: "visible" }}>{t("ext.cameras.cat.paused")}</p>
-    {error ? <p role="alert" className="errorText">{error}</p> : null}
-    <button className="primaryButton" type="button" disabled={saving || !sourceId || (area && !selectedArea) || (visitor && !selectedSignal) || (audio && (!reference || (peerId && (!selectedPeer || !peerReference)))) || (selectableCategories && categories.length === 0) || (cat && !regionReady)} onClick={() => void save()}>
-      {t(saving ? "ext.cameras.cat.saving" : "ext.cameras.cat.save")}
-    </button>
+    {area ? processing.fields : !visual && <label className="field"><span className="label">{t("ext.cameras.pipeline_preset.processing_server")}</span>
+      <select className="input" value={serverId} onChange={event => setServerId(event.target.value)} disabled={saving}>
+        <option value="local">{t("ext.cameras.settings.ingest.host.local")}</option>
+        {processingServers.filter(server => server.id !== "local").map(server => <option key={server.id} value={server.id}>{server.name || server.id}</option>)}
+      </select>
+    </label>}
+    <span className="settingsDescription">{t("ext.cameras.recipe.saved_disabled")}</span>
+    {error && <div role="alert" className="errorText">{error}</div>}
+    <div className="rowWrap" style={{ justifyContent: "flex-end" }}>
+      <button type="button" className="chipButton" disabled={saving} onClick={onClose}>{t("core.actions.cancel")}</button>
+      <button className="primaryButton" data-testid="create-camera-flow" type="button" disabled={blocked} onClick={() => void save()}>
+        {t(saving ? "ext.cameras.pipeline_preset.creating" : "ext.cameras.pipeline_preset.create")}
+      </button>
+    </div>
   </SubModal>
     {cat && regionEditorOpen && RegionEditor && <RegionEditor open cameraId={camera.id} sourceId={sourceId}
       values={draftRegion} onChange={setDraftRegion} onClose={() => setRegionEditorOpen(false)}

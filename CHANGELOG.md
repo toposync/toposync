@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 - 2026-12-15
+
+### Added
+
+- Guide the first space and camera setup, including streaming from newly saved camera sources.
+- Add scoped actions and visual previews to agent access kits.
+- Recover camera framing from the panorama and review its map calibration.
 
 ### Upgrade Notes
 

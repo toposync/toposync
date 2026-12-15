@@ -3,7 +3,7 @@
   "id": "com.toposync.models",
   "name": "Models",
   "api_prefixes": ["/api/models"],
-  "version": "0.15.1",
+  "version": "0.16.0",
   "frontend": {
     "kind": "module-federation",
     "remote_entry": "remoteEntry.js",

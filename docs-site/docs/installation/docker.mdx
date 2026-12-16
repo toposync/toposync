@@ -20,7 +20,7 @@ Public GHCR images can be pulled without signing in to Docker or GitHub.
 
 ## Image availability {/* #published-images */}
 
-PyPI and GitHub releases can precede Docker publication. The current verified public CPU and CUDA release is 0.15.1. Moving tags `latest` and `cuda` may still resolve to an older release. Check the full reference from the chosen guide before installing. Set `TOPOSYNC_IMAGE` in your shell to that reference for this check. Unset it afterward so it cannot override the deployment file.
+PyPI and GitHub releases can precede Docker publication. The current verified public CPU and CUDA release is 0.16.1. Moving tags `latest` and `cuda` may still resolve to an older release. Check the full reference from the chosen guide before installing. Set `TOPOSYNC_IMAGE` in your shell to that reference for this check. Unset it afterward so it cannot override the deployment file.
 
 ```bash
 docker buildx imagetools inspect "$TOPOSYNC_IMAGE"

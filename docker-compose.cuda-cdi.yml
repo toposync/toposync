@@ -1,7 +1,7 @@
 # Apply over docker-compose.yml instead of docker-compose.cuda.yml.
 services:
   toposync:
-    image: ${TOPOSYNC_CUDA_IMAGE:-ghcr.io/toposync/toposync:0.15.1-cuda}
+    image: ${TOPOSYNC_CUDA_IMAGE:-ghcr.io/toposync/toposync:0.16.1-cuda}
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     devices:

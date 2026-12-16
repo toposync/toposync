@@ -1,6 +1,6 @@
 services:
   toposync:
-    image: ${TOPOSYNC_IMAGE:-ghcr.io/toposync/toposync:0.15.1}
+    image: ${TOPOSYNC_IMAGE:-ghcr.io/toposync/toposync:0.16.1}
     ports:
       - "${TOPOSYNC_PORT:-8000}:8000"
     volumes:

@@ -15,7 +15,7 @@ from pathlib import Path
 
 
 HOST = "127.0.0.1"
-DEFAULT_IMAGE = "ghcr.io/toposync/toposync:0.15.1"
+DEFAULT_IMAGE = "ghcr.io/toposync/toposync:0.16.1"
 
 
 def _run(

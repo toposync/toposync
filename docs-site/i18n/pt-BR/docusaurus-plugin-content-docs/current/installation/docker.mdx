@@ -20,7 +20,7 @@ Imagens públicas no GHCR podem ser baixadas sem login no Docker ou no GitHub.
 
 ## Disponibilidade das imagens {/* #published-images */}
 
-O lançamento no PyPI ou no GitHub pode anteceder a publicação no registro Docker. A versão pública conferida para CPU e CUDA é a 0.15.1. As etiquetas móveis `latest` e `cuda` podem continuar na versão anterior. Antes da instalação, confira o nome completo indicado no guia escolhido. Defina `TOPOSYNC_IMAGE` no terminal com essa referência para a consulta. Remova a variável do terminal depois para preservar o valor do arquivo de implantação.
+O lançamento no PyPI ou no GitHub pode anteceder a publicação no registro Docker. A versão pública conferida para CPU e CUDA é a 0.16.1. As etiquetas móveis `latest` e `cuda` podem continuar na versão anterior. Antes da instalação, confira o nome completo indicado no guia escolhido. Defina `TOPOSYNC_IMAGE` no terminal com essa referência para a consulta. Remova a variável do terminal depois para preservar o valor do arquivo de implantação.
 
 ```bash
 docker buildx imagetools inspect "$TOPOSYNC_IMAGE"

@@ -30,20 +30,11 @@ Choose the guide based on where Toposync will run.
 
 ### Default bundle
 
-The `toposync` package installs the default CPU product:
-
-- frontend and API on the same port;
-- the main first-party extensions;
-- vision through ONNX Runtime CPU;
-- no streaming stack by default.
-
-Use this when you want to install Toposync and start with the simplest path.
+The `toposync` Python package serves the interface and API on the same port and includes CPU detection and the streaming extension. To watch your cameras, follow the [live viewing guide](../cameras/live-viewing.mdx).
 
 ### Streaming
 
-The `toposync-streaming` package installs the default Toposync product plus the streaming extension.
-
-Use it when you need to publish or consume camera streams inside Toposync.
+Install `toposync-streaming` alongside your [chosen runtime bundle](runtime-variants.mdx) for [cinematic transmission](../cameras/cinematic-transmission.mdx) or for live viewing on a Python installation with CUDA or DirectML. Use matching versions of both packages.
 
 ### GPU
 

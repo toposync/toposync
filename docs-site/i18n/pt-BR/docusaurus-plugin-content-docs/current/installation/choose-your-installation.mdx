@@ -30,20 +30,11 @@ Escolha o guia pelo lugar onde o Toposync vai rodar.
 
 ### Bundle Padrão
 
-O pacote `toposync` instala o produto padrão em CPU:
-
-- frontend e API na mesma porta;
-- extensões first-party principais;
-- vision via ONNX Runtime CPU;
-- sem stack de streaming por padrão.
-
-Use quando quer instalar e começar simples.
+O pacote Python `toposync` inclui a interface e a API na mesma porta, detecção em CPU e a extensão de streaming. Para ver suas câmeras, siga o guia de [visualização ao vivo](../cameras/live-viewing.mdx).
 
 ### Streaming
 
-O pacote `toposync-streaming` instala o Toposync padrão mais a extensão de streaming.
-
-Use quando precisa publicar ou consumir transmissões de câmera dentro do Toposync.
+Instale `toposync-streaming` junto com o [pacote de processamento escolhido](runtime-variants.mdx) se quiser usar a [transmissão cinemática](../cameras/cinematic-transmission.mdx) ou assistir às câmeras em uma instalação Python com CUDA ou DirectML. Use a mesma versão dos dois pacotes.
 
 ### GPU
 

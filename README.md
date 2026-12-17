@@ -1,23 +1,17 @@
-<p align="center">
+<h1 align="center">
   <a href="https://toposync.com/">
-    <img src="docs-site/static/img/toposync-readme-banner.png" alt="Toposync - Spatial home automation with local intelligence" width="100%" />
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs-site/static/img/toposync-logo-dark.svg" />
+      <img src="docs-site/static/img/toposync-logo.svg" width="320" alt="Toposync" />
+    </picture>
   </a>
-</p>
+</h1>
 
-# Toposync
+**Toposync** is an open-source platform for home automation. It maps detections from a calibrated camera to your floor plan. A rule can then notify you when someone enters your yard and ignore people walking past on the sidewalk.
 
-[Português (Brasil)](README.pt-BR.md)
+You can run Toposync and process camera footage on your own hardware without a subscription. You can also connect it to Home Assistant and [build extensions](https://docs.toposync.com/docs/developers/extension-authoring/) that reuse camera controls, mapping, and event processing.
 
-**Toposync** is an **alpha-stage, open source, local-first platform** for **Spatial Home Automation with local intelligence**: **Spatial Intelligence**, **Spatial Camera Mapping**, **Spatial Events**, and 2D/3D home visualization for private home environments, optionally integrated with Home Assistant.
-
-The goal is to turn a smart home into a visual and interpretable environment: cameras, areas, devices, automations, notifications, and events can exist inside a 2D/3D map of the home.
-
-The category Toposync is exploring is **Spatial Home Automation**. In practical terms:
-
-- **Spatial Camera Mapping** connects camera images to real positions, areas, and views inside the home model.
-- **Spatial Events** are camera or automation events with position, area, camera, object state, and context.
-- **Spatial Intelligence** is the broader local interpretation layer that can combine cameras, areas, devices, pipelines, and history.
-- **Spatial Awareness** is feature language for area-aware behavior, such as reacting differently near a gate, pool, driveway, sidewalk, or entrance.
+[Interactive demo](https://toposync.com/) · [User testing](https://toposync.com/user-testing/) · [Documentation](https://docs.toposync.com/) · [Português (Brasil)](README.pt-BR.md)
 
 > Toposync is currently in **alpha early access**. It can already be tested by early adopters, advanced home automation users, Home Assistant users, IP camera users, RTSP/ONVIF users, homelab enthusiasts, and people interested in local computer vision.
 
@@ -25,9 +19,11 @@ The category Toposync is exploring is **Spatial Home Automation**. In practical 
 
 ## Alpha early access
 
-This stage is primarily about **bug hunting, integration validation, and real-world testing**.
+A tester was unsure which camera recipe to try first. Based on that feedback, we [reorganized the recipes and added labels](extensions/cameras/ui/src/settings/cameraFlowRecipes.ts). *Simple people detection* now shows **Easy test** and **No mapping**. *People and pets by proximity* shows **Requires mapping**.
 
-There are many possible combinations of cameras, devices, brands, protocols, networks, GPUs, operating systems, Home Assistant installations, browsers, apps, and streaming modes. Community testing is essential to validate all of this.
+Before turning on a camera, agree with everyone in your household on what to record, how long to keep it, and what data can leave home.
+
+Try setting up [your first notification](https://docs.toposync.com/docs/first-steps/first-notification/) and [tell us where you needed help](https://github.com/toposync/toposync/issues). A description is enough. Keep footage of your home private.
 
 You can help by:
 
@@ -44,7 +40,7 @@ You can help by:
 
 ## 3D visualization preview
 
-Toposync's current visualization flow progressively turns a mapped room into an interpretable home model: structure, 3D objects, devices, camera context, spatial projection, movement traces, and event notifications.
+In the [interactive demo](https://toposync.com/), open **Visualizations** and select **Notifications** to see a cat’s path and the corresponding alert in the 3D room.
 
 <table>
   <tr>
@@ -147,6 +143,8 @@ If you enjoy testing early, opening issues, validating real hardware, and helpin
 
 ## Installation
 
+To try Toposync on your computer, follow the [Toposync Desktop guide](https://docs.toposync.com/docs/installation/desktop/). You can [draw a room](https://docs.toposync.com/docs/first-steps/) without connecting a camera.
+
 Toposync supports multiple installation paths depending on the environment:
 
 - Home Assistant add-on;
@@ -180,15 +178,9 @@ uv pip install toposync
 toposync serve
 ```
 
-Optional upgrades:
+The `toposync` package includes CPU detection and the streaming extension. For the [camera grid](https://docs.toposync.com/docs/cameras/live-viewing/), make FFmpeg available to the account running the server.
 
-```bash
-uv pip install toposync-streaming
-```
-
-GPU bundles replace the CPU bundle. Choose one runtime and follow [safe switching](docs-site/docs/installation/runtime-variants.mdx). Do not install all variants together.
-
-Use CUDA for NVIDIA hosts and DirectML for Windows GPU acceleration. Streaming is optional because it brings additional media-runtime requirements.
+For NVIDIA CUDA on Linux or DirectML on Windows, follow the [runtime switching guide](docs-site/docs/installation/runtime-variants.mdx). Choose only one runtime bundle. For live viewing with a GPU bundle or for cinematic transmission, add the matching version of `toposync-streaming`.
 
 Start with the installation guides:
 
@@ -301,8 +293,8 @@ When opening an issue, try to include:
 - operating system;
 - installation method;
 - camera or device model, when applicable;
-- relevant logs;
-- screenshots or short videos, when useful;
+- relevant logs with credentials, private addresses, and personal data removed;
+- redacted screenshots, if needed;
 - steps to reproduce;
 - expected behavior and observed behavior.
 

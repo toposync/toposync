@@ -59,7 +59,7 @@ Instale o Toposync:
 uv pip install --upgrade --refresh toposync
 ```
 
-Para usar a grade de câmeras com detecção em CPU, instale os dois pacotes no mesmo ambiente com `uv pip install --upgrade toposync toposync-streaming`. Ao fixar versões, use a mesma versão nos dois. Para GPU, combine o [runtime escolhido](runtime-variants.mdx) com streaming. Abra a Grade de câmeras e selecione **Ativar streaming**. Disponibilize o FFmpeg para a conta que executa o servidor de vídeo.
+O pacote `toposync` já inclui a extensão de streaming para a [grade de câmeras](../cameras/live-viewing.mdx). Disponibilize o FFmpeg para a conta que executa o servidor de vídeo. Se usar CUDA no Linux, instale `toposync-streaming` na mesma versão do [pacote de GPU escolhido](runtime-variants.mdx).
 
 Se precisar reproduzir uma versão publicada específica, troque `X.Y.Z` pela versão desejada:
 

@@ -22,10 +22,7 @@ The default CUDA image is:
 ghcr.io/toposync/toposync:0.16.1-cuda
 ```
 
-It installs the `toposync-vision-cuda` bundle plus the streaming extension,
-FFmpeg, bundled go2rtc, and the same basic runtime tooling as the CPU image. It
-does not install the CPU `toposync-streaming` bundle, so it avoids pulling the
-CPU ONNX Runtime stack alongside the CUDA bundle.
+The image includes `toposync-vision-cuda`, the streaming extension, FFmpeg, and go2rtc. The `toposync-vision-cuda` package selects the CUDA build of ONNX Runtime.
 
 For architecture support and Windows alternatives, see [Compatibility](architecture-support.mdx).
 

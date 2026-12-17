@@ -1,23 +1,17 @@
-<p align="center">
-  <a href="https://toposync.com/">
-    <img src="docs-site/static/img/toposync-readme-banner.png" alt="Toposync - Spatial home automation with local intelligence" width="100%" />
+<h1 align="center">
+  <a href="https://toposync.com/pt-BR/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs-site/static/img/toposync-logo-dark.svg" />
+      <img src="docs-site/static/img/toposync-logo.svg" width="320" alt="Toposync" />
+    </picture>
   </a>
-</p>
+</h1>
 
-# Toposync
+O **Toposync** é uma plataforma de código aberto para automação residencial. Com a câmera calibrada, ele mostra na planta da casa a posição estimada das detecções. Assim, uma regra pode avisar quando alguém entra no quintal e ignorar quem passa pela calçada.
 
-[English](README.md)
+Você pode rodar o Toposync e processar as imagens das câmeras no seu próprio equipamento, sem assinatura. Também é possível integrá-lo ao Home Assistant e [criar extensões](https://docs.toposync.com/pt-BR/docs/developers/extension-authoring/) que reutilizam os controles de câmera, o mapeamento e o processamento de eventos.
 
-**Toposync** é uma **plataforma open source, local-first, em estágio alpha** para **Spatial Home Automation com inteligência local**: automação residencial com contexto espacial, **Spatial Intelligence**, **Spatial Camera Mapping**, **Spatial Events** e visualização 2D/3D da casa em ambientes residenciais privados, opcionalmente integrada ao Home Assistant.
-
-O objetivo é transformar uma casa inteligente em um ambiente visual e interpretável: câmeras, áreas, dispositivos, automações, notificações e eventos podem existir dentro de um mapa 2D/3D da casa.
-
-A categoria que o Toposync está explorando é **Spatial Home Automation**. Na prática:
-
-- **Spatial Camera Mapping** conecta imagens de câmeras a posições, áreas e visões reais dentro do modelo da casa.
-- **Spatial Events** são eventos de câmera ou automação com posição, área, câmera, estado do objeto e contexto.
-- **Spatial Intelligence** é a camada local mais ampla de interpretação que pode combinar câmeras, áreas, dispositivos, pipelines e histórico.
-- **Spatial Awareness** é linguagem de recurso para comportamento sensível a áreas, como reagir de forma diferente perto de portão, piscina, garagem, calçada ou entrada.
+[Demonstração interativa](https://toposync.com/pt-BR/) · [Testes com usuários](https://toposync.com/pt-BR/user-testing/) · [Documentação](https://docs.toposync.com/pt-BR/) · [English](README.md)
 
 > O Toposync está atualmente em **alpha early access**. Ele já pode ser testado por early adopters, usuários avançados de automação residencial, usuários de Home Assistant, usuários de câmeras IP, RTSP/ONVIF, entusiastas de homelab e pessoas interessadas em visão computacional local.
 
@@ -25,9 +19,11 @@ A categoria que o Toposync está explorando é **Spatial Home Automation**. Na p
 
 ## Alpha early access
 
-Esta fase é principalmente sobre **caça a bugs, validação de integrações e testes no mundo real**.
+Um participante teve dúvidas sobre qual receita de detecção testar primeiro. Por isso, [reorganizamos as receitas e adicionamos rótulos](extensions/cameras/ui/src/settings/cameraFlowRecipes.ts). Agora, *Detecção simples de pessoas* traz os rótulos **Teste fácil** e **Sem mapeamento**. Já *Pessoas e pets por proximidade* indica **Requer mapeamento**.
 
-Existem muitas combinações possíveis de câmeras, dispositivos, marcas, protocolos, redes, GPUs, sistemas operacionais, instalações de Home Assistant, navegadores, apps e modos de streaming. Testes da comunidade são essenciais para validar tudo isso.
+Antes de ligar a câmera, combine com quem mora na casa o que pode ser gravado, por quanto tempo e quais dados podem sair de casa.
+
+Tente configurar o [primeiro aviso](https://docs.toposync.com/pt-BR/docs/first-steps/first-notification/) e [conte em que etapa precisou de ajuda](https://github.com/toposync/toposync/issues). Basta descrever o que aconteceu, sem publicar imagens da sua casa.
 
 Você pode ajudar:
 
@@ -44,7 +40,7 @@ Você pode ajudar:
 
 ## Prévia da visualização 3D
 
-O fluxo atual de visualização do Toposync transforma progressivamente um cômodo mapeado em um modelo residencial interpretável: estrutura, objetos 3D, dispositivos, contexto de câmera, projeção espacial, rastros de movimento e notificações de evento.
+Na [demonstração interativa](https://toposync.com/pt-BR/), abra **Visualizações** e selecione **Notificações** para ver o trajeto de um gato e o aviso correspondente na sala em 3D.
 
 <table>
   <tr>
@@ -147,6 +143,8 @@ Se você gosta de testar cedo, abrir issues, validar hardware real e ajudar a mo
 
 ## Instalação
 
+Para experimentar no seu computador, siga o [guia do Toposync Desktop](https://docs.toposync.com/pt-BR/docs/installation/desktop/). Você pode [desenhar um cômodo](https://docs.toposync.com/pt-BR/docs/first-steps/) sem conectar uma câmera.
+
 O Toposync suporta múltiplos caminhos de instalação dependendo do ambiente:
 
 - add-on do Home Assistant;
@@ -180,18 +178,13 @@ uv pip install toposync
 toposync serve
 ```
 
-Upgrades opcionais:
+O pacote `toposync` inclui detecção em CPU e a extensão de streaming. Para usar a [grade de câmeras](https://docs.toposync.com/pt-BR/docs/cameras/live-viewing/), disponibilize o FFmpeg para a conta que executa o servidor.
 
-```bash
-uv pip install toposync-streaming
-```
-
-Bundles GPU substituem o bundle CPU. Escolha um runtime e siga a [troca segura](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/runtime-variants.mdx). Não instale todas as variantes juntas.
-
-Use CUDA para hosts NVIDIA e DirectML para aceleração por GPU no Windows. Streaming é opcional porque traz requisitos adicionais de runtime de mídia.
+Para usar CUDA em uma máquina Linux com GPU NVIDIA ou DirectML no Windows, siga o [guia de troca de pacotes](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/runtime-variants.mdx). Escolha apenas um pacote de processamento. Para ver as câmeras ao vivo com um pacote de GPU ou usar a transmissão cinemática, adicione `toposync-streaming` na mesma versão do pacote de processamento.
 
 Comece pelos guias de instalação:
 
+- [Toposync Desktop para computador pessoal](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/desktop.mdx)
 - [Escolha sua instalação](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/choose-your-installation.mdx)
 - [Python no Linux e macOS](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/python-linux-macos.mdx)
 - [Python no Windows](docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current/installation/python-windows.mdx)
@@ -300,8 +293,8 @@ Ao abrir uma issue, tente incluir:
 - sistema operacional;
 - método de instalação;
 - modelo da câmera ou dispositivo, quando aplicável;
-- logs relevantes;
-- screenshots ou vídeos curtos, quando útil;
+- registros de erro sem credenciais, endereços privados ou dados pessoais;
+- capturas de tela com dados sensíveis ocultos, se necessário;
 - passos para reproduzir;
 - comportamento esperado e comportamento observado.
 

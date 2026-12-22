@@ -87,10 +87,17 @@ test("overlapping lights remain separate screen layers while zooming and retryin
     const id = "light.fixture" + index;
     return element(id, "com.toposync.home_assistant.item", {
       items: [{ kind: "entity", domain: "light", id }],
-      primary_entity_id: id, primary_state: "on", special_view: "lamp",
+      server_id: "local", primary_entity_id: id, primary_state: "off", special_view: "lamp",
       lamp_intensity: 2, lamp_color: color,
     }, index);
   });
+  let sequence = 0;
+  await page.route("**/api/home_assistant/local/stream?**", route => route.fulfill({ status: 204 }));
+  await page.route("**/api/home_assistant/local/states", route => route.fulfill({
+    json: Object.fromEntries(composition.elements.map(({ id }) => [id, {
+      entity_id: id, state: "on", toposync: { generation: 1, sequence: ++sequence, status: "current", valid_for_ms: 1500, age_ms: 0 },
+    }])),
+  }));
   let broken = true;
   let successfulRetries = 0;
   await page.route("**/files/test/missing.png", route => route.fulfill({ status: 404 }));

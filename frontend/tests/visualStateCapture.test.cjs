@@ -15,8 +15,12 @@ function load(file, modules = {}, globals = {}) {
   vm.runInNewContext(compile(fs.readFileSync(path.join(__dirname, file), 'utf8')), context);
   return context.exports;
 }
-const constants = load(directory + 'constants.ts');
-const utils = load(directory + 'utils.ts', { './constants': constants, '../../../util/i18n': { i18n: { t: key => key } } });
+const controls = {
+  '../../../../packages/pipeline-ui/select': load('../packages/pipeline-ui/select.ts'),
+  '../../../../packages/pipeline-ui/format': load('../packages/pipeline-ui/format.ts'),
+};
+const constants = load(directory + 'constants.ts', controls);
+const utils = load(directory + 'utils.ts', { ...controls, './constants': constants, '../../../util/i18n': { i18n: { t: key => key } } });
 const snapshots = load(directory + 'editor/panels/pipelineStepSnapshots.ts', {
   '../../utils': utils, '@toposync/plugin-api': { resolveToposyncUrl: url => '/ingress/test' + url },
 });
@@ -148,6 +152,7 @@ function apiHarness(evidence) {
         'X-Toposync-Capture-Evidence': JSON.stringify(evidence), 'X-Toposync-Capture-Receipt': 'server-proof',
       }), blob: async () => blob };
     } };
+  context.fetchToposync = (url, init) => context.fetch(context.resolveToposyncUrl(url), init);
   vm.runInNewContext(compile(source), context);
   return { api: context.exports.fetchPipelineReferenceFrame, requests, blob };
 }

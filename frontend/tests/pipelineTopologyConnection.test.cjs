@@ -166,3 +166,35 @@ test("traffic inference preserves video and control semantics and does not relab
   assert.equal(infer(null, null, "gate").modality, "control.gate");
   assert.equal(infer({ output_modalities: ["data"] }, { input_modalities: ["image"] }, "in").modality, "data.event");
 });
+
+
+test("panel insertion guards stale identities, ambiguous paths and delivery policy", () => {
+  const { insertAfterPanelStep, updateTopologyGraphNodeConfig } = graphContext.exports;
+  const base = graph();
+  base.nodes[0].uid = "origin";
+  const operators = { "external.guard": { inputs: [{ name: "in" }], outputs: [{ name: "out" }], defaults: { kept: true } } };
+  const insert = (source, uid = "origin") => insertAfterPanelStep(source, uid, "external.guard", { threshold: 3 }, operators);
+  assert.equal(insert(base, "stale").ok, false);
+  assert.equal(insert({ ...base, edges: [...base.edges, edge("source", "notify")] }).ok, false);
+  const tail = insert(base, "notify");
+  assert.equal(tail.ok, true);
+  assert.equal(tail.graph.edges.at(-1).from.node, "notify");
+  for (const legacy of [false, true]) {
+    const original = structuredClone(base);
+    if (legacy) delete original.edges[0].uid;
+    const result = insert(original);
+    assert.equal(result.ok, true);
+    assert.deepEqual(plain(result.graph.nodes.at(-1).config), { kept: true, threshold: 3 });
+    assert.equal(result.graph.edges.length, 2);
+    assert.equal(result.graph.edges[0].from.node, "source");
+    assert.equal(result.graph.edges[0].to.node, result.nodeId);
+    assert.equal(result.graph.edges[1].from.node, result.nodeId);
+    assert.equal(result.graph.edges[1].to.node, "detect");
+    assert.equal(result.graph.edges[1].queue.max_items, 7);
+    assert.equal(original.nodes.length, 4);
+    assert.equal(original.edges.length, 1);
+  }
+  const edit = updateTopologyGraphNodeConfig(base, "detect", current => ({ ...current, threshold: .8 }));
+  const next = updateTopologyGraphNodeConfig(edit.graph, "detect", current => ({ ...current, count: 5 }));
+  assert.deepEqual(plain(next.graph.nodes[1].config), { model_id: "existing", threshold: .8, count: 5 });
+});

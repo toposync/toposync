@@ -895,21 +895,24 @@ def test_matched_palm_can_confirm_across_one_missing_sample_but_resets_after_gap
     assert not observe(.71, -10)
 
 
+@pytest.mark.parametrize("window", [2, 3, 4])
 @pytest.mark.parametrize("frames_per_second, motion", [
-    (12, "wave"), (60, "wave"), (60, "still"), (60, "interrupted"),
+    (12, "wave"), (60, "wave"), (60, "still"), (60, "interrupted"), (12, "pause"), (12, "switch"),
 ])
-def test_palm_wave_uses_elapsed_time_at_different_frame_rates(frames_per_second, motion):
-    operator = runtime(minimum_duration_seconds=3, wave_window_seconds=4)
+def test_palm_wave_uses_elapsed_time_at_different_frame_rates(frames_per_second, motion, window):
+    operator = runtime(minimum_duration_seconds=3, wave_window_seconds=window)
     wave_times = []
     for frame in range(4 * frames_per_second + 1):
         timestamp = frame / frames_per_second
         if motion == "interrupted" and 2 <= timestamp <= 2.25:
             continue
-        source = packet(timestamp, "raised")
+        actor = "person:2" if motion == "switch" and timestamp >= 2 else "person:1"
+        source = packet(timestamp, "raised", actor=actor)
+        paused = motion == "still" or (motion == "pause" and 1.5 <= timestamp <= 2.5)
         source.payload["vision"]["poses"][0]["hands"] = [{
             "landmark_reference": "stream_image", "skeleton_id": "mediapipe_hand_21",
             "association": {"status": "matched", "side": "left"},
-            "open_palm_angle_degrees": 0 if motion == "still" else 30 * math.sin(2 * math.pi * timestamp),
+            "open_palm_angle_degrees": 0 if paused else 30 * math.sin(2 * math.pi * timestamp),
         }]
         gestures = annotation(operator, source)
         wave = next((item for item in gestures["active"] if item["name"] == "wave"), None)

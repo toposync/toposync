@@ -120,7 +120,7 @@ test('signaling request timeout aborts the request and clears its timer', async 
   let abort, delay, cleared = false;
   const context = vm.createContext({AbortController, HLS_BROWSER_PROBE_TIMEOUT_MS: 2500,
     window: {setTimeout: (callback, milliseconds) => { abort = callback; delay = milliseconds; return 1; }, clearTimeout: () => { cleared = true; }},
-    fetch: (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))),
+    fetchToposync: (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))),
   });
   vm.runInContext(compiled, context);
   const request = vm.runInContext("fetchWithTimeout('http://local.test/whep', {}, undefined, 5000)", context);

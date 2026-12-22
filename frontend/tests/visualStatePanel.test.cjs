@@ -8,6 +8,8 @@ const ts = require('typescript');
 
 function load(name, modules = {}, globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../../extensions/vision/ui/src', name), 'utf8');
+  const network = modules['@toposync/plugin-api'];
+  if (network && globals.fetch) network.fetchToposync = (url, init) => globals.fetch(network.resolveToposyncUrl(url), init);
   const context = { ...globals, exports: {}, crypto, URLSearchParams, require: name => {
     assert.ok(name in modules, `unexpected import: ${name}`); return modules[name];
   } };

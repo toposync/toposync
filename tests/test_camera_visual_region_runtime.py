@@ -125,3 +125,37 @@ def test_application_catalog_registers_visual_region_operators(tmp_path, monkeyp
         operators = {item['id']: item for item in response.json()['operators']}
         assert 'camera.region_occurrence' in operators
         assert {port['name'] for port in operators['camera.panorama_region']['outputs']} == {'out', 'observations'}
+
+
+@pytest.mark.parametrize("framing", [None, "passive", "maintain"])
+def test_panorama_region_shares_only_passive_work(framing):
+    from toposync.runtime.config_store import Pipeline
+    from toposync.runtime.pipelines import GraphCompileError, OperatorRegistry, PipelineGraphCompiler
+    from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
+    from toposync_ext_cameras.pipelines.visual_region import register_visual_region_operator
+
+    registry = OperatorRegistry()
+    registry.register_operator(operator_id="test.source")
+    register_visual_region_operator(registry)
+    config = CONFIG if framing is None else {**CONFIG, "framing": framing}
+    pipeline = Pipeline(name="observation", graph=build_pipeline_graph_v2(
+        graph_uid="observation",
+        nodes=[
+            {"id": "source", "operator": "test.source"},
+            {"id": "region", "operator": "camera.panorama_region", "config": config,
+             "state": {"resource_owner": "same", "resource_partition": "camera"}},
+        ],
+        edges=[{"from": {"node": "source", "port": "out"}, "to": {"node": "region", "port": "in"}}],
+    ))
+    compiler = PipelineGraphCompiler(registry)
+    assert compiler.compile_pipeline(pipeline).nodes[-1].shareable is (framing != "maintain")
+    pipeline.graph["meta"] = {"outputs": [{
+        "key": "region.observations", "node_uid": "region", "port": "observations",
+        "production_scope": "one", "state_owner": "same", "state_partition": "camera",
+        "contract": {"version": 1, "payload_keys": ["region_observation"]},
+    }]}
+    if framing == "maintain":
+        with pytest.raises(GraphCompileError, match="effect"):
+            compiler.compile_many([pipeline])
+    else:
+        assert compiler.compile_many([pipeline]).pipelines[0].nodes[-1].shareable

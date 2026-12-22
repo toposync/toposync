@@ -2118,3 +2118,44 @@ def test_visual_sensor_recipe_persists_continuous_disabled_draft_without_detecti
         assert client.post(path, json={**body, "source_id": "missing"}).status_code == 409
         registry._items.pop("vision.visual_state")
         assert client.post(path, json=body).status_code == 409
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_preset_focus_catalog_matches_preview_and_creation(tmp_path, monkeypatch, installed):
+    route = "/api/cameras/cameras/cam1/pipelines"
+    ports = {"people_quiet": "group", "presence_area": "group", "vehicle_stopped": "stationary_event",
+             "person_stopped": "stationary_event", "person_vehicle_interaction": "relation"}
+    with _create_client(tmp_path, monkeypatch, include_ptz_attention=installed) as client:
+        _configure_ptz_camera(client)
+        _add_mapped_composition(client)
+        catalog = client.get(route).json()
+        before = client.get("/api/pipelines").json()
+        options = {"source_id": "main", "composition_id": "yard", "enable_ptz_attention": True,
+                   "enabled": False, "ptz_attention_native_tracking_disabled_confirmed": True}
+        drafts = {}
+        for preset in ["people_individual", *ports]:
+            response = client.post(route + "/presets/preview", json={**options, "preset": preset})
+            if preset not in ports or not installed:
+                expected = 400 if preset not in ports else 409
+                assert response.status_code == expected, response.text
+                rejected = client.post(route + "/presets", json={**options, "preset": preset})
+                assert rejected.status_code == expected, rejected.text
+                continue
+            assert response.status_code == 200, response.text
+            pipeline = response.json()["pipeline"]
+            assert pipeline["enabled"] is False
+            [edge] = [edge for edge in pipeline["graph"]["edges"] if edge["to"]["node"] == "ptz_attention"]
+            assert edge["from"] == {"node": ports[preset], "port": "out"}
+            assert client.post("/api/pipelines/compile", json={"pipeline": pipeline}).status_code == 200
+            drafts[preset] = pipeline["graph"]
+        assert client.get("/api/pipelines").json() == before
+        assert set(catalog["ptz_attention_presets"]) == set(drafts)
+        for preset, graph in drafts.items():
+            created = client.post(route + "/presets", json={**options, "preset": preset})
+            assert created.status_code == 200, created.text
+            saved = client.get("/api/pipelines/" + created.json()["pipeline_name"]).json()
+            assert saved["graph"] == graph and saved["enabled"] is False
+        normal = client.post(route + "/presets", json={
+            **options, "preset": "people_individual", "enable_ptz_attention": False,
+        })
+        assert normal.status_code == 200, normal.text

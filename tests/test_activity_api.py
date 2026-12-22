@@ -357,3 +357,68 @@ def test_capture_status_survives_failure_and_late_success(activity):
         evidence=value.model_dump(mode='json'), blob=image_bytes(),
         metadata={'kind': 'rectangle'}, settings=CaptureSettings()))
     assert state(target) == 'available'
+
+
+def test_locked_image_survives_restart_as_inaccessible_pending_cleanup(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from test_activity_media import image_bytes
+    from toposync.runtime.notifications.activity_media import CaptureSettings
+
+    data = tmp_path / "data"
+    with _create_client(tmp_path, monkeypatch) as first:
+        history = first.app.state.notifications
+        value = contribution()
+        item = history.occurrences.record(value, retention_seconds=60, now=1000).document
+        image = history.activity_media.add(item, value.model_dump(mode="json"), image_bytes(),
+            {"kind": "rectangle", "width": 16, "height": 24}, CaptureSettings(), now=1000)
+    [file] = list(data.rglob("*.webp"))
+    attempts = []
+    original = Path.unlink
+
+    def locked(path, *args, **kwargs):
+        if path == file:
+            attempts.append(path)
+            raise PermissionError("private file path")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        runtime = client.app.state.notifications
+        assert attempts == [file] and file.is_file()
+        path = "/api/activity/" + item["id"]
+        assert client.get(path).status_code == 410
+        assert client.get(f"{path}/images/{image}").status_code == 410
+        assert runtime.activity_media.read(item["id"], image, now=1001) is None
+        for _ in range(2):
+            response = client.get("/api/activity")
+            assert response.json()["occurrences"] == []
+            assert response.json()["maintenance_error"] == "occurrence_retention_unavailable"
+            assert "private file path" not in response.text
+        assert attempts == [file]
+        monkeypatch.setattr(Path, "unlink", original)
+        assert client.portal.call(runtime.expire_occurrences) == 0
+        assert not file.exists()
+        assert client.get("/api/activity").json()["maintenance_error"] is None
+
+
+def test_activity_storage_failure_is_distinct_and_recovers_only_after_maintenance(activity, monkeypatch):
+    import sqlite3
+
+    client, item = activity
+    history = client.app.state.notifications
+
+    def corrupt(**kwargs):
+        raise sqlite3.DatabaseError("private database details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(history.occurrences, "expire", corrupt)
+        for path in ("/api/activity", "/api/activity/" + item["id"]):
+            response = client.get(path)
+            assert response.status_code == 503
+            assert "occurrence_storage_unavailable" in response.text
+            assert "private database details" not in response.text
+    assert client.get("/api/activity").status_code == 503
+    client.portal.call(history.expire_occurrences)
+    assert client.get("/api/activity").json()["maintenance_error"] is None

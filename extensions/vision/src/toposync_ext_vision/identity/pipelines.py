@@ -733,7 +733,8 @@ def register_identity_operators(registry: OperatorRegistry) -> None:
             "vision.recognize_identity",
             RecognizeIdentityConfig,
             RecognizeIdentityRuntime,
-            ["vision", "origin_only", "private_data", "recognition"],
+            # This stage writes occurrence decisions and observations to the gallery.
+            ["vision", "origin_only", "private_data", "recognition", "side_effect"],
             "storage",
         ),
     ]:

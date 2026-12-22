@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
+from toposync.runtime.commit import finish_commit
 from toposync.runtime.services import ServiceRegistry
 
 from .compiler import CompiledPipeline
@@ -37,6 +38,9 @@ from .runtime_info import build_graph_runtime_info
 from .stats import PipelineStatsStore
 from .telemetry import PipelineTelemetryStore, METRIC_MOTION_SCORE, NumericMetricSpec
 from .inspection import PipelineInspectionStore, InspectionChannel
+
+
+ActivationCommit = Callable[[], Awaitable[None]]
 
 
 class PipelineExecutionError(RuntimeError):
@@ -597,7 +601,10 @@ class PipelineRuntime:
         if not self._defer_build:
             self._build_runtime()
 
-    async def reconcile(self, compiled: CompiledPipeline, dependencies: PipelineRuntimeDependencies | None = None) -> None:
+    async def reconcile(
+        self, compiled: CompiledPipeline, dependencies: PipelineRuntimeDependencies | None = None,
+        *, before_activate: ActivationCommit | None = None,
+    ) -> None:
         candidate = PipelineRuntime(compiled, self.registry, dependencies or self.dependencies,
                                     self.logger, _reuse_from=self, _defer_build=True)
         try:
@@ -605,6 +612,7 @@ class PipelineRuntime:
             for node, runtime in candidate._runtime_by_node.items():
                 if node not in candidate._retained_nodes:
                     await runtime.prepare(candidate._context_by_node[node])
+            cancelled = await finish_commit(before_activate()) if before_activate else False
         except BaseException:
             for node, runtime in candidate._runtime_by_node.items():
                 if node not in candidate._retained_nodes:
@@ -613,16 +621,7 @@ class PipelineRuntime:
                     except Exception:
                         self.logger.exception("Failed to dispose candidate runtime")
             raise
-        commit = asyncio.create_task(self._commit_reconciliation(candidate))
-        cancelled = False
-        # Once retirement starts, even repeated caller cancellation must finish the swap.
-        while not commit.done():
-            try:
-                await asyncio.shield(commit)
-            except asyncio.CancelledError:
-                cancelled = True
-        commit.result()
-        if cancelled:
+        if await finish_commit(self._commit_reconciliation(candidate)) or cancelled:
             raise asyncio.CancelledError
 
     async def _commit_reconciliation(self, candidate: PipelineRuntime) -> None:
@@ -673,12 +672,13 @@ class PipelineRuntime:
             "discontinuities": sorted(removed) if removed and added else [],
         }
 
-    async def start(self) -> None:
+    async def start(self, *, before_activate: ActivationCommit | None = None) -> None:
         if self._tasks:
             return
         try:
             for node_id in self.compiled.topological_order:
                 await self._runtime_by_node[node_id].prepare(self._context_by_node[node_id])
+            cancelled = await finish_commit(before_activate()) if before_activate else False
         except BaseException:
             await self.stop()
             raise
@@ -688,6 +688,8 @@ class PipelineRuntime:
             task = asyncio.create_task(self._run_node(runtime, context), name=f"pipeline[{self.compiled.name}].{node_id}")
             self._tasks.append(task)
             self._task_by_node[node_id] = task
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def stop(self) -> None:
         self._cancel_event.set()

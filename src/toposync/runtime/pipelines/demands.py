@@ -738,6 +738,7 @@ def register_demand_operators(registry) -> None:
             config_model=DemandConfig,
             inputs=[{"name": "in", "required": True}],
             outputs=[] if identifier.endswith("sink") else [{"name": "out"}],
+            state_kind="external_side_effect" if identifier.endswith("sink") else "stateless",
             share_strategy="never",
             owner="core",
             runtime_factory=(lambda config, dependencies: DemandSink(config, dependencies))

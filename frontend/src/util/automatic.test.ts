@@ -1,5 +1,6 @@
 declare const require: any;
 import {
+  categoryReview, changeObservation, editableObservation, effectiveCondition,
   automaticDraft, canStartActivity, configureActivity, confirmedSource, effectivePhotoHours, isObserving, localizedDraft, matchingNotice,
   otherActivitiesResuming, replaceAutomaticResources, sourceInScope, suggestedActivityName,
   type AutomaticSnapshot, type AutomaticScope,
@@ -197,4 +198,41 @@ test("the guided presence notice uses high priority when supported", () => {
   });
   const draft = automaticDraft(data, "en", data.targets[1].id, { cameraId: "b", sourceId: "main" })!;
   assert.deepEqual(draft.consequence.parameters, { notice: "in_app", captures_enabled: false, notice_priority: "high" });
+});
+
+
+test("observation changes preserve the effective selection, target and schedule without granting consent", () => {
+  const original = automaticDraft(snapshot, "en")!;
+  const schedule = { enabled: false };
+  original.consents = ["recognition"];
+  original.condition = { categories: ["person"], resource_parameters: { private: true } };
+  original.customizations = { categories: ["car"], schedule };
+  const configuration = { ...snapshot.configuration, defaults: {
+    [original.capability]: { categories: ["other"] }, gestures: { categories: ["person"] },
+  } };
+  const gestures = { ...snapshot.catalog[0], id: "gestures", fields: [{
+    name: "categories", type: "multiple" as const, title: {}, default: ["person"],
+    choices: [{ value: "person", title: {} }],
+  }] };
+  const initial = editableObservation(configuration, original, snapshot.catalog[0]);
+  const next = changeObservation(initial, gestures);
+  assert.deepEqual(next.scope, original.scope);
+  assert.deepEqual(next.condition.schedule, schedule);
+  assert.deepEqual(next.consents, []);
+  assert.deepEqual(next.condition.resource_parameters, {});
+  assert.deepEqual(categoryReview(next, gestures), { selected: ["car"], incompatible: ["car"], invalid: true });
+  next.condition.categories = [];
+  assert.deepEqual(effectiveCondition(configuration, next).categories, []);
+  assert.ok(categoryReview(next, gestures).invalid);
+  next.condition.categories = ["person"];
+  assert.ok(!categoryReview(next, gestures).invalid);
+  assert.deepEqual(effectiveCondition(configuration, next).categories, ["person"]);
+  const place = snapshot.targets[1];
+  const moved = changeObservation(initial, gestures, place);
+  assert.deepEqual(moved.scope, place.scope);
+  assert.deepEqual(moved.condition.categories, ["car"]);
+  assert.equal(moved.condition.native_observation, null);
+  assert.deepEqual(moved.condition.schedule, schedule);
+  assert.deepEqual(original.customizations.categories, ["car"]);
+  assert.deepEqual(original.consents, ["recognition"]);
 });

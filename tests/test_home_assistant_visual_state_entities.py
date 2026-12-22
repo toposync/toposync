@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("homeassistant", reason="Run in the isolated Home Assistant validation environment")
 from homeassistant import loader
+from homeassistant.config_entries import ConfigEntries
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.helpers.entity_component import EntityComponent
@@ -50,6 +51,8 @@ class Client:
 async def platform_harness(tmp_path, payload):
     hass = HomeAssistant(str(tmp_path))
     loader.async_setup(hass)
+    hass.config_entries = ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
     device_registry.async_setup(hass)
     await device_registry.async_load(hass)
     await entity_registry.async_load(hass)

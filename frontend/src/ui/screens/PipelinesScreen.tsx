@@ -97,6 +97,12 @@ function buildPipelinesPath(pipelineName: string | null): string {
   return `${PIPELINES_BASE_PATH}/${encodeURIComponent(String(pipelineName))}`;
 }
 
+const remoteIssueMessages = {
+  activation_failed: "core.ui.pipelines.remote_activation_failed",
+  upgrade_required: "core.ui.pipelines.remote_upgrade",
+  unconfirmed: "core.ui.pipelines.remote_unconfirmed",
+} as const;
+
 function normalizeServerId(value: unknown): string {
   const normalized = String(value ?? "").trim().toLowerCase();
   return normalized || "local";
@@ -545,6 +551,16 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     && routePipelineName === draft.name && editingFlow !== draft.name && reviewPanels.some(panel => panel.supports(draft.graph)));
   const reviewGraph = reviewingFlow ? draft?.graph : topologyGraph;
   const activationError = draft && runtimeGraphInfo?.status?.activation_errors?.[draft.name];
+  const savedServer = normalizeServerId(selected?.processing_server_id);
+  const runtimeServers = runtimeGraphInfo?.status?.servers;
+  const remote = savedServer !== "local" && Array.isArray(runtimeServers)
+    ? runtimeServers.find(server => server?.id === savedServer) : undefined;
+  const affected = remote?.affected_pipelines;
+  const remoteIssue = selected && (!affected?.length || affected.includes(selected.name))
+    ? remote?.configuration_issue : null;
+  const executionMessage = activationError ? "core.ui.pipelines.execution_blocked"
+    : remoteIssue ? remoteIssueMessages[remoteIssue] ?? remoteIssueMessages.unconfirmed
+    : executionObservation ? `core.ui.pipelines.execution.${executionObservation.state}` : "core.ui.pipelines.execution_unknown";
   const unavailableSource = activationError === "automatic_source_unavailable";
   const pipelineIngestNotices = useMemo(() => {
     if (!draft) return [];
@@ -1422,10 +1438,13 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
               {reviewPanels.filter(panel => panel.supports(reviewGraph)).map(panel => <React.Fragment key={panel.id}>{panel.render(reviewGraph)}</React.Fragment>)}
               {selected && draft.enabled !== selected.enabled ? (
                 <p className="pipelinesHint" role="status">{t(draft.enabled ? "core.ui.pipelines.activation_pending" : "core.ui.pipelines.deactivation_pending")}</p>
-              ) : selected?.enabled ? <div className="pipelinesHint" data-testid="reviewed-flow-execution" data-state={activationError ? "blocked" : executionObservation?.state ?? "unknown"} role="status" style={{ display: "grid", gap: 6 }}>
-                <span>{t(runtimeGraphInfo?.status?.activation_errors?.[draft.name]
-                  ? "core.ui.pipelines.execution_blocked" : executionObservation
-                    ? `core.ui.pipelines.execution.${executionObservation.state}` : "core.ui.pipelines.execution_unknown")}</span>
+              ) : selected?.enabled ? <div className="pipelinesHint" data-testid="reviewed-flow-execution" data-state={activationError ? "blocked" : remoteIssue ?? executionObservation?.state ?? "unknown"} role="status" style={{ display: "grid", gap: 6 }}>
+                <span style={{ display: "grid" }}>
+                  {savedServer !== "local" && Object.values(remoteIssueMessages).map(key => (
+                    <span key={key} aria-hidden="true" style={{ gridArea: "1 / 1", visibility: "hidden" }}>{t(key)}</span>
+                  ))}
+                  <span style={{ gridArea: "1 / 1" }}>{t(executionMessage)}</span>
+                </span>
                 {executionObservation?.last_completed_at ? <span>{t("core.ui.pipelines.last_processed")}{" "}
                   <time dateTime={new Date(executionObservation.last_completed_at * 1000).toISOString()}>{new Date(executionObservation.last_completed_at * 1000).toLocaleString(locale)}</time>
                 </span> : executionObservation?.last_received_at ? <span>{t("core.ui.pipelines.last_received")}{" "}

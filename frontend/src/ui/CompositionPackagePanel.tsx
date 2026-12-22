@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync } from "@toposync/plugin-api";
 import { i18n } from "../util/i18n";
 
 i18n.registerTranslations({
@@ -195,7 +195,7 @@ function guidance(issue: string, fallback: string): string {
 class PackageError extends Error {}
 
 async function packageRequest(path: string, fallback: string, init?: RequestInit) {
-  const response = await fetch(resolveToposyncUrl(path), { credentials: "same-origin", ...init });
+  const response = await fetchToposync(path, { credentials: "same-origin", ...init });
   if (response.ok) return response;
   if (response.status === 401 || response.status === 403) throw new PackageError(i18n.t("core.package.denied"));
   const body: unknown = await response.json().catch(() => null);

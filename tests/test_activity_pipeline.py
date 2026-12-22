@@ -372,7 +372,8 @@ def test_recording_joins_a_running_manual_producer_without_restarting_it(tmp_pat
         try:
             await pending.put(event())
             for _ in range(100):
-                if manual.received: break
+                if manual.received:
+                    break
                 await asyncio.sleep(.005)
             assert manual.received == 1
             automatic = demand("automatic")
@@ -404,7 +405,8 @@ def test_recording_joins_a_running_manual_producer_without_restarting_it(tmp_pat
             assert result["ended_at"] == 6 and result["duration_seconds"] is None
             assert result["coverage"]["gaps"] and len(history.occurrences.deliveries(result["id"])) == 1
         finally:
-            for identifier in list(demands.demands): demands.release(identifier)
+            for identifier in list(demands.demands):
+                demands.release(identifier)
             await runtime.stop()
             await runtime.dependencies.execution_scheduler.shutdown()
     asyncio.run(asyncio.wait_for(scenario(), 4))
@@ -562,4 +564,44 @@ def test_activity_adapter_retains_source_labels_without_pixels():
         assert value['camera_name'] == 'Frente' and value['source_name'] == 'Principal'
         assert value['camera_id'] == 'a' and value['source_id'] == 'a'
         assert not next(iter(runtime.members.values()))[1].artifacts
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("limit", ["maximum_evidence", "maximum_messages"])
+@pytest.mark.parametrize("enrich", [False, True])
+def test_sample_limit_skips_unretained_work_and_keeps_one_notice(tmp_path, limit, enrich):
+    from test_activity_media import image_bytes, media_store
+    from toposync.runtime.pipelines.runtime import Artifact
+
+    async def scenario():
+        history = NotificationsRuntime(data_dir=tmp_path)
+        history.activity_media = media_store(tmp_path)
+        setattr(history.occurrences, limit, 1)
+        notices = []
+        history.on_live_notification = notices.append
+        services = dependencies(history)
+        services.services.register("occurrences.enrichment_allowed", history.enrichment_allowed)
+        services.services.register("occurrences.enrich", history.enrich_occurrence)
+        sink = RecordOccurrenceRuntime(settings(captures_enabled=True, notice="in_app", enrich=enrich), services)
+        adapter = ActivityEvidenceRuntime()
+        await sink.prepare(None)
+        outputs = []
+        for index, state in [(1, Lifecycle.OPEN), (1, Lifecycle.OPEN), (2, Lifecycle.UPDATE),
+                             (3, Lifecycle.UPDATE), (4, Lifecycle.CLOSE)]:
+            raw = event(sequence=index, lifecycle=state).with_artifact(Artifact("activity_capture", image_bytes()))
+            [value] = await adapter.process_packet(raw, None)
+            outputs.extend(await sink.process_packet(value, None))
+        await sink.shutdown()
+        identifier = OccurrenceStore.identifier("garage", "visit-1")
+        document = history.occurrences.get(identifier, read_filter=lambda _: True)
+        assert document["status"] == "CLOSE" and document["ended_at"] == 4
+        assert document["coverage"]["samples_truncated"] and document["duration_seconds"] is None
+        assert len(notices) == 1 and document["revision"] == 3
+        assert len(outputs) == int(enrich)
+        for output in outputs:
+            assert output.payload["occurrence_reference"]["evidence_id"] in document["evidence"]
+        assert sink.capture_counts["selected"] == sink.capture_counts["persisted"] == 1
+        [image] = history.activity_media.page(identifier)["images"]
+        assert image["evidence_id"] in document["evidence"]
+
     asyncio.run(scenario())

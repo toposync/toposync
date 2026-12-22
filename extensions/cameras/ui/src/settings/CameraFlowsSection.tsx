@@ -189,6 +189,7 @@ export function CameraFlowsSection({
         {correction === "general" ? text("Configurar ONVIF", "Set up ONVIF") : correction === "sources" ? text("Configurar fontes", "Set up sources") : text("Abrir mapeamento", "Open mapping")}
       </button>}
     </SubModal> : card.observation ? <CameraObservationPresetModal {...modalProps} ui={ui} cameras={cameras} />
-      : <CameraPipelinePresetModal {...modalProps} />)}
+      : <CameraPipelinePresetModal {...modalProps}
+          ptzPresets={cameraPipelinesLoading || cameraPipelinesError ? undefined : list?.ptz_attention_presets} />)}
   </div>;
 }

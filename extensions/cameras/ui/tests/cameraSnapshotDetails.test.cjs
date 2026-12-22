@@ -7,7 +7,10 @@ const vm = require('node:vm');
 
 function loadApi(fetch) {
   const context = { exports: {}, fetch, AbortSignal, URLSearchParams, require: name => {
-    if (name === '@toposync/plugin-api') return { resolveToposyncUrl: value => `/ingress${value}` };
+    if (name === '@toposync/plugin-api') return {
+      fetchToposync: (url, init) => fetch(`/ingress${url}`, init),
+      parseHttpError: require('../../../../frontend/packages/plugin-api/basePath').parseHttpError,
+    };
     if (name === '../parsing') return { readRecord: value => value };
     throw new Error(name);
   } };

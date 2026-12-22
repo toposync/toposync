@@ -55,7 +55,7 @@ export type ActivityDetail = {
     observation_state?: "observing" | "interrupted";
     close_reason: string | null; expires_at: number; enrichment_allowed: boolean;
     participants: Record<string, ActivityParticipant>; evidence: Record<string, ActivityEvidence>;
-    coverage: { gaps: boolean; continuous_video: boolean };
+    coverage: { gaps: boolean; continuous_video: boolean; samples_truncated?: boolean };
     artifacts: Array<{ id: string; evidence_id: string; participant_id: string; name: string; expires_at: number; image_href: string | null }>;
     retention: {
       event_text: { state: string; expires_at: number };
@@ -97,8 +97,9 @@ export function changeActivity(identifier: string, revision: number, action: "de
     headers: { "content-type": "application/json" }, body: JSON.stringify({ expected_revision: revision }),
   }, "Activity change unavailable");
 }
-export function activityError(error: unknown): "expired" | "deleted" | "timeExpired" | "unavailable" | "changed" | "failed" {
+export function activityError(error: unknown): "expired" | "deleted" | "timeExpired" | "unavailable" | "changed" | "failed" | "storageUnavailable" {
   const status = error && typeof error === "object" && "status" in error ? error.status : null;
+  if (status === 503 && error instanceof Error && error.message === "occurrence_storage_unavailable") return "storageUnavailable";
   if (status === 410 && error && typeof error === "object" && "message" in error) {
     if (error.message === "deleted") return "deleted";
     if (error.message === "expired") return "timeExpired";

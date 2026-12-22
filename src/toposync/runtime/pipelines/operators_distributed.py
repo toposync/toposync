@@ -371,6 +371,7 @@ def register_distributed_operators(registry: OperatorRegistry) -> None:
         inputs=[{"name": "in", "required": True}],
         outputs=[],
         capabilities=["distributed", "processing_only", "sink"],
+        state_kind="external_side_effect",
         defaults=ProjectToOriginConfig(
             pipeline_name="pipeline", target_node_id="node"
         ).model_dump(),

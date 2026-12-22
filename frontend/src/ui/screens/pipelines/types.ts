@@ -2,6 +2,8 @@ import type { PipelineOperatorDefinition } from "../../../util/api";
 
 import type { PipelineOperatorRecipeDefinition } from "./constants";
 
+export type { SelectOption };
+
 export type EditorMode = "interactive" | "json" | "python";
 export type DragInsertPosition = "before" | "after";
 
@@ -28,7 +30,7 @@ export type InteractiveFromGraphResult = {
   warning: string | null;
 };
 
-export type SelectOption = { value: string; label: string };
+import type { SelectOption } from "../../../../packages/pipeline-ui/select";
 
 export type CameraAreaPoint = {
   x: number;

@@ -20,7 +20,7 @@ function functionSource(ast, name) {
   return declaration.getText(ast);
 }
 const componentSource = functionSource(parse("../src/ui/screens/pipelines/editor/panels/CorePanels.tsx"), "NotifyConfigCard");
-const helperSource = functionSource(parse("../src/ui/screens/pipelines/utils.ts"), "textConfigValue");
+const helperSource = functionSource(parse("../packages/pipeline-ui/format.ts"), "textConfigValue");
 const localeAst = parse("../src/util/i18n.ts");
 const interpolationContext = {};
 vm.createContext(interpolationContext);

@@ -6,7 +6,7 @@ const context={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync
 const {panoramaVideoPixel,frameStillSharesRegisteredView}=context.exports;
 const {sameRegisteredView,stationaryPhotoPair}=context.exports;
 const repository=path.resolve(__dirname,'../../../..');
-const probes=JSON.parse(execFileSync(path.join(repository,'.venv/bin/python'),['-c',`
+const probes=JSON.parse(execFileSync(process.env.TOPOSYNC_TEST_PYTHON || path.join(repository,'.venv/bin/python'),['-c',`
 import json, numpy as np, cv2
 from toposync_ext_cameras.processing.panorama_mapping import image_pixel_to_ray,ray_to_panorama_pixel,_rotation_basis
 lens=dict(width=1920,height=1080,fx=950,fy=940,cx=938,cy=530,distortion=[-.16,.03,.001,-.002,.002,.01,0,0])

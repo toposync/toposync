@@ -1,5 +1,5 @@
 const { test, expect } = require("@playwright/test");
-const { installPipelineEditorFixture, openPipelineEditor } = require("./fixtures/pipeline-editor");
+const { installOperatorExtensions, installPipelineEditorFixture, openPipelineEditor } = require("./fixtures/pipeline-editor");
 
 let fixture;
 test.beforeEach(async ({ page }) => {
@@ -385,4 +385,198 @@ test("changing servers discards a late recipe catalog", async ({ page }) => {
   await expect.poll(() => fixture.saves.length).toBe(1);
   expect(fixture.saves[0].processing_server_id).toBe("remote");
   expect(fixture.saves[0].graph.nodes).toEqual([]);
+});
+
+
+for (const [locale, width, update, check, activation] of [
+  ["en", 1280, "Update the processing server", "Check its connection", "Check the flow’s resources"],
+  ["pt-BR", 390, "Atualize o servidor de processamento", "Verifique a conexão", "Verifique os recursos do fluxo"],
+]) {
+  test(`remote configuration feedback follows the saved destination in ${locale}`, async ({ page }) => {
+    fixture.pipeline.enabled = true;
+    fixture.pipeline.processing_server_id = "east";
+    let issue = "upgrade_required";
+    let affected = [];
+    await page.addInitScript(value => localStorage.setItem("toposync.locale", value), locale);
+    await page.setViewportSize({ width, height: 860 });
+    await page.route("**/api/processing-servers", route => route.fulfill({
+      json: { servers: [{ id: "local", name: "Local" }, { id: "east", name: "East" }] },
+    }));
+    await page.route("**/api/processing-servers/east/status", route => route.fulfill({ json: { ok: true, status: {} } }));
+    await page.route("**/api/pipelines/runtime/graph-info", route => route.fulfill({ json: {
+      graphs: [], status: { running: true, servers: [
+        { id: "west", configuration_issue: "upgrade_required" }, { id: "east", configuration_issue: issue, affected_pipelines: affected },
+      ] },
+    } }));
+    await openPipelineEditor(page);
+    const feedback = page.getByTestId("reviewed-flow-execution");
+    const visible = feedback.locator("span:not([aria-hidden]) > span:not([aria-hidden])");
+    await expect(visible).toContainText(update);
+    const position = () => page.locator(".pipelinesAdvancedEditor > summary")
+      .evaluate(element => element.getBoundingClientRect().top);
+    const before = await position();
+    issue = "unconfirmed";
+    await expect(visible).toContainText(check, { timeout: 10000 });
+    expect(await position()).toBe(before);
+    issue = "activation_failed";
+    affected = [fixture.pipeline.name];
+    await expect(visible).toContainText(activation, { timeout: 10000 });
+    expect(await position()).toBe(before);
+    affected = ["different-flow"];
+    await expect(feedback).toHaveAttribute("data-state", "unknown", { timeout: 10000 });
+    await expect(visible).not.toContainText(activation);
+    expect(await position()).toBe(before);
+    await expect(visible).not.toContainText(update);
+    await expect(visible).not.toContainText(check);
+  });
+}
+
+
+for (const [locale, help, label] of [
+  ["en", "The wave window counts recent changes of direction", "Minimum gesture duration (seconds)"],
+  ["pt-BR", "A janela do aceno conta as mudanças recentes de direção", "Duração mínima do gesto (segundos)"],
+]) test("palm duration can exceed the reversal window in " + locale, async ({ page }) => {
+  await installOperatorExtensions(page, ["vision"]);
+  const gesture = fixture.pipeline.graph.nodes[1];
+  gesture.operator = "vision.gesture_recognize";
+  gesture.config = { minimum_duration_seconds: 3, wave_window_seconds: 2 };
+  await installGestureRecipeFixture(page);
+  await openPipelineEditor(page);
+  await page.evaluate(language => localStorage.setItem("toposync.locale", language), locale);
+  await page.reload();
+  await page.locator('.react-flow__node[data-id="store"]').click();
+  const panel = page.locator(".pipelinesHumanMotionCard");
+  await expect(panel).toContainText(help);
+  await expect(panel.getByLabel(label)).toHaveValue("3");
+  await expect(panel.locator('[aria-invalid="true"]')).toHaveCount(0);
+});
+
+
+const { openComponent } = require("./fixtures/openComponent");
+
+test("operator panel binds insertion to the current editable step and preserves unknown fields", async ({ page }) => {
+  await openComponent(page, "operator-panel");
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const steps = async () => JSON.parse(await page.locator("#steps").textContent());
+  await expect(page.getByText("Additional information")).toBeVisible();
+  await expect(page.locator('input[value="Original"]')).toBeVisible();
+  await click("Edit value");
+  const toggle = page.locator(".pipelinesStepHeaderToggle").first();
+  await toggle.click();
+  await expect(page.getByText("Threshold 4")).toBeVisible();
+  await toggle.click();
+  await click("Remember");
+  await click("Toggle lock");
+  await expect(page.getByText("Insert next")).toBeDisabled();
+  await click("Use retained");
+  await expect(page.getByRole("button", { name: "Edit value" })).toBeDisabled();
+  expect(await steps()).toHaveLength(2);
+  await click("Toggle lock");
+  await click("Insert next");
+  expect(await steps()).toEqual([
+    { id: "external.analyze", config: { limit: 4, opaque: { keep: 1 } } },
+    { id: "external.next", config: { color: "blue", kept: 5 } },
+    { id: "external.after", config: { label: "Original" } },
+  ]);
+  await click("Remember");
+  await click("Remove and insert");
+  await click("Use retained");
+  expect((await steps()).map(item => item.id)).toEqual(["external.next", "external.after"]);
+});
+
+test("operator panel retries independently and falls back to generic fields", async ({ page }) => {
+  await openComponent(page, "operator-panel");
+  await page.getByText("Break panel").click();
+  await expect(page.getByRole("alert").filter({ hasText: "extension panel failed" })).toBeVisible();
+  await expect(page.getByText("Additional information")).toBeVisible();
+  await page.getByText("Repair panel").click();
+  await page.getByText("Retry panel").click();
+  await expect(page.getByText("Insert next")).toBeEnabled();
+  await page.getByText("Toggle extension").click();
+  const field = page.locator(".pipelinesScalarGrid input").first();
+  await field.fill("7");
+  await field.blur();
+  await expect(page.locator("#steps")).toContainText('"limit":7');
+  await expect(page.locator("#steps")).toContainText('"opaque":{"keep":1}');
+});
+
+test("operator panels from Home Assistant share the extension client", async ({ page }) => {
+  await page.route("**/api/home_assistant/servers", route => route.fulfill({ json: [{ id: "one", name: "Fixture" }] }));
+  await page.route("**/api/home_assistant/one/services?domain=notify", route =>
+    route.fulfill({ json: [{ domain: "notify", service: "mobile_app_test" }] }));
+  await openComponent(page, "operator-panel");
+  await page.getByRole("button", { name: "Actions", exact: true }).click();
+  await expect(page.locator("#steps")).toContainText('"notify_service":"notify.mobile_app_test"');
+  await expect(page.locator("#steps")).toContainText('"home_assistant.boolean_state","config":{"server_id":"one"');
+});
+
+
+test("operator panel bundles activate together and render their own controls", async ({ page }) => {
+  await installOperatorExtensions(page, ["home_assistant", "cameras", "vision", "cinematic", "streaming"]);
+  const ids = ["camera.source", "camera.motion_gate", "vision.group_events",
+    "cinematic.director_source", "stream.demand_gate", "home_assistant.boolean_state"];
+  fixture.pipeline.graph.nodes = ids.map((operator, index) => ({ id: "step" + index, operator, config: {} }));
+  fixture.pipeline.graph.edges = [];
+  await page.route("**/api/pipelines/operators", route => route.fulfill({ json: {
+    operators: ids.map(id => ({ id, description: id, inputs: [], outputs: [{ name: "out" }],
+      capabilities: [], defaults: {}, config_schema: {}, share_strategy: "never" })),
+  } }));
+  await page.route("**/api/home_assistant/servers", route => route.fulfill({ json: [] }));
+  await page.goto("/settings/pipelines/layout_fixture");
+  for (const index of ids.keys()) {
+    await page.locator('.react-flow__node[data-id="step' + index + '"]').click({ timeout: 6000 });
+    await expect(page.locator(".pipelineTopologyInspectorSubtitle").first()).toHaveText(ids[index]);
+    const card = page.locator(".pipelinesOperatorConfigCard, .pipelinesStepConfigForm").first();
+    await expect(card, ids[index]).toBeVisible();
+    if (ids[index] === "stream.demand_gate") {
+      await expect(card).toContainText("only while this transmission has viewers");
+      await page.getByRole("button", { name: "Advanced", exact: true }).click();
+    }
+    await expect(card.locator("input, select, textarea").first(), ids[index]).toBeAttached();
+    await expect(page.getByText("Retry panel")).toHaveCount(0);
+  }
+});
+
+
+test("operator panel in topology inserts once, binds the current node and supports undo", async ({ page }) => {
+  await page.route("**/api/extensions", route => route.fulfill({ json: [{
+    id: "com.example.actions", name: "Actions", version: "1",
+    frontend: { kind: "module-federation", scope: "actions", module: "./activate", remote_entry_url: "/actions.js" },
+  }] }));
+  await page.route("**/actions.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: `window.actions = {
+      async init() {},
+      async get() {
+        return () => ({ activate(host) {
+          host.registerPipelineOperatorPanel({
+            id: "example.insertion", operatorId: "camera.source", placement: "after",
+            render(args) {
+              window.insert = () => args.insertStepAfter("external.guard", { threshold: 4 });
+              return "Extension insertion ready";
+            }
+          });
+        } });
+      }
+    };`,
+  }));
+  await page.route("**/api/pipelines/operators", route => route.fulfill({ json: {
+    operators: ["camera.source", "external.guard", "core.store_images"].map(id => ({
+      id, inputs: id === "camera.source" ? [] : [{ name: "in" }], outputs: [{ name: "out" }],
+      capabilities: [], defaults: {}, config_schema: {}, share_strategy: "never",
+    })),
+  } }));
+  await openPipelineEditor(page);
+  await page.locator('.react-flow__node[data-id="source"]').click();
+  await expect(page.getByText("Extension insertion ready")).toBeVisible();
+  await page.evaluate(() => window.insert());
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+  await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+  await expect(page.locator(".pipelineTopologyInspectorSubtitle").first()).toHaveText("external.guard");
+  await page.evaluate(() => window.insert());
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+  await page.getByRole("button", { name: /Undo/i }).first().click({ timeout: 4000 });
+  await expect(page.locator(".react-flow__node")).toHaveCount(2);
+  await expect(page.locator(".react-flow__edge")).toHaveCount(1);
+  expect(fixture.saves).toHaveLength(0);
 });

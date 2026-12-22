@@ -487,6 +487,10 @@ resolve a link from it. Never accept a browser-provided reference as proof of ac
 to saved evidence.
 
 Extensions can register domain-specific pipeline operators during backend setup.
+This example assumes a pure, stateless detector. For an operator that sends a
+notification, replace `share_strategy="by_signature"` with
+`state_kind="external_side_effect"`. See [sharing work across pipelines](./pipelines.mdx#operator-sharing)
+for stateful operators and named results.
 
 ```py
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry

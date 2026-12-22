@@ -14,6 +14,7 @@ import uuid
 from typing import Any
 
 from .navigation_points import NavigationPointError, created_resource_destination, unqualified_creation_target
+from .panorama_checkpoint import writer_for
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
 from .panorama_native_coordinates import qualified_native_observation
 from .panorama_navigation import (
@@ -135,24 +136,39 @@ class PanoramaPointJobs:
             # previous recall ledger, but do not mistake it for this new intent.
             checkpoint["return_epoch"] = "point-resumption-" + job["resumption"]["id"]
 
+        writer = writer_for(directory / "point-progress")
+
+        def record_progress(value: dict) -> None:
+            current = self.get(job["camera_id"], job["id"])
+            physical = value["physical_state"]
+            observed = value["observed_at"]
+            if (current.get("recovery") or {}).get("reference", {}).get("session_id") == session_id:
+                self.store.observe_recovery(job["camera_id"], job["id"], expected_revision=current["revision"],
+                    physical_state=physical, observed_at=observed, checkpoint=value["checkpoint"])
+            elif current["status"] in _ACTIVE:
+                self.store.update_job(job["camera_id"], job["id"], expected_revision=current["revision"],
+                    status=current["status"], phase=current["phase"], current_point_id=current["current_point_id"],
+                    error=current["error"], physical_state=physical,
+                    last_observation_at=observed or current["last_observation_at"])
+
         async def progress(event: dict) -> None:
             if self.sessions.get(job["id"], (None,))[0] is not camera:
                 raise _Stopped
-            current = self.get(job["camera_id"], job["id"])
             physical = scanner.physical_state
             physical = "stopped" if physical == "restored" else "moving" if physical == "returning" else physical
-            physical = physical if physical in {"unknown", "moving", "settling", "stopped", "stop_unconfirmed"} else "unknown"
-            if (current.get("recovery") or {}).get("reference", {}).get("session_id") == session_id:
-                self.store.observe_recovery(job["camera_id"], job["id"], expected_revision=current["revision"],
-                    physical_state=physical, observed_at=time.time() if physical == "stopped" else None,
-                    checkpoint=scanner.checkpoint)
-                return
-            if current["status"] in _ACTIVE:
-                self._update(job["camera_id"], job["id"], physical_state=physical,
-                             last_observation_at=time.time() if physical == "stopped" else current["last_observation_at"])
+            if physical not in {"unknown", "moving", "settling", "stopped", "stop_unconfirmed"}:
+                physical = "unknown"
+            await writer.commit({
+                "physical_state": physical,
+                "observed_at": time.time() if physical == "stopped" else None,
+                "checkpoint": event.get("checkpoint", scanner.checkpoint),
+            }, record_progress)
+            if self.sessions.get(job["id"], (None,))[0] is not camera:
+                raise _Stopped
 
         scanner = _Scan(camera, directory, progress, lambda: self.is_cancelled(job["id"]), checkpoint)
         scanner.point_session_id = session_id
+        scanner.point_camera_id = job["camera_id"]
 
         async def compare_return(reference, image):
             return await asyncio.to_thread(localizer.compare_reference, reference, image)
@@ -593,19 +609,26 @@ class PanoramaPointJobs:
             self.cancellation.pop(job_id, None)
 
     async def stop(self, camera_id: str, job_id: str) -> dict:
-        job = self.get(camera_id, job_id)
-        self.cancelled.add(job_id)
         session = self.sessions.get(job_id)
-        if job["status"] in {"queued", "running"}:
-            self._update(camera_id, job_id, status="stopping", phase="stopping")
+        if session is None:
+            self.get(camera_id, job_id)  # Validate ownership before mutating cancellation.
+        elif session[1].point_camera_id != camera_id:
+            raise NavigationPointError("point_job_unavailable")
+        self.cancelled.add(job_id)
+        failure = None
         if session:
-            # Capture this exact lease owner before awaiting; never stop a successor.
+            # Stop this owner before waiting for any in-flight catalog transaction.
             try:
                 await session[0].stop()
             except PanoramaCaptureError as error:
-                if self.get(camera_id, job_id)["status"] in _ACTIVE:
-                    self._update(camera_id, job_id, physical_state="stop_unconfirmed", error=error.code)
-        return self.get(camera_id, job_id)
+                failure = error.code
+        current = await asyncio.to_thread(self.get, camera_id, job_id)
+        if current["status"] in {"queued", "running", "stopping"}:
+            values = {"status": "stopping", "phase": "stopping"}
+            if failure:
+                values.update(physical_state="stop_unconfirmed", error=failure)
+            return self._update(camera_id, job_id, **values)
+        return current
 
     async def resume(self, camera_id: str, job_id: str, body: Any) -> dict:
         if job_id in self.resumptions or job_id in self.tasks or self.closed:

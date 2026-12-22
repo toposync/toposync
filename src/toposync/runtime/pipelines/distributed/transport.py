@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import uuid
 from urllib.parse import urlsplit
 from typing import Any, AsyncIterator
 
@@ -14,6 +15,7 @@ from .stream_contract import (
 
 logger = logging.getLogger("toposync.pipelines.transport")
 PROCESSING_READY_EVENT_TYPE = "processing_ready"
+PREPARED_CONFIGURATION = "prepared_v1"
 
 
 async def _bounded_private_lines(response):
@@ -30,6 +32,12 @@ async def _bounded_private_lines(response):
             raise ProcessingContinuityError("private_event_size_limit_exceeded")
     if buffer:
         raise ProcessingContinuityError("incomplete_private_event")
+
+
+class ProcessingActivationRejected(ProcessingTransportError):
+    def __init__(self, applied_revision: str | None) -> None:
+        super().__init__("Processing server could not activate the requested configuration")
+        self.applied_revision = applied_revision
 
 
 class HttpProcessingTransport:
@@ -88,6 +96,14 @@ class HttpProcessingTransport:
             json=payload,
             timeout=self._timeout_s if timeout_s is None else timeout_s,
         )
+        if path == "/api/processing/config" and res.status_code == 503:
+            try:
+                body = res.json()
+            except ValueError:
+                body = None
+            detail = body.get("detail") if isinstance(body, dict) else None
+            if isinstance(detail, dict) and detail.get("error") == "processing_activation_failed":
+                raise ProcessingActivationRejected(detail.get("applied_revision"))
         return self._json_response(res, error_prefix)
 
     async def _post_files(
@@ -108,13 +124,13 @@ class HttpProcessingTransport:
         )
         return self._json_response(res, error_prefix)
 
-    async def push_config(self, payload: dict[str, Any]) -> None:
+    async def push_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         # A status read, configuration write and instance update form one
         # operation across configuration refreshes and event-stream reconnects.
         async with self._config_lock:
-            await self._push_config(payload)
+            return await self._push_config(payload)
 
-    async def _push_config(self, payload: dict[str, Any]) -> None:
+    async def _push_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         required = set(payload.get("required_capabilities") or [])
         private = "private_artifacts_v1" in required
         contracts = payload.get("required_operator_configs") or {}
@@ -143,9 +159,27 @@ class HttpProcessingTransport:
                 raise ProcessingTransportError(
                     "Processing server does not support the required private artifact protocol"
                 )
-        result = await self._post_json(
-            "/api/processing/config", payload, error_prefix="Processing config push failed",
-        )
+        request_id = uuid.uuid4().hex
+        try:
+            result = await self._post_json(
+                "/api/processing/config", {**payload, "config_request_id": request_id},
+                error_prefix="Processing config push failed",
+            )
+        except ProcessingTransportError:
+            raise
+        except Exception as error:
+            # The POST may have committed before its response was lost. A matching
+            # list of pipeline names cannot distinguish two settings revisions.
+            status = await self.status()
+            if (status.get("configuration_protocol") != PREPARED_CONFIGURATION
+                    or status.get("confirmed_request") != request_id
+                    or not status.get("applied_revision")):
+                raise error
+            result = status
+        if result.get("configuration_protocol") == PREPARED_CONFIGURATION and (
+            result.get("confirmed_request") != request_id or not result.get("applied_revision")
+        ):
+            raise ProcessingTransportError("Processing configuration was not confirmed")
         instance = result.get("stream_instance_id")
         if private:
             if not isinstance(instance, str) or not instance:
@@ -157,6 +191,7 @@ class HttpProcessingTransport:
             self._stream_instance_id = None
         self._applied_stream_instance_id = instance if isinstance(instance, str) and instance else None
         self._private_stream = private
+        return result
 
     async def release_config(self) -> None:
         async with self._config_lock:

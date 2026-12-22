@@ -1,8 +1,7 @@
-import { requestJson } from "@toposync/plugin-api";
+import { CONFIGURATION_DIAGNOSTICS_PATH, CONFIGURATION_UNAVAILABLE_EVENT, requestJson } from "@toposync/plugin-api";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { i18n } from "../util/i18n";
-import { CONFIGURATION_DIAGNOSTICS_PATH, CONFIGURATION_UNAVAILABLE_EVENT } from "../util/runtimeBasePath";
 import "./configurationNotice.css";
 
 type ConfigurationDiagnostics = {

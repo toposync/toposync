@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Literal, get_args, get_origin
 
@@ -312,6 +313,35 @@ class OperatorDefinition(BaseModel):
             raise ValueError("Operator id must match ^[a-z][a-z0-9_.-]{1,127}$")
         return operator_id
 
+    @property
+    def has_external_effect(self) -> bool:
+        return self.state_kind == "external_side_effect" or "side_effect" in self.capabilities
+
+    @property
+    def requires_state_scope(self) -> bool:
+        return self.state_kind.startswith("stateful")
+
+    def can_share(self, scope: dict[str, str]) -> bool:
+        if self.has_external_effect:
+            return False
+        if self.requires_state_scope:
+            # A scoped result opts in to one common state even for otherwise isolated nodes.
+            return all(scope.get(key, "").strip() for key in ("resource_owner", "resource_partition"))
+        return self.share_strategy == "by_signature"
+
+    def _resolve_sharing(self, *, explicit_strategy: bool, conditional: bool) -> None:
+        # Validate the normalized declarations before deriving any public capabilities.
+        if self.has_external_effect or conditional:
+            if "pure" in self.capabilities or (explicit_strategy and self.share_strategy == "by_signature"):
+                raise OperatorRegistrationError(
+                    f"Operator {self.id} declares a side effect and cannot use pure or by_signature"
+                )
+            self.share_strategy = "never"
+            if self.has_external_effect and "side_effect" not in self.capabilities:
+                self.capabilities.append("side_effect")
+        elif self.share_strategy == "by_signature" and self.state_kind == "stateless" and "pure" not in self.capabilities:
+            self.capabilities.append("pure")
+
     @field_validator("capabilities")
     @classmethod
     def _validate_capabilities(cls, values: list[str]) -> list[str]:
@@ -398,6 +428,12 @@ class _LooseConfigModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+# Return a blocking reason or None. The compiler owns traversal and cancellation.
+TopologyValidator = Callable[[dict[str, Any], Callable[[str], bool]], str | None]
+# Config fields selecting outputs of the same computation, used only for diagnostics.
+OutputSelection = Callable[[dict[str, Any]], dict[str, Any]]
+
+
 @dataclass(frozen=True, slots=True)
 class RegisteredOperator:
     definition: OperatorDefinition
@@ -407,8 +443,27 @@ class RegisteredOperator:
     runtime_factory: Callable[[dict[str, Any], Any], Any] | None = None
     diagnostics_factory: Callable[[dict[str, Any], dict[str, Any]], list[OperatorDiagnostic | dict[str, Any]]] | None = None
     split_stream_when: Callable[[dict[str, Any]], bool] | None = None
+    side_effect_when: Callable[[dict[str, Any]], bool] | None = None
+    validate_topology: TopologyValidator | None = None
+    effective_output: OutputSelection | None = None
     # Return a recursive configuration patch; affected pipeline copies start disabled.
     duplicate_config: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+    def definition_for(self, normalized_config: dict[str, Any]) -> OperatorDefinition:
+        """Resolve conditional effects without mutating the published definition."""
+        if self.side_effect_when is None or self.definition.has_external_effect:
+            return self.definition
+        try:
+            active = self.side_effect_when(deepcopy(normalized_config))
+        except Exception as exc:
+            raise OperatorConfigValidationError(
+                f"Cannot determine side effects for {self.definition.id}"
+            ) from exc
+        if not isinstance(active, bool):
+            raise OperatorConfigValidationError(f"Expected a boolean from side_effect_when for {self.definition.id}")
+        if not active:
+            return self.definition
+        return self.definition.model_copy(update={"capabilities": [*self.definition.capabilities, "side_effect"]})
 
     def splits_stream(self, config: dict[str, Any]) -> bool:
         """Resolve configured fan-out without changing static access/placement capabilities.
@@ -456,7 +511,7 @@ class OperatorRegistry:
         capabilities: list[str] | None = None,
         defaults: dict[str, Any] | None = None,
         description: str = "",
-        share_strategy: Literal["by_signature", "never"] = "by_signature",
+        share_strategy: Literal["by_signature", "never"] | None = None,
         execution_mode: EXECUTION_MODE = "in_event_loop",
         max_concurrency: int | None = None,
         state_kind: OPERATOR_STATE_KIND = "stateless",
@@ -486,6 +541,9 @@ class OperatorRegistry:
         runtime_factory: Callable[[dict[str, Any], Any], Any] | None = None,
         diagnostics_factory: Callable[[dict[str, Any], dict[str, Any]], list[OperatorDiagnostic | dict[str, Any]]] | None = None,
         split_stream_when: Callable[[dict[str, Any]], bool] | None = None,
+        side_effect_when: Callable[[dict[str, Any]], bool] | None = None,
+        validate_topology: TopologyValidator | None = None,
+        effective_output: OutputSelection | None = None,
         duplicate_config: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> OperatorDefinition:
         normalized_operator_id = str(operator_id or "").strip()
@@ -546,14 +604,6 @@ class OperatorRegistry:
                         "must be a list of strings"
                     )
 
-        capability_values = list(capabilities or [])
-        if share_strategy == "by_signature":
-            capability_values = [item for item in capability_values if str(item or "").strip().lower() != "side_effect"]
-            capability_values.append("pure")
-        else:
-            capability_values = [item for item in capability_values if str(item or "").strip().lower() != "pure"]
-            capability_values.append("side_effect")
-
         default_values = dict(defaults or {})
         normalized_defaults = _validate_with_model(cfg_model, default_values)
         config_schema = cfg_model.model_json_schema()
@@ -564,10 +614,10 @@ class OperatorRegistry:
             description=str(description or "").strip(),
             inputs=parsed_inputs,
             outputs=parsed_outputs,
-            capabilities=capability_values,
+            capabilities=list(capabilities or []),
             defaults=normalized_defaults,
             config_schema=config_schema,
-            share_strategy=share_strategy,
+            share_strategy="by_signature" if share_strategy is None else share_strategy,
             execution_mode=execution_mode,
             max_concurrency=max_concurrency,
             state_kind=state_kind,
@@ -595,6 +645,10 @@ class OperatorRegistry:
             ui=parsed_ui,
         )
 
+        definition._resolve_sharing(
+            explicit_strategy=share_strategy is not None, conditional=side_effect_when is not None
+        )
+
         registered = RegisteredOperator(
             definition=definition,
             config_model=cfg_model,
@@ -603,6 +657,9 @@ class OperatorRegistry:
             runtime_factory=runtime_factory,
             diagnostics_factory=diagnostics_factory,
             split_stream_when=split_stream_when,
+            side_effect_when=side_effect_when,
+            validate_topology=validate_topology,
+            effective_output=effective_output,
             duplicate_config=duplicate_config,
         )
         _check_metrics(self._items, {definition.id: registered})

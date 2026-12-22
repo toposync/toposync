@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict, deque
+from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable
 
 from pydantic import ValidationError
@@ -11,7 +13,7 @@ from pydantic import ValidationError
 from toposync.runtime.config_store import Pipeline
 
 from .graph_schema_v2 import PipelineGraphV2Spec
-from .operator_registry import OperatorRegistry
+from .operator_registry import OperatorDefinition, OperatorRegistry
 from .runtime import DropPolicy
 
 
@@ -86,6 +88,7 @@ class CompiledNode:
     signature: str
     shareable: bool
     origins: tuple[tuple[str, str], ...] = ()
+    has_external_effect: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,8 +239,9 @@ class PipelineGraphCompiler:
                 )
             target_port_seen.add(target_port_key)
 
+        topology_checks = []
         normalized_config_by_node: dict[str, dict[str, Any]] = {}
-        share_strategy_by_node: dict[str, str] = {}
+        definition_by_node: dict[str, OperatorDefinition] = {}
         input_ports_by_node: dict[str, set[str]] = {}
         output_ports_by_node: dict[str, set[str]] = {}
         input_modalities_by_node: dict[str, set[str]] = {}
@@ -253,6 +257,7 @@ class PipelineGraphCompiler:
                 normalized_config_by_node[node.node_id] = self._registry.normalize_config(
                     node.operator_id, node.config
                 )
+                definition_by_node[node.node_id] = operator.definition_for(normalized_config_by_node[node.node_id])
             except Exception as exc:  # noqa: BLE001
                 cause = exc if isinstance(exc, ValidationError) else exc.__cause__
                 errors = cause.errors(include_input=False, include_context=False, include_url=False) if isinstance(cause, ValidationError) else []
@@ -260,7 +265,8 @@ class PipelineGraphCompiler:
                     f"Invalid config for operator '{node.operator_id}' in node '{node.node_id}': {exc}",
                     validation_errors=[{"node_id": node.node_id, "operator_id": node.operator_id, **error} for error in errors],
                 ) from exc
-            share_strategy_by_node[node.node_id] = operator.definition.share_strategy
+            if operator.validate_topology is not None:
+                topology_checks.append((node, operator.validate_topology))
             input_ports_by_node[node.node_id] = {port.name for port in operator.definition.inputs}
             output_ports_by_node[node.node_id] = {port.name for port in operator.definition.outputs}
             input_modalities_by_node[node.node_id] = {
@@ -318,19 +324,20 @@ class PipelineGraphCompiler:
                 q.extend(adjacency.get(node_id, ()))
             return False
 
-        for node in graph.nodes:
+        for node, validate in topology_checks:
             _check_cancelled(cancel_check)
-            if node.operator_id != "vision.detect":
-                continue
-            cfg = normalized_config_by_node.get(node.node_id, {})
-            emit_mode = str(cfg.get("emit_mode") or "events").strip().lower()
-            if emit_mode == "event":
-                emit_mode = "events"
-            if emit_mode == "events" and _has_downstream_operator(node.node_id, "vision.track"):
+            config = deepcopy(normalized_config_by_node[node.node_id])
+            try:
+                reason = validate(config, partial(_has_downstream_operator, node.node_id))
+            except Exception as exc:
+                _check_cancelled(cancel_check)
                 raise GraphCompileError(
-                    "vision.detect emit_mode='events' cannot feed vision.track; "
-                    "use emit_mode='annotate' before tracking",
-                )
+                    f"Topology validation failed for '{node.operator_id}' in node '{node.node_id}'"
+                ) from exc
+            if reason is not None:
+                if not isinstance(reason, str) or not reason.strip():
+                    raise GraphCompileError(f"Invalid topology response for '{node.operator_id}'")
+                raise GraphCompileError(reason)
 
         topological_order = _topological_sort(
             node_map=node_map,
@@ -367,12 +374,9 @@ class PipelineGraphCompiler:
                 "config": normalized_config_by_node[node_id],
                 "upstream": upstream,
             }
-            shareable = share_strategy_by_node[node_id] == "by_signature"
-            definition = self._registry.get(node.operator_id).definition
+            shareable = definition_by_node[node_id].can_share(node.resource_scope)
             if node.resource_scope:
                 signature_payload["resource_scope"] = node.resource_scope
-            if definition.state_kind.startswith("stateful"):
-                shareable = bool(node.resource_scope.get("resource_owner") and node.resource_scope.get("resource_partition"))
             if not shareable:
                 signature_payload["node_uid"] = node.uid
                 signature_payload["pipeline_name"] = pipeline.name
@@ -386,6 +390,7 @@ class PipelineGraphCompiler:
                     normalized_config=normalized_config_by_node[node_id],
                     signature=signature,
                     shareable=shareable,
+                    has_external_effect=definition_by_node[node_id].has_external_effect,
                     origins=node.origins,
                 ),
             )
@@ -543,7 +548,11 @@ def _parse_graph_v2(raw_graph: dict[str, Any]) -> _CompileGraph:
     graph = PipelineGraphV2Spec.model_validate(payload)
     for node in graph.nodes:
         for key in ("production_scope", "resource_owner", "resource_partition"):
-            if key in node.state and (not isinstance(node.state[key], str) or not node.state[key] or len(node.state[key]) > 256):
+            if key in node.state and (
+                not isinstance(node.state[key], str)
+                or not node.state[key].strip()
+                or len(node.state[key]) > 256
+            ):
                 raise GraphCompileError(f"Invalid resource scope: {key}")
     return _CompileGraph(
         schema_version=graph.schema_version,

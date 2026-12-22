@@ -292,3 +292,75 @@ def test_compiler_v2_shareable_signatures_ignore_uids() -> None:
     )
 
     assert any(len(occurrences) == 2 for occurrences in report.shared_signatures.values())
+
+
+def test_operator_topology_uses_normalized_config_and_cancellable_indirect_lookup():
+    from pydantic import BaseModel
+
+    class Config(BaseModel):
+        split: bool = True
+
+    class Interrupted(Exception):
+        pass
+
+    searching = False
+
+    def validate(config, has_downstream):
+        nonlocal searching
+        searching = True
+        assert isinstance(config["split"], bool)
+        if config.pop("split") and has_downstream("external.consumer"):
+            return "Consumer needs continuous input"
+        return None
+
+    registry = _registry()
+    registry.register_operator(
+        operator_id="external.source", config_model=Config, outputs=[{"name": "out"}],
+        output_modalities=["video"], validate_topology=validate,
+    )
+    registry.register_operator(
+        operator_id="external.consumer", inputs=[{"name": "in"}], input_modalities=["video"],
+    )
+    graph = _graph_v2()
+    graph["nodes"][0]["operator"] = "external.source"
+    graph["nodes"].append({"uid": "node_sink", "id": "sink", "operator": "external.consumer"})
+    graph["edges"].append({
+        **deepcopy(graph["edges"][0]), "uid": "edge_filter_sink",
+        "from": {"node": "filter", "port": "out"}, "to": {"node": "sink", "port": "in"},
+    })
+    compiler = PipelineGraphCompiler(registry)
+    pipeline = Pipeline(name="external", graph=graph)
+    with pytest.raises(GraphCompileError, match="Consumer needs continuous input"):
+        compiler.compile_pipeline(pipeline)
+
+    def cancel():
+        if searching:
+            raise Interrupted
+
+    searching = False
+    with pytest.raises(Interrupted):
+        compiler.compile_pipeline(pipeline, cancel_check=cancel)
+    graph["nodes"][0]["config"] = {"split": "false"}
+    compiled = compiler.compile_pipeline(Pipeline(name="external", graph=graph))
+    assert compiled.nodes[0].normalized_config == {"split": False}
+
+
+def test_vision_topology_and_output_selection_are_owned_by_the_extension():
+    from toposync_ext_vision.pipelines.operators import register_vision_pipeline_operators
+
+    registry = _registry()
+    register_vision_pipeline_operators(registry)
+    compiler = PipelineGraphCompiler(registry)
+    graph = _graph_v2()
+    graph["nodes"][1].update(operator="vision.detect", config={"emit_mode": "event"})
+    graph["nodes"].append({"uid": "node_track", "id": "track", "operator": "vision.track"})
+    graph["edges"].append({
+        **deepcopy(graph["edges"][0]), "uid": "edge_filter_track",
+        "from": {"node": "filter", "port": "out"}, "to": {"node": "track", "port": "in"},
+    })
+    with pytest.raises(GraphCompileError, match="cannot feed vision.track"):
+        compiler.compile_pipeline(Pipeline(name="detection", graph=graph))
+    graph["nodes"][1]["config"] = {"emit_mode": "passthrough", "categories": [" person "]}
+    compiled = compiler.compile_pipeline(Pipeline(name="detection", graph=graph))
+    detect = registry.get("vision.detect")
+    assert detect.effective_output(compiled.nodes[1].normalized_config) == {"categories": ["person"]}

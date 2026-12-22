@@ -6,7 +6,7 @@ import type { Connection } from "@xyflow/react";
 import type { CameraContextsResponse, CamerasIndexResponse, PipelineOperatorDefinition } from "../../../../util/api";
 import { i18n } from "../../../../util/i18n";
 import { localizePipelineAlert } from "../utils";
-import type { CameraAreaOption, InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } from "../types";
+import type { CameraAreaOption, InteractiveStep, TelemetryFieldInspectorRequest } from "../types";
 import { OperatorConfigPanel } from "../editor/panels/OperatorConfigPanel";
 import { TopologyConnectionEditor } from "./TopologyConnectionEditor";
 import type { TopologyEdgePolicyPatch } from "./topologyGraph";
@@ -31,14 +31,13 @@ type Props = {
   operatorsById: Record<string, PipelineOperatorDefinition>;
   interactiveCameraId: string;
   camerasIndex: CamerasIndexResponse;
-  cameraSelectOptions: SelectOption[];
-  cameraSelectOptionById: Map<string, SelectOption>;
   activeCameraContexts: CameraContextsResponse | null;
   activeCameraContextsError: string | null;
   cameraAreaOptions: CameraAreaOption[];
   operatorPanels?: Record<string, PipelineOperatorPanel>;
   onOpenTelemetryField?: (request: TelemetryFieldInspectorRequest) => void;
-  onUpdateNodeConfig?: (nodeId: string, config: Record<string, unknown>) => void;
+  onUpdateNodeConfig?: (nodeId: string, config: Parameters<typeof import("./topologyGraph").updateTopologyGraphNodeConfig>[2]) => void;
+  onInsertStepAfter?: React.ComponentProps<typeof OperatorConfigPanel>["onInsertStepAfter"];
   onUpdateEdgePolicy?: (edgeId: string, patch: TopologyEdgePolicyPatch) => void;
   onDeleteNode?: (nodeId: string) => void;
   onDeleteEdge?: (edgeId: string) => void;
@@ -268,20 +267,18 @@ function NodeInspector({
   operatorsById,
   interactiveCameraId,
   camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
   activeCameraContexts,
   activeCameraContextsError,
   cameraAreaOptions,
   operatorPanels,
   onOpenTelemetryField,
   onUpdateNodeConfig,
+  onInsertStepAfter,
   onDeleteNode,
   onConnect,
 }: NodeInspectorProps): React.ReactElement {
   const { t } = i18n.useI18n();
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [insertError, setInsertError] = useState<string | null>(null);
   const field = (key: string, fallback: string) => t(`core.ui.pipelines.topology.field.${key}`, {}, fallback);
   const runtime = node.data.runtime;
   const steps = useMemo(
@@ -294,13 +291,11 @@ function NodeInspector({
 
   useEffect(() => {
     setShowAdvanced(false);
-    setInsertError(null);
   }, [node.id]);
 
   const updateConfig = (updater: (config: Record<string, unknown>) => Record<string, unknown>) => {
     if (!editable) return;
-    const current = { ...(node.data.config ?? {}) };
-    onUpdateNodeConfig?.(node.id, updater(current));
+    onUpdateNodeConfig?.(node.id, updater);
   };
 
   return (
@@ -342,27 +337,17 @@ function NodeInspector({
             onOpenProcessingServers={onOpenProcessingServers}
             interactiveCameraId={interactiveCameraId}
             camerasIndex={camerasIndex}
-            cameraSelectOptions={cameraSelectOptions}
-            cameraSelectOptionById={cameraSelectOptionById}
             activeCameraContexts={activeCameraContexts}
             activeCameraContextsError={activeCameraContextsError}
             cameraAreaOptions={cameraAreaOptions}
             operatorPanels={operatorPanels}
             showAdvanced={showAdvanced}
             onUpdateConfig={updateConfig}
-            onInsertStepAfter={() => {
-              setInsertError(
-                t(
-                  "core.ui.pipelines.topology.insert_unavailable",
-                  {},
-                  "Automatic insertion is not available in topology yet.",
-                ),
-              );
-            }}
+            readOnly={!editable}
+            onInsertStepAfter={onInsertStepAfter}
             onOpenTelemetryField={editable ? onOpenTelemetryField : undefined}
           />
         </div>
-        {insertError ? <div className="pipelineTopologyInspectorNotice">{insertError}</div> : null}
       </div>
       <div className="pipelineTopologyInspectorGrid">
         <Field label={field("node_id", "Node ID")} value={node.data.nodeId} />
@@ -563,14 +548,13 @@ export function TopologyInspector({
   operatorsById,
   interactiveCameraId,
   camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
   activeCameraContexts,
   activeCameraContextsError,
   cameraAreaOptions,
   operatorPanels,
   onOpenTelemetryField,
   onUpdateNodeConfig,
+  onInsertStepAfter,
   onUpdateEdgePolicy,
   onDeleteNode,
   onDeleteEdge,
@@ -601,14 +585,13 @@ export function TopologyInspector({
             operatorsById={operatorsById}
             interactiveCameraId={interactiveCameraId}
             camerasIndex={camerasIndex}
-            cameraSelectOptions={cameraSelectOptions}
-            cameraSelectOptionById={cameraSelectOptionById}
             activeCameraContexts={activeCameraContexts}
             activeCameraContextsError={activeCameraContextsError}
             cameraAreaOptions={cameraAreaOptions}
             operatorPanels={operatorPanels}
             onOpenTelemetryField={onOpenTelemetryField}
             onUpdateNodeConfig={onUpdateNodeConfig}
+            onInsertStepAfter={onInsertStepAfter}
             onDeleteNode={onDeleteNode}
             onConnect={onConnect}
           />

@@ -1,3 +1,4 @@
+import { resolveToposyncUrl, resolveToposyncWebSocketUrl } from "@toposync/plugin-api";
 import Hls from "hls.js";
 import JSMpeg from "@cycjimmy/jsmpeg-player";
 import * as THREE from "three";
@@ -42,14 +43,6 @@ const BLACK_PADDING_SCAN_SIZE = 128;
 
 function asMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function websocketUrl(url: string): string {
-  if (url.startsWith("ws://") || url.startsWith("wss://")) return url;
-  if (url.startsWith("http://")) return `ws://${url.slice("http://".length)}`;
-  if (url.startsWith("https://")) return `wss://${url.slice("https://".length)}`;
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${url.startsWith("/") ? url : `/${url}`}`;
 }
 
 function chooseTransports(playback: StreamingPlaybackResponse): Array<{
@@ -202,7 +195,7 @@ export class StreamTextureSource {
   constructor(candidate: ProjectionCandidate) {
     this.candidate = candidate;
     const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
-    this.playbackSessionId = `spatial-video:${candidate.id}:${random}`;
+    this.playbackSessionId = `spatial-video:${random}`;
   }
 
   subscribe(listener: Listener): () => void {
@@ -294,6 +287,14 @@ export class StreamTextureSource {
     try {
       const playback = await fetchLiveViewPlayback(this.candidate.liveViewId, this.candidate.variantId, signal);
       if (signal.aborted || this.destroyed) return;
+      const target = this.candidate;
+      if (playback.live_view?.id !== target.liveViewId || playback.variant?.id !== target.variantId ||
+          playback.camera_id !== target.cameraId || playback.variant.role !== target.role ||
+          playback.transmission?.id !== target.transmissionId ||
+          (target.cameraSourceId && playback.camera_source_id !== target.cameraSourceId) ||
+          (playback.variant.camera_source_id && playback.variant.camera_source_id !== playback.camera_source_id)) {
+        throw new Error("A fonte da transmissão mudou. Reabra a vista para atualizar a calibração.");
+      }
       const options = chooseTransports(playback);
       if (options.length === 0) throw new Error("Nenhum transporte MSE/HLS/JSMpeg disponível para esta transmissão.");
 
@@ -319,7 +320,7 @@ export class StreamTextureSource {
           if (signal.aborted || this.destroyed) return;
           this.startHeartbeat(playback.transmission.id, selection.transport, selection.output.output_id, this.qualityProfileId);
           if (selection.transport === "mse") await this.startMse(selection.output.url, signal);
-          else if (selection.transport === "hls") await this.startHls(selection.output.url, signal);
+          else if (selection.transport === "hls") await this.startHls(resolveToposyncUrl(selection.output.url), signal);
           else if (selection.transport === "jsmpeg") await this.startJsmpeg(selection.output.url, signal);
           return;
         } catch (error) {
@@ -497,7 +498,7 @@ export class StreamTextureSource {
         resolve();
       };
       const initTimer = window.setTimeout(() => fail(new Error("Timeout aguardando inicialização MSE.")), MSE_INIT_TIMEOUT_MS);
-      const socket = new WebSocket(websocketUrl(url));
+      const socket = new WebSocket(resolveToposyncWebSocketUrl(url));
       socket.binaryType = "arraybuffer";
       this.mseSocket = socket;
       const cleanup = () => {
@@ -583,7 +584,7 @@ export class StreamTextureSource {
         reject(new DOMException("Aborted", "AbortError"));
       };
       signal.addEventListener("abort", onAbort, { once: true });
-      this.jsmpegPlayer = new JSMpeg.Player(websocketUrl(url), {
+      this.jsmpegPlayer = new JSMpeg.Player(resolveToposyncWebSocketUrl(url), {
         canvas,
         autoplay: true,
         audio: false,

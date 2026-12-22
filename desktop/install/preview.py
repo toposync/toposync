@@ -10,20 +10,60 @@ import zipfile
 from pathlib import Path
 from email.parser import BytesParser
 
-import tomlkit
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 ROOT = Path(__file__).resolve().parents[2]
-EXTENSIONS = "structural models home_assistant images cameras ptz_attention vision spatial_video ai cinematic streaming".split()
 
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
+def pin_manifest(folder, base, version):
+    path = folder / "src" / f"toposync_ext_{folder.name}" / "extension.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    required = SpecifierSet(manifest.get("requires_core_version", ""))
+    if manifest["version"] != base or not required.contains(base, prereleases=True):
+        raise ValueError(f"preview/{folder.name}: incompatible manifest for core {base}")
+    # Preview wheels pin the exact core build. Mirror that pin at discovery time:
+    # the development version sorts below the release used to build it.
+    manifest.update(version=version, requires_core_version="==" + version)
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def prepare_versions(projects, base, version):
+    import tomlkit
+
+    for folder in projects:
+        file = folder / "pyproject.toml"
+        config = tomlkit.loads(file.read_text())
+        project = config["project"]
+        if project["version"] != base:
+            raise ValueError(f"preview/{folder.name}: incompatible project version")
+        if folder.parent.name == "extensions":
+            pin_manifest(folder, base, version)
+        project["version"] = version
+        for dependencies in [
+            project["dependencies"],
+            *project.get("optional-dependencies", {}).values(),
+        ]:
+            for i, value in enumerate(dependencies):
+                dep = Requirement(value)
+                if dep.name.startswith("toposync"):
+                    extras = "[" + ",".join(sorted(dep.extras)) + "]" if dep.extras else ""
+                    marker = "; " + str(dep.marker) if dep.marker else ""
+                    dependencies[i] = dep.name + extras + "==" + version + marker
+        file.write_text(tomlkit.dumps(config))
+
+
 def build(output):
+    import tomlkit
+
     revision = git("rev-parse", "HEAD")
-    base = tomlkit.loads(git("show", revision + ":packages/toposync/pyproject.toml"))["project"]["version"]
+    base = tomlkit.loads(git("show", revision + ":packages/toposync/pyproject.toml"))["project"][
+        "version"
+    ]
     version = base + ".dev" + git("show", "-s", "--format=%ct", revision) + "+g" + revision[:12]
     output.mkdir()
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -32,47 +72,21 @@ def build(output):
         git("archive", "-o", str(archive), revision)
         with tarfile.open(archive) as files:
             files.extractall(tree, filter="data")
-        projects = [
-            tree,
-            tree / "packages/toposync",
-            *(tree / "extensions" / x for x in EXTENSIONS),
-        ]
-        names = set()
-        for folder in projects:
-            file = folder / "pyproject.toml"
-            config = tomlkit.loads(file.read_text())
-            project = config["project"]
-            names.add(project["name"])
-            project["version"] = version
-            for dependencies in [
-                project["dependencies"],
-                *project.get("optional-dependencies", {}).values(),
-            ]:
-                for i, value in enumerate(dependencies):
-                    dep = Requirement(value)
-                    if dep.name.startswith("toposync"):
-                        extras = "[" + ",".join(sorted(dep.extras)) + "]" if dep.extras else ""
-                        marker = "; " + str(dep.marker) if dep.marker else ""
-                        dependencies[i] = dep.name + extras + "==" + version + marker
-            file.write_text(tomlkit.dumps(config))
-        subprocess.run(["npm", "ci"], cwd=tree, check=True)
         sys.path.insert(0, str(tree / "scripts"))
-        import test_distribution_install as distribution
+        import toposync_distribution as distribution
 
-        distribution._build_frontends()
-        distribution._build_wheelhouse(output)
-        for extension in sorted(set(EXTENSIONS) - set(distribution.DEFAULT_EXTENSION_NAMES)):
-            subprocess.run(
-                [
-                    "uv",
-                    "build",
-                    "--wheel",
-                    "--out-dir",
-                    str(output),
-                    str(tree / "extensions" / extension),
-                ],
-                check=True,
-            )
+        projects = distribution.projects("preview")
+        prepare_versions(projects, base, version)
+        subprocess.run(["npm", "ci"], cwd=tree, check=True)
+        distribution.build_frontends()
+        distribution.build_wheelhouse(output, projects)
+        contract = distribution.contract("preview")
+        distribution.verify_wheelhouse(output, contract)
+    write_manifest(output, revision, version, contract)
+
+
+def write_manifest(output, revision, version, contract):
+    names = set(contract["packages"])
     wheels = {}
     external = {"PySide6-Essentials==6.8.3", "imageio-ffmpeg==0.6.0"}
     for file in sorted(output.glob("*.whl")):
@@ -104,7 +118,9 @@ def build(output):
         raise ValueError("Incomplete distribution")
     (output / "external.in").write_text("\n".join(sorted(external)) + "\n")
     (output / "manifest.json").write_text(
-        json.dumps(dict(revision=revision, version=version, wheels=wheels), indent=2)
+        json.dumps(
+            dict(revision=revision, version=version, wheels=wheels, contract=contract), indent=2
+        )
     )
 
 

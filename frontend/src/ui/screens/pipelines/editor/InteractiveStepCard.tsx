@@ -4,10 +4,11 @@ import type { PipelineOperatorPanel } from "@toposync/plugin-api";
 import type { CameraContextsResponse, CamerasIndexResponse, PipelineAlert, PipelineOperatorDefinition } from "../../../../util/api";
 import { i18n } from "../../../../util/i18n";
 
-import type { CameraAreaOption, DragInsertPosition, InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } from "../types";
+import type { CameraAreaOption, DragInsertPosition, InteractiveStep, TelemetryFieldInspectorRequest } from "../types";
 import { humanizeIdentifier, isRecord, prettyConfigKeyLabel, prettyOperatorDescription, prettyOperatorName, safeJsonParse } from "../utils";
 
 import { PipelinesNumberInput } from "./PipelinesNumberInput";
+import { PipelinePanelBoundary } from "./PipelinePanelBoundary";
 import { OperatorConfigPanel } from "./panels/OperatorConfigPanel";
 
 type Props = {
@@ -21,8 +22,6 @@ type Props = {
 
   interactiveCameraId: string;
   camerasIndex: CamerasIndexResponse;
-  cameraSelectOptions: SelectOption[];
-  cameraSelectOptionById: Map<string, SelectOption>;
   activeCameraContexts: CameraContextsResponse | null;
   activeCameraContextsError: string | null;
   cameraAreaOptions: CameraAreaOption[];
@@ -48,45 +47,17 @@ type Props = {
   onOpenTelemetryField?: (request: TelemetryFieldInspectorRequest) => void;
 };
 
-function shouldHideScalarGrid(operatorId: string): boolean {
-  return (
-    operatorId === "core.schedule_gate" ||
-    operatorId === "camera.source" ||
-    operatorId === "camera.image_crop" ||
-    operatorId === "camera.artifact_privacy" ||
-    operatorId === "camera.image_privacy" ||
-    operatorId === "camera.image_perspective_crop" ||
-    operatorId === "camera.image_adjust" ||
-    operatorId === "camera.image_resize" ||
-    operatorId === "vision.crop_objects" ||
-    operatorId === "camera.motion_bgsub_adaptive" ||
-    operatorId === "camera.motion_sample_bg" ||
-    operatorId === "camera.motion_gate" ||
-    operatorId === "camera.camera_mapping" ||
-    operatorId === "camera.area_restriction" ||
-    operatorId === "camera.velocity_estimation" ||
-    operatorId === "core.throttle" ||
-    operatorId === "core.velocity_throttle" ||
-    operatorId === "core.debounce" ||
-    operatorId === "core.debug" ||
-    operatorId === "core.notify" ||
-    operatorId === "home_assistant.notify" ||
-    operatorId === "core.store_images" ||
-    operatorId === "stream.publish_video" ||
-    operatorId === "core.category_gate" ||
-    operatorId === "core.filter" ||
-    operatorId === "vision.track" ||
-    operatorId === "vision.group_events" ||
-    operatorId === "vision.spatial_relation_event" ||
-    operatorId === "vision.classify_image" ||
-    operatorId === "vision.detect" ||
-    operatorId === "vision.segment_instances" ||
-    operatorId === "camera.person_ground_estimate" ||
-    operatorId === "camera.pointing_target" ||
-    operatorId === "vision.gesture_recognize" ||
-    operatorId === "vision.pose_estimate"
-  );
-}
+const corePanelsWithCustomFields = new Set([
+  "core.schedule_gate",
+  "core.throttle",
+  "core.velocity_throttle",
+  "core.debounce",
+  "core.debug",
+  "core.notify",
+  "core.store_images",
+  "core.category_gate",
+  "core.filter",
+]);
 
 function guessScalarNumberStep(configKey: string, value: number): number | "any" {
   const key = String(configKey || "").trim().toLowerCase();
@@ -95,25 +66,6 @@ function guessScalarNumberStep(configKey: string, value: number): number | "any"
   if (key.includes("threshold") || key.includes("confidence") || key.includes("iou")) return 0.001;
   if (key.includes("seconds") || key.includes("interval") || key.includes("timeout")) return 0.05;
   return "any";
-}
-
-function telemetryMetricForConfigField(operatorId: string, configKey: string): string | null {
-  const key = String(configKey || "").trim();
-  const operator = String(operatorId || "").trim();
-  if (!key || !operator) return null;
-  if (operator === "camera.motion_bgsub_adaptive" && key === "threshold") return "motion.score";
-  if (operator === "camera.motion_sample_bg" && key === "threshold") return "motion.score";
-  if (operator === "camera.motion_gate" && key === "threshold") return "motion.score";
-  if (
-    (operator === "vision.track" ||
-      operator === "vision.classify_image" ||
-      operator === "vision.detect" ||
-      operator === "vision.segment_instances") &&
-    key === "confidence_threshold"
-  ) {
-    return "vision.confidence";
-  }
-  return null;
 }
 
 function alertSeverityRank(severity: PipelineAlert["severity"]): number {
@@ -142,8 +94,6 @@ export function InteractiveStepCard({
   onOpenProcessingServers,
   interactiveCameraId,
   camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
   activeCameraContexts,
   activeCameraContextsError,
   cameraAreaOptions,
@@ -194,9 +144,10 @@ export function InteractiveStepCard({
       return true;
     });
 
-  const hasOperatorPanel = Boolean(operatorPanels[step.operatorId] && operatorPanels[step.operatorId].placement !== "after");
-  const shouldShowScalarGrid = scalarEntries.length > 0 && ((!hasOperatorPanel && !shouldHideScalarGrid(step.operatorId)) || step.showAdvanced);
-  const shouldShowConfigJson = step.showAdvanced;
+  const panel = operatorPanels[step.operatorId];
+  const hasOperatorPanel = panel && panel.placement !== "after";
+  const shouldShowScalarGrid = scalarEntries.length > 0 && ((!hasOperatorPanel && !corePanelsWithCustomFields.has(step.operatorId)) || step.showAdvanced);
+  const shouldShowConfigJson = step.showAdvanced || !!configObjectError;
   const issueSeverity = highestAlertSeverity(stepAlerts);
 
   const rowClass = ["pipelinesStepCard"];
@@ -324,6 +275,11 @@ export function InteractiveStepCard({
         </div>
       </div>
 
+      {step.collapsed && panel?.renderSummary && !configObjectError ? (
+        <div className="pipelinesStepHint">
+          <PipelinePanelBoundary key={panel.id} render={() => panel.renderSummary?.(config)} />
+        </div>
+      ) : null}
       {!step.collapsed ? (
         <div className="pipelinesStepBody" id={stepBodyId}>
           {operator ? <div className="pipelinesStepDescription">{operatorDescription}</div> : null}
@@ -353,6 +309,7 @@ export function InteractiveStepCard({
             </div>
           ) : null}
 
+          {!configObjectError && (
             <div className={readOnly ? "pipelinesReadOnlyPanel" : undefined} aria-disabled={readOnly || undefined}>
               <OperatorConfigPanel
                 step={step}
@@ -366,8 +323,6 @@ export function InteractiveStepCard({
                 onOpenProcessingServers={onOpenProcessingServers}
                 interactiveCameraId={interactiveCameraId}
                 camerasIndex={camerasIndex}
-                cameraSelectOptions={cameraSelectOptions}
-                cameraSelectOptionById={cameraSelectOptionById}
                 activeCameraContexts={activeCameraContexts}
                 activeCameraContextsError={activeCameraContextsError}
                 cameraAreaOptions={cameraAreaOptions}
@@ -382,6 +337,7 @@ export function InteractiveStepCard({
                 onOpenTelemetryField={readOnly ? undefined : onOpenTelemetryField}
               />
             </div>
+          )}
 
           {shouldShowScalarGrid ? (
             <div className="pipelinesScalarGrid">
@@ -402,7 +358,7 @@ export function InteractiveStepCard({
                       <div className="pipelinesScalarLabelHeader">
                         <span>{prettyConfigKeyLabel(key)}</span>
                         {(() => {
-                          const metricId = telemetryMetricForConfigField(step.operatorId, key);
+                          const metricId = panel?.fieldMetrics?.[key];
                           if (!metricId || !onOpenTelemetryField) return null;
                           return (
                             <button

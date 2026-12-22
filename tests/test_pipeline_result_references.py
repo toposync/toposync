@@ -128,6 +128,55 @@ def test_named_output_expands_dependencies_and_only_shares_state_with_explicit_o
         compiler.compile_many([manual, automatic], catalog=[producer, manual, automatic])
 
 
+@pytest.mark.parametrize("key", ["resource_owner", "resource_partition", "production_scope"])
+def test_result_cannot_override_a_dependency_scope(key):
+    registry, producer, manual, _ = result_fixture()
+    tracker = producer.graph["nodes"][1]
+    tracker["state"] = {key: "other"}
+    compiler = PipelineGraphCompiler(registry)
+    with pytest.raises(GraphCompileError, match="Conflicting"):
+        compiler.compile_many([manual], catalog=[producer, manual])
+    assert tracker["state"] == {key: "other"}
+    tracker["state"] = {key: "   "}
+    with pytest.raises(GraphCompileError, match=key):
+        compiler.compile_pipeline(producer)
+
+
+@pytest.mark.parametrize("key", ["state_owner", "state_partition", "production_scope"])
+def test_blank_result_scopes_cannot_authorize_sharing(key):
+    registry, producer, manual, _ = result_fixture()
+    producer.graph["meta"]["outputs"][0][key] = "   "
+    with pytest.raises(GraphCompileError, match=key):
+        PipelineGraphCompiler(registry).compile_many([manual], catalog=[producer, manual])
+
+
+@pytest.mark.parametrize("predicate", [lambda _: None, lambda config: config["missing"]])
+def test_invalid_effect_predicate_blocks_compilation_and_reuse(predicate):
+    registry, producer, manual, _ = result_fixture()
+    registry.register_operator(
+        operator_id="test.switch", inputs=[{"name": "in", "required": True}], side_effect_when=predicate,
+    )
+    producer.graph["nodes"][1]["operator"] = "test.switch"
+    compiler = PipelineGraphCompiler(registry)
+    with pytest.raises(GraphCompileError, match="test.switch"):
+        compiler.compile_pipeline(producer)
+    with pytest.raises(GraphCompileError, match="test.switch"):
+        compiler.compile_many([manual], catalog=[producer, manual])
+
+
+def test_an_effect_cannot_be_hidden_in_a_named_result_with_owned_state():
+    registry, producer, manual, _ = result_fixture()
+    registry.register_operator(
+        operator_id="test.publish",
+        inputs=[{"name": "in", "required": True}],
+        state_kind="stateful_per_stream",
+        capabilities=["side_effect"],
+    )
+    producer.graph["nodes"][1]["operator"] = "test.publish"
+    with pytest.raises(GraphCompileError, match="effect"):
+        PipelineGraphCompiler(registry).compile_many([manual], catalog=[producer, manual])
+
+
 def test_result_version_and_real_packet_contract_are_checked_before_activation():
     registry, producer, manual, _ = result_fixture()
     manual.graph["nodes"][0]["config"]["contract"] = {**CONTRACT, "version": 2}

@@ -12,13 +12,22 @@ const viewportSource = compile("Viewport2D.tsx");
 const navigation = { exports: {} };
 vm.runInNewContext(compile("viewportNavigation.ts"), navigation);
 
-function mount(vertices, { open = true, selected = false, limit = 256, editing = true, session = null } = {}) {
+const geometry = { exports: {} }, historyModule = { exports: {} };
+vm.runInNewContext(compile("compositionGeometry.ts"), geometry);
+vm.runInNewContext(compile("compositionHistory.ts"), historyModule);
+
+function mount(vertices, { open = true, selected = false, limit = 256, editing = true, session = null,
+  editorPath = open ? "open" : "polygon", definition = {}, props = {}, others = [] } = {}) {
   const id = "drawing";
-  const points = vertices.map(([x, z]) => ({ x, z }));
+  const points = vertices.map(([x, z, fields]) => ({ x, z, ...fields }));
   const element = {
     id, name: id, type: id,
-    position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, props: { vertices: points },
+    position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, props: { vertices: points, ...props },
   };
+  const elements = [element, ...others];
+  const history = new historyModule.exports.CompositionHistory();
+  const snapshot = () => ({ id: "room", elements: structuredClone(elements) });
+  let error = false, updates = 0;
   const calls = [], effects = [], listeners = {}, frames = [];
   const graphics = new Proxy({ measureText: () => ({ width: 1 }) }, {
     get: (target, name) => target[name] ?? ((...args) => calls.push([name, ...args])),
@@ -29,32 +38,41 @@ function mount(vertices, { open = true, selected = false, limit = 256, editing =
     setPointerCapture() {}, focus() {}, addEventListener(name, handler) { listeners[name] = handler; },
   };
   const context = {
-    exports: {}, requestAnimationFrame(fn) { frames.push(fn); return frames.length; },
+    exports: {}, structuredClone, requestAnimationFrame(fn) { frames.push(fn); return frames.length; },
     ResizeObserver: class { observe() {} },
     document: { documentElement: { dataset: {} } },
     window: { addEventListener(name, handler) { listeners[name] = handler; } },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     require(name) {
-      if (name === "react") return { useRef: current => ({ current }), useEffect: callback => effects.push(callback) };
+      if (name === "react") return { default: { useLayoutEffect: callback => effects.push(callback) }, useRef: current => ({ current }), useEffect: callback => effects.push(callback) };
       if (name === "react/jsx-runtime") return { jsx: (_tag, props) => props };
+      if (name === "./compositionGeometry") return geometry.exports;
       if (name === "./viewportNavigation") return navigation.exports;
       if (name.endsWith("/i18n")) return { i18n: { useI18n: () => ({ locale: "en", t: key => key }) } };
       return {};
     },
   };
   vm.runInNewContext(viewportSource, context);
-  let selection = selected ? [id] : [], renderArgs, undoCount = 0, deletes = 0;
+  let selection = selected ? elements.map(item => item.id) : [], renderArgs, undoCount = 0, deletes = 0;
   const result = context.exports.Viewport2D({
-    elements: [element], elementTypesById: { [id]: {
-      layerGroup: open ? "lines" : "areas", ...(open && { editorPath: "open", maxEditorVertices: limit }),
+    elements, elementTypesById: { [id]: {
+      layerGroup: "third-party", editorPath, maxEditorVertices: limit, ...definition,
       render2D: args => { renderArgs = args; },
     } },
     interactionMode: "select", toolSnapToGrid: false, initialCenter: { x: 0, z: 0 }, initialScale: 50,
     activeToolSession: session, selectedElementIds: selection, onSelectElements: ids => { selection = Array.from(ids); },
-    onUndo: () => { undoCount++; }, removeElement: () => { deletes++; },
-    updateElement: editing ? (_id, patch) => {
-      Object.assign(element.position, patch.position);
-      Object.assign(element.props, patch.props);
+    onGeometryError: invalid => { error = invalid; },
+    onBeginUndoGroup: history.begin, onEndUndoGroup: history.end,
+    onUndo: () => {
+      undoCount++;
+      history.move("undo", snapshot())?.elements.forEach((item, index) => Object.assign(elements[index], item));
+    },
+    removeElement: () => { deletes++; },
+    updateElement: editing ? (target, patch) => {
+      updates++;
+      history.record(snapshot());
+      const item = elements.find(candidate => candidate.id === target);
+      Object.assign(item, geometry.exports.mergeElement(item, patch));
     } : undefined,
   });
   result.ref.current = canvas;
@@ -67,7 +85,7 @@ function mount(vertices, { open = true, selected = false, limit = 256, editing =
     draw();
   }
   return {
-    pointer, calls, element, selection: () => selection, renderArgs: () => renderArgs,
+    error: () => error, updates: () => updates, pointer, calls, element, selection: () => selection, renderArgs: () => renderArgs,
     undoCount: () => undoCount, deletes: () => deletes,
     key(key, extra = {}) {
       listeners.keydown({ key, preventDefault() { this.defaultPrevented = true; }, ...extra });
@@ -134,4 +152,97 @@ test("an active tool can undo its draft before host undo or deletion", () => {
   assert.deepEqual(intercepted, ["Backspace", "z"]);
   assert.equal(drawing.deletes(), 0);
   assert.equal(drawing.undoCount(), 0);
+});
+
+const authored = [[-2, 0, { y: 3, meta: { tag: "north" } }], [2, 0, { y: 5 }], [0, 2, { label: "C" }]];
+
+test("undeclared fields do not become editable shapes or affect selection", () => {
+  const drawing = mount(authored, { selected: true, editorPath: null,
+    props: { a: { x: 8, z: 1 }, b: { x: 7, z: 1 } } });
+  const before = structuredClone(drawing.element.props);
+  drawing.key("ArrowRight");
+  drawing.key("q");
+  assert.equal(drawing.element.position.x, 0.1);
+  assert.ok(drawing.element.rotation.y > 0);
+  assert.deepEqual(structuredClone(drawing.element.props), before);
+  drawing.click(1, 0.5);
+  assert.deepEqual(drawing.selection(), []);
+});
+
+for (const [type, editorPath] of [["Boundary", "open"], ["Pool", "polygon"], ["Area", "polygon"], ["Wall", "segment"]]) {
+  test(type + " declares a path and keeps attributes through transforms, handles and undo", () => {
+    const source = fs.readFileSync(path.join(__dirname, "../../extensions/structural/ui/src/elements", type + "ElementType.tsx"), "utf8");
+    assert.ok(source.includes('editorPath: "' + editorPath + '"'));
+    const drawing = mount(authored, { selected: true, editorPath,
+      props: { a: { x: -2, z: 0, y: 3, meta: { tag: "north" } }, b: { x: 2, z: 0, y: 5 } } });
+    const point = () => editorPath === "segment" ? drawing.element.props.a : drawing.element.props.vertices[0];
+    const original = structuredClone(drawing.element);
+    drawing.key("ArrowRight");
+    assert.equal(point().x, -1.9);
+    drawing.key("e");
+    assert.ok(point().z < -0.5);
+    assert.equal(point().y, 3);
+    assert.equal(point().meta.tag, "north");
+    drawing.key("z", { ctrlKey: true });
+    drawing.key("z", { ctrlKey: true });
+    assert.deepEqual(structuredClone(drawing.element), original);
+    drawing.pointer("pointerdown", -2, 0);
+    drawing.pointer("pointermove", -3, -1);
+    assert.equal(drawing.updates(), 2);
+    assert.equal(drawing.renderArgs().element === drawing.element, false);
+    drawing.pointer("pointercancel", -3, -1);
+    assert.deepEqual(structuredClone(drawing.element), original);
+    drawing.drag(-2, 0, -3, -1);
+    assert.equal(point().x, -3);
+    assert.equal(point().meta.tag, "north");
+    assert.equal(point().y, 3);
+    drawing.key("z", { ctrlKey: true });
+    assert.deepEqual(structuredClone(drawing.element), original);
+    drawing.drag(-2, 0, 2, 0);
+    assert.equal(drawing.error(), true);
+    assert.deepEqual(structuredClone(drawing.element), original);
+    drawing.key("ArrowUp");
+    assert.equal(drawing.error(), false);
+  });
+}
+
+test("mixed selection previews a translation, cancels and commits as one undo", () => {
+  const other = { id: "second", type: "custom", position: { x: 3, y: 9, z: 3 },
+    rotation: { x: 0, y: 0, z: 0 }, props: { vertices: ["opaque"] } };
+  const drawing = mount(authored, { selected: true, others: [other] });
+  drawing.pointer("pointerdown", -1, 0);
+  drawing.pointer("pointermove", 0, 1);
+  assert.equal(drawing.renderArgs().elements[1].position.x, 4);
+  drawing.key("Escape");
+  drawing.pointer("pointerup", 0, 1);
+  assert.equal(drawing.updates(), 0);
+  drawing.drag(-1, 0, 0, 1);
+  assert.equal(other.position.x, 4);
+  assert.equal(other.position.y, 9);
+  assert.equal(drawing.element.props.vertices[0].x, -1);
+  assert.equal(drawing.element.props.vertices[0].y, 3);
+  drawing.key("z", { ctrlKey: true });
+  assert.equal(other.position.x, 3);
+  assert.equal(drawing.element.props.vertices[0].x, -2);
+  drawing.key("q");
+  assert.equal(drawing.element.props.vertices[0].meta.tag, "north");
+  assert.deepEqual(other.props.vertices, ["opaque"]);
+});
+
+test("bad geometry and failing adapters refuse the entire selection without side effects", () => {
+  const other = { id: "second", type: "custom", position: { x: 3, y: 9, z: 3 },
+    rotation: { x: 0, y: 0, z: 0 }, props: {} };
+  const drawing = mount(authored, { selected: true, others: [other], definition: {
+    translate2D({ element }) { element.props.vertices[0].y = 0; throw Error("invalid"); },
+    rotate2D() { return { position: { x: Infinity } }; },
+  } });
+  drawing.key("ArrowRight");
+  drawing.key("e");
+  assert.equal(drawing.error(), true);
+  assert.equal(drawing.updates(), 0);
+  assert.equal(drawing.element.props.vertices[0].y, 3);
+  const bad = mount([...authored, [1, NaN]], { selected: true });
+  bad.key("ArrowRight");
+  assert.equal(bad.error(), true);
+  assert.equal(bad.updates(), 0);
 });

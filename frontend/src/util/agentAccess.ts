@@ -1,4 +1,4 @@
-import { getToposyncBasePath, resolveToposyncUrl } from "@toposync/plugin-api";
+import { getToposyncBasePath, fetchToposync } from "@toposync/plugin-api";
 
 export type AgentMode = "read" | "operate" | "full";
 type Permissions = { images: boolean; sensitive: boolean; mode?: AgentMode };
@@ -87,7 +87,7 @@ export function validAgentAddress(value: string): boolean {
 }
 
 async function agentResponse(path: string, init: RequestInit): Promise<Response> {
-  const response = await fetch(resolveToposyncUrl(path), { ...init, cache: "no-store", redirect: "error" });
+  const response = await fetchToposync(path, { ...init, cache: "no-store", redirect: "error" });
   const json = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "application/json";
   if (response.ok && json) return response;
   const error = Object.assign(new Error("Agent request failed"), { status: response.status });

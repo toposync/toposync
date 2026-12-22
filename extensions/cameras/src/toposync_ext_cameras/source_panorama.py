@@ -14,7 +14,6 @@ import inspect
 import json
 import math
 import multiprocessing
-import os
 from pathlib import Path
 import re
 import shutil
@@ -26,6 +25,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .panorama_checkpoint import write_checkpoint, writer_for
 from .panorama_reference import PanoramaReferenceCoordinator
 from .panorama_region import region_policy, region_progress, region_resume_error, required_region_captures
 from .settings import camera_source_has_ptz, get_camera_device, get_camera_source
@@ -322,7 +322,7 @@ _ISSUE_MESSAGES = {
     "stop_observation_unconfirmed": "As imagens não permitiram confirmar a parada da câmera.",
     "control_lost": "Não foi possível manter o controle da câmera durante a captura.",
     "capture_write_failed": "Não foi possível salvar uma imagem da captura.",
-    "checkpoint_write_failed": "Não foi possível salvar todo o progresso da captura.",
+    "checkpoint_write_failed": "Não foi possível salvar o progresso. Confira o armazenamento e a posição da câmera antes de iniciar outra captura.",
     "diagnostic_write_failed": "Não foi possível salvar todos os detalhes da verificação.",
     "acquisition_failed": "Não foi possível concluir uma etapa da captura.",
     "pilot_geometry_unconfirmed": "As imagens iniciais não permitiram planejar os próximos movimentos.",
@@ -354,7 +354,7 @@ _ISSUE_MESSAGES = {
     "control_unavailable": "Não foi possível obter o controle da câmera para esta captura.",
     "position_unavailable": "A posição atual da câmera não pôde ser consultada.",
     "absolute_position_unavailable": "A câmera não disponibiliza a posição necessária para este movimento.",
-    "movement_unconfirmed": "O movimento solicitado à câmera não pôde ser confirmado.",
+    "movement_unconfirmed": "Movimento não confirmado. Confira se a câmera parou e verifique a posição antes de iniciar outra captura.",
     "outside_camera_limits": "Um movimento necessário ultrapassaria os limites informados pela câmera.",
     "invalid_velocity": "Não foi possível preparar um movimento válido para esta câmera.",
     "invalid_movement_duration": "Não foi possível preparar a duração de um movimento desta câmera.",
@@ -1250,26 +1250,24 @@ class SourcePanoramaService:
 
     @staticmethod
     def _atomic(path: Path, value: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary = path.with_name(path.name + ".tmp")
-        try:
-            with temporary.open("w", encoding="utf-8") as handle:
-                os.chmod(temporary, 0o600)
-                json.dump(_safe(value), handle, ensure_ascii=False, allow_nan=False)
-                handle.flush()
-                os.fsync(handle.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_checkpoint(path, _safe(value))
 
     def _job_directory(self, job: dict[str, Any]) -> Path:
         return self.root / "jobs" / job["id"]
 
-    def _save(self, job: dict[str, Any]) -> None:
+    def _prepare_save(self, job: dict[str, Any]) -> None:
         if (job.get("_acquisition_policy") or {}).get("version") in {2, 3, 4}:
             job["outcomes"] = self._regional_outcomes(job)
         job["updated_at"] = time.time()
+
+    def _save(self, job: dict[str, Any]) -> None:
+        self._prepare_save(job)
         self._atomic(self._job_directory(job) / "job.json", job)
+
+    async def _save_progress(self, job: dict[str, Any]) -> None:
+        self._prepare_save(job)
+        path = self._job_directory(job) / "job.json"
+        await writer_for(path).commit(job, lambda snapshot: self._atomic(path, snapshot))
 
     @staticmethod
     def _regional_outcomes(job: dict[str, Any]) -> dict[str, str]:
@@ -1385,6 +1383,8 @@ class SourcePanoramaService:
     def _resume_unavailable_code(job: dict[str, Any]) -> str | None:
         if job.get("_preparation") or job.get("operation") == "capture_static":
             return None
+        if (job.get("_checkpoint") or {}).get("motion_blocked") or job.get("_capture_storage_error"):
+            return "resume_unavailable"
         if job.get("operation") == "verify_control":
             return "resume_unavailable"
         if job.get("status") not in _ACTIVE and any(
@@ -1744,6 +1744,8 @@ class SourcePanoramaService:
         return (
             isinstance(checkpoint, dict)
             and not job.get("return_closure")
+            and not checkpoint.get("motion_blocked")
+            and not job.get("_capture_storage_error")
             and isinstance(checkpoint.get("return"), dict)
             and bool(checkpoint["return"])
             and bool(checkpoint.get("initial_path"))
@@ -2548,6 +2550,16 @@ class SourcePanoramaService:
             self.tasks[job["id"]] = asyncio.create_task(self._run(job, request=request if preparation else None))
             return {"job": self._public_job(job)}
 
+    def _check_progress_storage(self, directory: Path) -> None:
+        if self._bytes(directory) > self.max_job_bytes:
+            raise _error("job_storage_exceeded", "A captura atingiu o limite de armazenamento.")
+        if self._bytes(self.root) > self.max_global_bytes:
+            raise _error("panorama_storage_full", "O espaço reservado para panorâmicas está cheio.")
+        if shutil.disk_usage(self.root).free < self.minimum_free_bytes:
+            raise _error(
+                "insufficient_disk_space", "O armazenamento disponível terminou durante a captura."
+            )
+
     async def _progress(
         self, job: dict[str, Any], event: dict[str, Any], *, check_budget: bool = True
     ) -> None:
@@ -2556,14 +2568,8 @@ class SourcePanoramaService:
         telemetry = _public_telemetry(event.get("telemetry"))
         if telemetry is not None:
             job["_telemetry"] = telemetry
-        if check_budget and self._bytes(self._job_directory(job)) > self.max_job_bytes:
-            raise _error("job_storage_exceeded", "A captura atingiu o limite de armazenamento.")
-        if check_budget and self._bytes(self.root) > self.max_global_bytes:
-            raise _error("panorama_storage_full", "O espaço reservado para panorâmicas está cheio.")
-        if check_budget and shutil.disk_usage(self.root).free < self.minimum_free_bytes:
-            raise _error(
-                "insufficient_disk_space", "O armazenamento disponível terminou durante a captura."
-            )
+        if check_budget:
+            await asyncio.to_thread(self._check_progress_storage, self._job_directory(job))
         # An adapter never supplies arbitrary public fields or a stream URL.
         for key in ("captures_accepted", "planned_captures", "estimated_remaining_seconds"):
             value = event.get(key)
@@ -2571,7 +2577,8 @@ class SourcePanoramaService:
                 job[key] = value
         phase = event.get("phase", event.get("stage"))
         if isinstance(phase, str) and re.fullmatch(r"[a-z_]{1,60}", phase):
-            job["phase"] = phase
+            if job["status"] != "stopping":
+                job["phase"] = phase
             if phase == "returning":
                 job["_return_attempted"] = True
         if event.get("status") in _ACTIVE and job["status"] != "stopping":
@@ -2634,7 +2641,7 @@ class SourcePanoramaService:
             if path.suffix.lower() in {".jpg", ".jpeg"} and path.is_file():
                 job["_preview"] = str(path.relative_to(self._job_directory(job)))
                 job["preview_url"] = f"{_JOBS}/{job['id']}/preview"
-        self._save(job)
+        await self._save_progress(job)
 
     @staticmethod
     def _private_path(directory: Path, filename: str) -> Path:
@@ -2701,9 +2708,7 @@ class SourcePanoramaService:
                 )
                 job["_capture_storage_error"] = code
                 if not existing_failure:
-                    # The scanner has a typed error boundary that stops and then
-                    # attempts a bounded return. Cleanup progress must remain
-                    # possible after the first storage failure.
+                    # Stop and cleanup must remain possible after a failed checkpoint.
                     raise PanoramaCaptureError(code) from None
 
         try:
@@ -3318,10 +3323,8 @@ class SourcePanoramaService:
         finally:
             if self.tasks.get(job["id"]) is own_task:
                 job.pop("_recognition_panorama_status", None)
-                self.cancelled.discard(job["id"])
-                self.tasks.pop(job["id"], None)
                 try:
-                    self._save(job)
+                    await self._save_progress(job)
                 except OSError:
                     job.update(
                         status="failed",
@@ -3331,6 +3334,11 @@ class SourcePanoramaService:
                             "message": "Não foi possível salvar o progresso da panorâmica.",
                         },
                     )
+
+                finally:
+                    if self.tasks.get(job["id"]) is own_task:
+                        self.cancelled.discard(job["id"])
+                        self.tasks.pop(job["id"], None)
 
     async def _update_pointer(
         self,
@@ -3641,7 +3649,6 @@ class SourcePanoramaService:
             status="stopping", phase="stopping_recognition" if recognizing else
             "stopping_processing" if processing_only else "stopping"
         )
-        self._save(job)
         if recognizing:
             await self._stop_preset_recognition(job)
             return {"job": self._public_job(job)}
@@ -3655,7 +3662,6 @@ class SourcePanoramaService:
                 status="interrupted",
                 phase="interrupted_processing" if processing_only else "interrupted",
             )
-            self._save(job)
         if adapter is not None:
             try:
                 await asyncio.wait_for(adapter.stop(), timeout=8)
@@ -3666,7 +3672,7 @@ class SourcePanoramaService:
                     in {"control_lost", "camera_configuration_changed"}
                     else "stop_unconfirmed"
                 )
-                self._save(job)
+        await self._save_progress(job)
         return {"job": self._public_job(job)}
 
     async def resume(

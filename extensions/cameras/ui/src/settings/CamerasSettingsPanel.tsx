@@ -748,6 +748,7 @@ function CamerasSettingsPanelContent({
           // Keep the navigation target and focus, but discard old runtime claims.
           setCameraPipelines(previous => previous ? {
             ...previous,
+            ptz_attention_presets: undefined,
             pipelines: previous.pipelines.map(pipeline => ({ ...pipeline, activation_blocked: null, execution: null })),
           } : null);
           if (videoFailure(error) === "permission") setCameraPipelines(null);

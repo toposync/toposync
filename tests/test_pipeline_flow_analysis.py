@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from toposync.runtime.config_store import Pipeline
 from toposync.runtime.pipelines import OperatorRegistry, PipelineGraphCompiler
 from toposync.runtime.pipelines.flow_analysis import analyze_pipeline_flow
@@ -29,6 +31,7 @@ def _registry() -> OperatorRegistry:
     )
     registry.register_operator(
         operator_id="vision.detect",
+        effective_output=lambda config: {"categories": config.get("categories", [])},
         inputs=[{"name": "in", "required": True}],
         outputs=[{"name": "out"}],
         capabilities=["vision", "heavy_compute"],
@@ -79,6 +82,13 @@ def _registry() -> OperatorRegistry:
         state_kind="external_side_effect",
         pressure_behavior="block",
         share_strategy="never",
+    )
+    registry.register_operator(
+        operator_id="test.publish",
+        inputs=[{"name": "in", "required": True}],
+        outputs=[],
+        capabilities=["side_effect"],
+        pressure_behavior="block",
     )
     return registry
 
@@ -345,13 +355,14 @@ def test_flow_analysis_accepts_intentional_artifact_fanout() -> None:
     assert "artifact_fanout" not in _codes(alerts)
 
 
-def test_flow_analysis_warns_about_lossy_edge_before_blocking_side_effect() -> None:
+@pytest.mark.parametrize("operator", ["test.notify", "test.publish"])
+def test_flow_analysis_warns_about_lossy_edge_before_blocking_side_effect(operator) -> None:
     registry, compiled = _compile(
         {
             "schema_version": 1,
             "nodes": [
                 {"id": "source", "operator": "test.data_source"},
-                {"id": "notify", "operator": "test.notify"},
+                {"id": "notify", "operator": operator},
             ],
             "edges": [
                 _edge(

@@ -13,7 +13,6 @@ DEFAULT_EMBED_PATH = "/"
 DEFAULT_EMBED_HEIGHT = "720px"
 
 DATA_CLIENT = "client"
-DATA_MANIFEST = "manifest"
 DATA_MANIFEST_CACHE = "manifest_cache"
 DATA_VISUAL_STATE_COORDINATOR = "visual_state_coordinator"
 DATA_AUTH_STATUS = "auth_status"

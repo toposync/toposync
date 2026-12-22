@@ -14,6 +14,7 @@ test('camera snapshot preserves explicit source, ingress and abort signal', asyn
   const blob = new Blob(['image']);
   const context = { URLSearchParams, resolveToposyncUrl: url => '/ingress/test' + url,
     fetch: async (url, options) => { requests.push({ url, options }); return { ok: true, headers: new Headers(), blob: async () => blob }; } };
+  context.fetchToposync = (url, init) => context.fetch(context.resolveToposyncUrl(url), init);
   vm.createContext(context); vm.runInContext(code, context);
   assert.equal(await context.fetchCameraSnapshot('front/door', controller.signal, 'water & pets'), blob);
   assert.equal(requests[0].url, '/ingress/test/api/cameras/cameras/front%2Fdoor/snapshot?source_id=water+%26+pets');
@@ -28,6 +29,7 @@ test('snapshot capture evidence rejects missing or malformed generation without 
   const blob = new Blob(['image']);
   const context = { URLSearchParams, resolveToposyncUrl: url => url,
     fetch: async () => ({ ok: true, headers, blob: async () => blob }) };
+  context.fetchToposync = (url, init) => context.fetch(context.resolveToposyncUrl(url), init);
   vm.createContext(context); vm.runInContext(code, context);
   for (const [instance, generation, valid] of [
     ['decoder', '0', true], ['decoder', '12', true], ['', '1', false],

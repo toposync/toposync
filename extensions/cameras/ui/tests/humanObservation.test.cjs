@@ -21,7 +21,7 @@ function loadModules(options = {}) {
       fetch: options.fetch ?? (async () => ({ ok: true, json: async () => ({ composition_id: "map-1", map_revision: "revision-a", elements: [] }) })),
       setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, due: (clock.monotonic ?? clock.now) + delay }); return id; },
       clearTimeout: (id) => timers.delete(id),
-      require: (specifier) => specifier === "@toposync/plugin-api" ? { resolveToposyncUrl: (url) => `/ingress/test${url}` }
+      require: (specifier) => specifier === "@toposync/plugin-api" ? { fetchToposync: (url, init) => context.fetch(`/ingress/test${url}`, init), resolveToposyncUrl: (url) => `/ingress/test${url}` }
         : specifier === "react" ? options.React ?? React
         : specifier.endsWith(".css") ? {} : specifier.startsWith("./") ? load(specifier.slice(2)) : require(specifier) };
     vm.runInNewContext(ts.transpileModule(source, { compilerOptions: {

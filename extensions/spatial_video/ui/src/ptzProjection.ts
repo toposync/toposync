@@ -570,13 +570,10 @@ export function resolveActiveProjectionPose(args: {
   }
 
   const usableSets = args.sets.filter((set) => completeBaseControlPoints(set).length >= 4);
+  const matched = selectBestMatchedSet(usableSets, status, args.previousSetId);
+  if (matched) return { set: matched, status: "matched", moving };
   if (usableSets.length === 1) {
     return { set: usableSets[0], status: "single_reference", moving };
-  }
-
-  const matched = selectBestMatchedSet(usableSets, status, args.previousSetId);
-  if (matched) {
-    return { set: matched, status: "matched", moving };
   }
 
   const synthetic = interpolateControlPointSet({

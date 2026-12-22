@@ -123,13 +123,15 @@ export function ActivityView({ notification, expectPhoto, sources }: {
     {identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""}
       observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} expectPhoto={expectPhoto}
       evidence={occurrence.evidence} sources={sources} />}
-    {occurrence.coverage.gaps && <p>{t("activity.gap")}</p>}
+    {occurrence.coverage.samples_truncated
+      ? <p role="status">{t("activity.sampleLimit")}</p>
+      : occurrence.coverage.gaps && <p>{t("activity.gap")}</p>}
     {!occurrence.enrichment_allowed && <p>{t("activity.revoked")}</p>}
     <details open={participants.length > 1 || undefined}><summary>{t("activity.moreDetails")}</summary>
     <p className="muted">{t("activity.coverage")}</p>
     <div className="notificationDetailsGrid">
-      <div className="notificationDetailField">{occurrence.duration_seconds === null ? t(occurrence.duration_status === "interrupted" ? "activity.duration_interrupted" : "activity.incomparable")
-        : occurrence.duration_seconds === 0 ? t("activity.singleObservation") : t("activity.duration", { seconds: seconds(occurrence.duration_seconds) })}</div>
+      {occurrence.duration_status !== "partial" && <div className="notificationDetailField">{occurrence.duration_seconds === null ? t(occurrence.duration_status === "interrupted" ? "activity.duration_interrupted" : "activity.incomparable")
+        : occurrence.duration_seconds === 0 ? t("activity.singleObservation") : t("activity.duration", { seconds: seconds(occurrence.duration_seconds) })}</div>}
       <div className="notificationDetailField">{t("activity.expires", { date: date(occurrence.expires_at) })}</div>
       <div className="notificationDetailField">{t("activity.revision", { number: number(occurrence.revision) })}</div>
     </div>

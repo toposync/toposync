@@ -4,8 +4,8 @@ import type { CompositionElement, CompositionElementPatch, HostI18n, ToposyncHos
 
 import { domainFromEntityId, isToggleDomain } from "../domain";
 import { readHomeAssistantItemRefs, readRecord, readString } from "../parsing";
-import { fetchHomeAssistantRegistry, fetchHomeAssistantStates } from "../api/homeAssistantApi";
-import { getHomeAssistantLiveState, subscribeToHomeAssistantLive, watchHomeAssistantLiveStates } from "../liveStates";
+import { fetchHomeAssistantRegistry } from "../api/homeAssistantApi";
+import { applyHomeAssistantAction, useHomeAssistantLiveStates } from "../liveStates";
 import type { HomeAssistantRegistryResponse } from "../types";
 
 type HomeAssistantActionProps = {
@@ -18,7 +18,6 @@ type HomeAssistantActionProps = {
 
 export function HomeAssistantAction({
   element,
-  update,
   close,
   api,
   i18n,
@@ -27,12 +26,7 @@ export function HomeAssistantAction({
   const props = readRecord(element.props);
   const serverId = readString(props.server_id).trim();
   const items = useMemo(() => readHomeAssistantItemRefs(props.items), [props.items]);
-  const configuredPrimaryEntityId = readString(props.primary_entity_id).trim();
-  const primaryEntityId =
-    configuredPrimaryEntityId || (items.length === 1 && items[0].kind === "entity" ? items[0].id : "");
-
   const [registry, setRegistry] = useState<HomeAssistantRegistryResponse | null>(null);
-  const [states, setStates] = useState<Record<string, any>>({});
   const [busyEntityId, setBusyEntityId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -67,58 +61,19 @@ export function HomeAssistantAction({
     };
   }, [items, serverId]);
 
-  useEffect(() => {
-    if (!serverId) return;
-    let cancelled = false;
-    setErrorMessage(null);
-    fetchHomeAssistantStates(serverId, selectedEntityIds)
-      .then((data) => {
-        if (!cancelled) setStates(data);
-      })
-      .catch((e) => {
-        if (!cancelled) setErrorMessage(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [serverId, selectedEntityIds.join("|")]);
-
-  useEffect(() => {
-    if (!serverId || selectedEntityIds.length === 0) return;
-    const unwatch = watchHomeAssistantLiveStates(serverId, selectedEntityIds);
-    const unsubscribe = subscribeToHomeAssistantLive(serverId, () => {
-      setStates((prev) => {
-        const next = { ...prev };
-        for (const entityId of selectedEntityIds) {
-          const live = getHomeAssistantLiveState(serverId, entityId);
-          if (live?.state) next[entityId] = { ...(next[entityId] ?? {}), entity_id: entityId, state: live.state, attributes: live.attributes };
-        }
-        return next;
-      });
-    });
-    return () => {
-      unwatch();
-      unsubscribe();
-    };
-  }, [serverId, selectedEntityIds.join("|")]);
+  const states = useHomeAssistantLiveStates(serverId, selectedEntityIds);
 
   async function toggle(entityId: string) {
     if (!serverId) return;
     setBusyEntityId(entityId);
     setErrorMessage(null);
     try {
+      const started = performance.now();
       const res = await api.emitEvent("home_assistant.primary_action_requested", {
         server_id: serverId,
         entity_id: entityId,
       });
-      const state = (res as any)?.result?.state;
-      if (typeof state === "string") {
-        setStates((prev) => ({
-          ...prev,
-          [entityId]: { ...(prev[entityId] ?? {}), entity_id: entityId, state },
-        }));
-        if (entityId === primaryEntityId) update({ props: { primary_state: state } });
-      }
+      applyHomeAssistantAction(serverId, entityId, res, started);
     } catch (e) {
       setErrorMessage(e instanceof Error ? e.message : String(e));
     } finally {
@@ -131,15 +86,22 @@ export function HomeAssistantAction({
       const st = states[entityId] ?? null;
       const state = typeof st?.state === "string" ? st.state : null;
       const domain = domainFromEntityId(entityId);
-      const canToggle = isToggleDomain(domain);
+      const meta = st?.toposync;
+      const canToggle = isToggleDomain(domain) && meta?.status === "current";
+      const display = meta?.status === "current"
+        ? (state === "on" || state === "off" ? t("ext.home_assistant.action." + state) : state)
+        : meta?.status === "removed" ? t("ext.home_assistant.action.removed")
+        : meta?.last_known_state && meta.age_ms != null
+          ? t("ext.home_assistant.action.historical", { seconds: Math.floor(meta.age_ms / 1000), value: meta.last_known_state })
+          : t("ext.home_assistant.action.unavailable");
       const label =
         readString(st?.attributes?.friendly_name).trim() ||
         items.find((i) => i.kind === "entity" && i.id === entityId)?.name ||
         entityId;
 
-      return { entityId, label, state, canToggle };
+      return { entityId, label, state: display, canToggle };
     });
-  }, [items, selectedEntityIds, states]);
+  }, [items, selectedEntityIds, states, t]);
 
   return (
     <div>
@@ -162,7 +124,7 @@ export function HomeAssistantAction({
                   <div className="cardTitle" style={{ marginBottom: 2 }}>
                     {row.label}
                   </div>
-                  <div className="cardMeta" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  <div className="cardMeta" role="status" style={{ overflowWrap: "anywhere", minHeight: "3lh" }}>
                     {row.entityId}
                     {row.state ? ` • ${row.state}` : ""}
                   </div>
@@ -170,7 +132,7 @@ export function HomeAssistantAction({
                 <button
                   className="iconButton iconButtonPrimary"
                   type="button"
-                  disabled={!row.canToggle || busyEntityId === row.entityId}
+                  disabled={!row.canToggle || busyEntityId !== null}
                   aria-label={t("ext.home_assistant.action.toggle")}
                   onClick={() => toggle(row.entityId)}
                 >
@@ -188,7 +150,7 @@ export function HomeAssistantAction({
       {errorMessage ? (
         <>
           <div className="sectionDivider" />
-          <div className="cardBody" style={{ color: "rgba(252,165,165,0.92)" }}>
+          <div role="alert" className="cardBody" style={{ color: "rgba(252,165,165,0.92)" }}>
             {errorMessage}
           </div>
         </>

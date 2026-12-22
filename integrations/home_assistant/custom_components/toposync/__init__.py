@@ -3,7 +3,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ToposyncApiError, ToposyncClient
@@ -14,7 +14,6 @@ from .const import (
     DATA_AUTH_STATUS,
     DATA_CLIENT,
     DATA_FRONTEND_REGISTERED,
-    DATA_MANIFEST,
     DATA_MANIFEST_CACHE,
     DATA_VISUAL_STATE_COORDINATOR,
     DATA_PUBLIC_URL,
@@ -37,19 +36,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         auth_status = await client.get_auth_status()
     except ToposyncApiError as error:
+        if error.status in {401, 403}:
+            raise ConfigEntryAuthFailed("Toposync authentication failed") from error
         if error.status is None or error.status in {408, 429} or 500 <= error.status < 600:
             raise ConfigEntryNotReady("Toposync is temporarily unavailable") from error
         raise
-    try:
-        manifest = await client.get_cameras_manifest()
-    except ToposyncApiError:
-        manifest = {"cameras": []}
+    if auth_status.get("authenticated") is not True:
+        raise ConfigEntryAuthFailed("Toposync authentication failed")
+    manifest_cache = ToposyncManifestCache(client)
+    await manifest_cache.refresh()
     visual_states = ToposyncVisualStateCoordinator(hass, entry, client)
     await visual_states.async_refresh()
     domain_data[entry.entry_id] = {
         DATA_CLIENT: client,
-        DATA_MANIFEST: manifest,
-        DATA_MANIFEST_CACHE: ToposyncManifestCache(client, manifest=manifest),
+        DATA_MANIFEST_CACHE: manifest_cache,
         DATA_VISUAL_STATE_COORDINATOR: visual_states,
         DATA_AUTH_STATUS: auth_status,
         DATA_PUBLIC_URL: str(
@@ -67,7 +67,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         domain_data = hass.data.get(DOMAIN, {})
-        if coordinator := domain_data.get(entry.entry_id, {}).get(DATA_VISUAL_STATE_COORDINATOR):
+        data = domain_data.get(entry.entry_id, {})
+        if manifest_cache := data.get(DATA_MANIFEST_CACHE):
+            await manifest_cache.async_shutdown()
+        if coordinator := data.get(DATA_VISUAL_STATE_COORDINATOR):
             await coordinator.async_shutdown()
         domain_data.pop(entry.entry_id, None)
         remaining_entries = [

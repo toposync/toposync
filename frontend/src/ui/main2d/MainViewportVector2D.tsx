@@ -1,3 +1,4 @@
+import { effectTargetsFor } from "./effectTargets";
 import { useViewportWheel } from "../../../shared/main2d/useViewportWheel";
 import { LivePositionMarkers } from "../automatic/LivePositions";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -5,7 +6,6 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type {
   CompositionElement,
   ElementType,
-  Main2DEffectTarget,
   Main2DMarker,
   Notification,
   NotificationRenderer,
@@ -215,22 +215,7 @@ export function MainViewportVector2D({
     [markersStage, t, transform],
   );
 
-  const effectTargets = useMemo<Main2DEffectTarget[]>(() => {
-    const out: Main2DEffectTarget[] = [];
-    for (const element of elements) {
-      const def = elementTypesById[element.type];
-      if (!def?.getMain2DEffectTargets) continue;
-      try {
-        for (const target of def.getMain2DEffectTargets({ element, elements })) {
-          if (!target?.id || !target.element) continue;
-          out.push(target);
-        }
-      } catch (err) {
-        console.warn(`[vector2d:getMain2DEffectTargets:${element.type}]`, err);
-      }
-    }
-    return out;
-  }, [elementTypesById, elements, stateVersion]);
+  const effectTargets = useMemo(() => effectTargetsFor(elements, elementTypesById), [elementTypesById, elements, stateVersion]);
 
   const effectCacheKey = useMemo(() => effectTargets.length
     ? describeEffects({ elements, elementTypesById, bounds, targets: effectTargets }).signatureInput

@@ -1,4 +1,4 @@
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync } from "@toposync/plugin-api";
 import type { CompositionElement } from "@toposync/plugin-api";
 import type { HumanObservation } from "./humanObservation";
 
@@ -69,7 +69,7 @@ export function createHumanObservationMapGate(
     }, MAP_LEASE_MS);
     try {
       const tag = validatedResponse?.key === requestedKey ? validatedResponse.tag : null;
-      const response = await fetch(resolveToposyncUrl(`/api/cameras/compositions/${encodeURIComponent(compositionId)}/observation-revision`),
+      const response = await fetchToposync(`/api/cameras/compositions/${encodeURIComponent(compositionId)}/observation-revision`,
         { cache: "no-store", credentials: "same-origin", signal: requestController.signal,
           headers: tag ? { "If-None-Match": tag } : undefined });
       const responseTag = response.headers?.get("ETag");

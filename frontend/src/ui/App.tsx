@@ -1,3 +1,4 @@
+import { mergeElement } from "./compositionGeometry";
 import { CompositionHistory } from "./compositionHistory";
 import { Icon } from "./Icon";
 import { CompositionSession, FirstSpaceConflict } from "./compositionSession";
@@ -20,7 +21,7 @@ import type {
   WallHeightPreset,
 } from "@toposync/plugin-api";
 import { AccountNotice } from "./firstSteps";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync, resolveToposyncUrl } from "@toposync/plugin-api";
 
 import {
   deleteAccessUser,
@@ -305,16 +306,6 @@ function loadSavedRenderMode(): string {
 function newId(): string {
   const cryptoAny = crypto as unknown as { randomUUID?: () => string };
   return cryptoAny.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function mergeElement(el: CompositionElement, patch: CompositionElementPatch): CompositionElement {
-  return {
-    ...el,
-    ...patch,
-    position: { ...el.position, ...patch.position },
-    rotation: { ...el.rotation, ...patch.rotation },
-    props: { ...el.props, ...patch.props },
-  };
 }
 
 type AppProps = {
@@ -680,7 +671,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       api: {
         emitEvent,
         getDevice,
-        fetch: (input, init) => fetch(resolveToposyncUrl(input), init),
+        fetch: (input, init) => fetchToposync(input, init),
         resolveUrl: resolveToposyncUrl,
       },
       i18n,

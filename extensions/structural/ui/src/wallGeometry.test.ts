@@ -37,6 +37,9 @@ import {
   buildWallFootprints,
   buildWallIntervalFootprint,
   editorWallGeometry,
+  getWallFootprint,
+  buildWallTopology,
+  findNearestWallNode,
   snapVerticesToTopology,
   snapAreaVerticesToWallNodes,
 } from "./wallGeometry";
@@ -647,4 +650,51 @@ test("editor areas and walls share one draw but never reuse joins after moving a
   assert.deepEqual(next.footprints, buildWallFootprints(walls));
   assert.deepEqual(snapVerticesToTopology(next.topology, points), points);
   assert.notEqual(editorWallGeometry(viewport, []), first);
+});
+
+test("individual queries, snapping and drawing reuse one topology per scene revision", () => {
+  const geometry = require("./geometry");
+  const original = geometry.distanceBetweenPoints;
+  for (const size of [25, 50, 100]) {
+    const walls = Array.from({ length: size }, (_, i) =>
+      wall(String(i), { x: i, z: 0 }, { x: i, z: 3 }));
+    const reference = buildWallFootprints(walls.slice());
+    let distances = 0;
+    geometry.distanceBetweenPoints = (a: PlanePoint, b: PlanePoint) => {
+      distances++;
+      return original(a, b);
+    };
+    try {
+      const start = performance.now();
+      const actual = walls.map(item => getWallFootprint(item, walls));
+      const queryMillis = performance.now() - start;
+      assert.deepEqual(actual, Array.from(reference.values()));
+      assert.equal(distances, size + 2 * size * (size - 1));
+      const beforeDraw = distances;
+      const drawStart = performance.now();
+      const viewport = createFakeViewport();
+      for (const item of walls) editorWallGeometry(viewport, walls).footprints.get(item.id);
+      const lookupMillis = performance.now() - drawStart;
+      assert.equal(buildWallTopology(walls), editorWallGeometry(viewport, walls).topology);
+      assert.equal(distances, beforeDraw);
+      assert.ok(findNearestWallNode(walls, { x: 0, z: 0 }));
+      assert.equal(distances, beforeDraw + size * 2);
+      console.log({ size, topologyDistances: beforeDraw, queryMillis, lookupMillis });
+    } finally {
+      geometry.distanceBetweenPoints = original;
+    }
+  }
+});
+
+test("preview, removed neighbour and undo keep independent mitres", () => {
+  const fixed = wall("a", { x: 0, z: 0 }, { x: 3, z: 0 });
+  const neighbour = wall("b", { x: 3, z: 0 }, { x: 3, z: 2 });
+  const confirmed = [fixed, neighbour];
+  const corner = getWallFootprint(fixed, confirmed);
+  const preview = wall("b", { x: 4, z: 0 }, { x: 4, z: 2 });
+  assert.deepEqual(getWallFootprint(preview, confirmed), buildWallFootprints([fixed, preview]).get("b"));
+  const solo = getWallFootprint(fixed, [fixed]);
+  assert.notDeepEqual(solo, corner);
+  assert.deepEqual(getWallFootprint(fixed, [fixed, preview]), solo);
+  assert.equal(getWallFootprint(fixed, confirmed), corner);
 });

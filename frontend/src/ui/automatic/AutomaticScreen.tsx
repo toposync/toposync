@@ -5,7 +5,8 @@ import { isDesktop, readPreferences, type Preferences } from "../../util/desktop
 import { i18n } from "../../util/i18n";
 import { compositionDisplayName } from "../../util/compositionName";
 import {
-  automaticDraft, canStartActivity, configureActivity, confirmedSource, effectivePhotoHours,
+  automaticDraft, canStartActivity, categoryReview, changeObservation, configureActivity, confirmedSource,
+  editableObservation, effectiveCondition, effectivePhotoHours,
   isObserving, localizedDraft, matchingNotice, otherActivitiesResuming, placeLabel, replaceAutomaticIntent,
   replaceAutomaticResources, sameAutomaticTarget, sourceInScope,
 } from "../../util/automatic";
@@ -36,6 +37,11 @@ type Editor = {
   camera?: ConfirmedCamera;
   photosChosen?: boolean;
 };
+function observationEditor(snapshot: AutomaticSnapshot, intent: AutomaticIntent, named: boolean, camera?: ConfirmedCamera): Editor {
+  const capability = snapshot.catalog.find(item => item.kind === "observation" && item.id === intent.capability);
+  return { intent: editableObservation(snapshot.configuration, intent, capability), configuration: snapshot.configuration, named, camera };
+}
+
 type Review = { configuration: AutomaticConfiguration; preview: AutomaticPreview; intentId?: string; managedOnly: boolean };
 
 function failureMessage(reason: unknown, fallback: AutomaticMessage): AutomaticMessage {
@@ -140,7 +146,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
           const found = entry.camera && place && matchingNotice(next, place, entry.camera);
           if (!intent || found || !entry.camera) clearShortcut();
           if (found) setExisting(found.id);
-          else if (intent) setEditing({ intent, configuration: next.configuration, named: false, camera: entry.camera });
+          else if (intent) setEditing(observationEditor(next, intent, false, entry.camera));
           else setError(entry.camera ? "cameraChanged" : "shortcutUnavailable");
         }
         timer = setTimeout(load, 3000);
@@ -255,6 +261,12 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
   const target = editing ? targets.find(item => sameAutomaticTarget(editing.intent.scope, item)) : undefined;
   const capability = observations.find(item => item.id === editing?.intent.capability);
   const draft = editing && localizedDraft(editing.intent, editing.named, target, capability, locale);
+  const categories = draft && categoryReview(draft, capability);
+  const invalidObservation = !!draft && (!capability?.available || !capability.scopes?.includes(draft.scope.kind)
+    || categories?.invalid);
+  const categoryLabel = (value: string) => title(observations.flatMap(item => item.fields || [])
+    .filter(field => field.name === "categories").flatMap(field => field.choices || [])
+    .find(choice => choice.value === value)?.title, value);
   // A language change only updates an untouched suggestion. The reviewed scope and consent stay intact.
   const review = pendingReview && draft && pendingReview.intentId === draft.id ? {
     ...pendingReview,
@@ -265,6 +277,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
   const guided = editing?.camera;
   const invalidCamera = guided && (target?.id !== entry.target || !confirmedSource(selectedSources, guided));
   const locked = Boolean(unconfirmed) || busy || checkingProviders;
+  const reviewBlocked = locked || invalidCamera || invalidObservation || invalidPanels.length > 0 || (!!guided && !editing.photosChosen);
   const missingProviders = snapshot.provider_errors?.length > 0;
   const providerReasons = new Set(snapshot.provider_errors?.map(id => snapshot.provider_error_reasons?.[id]));
   const update = (values: Partial<AutomaticIntent>) => {
@@ -275,14 +288,13 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
     const intent = automaticDraft(snapshot, locale, placeId);
     if (!intent) { setError("unavailableChoice"); return; }
     setError(null); setReview(null); setChoosing(false);
-    setEditing({ configuration, named: false, intent });
+    setEditing(observationEditor(snapshot, intent, false));
   };
   const choosePlace = (place: AutomaticTarget) => {
-    const next = capability?.scopes?.includes(place.scope.kind) ? capability : observations.find(item => item.available && item.scopes?.includes(place.scope.kind));
+    const next = capability?.available && capability.scopes?.includes(place.scope.kind) ? capability : observations.find(item => item.available && item.scopes?.includes(place.scope.kind));
     if (!next) { setError("unavailableChoice"); return; }
     setError(null);
-    update({ scope: structuredClone(place.scope), condition: { ...draft!.condition, association: null, native_observation: null },
-      capability: next.id, consents: [] });
+    if (draft) update(changeObservation(draft, next, place));
   };
   const renderFields = (fields: AutomaticField[] = [], values: Record<string, any>, change: (next: Record<string, any>) => void) => fields.map(field => {
     const value = values[field.name] ?? field.default;
@@ -298,13 +310,13 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
       processingServerId: "local", cameraId: draft.scope.camera_ids[0], purpose: "automatic",
       observationCapability: draft.capability,
       sources: selectedSources,
-      observationCategories: draft.condition.categories || capability?.fields?.find(field => field.name === "categories")?.default || ["person"],
+      observationCategories: categories?.selected ?? [],
       onValidityChange: valid => setInvalidPanels(previous => previous.includes(operator) === !valid ? previous : valid ? previous.filter(item => item !== operator) : [...previous, operator]),
       config, showAdvanced: true, updateConfig: patch => change({ ...config, ...patch }), replaceConfig: change });
   };
   const observationSummary = (intent: AutomaticIntent) => {
     const observation = observations.find(item => item.id === intent.capability);
-    const condition = { ...configuration.defaults[intent.capability], ...intent.condition, ...intent.customizations };
+    const condition = effectiveCondition(configuration, intent);
     return <><dl>{[
       ...(observation?.fields || []).map(field => ({ field, values: condition })),
       ...(observation?.resource_fields || []).map(field => ({ field, values: condition.resource_parameters || {} })),
@@ -366,8 +378,8 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
     const eligible = desktop?.enabled && (desktop.minimum_priority === "low"
       || parameters.notice_priority === "high"
       || (desktop.minimum_priority === "medium" && parameters.notice_priority !== "low"));
-    const categories = intent.customizations.categories ?? intent.condition.categories
-      ?? configuration.defaults[intent.capability]?.categories ?? ["person"];
+    const categories = effectiveCondition(configuration, intent).categories
+      ?? observation?.fields?.find(field => field.name === "categories")?.default;
     const person = intent.capability === "vision.presence" && Array.isArray(categories)
       && categories.length === 1 && categories[0] === "person";
     return <div className="automaticSummary">
@@ -408,7 +420,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
   const reviewedRules = review && (review.managedOnly || !configuration.enabled)
     ? review.preview.managed?.filter(rule => rule.show_in_review !== false) || [] : [];
   const reviewedIds = [...affected, ...reviewedRules.map(rule => rule.id)];
-  const canBegin = !!review && !invalidCamera
+  const canBegin = !!review && !invalidCamera && !invalidObservation
     && (reviewed.length > 0 || (!review.intentId && reviewedRules.some(rule => rule.eligible)))
     && reviewed.every(intent => canStartActivity(review.preview.activities[intent.id]))
     && (!guided || confirmedSource(review.preview.activities[review.intentId!]?.sources || [], guided));
@@ -442,6 +454,8 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
       </>}
     </div>}
     {invalidCamera && <p role="alert">{t("cameraChanged")}</p>}
+    {invalidObservation && !review && (guided || !categories?.invalid) &&
+      <p role="alert">{t(categories?.invalid ? "checkCategory" : "unavailableChoice")}</p>}
     {choosing && <div className="formSection">
       <h3 tabIndex={-1} ref={heading}>{t("add")}</h3>
       {selectPlace(place => begin(place.id))}
@@ -449,7 +463,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
     </div>}
     {editing && draft && !review && <form aria-labelledby={formId} aria-busy={busy} onSubmit={event => {
       event.preventDefault();
-      if (locked || invalidCamera || invalidPanels.length || (guided && !editing.photosChosen)) return;
+      if (reviewBlocked) return;
       void prepare(configureActivity(editing.configuration, draft, true), draft.id);
     }} className="formGrid">
       <h3 ref={heading} id={formId} tabIndex={-1}>{guided && target ? t("guidedTitle", { place: placeLabel(target) }) : t("edit")}</h3>
@@ -505,8 +519,20 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
           </details>)}
       </fieldset>
       <fieldset disabled={locked} className="formSection"><legend>{t("what")}</legend>
-        <label className="field"><span>{t("what")}</span><select className="input" value={draft.capability} onChange={event => update({ capability: event.target.value, condition: { ...draft.condition, resource_parameters: {} }, customizations: {}, consents: [] })}>{!capability && <option value={draft.capability} disabled>{draft.capability} · {t("unavailable")}</option>}{observations.filter(item => item.id === draft.capability || item.scopes?.includes(draft.scope.kind)).map(item => <option key={item.id} value={item.id} disabled={!item.available}>{title(item.title, item.id)}{!item.available ? ` · ${t("unavailable")}` : ""}</option>)}</select></label>
-        {renderFields(capability?.fields, draft.condition, condition => update({ condition }))}
+        <label className="field"><span>{t("what")}</span><select className="input" value={draft.capability} onChange={event => {
+          const next = observations.find(item => item.id === event.target.value);
+          if (next) update(changeObservation(draft, next));
+        }}>{!capability && <option value={draft.capability} disabled>{draft.capability} · {t("unavailable")}</option>}{observations.filter(item => item.id === draft.capability || item.scopes?.includes(draft.scope.kind)).map(item => <option key={item.id} value={item.id} disabled={!item.available}>{title(item.title, item.id)}{!item.available ? ` · ${t("unavailable")}` : ""}</option>)}</select></label>
+        {renderFields(capability?.fields, draft.condition, condition => update({
+          condition, ...(condition.categories !== draft.condition.categories ? { consents: [] } : {}),
+        }))}
+        {categories?.invalid && <div role="alert" className="automaticIssue">
+          <p>{t(categories.incompatible.length ? "incompatibleCategories" : "checkCategory")}</p>
+          {categories.incompatible.map(value => <button key={value} type="button" className="chipButton"
+            onClick={() => update({ condition: { ...draft.condition, categories: categories.selected.filter(item => item !== value) }, consents: [] })}>
+            {t("removeCategory", { category: categoryLabel(value) })}
+          </button>)}
+        </div>}
         {(!!capability?.resource_fields?.length || capability?.resource_operator) && <details open><summary>{t("refinements")}</summary><p>{title(capability.resource_hint, "")}</p>{capability.resource_operator ? renderOperator(capability.resource_operator, draft.condition.resource_parameters || {}, resource_parameters => update(replaceAutomaticResources(draft, capability, resource_parameters))) : renderFields(capability.resource_fields, draft.condition.resource_parameters || {}, resource_parameters => update(replaceAutomaticResources(draft, capability, resource_parameters)))}</details>}
         {Object.keys(draft.customizations).length > 0 && <p>{t("customizations")}: {Object.keys(draft.customizations).join(", ")}</p>}
       </fieldset>
@@ -542,7 +568,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
         }} />
       </label>
       <div className="formActions">
-        <button className="primaryButton" type="submit" disabled={locked || invalidPanels.length > 0 || invalidCamera || (!!guided && !editing.photosChosen)}>
+        <button className="primaryButton" type="submit" disabled={reviewBlocked}>
           {busy ? t("busy") : t("review")}
         </button>
         <button className="chipButton" type="button" disabled={locked} onClick={() => { clearShortcut(); setEditing(null); setError(null); }}>{t("cancel")}</button>
@@ -587,6 +613,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
           aria-describedby={formId + "-resuming"} onChange={event => setResumeConfirmed(event.target.checked)} />
           {t(resuming.length === 1 ? "allowResumeOne" : "allowResume")}</label>
       </div>}
+      {invalidObservation && <p role="alert">{t(categories?.invalid ? "checkCategory" : "unavailableChoice")}</p>}
       {reviewStale && <p role="alert">{t("conflict")}</p>}
       {editing && <p>{t("laterHint")}</p>}
       <div className="formActions">
@@ -595,7 +622,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
             onClick={() => void commit(review.configuration, reviewedPreparations(reviewedIds), affected)}>
             {t(review.managedOnly ? "confirm" : review.intentId ? "startActivity" : "enable")}
           </button>}
-        {editing && draft && <button className="chipButton" disabled={locked || reviewStale} onClick={() =>
+        {editing && draft && <button className="chipButton" disabled={locked || reviewStale || invalidObservation} onClick={() =>
           void commit(configureActivity(editing.configuration, draft, false), reviewedPreparations([draft.id]))}>
           {t("saveLater")}
         </button>}
@@ -666,7 +693,7 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
               observing={error !== "loadError" && isObserving(activity, snapshot.captured_at)} place={place ? placeLabel(place) : intent.name} />}
           <div className="formActions">
             <button className="chipButton" disabled={locked}
-              onClick={() => setEditing({ intent: structuredClone(intent), configuration, named: true })}>{t("edit")}</button>
+              onClick={() => setEditing(observationEditor(snapshot, intent, true))}>{t("edit")}</button>
             {intent.requested && configuration.enabled
               ? <button className="chipButton" disabled={locked}
                   onClick={() => void commit(replaceAutomaticIntent(configuration, { ...intent, requested: false }))}>
@@ -674,8 +701,12 @@ export function AutomaticScreen({ onOpenPanel, onOpenFlows, onOpenProcessingServ
                 </button>
               : <button className="chipButton" disabled={locked}
                   onClick={() => {
-                    setEditing({ intent: structuredClone(intent), configuration, named: true });
-                    void prepare(configureActivity(configuration, intent, true), intent.id);
+                    const editor = observationEditor(snapshot, intent, true);
+                    setEditing(editor);
+                    if (observation?.available && observation.scopes?.includes(intent.scope.kind)
+                      && !categoryReview(editor.intent, observation).invalid) {
+                      void prepare(configureActivity(configuration, editor.intent, true), intent.id);
+                    }
                   }}>{t("resumeActivity")}</button>}
           </div>
           <p>{t("pauseResult")}</p>

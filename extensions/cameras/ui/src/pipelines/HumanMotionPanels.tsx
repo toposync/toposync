@@ -1,30 +1,9 @@
-import React, { useId } from "react";
-import type { CameraContextsResponse } from "../../../../../util/api";
-import { i18n } from "../../../../../util/i18n";
-import { PipelinesNumberInput } from "../PipelinesNumberInput";
-import "./HumanMotionPanels.css";
+import React from "react";
+import { NumberField, prefix } from "../../../../../frontend/packages/pipeline-ui/HumanMotionField";
+import { useManualPanel } from "../../../../../frontend/packages/pipeline-ui/ManualPanel";
 
-type Update = (updater: (config: Record<string, unknown>) => Record<string, unknown>) => void;
-type Props = { config: Record<string, unknown>; onUpdateConfig: Update; showAdvanced: boolean };
-const prefix = "core.ui.pipelines.panels.human_motion.";
-
-function NumberField({ label, value, minimum, maximum, step = .05, onChange }: {
-  label: string; value: number; minimum: number; maximum: number; step?: number; onChange: (value: number) => void;
-}): React.ReactElement {
-  const id = useId();
-  const { t } = i18n.useI18n();
-  const invalid = !Number.isFinite(value) || value < minimum || value > maximum;
-  return <label className="pipelinesLabel" htmlFor={id}>
-    <span>{label}</span>
-    <PipelinesNumberInput className="pipelinesInput" id={id} value={value} min={minimum} max={maximum} step={step}
-      aria-invalid={invalid} aria-describedby={invalid ? `${id}-error` : undefined} onChange={onChange} />
-    {invalid && <span id={`${id}-error`} className="pipelinesInlineError">{t(`${prefix}range`, { minimum, maximum })}</span>}
-  </label>;
-}
-
-export function PersonGroundConfigCard({ config, onUpdateConfig, showAdvanced, contexts }: Props & {
-  contexts: CameraContextsResponse | null;
-}): React.ReactElement {
+export function PersonGroundConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, editors: { contexts } } = useManualPanel();
   const { t } = i18n.useI18n();
   const mapping = config.mapping && typeof config.mapping === "object" ? config.mapping as Record<string, unknown> : {};
   const set = (name: string, value: unknown) => onUpdateConfig(previous => ({ ...previous, [name]: value }));
@@ -62,35 +41,8 @@ export function PersonGroundConfigCard({ config, onUpdateConfig, showAdvanced, c
   </div>;
 }
 
-export function GestureConfigCard({ config, onUpdateConfig, showAdvanced }: Props): React.ReactElement {
-  const { t } = i18n.useI18n();
-  const set = (name: string, value: unknown) => onUpdateConfig(previous => ({ ...previous, [name]: value }));
-  return <div className="pipelinesOperatorConfigCard pipelinesHumanMotionCard">
-    <p className="pipelinesStepHint">{t(`${prefix}gesture_help`)}</p>
-    <label className="pipelinesCheckboxRow"><span>{t(`${prefix}enabled`)}</span>
-      <input type="checkbox" checked={config.enabled !== false} onChange={event => set("enabled", event.target.checked)} />
-    </label>
-    <label className="pipelinesLabel"><span>{t(`${prefix}output`)}</span>
-      <select className="pipelinesSelect" value={String(config.output_mode ?? "annotate")} onChange={event => set("output_mode", event.target.value)}>
-        <option value="annotate">{t(`${prefix}annotate`)}</option>
-        <option value="events">{t(`${prefix}events`)}</option>
-      </select>
-    </label>
-    <p className="pipelinesStepHint">{t(`${prefix}no_physical_actions`)}</p>
-    <NumberField label={t(`${prefix}minimum_duration`)} value={Number(config.minimum_duration_seconds ?? .4)} minimum={.05} maximum={10} onChange={value => set("minimum_duration_seconds", value)} />
-    <NumberField label={t(`${prefix}release`)} value={Number(config.release_seconds ?? .3)} minimum={0} maximum={10} onChange={value => set("release_seconds", value)} />
-    {showAdvanced && <>
-      <NumberField label={t(`${prefix}cooldown`)} value={Number(config.cooldown_seconds ?? 1)} minimum={0} maximum={60} onChange={value => set("cooldown_seconds", value)} />
-      <NumberField label={t(`${prefix}gap`)} value={Number(config.maximum_gap_seconds ?? 1)} minimum={.1} maximum={30} onChange={value => set("maximum_gap_seconds", value)} />
-      <NumberField label={t(`${prefix}score`)} value={Number(config.minimum_landmark_score ?? .6)} minimum={0} maximum={1} onChange={value => set("minimum_landmark_score", value)} />
-      <NumberField label={t(`${prefix}frame_age_seconds`)} value={Number(config.maximum_frame_age_seconds ?? 2)} minimum={.1} maximum={30} onChange={value => set("maximum_frame_age_seconds", value)} />
-      <NumberField label={t(`${prefix}wave_window`)} value={Number(config.wave_window_seconds ?? 2)} minimum={.3} maximum={10} onChange={value => set("wave_window_seconds", value)} />
-      <NumberField label={t(`${prefix}wave_reversals`)} value={Number(config.wave_minimum_reversals ?? 2)} minimum={2} maximum={6} step={1} onChange={value => set("wave_minimum_reversals", value)} />
-    </>}
-  </div>;
-}
-
-export function PointingConfigCard({ config, onUpdateConfig, showAdvanced }: Props): React.ReactElement {
+export function PointingConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, editors: { contexts } } = useManualPanel();
   const { t } = i18n.useI18n();
   const set = (name: string, value: unknown) => onUpdateConfig(previous => ({ ...previous, [name]: value }));
   return <div className="pipelinesOperatorConfigCard pipelinesHumanMotionCard">

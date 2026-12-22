@@ -7,6 +7,8 @@ const crypto = require('node:crypto');
 const ts = require('typescript');
 
 function load(file, modules = {}, globals = {}) {
+  const network = modules['@toposync/plugin-api'];
+  if (network && globals.fetch) network.fetchToposync = (url, init) => globals.fetch(network.resolveToposyncUrl(url), init);
   const context = { exports: {}, crypto, structuredClone, URLSearchParams, ...globals,
     require: name => { assert.ok(name in modules, name); return modules[name]; } };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../extensions/vision/ui/src', file), 'utf8'), {

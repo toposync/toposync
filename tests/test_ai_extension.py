@@ -1029,3 +1029,141 @@ def test_ai_annotation_preserves_packets_when_concurrency_is_full() -> None:
         context.cancel()
         await asyncio.wait_for(task, timeout=1)
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("policy", ["drop", "pass_through", "reuse_last"])
+@pytest.mark.parametrize("validity", [0, 10, 12])
+def test_filter_failure_does_not_renew_success(monkeypatch, policy, validity):
+    from types import SimpleNamespace
+    from toposync_ext_ai.pipelines import runtime as module
+
+    async def run():
+        now = 100
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+        services = _FakeServices()
+        runtime = AiConditionFilterRuntime({
+            "failure_policy": policy, "condition_description": "person visible",
+            "evaluation_interval_seconds": 10, "reuse_last_decision_seconds": validity,
+        }, PipelineRuntimeDependencies(services=services))
+        for now in [100, 101, 111, 112, 113, 122, 123, 133]:
+            services.condition = ({"matches": True, "confidence": 0.95} if now in {100, 133}
+                                  else {"reason": "all_ai_profiles_failed"})
+            outputs = await runtime.process_packet(_image_packet(), None)
+            if now in {100, 101, 133}:
+                assert outputs[0].payload["ai"]["condition_filter"]["status"] == "matched"
+            elif policy == "pass_through":
+                [packet] = outputs
+                result = packet.payload["ai"]["condition_filter"]
+                assert result["status"] == "skipped" and result["reason"] == "all_ai_profiles_failed"
+                assert not result["matches"] and result["confidence"] == 0
+            elif policy == "reuse_last" and 0 < now - 100 <= validity:
+                assert outputs[0].payload["ai"]["condition_filter"]["status"] == "reused"
+            else:
+                assert outputs == []
+        assert len(services.calls) == 4
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first,second", [(False, True), (True, False), (False, False), (True, True)])
+def test_filter_close_depends_on_any_prior_emission(first, second):
+    from dataclasses import replace
+
+    async def run():
+        services = _FakeServices()
+        runtime = AiConditionFilterRuntime({
+            "condition_description": "person visible", "evaluation_interval_seconds": 0,
+            "reuse_last_decision_seconds": 0,
+        }, PipelineRuntimeDependencies(services=services))
+        for lifecycle, matches in [(Lifecycle.OPEN, first), (Lifecycle.UPDATE, second)]:
+            services.condition = {"matches": matches, "confidence": 0.95}
+            outputs = await runtime.process_packet(replace(_image_packet(), lifecycle=lifecycle), None)
+            assert bool(outputs) is matches
+        close = Packet.create(stream_id="camera:test", lifecycle=Lifecycle.CLOSE)
+        outputs = await runtime.process_packet(close, None)
+        assert [item.lifecycle for item in outputs] == ([Lifecycle.CLOSE] if first or second else [])
+        assert await runtime.process_packet(close, None) == []
+        assert not runtime._states and len(services.calls) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["missing", "exception", "invalid", "unavailable"])
+def test_filter_pass_through_failure_also_closes_once(failure):
+    async def run():
+        class Service:
+            async def call(self, *args, **kwargs):
+                if failure == "exception":
+                    raise TimeoutError("private profile")
+                if failure == "invalid":
+                    return {"confidence": 9}
+                return {"reason": "no_ai_profile_available"}
+
+        runtime = AiConditionFilterRuntime({
+            "failure_policy": "pass_through", "condition_description": "person visible",
+        }, PipelineRuntimeDependencies(services=Service()))
+        packet = Packet.create(stream_id="camera:test") if failure == "missing" else _image_packet()
+        [result] = await runtime.process_packet(packet, None)
+        annotation = result.payload["ai"]["condition_filter"]
+        assert annotation["status"] == "skipped" and not annotation["matches"]
+        assert "private profile" not in str(annotation)
+        close = Packet.create(stream_id="camera:test", lifecycle=Lifecycle.CLOSE)
+        [end] = await runtime.process_packet(close, None)
+        assert end.lifecycle == Lifecycle.CLOSE
+        assert not await runtime.process_packet(close, None)
+        assert not runtime._states
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("observable,confidence", [(False, 0.99), (True, 0.2)])
+def test_filter_reuse_requires_observability_and_confidence(observable, confidence):
+    async def run():
+        services = _FakeServices(condition={"matches": True, "observable": observable, "confidence": confidence})
+        runtime = AiConditionFilterRuntime({
+            "failure_policy": "reuse_last", "condition_description": "person visible",
+            "confidence_threshold": 0.7, "reuse_last_decision_seconds": 60,
+        }, PipelineRuntimeDependencies(services=services))
+        assert await runtime.process_packet(_image_packet(), None) == []
+        assert await runtime.process_packet(Packet.create(stream_id="camera:test"), None) == []
+        assert await runtime.process_packet(Packet.create(stream_id="camera:test", lifecycle=Lifecycle.CLOSE), None) == []
+
+    asyncio.run(run())
+
+
+def test_filter_late_success_cannot_replace_a_newer_failure(monkeypatch):
+    from types import SimpleNamespace
+    from toposync_ext_ai.pipelines import runtime as module
+
+    async def run():
+        now = 100
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class Service:
+            async def call(self, *args, **kwargs):
+                if not started.is_set():
+                    started.set()
+                    await release.wait()
+                    return {"matches": True, "confidence": 1}
+                raise TimeoutError("private details")
+
+        runtime = AiConditionFilterRuntime({
+            "condition_description": "person visible", "evaluation_interval_seconds": 10,
+            "failure_policy": "drop", "max_concurrency": 2,
+        }, PipelineRuntimeDependencies(services=Service()))
+        context = _ConditionRunContext()
+        first = asyncio.create_task(runtime.process_packet(_image_packet(), context))
+        await asyncio.wait_for(started.wait(), 1)
+        now = 111
+        assert await runtime.process_packet(_image_packet(), context) == []
+        release.set()
+        assert await first == []
+        now = 112
+        assert await runtime.process_packet(_image_packet(), context) == []
+        assert context.metrics.error_count == 1
+        close = Packet.create(stream_id="camera:test", lifecycle=Lifecycle.CLOSE)
+        assert await runtime.process_packet(close, context) == []
+        assert not runtime._states
+
+    asyncio.run(run())

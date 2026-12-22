@@ -3646,7 +3646,9 @@ def test_reference_return_never_falls_back_to_blind_probe_after_seed_overshoot(m
         _pulse=pulse,
     )
     from unittest.mock import AsyncMock
+    from toposync_ext_cameras.panorama_scan import _Scan
     scanner._last_return_replay = SimpleNamespace(value={"return_failure_replay_id": "reserved"})
+    scanner.take_return_replay = _Scan.take_return_replay.__get__(scanner)
     scanner._preserve_replay = AsyncMock()
     asyncio.run(navigation.correct_reference(
         scanner, np.zeros((1, 1), np.uint8),
@@ -3654,7 +3656,7 @@ def test_reference_return_never_falls_back_to_blind_probe_after_seed_overshoot(m
     ))
     scanner._preserve_replay.assert_awaited_once()
     assert scanner.checkpoint["return_failure_replay"] == "reserved"
-    assert scanner._last_return_replay is None
+    assert scanner.take_return_replay() is None
     assert scanner.checkpoint["return_correction_state"] == "rejected"
     assert scanner.checkpoint["return_corrections"][-1]["reason"] == "visual_control_resolution_unverified"
 

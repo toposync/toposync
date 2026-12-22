@@ -3,14 +3,17 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
+from ..commit import wait_for_completion
 from .access import ReadFilter
 from .events import EventBroadcaster
-from .occurrences import Contribution, Enrichment, OccurrenceStore, OccurrenceChange, OccurrenceReference, Scope
+from .occurrences import Contribution, Enrichment, OccurrenceStore, OccurrenceChange, OccurrenceExpirationFailed, OccurrenceReference, Scope
 from .store import NotificationRecord, NotificationStore
 
 
@@ -48,6 +51,12 @@ def _to_public(rec: NotificationRecord) -> dict[str, Any]:
     }
 
 
+class _Invalidation(NamedTuple):
+    occurrence_id: str
+    target: Literal["notice", "runtime", "derivatives"]
+    notification_id: str | None = None
+
+
 class NotificationsRuntime:
     def __init__(self, *, data_dir: Path) -> None:
         self.store = NotificationStore(data_dir / "notifications" / "notifications.sqlite3")
@@ -57,6 +66,8 @@ class NotificationsRuntime:
         self.invalidate_occurrence_runtime: Callable[[str], Awaitable[None]] | None = None
         self.invalidate_occurrence_derivatives: Callable[[str], Awaitable[None]] | None = None
         self.retention_error: str | None = None
+        self._retention_lock = asyncio.Lock()
+        self._pending_invalidations: dict[_Invalidation, None] = {}
         self.activity_media = None
         self._occurrence_recorders: dict[str, tuple[str, str, str]] = {}
         self._occurrence_recorder_lock = asyncio.Lock()
@@ -81,28 +92,50 @@ class NotificationsRuntime:
     async def maintain_occurrences(self) -> None:
         while True:
             await asyncio.sleep(60)
-            worker = asyncio.create_task(self.expire_occurrences())
             try:
-                await asyncio.shield(worker)
-                self.retention_error = None
-            except asyncio.CancelledError:
-                # Finish the pending purge before storage and extension callbacks close.
-                await asyncio.gather(worker, return_exceptions=True)
-                raise
+                await self.expire_occurrences()
             except Exception:
-                self.retention_error = "occurrence_retention_unavailable"
+                self.retention_error = self.retention_error or "occurrence_retention_unavailable"
                 logging.getLogger(__name__).exception("Occurrence retention maintenance unavailable")
 
-    async def _invalidate_occurrence(self, change: OccurrenceChange) -> None:
-        self.broadcaster.discard(change.invalidated_notifications)
-        for identifier in change.invalidated_notifications:
-            self.broadcaster.publish({"op": "invalidate", "notification_id": identifier,
-                "occurrence_id": change.document["id"]})
-        results = await asyncio.gather(*(callback(change.document["id"]) for callback in (
-            self.invalidate_occurrence_runtime, self.invalidate_occurrence_derivatives) if callback is not None), return_exceptions=True)
-        for result in results:
+    async def _deliver_invalidation(self, item: _Invalidation) -> None:
+        if item.target == "notice":
+            assert item.notification_id is not None
+            self.broadcaster.discard((item.notification_id,))
+            self.broadcaster.publish({"op": "invalidate", "notification_id": item.notification_id,
+                "occurrence_id": item.occurrence_id})
+            return
+        callback = (self.invalidate_occurrence_runtime if item.target == "runtime"
+                    else self.invalidate_occurrence_derivatives)
+        if callback is not None:
+            await callback(item.occurrence_id)
+
+    async def _invalidate_batch(self, changes: list[OccurrenceChange], *, retention: bool = False) -> list[Exception]:
+        # Keep identifiers only. Always resolve callbacks against the current extension.
+        items = list(islice(self._pending_invalidations, 500)) if retention else []
+        for change in changes:
+            identifier = change.document["id"]
+            items.extend(_Invalidation(identifier, "notice", key) for key in change.invalidated_notifications)
+            items.extend((_Invalidation(identifier, "runtime"), _Invalidation(identifier, "derivatives")))
+        results = await asyncio.gather(*(self._deliver_invalidation(item) for item in items), return_exceptions=True)
+        errors = []
+        for item, result in zip(items, results, strict=True):
+            if retention:
+                self._pending_invalidations.pop(item, None)
             if isinstance(result, BaseException):
-                raise result
+                if retention:
+                    self._pending_invalidations[item] = None
+                if isinstance(result, asyncio.CancelledError) and retention:
+                    result = RuntimeError("Occurrence invalidation cancelled")
+                if not isinstance(result, Exception):
+                    raise result
+                errors.append(result)
+        return errors
+
+    async def _invalidate_occurrence(self, change: OccurrenceChange) -> None:
+        errors = await self._invalidate_batch([change])
+        if errors:
+            raise errors[0]
 
     def _notify_local(self, record, operation: str) -> None:
         if operation == "insert" and record.priority_bucket != "silent" and self.on_live_notification:
@@ -161,16 +194,51 @@ class NotificationsRuntime:
         await self._publish_occurrence(identifier)
         return change.document
 
-    async def expire_occurrences(self, *, now: float | None = None) -> int:
-        changes = await asyncio.to_thread(self.occurrences.expire, now=now)
+    async def expire_occurrences(self, *, now: float | None = None, for_read: bool = False) -> int:
+        async with self._retention_lock:
+            # Reads filter by expiry independently. Leave retries to the maintenance timer.
+            if for_read and self.retention_error:
+                return 0
+            worker = asyncio.create_task(self._expire_batch(now=now, for_read=for_read))
+            if await wait_for_completion(worker):
+                worker.exception()
+                raise asyncio.CancelledError
+            return worker.result()
+
+    async def _expire_batch(self, *, now: float | None, for_read: bool) -> int:
+        changes = []
+        errors = []
+        try:
+            changes = await asyncio.to_thread(self.occurrences.expire, now=now)
+        except OccurrenceExpirationFailed as failure:
+            changes = failure.changes
+            errors.extend(failure.errors)
+        except Exception as error:
+            errors.append(error)
+
+        errors.extend(await self._invalidate_batch(changes, retention=True))
         if self.activity_media is not None:
+            deferred = set()
             for change in changes:
-                await asyncio.to_thread(self.activity_media.remove, change.document["id"])
-            await asyncio.to_thread(self.activity_media.maintain, now=now)
-        results = await asyncio.gather(*(self._invalidate_occurrence(change) for change in changes), return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
+                identifier = change.document["id"]
+                try:
+                    await asyncio.to_thread(self.activity_media.remove, identifier)
+                except Exception as error:
+                    deferred.add(identifier)
+                    errors.append(error)
+            if not for_read:
+                try:
+                    await asyncio.to_thread(self.activity_media.maintain, now=now, deferred=frozenset(deferred))
+                except Exception as error:
+                    errors.append(error)
+
+        if errors or self._pending_invalidations:
+            self.retention_error = ("occurrence_storage_unavailable" if any(
+                isinstance(error, sqlite3.Error) for error in errors) else "occurrence_retention_unavailable")
+            if errors:
+                raise errors[0]
+        elif not for_read:
+            self.retention_error = None
         return len(changes)
 
     async def capture_failed(self, *, identifier: str):

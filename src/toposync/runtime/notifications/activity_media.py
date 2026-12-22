@@ -22,6 +22,10 @@ class CaptureSettings(BaseModel):
     capture_max_bytes_per_event: int = Field(default=64 * 1024 * 1024, ge=65536, le=1024 * 1024 * 1024)
 
 
+class ActivityImageCleanupPending(OSError):
+    """Storage recorded a deferred deletion for the next maintenance pass."""
+
+
 class ActivityMediaStore:
     def __init__(self, storage):
         self.storage = storage
@@ -151,13 +155,16 @@ class ActivityMediaStore:
             self.storage._conn.execute("DELETE FROM activity_image WHERE occurrence_id=?", (occurrence_id,))
             self.storage._conn.execute("DELETE FROM activity_capture_failure WHERE occurrence_id=?", (occurrence_id,))
 
-    def maintain(self, *, now=None):
+    def maintain(self, *, now=None, deferred: frozenset[str] = frozenset()):
         now = time.time() if now is None else now
         with self.storage._lock:
-            rows = self.storage._conn.execute("""SELECT s.id,s.seq,s.rel_path,s.size_bytes FROM storage_object s
+            rows = self.storage._conn.execute("""SELECT s.id,s.seq,s.rel_path,s.size_bytes,i.occurrence_id FROM storage_object s
                 LEFT JOIN activity_image i ON i.rel_path=s.rel_path
                 WHERE s.pipeline_name=? AND s.status!='deleted' AND (i.id IS NULL OR i.expires_at<=? OR s.status='delete_pending')""",
                 (MEDIA_PIPELINE, now)).fetchall()
+            # A failed remove has already attempted these files during this sweep.
+            if deferred:
+                rows = [row for row in rows if row["occurrence_id"] not in deferred]
             self._delete_images_locked(rows)
             self.storage._conn.execute("DELETE FROM activity_image WHERE expires_at<=?", (now,))
             self.storage._conn.execute("DELETE FROM activity_capture_failure WHERE expires_at<=?", (now,))
@@ -166,4 +173,4 @@ class ActivityMediaStore:
         pending = []
         self.storage._delete_rows_locked(rows, deleted=[], pending=pending)
         if pending:
-            raise OSError("Activity image cleanup pending")
+            raise ActivityImageCleanupPending("Activity image cleanup pending")

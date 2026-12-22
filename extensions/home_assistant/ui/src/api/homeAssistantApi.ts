@@ -23,8 +23,8 @@ function errorStatus(error: unknown): number | null {
   return error && typeof error === "object" && "status" in error ? Number((error as { status?: unknown }).status) : null;
 }
 
-export async function fetchHomeAssistantServers(): Promise<HomeAssistantServerPublic[]> {
-  const data = await requestJson<unknown>("/api/home_assistant/servers").catch(async (error) => {
+export async function fetchHomeAssistantServers(signal?: AbortSignal): Promise<HomeAssistantServerPublic[]> {
+  const data = await requestJson<unknown>("/api/home_assistant/servers", { signal }).catch(async (error) => {
     if (errorStatus(error) === 404 && !(await isHomeAssistantExtensionLoaded())) {
       throw missingExtensionError(404);
     }
@@ -33,8 +33,8 @@ export async function fetchHomeAssistantServers(): Promise<HomeAssistantServerPu
   return Array.isArray(data) ? (data as HomeAssistantServerPublic[]) : [];
 }
 
-export async function fetchHomeAssistantRegistry(serverId: string): Promise<HomeAssistantRegistryResponse> {
-  return requestJson<HomeAssistantRegistryResponse>(`/api/home_assistant/${encodeURIComponent(serverId)}/registry`).catch(
+export async function fetchHomeAssistantRegistry(serverId: string, signal?: AbortSignal): Promise<HomeAssistantRegistryResponse> {
+  return requestJson<HomeAssistantRegistryResponse>(`/api/home_assistant/${encodeURIComponent(serverId)}/registry`, { signal }).catch(
     async (error) => {
       if (errorStatus(error) === 404 && !(await isHomeAssistantExtensionLoaded())) {
         throw missingExtensionError(404);
@@ -44,13 +44,14 @@ export async function fetchHomeAssistantRegistry(serverId: string): Promise<Home
   );
 }
 
-export async function fetchHomeAssistantStates(serverId: string, entityIds: string[]): Promise<Record<string, any>> {
+export async function fetchHomeAssistantStates(serverId: string, entityIds: string[], signal?: AbortSignal): Promise<Record<string, unknown>> {
   const ids = entityIds.map((s) => s.trim()).filter(Boolean);
   if (ids.length === 0) return {};
   const data = await requestJson<unknown>(`/api/home_assistant/${encodeURIComponent(serverId)}/states`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ entity_ids: ids }),
+    signal,
+    body: JSON.stringify({ entity_ids: ids, renew: true }),
   }).catch(async (error) => {
     if (errorStatus(error) === 404 && !(await isHomeAssistantExtensionLoaded())) {
       throw missingExtensionError(404);
@@ -58,4 +59,20 @@ export async function fetchHomeAssistantStates(serverId: string, entityIds: stri
     throw error;
   });
   return data && typeof data === "object" ? (data as Record<string, any>) : {};
+}
+
+export type HomeAssistantServiceInfo = {
+  domain: string;
+  service: string;
+  name?: string;
+  description?: string;
+};
+
+export async function fetchHomeAssistantServices(serverId: string, domain: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ domain });
+  const result = await requestJson<HomeAssistantServiceInfo[]>(
+    `/api/home_assistant/${encodeURIComponent(serverId)}/services?${query}`, { signal },
+  );
+  if (!Array.isArray(result)) throw new Error("Invalid service list");
+  return result;
 }

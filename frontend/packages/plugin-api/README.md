@@ -58,6 +58,15 @@ import { requestJson } from "@toposync/plugin-api";
 const status = await requestJson("/api/demo/status");
 ```
 
+The host leaves the browser's fetch and EventSource implementations intact.
+Use `fetchToposync` for binary or streamed responses, `requestVoid` for empty responses
+and `requestForm` for uploads. Pass request options such as `signal` and `headers`
+directly to the client. Resolve local asset paths and event streams with
+`resolveToposyncUrl` before handing them to browser APIs. For example, use
+`new EventSource(resolveToposyncUrl("/api/demo/events"))`. Use
+`resolveToposyncWebSocketUrl` for sockets. Already prefixed paths and external
+origins keep their existing routes.
+
 ## Runtime model
 
 `@toposync/plugin-api` is a types-first package with small shared runtime helpers. Use `import type` for contracts and import runtime helpers from the package root, which the host and extensions share as a Module Federation singleton.
@@ -91,3 +100,30 @@ history. Optional `subscribe(invalidate)` returns its unsubscribe callback;
 use it for local changes that invalidate associations. Results are snapshots:
 focus and explicit refresh requery, changed realtime records are removed,
 and new public notifications cannot enter a private selection automatically.
+
+### Pipeline operator panels
+
+Register a panel by operator ID. Use `placement: "after"` to keep the generic fields,
+or `"replace"` to supply the primary editor. Keep `renderSummary(config)` pure.
+The host can call it while the card is collapsed.
+
+Use `updateConfig` for partial edits and `editConfig?.(current => ({ ...current, ...changes }))`
+for edits based on the latest values. Reserve `replaceConfig` for intentional replacement.
+Only show actions when the corresponding capability is available. The manual editor
+binds `insertStepAfter(operatorId, initialConfig)` and `openTelemetry(metric)` to
+the current step. An insertion needs an existing step and an unambiguous outgoing path.
+Read-only views omit insertion and functional edits. A failed panel can be retried
+without remounting the graph.
+
+### Composition paths
+
+Declare `editorPath: "segment"` for world-space `props.a` and `props.b`, or
+`"open"` or `"polygon"` for world-space `props.vertices`. Each point needs finite
+`x` and `z` coordinates. The editor retains other point fields and replaces the
+entire vertex list on edit. Without a declaration, the editor moves and rotates
+the element through its transform and leaves custom properties alone.
+
+For custom geometry, supply `translate2D` or `rotate2D`. Return a patch without
+mutating the input. Rotation uses radians around a world-space pivot in the XZ plane.
+Keep rendering pure. During a gesture, the supplied scene may be a temporary
+preview. Only a valid, completed gesture reaches composition history.

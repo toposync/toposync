@@ -82,17 +82,23 @@ export async function heartbeatTransmissionDemand(args: {
   });
 }
 
+type PtzSource = { camera_id: string; camera_source_id?: string | null };
+
+function matchesSource(response: PtzSource, cameraId: string, sourceId?: string | null): boolean {
+  return response.camera_id === cameraId && (!sourceId || response.camera_source_id === sourceId);
+}
+
 export async function fetchCameraPtzStatus(
   cameraId: string,
   sourceId: string | null | undefined,
   signal?: AbortSignal,
 ): Promise<PtzStatus | null> {
   const query = sourceId ? `?source_id=${encodeURIComponent(sourceId)}` : "";
-  const response = await requestJson<{ camera_id: string; status: PtzStatus | null }>(
+  const response = await requestJson<PtzSource & { status: PtzStatus | null }>(
     `/api/cameras/cameras/${encodeURIComponent(cameraId)}/ptz/status${query}`,
     { signal },
   );
-  return response.status ?? null;
+  return matchesSource(response, cameraId, sourceId) ? response.status ?? null : null;
 }
 
 export async function fetchCameraPtzPresets(
@@ -101,9 +107,9 @@ export async function fetchCameraPtzPresets(
   signal?: AbortSignal,
 ): Promise<PtzPreset[]> {
   const query = sourceId ? `?source_id=${encodeURIComponent(sourceId)}` : "";
-  const response = await requestJson<{ camera_id: string; presets?: PtzPreset[] }>(
+  const response = await requestJson<PtzSource & { presets?: PtzPreset[] }>(
     `/api/cameras/cameras/${encodeURIComponent(cameraId)}/ptz/presets${query}`,
     { signal },
   );
-  return Array.isArray(response.presets) ? response.presets : [];
+  return matchesSource(response, cameraId, sourceId) && Array.isArray(response.presets) ? response.presets : [];
 }

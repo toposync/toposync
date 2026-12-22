@@ -499,6 +499,7 @@ export type CameraPipelineSummary = {
 };
 
 export type CameraPipelinesResponse = {
+  ptz_attention_presets?: CameraPipelinePreset[];
   camera_id: string;
   pipelines: CameraPipelineSummary[];
   suggested_pipeline_names?: Partial<Record<CameraPipelinePreset, string>>;

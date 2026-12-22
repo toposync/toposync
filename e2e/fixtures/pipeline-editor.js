@@ -82,4 +82,22 @@ async function openPipelineEditor(page, name = "layout_fixture") {
   await expect(page.locator(".pipelinesStorageLayerList")).toBeVisible();
 }
 
-module.exports = { installPipelineEditorFixture, openPipelineEditor };
+async function installOperatorExtensions(page, names) {
+  const path = require("node:path");
+  const manifests = [];
+  for (const name of names) {
+    const root = path.resolve(__dirname, "../../extensions", name, "src", "toposync_ext_" + name);
+    const manifest = require(path.join(root, "extension.json"));
+    const assets = process.env.TOPOSYNC_TEST_PANEL_ASSETS
+      ? path.join(process.env.TOPOSYNC_TEST_PANEL_ASSETS, name) : path.join(root, "static");
+    const prefix = "/fixture-" + name + "/";
+    manifests.push({ ...manifest, frontend: { ...manifest.frontend, remote_entry_url: prefix + "remoteEntry.js" } });
+    await page.route("**" + prefix + "*.js", route => route.fulfill({
+      path: path.join(assets, path.basename(new URL(route.request().url()).pathname)),
+      contentType: "application/javascript",
+    }));
+  }
+  await page.route("**/api/extensions", route => route.fulfill({ json: manifests }));
+}
+
+module.exports = { installOperatorExtensions, installPipelineEditorFixture, openPipelineEditor };

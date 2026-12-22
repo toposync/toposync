@@ -41,50 +41,34 @@ For local development commands, see [Development setup](./development-setup.mdx)
 
 A saved pipeline has a stable name, an enabled flag, a `processing_server_id`, an editor mode, optional Python source, and a graph object.
 
-The graph contains:
+The editor saves a version 2 graph. Give the graph, every node and every edge a stable
+`uid`. Each node also has an `id` used by the ports in the edges. Keep layout and
+metadata separate from operator configuration.
 
-- `schema_version`: required, currently `>= 1`;
-- `nodes`: operator instances with `id`, `operator`, and `config`;
-- `edges`: connections from one node port to another node port;
-- `limits`: optional runtime limits such as artifact memory budgets;
-- `layout` and `meta`: editor and metadata fields that should not affect runtime semantics.
-
-Minimal graph shape:
+Paste this graph into the graph editor. The built-in source generates five records per
+second and the sink consumes them locally. No camera or extension is required.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "uid": "graph_demo",
+  "revision": 1,
   "nodes": [
     {
-      "id": "camera",
-      "operator": "camera.source",
-      "config": {
-        "camera_id": "front"
-      }
+      "uid": "node_source",
+      "id": "source",
+      "operator": "core.synthetic_source",
+      "config": { "rate_hz": 5 }
     },
-    {
-      "id": "motion",
-      "operator": "camera.motion_gate",
-      "config": {}
-    },
-    {
-      "id": "notify",
-      "operator": "core.notify",
-      "config": {
-        "title": "Motion detected"
-      }
-    }
+    { "uid": "node_sink", "id": "sink", "operator": "core.sink" }
   ],
   "edges": [
     {
-      "from": { "node": "camera", "port": "out" },
-      "to": { "node": "motion", "port": "in" },
-      "maxsize": 1,
-      "drop_policy": "latest_only"
-    },
-    {
-      "from": { "node": "motion", "port": "out" },
-      "to": { "node": "notify", "port": "in" }
+      "uid": "edge_demo",
+      "from": { "node": "source", "port": "out" },
+      "to": { "node": "sink", "port": "in" },
+      "traffic": { "modality": "data.record", "continuous": true },
+      "queue": { "max_items": 4, "drop_policy": "drop_oldest" }
     }
   ]
 }
@@ -106,7 +90,33 @@ An operator definition declares:
 - UI metadata for grouping and ordering in the pipeline editor;
 - optional diagnostics to warn about invalid or risky configurations before runtime.
 
-Use `share_strategy="by_signature"` for pure reusable work and `share_strategy="never"` for side-effectful or stateful operators. The registry automatically marks those as `pure` or `side_effect` capabilities.
+### Sharing work across pipelines {/* #operator-sharing */}
+
+For a pure, stateless transformation, `share_strategy="by_signature"` allows
+equivalent nodes to share work. Their configuration, upstream inputs and
+incoming edge policies must match.
+
+For an external effect, such as sending a notification, declare
+`state_kind="external_side_effect"` or include `side_effect` in `capabilities`.
+Omitting `share_strategy` then selects `never`. Registration rejects an explicit
+`by_signature` or the `pure` capability with either declaration. Setting
+`share_strategy="never"` alone does not declare an effect.
+
+If only one mode performs an external action, pass a pure predicate such as
+`side_effect_when=lambda config: config["framing"] == "maintain"`. It receives the
+validated configuration including defaults. A true result isolates the action and
+excludes it from reusable results. An unconditional effect always takes precedence.
+A failed predicate or a non-boolean result stops compilation.
+
+Stateful operators such as trackers can share state only when they have no
+external effects and the nodes agree on nonblank `state.resource_owner` and
+`state.resource_partition` values. The `owner` passed to `register_operator`
+does not supply these values. Use different partitions for independent histories.
+
+For a named result with stateful dependencies, set `state_owner` and
+`state_partition` on the corresponding entry in `meta.outputs`. Compilation
+rejects conflicting ownership, partition or `production_scope` declarations
+and prohibits external effects in reusable result dependencies.
 
 ## Packet contract {/* #packet-contract */}
 
@@ -198,6 +208,24 @@ Every pipeline has a `processing_server_id`.
 
 The origin still owns the canonical configuration. When a pipeline targets a remote processing server, the orchestrator pushes the pipeline and a settings snapshot to that server. Processing-side events and observability are streamed back to the origin.
 
+Upgrade processing servers before the origin. The status endpoint advertises
+`configuration_protocol: "prepared_v1"` independently of operator schemas.
+On a live server, the origin compares the exact set of pipelines and the opaque
+`applied_revision`. A lost HTTP response is confirmed only when
+`confirmed_request` matches the submitted `config_request_id` and a revision is present.
+
+During `prepare`, read the candidate settings through the supplied configuration
+store. Keep external actions in the execution phase. A failed addition leaves
+unchanged, authorized pipelines running. Removing a pipeline invalidates the
+previous replay stream. A saved edit on the origin can still be awaiting remote
+confirmation. Check the server's `configuration_issue` before reporting success.
+
+An `activation_failed` response indicates a rejected activation. A nonempty
+`affected_pipelines` list narrows the warning to those flows when the previous
+revision is confirmed. `unconfirmed` means the outcome is uncertain.
+After a partial revocation, reconnect to the retained subset before adding new
+producers. Do not resume an old private stream across that boundary.
+
 Distributed planning is based on operator capabilities:
 
 - operators with `origin_only` stay on the origin;
@@ -245,7 +273,7 @@ New operators should follow these rules:
 - Prefer task-oriented ids such as `vision.detect` over vendor-specific ids.
 - Use Pydantic config models with strict validation where possible.
 - Declare inputs, outputs, required payload keys, required artifacts, produced fields, and modalities.
-- Mark side-effectful work with `share_strategy="never"`.
+- [Declare external effects](#operator-sharing) even when the operator already runs in isolation.
 - Mark origin-bound work with the `origin_only` capability.
 - Put blocking work behind the scheduler with an appropriate execution mode.
 - Preserve packet lifecycle unless the operator intentionally creates a new event stream.

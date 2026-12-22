@@ -298,10 +298,44 @@ export function insertTopologyGraphNodeOnEdge(
   return { ok: true, graph: second.graph, nodeId, edgeId: second.edgeId };
 }
 
+export function insertAfterPanelStep(
+  graph: unknown, uid: string, operatorId: string, initial: JsonRecord,
+  operatorsById: Record<string, PipelineOperatorDefinition>,
+): TopologyGraphEditResult {
+  if (!isTopologyGraphV2(graph)) return SCHEMA_V2_ERROR;
+  const matches = rawNodes(graph).filter(node => text(node.uid, text(node.id)) === uid);
+  const operator = operatorsById[operatorId];
+  if (matches.length !== 1 || !operator) {
+    return { ok: false, message: "The step or operator is no longer available.",
+      messageKey: "core.ui.pipelines.topology.error.stale_step" };
+  }
+  const nodeId = text(matches[0].id);
+  const outgoing = rawEdges(graph).filter(edge => readEndpoint(edge, "from", "out")?.node === nodeId);
+  if (outgoing.length > 1 || !operator.inputs.length || (outgoing.length && !operator.outputs.length)) {
+    return { ok: false, message: "Choose a connection in the graph to insert this step.",
+      messageKey: "core.ui.pipelines.topology.insert_unavailable" };
+  }
+  const configured = { ...operator, defaults: { ...operator.defaults, ...initial } };
+  if (!outgoing.length) {
+    return addTopologyGraphNodeContextual(graph, operatorId, configured, operatorsById, { kind: "node", nodeId });
+  }
+  const edge = outgoing[0];
+  // Legacy drafts can omit the edge uid. Identify only this edge in the cloned graph.
+  const edges = rawEdges(graph);
+  const edgeId = uniqueValue("panel_input", new Set(edges.map(item => text(item.uid))));
+  const draft = { ...graph, edges: edges.map(item => item === edge ? { ...edge, uid: edgeId } : item) };
+  const added = addTopologyGraphNodeContextual(draft, operatorId, configured, operatorsById, { kind: "edge", edgeId });
+  if (!added.ok) return added;
+  // Preserve the original delivery policy and unknown fields at the existing destination.
+  added.graph.edges = rawEdges(added.graph).map(item => text(item.uid) === added.edgeId
+    ? { ...item, ...cloneRecord(edge), from: item.from } : item);
+  return added;
+}
+
 export function updateTopologyGraphNodeConfig(
   graph: unknown,
   nodeId: string,
-  config: JsonRecord,
+  config: JsonRecord | ((current: JsonRecord) => JsonRecord),
 ): TopologyGraphEditResult {
   if (!isTopologyGraphV2(graph)) return SCHEMA_V2_ERROR;
   const next = cloneGraph(graph);
@@ -310,7 +344,8 @@ export function updateTopologyGraphNodeConfig(
   next.nodes = nodes.map((node) => {
     if (text(node.id) !== nodeId) return node;
     found = true;
-    return { ...node, config: cloneRecord(config) };
+    const value = typeof config === "function" ? config(cloneRecord(node.config)) : config;
+    return { ...node, config: cloneRecord(value) };
   });
   return found
     ? { ok: true, graph: next, nodeId }

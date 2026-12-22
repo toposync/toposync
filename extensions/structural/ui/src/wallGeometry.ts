@@ -294,7 +294,7 @@ export function parseStructuralWalls(
   return walls;
 }
 
-export function buildWallTopology(
+function computeWallTopology(
   elements: CompositionElement[],
 ): WallTopology {
   const walls = parseStructuralWalls(elements);
@@ -345,7 +345,7 @@ export function buildWallTopology(
 export function buildWallFootprints(
   elements: CompositionElement[],
 ): Map<string, WallFootprint> {
-  return footprintsForTopology(buildWallTopology(elements));
+  return wallGeometry(elements).footprints;
 }
 
 function footprintsForTopology(topology: WallTopology): Map<string, WallFootprint> {
@@ -384,20 +384,38 @@ function footprintsForTopology(topology: WallTopology): Map<string, WallFootprin
   return footprints;
 }
 
-// Viewport2D creates one context per draw. Share joins across the areas
-// and walls in that draw without retaining geometry across edits or undo.
-const frameGeometry = new WeakMap<Viewport2DContext, {
-  elements: CompositionElement[];
+type WallGeometry = {
+  members: CompositionElement[];
   topology: WallTopology;
   footprints: Map<string, WallFootprint>;
-}>();
+};
+
+// The editor replaces elements on write. Some renderers reuse an array while
+// replacing its members, so check identity before reusing an older revision.
+const revisions = new WeakMap<CompositionElement[], WallGeometry>();
+
+function wallGeometry(elements: CompositionElement[]): WallGeometry {
+  const cached = revisions.get(elements);
+  if (cached && cached.members.length === elements.length &&
+      cached.members.every((member, index) => member === elements[index])) return cached;
+  const topology = computeWallTopology(elements);
+  const geometry = { members: elements.slice(), topology, footprints: footprintsForTopology(topology) };
+  revisions.set(elements, geometry);
+  return geometry;
+}
+
+export function buildWallTopology(elements: CompositionElement[]): WallTopology {
+  return wallGeometry(elements).topology;
+}
+
+// A viewport is shared by every wall and area in one draw.
+const frameGeometry = new WeakMap<Viewport2DContext, { elements: CompositionElement[]; geometry: WallGeometry }>();
 
 export function editorWallGeometry(viewport: Viewport2DContext, elements: CompositionElement[]) {
-  const cached = frameGeometry.get(viewport);
-  if (cached?.elements === elements) return cached;
-  const topology = buildWallTopology(elements);
-  const geometry = { elements, topology, footprints: footprintsForTopology(topology) };
-  frameGeometry.set(viewport, geometry);
+  const frame = frameGeometry.get(viewport);
+  if (frame?.elements === elements) return frame.geometry;
+  const geometry = wallGeometry(elements);
+  frameGeometry.set(viewport, { elements, geometry });
   return geometry;
 }
 
@@ -405,12 +423,14 @@ export function getWallFootprint(
   element: CompositionElement,
   elements: CompositionElement[],
 ): WallFootprint | null {
-  const sourceElements = elements.some(
-    (candidate) => candidate.id === element.id,
-  )
-    ? elements
-    : [...elements, element];
-  return buildWallFootprints(sourceElements).get(element.id) ?? null;
+  const footprint = wallGeometry(elements).footprints.get(element.id);
+  if (footprint?.wall.element === element) return footprint;
+  // A preview may replace a wall by ID or add a draft before it is committed.
+  const index = elements.findIndex(candidate => candidate.id === element.id);
+  if (index >= 0 && elements[index] === element) return null;
+  const preview = elements.slice();
+  preview[index < 0 ? preview.length : index] = element;
+  return wallGeometry(preview).footprints.get(element.id) ?? null;
 }
 
 export function buildWallIntervalFootprint(

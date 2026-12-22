@@ -9,18 +9,19 @@ import os
 import uuid
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import dataclass, replace
+from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.responses import Response, StreamingResponse
 
 from toposync.extensions import run_extension_shutdown_callbacks
 from toposync.extensions.manager import ExtensionManager, register_extension_services
 from toposync.runtime.automatic import result_producers, suspended_graph
+from toposync.runtime.commit import finish_commit
 from toposync.runtime.config_api import install_config_error_handler
-from toposync.runtime.config_store import AppSettings, ConfigStore, Pipeline, UserDataPaths
+from toposync.runtime.config_store import AppSettings, ConfigStore, ConfigUnavailableError, Pipeline, UserDataPaths
 from toposync.runtime.event_bus import EventBus
 from toposync.runtime.extension_management import disabled_extension_ids_from_settings
 from toposync.runtime.notifications.events import EventBroadcaster
@@ -29,7 +30,7 @@ from toposync.runtime.processing_diagnostics import collect_processing_server_di
 
 from ..builtins import register_builtin_operators
 from ..compiler import PipelineGraphCompiler
-from ..execution import PipelineRuntimeDependencies
+from ..execution import ActivationCommit, PipelineRuntimeDependencies
 from ..execution_scheduler import ExecutionScheduler
 from ..observability import OBSERVABILITY_BATCH_EVENT_TYPE, PROJECTED_PACKET_EVENT_TYPE
 from ..operator_registry import OperatorRegistry
@@ -41,13 +42,14 @@ from ..telemetry import (
     create_default_pipeline_telemetry_disk_checkpoint,
     create_default_pipeline_telemetry_store,
 )
+from .vision_api import VisionDestination, register_vision_routes
 from .orchestrator import MANAGED_EXTENSION_SETTINGS_CAPABILITY
 from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
 from .stream_contract import (
     PRIVATE_EVENT_MAX_BYTES, PRIVATE_REPLAY_MAX_BYTES, PRIVATE_STREAM_CAPABILITY,
     PRIVATE_STREAM_MAX_CONNECTIONS, ProcessingContinuityError,
 )
-from .transport import PROCESSING_READY_EVENT_TYPE
+from .transport import PREPARED_CONFIGURATION, PROCESSING_READY_EVENT_TYPE
 
 
 logger = logging.getLogger("toposync.processing")
@@ -88,6 +90,7 @@ class ProcessingSettings(AppSettings):
 
 
 class ProcessingConfig(BaseModel):
+    config_request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     required_operator_configs: dict[str, str] = Field(default_factory=dict, max_length=256)
     required_capabilities: list[str] = Field(default_factory=list, max_length=16)
     pipelines: list[Pipeline] = Field(default_factory=list)
@@ -102,107 +105,6 @@ class ProcessingAck(BaseModel):
     last_event_id: int = Field(default=0, ge=0)
     event_epoch: str = Field(default="", max_length=128)
     stream_instance_id: str | None = Field(default=None, max_length=64)
-
-
-class ProcessingVisionManifestImportRequest(BaseModel):
-    manifest_text: str = ""
-    artifact_path: str = ""
-    replace_existing: bool = False
-    imported_by: dict[str, Any] = Field(default_factory=dict)
-
-
-class ProcessingVisionCustomOnnxRequest(BaseModel):
-    artifact_path: str = ""
-    uploaded_filename: str = ""
-    display_name: str = ""
-    task: Literal["classification", "detection", "segmentation"] = "detection"
-    adapter_family: str = ""
-    tensor_name: str = ""
-    width: int = 640
-    height: int = 640
-    layout: str = "nchw"
-    color_order: str = "rgb"
-    resize_mode: str = "stretch"
-    rescale_factor: float = 1.0
-    normalization_mean: list[float] = Field(default_factory=list)
-    normalization_std: list[float] = Field(default_factory=list)
-    output_name: str = ""
-    label_output_name: str = ""
-    mask_output_name: str = ""
-    box_format: str = "xyxy01"
-    mask_format: str = "full_frame_binary"
-    class_labels: list[str] = Field(default_factory=list)
-    source_url: str = ""
-    replace_existing: bool = False
-    imported_by: dict[str, Any] = Field(default_factory=dict)
-
-
-class ProcessingVisionHuggingFaceProbeRequest(BaseModel):
-    repo: str = ""
-    revision: str = ""
-
-
-class ProcessingVisionHuggingFaceInspectRequest(BaseModel):
-    repo_id: str = ""
-    revision: str = ""
-    onnx_filename: str = ""
-    task: Literal["classification", "detection", "segmentation"] = "detection"
-
-
-class ProcessingVisionHuggingFaceExportRequest(BaseModel):
-    repo_id: str = ""
-    revision: str = ""
-    task: Literal["classification", "detection", "segmentation"] = "detection"
-    recipe_id: str = ""
-    acknowledge_upstream_terms: bool = False
-
-
-class ProcessingVisionHuggingFaceImportRequest(BaseModel):
-    artifact_path: str = ""
-    repo_id: str = ""
-    resolved_revision: str = ""
-    onnx_filename: str = ""
-    uploaded_filename: str = ""
-    display_name: str = ""
-    task: Literal["classification", "detection", "segmentation"] = "detection"
-    adapter_family: str = ""
-    artifact_source_kind: str = "hub_onnx"
-    tensor_name: str = ""
-    width: int = 640
-    height: int = 640
-    layout: str = "nchw"
-    color_order: str = "rgb"
-    resize_mode: str = "stretch"
-    rescale_factor: float = 1.0
-    normalization_mean: list[float] = Field(default_factory=list)
-    normalization_std: list[float] = Field(default_factory=list)
-    output_name: str = ""
-    label_output_name: str = ""
-    mask_output_name: str = ""
-    box_format: str = "xyxy01"
-    mask_format: str = "full_frame_binary"
-    class_labels: list[str] = Field(default_factory=list)
-    recipe_id: str = ""
-    replace_existing: bool = False
-    imported_by: dict[str, Any] = Field(default_factory=dict)
-
-
-class ProcessingVisionModelInstallRequest(BaseModel):
-    force: bool = False
-    mode: str = ""
-    acknowledge_upstream_terms: bool = False
-    requested_by: dict[str, Any] = Field(default_factory=dict)
-
-
-class ProcessingVisionBuilderCleanupRequest(BaseModel):
-    model_id: str
-    acknowledge_cleanup: bool = False
-
-
-class ProcessingVisionRuntimeProbeRequest(BaseModel):
-    provider: Literal[
-        "CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"
-    ] = "CPUExecutionProvider"
 
 
 @dataclass(slots=True)
@@ -248,6 +150,10 @@ class ProcessingServerRuntime:
         self._config_lock = asyncio.Lock()
         self._last_acked_event_id = 0
         self._active: _ActiveBundle | None = None
+        self._revoking = False
+        self._applied_revision: str | None = None
+        self._confirmed_request: str | None = None
+        self._applied_settings: AppSettings | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._observability_buffer: deque[dict[str, Any]] = deque()
         self._observability_flush_handle: asyncio.TimerHandle | None = None
@@ -282,13 +188,21 @@ class ProcessingServerRuntime:
     async def stop(self, *, shutdown_scheduler: bool = True) -> None:
         active = self._active
         self._active = None
-        if active is not None:
-            try:
-                await active.runtime.stop()
-            except Exception:
-                pass
-        if shutdown_scheduler:
-            await self._execution_scheduler.shutdown()
+        self._reset_stream()
+        self._applied_revision = self._confirmed_request = self._applied_settings = None
+        self._revoking = True
+        try:
+            if active is not None:
+                try:
+                    await active.runtime.stop()
+                except Exception:
+                    logger.exception("Processing runtime shutdown failed")
+            if shutdown_scheduler:
+                await self._execution_scheduler.shutdown()
+        finally:
+            self._revoking = False
+
+    def _reset_stream(self) -> None:
         self._recent_events.clear()
         self._replay_events.clear()
         self._private_payloads.clear()
@@ -313,6 +227,7 @@ class ProcessingServerRuntime:
         active = self._active
         return {
             "active": bool(active),
+            **self._confirmation(),
             "pipelines": [p.name for p in (active.pipelines if active else [])],
             "runtime": active.runtime.snapshot() if active else None,
             "last_event_id": self._event_seq,
@@ -320,7 +235,6 @@ class ProcessingServerRuntime:
             "last_acked_event_id": self._last_acked_event_id,
             "recent_events": len(self._recent_events),
             "replay_events": len(self._replay_events),
-            "stream_instance_id": self._stream_instance_id,
             "private_stream": {
                 "enabled": self._private_mode,
                 "replay_bytes": self._replay_bytes,
@@ -340,57 +254,86 @@ class ProcessingServerRuntime:
             },
         }
 
-    async def apply_config(self, payload: dict[str, Any]) -> None:
+    async def current_revision(self) -> str | None:
+        settings = await self._config_store.get_settings()
+        if self._config_store.degraded or settings != self._applied_settings:
+            return None
+        return self._applied_revision
+
+    def _confirmation(self) -> dict[str, Any]:
+        return {
+            "configuration_protocol": PREPARED_CONFIGURATION,
+            "applied_revision": self._applied_revision,
+            "confirmed_request": self._confirmed_request,
+            "stream_instance_id": self._stream_instance_id,
+        }
+
+    async def apply_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         parsed = ProcessingConfig.model_validate(payload)
         async with self._config_lock:
-            if parsed.settings is not None:
-                managed = parsed.settings.managed_extension_ids
-                origin_ids = set(parsed.settings.extensions if managed is None else managed)
-
-                def preserve_local(identifier: str) -> bool:
-                    return (
-                        identifier not in origin_ids
-                        or self._can_share_settings is None
-                        or not self._can_share_settings(identifier)
-                    )
-
-                await self._config_store.replace_settings(
-                    parsed.settings, preserve_extension_settings=preserve_local, preserve_local_core=True,
-                )
             producers = result_producers(parsed.pipelines)
-            desired = [p for p in parsed.pipelines if p.enabled and not suspended_graph(p.graph, producers)]
-            await self._reconcile(desired)
+            desired = sorted(
+                (item for item in parsed.pipelines if item.enabled and not suspended_graph(item.graph, producers)),
+                key=lambda item: item.name,
+            )
+            # Revoke before preparing any additions. A failed candidate may never
+            # restore removed pipelines or their queued packets.
+            if self._active:
+                retained = [item for item in self._active.pipelines if item in desired]
+                if len(retained) != len(self._active.pipelines):
+                    if await finish_commit(self._apply(retained, revoke=True)):
+                        raise asyncio.CancelledError
+
+            managed = parsed.settings.managed_extension_ids if parsed.settings else None
+            origin_ids = set(parsed.settings.extensions if parsed.settings and managed is None else managed or ())
+
+            def preserve_local(identifier: str) -> bool:
+                return (
+                    identifier not in origin_ids
+                    or self._can_share_settings is None
+                    or not self._can_share_settings(identifier)
+                )
+
+            async with self._config_store.preview_settings(
+                parsed.settings, preserve_extension_settings=preserve_local,
+            ) as confirm:
+                settings = await self._config_store.get_settings()
+                existing = self._active.pipelines if self._active else []
+                changed = existing != desired or settings != self._applied_settings
+
+                async def commit() -> None:
+                    await confirm()
+                    self._applied_settings = settings
+                    if changed or not self._applied_revision:
+                        self._applied_revision = uuid.uuid4().hex
+                    self._confirmed_request = parsed.config_request_id
+
+                if existing == desired and (existing or not self._event_seq):
+                    if await finish_commit(commit()):
+                        raise asyncio.CancelledError
+                else:
+                    await self._apply(desired, commit=commit)
+            return {"ok": True, **self._confirmation()}
 
     async def release_config(self, stream_instance_id: str) -> bool:
         async with self._config_lock:
             if stream_instance_id != self._stream_instance_id:
                 return False
-            await self._reconcile([])
+            await self._apply([])
             return True
 
-    async def _reconcile(self, desired: list[Pipeline]) -> None:
-        active = self._active
-        if active is not None:
-            existing_sig = json.dumps(
-                [p.model_dump(mode="json") for p in active.pipelines], sort_keys=True
-            )
-        else:
-            existing_sig = ""
-        desired_sig = json.dumps([p.model_dump(mode="json") for p in desired], sort_keys=True)
-        if desired_sig == existing_sig:
-            return
-
-        loop = self._loop
-        if loop is None:
-            return
-        await self._apply(desired)
-
-    async def _apply(self, desired: list[Pipeline]) -> None:
-        await self.stop(shutdown_scheduler=False)
-        self._private_mode = "private_artifacts_v1" in required_transport_capabilities(desired, self._registry)
+    async def _apply(
+        self, desired: list[Pipeline], *, commit: ActivationCommit | None = None, revoke: bool = False,
+    ) -> None:
         if not desired:
+            if await finish_commit(self.stop(shutdown_scheduler=False)):
+                raise asyncio.CancelledError
+            if commit and await finish_commit(commit()):
+                raise asyncio.CancelledError
             return
 
+        private = "private_artifacts_v1" in required_transport_capabilities(desired, self._registry)
+        active = self._active
         processing_pipelines: list[Pipeline] = []
         for pipeline in desired:
             graphs = build_distributed_graphs(pipeline, self._registry)
@@ -404,9 +347,44 @@ class ProcessingServerRuntime:
             )
 
         if not processing_pipelines:
+            await self._apply([], commit=commit)
             return
 
         report = self._compiler.compile_many(processing_pipelines)
+        published = False
+
+        async def publish() -> None:
+            nonlocal published
+            if commit:
+                await commit()
+            if revoke or private != self._private_mode or not active:
+                self._reset_stream()
+            if revoke:
+                self._revoking = True
+                self._applied_revision = self._confirmed_request = None
+            self._private_mode = private
+            published = True
+
+        async def emit(event: dict[str, Any]) -> None:
+            if published:
+                await self._emit_projected_event(event)
+
+        def observe(record: dict[str, Any]) -> None:
+            if published:
+                self._enqueue_observability_record(record)
+
+        if active:
+            dependencies = replace(
+                active.runtime.dependencies,
+                processing_emit_projected_event=emit, pipeline_observability_sink=observe,
+            )
+            try:
+                await active.runtime.reconcile(report, dependencies, before_activate=publish)
+            finally:
+                self._revoking = False
+                if active.runtime.report is report:
+                    active.pipelines = list(desired)
+            return
 
         def _env_int(name: str, default: int) -> int:
             raw = str(os.getenv(name) or "").strip()
@@ -437,9 +415,9 @@ class ProcessingServerRuntime:
             logger=logger,
             files_dir=self._config_store.paths.files_dir,
             pipeline_snapshot_store=self._snapshot_store,
-            processing_emit_projected_event=self._emit_projected_event,
+            processing_emit_projected_event=emit,
             pipeline_telemetry_store=self._pipeline_telemetry_store,
-            pipeline_observability_sink=self._enqueue_observability_record,
+            pipeline_observability_sink=observe,
             execution_scheduler=self._execution_scheduler,
             artifact_max_bytes_per_packet=artifact_max_bytes_per_packet,
             artifact_max_total_bytes_per_pipeline=artifact_max_total_bytes_per_pipeline,
@@ -451,8 +429,11 @@ class ProcessingServerRuntime:
             dependencies=deps,
             bundle_name="processing_bundle",
         )
-        await bundle.start()
-        self._active = _ActiveBundle(runtime=bundle, pipelines=list(desired))
+        try:
+            await bundle.start(before_activate=publish)
+        finally:
+            if published:
+                self._active = _ActiveBundle(runtime=bundle, pipelines=list(desired))
 
     async def _emit_projected_event(self, event: dict[str, Any]) -> None:
         if not isinstance(event, dict):
@@ -481,7 +462,7 @@ class ProcessingServerRuntime:
         *,
         recent: dict[str, Any] | None = None,
     ) -> None:
-        if not isinstance(event, dict):
+        if self._revoking or not isinstance(event, dict):
             return
         self._event_seq += 1
         enriched = dict(event)
@@ -542,7 +523,7 @@ class ProcessingServerRuntime:
         return serialized
 
     def _enqueue_observability_record(self, record: dict[str, Any]) -> None:
-        if not isinstance(record, dict):
+        if self._revoking or not isinstance(record, dict):
             return
         while len(self._observability_buffer) >= self._observability_max_buffer:
             self._observability_buffer.popleft()
@@ -762,8 +743,17 @@ def create_processing_app() -> FastAPI:
         managed = body.settings is not None and body.settings.managed_extension_ids is not None
         if managed != (MANAGED_EXTENSION_SETTINGS_CAPABILITY in body.required_capabilities):
             raise HTTPException(status_code=409, detail="Extension settings management contract is incomplete")
-        await runtime.apply_config(body.model_dump(mode="json"))
-        return {"ok": True, "stream_instance_id": runtime._stream_instance_id}
+        try:
+            return await runtime.apply_config(body.model_dump(mode="json"))
+        except ConfigUnavailableError:
+            # Preserve the store's distinct storage, revision and recovery responses.
+            raise
+        except Exception as exc:
+            logger.warning("Processing activation failed error=%s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail={
+                "error": "processing_activation_failed",
+                "applied_revision": await runtime.current_revision(),
+            }) from None
 
     @app.post("/api/processing/config/release")
     async def release_processing_config(body: ProcessingConfigRelease) -> dict[str, bool]:
@@ -773,7 +763,10 @@ def create_processing_app() -> FastAPI:
 
     @app.get("/api/processing/status")
     async def get_processing_status() -> dict[str, Any]:
+        revision = await runtime.current_revision()
         status = runtime.status()
+        if revision is None:
+            status.update(applied_revision=None, confirmed_request=None)
         status["operator_config_signatures"] = operator_registry.remote_config_signatures()
         status["transport_capabilities"] = [MANAGED_EXTENSION_SETTINGS_CAPABILITY]
         if _processing_basic_auth() and all(_processing_basic_auth()):
@@ -798,403 +791,10 @@ def create_processing_app() -> FastAPI:
             status["diagnostics"] = {"ok": False, "error": "processing diagnostics failed"}
         return status
 
-    @app.post("/api/processing/vision/manifests/import")
-    async def import_processing_vision_manifest(
-        body: ProcessingVisionManifestImportRequest,
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry import ModelRegistryError, import_custom_manifest
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
+    async def vision_destination() -> VisionDestination:
+        return VisionDestination(app, authenticated=_processing_basic_auth() is not None)
 
-        try:
-            return import_custom_manifest(
-                manifest_text=body.manifest_text,
-                artifact_path_override=body.artifact_path,
-                data_dir=config_store.paths.data_dir,
-                replace_existing=bool(body.replace_existing),
-                imported_by=dict(body.imported_by or {}),
-                imported_via="api_processing_server_import",
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.post("/api/processing/vision/custom-onnx/inspect")
-    async def inspect_processing_custom_onnx(
-        file: UploadFile = File(...),
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.custom_onnx import stage_custom_onnx_upload
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                stage_custom_onnx_upload,
-                stream=file.file,
-                filename=file.filename or "custom-model.onnx",
-                data_dir=config_store.paths.data_dir,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        finally:
-            await file.close()
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/custom-onnx/preview")
-    async def preview_processing_custom_onnx(
-        config_json: str = Form("{}"),
-        image: UploadFile = File(...),
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.custom_onnx import preview_custom_onnx_model
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            body = ProcessingVisionCustomOnnxRequest.model_validate_json(config_json or "{}")
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=400, detail=f"Invalid custom ONNX preview config: {exc}"
-            ) from exc
-
-        try:
-            image_bytes = await image.read()
-            result = await asyncio.to_thread(
-                preview_custom_onnx_model,
-                image_bytes=image_bytes,
-                artifact_path=body.artifact_path,
-                display_name=body.display_name,
-                task=body.task,
-                adapter_family=body.adapter_family,
-                uploaded_filename=body.uploaded_filename,
-                tensor_name=body.tensor_name,
-                width=body.width,
-                height=body.height,
-                layout=body.layout,
-                color_order=body.color_order,
-                resize_mode=body.resize_mode,
-                rescale_factor=body.rescale_factor,
-                normalization_mean=body.normalization_mean,
-                normalization_std=body.normalization_std,
-                output_name=body.output_name,
-                label_output_name=body.label_output_name,
-                mask_output_name=body.mask_output_name,
-                box_format=body.box_format,
-                mask_format=body.mask_format,
-                class_labels=body.class_labels,
-                source_url=body.source_url,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        finally:
-            await image.close()
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/custom-onnx/import")
-    async def import_processing_custom_onnx(
-        body: ProcessingVisionCustomOnnxRequest,
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.custom_onnx import import_custom_onnx_model
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                import_custom_onnx_model,
-                artifact_path=body.artifact_path,
-                display_name=body.display_name,
-                task=body.task,
-                adapter_family=body.adapter_family,
-                uploaded_filename=body.uploaded_filename,
-                tensor_name=body.tensor_name,
-                width=body.width,
-                height=body.height,
-                layout=body.layout,
-                color_order=body.color_order,
-                resize_mode=body.resize_mode,
-                rescale_factor=body.rescale_factor,
-                normalization_mean=body.normalization_mean,
-                normalization_std=body.normalization_std,
-                output_name=body.output_name,
-                label_output_name=body.label_output_name,
-                mask_output_name=body.mask_output_name,
-                box_format=body.box_format,
-                mask_format=body.mask_format,
-                class_labels=body.class_labels,
-                source_url=body.source_url,
-                replace_existing=body.replace_existing,
-                imported_by=dict(body.imported_by or {}),
-                data_dir=config_store.paths.data_dir,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/huggingface/probe")
-    async def probe_processing_huggingface(
-        body: ProcessingVisionHuggingFaceProbeRequest,
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.huggingface import probe_huggingface_repo
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                probe_huggingface_repo,
-                repo=body.repo,
-                revision=body.revision,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/huggingface/inspect")
-    async def inspect_processing_huggingface(
-        body: ProcessingVisionHuggingFaceInspectRequest,
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.huggingface import inspect_huggingface_onnx
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                inspect_huggingface_onnx,
-                repo=body.repo_id,
-                revision=body.revision,
-                onnx_filename=body.onnx_filename,
-                task=body.task,
-                data_dir=config_store.paths.data_dir,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/huggingface/export")
-    async def export_processing_huggingface(
-        body: ProcessingVisionHuggingFaceExportRequest,
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.huggingface import export_huggingface_model
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                export_huggingface_model,
-                repo=body.repo_id,
-                revision=body.revision,
-                task=body.task,
-                recipe_id=body.recipe_id,
-                acknowledge_upstream_terms=bool(body.acknowledge_upstream_terms),
-                data_dir=config_store.paths.data_dir,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/huggingface/import")
-    async def import_processing_huggingface(
-        body: ProcessingVisionHuggingFaceImportRequest,
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.huggingface import import_huggingface_onnx_model
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                import_huggingface_onnx_model,
-                artifact_path=body.artifact_path,
-                repo_id=body.repo_id,
-                resolved_revision=body.resolved_revision,
-                onnx_filename=body.onnx_filename,
-                display_name=body.display_name,
-                task=body.task,
-                adapter_family=body.adapter_family,
-                artifact_source_kind=body.artifact_source_kind,
-                uploaded_filename=body.uploaded_filename,
-                tensor_name=body.tensor_name,
-                width=body.width,
-                height=body.height,
-                layout=body.layout,
-                color_order=body.color_order,
-                resize_mode=body.resize_mode,
-                rescale_factor=body.rescale_factor,
-                normalization_mean=body.normalization_mean,
-                normalization_std=body.normalization_std,
-                output_name=body.output_name,
-                label_output_name=body.label_output_name,
-                mask_output_name=body.mask_output_name,
-                box_format=body.box_format,
-                mask_format=body.mask_format,
-                class_labels=body.class_labels,
-                recipe_id=body.recipe_id,
-                replace_existing=body.replace_existing,
-                imported_by=dict(body.imported_by or {}),
-                data_dir=config_store.paths.data_dir,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/models/builder/cleanup")
-    async def cleanup_processing_vision_builder(
-        body: ProcessingVisionBuilderCleanupRequest,
-    ) -> dict[str, Any]:
-        if _processing_basic_auth() is None:
-            raise HTTPException(status_code=403, detail="Builder cleanup requires processing authentication")
-        if not body.acknowledge_cleanup:
-            raise HTTPException(status_code=400, detail="Builder cleanup requires confirmation")
-        try:
-            result = await services.call(
-                "vision.model_install.cleanup_builder",
-                **body.model_dump(),
-                data_dir=config_store.paths.data_dir,
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=500, detail="Vision install service unavailable") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/runtime/probe")
-    async def probe_processing_vision_runtime(
-        body: ProcessingVisionRuntimeProbeRequest,
-    ) -> dict[str, Any]:
-        if _processing_basic_auth() is None:
-            raise HTTPException(status_code=403, detail="Runtime probe requires processing authentication")
-        try:
-            result = await services.call(
-                "vision.runtime.probe",
-                provider=body.provider,
-                data_dir=config_store.paths.data_dir,
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=500, detail="Vision runtime service unavailable") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/models/{model_id}/install")
-    async def install_processing_vision_model(
-        model_id: str,
-        body: ProcessingVisionModelInstallRequest,
-    ) -> dict[str, Any]:
-        try:
-            result = await services.call(
-                "vision.model_install.start",
-                model_id=model_id,
-                force=bool(body.force),
-                mode=str(body.mode or "").strip(),
-                acknowledge_upstream_terms=bool(body.acknowledge_upstream_terms),
-                requested_by=dict(body.requested_by or {}),
-                data_dir=config_store.paths.data_dir,
-            )
-        except KeyError as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Vision install service unavailable: {exc}"
-            ) from exc
-        except (RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/models/{model_id}/cancel")
-    async def cancel_processing_vision_model(
-        model_id: str,
-        body: ProcessingVisionModelInstallRequest,
-    ) -> dict[str, Any]:
-        try:
-            result = await services.call(
-                "vision.model_install.cancel",
-                model_id=model_id,
-                requested_by=dict(body.requested_by or {}),
-                data_dir=config_store.paths.data_dir,
-            )
-        except KeyError as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Vision install service unavailable: {exc}"
-            ) from exc
-        except (RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/models/{model_id}/retry")
-    async def retry_processing_vision_model(
-        model_id: str,
-        body: ProcessingVisionModelInstallRequest,
-    ) -> dict[str, Any]:
-        try:
-            result = await services.call(
-                "vision.model_install.retry",
-                model_id=model_id,
-                requested_by=dict(body.requested_by or {}),
-                data_dir=config_store.paths.data_dir,
-            )
-        except KeyError as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Vision install service unavailable: {exc}"
-            ) from exc
-        except (RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return dict(result or {})
-
-    @app.post("/api/processing/vision/models/{model_id}/artifact")
-    async def upload_processing_vision_model_artifact(
-        model_id: str,
-        file: UploadFile = File(...),
-    ) -> dict[str, Any]:
-        try:
-            from toposync_ext_vision.registry.artifact_upload import upload_model_artifact
-            from toposync_ext_vision.registry.manifests import ModelRegistryError
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=500, detail=f"Vision extension unavailable: {exc}"
-            ) from exc
-
-        try:
-            result = await asyncio.to_thread(
-                upload_model_artifact,
-                model_id=model_id,
-                stream=file.file,
-                filename=file.filename or "",
-                data_dir=config_store.paths.data_dir,
-            )
-        except (ModelRegistryError, FileNotFoundError, RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        finally:
-            await file.close()
-        return dict(result or {})
+    register_vision_routes(app, "/api/processing/vision", vision_destination)
 
     @app.post("/api/processing/events/ack")
     async def ack_processing_events(body: ProcessingAck) -> dict[str, Any]:

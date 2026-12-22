@@ -43,7 +43,7 @@ import {
   readRecord,
   readString,
 } from "../parsing";
-import { getHomeAssistantLiveState, setHomeAssistantLiveState, subscribeToHomeAssistantLive, watchHomeAssistantLiveStates } from "../liveStates";
+import { getHomeAssistantLiveState, applyHomeAssistantAction, subscribeToHomeAssistantLive, watchHomeAssistantLiveStates } from "../liveStates";
 import { HomeAssistantAction } from "../ui/HomeAssistantAction";
 import { HomeAssistantEditor } from "../ui/HomeAssistantEditor";
 
@@ -71,13 +71,20 @@ function homeAssistantBounds(element: CompositionElement): BoundsXZ {
   };
 }
 
+// Only in-memory render targets can force an effect. A composition cannot serialize this key.
+const previewState = Symbol("previewState");
+
+function displayState(props: Record<string, unknown>, live: HomeAssistantLiveState | null): string {
+  return readString(live?.state ?? (props as { [previewState]?: string })[previewState], "unavailable");
+}
+
 function forcePrimaryState(element: CompositionElement, primaryState: string): CompositionElement {
   return {
     ...element,
     props: {
       ...readRecord(element.props),
       server_id: "",
-      primary_state: primaryState,
+      [previewState]: primaryState,
     },
   };
 }
@@ -86,7 +93,7 @@ function primaryLiveStateForProps(props: Record<string, unknown>): { serverId: s
   const serverId = readString(props.server_id).trim();
   const entityId = resolvePrimaryEntityId(props);
   const live = serverId && entityId ? getHomeAssistantLiveState(serverId, entityId) : null;
-  const state = readString(live?.state ?? props.primary_state).trim().toLowerCase();
+  const state = displayState(props, live).trim().toLowerCase();
   const domain = entityId ? domainFromEntityId(entityId) : "";
   return { serverId, entityId, live, state, domain };
 }
@@ -208,23 +215,20 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
 
       return [];
     },
-    primaryAction: async ({ element, api, update }) => {
+    primaryAction: async ({ element, api }) => {
       const props = readRecord(element.props);
       const serverId = readString(props.server_id).trim();
       const entityId = resolvePrimaryEntityId(props);
       if (!serverId || !entityId) return false;
       const domain = domainFromEntityId(entityId);
-      if (!isToggleDomain(domain)) return false;
+      if (!isToggleDomain(domain) || getHomeAssistantLiveState(serverId, entityId)?.toposync?.status !== "current") return false;
 
+      const started = performance.now();
       const res = await api.emitEvent("home_assistant.primary_action_requested", {
         server_id: serverId,
         entity_id: entityId,
       });
-      const state = (res as any)?.result?.state;
-      if (typeof state === "string") {
-        update({ props: { primary_state: state } });
-        setHomeAssistantLiveState(serverId, entityId, { entity_id: entityId, state });
-      }
+      applyHomeAssistantAction(serverId, entityId, res, started);
       return true;
     },
     create3D: ({ THREE, view, requestRender }, element) => {
@@ -811,11 +815,15 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
           watchedDomain = primaryEntityId ? domainFromEntityId(primaryEntityId) : "";
           watchedHasBooleanState = watchedDomain ? isBooleanStateDomain(watchedDomain) : false;
           lastLiveSig = "";
-          if (serverId && primaryEntityId) unwatch = watchHomeAssistantLiveStates(serverId, [primaryEntityId]);
+          if (serverId && primaryEntityId) {
+            const stop = watchHomeAssistantLiveStates(serverId, [primaryEntityId]);
+            const unsubscribe = requestRender ? subscribeToHomeAssistantLive(serverId, requestRender) : undefined;
+            unwatch = () => { unsubscribe?.(); stop(); };
+          }
         }
 
         const live = watchedServer && watchedEntity ? getHomeAssistantLiveState(watchedServer, watchedEntity) : null;
-        const primaryState = readString(live?.state ?? p.primary_state);
+        const primaryState = displayState(p, live);
 
         currentItemCount = itemCount;
         currentSpecialView = specialView;
@@ -1004,7 +1012,7 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
           if (model3d.tick(dt)) wantsNextFrame = true;
           if (watchedServer && watchedEntity) {
             const live = getHomeAssistantLiveState(watchedServer, watchedEntity);
-            const next = readString(live?.state).trim().toLowerCase();
+            const next = readString(live?.state, "unavailable").trim().toLowerCase();
             let nextSig = next;
             let nextFanFlow: FanFlow | null = null;
             if (currentSpecialView === "airflow") {
@@ -1093,7 +1101,7 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
       const primaryEntityId = resolvePrimaryEntityId(p);
       const serverId = readString(p.server_id).trim();
       const live = serverId && primaryEntityId ? getHomeAssistantLiveState(serverId, primaryEntityId) : null;
-      const primaryState = readString(live?.state ?? p.primary_state).trim().toLowerCase();
+      const primaryState = displayState(p, live).trim().toLowerCase();
       const domain = primaryEntityId ? domainFromEntityId(primaryEntityId) : "";
       const hasBooleanState = primaryEntityId ? isBooleanStateDomain(domain) : false;
       const boolState = primaryEntityId ? boolStateForDomain(domain, primaryState) : null;

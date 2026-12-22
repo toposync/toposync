@@ -3461,7 +3461,7 @@ def test_attempt_diagnostics_are_bounded_and_exclude_unlisted_frame_fields(
             },
         )
         attempt.value["outcome"] = "interrupted"
-        scanner._diagnostic(attempt)
+        asyncio.run(scanner._diagnostic(attempt))
     persisted = (tmp_path / "scan-diagnostics.json").read_text()
     assert len(json.loads(persisted)["attempts"]) == scan.MAX_DIAGNOSTIC_ATTEMPTS
     assert len(persisted) < 100_000
@@ -11279,12 +11279,20 @@ def test_visual_feedback_failure_still_stops_the_shared_command(tmp_path, monkey
     assert len([event for event in camera.events if event[0] == "stop"]) == 1
 
 
+class FeedbackCamera(SimulatedCamera):
+    async def frame(self, **options):
+        # A synthetic 100 ms tick used to take a single scheduler turn. Pace
+        # the transport so the disk worker runs between simulated observations.
+        await asyncio.sleep(.01)
+        return await super().frame(**options)
+
+
 @pytest.mark.parametrize("case", ["success", "two_updates", "reverse", "other_axis", "overspeed", "stale", "reject", "budget", "region_budget", "stop_rejected", "delayed_guard", "slow_persistence", "slow_dispatch", "fresh_slow_dispatch", "cancel"])
 def test_visual_velocity_update_is_serial_bounded_and_stopped(tmp_path, monkeypatch, case):
     updates = []
     reserved = []
     offered = []
-    class Camera(SimulatedCamera):
+    class Camera(FeedbackCamera):
         async def move_velocity(self, *, dispatch_guard=None, **kwargs):
             if dispatch_guard is not None:
                 if case == "delayed_guard": self.now += 1.2
@@ -11375,7 +11383,7 @@ def test_visual_velocity_update_is_serial_bounded_and_stopped(tmp_path, monkeypa
 @pytest.mark.parametrize("case", ["following", "expired", "cancelled", "no_observations", "late_dispatch", "oversized", "renewal_without_window", "qualified_reverse", "unqualified_reverse", "slower_start", "slower_reverse", "envelope_overspeed", "envelope_other_axis"])
 def test_following_window_renews_short_commands_without_stopping_between_them(tmp_path, monkeypatch, case):
     updates, offered, contexts = [], [], []
-    class Camera(SimulatedCamera):
+    class Camera(FeedbackCamera):
         async def move_velocity(self, *, dispatch_guard=None, **kwargs):
             if dispatch_guard is not None:
                 if case == "late_dispatch": self.now += 1.3
@@ -11463,7 +11471,7 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(
         tmp_path, monkeypatch, delay_frames, localization_seconds, target_delay, pulse_seconds, command_limit):
     from toposync_ext_cameras import panorama_navigation as navigation
     history, errors, updates = [], [], []
-    class Camera(SimulatedCamera):
+    class Camera(FeedbackCamera):
         def __init__(self):
             super().__init__()
             self.velocity, self.expires, self.started = 0., 0., None
@@ -11534,7 +11542,7 @@ def test_following_window_tracks_a_moving_direction_with_delayed_video(
         if camera.started is None: return
         target_angle = (.26 if localization_seconds else .06) + (.05 if localization_seconds else .15) * max(0., frame["test_exposure"] - camera.started)
         observed_ray = np.array([np.cos(target_angle), np.sin(target_angle), 0.])
-        capture = {"capture_instance": "test", "generation": 1, "sequence": frame["sequence"]}
+        capture = {key: frame[key] for key in ("capture_instance", "generation", "sequence")}
         c, s = np.cos(frame["test_angle"]), np.sin(frame["test_angle"])
         geometry = {"rotation_matrix": [[c, 0, s], [0, 1, 0], [-s, 0, c]],
             "analysis_width": 960, "validation_p95_pixels": 1., "validation_matches": 24,
@@ -11689,7 +11697,7 @@ def test_prepared_moving_acquisition_crosses_center_with_delayed_images(tmp_path
     geometries = {}
     timeline_start = [None]
 
-    class Camera(SimulatedCamera):
+    class Camera(FeedbackCamera):
 
         def __init__(self):
             super().__init__()
@@ -11885,7 +11893,9 @@ def test_movement_observation_binds_receipts_and_clears_previous_attempt(tmp_pat
         async def unavailable_frame():
             raise PanoramaCaptureError("capture_unavailable")
         camera.frame = unavailable_frame
-        with pytest.raises(PanoramaCaptureError, match="capture_unavailable"):
+        # An uncertain receipt requires reconciliation even before reading
+        # another frame. A confirmed command still exercises capture failure.
+        with pytest.raises(PanoramaCaptureError, match="movement_unconfirmed" if unconfirmed else "capture_unavailable"):
             await scanner._move(command, duration=.5)
         assert scanner.last_movement_observation is None
     asyncio.run(scenario())

@@ -39,58 +39,89 @@ function resolveToposyncUrl(input) {
   return value;
 }
 
+const CONFIGURATION_DIAGNOSTICS_PATH = "/api/settings/diagnostics";
+const CONFIGURATION_UNAVAILABLE_EVENT = "toposync:configuration-unavailable";
+
+function resolveToposyncWebSocketUrl(input) {
+  const url = new URL(input, window.location.href);
+  if (url.protocol === "ws:") url.protocol = "http:";
+  if (url.protocol === "wss:") url.protocol = "https:";
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new TypeError("Invalid WebSocket protocol");
+  if (url.origin === window.location.origin) url.pathname = prefixWithBase(url.pathname);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
+async function fetchToposync(input, init) {
+  const resolved = resolveToposyncUrl(input);
+  const response = await fetch(resolved, init);
+  if (typeof window !== "undefined" && !response.redirected && response.status === 503 &&
+      response.headers.get("X-Toposync-Configuration") === "degraded") {
+    const url = new URL(resolved, window.location.href);
+    if (url.origin === window.location.origin && url.pathname.startsWith(prefixWithBase("/api/")) &&
+        url.pathname !== prefixWithBase(CONFIGURATION_DIAGNOSTICS_PATH)) {
+      window.dispatchEvent(new Event(CONFIGURATION_UNAVAILABLE_EVENT));
+    }
+  }
+  return response;
+}
+
 async function parseHttpError(response, fallback) {
+  const defaultMessage = fallback || `HTTP ${response.status}`;
+  let text;
   try {
-    const payload = await response.json();
-    const detail = payload && typeof payload === "object" ? payload.detail : null;
-    if (typeof detail === "string" && detail.trim()) return detail.trim();
-    if (detail && typeof detail === "object" && typeof detail.error === "string" && detail.error.trim()) {
-      return detail.error.trim();
-    }
+    text = (await response.text()).trim();
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    return defaultMessage;
+  }
+  if (!text || /^\s*</.test(text)) return defaultMessage;
+  let payload;
+  try {
+    payload = JSON.parse(text);
   } catch {
-    try {
-      const text = String(await response.text()).trim();
-      if (text) return text;
-    } catch {
-      // ignore
-    }
+    return text;
   }
-  return fallback || `HTTP ${response.status}`;
+  const detail = payload?.detail ?? payload;
+  const values = Array.isArray(detail) ? detail : [detail];
+  const messages = values.map(item => typeof item === "string" ? item :
+    item?.message ?? item?.msg ?? item?.error);
+  return messages.filter(message => typeof message === "string" && message.trim())
+    .map(message => message.trim()).join(" ") || defaultMessage;
 }
 
-async function requestJson(input, init) {
-  const response = await fetch(resolveToposyncUrl(input), init);
+async function checkedResponse(input, init, fallback) {
+  const response = await fetchToposync(input, init);
   if (!response.ok) {
-    const error = new Error(await parseHttpError(response));
+    const error = new Error(await parseHttpError(response, fallback));
     error.status = response.status;
     throw error;
   }
+  return response;
+}
+
+async function requestJson(input, init, fallback) {
+  const response = await checkedResponse(input, init, fallback);
   return response.json();
 }
 
-async function requestVoid(input, init) {
-  const response = await fetch(resolveToposyncUrl(input), init);
-  if (!response.ok) {
-    const error = new Error(await parseHttpError(response));
-    error.status = response.status;
-    throw error;
-  }
+async function requestVoid(input, init, fallback) {
+  await checkedResponse(input, init, fallback);
 }
 
-async function requestForm(input, form, init) {
-  const response = await fetch(resolveToposyncUrl(input), { ...init, method: init?.method || "POST", body: form });
-  if (!response.ok) {
-    const error = new Error(await parseHttpError(response));
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+function requestForm(input, form, init, fallback) {
+  return requestJson(input, { ...init, method: init?.method || "POST", body: form }, fallback);
 }
 
 module.exports = {
+  CONFIGURATION_DIAGNOSTICS_PATH,
+  CONFIGURATION_UNAVAILABLE_EVENT,
+  fetchToposync,
   getToposyncBasePath,
+  parseHttpError,
   requestForm,
   requestJson,
   requestVoid,
   resolveToposyncUrl,
+  resolveToposyncWebSocketUrl,
 };

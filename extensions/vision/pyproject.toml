@@ -28,6 +28,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.hooks.custom]
 path = "hatch_build.py"
+include-manifests = true
 
 [tool.hatch.build.targets.sdist]
 exclude = [

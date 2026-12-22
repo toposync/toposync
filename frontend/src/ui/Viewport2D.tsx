@@ -1,3 +1,4 @@
+import { polygonArea, pathPoints, prepareEdits, transformPath, type ElementEdit } from "./compositionGeometry";
 import React, { useEffect, useRef } from "react";
 
 import type {
@@ -33,6 +34,7 @@ type Props = {
   removeElement?: (elementId: string) => void;
   duplicateElements?: (elements: CompositionElement[]) => string[];
   onDropFiles?: (event: EditorFileDropEvent) => void;
+  onGeometryError?: (invalid: boolean) => void;
   onBeginUndoGroup?: () => void;
   onEndUndoGroup?: () => void;
   onUndo?: () => void;
@@ -56,31 +58,8 @@ function toPlanePoint(x: number, z: number): PlanePoint {
   return { x, z };
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
-}
-
 function readNumber(v: unknown, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
-}
-
-function readPlanePoint(v: unknown): PlanePoint | null {
-  if (!isRecord(v)) return null;
-  const x = v.x;
-  const z = v.z;
-  if (typeof x !== "number" || typeof z !== "number") return null;
-  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
-  return { x, z };
-}
-
-function readVertices(v: unknown): PlanePoint[] {
-  if (!Array.isArray(v)) return [];
-  const out: PlanePoint[] = [];
-  for (const item of v) {
-    const p = readPlanePoint(item);
-    if (p) out.push(p);
-  }
-  return out;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -182,17 +161,6 @@ function pointInPolygon(p: PlanePoint, vertices: PlanePoint[]): boolean {
     if (intersects) inside = !inside;
   }
   return inside;
-}
-
-function polygonArea(vertices: PlanePoint[]): number {
-  if (vertices.length < 3) return 0;
-  let sum = 0;
-  for (let i = 0; i < vertices.length; i++) {
-    const a = vertices[i];
-    const b = vertices[(i + 1) % vertices.length];
-    sum += a.x * b.z - b.x * a.z;
-  }
-  return Math.abs(sum) / 2;
 }
 
 function averageVertex(vertices: PlanePoint[]): PlanePoint {
@@ -356,7 +324,6 @@ type Interaction =
       startWorldSnapped: PlanePoint;
       moved: boolean;
       duplicateRequested: boolean;
-      duplicated: boolean;
       toggleOffId: string | null;
       selectOnlyOnClickId: string | null;
     }
@@ -416,6 +383,7 @@ export function Viewport2D({
   removeElement,
   duplicateElements,
   onDropFiles,
+  onGeometryError,
   onBeginUndoGroup,
   onEndUndoGroup,
   onUndo,
@@ -430,6 +398,8 @@ export function Viewport2D({
 }: Props): React.ReactElement {
   const { locale, t } = i18n.useI18n();
 
+  const geometryErrorRef = useRef(onGeometryError);
+  geometryErrorRef.current = onGeometryError;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawRef = useRef<(() => void) | null>(null);
 
@@ -619,20 +589,23 @@ export function Viewport2D({
     const ctx2d: CanvasRenderingContext2D = ctx;
 
 	    let raf = 0;
-	    let dragRaf = 0;
-	    let pendingDragPatch: Array<{ id: string; patch: CompositionElementPatch }> | null = null;
-	    let rotateRaf = 0;
-	    let pendingRotatePatch: Array<{ id: string; patch: CompositionElementPatch }> | null = null;
-	    let vertexRaf = 0;
-	    let pendingVertexPatch: { id: string; patch: CompositionElementPatch } | null = null;
+    let preview: ElementEdit[] | null = null;
+
+    function pathKind(element: CompositionElement) {
+      return elementTypesRef.current[element.type]?.editorPath;
+    }
 
     function isOpenPath(element: CompositionElement): boolean {
-      return elementTypesRef.current[element.type]?.editorPath === "open";
+      return pathKind(element) === "open";
     }
 
     function editorVertices(element: CompositionElement): PlanePoint[] {
-      const vertices = readVertices(element.props.vertices);
-      return vertices.length >= (isOpenPath(element) ? 2 : 3) ? vertices : [];
+      const kind = pathKind(element);
+      return kind === "segment" ? [] : pathPoints(element, kind);
+    }
+
+    function endpoints(element: CompositionElement): PlanePoint[] {
+      return pathKind(element) === "segment" ? pathPoints(element, "segment") : [];
     }
 
     function insertableEdgeCount(element: CompositionElement, vertexCount: number): number {
@@ -720,40 +693,62 @@ export function Viewport2D({
       });
     }
 
-    function flushDragPatch() {
-      if (!pendingDragPatch) return;
-      const hidden = hiddenElementIdsRef.current;
-      const locked = lockedElementIdsRef.current;
-      for (const item of pendingDragPatch) {
-        if (hidden.has(item.id) || locked.has(item.id)) continue;
-        updateElementRef.current?.(item.id, item.patch);
+    type EditOperation = Parameters<typeof prepareEdits>[2];
+
+    function prepare(targets: CompositionElement[], change: EditOperation) {
+      let edits: ElementEdit[] | null = null;
+      try {
+        edits = prepareEdits(targets, elementTypesRef.current, change);
+      } catch (error) {
+        console.error("Failed to transform drawing", error);
       }
-      pendingDragPatch = null;
+      geometryErrorRef.current?.(!edits);
+      return edits;
+    }
+
+    function applyEdits(edits: ElementEdit[] | null, duplicate = false) {
+      if (!edits?.length || !updateElementRef.current) return;
+      const current = new Map(elementsRef.current.map(element => [element.id, element]));
+      if (edits.some(({ source }) => current.get(source.id) !== source ||
+          hiddenElementIdsRef.current.has(source.id) || lockedElementIdsRef.current.has(source.id))) {
+        geometryErrorRef.current?.(true);
+        return;
+      }
+      if (duplicate && duplicateElementsRef.current) {
+        const ids = duplicateElementsRef.current(edits.map(edit => edit.result));
+        if (ids.length !== edits.length) {
+          geometryErrorRef.current?.(true);
+          return;
+        }
+        selectedRef.current = ids;
+        onSelectRef.current?.(ids);
+        return;
+      }
+      for (const { source, patch } of edits) updateElementRef.current(source.id, patch);
+    }
+
+    function commitPreview(duplicate = false) {
+      const edits = preview;
+      preview = null;
+      applyEdits(edits, duplicate);
+    }
+
+    function keyboardEdit(targets: CompositionElement[], change: EditOperation) {
+      const edits = prepare(targets, change);
+      if (!edits) return;
+      onBeginUndoGroupRef.current?.();
+      try {
+        applyEdits(edits);
+      } finally {
+        onEndUndoGroupRef.current?.();
+      }
       requestDraw();
     }
 
-	    function flushRotatePatch() {
-	      if (!pendingRotatePatch) return;
-	      const hidden = hiddenElementIdsRef.current;
-	      const locked = lockedElementIdsRef.current;
-	      for (const item of pendingRotatePatch) {
-	        if (hidden.has(item.id) || locked.has(item.id)) continue;
-	        updateElementRef.current?.(item.id, item.patch);
-	      }
-	      pendingRotatePatch = null;
-	      requestDraw();
-	    }
-
-    function flushVertexPatch() {
-      if (!pendingVertexPatch) return;
-      const { id, patch } = pendingVertexPatch;
-      const hidden = hiddenElementIdsRef.current;
-      const locked = lockedElementIdsRef.current;
-      if (!hidden.has(id) && !locked.has(id)) {
-        updateElementRef.current?.(id, patch);
-      }
-      pendingVertexPatch = null;
-      requestDraw();
+    function drawingElements() {
+      if (!preview) return elementsRef.current;
+      const replacements = new Map(preview.map(edit => [edit.source, edit.result]));
+      return elementsRef.current.map(element => replacements.get(element) ?? element);
     }
 
     drawRef.current = requestDraw;
@@ -779,7 +774,7 @@ export function Viewport2D({
       if (elementsRef.current.length === 0) return;
 
       const editingPoints = updateElementRef.current
-        ? elementsRef.current.filter(isOpenPath).flatMap(editorVertices)
+        ? elementsRef.current.flatMap(element => pathPoints(element, pathKind(element)))
         : [];
       const bounds = padBounds(computeMain2DBounds(elementsRef.current, elementTypesRef.current, editingPoints), 0.08, 0.5);
       const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
@@ -967,7 +962,8 @@ export function Viewport2D({
 	        return 2;
 	      };
 
-      const ordered = elementsRef.current
+      const drawing = drawingElements();
+      const ordered = drawing
         .map((el, idx) => ({ el, idx }))
         .sort((a, b) => elementRank(a.el) - elementRank(b.el) || a.idx - b.idx)
         .map((v) => v.el);
@@ -982,7 +978,7 @@ export function Viewport2D({
         if (def?.render2D) {
           try {
             def.render2D({
-              ctx: ctx2d, element: el, elements: elementsRef.current, viewport,
+              ctx: ctx2d, element: el, elements: drawing, viewport,
               editing: Boolean(updateElementRef.current), selected: selectedSet.has(el.id),
             });
           } catch (err) {
@@ -1004,7 +1000,7 @@ export function Viewport2D({
 
       const primaryId = selectedIds.length === 1 && !hidden.has(selectedIds[0]) ? selectedIds[0] : null;
       const selectedById = selectedIds.length
-        ? new Map(elementsRef.current.map((e) => [e.id, e] as const))
+        ? new Map(drawing.map((e) => [e.id, e] as const))
         : null;
 
       if (selectedById) {
@@ -1015,8 +1011,7 @@ export function Viewport2D({
 
           const isPrimary = primaryId === id;
           const verts = editorVertices(el);
-          const a = readPlanePoint(el.props.a);
-          const b = readPlanePoint(el.props.b);
+          const [a, b] = endpoints(el);
 
           ctx2d.save();
           ctx2d.strokeStyle = isPrimary ? selectionPrimary : selectionSecondary;
@@ -1050,17 +1045,16 @@ export function Viewport2D({
 	        if (primaryId) {
 	          const selectedEl = selectedById.get(primaryId) ?? null;
 	          if (selectedEl) {
-            const group = elementTypesRef.current[selectedEl.type]?.layerGroup ?? "";
+            const kind = pathKind(selectedEl);
             const verts = editorVertices(selectedEl);
-            const a = readPlanePoint(selectedEl.props.a);
-            const b = readPlanePoint(selectedEl.props.b);
+            const [a, b] = endpoints(selectedEl);
 
             let label: string | null = null;
             let anchorWorld: PlanePoint | null = null;
-            if (group === "walls" && a && b) {
+            if (a && b) {
               label = `${numberFmtRef.current.format(Math.hypot(a.x - b.x, a.z - b.z))} m`;
               anchorWorld = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
-            } else if (group === "areas" && verts.length >= 3) {
+            } else if (kind === "polygon" && verts.length >= 3) {
               label = `${numberFmtRef.current.format(polygonArea(verts))} m²`;
               anchorWorld = polygonCentroid(verts);
             }
@@ -1153,10 +1147,10 @@ export function Viewport2D({
                 ctx2d.restore();
               };
 
-              if (group === "walls" && a && b) {
+              if (a && b) {
                 drawHandle(a, { kind: "wall-endpoint", endpoint: "a" }, { ghost: false });
                 drawHandle(b, { kind: "wall-endpoint", endpoint: "b" }, { ghost: false });
-              } else if ((group === "areas" || isOpenPath(selectedEl)) && verts.length) {
+              } else if (verts.length) {
                 for (let i = 0; i < verts.length; i++) {
                   drawHandle(verts[i], { kind: "poly-vertex", vertexIndex: i }, { ghost: false });
                 }
@@ -1193,7 +1187,7 @@ export function Viewport2D({
 	                  handle = toVector2(pivot.x + (dx / len) * baseRadius, pivot.y + (dy / len) * baseRadius);
 	                }
 	                deltaDeg = Math.round((interaction.snappedDelta * 180) / Math.PI);
-	                if (group !== "walls" && group !== "areas") {
+	                if (!kind) {
 	                  const startElement = interaction.startElements[0];
 	                  const currentRotY = normalizeAngleRad(startElement.rotation.y - interaction.snappedDelta);
 	                  absoluteDeg = Math.round(normalizeDeg360((-currentRotY * 180) / Math.PI));
@@ -1485,11 +1479,9 @@ export function Viewport2D({
       for (const el of elementsRef.current) {
         if (excludeElementId && el.id === excludeElementId) continue;
         if (hiddenElementIdsRef.current.has(el.id)) continue;
-        const group = elementTypesRef.current[el.type]?.layerGroup ?? "";
-        if (group !== "walls") continue;
+        if (pathKind(el) !== "segment") continue;
 
-        const a = readPlanePoint(el.props.a);
-        const b = readPlanePoint(el.props.b);
+        const [a, b] = endpoints(el);
         if (!a || !b) continue;
 
         for (const point of [a, b]) {
@@ -1542,8 +1534,7 @@ export function Viewport2D({
       }
       if (verts.length) return pointInPolygon(world, verts);
 
-      const a = readPlanePoint(el.props.a);
-      const b = readPlanePoint(el.props.b);
+      const [a, b] = endpoints(el);
       if (a && b) {
         const widthWorld = Math.max(0.04, readNumber(el.props.width, 0.12));
         const threshold = Math.max(widthWorld / 2, 10 / Math.max(1, viewport.scale));
@@ -1599,8 +1590,7 @@ export function Viewport2D({
         };
       }
 
-      const a = readPlanePoint(el.props.a);
-      const b = readPlanePoint(el.props.b);
+      const [a, b] = endpoints(el);
       if (a && b) {
         const pa = viewport.worldToScreen(a);
         const pb = viewport.worldToScreen(b);
@@ -1642,34 +1632,13 @@ export function Viewport2D({
       return out;
     }
 
-    function translateElement(el: CompositionElement, delta: PlanePoint): CompositionElementPatch {
-      const def = elementTypesRef.current[el.type];
-      if (def?.translate2D) {
-        try {
-          return def.translate2D({ element: el, delta }) ?? {};
-        } catch (err) {
-          console.error(`[translate2D:${el.type}]`, err);
-        }
-      }
-
-      const propsPatch: Record<string, unknown> = {};
-
-      const a = readPlanePoint(el.props.a);
-      const b = readPlanePoint(el.props.b);
-      const vertices = editorVertices(el);
-
-      if (a) propsPatch.a = add(a, delta);
-      if (b) propsPatch.b = add(b, delta);
-      if (vertices.length) propsPatch.vertices = vertices.map((p) => add(p, delta));
-
-      const patch: CompositionElementPatch = {
-        position: { x: el.position.x + delta.x, z: el.position.z + delta.z },
-      };
-      if (Object.keys(propsPatch).length > 0) patch.props = propsPatch;
-      return patch;
+    function translation(delta: PlanePoint): EditOperation {
+      return (element, definition) => definition?.translate2D
+        ? definition.translate2D({ element: structuredClone(element), delta: { ...delta } })
+        : transformPath(element, definition?.editorPath, point => add(point, delta));
     }
 
-	    function getRotateHandleInfo(el: CompositionElement, viewport: Viewport2DContext): {
+    function getRotateHandleInfo(el: CompositionElement, viewport: Viewport2DContext): {
 	      pivotWorld: PlanePoint;
 	      pivotScreen: Vector2;
 	      handleScreen: Vector2;
@@ -1680,8 +1649,7 @@ export function Viewport2D({
       const pivotScreen = viewport.worldToScreen(pivotWorld);
 
       const verts = editorVertices(el);
-      const a = readPlanePoint(el.props.a);
-      const b = readPlanePoint(el.props.b);
+      const [a, b] = endpoints(el);
 
       const points: PlanePoint[] = [];
       if (verts.length) points.push(...verts);
@@ -1713,8 +1681,7 @@ export function Viewport2D({
 	    function elementWorldPointsForBounds(el: CompositionElement): PlanePoint[] {
 	      const verts = editorVertices(el);
 	      if (verts.length) return verts;
-	      const a = readPlanePoint(el.props.a);
-	      const b = readPlanePoint(el.props.b);
+	      const [a, b] = endpoints(el);
 	      if (a && b) return [a, b];
 	      return [toPlanePoint(el.position.x, el.position.z)];
 	    }
@@ -1797,14 +1764,13 @@ export function Viewport2D({
     }
 
     function getVertexHandleHit(el: CompositionElement, viewport: Viewport2DContext, screen: Vector2): VertexHandleHit | null {
-      const group = elementTypesRef.current[el.type]?.layerGroup ?? "";
+      const kind = pathKind(el);
 
       const handleHitRadiusPx = 12;
       const ghostHitRadiusPx = 10;
 
-      if (group === "walls") {
-        const a = readPlanePoint(el.props.a);
-        const b = readPlanePoint(el.props.b);
+      if (kind === "segment") {
+        const [a, b] = endpoints(el);
         if (!a || !b) return null;
         const pa = viewport.worldToScreen(a);
         if (dist2(screen, pa) <= handleHitRadiusPx * handleHitRadiusPx) return { kind: "wall-endpoint", endpoint: "a" };
@@ -1813,7 +1779,7 @@ export function Viewport2D({
         return null;
       }
 
-      if (group === "areas" || isOpenPath(el)) {
+      if (kind === "polygon" || kind === "open") {
         const vertices = editorVertices(el);
         if (!vertices.length) return null;
         for (let i = 0; i < vertices.length; i++) {
@@ -1842,30 +1808,16 @@ export function Viewport2D({
 	      return d < 0 ? d + 360 : d;
 	    }
 
-	    function buildRotationPatch(startElement: CompositionElement, pivot: PlanePoint, deltaRad: number): CompositionElementPatch {
-	      const startPos = toPlanePoint(startElement.position.x, startElement.position.z);
-	      const nextPos = rotateAround(startPos, pivot, deltaRad);
-	      const patch: CompositionElementPatch = { position: { x: nextPos.x, z: nextPos.z } };
-
-	      const vertices = editorVertices(startElement);
-	      if (vertices.length) {
-	        patch.props = { vertices: vertices.map((p) => rotateAround(p, pivot, deltaRad)) };
-	        return patch;
-	      }
-
-	      const a = readPlanePoint(startElement.props.a);
-	      const b = readPlanePoint(startElement.props.b);
-	      if (a || b) {
-	        const propsPatch: Record<string, unknown> = {};
-	        if (a) propsPatch.a = rotateAround(a, pivot, deltaRad);
-	        if (b) propsPatch.b = rotateAround(b, pivot, deltaRad);
-	        patch.props = propsPatch;
-	        return patch;
-	      }
-
-	      patch.rotation = { y: startElement.rotation.y - deltaRad };
-	      return patch;
-	    }
+    function rotation(pivot: PlanePoint, deltaRad: number): EditOperation {
+      return (element, definition) => {
+        if (definition?.rotate2D) {
+          return definition.rotate2D({ element: structuredClone(element), pivot: { ...pivot }, deltaRad });
+        }
+        const patch = transformPath(element, definition?.editorPath, point => rotateAround(point, pivot, deltaRad));
+        if (!definition?.editorPath) patch.rotation = { y: element.rotation.y - deltaRad };
+        return patch;
+      };
+    }
 
     function handlePointerDown(e: PointerEvent) {
       e.preventDefault();
@@ -1930,8 +1882,7 @@ export function Viewport2D({
           const vertexHit = getVertexHandleHit(selectedEl, viewport, screen);
           if (vertexHit && updateElementRef.current) {
             if (vertexHit.kind === "wall-endpoint") {
-              const a = readPlanePoint(selectedEl.props.a);
-              const b = readPlanePoint(selectedEl.props.b);
+              const [a, b] = endpoints(selectedEl);
               if (a && b) {
                 onBeginUndoGroupRef.current?.();
                 interactionRef.current = {
@@ -2101,7 +2052,6 @@ export function Viewport2D({
             startWorldSnapped: snapPoint(world, SNAP_STEP),
             moved: false,
             duplicateRequested: e.altKey,
-            duplicated: false,
             toggleOffId,
             selectOnlyOnClickId,
           };
@@ -2157,16 +2107,7 @@ export function Viewport2D({
 	        interaction.snappedDelta = snappedDelta;
 	        interaction.stepDeg = stepDeg;
 
-	        pendingRotatePatch = interaction.startElements.map((el, idx) => {
-	          const id = interaction.targetIds[idx] ?? el.id;
-	          return { id, patch: buildRotationPatch(el, interaction.pivot, snappedDelta) };
-	        });
-	        if (!rotateRaf) {
-	          rotateRaf = requestAnimationFrame(() => {
-	            rotateRaf = 0;
-	            flushRotatePatch();
-          });
-        }
+        preview = prepare(interaction.startElements, rotation(interaction.pivot, snappedDelta));
         requestDraw();
         return;
       }
@@ -2177,20 +2118,11 @@ export function Viewport2D({
         const worldRaw = viewport.screenToWorld(screen);
         const world = snapWallEndpointEditPoint(worldRaw, viewport, interaction.elementId, e.altKey);
 
-        const nextA = interaction.endpoint === "a" ? world : interaction.startA;
-        const nextB = interaction.endpoint === "b" ? world : interaction.startB;
-        const nextPos = midpoint(nextA, nextB);
-
-        pendingVertexPatch = {
-          id: interaction.elementId,
-          patch: { position: { x: nextPos.x, z: nextPos.z }, props: { a: nextA, b: nextB } },
-        };
-        if (!vertexRaf) {
-          vertexRaf = requestAnimationFrame(() => {
-            vertexRaf = 0;
-            flushVertexPatch();
-          });
-        }
+        const nextA = interaction.endpoint === "a" ? { ...interaction.startA, x: world.x, z: world.z } : interaction.startA;
+        const nextB = interaction.endpoint === "b" ? { ...interaction.startB, x: world.x, z: world.z } : interaction.startB;
+        preview = prepare([interaction.startElement], () => ({
+          position: midpoint(nextA, nextB), props: { a: nextA, b: nextB },
+        }));
         requestDraw();
         return;
       }
@@ -2234,22 +2166,12 @@ export function Viewport2D({
         const shouldSnap = toolSnapToGridRef.current && !e.altKey;
         const world = shouldSnap ? snapPoint(worldRaw, SNAP_STEP) : worldRaw;
 
-        const nextVertices = current.startVertices.map((p, idx) => (idx === current.vertexIndex ? world : p));
-        const open = isOpenPath(current.startElement);
-        if (open && [nextVertices[current.vertexIndex - 1], nextVertices[current.vertexIndex + 1]]
-          .some(neighbor => neighbor && neighbor.x === world.x && neighbor.z === world.z)) return;
-        const nextPos = open ? averageVertex(nextVertices) : polygonCentroid(nextVertices);
-
-        pendingVertexPatch = {
-          id: current.elementId,
-          patch: { position: { x: nextPos.x, z: nextPos.z }, props: { vertices: nextVertices } },
-        };
-        if (!vertexRaf) {
-          vertexRaf = requestAnimationFrame(() => {
-            vertexRaf = 0;
-            flushVertexPatch();
-          });
-        }
+        const vertices = current.startVertices.map((point, index) =>
+          index === current.vertexIndex ? { ...point, x: world.x, z: world.z } : point);
+        preview = prepare([current.startElement], () => ({
+          position: isOpenPath(current.startElement) ? averageVertex(vertices) : polygonCentroid(vertices),
+          props: { vertices },
+        }));
         requestDraw();
         return;
       }
@@ -2286,31 +2208,14 @@ export function Viewport2D({
           interaction.toggleOffId = null;
           interaction.selectOnlyOnClickId = null;
 
-          if (!interaction.duplicated && (interaction.duplicateRequested || e.altKey) && duplicateElementsRef.current) {
-            const nextIds = duplicateElementsRef.current(interaction.startElements);
-            if (nextIds.length === interaction.startElements.length) {
-              interaction.targetIds = nextIds;
-              interaction.duplicated = true;
-              selectedRef.current = nextIds;
-              onSelectRef.current?.(nextIds);
-            }
-          }
+          interaction.duplicateRequested ||= e.altKey;
         }
         if (!interaction.moved) return;
 
         const world = snapPoint(screenToWorld(screen), SNAP_STEP);
         const delta = sub(world, interaction.startWorldSnapped);
-
-        pendingDragPatch = interaction.startElements.map((el, idx) => {
-          const id = interaction.targetIds[idx] ?? el.id;
-          return { id, patch: translateElement(el, delta) };
-        });
-        if (!dragRaf) {
-          dragRaf = requestAnimationFrame(() => {
-            dragRaf = 0;
-            flushDragPatch();
-          });
-        }
+        preview = prepare(interaction.startElements, translation(delta));
+        requestDraw();
         return;
       }
 
@@ -2414,7 +2319,7 @@ export function Viewport2D({
 
       if (interaction.kind === "rotate") {
         if (interaction.pointerId !== e.pointerId) return;
-        flushRotatePatch();
+        commitPreview();
         onEndUndoGroupRef.current?.();
         interactionRef.current = { kind: "none" };
         requestDraw();
@@ -2427,7 +2332,7 @@ export function Viewport2D({
         interaction.kind === "poly-ghost-drag"
       ) {
         if (interaction.pointerId !== e.pointerId) return;
-        flushVertexPatch();
+        commitPreview();
         onEndUndoGroupRef.current?.();
         interactionRef.current = { kind: "none" };
         requestDraw();
@@ -2482,7 +2387,7 @@ export function Viewport2D({
 
       if (interaction.kind === "drag") {
         if (interaction.pointerId !== e.pointerId) return;
-        flushDragPatch();
+        commitPreview(interaction.duplicateRequested);
         if (!interaction.moved) {
           if (interaction.toggleOffId) {
             const next = selectedRef.current.filter((id) => id !== interaction.toggleOffId);
@@ -2503,6 +2408,8 @@ export function Viewport2D({
 
     function handlePointerCancel(e: PointerEvent) {
       e.preventDefault();
+      const active = interactionRef.current;
+      if ("pointerId" in active && active.pointerId !== e.pointerId) return;
 
       const interaction = interactionRef.current;
       if (interaction.kind === "tool") {
@@ -2516,15 +2423,7 @@ export function Viewport2D({
         interaction.kind === "poly-vertex-drag" ||
         interaction.kind === "poly-ghost-drag"
       ) {
-        if (interaction.kind === "rotate") flushRotatePatch();
-        if (interaction.kind === "drag") flushDragPatch();
-        if (
-          interaction.kind === "wall-endpoint-drag" ||
-          interaction.kind === "poly-vertex-drag" ||
-          interaction.kind === "poly-ghost-drag"
-        ) {
-          flushVertexPatch();
-        }
+        preview = null;
         onEndUndoGroupRef.current?.();
       }
       interactionRef.current = { kind: "none" };
@@ -2644,6 +2543,18 @@ export function Viewport2D({
       }
 
       const meta = e.metaKey || e.ctrlKey;
+      const active = interactionRef.current;
+      if (active.kind === "drag" || active.kind === "rotate" || active.kind === "wall-endpoint-drag" ||
+          active.kind === "poly-vertex-drag" || active.kind === "poly-ghost-drag") {
+        if (e.key === "Escape" || (meta && e.key.toLowerCase() === "z")) {
+          e.preventDefault();
+          preview = null;
+          interactionRef.current = { kind: "none" };
+          onEndUndoGroupRef.current?.();
+          requestDraw();
+        }
+        return;
+      }
       if (meta && !e.altKey) {
         const key = e.key.toLowerCase();
         if (key === "z") {
@@ -2694,53 +2605,22 @@ export function Viewport2D({
         if (e.key === "ArrowRight") delta = toPlanePoint(step, 0);
         if (e.key === "ArrowUp") delta = toPlanePoint(0, -step);
         if (e.key === "ArrowDown") delta = toPlanePoint(0, step);
-        if (delta && updateElementRef.current) {
-          e.preventDefault();
-          onBeginUndoGroupRef.current?.();
-          for (const id of selectedIds) {
-            if (hiddenElementIdsRef.current.has(id) || lockedElementIdsRef.current.has(id)) continue;
-            const el = elementsRef.current.find((it) => it.id === id) ?? null;
-            if (!el) continue;
-            updateElementRef.current(id, translateElement(el, delta));
-          }
-          onEndUndoGroupRef.current?.();
-          requestDraw();
+        if (!updateElementRef.current) return;
+        const key = e.key.toLowerCase();
+        if (!delta && key !== "q" && key !== "e") return;
+        e.preventDefault();
+        const targets = elementsRef.current.filter(element => selectedIds.includes(element.id) &&
+          !hiddenElementIdsRef.current.has(element.id) && !lockedElementIdsRef.current.has(element.id));
+        if (!targets.length) return;
+        if (delta) {
+          keyboardEdit(targets, translation(delta));
           return;
         }
-
-	        if (updateElementRef.current) {
-	          const lower = e.key.toLowerCase();
-	          if (lower === "q" || lower === "e") {
-	            e.preventDefault();
-
-	            const sign = lower === "q" ? -1 : 1;
-	            const stepDeg = e.shiftKey ? 5 : 15;
-	            const deltaRad = (sign * stepDeg * Math.PI) / 180;
-
-	            const rotatable: Array<{ id: string; el: CompositionElement }> = [];
-	            for (const id of selectedIds) {
-	              if (hiddenElementIdsRef.current.has(id) || lockedElementIdsRef.current.has(id)) continue;
-	              const el = elementsRef.current.find((it) => it.id === id) ?? null;
-	              if (!el) continue;
-	              rotatable.push({ id, el });
-	            }
-	            if (rotatable.length === 0) return;
-
-	            const pivot =
-	              rotatable.length === 1
-	                ? toPlanePoint(rotatable[0].el.position.x, rotatable[0].el.position.z)
-	                : getSelectionPivotWorld(rotatable.map((it) => it.el)) ??
-	                  toPlanePoint(rotatable[0].el.position.x, rotatable[0].el.position.z);
-
-	            onBeginUndoGroupRef.current?.();
-	            for (const { id, el } of rotatable) {
-	              updateElementRef.current(id, buildRotationPatch(el, pivot, deltaRad));
-	            }
-	            onEndUndoGroupRef.current?.();
-	            requestDraw();
-	            return;
-	          }
-	        }
+        const stepDeg = e.shiftKey ? 5 : 15;
+        const deltaRad = ((key === "q" ? -1 : 1) * stepDeg * Math.PI) / 180;
+        const first = targets[0].position;
+        const pivot = (targets.length > 1 ? getSelectionPivotWorld(targets) : null) ?? toPlanePoint(first.x, first.z);
+        keyboardEdit(targets, rotation(pivot, deltaRad));
       }
     }
 
@@ -2787,8 +2667,6 @@ export function Viewport2D({
       window.removeEventListener("keyup", handleKeyUp);
       ro.disconnect();
       if (raf) cancelAnimationFrame(raf);
-      if (dragRaf) cancelAnimationFrame(dragRaf);
-      if (rotateRaf) cancelAnimationFrame(rotateRaf);
       drawRef.current = null;
     };
   }, []);

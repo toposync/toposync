@@ -9207,6 +9207,24 @@ select {
   gap: 6px;
 }
 
+.compositionEditorRoot > .drawingError {
+  position: absolute;
+  z-index: 20;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  background: var(--color-surface-solid);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-danger, #b91c1c);
+  border-radius: 0.5rem;
+}
+
 .compositionEditorRoot.isPicking > .viewportCanvas {
   pointer-events: none;
 }

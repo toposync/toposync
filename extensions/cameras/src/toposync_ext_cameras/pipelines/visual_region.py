@@ -124,7 +124,7 @@ class VisualRegionRuntime(TransformOperatorRuntime):
                     config=self.config.model_dump(), image=image, evidence=evidence,
                     geometry=artifact.metadata.get("image_geometry") if artifact else None,
                     detections=detections)
-            except (KeyError, ValueError, RuntimeError, OSError) as error:
+            except (KeyError, ValueError, RuntimeError, OSError):
                 result = {**unknown, "reason": "visual_region_unavailable"}
             except Exception as error:
                 from fastapi import HTTPException
@@ -210,6 +210,7 @@ def register_visual_region_operator(registry):
         inputs=[{"name": "in", "required": True}], outputs=[{"name": "out"}, {"name": "observations"}],
         capabilities=["camera", "filter", "region"], requires_payload_keys=[], produces_payload_keys=["region_observation"],
         state_kind="stateful_per_stream", ordering="strict", share_strategy="never", owner="com.toposync.cameras",
+        side_effect_when=lambda config: config["framing"] == "maintain",
         diagnostics_factory=visual_region_diagnostics,
         runtime_factory=lambda config, dependencies: VisualRegionRuntime(config, dependencies),
     )

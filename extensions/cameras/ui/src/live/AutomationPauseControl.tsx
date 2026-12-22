@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { resolveToposyncUrl, type HostI18n } from '@toposync/plugin-api';
+import { fetchToposync, resolveToposyncUrl, type HostI18n } from '@toposync/plugin-api';
 
 type Suspension = {
     mode: 'active' | 'timed' | 'held' | 'manual'; revision: number;
@@ -21,7 +21,7 @@ export function AutomationPauseControl({ cameraId, i18n }: { cameraId: string; i
     const label = (key: string) => t(`ext.cameras.live_panorama.automation.${key}`);
     const url = resolveToposyncUrl(`/api/ptz-attention/cameras/${encodeURIComponent(cameraId)}/suspension`);
     async function request(action?: string) {
-        const response = await fetch(url, { credentials: 'same-origin',
+        const response = await fetchToposync(url, { credentials: 'same-origin',
             ...(action ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action, revision: state?.revision }) } : {}) });
         const value = await response.json();

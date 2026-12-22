@@ -1,3 +1,4 @@
+import { fetchToposync } from "@toposync/plugin-api";
 import { requestJson, resolveToposyncUrl } from "@toposync/plugin-api";
 import type { PipelineReferenceEvidence, PipelineReferenceFrame } from "@toposync/plugin-api";
 import type { VisualConfiguration, VisualDraft, VisualModel, VisualPreview } from "./visualState";
@@ -26,7 +27,7 @@ export async function readVisualQualification(sensorId: string, offset: number, 
 }
 export const visualBackupLimit = 64 * 1024 * 1024;
 export async function exportVisualBackup(draft: VisualDraft, signal: AbortSignal): Promise<Blob> {
-  const response = await fetch(resolveToposyncUrl(`${visualBase}/${encodeURIComponent(draft.draft_id)}/backup?expected_revision=${draft.revision}`), { signal });
+  const response = await fetchToposync(`${visualBase}/${encodeURIComponent(draft.draft_id)}/backup?expected_revision=${draft.revision}`, { signal });
   if (!response.ok) throw Object.assign(new Error("visual_backup_failed"), { status: response.status });
   const result = await response.blob();
   signal.throwIfAborted();
@@ -49,7 +50,7 @@ export const visualSuggestionUrl = (draftId: string, suggestionId: string, thumb
 export const readVisualAiOptions = (sensorId: string, signal?: AbortSignal) => requestJson<VisualAiOptions>(
   `/api/vision/visual-state/ai-options?sensor_id=${encodeURIComponent(sensorId)}`, { signal });
 export async function captureVisualFrame(configuration: VisualConfiguration, pipeline: unknown, signal: AbortSignal): Promise<PipelineReferenceFrame> {
-  const response = await fetch(resolveToposyncUrl("/api/vision/visual-state/capture-frame"), {
+  const response = await fetchToposync("/api/vision/visual-state/capture-frame", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ configuration, pipeline }), signal,
   });
   if (!response.ok) {

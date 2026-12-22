@@ -50,6 +50,53 @@ CAT_ACTIVITY_RECIPES = {
 }
 
 
+# Only these lifecycle outputs carry the location and close events required by PTZ.
+PTZ_EVENT_OUTPUTS = {
+    "people_quiet": ("group", "out"),
+    "presence_area": ("group", "out"),
+    "vehicle_stopped": ("stationary_event", "out"),
+    "person_stopped": ("stationary_event", "out"),
+    "person_vehicle_interaction": ("relation", "out"),
+}
+
+
+def attach_ptz_attention(
+    graph: dict[str, Any], *, output: tuple[str, str], camera_id: str, source_id: str, composition_id: str,
+) -> None:
+    node, port = output
+    if not any(item["id"] == node for item in graph["nodes"]):
+        raise ValueError("Preset does not expose the configured PTZ event output")
+    graph["nodes"].append(
+        {
+            "uid": "ptz_attention",
+            "id": "ptz_attention",
+            "operator": "ptz_attention.request",
+            "config": {
+                "camera_id": camera_id,
+                "source_id": source_id,
+                "composition_id": composition_id,
+                "priority": 0,
+                "hold_after_close_seconds": 8.0,
+                "native_tracking_disabled_confirmed": True,
+            },
+        }
+    )
+    graph["edges"].append(
+        {
+            "uid": "edge_ptz_attention_request",
+            "from": {"node": node, "port": port},
+            "to": {"node": "ptz_attention", "port": "in"},
+            "traffic": {
+                "modality": "data.event",
+                "semantic_class": "event",
+                "continuous": False,
+            },
+            "queue": {"max_items": 16, "drop_policy": "block"},
+            "backpressure": {"mode": "pause_upstream"},
+        }
+    )
+
+
 def build_shared_camera_detection_nodes(
     *, camera_id: str, source_id: str, detection_model_id: str
 ) -> list[dict[str, Any]]:

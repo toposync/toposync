@@ -135,6 +135,7 @@ export function drawMeasurementLine2D(args: {
 export function createMeasurementLineElementType(): ElementType {
   return {
     type: MEASUREMENT_LINE_ELEMENT_TYPE_ID,
+    editorPath: "segment",
     layerGroup: "measurements",
     placeable: false,
     name: { key: "core.elements.measurement_line.name", fallback: "Measurement" },

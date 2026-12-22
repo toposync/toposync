@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { resolveToposyncUrl, type HostI18n } from "@toposync/plugin-api";
+import { fetchToposync, type HostI18n } from "@toposync/plugin-api";
 
 type Analysis = {
   status: string;
@@ -43,7 +43,7 @@ export function AudioFileAnalysis({ i18n }: { i18n: HostI18n }): React.ReactElem
       if (sample.size > 12_000_000) throw new Error("error");
       parameters.set("started_at", "0");
       parameters.set("clock_basis", "synthetic");
-      const response = await fetch(resolveToposyncUrl(`/api/cameras/audio/analyze?${parameters}`), {
+      const response = await fetchToposync(`/api/cameras/audio/analyze?${parameters}`, {
         method: "POST", body: sample, signal: controller.signal,
         headers: { "Content-Type": "audio/wav" },
       });

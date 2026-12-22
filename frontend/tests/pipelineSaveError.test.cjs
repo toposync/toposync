@@ -13,6 +13,8 @@ const filename = path.resolve(__dirname, "../src/ui/screens/PipelinesScreen.tsx"
 const source = fs.readFileSync(filename, "utf8");
 const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const handlers = {};
+const feedback = source.slice(source.indexOf("const remoteIssueMessages ="), source.indexOf("function processingServerLabel"))
+  + source.slice(source.indexOf("const activationError ="), source.indexOf("const pipelineIngestNotices ="));
 let editorExpression;
 function visit(node) {
   if (ts.isVariableDeclaration(node) && ["resolveGraphFromActiveMode", "validateResolvedGraph", "handleSave", "applyTopologyGraphChange", "pipelineStorageLimitBytes", "updatePipelineStorageLimitBytes"].includes(node.name.getText(ast))) {
@@ -61,6 +63,7 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
   const context = {
     useCallback: (callback) => callback, useMemo: (callback) => callback(),
     React, Date, isAggregateHome: false, loading: false, error: null,
+    reviewingFlow: false, editingFlow: null, reviewGraph: graph,
     draft: draftPresent ? { name: "unsaved-pose", enabled: true, processing_server_id: "local", graph: { nodes: [], edges: [] } } : null,
     selected: { enabled: true }, executionObservation: null,
     cameraDraft: undefined, preparingHumanMotion: false, setPreparingHumanMotion: noop, operators: [],
@@ -103,7 +106,7 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
   vm.createContext(context);
   vm.runInContext(compile(Object.entries(handlers).map(([name, initializer]) => `${name} = ${initializer};`).join("\n")), context);
   const render = (expression = editorExpression) => {
-    vm.runInContext(compile(`rendered = (${expression});`), context);
+    vm.runInContext(compile(`{ ${feedback} rendered = (${expression}); }`), context);
     return context.rendered;
   };
   return { context, render };

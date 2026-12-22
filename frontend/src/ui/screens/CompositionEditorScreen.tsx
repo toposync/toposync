@@ -1,3 +1,4 @@
+import { polygonArea, pathPoints } from "../compositionGeometry";
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -139,38 +140,8 @@ function saveLayerControls(compositionId: string, byElementId: Record<string, La
   }
 }
 
-function readPlanePoint(v: unknown): PlanePoint | null {
-  if (!isRecord(v)) return null;
-  const x = v.x;
-  const z = v.z;
-  if (typeof x !== "number" || typeof z !== "number") return null;
-  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
-  return { x, z };
-}
-
-function readVertices(v: unknown): PlanePoint[] {
-  if (!Array.isArray(v)) return [];
-  const out: PlanePoint[] = [];
-  for (const item of v) {
-    const p = readPlanePoint(item);
-    if (p) out.push(p);
-  }
-  return out;
-}
-
 function distance(a: PlanePoint, b: PlanePoint): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
-}
-
-function polygonArea(vertices: PlanePoint[]): number {
-  if (vertices.length < 3) return 0;
-  let sum = 0;
-  for (let i = 0; i < vertices.length; i++) {
-    const a = vertices[i];
-    const b = vertices[(i + 1) % vertices.length];
-    sum += a.x * b.z - b.x * a.z;
-  }
-  return Math.abs(sum) / 2;
 }
 
 const CORE_TOOL_NAVIGATE_ID = "core.navigate";
@@ -409,27 +380,15 @@ export function CompositionEditorScreen({
     [locale],
   );
 
-	  function measurementFor(el: CompositionElement): string | null {
-	    const group = elementTypesById[el.type]?.layerGroup ?? "";
-	    if (group === "walls") {
-	      const a = readPlanePoint(el.props.a);
-	      const b = readPlanePoint(el.props.b);
-	      if (!a || !b) return null;
-	      return `${numberFmt.format(distance(a, b))} m`;
-	    }
-	    if (group === "measurements") {
-	      const a = readPlanePoint(el.props.a);
-	      const b = readPlanePoint(el.props.b);
-	      if (!a || !b) return null;
-	      return `${numberFmt.format(distance(a, b))} m`;
-	    }
-	    if (group === "areas") {
-	      const vertices = readVertices(el.props.vertices);
-	      if (vertices.length < 3) return null;
-	      return `${numberFmt.format(polygonArea(vertices))} m²`;
-	    }
-	    return null;
-	  }
+  function measurementFor(element: CompositionElement): string | null {
+    const kind = elementTypesById[element.type]?.editorPath;
+    if (!kind) return null;
+    const points = pathPoints(element, kind);
+    if (!points.length) return null;
+    if (kind === "segment") return `${numberFmt.format(distance(points[0], points[1]))} m`;
+    if (kind === "polygon") return `${numberFmt.format(polygonArea(points))} m²`;
+    return null;
+  }
 
   const elementTypes = useMemo(
     () =>
@@ -940,11 +899,17 @@ export function CompositionEditorScreen({
     );
   }
 
+  const [geometryError, setGeometryError] = useState(false);
   const selectedToolName = resolveLocalizedString(selectedTool?.name);
   return (
     <div className={`screenRoot compositionEditorRoot${isControlsOpen ? "" : " isControlsCollapsed"}${pickerTool ? " isPicking" : ""}`}>
       {isMapOpen && <GeoreferenceEditor activeNotification={activeNotification} notificationRenderers={notificationRenderers} compositionId={activeCompositionId} value={georeference} elements={elements} elementTypesById={elementTypesById} onSave={onSaveGeoreference} onClose={() => setIsMapOpen(false)} />}
+      {geometryError && <div role="alert" className="drawingError">
+        {t("core.ui.composition.invalid_geometry")}
+        <button className="chipButton" type="button" onClick={() => setGeometryError(false)}>{t("core.actions.close")}</button>
+      </div>}
       <Viewport2D
+        onGeometryError={setGeometryError}
         elements={elements}
         elementTypesById={elementTypesById}
         activeToolSession={editorActive && !pickerTool ? activeToolSession : null}

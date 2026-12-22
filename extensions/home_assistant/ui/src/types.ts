@@ -73,4 +73,4 @@ export type FontAwesomeIconFamilies = Record<
   }
 >;
 
-export type HomeAssistantLiveState = { entity_id?: string; state?: string; attributes?: Record<string, any> };
+export type HomeAssistantLiveState = { toposync?: import("./liveReadings").StateValidity; entity_id?: string; state?: string; attributes?: Record<string, any> };

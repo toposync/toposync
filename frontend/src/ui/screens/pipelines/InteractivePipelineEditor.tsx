@@ -6,7 +6,7 @@ import { cleanupPipelineStorage } from "../../../util/api";
 import { i18n } from "../../../util/i18n";
 
 import { NODE_ID_RE } from "./constants";
-import type { DragInsertPosition, InteractiveBuildResult, InteractiveStep, PipelineCatalogItem, SelectOption, TelemetryFieldInspectorRequest } from "./types";
+import type { DragInsertPosition, InteractiveBuildResult, InteractiveStep, PipelineCatalogItem, TelemetryFieldInspectorRequest } from "./types";
 import {
   buildPipelineCatalogItemsForToolbar,
   createInteractiveStep,
@@ -311,24 +311,6 @@ export function InteractivePipelineEditor({
     return String((parsed.data as any).camera_id ?? "").trim();
   }, [interactiveSteps, isCameraSourceOperator]);
 
-  const cameraSelectOptions = useMemo<SelectOption[]>(() => {
-    const cameras = Array.isArray(camerasIndex.cameras) ? camerasIndex.cameras : [];
-    return cameras
-      .map((camera) => {
-        const name = String(camera.name || "").trim();
-        const id = String(camera.id || "").trim();
-        return { value: id, label: name ? `${name} (${id})` : id };
-      })
-      .filter((option) => option.value.length > 0)
-      .sort((a, b) => a.label.localeCompare(b.label));
-  }, [camerasIndex]);
-
-  const cameraSelectOptionById = useMemo(() => {
-    const map = new Map<string, SelectOption>();
-    for (const option of cameraSelectOptions) map.set(option.value, option);
-    return map;
-  }, [cameraSelectOptions]);
-
   const { activeCameraContexts, activeCameraContextsError, cameraAreaOptions } = useCameraContexts(interactiveCameraId);
 
   const localStepAlerts = useMemo<PipelineAlert[]>(() => {
@@ -608,14 +590,14 @@ export function InteractivePipelineEditor({
       const operator = operatorsById[operatorId];
       if (!operator) return;
       setInteractiveSteps((prev) => {
+        const targetIndex = prev.findIndex((item) => item.uid === afterUid);
+        if (targetIndex < 0) return prev;
         const used = new Set(prev.map((item) => item.nodeId));
         const next = createInteractiveStep(
           operatorId,
           { ...(operator.defaults ?? {}), ...(defaultsOverride ?? {}) },
           used,
         );
-        const targetIndex = prev.findIndex((item) => item.uid === afterUid);
-        if (targetIndex < 0) return [...prev, next];
         const copy = prev.slice();
         copy.splice(targetIndex + 1, 0, next);
         return copy;
@@ -736,8 +718,6 @@ export function InteractivePipelineEditor({
         onOpenProcessingServers={onOpenProcessingServers}
         interactiveCameraId={interactiveCameraId}
         camerasIndex={camerasIndex}
-        cameraSelectOptions={cameraSelectOptions}
-        cameraSelectOptionById={cameraSelectOptionById}
         activeCameraContexts={activeCameraContexts}
         activeCameraContextsError={activeCameraContextsError}
         cameraAreaOptions={cameraAreaOptions}

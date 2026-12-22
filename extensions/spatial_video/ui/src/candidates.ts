@@ -167,7 +167,10 @@ export function mappedControlPointSets(element: CompositionElement): CameraContr
         id,
         label,
         pose_reference: readRecord(rec.pose_reference),
-        stream_scope: { compatible_roles: ["main", "sub"], compatible_source_ids: [] },
+        stream_scope: {
+          compatible_roles: readStringArray(readRecord(rec.stream_scope).compatible_roles),
+          compatible_source_ids: readStringArray(readRecord(rec.stream_scope).compatible_source_ids),
+        },
         control_points: controlPoints as CameraControlPointSet["control_points"],
       };
       return completeControlPointCount(set) >= 4 ? set : null;
@@ -175,68 +178,64 @@ export function mappedControlPointSets(element: CompositionElement): CameraContr
     .filter((item): item is CameraControlPointSet => Boolean(item));
 }
 
-function liveViewForCamera(liveViews: CameraLiveView[], cameraId: string): CameraLiveView | null {
-  return (
-    liveViews.find((view) => view.enabled !== false && String(view.camera_id || "").trim() === cameraId) ??
-    null
-  );
+const ROLE_ORDER = ["sub", "thumbnail", "main", "custom"];
+
+export function projectionOptions(
+  elements: CompositionElement[],
+  elementTypesById: Record<string, ElementType>,
+  liveViews: CameraLiveView[],
+) {
+  const groups: { element: CompositionElement; options: ProjectionCandidate[] }[] = [];
+  for (const element of elements) {
+    const props = readRecord(element.props);
+    const cameraId = readString(props.camera_id);
+    if (!cameraId || Object.prototype.hasOwnProperty.call(props, "panorama_mapping")) continue;
+    const sets = mappedControlPointSets(element).sort((a, b) => a.id.localeCompare(b.id));
+    if (!sets.length && !Array.isArray(props.calibrated_views) && !Array.isArray(props.control_point_sets)) continue;
+    const options: ProjectionCandidate[] = [];
+    for (const view of liveViews) {
+      if (!view.id || view.enabled === false || readString(view.camera_id) !== cameraId) continue;
+      for (const variant of view.variants ?? []) {
+        if (!variant.id || variant.enabled === false) continue;
+        const source = readString(variant.camera_source_id);
+        const role = readString(variant.role);
+        const compatible = sets.filter(({ stream_scope: scope }) => {
+          const roles = scope?.compatible_roles?.length ? scope.compatible_roles : ["main", "sub"];
+          const sources = scope?.compatible_source_ids ?? [];
+          return roles.includes(role) && (!sources.length || sources.includes(source));
+        });
+        if (!compatible.length) continue;
+        const { clip, warning } = resolveAreaClipForElement(element, elements, elementTypesById, compatible);
+        options.push({
+          id: JSON.stringify([element.id, view.id, variant.id, cameraId, source, variant.transmission_id, role]),
+          cameraId, cameraSourceId: source || null, variantId: variant.id, liveViewId: view.id,
+          transmissionId: variant.transmission_id, role,
+          hasPtz: variant.has_ptz ?? view.has_ptz ?? null,
+          label: view.name || element.name || cameraId, element,
+          controlPointSets: compatible, initialControlPointSet: compatible[0],
+          areaClip: clip, areaClipWarning: warning,
+        });
+      }
+    }
+    const rank = (role: string) => ROLE_ORDER.includes(role) ? ROLE_ORDER.indexOf(role) : ROLE_ORDER.length;
+    options.sort((a, b) => rank(a.role) - rank(b.role) || a.id.localeCompare(b.id));
+    groups.push({ element, options });
+  }
+  return groups;
+}
+
+export function selectProjectionCandidates(
+  groups: ReturnType<typeof projectionOptions>,
+  matches: (candidate: ProjectionCandidate) => boolean,
+): ProjectionCandidate[] {
+  return groups.flatMap(({ options }) => options.length ? [options.find(matches) ?? options[0]] : []);
 }
 
 export function resolveProjectionCandidates(
   elements: CompositionElement[],
   elementTypesById: Record<string, ElementType>,
   liveViews: CameraLiveView[],
+  matches: (candidate: ProjectionCandidate) => boolean = () => false,
 ): ProjectionCandidate[] {
-  const out: ProjectionCandidate[] = [];
-  for (const element of elements) {
-    const props = readRecord(element.props);
-    const cameraId = readString(props.camera_id);
-    if (!cameraId) continue;
-
-    const sets = mappedControlPointSets(element);
-    if (sets.length === 0) continue;
-
-    const liveView = liveViewForCamera(liveViews, cameraId);
-    if (!liveView) continue;
-    const variants = (liveView.variants ?? []).filter((variant) => variant.enabled !== false);
-    if (variants.length === 0) continue;
-
-    const preferredSet = sets[0];
-    const compatibleRoles = preferredSet.stream_scope?.compatible_roles?.length
-      ? preferredSet.stream_scope.compatible_roles
-      : ["main", "sub"];
-    const compatibleSourceIds = preferredSet.stream_scope?.compatible_source_ids ?? [];
-    const compatibleVariants = variants.filter((variant) => {
-      const roleOk = compatibleRoles.includes(String(variant.role || ""));
-      const sourceId = String(variant.camera_source_id || "").trim();
-      const sourceOk = compatibleSourceIds.length === 0 || compatibleSourceIds.includes(sourceId);
-      return roleOk && sourceOk;
-    });
-    if (compatibleVariants.length === 0) continue;
-    const areaClipResult = resolveAreaClipForElement(element, elements, elementTypesById, sets);
-    const variantPool = compatibleVariants;
-    const preferredVariant =
-      variantPool.find((variant) => variant.role === "sub") ??
-      variantPool.find((variant) => variant.role === "thumbnail") ??
-      variantPool.find((variant) => variant.role === "main") ??
-      variantPool.find((variant) => variant.role === "custom") ??
-      variantPool[0] ??
-      null;
-
-    out.push({
-      id: `${element.id}:${liveView.id}`,
-      cameraId,
-      cameraSourceId: preferredVariant?.camera_source_id ?? null,
-      hasPtz: preferredVariant?.has_ptz ?? liveView.has_ptz ?? null,
-      liveViewId: liveView.id,
-      label: liveView.name || element.name || "Câmera",
-      element,
-      controlPointSets: sets,
-      initialControlPointSet: sets[0],
-      variantId: preferredVariant?.id ?? null,
-      areaClip: areaClipResult.clip,
-      areaClipWarning: areaClipResult.warning,
-    });
-  }
-  return out;
+  return selectProjectionCandidates(projectionOptions(elements, elementTypesById, liveViews), matches);
 }

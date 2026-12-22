@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib import metadata as importlib_metadata
 from importlib.metadata import EntryPoint, entry_points
+from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable
@@ -624,6 +625,20 @@ class ExtensionManager:
                 )
                 logger.warning("Skipping extension '%s': %s", extension_id, reason)
                 remaining.pop(extension_id, None)
+
+    def check_maintenance_package(self, package: str, extension_id: str) -> None:
+        """Check installed metadata without activating a disabled extension or its services."""
+        resource = files(package).joinpath("extension.json")
+        manifest = ExtensionManifest.model_validate_json(resource.read_bytes())
+        if manifest.id != extension_id or manifest.schema_version != 1:
+            raise ValueError("Unexpected maintenance package or manifest schema")
+        error = self._compatibility_error(
+            manifest=manifest,
+            loaded_extensions={key: self._extensions[key] for key in self._ready},
+            core_version=_current_core_version(),
+        )
+        if error:
+            raise ValueError(error)
 
     def _compatibility_error(
         self,

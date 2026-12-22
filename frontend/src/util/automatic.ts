@@ -65,6 +65,60 @@ export function replaceAutomaticIntent(configuration: AutomaticConfiguration, in
   return { ...configuration, intents: exists ? configuration.intents.map(item => item.id === intent.id ? intent : item) : [...configuration.intents, intent] };
 }
 
+export function effectiveCondition(configuration: AutomaticConfiguration, intent: AutomaticIntent) {
+  return { ...configuration.defaults[intent.capability], ...intent.condition, ...intent.customizations };
+}
+
+function categoryField(capability?: AutomaticCapability) {
+  return capability?.fields?.find(field => field.type === "multiple" && field.name === "categories");
+}
+
+// Materialize editable values in one layer so overrides cannot undo a removal on the server.
+export function editableObservation(configuration: AutomaticConfiguration, intent: AutomaticIntent, capability?: AutomaticCapability): AutomaticIntent {
+  const effective = effectiveCondition(configuration, intent);
+  const condition = { ...intent.condition };
+  const customizations = { ...intent.customizations };
+  const field = categoryField(capability);
+  const categories = effective.categories ?? field?.default;
+  if (field || categories !== undefined) {
+    condition.categories = Array.isArray(categories) ? [...new Set(categories)] : [];
+    delete customizations.categories;
+  }
+  if (effective.schedule !== undefined) {
+    condition.schedule = effective.schedule;
+    delete customizations.schedule;
+  }
+  return { ...intent, condition, customizations };
+}
+
+export function changeObservation(draft: AutomaticIntent, next: AutomaticCapability, place?: AutomaticTarget): AutomaticIntent {
+  const changed = draft.capability !== next.id;
+  const condition = { ...draft.condition };
+  const customizations = { ...draft.customizations };
+  if (changed) {
+    condition.resource_parameters = {};
+    delete customizations.resource_parameters;
+    if (categoryField(next)) condition.categories ??= [];
+    condition.schedule ??= null;
+  }
+  if (place) {
+    condition.association = null;
+    condition.native_observation = null;
+    delete customizations.association;
+    delete customizations.native_observation;
+  }
+  return { ...draft, capability: next.id, condition, customizations, consents: [],
+    scope: place ? structuredClone(place.scope) : draft.scope };
+}
+
+export function categoryReview(draft: AutomaticIntent, capability?: AutomaticCapability) {
+  const field = categoryField(capability);
+  const selected: string[] = draft.condition.categories ?? [];
+  const allowed = new Set(field?.choices?.map(choice => choice.value));
+  const incompatible = selected.filter(value => !allowed.has(value));
+  return { selected, incompatible, invalid: incompatible.length > 0 || (!!field && !selected.length) };
+}
+
 export function replaceAutomaticResources(intent: AutomaticIntent, capability: AutomaticCapability, parameters: Record<string, unknown>): AutomaticIntent {
   const consentChanged = capability.resource_consent_fields?.some(field => intent.condition.resource_parameters?.[field] !== parameters[field]);
   return { ...intent, condition: { ...intent.condition, resource_parameters: parameters },
@@ -135,8 +189,7 @@ export function automaticDraft(snapshot: AutomaticSnapshot, locale: string, targ
 export function matchingNotice(snapshot: AutomaticSnapshot, place: AutomaticTarget, camera: ConfirmedCamera) {
   return snapshot.configuration.intents.find(intent => sameAutomaticTarget(intent.scope, place)
     && intent.capability === "vision.presence" && intent.consequence.capability === "core.record"
-    && (intent.customizations.categories ?? intent.condition.categories
-      ?? snapshot.configuration.defaults[intent.capability]?.categories ?? ["person"]).includes("person")
+    && (effectiveCondition(snapshot.configuration, intent).categories ?? ["person"]).includes("person")
     && intent.consequence.parameters.notice === "in_app"
     && confirmedSource(place.sources.filter(source => sourceInScope(intent.scope, source)), camera));
 }

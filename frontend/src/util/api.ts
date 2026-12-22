@@ -5,7 +5,7 @@ export type EmitEventResponse = {
   stopped: boolean;
 };
 
-import { requestJson as requestHostJson, resolveToposyncUrl } from "@toposync/plugin-api";
+import { parseHttpError, requestJson, requestVoid, fetchToposync } from "@toposync/plugin-api";
 import type { CompositionElement } from "@toposync/plugin-api";
 import type { Notification } from "@toposync/plugin-api";
 import type { PipelineReferenceEvidence, PipelineReferenceFrame } from "@toposync/plugin-api";
@@ -178,16 +178,16 @@ export type Pipeline = {
 };
 
 export async function openPipelineInspection(name: string, options: AbortableRequestOptions = {}): Promise<import("@toposync/plugin-api").InspectionSnapshot> {
-  return requestJson(resolveToposyncUrl(`/api/pipelines/${encodeURIComponent(name)}/inspection`), { method: "POST", signal: options.signal }, "Inspection unavailable");
+  return requestJson(`/api/pipelines/${encodeURIComponent(name)}/inspection`, { method: "POST", signal: options.signal }, "Inspection unavailable");
 }
 
 export async function getPipelineInspection(session: string, options: AbortableRequestOptions & { after?: number } = {}): Promise<import("@toposync/plugin-api").InspectionSnapshot> {
   const cursor = options.after === undefined ? "" : `?after=${options.after}`;
-  return requestJson(resolveToposyncUrl(`/api/pipeline-inspection/${encodeURIComponent(session)}${cursor}`), { signal: options.signal }, "Inspection unavailable");
+  return requestJson(`/api/pipeline-inspection/${encodeURIComponent(session)}${cursor}`, { signal: options.signal }, "Inspection unavailable");
 }
 
 export async function closePipelineInspection(session: string): Promise<void> {
-  await fetch(resolveToposyncUrl(`/api/pipeline-inspection/${encodeURIComponent(session)}`), { method: "DELETE", credentials: "same-origin", signal: AbortSignal.timeout(2500) });
+  await fetchToposync(`/api/pipeline-inspection/${encodeURIComponent(session)}`, { method: "DELETE", credentials: "same-origin", signal: AbortSignal.timeout(2500) });
 }
 
 export type PipelineAlert = {
@@ -287,7 +287,14 @@ export type GraphRuntimeInfo = {
 
 export type PipelineRuntimeGraphInfoResponse = {
   graphs: GraphRuntimeInfo[];
-  status: Record<string, unknown> & { activation_errors?: Record<string, string> };
+  status: Record<string, unknown> & {
+    activation_errors?: Record<string, string>;
+    servers?: Array<{
+      id: string;
+      configuration_issue?: "upgrade_required" | "unconfirmed" | "activation_failed" | null;
+      affected_pipelines?: string[];
+    }>;
+  };
   execution_observations?: Record<string, {
     state: "not_running" | "waiting" | "observed" | "interrupted" | "unavailable";
     last_received_at: number | null;
@@ -706,39 +713,6 @@ export type CamerasIndexResponse = {
   cameras: CameraSummary[];
 };
 
-export type CameraOnvifEventItem = {
-  name: string;
-  type?: string;
-};
-
-export type CameraOnvifEventDescriptor = {
-  topic: string;
-  qualified_topic?: string;
-  source?: Record<string, string>;
-  key?: Record<string, string>;
-  known?: boolean;
-  available?: boolean;
-  item_name?: string;
-  item_type?: string;
-  is_property?: boolean;
-  is_boolean?: boolean;
-  label?: string;
-  source_items?: CameraOnvifEventItem[];
-  key_items?: CameraOnvifEventItem[];
-  data_items?: CameraOnvifEventItem[];
-};
-
-export type CameraOnvifEventsResponse = {
-  camera_id: string;
-  camera_name?: string;
-  available?: boolean;
-  error?: string;
-  event_xaddr?: string;
-  observed_states?: CameraOnvifEventDescriptor[];
-  boolean_states: CameraOnvifEventDescriptor[];
-  events: CameraOnvifEventDescriptor[];
-};
-
 export type CameraContextArea = {
   id: string;
   name: string;
@@ -845,38 +819,6 @@ export type FilterExpressionValidateResponse = {
   normalized_expression: string;
   error?: string | null;
   marker?: FilterExpressionValidationMarker | null;
-};
-
-export type HomeAssistantServerInfo = {
-  id: string;
-  name: string;
-  host: string;
-};
-
-export type HomeAssistantServiceInfo = {
-  domain: string;
-  service: string;
-  name?: string;
-  description?: string;
-};
-
-export type HomeAssistantRegistryEntityInfo = {
-  entity_id: string;
-  name?: string;
-  icon?: string;
-  domain?: string;
-  device_id?: string;
-};
-
-export type HomeAssistantRegistryDeviceInfo = {
-  id: string;
-  name?: string;
-};
-
-export type HomeAssistantRegistryResponse = {
-  entities: HomeAssistantRegistryEntityInfo[];
-  devices: HomeAssistantRegistryDeviceInfo[];
-  device_entities: Record<string, string[]>;
 };
 
 export type NotificationSearchStatus = {
@@ -1458,33 +1400,7 @@ export type StreamingPlaybackEventsRequest = {
   }>;
 };
 
-async function _parseHttpError(res: Response, fallback: string): Promise<string> {
-  try {
-    const json = (await res.json()) as any;
-    const detail = json?.detail;
-    if (typeof detail === "string" && detail.trim()) return detail.trim();
-  } catch {
-    // ignore
-  }
-  try {
-    const text = String(await res.text()).trim();
-    if (text) return text;
-  } catch {
-    // ignore
-  }
-  return fallback;
-}
-
-export async function requestJson<T>(input: string, init: RequestInit | undefined, fallback: string): Promise<T> {
-  const res = await fetch(input, init);
-  if (!res.ok) throw Object.assign(new Error(await _parseHttpError(res, fallback)), { status: res.status });
-  return res.json();
-}
-
-async function requestVoid(input: string, init: RequestInit | undefined, fallback: string): Promise<void> {
-  const res = await fetch(input, init);
-  if (!res.ok) throw new Error(await _parseHttpError(res, fallback));
-}
+export { requestJson };
 
 function jsonRequest(method: string, body: unknown, init: RequestInit = {}): RequestInit {
   return {
@@ -1649,7 +1565,7 @@ export async function deleteAccessGrant(userId: string, action: string, resource
 }
 
 export async function fetchExtensions(signal?: AbortSignal): Promise<unknown[]> {
-  return requestHostJson<unknown[]>("/api/extensions", { signal });
+  return requestJson<unknown[]>("/api/extensions", { signal });
 }
 
 export async function fetchExtensionManagementCatalog(): Promise<ExtensionManagementCatalog> {
@@ -1738,7 +1654,7 @@ export async function getDevice(deviceId: string): Promise<{ device_id: string; 
 
 // A request without a deadline would block every later edit in this session.
 function compositionRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  return requestHostJson<T>(path, { ...init, signal: AbortSignal.timeout(30_000), cache: "no-store" });
+  return requestJson<T>(path, { ...init, signal: AbortSignal.timeout(30_000), cache: "no-store" });
 }
 
 function checkComposition(value: Composition, expectedId?: string): Composition {
@@ -1842,7 +1758,7 @@ export async function listNotifications(
   if (query) params.set("query", query);
   if (listParams.semantic === "visual" && query) params.set("mode", "visual");
   const path = scopedPath || (listParams.semantic && query ? "/api/ai/history/search" : "/api/notifications");
-  const res = await fetch(resolveToposyncUrl(`${path}?${params.toString()}`), { signal: listParams.signal });
+  const res = await fetchToposync(`${path}?${params.toString()}`, { signal: listParams.signal });
   if (!endpoint && listParams.semantic && query && res.status === 404) {
     const fallback = await listNotifications({ ...listParams, semantic: false });
     return { ...fallback, next_cursor: null, search: { mode: "literal", status: "degraded" } };
@@ -1853,7 +1769,7 @@ export async function listNotifications(
 }
 
 export async function getNotificationsCount(options: AbortableRequestOptions = {}): Promise<NotificationsCount> {
-  const res = await fetch("/api/notifications/count", { signal: options.signal });
+  const res = await fetchToposync("/api/notifications/count", { signal: options.signal });
   if (!res.ok) throw new Error(`Failed to count notifications: ${res.status}`);
   const body = (await res.json()) as Partial<NotificationsCount>;
   const by = body.by_priority ?? { low: 0, medium: 0, high: 0 };
@@ -1877,7 +1793,7 @@ export async function getNotificationsCount(options: AbortableRequestOptions = {
 }
 
 export async function markNotificationsViewed(): Promise<NotificationsCount> {
-  const res = await fetch("/api/notifications/viewed", { method: "POST" });
+  const res = await fetchToposync("/api/notifications/viewed", { method: "POST" });
   if (!res.ok) throw new Error(`Failed to mark notifications viewed: ${res.status}`);
   const body = (await res.json()) as Partial<NotificationsCount>;
   const by = body.by_priority ?? { low: 0, medium: 0, high: 0 };
@@ -1902,21 +1818,21 @@ export async function getNotification(
   notificationId: string,
   options: AbortableRequestOptions = {},
 ): Promise<Notification> {
-  return requestJson(resolveToposyncUrl(`/api/notifications/${encodeURIComponent(notificationId)}`),
+  return requestJson(`/api/notifications/${encodeURIComponent(notificationId)}`,
     { signal: options.signal, cache: "no-store" }, "Notification unavailable");
 }
 
 export async function listProcessingServers(
   options: AbortableRequestOptions = {},
 ): Promise<ProcessingServer[]> {
-  const res = await fetch("/api/processing-servers", { signal: options.signal });
+  const res = await fetchToposync("/api/processing-servers", { signal: options.signal });
   if (!res.ok) throw new Error(`Failed to list processing servers: ${res.status}`);
   const body = (await res.json()) as { servers?: ProcessingServer[] };
   return body.servers ?? [];
 }
 
 export async function putProcessingServer(server: ProcessingServer): Promise<ProcessingServer> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(server.id)}`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(server.id)}`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(server),
@@ -1926,7 +1842,7 @@ export async function putProcessingServer(server: ProcessingServer): Promise<Pro
 }
 
 export async function deleteProcessingServer(serverId: string): Promise<ProcessingServer> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}`, { method: "DELETE" });
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`Failed to delete processing server ${serverId}: ${res.status}`);
   return res.json();
 }
@@ -1935,7 +1851,7 @@ export async function getProcessingServerStatus(
   serverId: string,
   options: AbortableRequestOptions = {},
 ): Promise<ProcessingServerStatus> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/status`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/status`, {
     signal: options.signal,
   });
   if (!res.ok) throw new Error(`Failed to fetch processing server status ${serverId}: ${res.status}`);
@@ -1946,14 +1862,14 @@ export async function importProcessingServerVisionManifest(
   serverId: string,
   payload: ProcessingServerVisionManifestImportRequest,
 ): Promise<ProcessingServerVisionManifestImportResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/manifests/import`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/manifests/import`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to import vision manifest on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to import vision manifest on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -1965,13 +1881,13 @@ export async function inspectProcessingServerCustomOnnx(
 ): Promise<ProcessingServerVisionCustomOnnxInspectResponse> {
   const form = new FormData();
   form.set("file", file, file.name);
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/custom-onnx/inspect`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/custom-onnx/inspect`, {
     method: "POST",
     body: form,
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to inspect custom ONNX on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to inspect custom ONNX on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -1985,13 +1901,13 @@ export async function previewProcessingServerCustomOnnx(
   const form = new FormData();
   form.set("config_json", JSON.stringify(payload));
   form.set("image", image, image.name);
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/custom-onnx/preview`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/custom-onnx/preview`, {
     method: "POST",
     body: form,
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to preview custom ONNX on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to preview custom ONNX on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2001,14 +1917,14 @@ export async function importProcessingServerCustomOnnx(
   serverId: string,
   payload: ProcessingServerVisionCustomOnnxRequest,
 ): Promise<ProcessingServerVisionManifestImportResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/custom-onnx/import`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/custom-onnx/import`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to import custom ONNX on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to import custom ONNX on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2018,14 +1934,14 @@ export async function probeProcessingServerVisionHuggingFace(
   serverId: string,
   payload: ProcessingServerVisionHuggingFaceProbeRequest,
 ): Promise<ProcessingServerVisionHuggingFaceProbeResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/probe`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/probe`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to probe Hugging Face repo on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to probe Hugging Face repo on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2035,14 +1951,14 @@ export async function inspectProcessingServerVisionHuggingFace(
   serverId: string,
   payload: ProcessingServerVisionHuggingFaceInspectRequest,
 ): Promise<ProcessingServerVisionHuggingFaceInspectResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/inspect`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/inspect`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to inspect Hugging Face ONNX on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to inspect Hugging Face ONNX on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2052,14 +1968,14 @@ export async function exportProcessingServerVisionHuggingFace(
   serverId: string,
   payload: ProcessingServerVisionHuggingFaceExportRequest,
 ): Promise<ProcessingServerVisionHuggingFaceInspectResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/export`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/export`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to export Hugging Face model on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to export Hugging Face model on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2069,33 +1985,33 @@ export async function importProcessingServerVisionHuggingFace(
   serverId: string,
   payload: ProcessingServerVisionHuggingFaceImportRequest,
 ): Promise<ProcessingServerVisionManifestImportResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/import`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/huggingface/import`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to import Hugging Face ONNX on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to import Hugging Face ONNX on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
 }
 
 export async function probeProcessingServerVisionRuntime(serverId: string, provider: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/runtime/probe`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/runtime/probe`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }),
   });
-  if (!res.ok) throw new Error(await _parseHttpError(res, `Runtime probe failed: ${res.status}`));
+  if (!res.ok) throw new Error(await parseHttpError(res, `Runtime probe failed: ${res.status}`));
   return res.json();
 }
 
 export async function cleanupProcessingServerVisionBuilder(serverId: string, modelId: string): Promise<{ removed_bytes: number }> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/builder/cleanup`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/builder/cleanup`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ model_id: modelId, acknowledge_cleanup: true }),
   });
-  if (!res.ok) throw new Error(await _parseHttpError(res, `Builder cleanup failed: ${res.status}`));
+  if (!res.ok) throw new Error(await parseHttpError(res, `Builder cleanup failed: ${res.status}`));
   return res.json();
 }
 
@@ -2104,14 +2020,14 @@ export async function installProcessingServerVisionModel(
   modelId: string,
   payload: ProcessingServerVisionModelInstallRequest = {},
 ): Promise<ProcessingServerVisionModelInstallResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/${encodeURIComponent(modelId)}/install`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/${encodeURIComponent(modelId)}/install`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to install vision model ${modelId} on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to install vision model ${modelId} on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2122,14 +2038,14 @@ export async function cancelProcessingServerVisionModel(
   modelId: string,
   payload: ProcessingServerVisionModelInstallRequest = {},
 ): Promise<ProcessingServerVisionModelInstallResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/${encodeURIComponent(modelId)}/cancel`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/${encodeURIComponent(modelId)}/cancel`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to cancel vision model ${modelId} on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to cancel vision model ${modelId} on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2140,14 +2056,14 @@ export async function retryProcessingServerVisionModel(
   modelId: string,
   payload: ProcessingServerVisionModelInstallRequest = {},
 ): Promise<ProcessingServerVisionModelInstallResponse> {
-  const res = await fetch(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/${encodeURIComponent(modelId)}/retry`, {
+  const res = await fetchToposync(`/api/processing-servers/${encodeURIComponent(serverId)}/vision/models/${encodeURIComponent(modelId)}/retry`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     throw new Error(
-      await _parseHttpError(res, `Failed to retry vision model ${modelId} on processing server ${serverId}: ${res.status}`),
+      await parseHttpError(res, `Failed to retry vision model ${modelId} on processing server ${serverId}: ${res.status}`),
     );
   }
   return res.json();
@@ -2212,18 +2128,18 @@ export async function createPipeline(pipeline: Pipeline): Promise<Pipeline> {
 
 export async function putPipeline(name: string, pipeline: Pipeline): Promise<Pipeline> {
   return requestJson<Pipeline>(
-    resolveToposyncUrl(`/api/pipelines/${encodeURIComponent(name)}`),
+    `/api/pipelines/${encodeURIComponent(name)}`,
     jsonRequest("PUT", pipeline, { signal: AbortSignal.timeout(30_000) }),
     `Failed to save pipeline ${name}`,
   );
 }
 
 export async function getPipeline(name: string): Promise<Pipeline> {
-  return requestJson<Pipeline>(resolveToposyncUrl(`/api/pipelines/${encodeURIComponent(name)}`), { signal: AbortSignal.timeout(30_000) }, "Failed to load pipeline");
+  return requestJson<Pipeline>(`/api/pipelines/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(30_000) }, "Failed to load pipeline");
 }
 
 export async function duplicatePipeline(name: string, newName: string, displayName = ""): Promise<Pipeline> {
-  const res = await fetch(`/api/pipelines/${encodeURIComponent(name)}/duplicate`, {
+  const res = await fetchToposync(`/api/pipelines/${encodeURIComponent(name)}/duplicate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ new_name: String(newName || ""), display_name: displayName }),
@@ -2309,7 +2225,7 @@ export async function getPipelineTelemetryNumeric(
   if (Number.isFinite(windowSeconds) && (windowSeconds ?? 0) > 0) {
     params.set("window_seconds", String(Math.max(1, Math.floor(windowSeconds ?? 0))));
   }
-  const res = await fetch(
+  const res = await fetchToposync(
     `/api/pipelines/${encodeURIComponent(name)}/telemetry/numeric?${params.toString()}`,
     { signal },
   );
@@ -2339,7 +2255,7 @@ export async function getPipelineTelemetryImageMarkers(
   if (Number.isFinite(options?.windowSeconds) && (options?.windowSeconds ?? 0) > 0) {
     params.set("window_seconds", String(Math.max(1, Math.floor(options?.windowSeconds ?? 0))));
   }
-  const res = await fetch(
+  const res = await fetchToposync(
     `/api/pipelines/${encodeURIComponent(name)}/telemetry/image-markers?${params.toString()}`,
     { signal: options?.signal },
   );
@@ -2375,7 +2291,7 @@ export async function getPipelinesTelemetryNumericOverview(
   if (Number.isFinite(options?.windowSeconds) && (options?.windowSeconds ?? 0) > 0) {
     params.set("window_seconds", String(Math.max(1, Math.floor(options?.windowSeconds ?? 0))));
   }
-  const res = await fetch(`/api/pipelines/telemetry/all/numeric?${params.toString()}`, {
+  const res = await fetchToposync(`/api/pipelines/telemetry/all/numeric?${params.toString()}`, {
     signal: options?.signal,
   });
   if (!res.ok) throw new Error(`Failed to fetch pipelines telemetry overview: ${res.status}`);
@@ -2408,7 +2324,7 @@ export async function getPipelinesTelemetryImageMarkers(
   if (Number.isFinite(options?.windowSeconds) && (options?.windowSeconds ?? 0) > 0) {
     params.set("window_seconds", String(Math.max(1, Math.floor(options?.windowSeconds ?? 0))));
   }
-  const res = await fetch(`/api/pipelines/telemetry/all/image-markers?${params.toString()}`, {
+  const res = await fetchToposync(`/api/pipelines/telemetry/all/image-markers?${params.toString()}`, {
     signal: options?.signal,
   });
   if (!res.ok) throw new Error(`Failed to fetch pipelines telemetry markers: ${res.status}`);
@@ -2419,7 +2335,7 @@ export async function compilePipeline(
   pipeline: Pipeline,
   options?: { signal?: AbortSignal },
 ): Promise<PipelineCompileOutput> {
-  const res = await fetch("/api/pipelines/compile", {
+  const res = await fetchToposync("/api/pipelines/compile", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pipeline }),
@@ -2437,7 +2353,7 @@ export async function compilePipelinePython(
   pipeline: Pipeline,
   options?: { signal?: AbortSignal },
 ): Promise<PipelineCompilePythonOutput> {
-  const res = await fetch("/api/pipelines/compile-python", {
+  const res = await fetchToposync("/api/pipelines/compile-python", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pipeline }),
@@ -2454,7 +2370,7 @@ export async function compilePipelinePython(
 export async function applyPipelineTemplateToCameras(
   payload: PipelineTemplateApplyCamerasRequest,
 ): Promise<PipelineTemplateApplyCamerasResponse> {
-  const res = await fetch("/api/pipelines/templates/apply-cameras", {
+  const res = await fetchToposync("/api/pipelines/templates/apply-cameras", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -2470,39 +2386,17 @@ export async function applyPipelineTemplateToCameras(
 export async function listCamerasIndex(
   options: AbortableRequestOptions = {},
 ): Promise<CamerasIndexResponse> {
-  const res = await fetch("/api/cameras/index", { signal: options.signal });
+  const res = await fetchToposync("/api/cameras/index", { signal: options.signal });
   if (!res.ok) throw new Error(`Failed to list cameras index: ${res.status}`);
   const body = (await res.json()) as { cameras?: CameraSummary[] };
   return { cameras: Array.isArray(body.cameras) ? body.cameras : [] };
-}
-
-export async function getCameraOnvifEvents(
-  cameraId: string,
-  signal?: AbortSignal,
-): Promise<CameraOnvifEventsResponse> {
-  const res = await fetch(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/onvif/events`, { signal });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    const detail = (body as any)?.detail ? String((body as any).detail) : String(res.status);
-    throw new Error(detail);
-  }
-  const body = (await res.json()) as Partial<CameraOnvifEventsResponse>;
-  return {
-    camera_id: String(body.camera_id || cameraId),
-    camera_name: String(body.camera_name || ""),
-    available: Boolean(body.available),
-    error: String(body.error || ""),
-    event_xaddr: String(body.event_xaddr || ""),
-    boolean_states: Array.isArray(body.boolean_states) ? body.boolean_states : [],
-    events: Array.isArray(body.events) ? body.events : [],
-  };
 }
 
 export async function getCameraContexts(
   cameraId: string,
   options: AbortableRequestOptions = {},
 ): Promise<CameraContextsResponse> {
-  const res = await fetch(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/contexts`, {
+  const res = await fetchToposync(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/contexts`, {
     signal: options.signal,
   });
   if (!res.ok) throw new Error(`Failed to fetch camera contexts: ${res.status}`);
@@ -2518,7 +2412,7 @@ export async function fetchCameraSnapshotWithEvidence(cameraId: string, signal?:
   capture: { capture_instance: string; generation: number } | null;
 }> {
   const query = sourceId ? `?${new URLSearchParams({ source_id: sourceId })}` : "";
-  const response = await fetch(resolveToposyncUrl(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/snapshot${query}`), { signal });
+  const response = await fetchToposync(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/snapshot${query}`, { signal });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     throw new Error(detail || `Snapshot failed: ${response.status}`);
@@ -2535,7 +2429,7 @@ export async function fetchRtspSnapshot(
   options: { url: string; username?: string; password?: string },
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await fetch("/api/cameras/rtsp/snapshot", {
+  const response = await fetchToposync("/api/cameras/rtsp/snapshot", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -2561,7 +2455,7 @@ export async function fetchPipelinePreviewFrame(
 }
 
 async function fetchPipelinePreviewResponse(payload: PipelinePreviewFrameRequest, signal?: AbortSignal): Promise<Response> {
-  const response = await fetch(resolveToposyncUrl("/api/pipelines/preview/frame"), {
+  const response = await fetchToposync("/api/pipelines/preview/frame", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -2621,7 +2515,7 @@ export async function validateFilterExpression(
   expression: string,
   options?: { signal?: AbortSignal },
 ): Promise<FilterExpressionValidateResponse> {
-  const res = await fetch("/api/pipelines/filter-expression/validate", {
+  const res = await fetchToposync("/api/pipelines/filter-expression/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ expression }),
@@ -2632,51 +2526,6 @@ export async function validateFilterExpression(
     throw new Error(detail || `Failed to validate filter expression: ${res.status}`);
   }
   return (await res.json()) as FilterExpressionValidateResponse;
-}
-
-export async function listHomeAssistantServers(
-  options: AbortableRequestOptions = {},
-): Promise<HomeAssistantServerInfo[]> {
-  const body = await requestJson<unknown>(
-    "/api/home_assistant/servers",
-    { signal: options.signal },
-    "Failed to list Home Assistant servers",
-  );
-  return Array.isArray(body) ? (body as HomeAssistantServerInfo[]) : [];
-}
-
-export async function getHomeAssistantRegistry(
-  serverId: string,
-  options: AbortableRequestOptions = {},
-): Promise<HomeAssistantRegistryResponse> {
-  const body = await requestJson<any>(
-    `/api/home_assistant/${encodeURIComponent(serverId)}/registry`,
-    { signal: options.signal },
-    "Failed to load Home Assistant registry",
-  );
-  return {
-    entities: Array.isArray(body?.entities) ? (body.entities as HomeAssistantRegistryEntityInfo[]) : [],
-    devices: Array.isArray(body?.devices) ? (body.devices as HomeAssistantRegistryDeviceInfo[]) : [],
-    device_entities:
-      body?.device_entities && typeof body.device_entities === "object" && !Array.isArray(body.device_entities)
-        ? (body.device_entities as Record<string, string[]>)
-        : {},
-  };
-}
-
-export async function listHomeAssistantServices(
-  serverId: string,
-  options: { domain?: string; signal?: AbortSignal } = {},
-): Promise<HomeAssistantServiceInfo[]> {
-  const query = new URLSearchParams();
-  if (options?.domain) query.set("domain", options.domain);
-  const suffix = query.size > 0 ? `?${query.toString()}` : "";
-  const body = await requestJson<unknown>(
-    `/api/home_assistant/${encodeURIComponent(serverId)}/services${suffix}`,
-    { signal: options.signal },
-    "Failed to list Home Assistant services",
-  );
-  return Array.isArray(body) ? (body as HomeAssistantServiceInfo[]) : [];
 }
 
 export async function listStreamingTransmissions(options: AbortableRequestOptions = {}): Promise<StreamingTransmission[]> {
@@ -2950,7 +2799,7 @@ export type VisualHistorySetup = {
 };
 
 export async function getVisualHistorySetup(signal?: AbortSignal): Promise<VisualHistorySetup> {
-  const response = await fetch("/api/ai/history/visual-setup", { signal });
+  const response = await fetchToposync("/api/ai/history/visual-setup", { signal });
   if (!response.ok) throw new Error(`Visual search setup: ${response.status}`);
   return response.json();
 }
@@ -2959,7 +2808,7 @@ export async function getVisualHistorySetup(signal?: AbortSignal): Promise<Visua
 export type NotificationDataOption = { value: string; label: string | null };
 export async function getNotificationDataOptions(field: string, labelField: string, signal?: AbortSignal): Promise<NotificationDataOption[]> {
   const params = new URLSearchParams({ field, label_field: labelField });
-  const response = await fetch(resolveToposyncUrl(`/api/notifications/data-options?${params}`), { signal });
+  const response = await fetchToposync(`/api/notifications/data-options?${params}`, { signal });
   if (!response.ok) throw new Error(`History options: ${response.status}`);
   return (await response.json()).options;
 }
@@ -2967,15 +2816,15 @@ export async function getNotificationDataOptions(field: string, labelField: stri
 export function fetchLivePositions(compositionId: string, signal: AbortSignal) {
   const query = new URLSearchParams({ composition_id: compositionId });
   return requestJson<{ observing: boolean; positions: Array<{ x: number; z: number }> }>(
-    resolveToposyncUrl(`/api/automatic/positions?${query}`), { signal }, "Live positions unavailable",
+    `/api/automatic/positions?${query}`, { signal }, "Live positions unavailable",
   );
 }
 
 export async function fetchAutomatic(signal?: AbortSignal): Promise<import("./automatic").AutomaticSnapshot> {
-  return requestJson(resolveToposyncUrl("/api/automatic"), { signal }, "Automatic unavailable");
+  return requestJson("/api/automatic", { signal }, "Automatic unavailable");
 }
 export async function retryAutomaticProviders(signal: AbortSignal): Promise<import("./automatic").AutomaticSnapshot> {
-  const next = await requestHostJson<import("./automatic").AutomaticSnapshot>("/api/automatic/providers/retry", {
+  const next = await requestJson<import("./automatic").AutomaticSnapshot>("/api/automatic/providers/retry", {
     method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
   });
   if (!Number.isSafeInteger(next?.configuration?.revision) || !Array.isArray(next.configuration.intents)
@@ -2986,11 +2835,11 @@ export async function retryAutomaticProviders(signal: AbortSignal): Promise<impo
   return next;
 }
 export async function previewAutomatic(configuration: import("./automatic").AutomaticConfiguration, expectedRevision: number): Promise<import("./automatic").AutomaticPreview> {
-  return requestJson(resolveToposyncUrl("/api/automatic/preview"), jsonRequest("POST", { configuration, expected_revision: expectedRevision }), "Could not prepare activity");
+  return requestJson("/api/automatic/preview", jsonRequest("POST", { configuration, expected_revision: expectedRevision }), "Could not prepare activity");
 }
 export async function saveAutomatic(configuration: import("./automatic").AutomaticConfiguration, expectedRevision: number, reviewedPreparations: Record<string, string> = {}): Promise<import("./automatic").AutomaticSnapshot> {
-  return requestJson(resolveToposyncUrl("/api/automatic"), jsonRequest("PUT", { configuration, expected_revision: expectedRevision, reviewed_preparations: reviewedPreparations }), "Could not save activity");
+  return requestJson("/api/automatic", jsonRequest("PUT", { configuration, expected_revision: expectedRevision, reviewed_preparations: reviewedPreparations }), "Could not save activity");
 }
 export async function useAutomaticInFlow(intentId: string, expectedRevision: number, productionRevision?: string): Promise<void> {
-  await requestJson(resolveToposyncUrl(`/api/automatic/${encodeURIComponent(intentId)}/flow`), jsonRequest("POST", { expected_revision: expectedRevision, production_revision: productionRevision }), "Could not create manual flow");
+  await requestJson(`/api/automatic/${encodeURIComponent(intentId)}/flow`, jsonRequest("POST", { expected_revision: expectedRevision, production_revision: productionRevision }), "Could not create manual flow");
 }

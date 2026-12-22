@@ -270,3 +270,12 @@ def test_contextual_plan_requires_question_profile_and_does_not_authorize_fallba
     assert plan_observation(intent=intent("ai.context"), configuration=configuration())["reason"] == "ai_question_and_profile_required"
     with pytest.raises(ValueError, match="fallback"):
         plan_observation(intent=intent("ai.context", resource_parameters={"profile_id":"fixture", "condition_description":"question", "concurrency_policy":"fallback"}), configuration=configuration())
+
+
+def test_gesture_review_must_remove_incompatible_categories_before_planning():
+    mixed = intent("vision.gestures", categories=["person", "car"])
+    rejected = plan_observation(intent=mixed, configuration=configuration())
+    assert rejected["reason"] == "category_not_supported" and "graph" not in rejected
+    mixed.condition["categories"] = ["person"]
+    accepted = plan_observation(intent=mixed, configuration=configuration())
+    assert any(node["operator"] == "vision.gesture_recognize" for node in accepted["graph"]["nodes"])

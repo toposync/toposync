@@ -62,6 +62,8 @@ from .pipelines.operators import (
     register_camera_pipeline_operators,
 )
 from .pipeline_templates import (
+    PTZ_EVENT_OUTPUTS,
+    attach_ptz_attention,
     PERSON_STOPPED_OBJECT_CATEGORIES,
     PERSON_VEHICLE_INTERACTION_OBJECT_CATEGORIES,
     STOPPED_DEFAULT_MIN_STATIONARY_SECONDS,
@@ -782,6 +784,7 @@ class CameraPipelineSummary(BaseModel):
 
 
 class CameraPipelinesResponse(BaseModel):
+    ptz_attention_presets: list[str] = Field(default_factory=list)
     camera_id: str
     pipelines: list[CameraPipelineSummary] = Field(default_factory=list)
     suggested_pipeline_names: dict[str, str] = Field(default_factory=dict)
@@ -6317,6 +6320,10 @@ class CamerasExtension(BaseExtension):
                 camera_id=cid,
                 pipelines=pipelines_out,
                 suggested_pipeline_names=suggested,
+                ptz_attention_presets=(
+                    list(PTZ_EVENT_OUTPUTS) if camera is not None
+                    and request.app.state.pipeline_operator_registry.get("ptz_attention.request") is not None else []
+                ),
             )
 
         async def prepare_camera_pipeline_from_preset(
@@ -6348,6 +6355,9 @@ class CamerasExtension(BaseExtension):
                 raise HTTPException(400, "observation_region requires a cat activity recipe")
             if body.observation_region is not None and body.enable_ptz_attention:
                 raise HTTPException(400, "A fixed observation region does not support PTZ attention")
+            ptz_output = PTZ_EVENT_OUTPUTS.get(preset) if body.enable_ptz_attention else None
+            if body.enable_ptz_attention and ptz_output is None:
+                raise HTTPException(400, "Preset does not expose a mapped lifecycle event for PTZ focus")
             if body.orientation_reference.strip() and preset != "person_stopped":
                 raise HTTPException(status_code=400, detail="orientation_reference requires person_stopped")
             if body.audio_peer is not None and preset != "audio_anomaly":
@@ -6412,8 +6422,6 @@ class CamerasExtension(BaseExtension):
             if preset == "audio_anomaly":
                 if body.audio_baseline is None:
                     raise HTTPException(400, "Choose an explicit normal-sound reference for this source")
-                if body.enable_ptz_attention:
-                    raise HTTPException(400, "Audio baseline does not establish a location for PTZ attention")
             area_restriction_config: dict[str, Any] | None = None
             requires_mapping = preset in CAMERA_MAPPING_REQUIRED_PRESETS or bool(
                 body.enable_ptz_attention
@@ -6458,7 +6466,7 @@ class CamerasExtension(BaseExtension):
                            and item.get("is_property") is True for item in descriptors):
                     raise HTTPException(409, "Selected event is not a discovered boolean camera property")
 
-            if body.enable_ptz_attention:
+            if ptz_output is not None:
                 if not camera_source_has_ptz(source):
                     raise HTTPException(
                         status_code=409,
@@ -6543,50 +6551,9 @@ class CamerasExtension(BaseExtension):
                         topic=body.event_topic.strip(), item_name=body.event_item_name.strip(),
                         notification_title=body.notification_title.strip(),
                         notification_description=body.notification_description.strip())
-                if body.enable_ptz_attention:
-                    event_node = next(
-                        (
-                            item
-                            for item in reversed(list(graph.get("nodes") or []))
-                            if str(item.get("operator") or "")
-                            in {
-                                "vision.spatial_relation_event",
-                                "core.stationary_event",
-                                "vision.group_events",
-                            }
-                        ),
-                        None,
-                    )
-                    if not isinstance(event_node, dict):
-                        raise ValueError("Preset does not expose a mapped lifecycle event for PTZ focus")
-                    graph["nodes"].append(
-                        {
-                            "uid": "ptz_attention",
-                            "id": "ptz_attention",
-                            "operator": "ptz_attention.request",
-                            "config": {
-                                "camera_id": cid,
-                                "source_id": source_id,
-                                "composition_id": composition_id,
-                                "priority": 0,
-                                "hold_after_close_seconds": 8.0,
-                                "native_tracking_disabled_confirmed": True,
-                            },
-                        }
-                    )
-                    graph["edges"].append(
-                        {
-                            "uid": "edge_ptz_attention_request",
-                            "from": {"node": str(event_node.get("id") or ""), "port": "out"},
-                            "to": {"node": "ptz_attention", "port": "in"},
-                            "traffic": {
-                                "modality": "data.event",
-                                "semantic_class": "event",
-                                "continuous": False,
-                            },
-                            "queue": {"max_items": 16, "drop_policy": "block"},
-                            "backpressure": {"mode": "pause_upstream"},
-                        }
+                if ptz_output is not None:
+                    attach_ptz_attention(
+                        graph, output=ptz_output, camera_id=cid, source_id=source_id, composition_id=composition_id,
                     )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

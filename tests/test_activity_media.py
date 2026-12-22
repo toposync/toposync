@@ -201,3 +201,42 @@ def test_compact_path_failure_does_not_publish_or_leave_pending(tmp_path, monkey
     assert not list(store.storage.files_dir.rglob('*.tmp'))
     assert store.storage._conn.execute("SELECT COUNT(*) FROM storage_object").fetchone()[0] == 0
     store.storage.close()
+
+
+def test_expiry_retries_blocked_file_only_on_next_sweep(tmp_path, monkeypatch):
+    import asyncio
+    from pathlib import Path
+
+    import pytest
+
+    from test_occurrences import contribution
+    from toposync.runtime.notifications import NotificationsRuntime
+
+    async def scenario():
+        runtime = NotificationsRuntime(data_dir=tmp_path)
+        media = runtime.activity_media = media_store(tmp_path)
+        value = contribution()
+        item = await runtime.record_occurrence(value, retention_seconds=60, now=1000)
+        image = media.add(item, value.model_dump(mode="json"), image_bytes(),
+                          {"kind": "rectangle", "width": 16, "height": 24}, CaptureSettings(), now=1000)
+        [file] = list(tmp_path.rglob("*.webp"))
+        attempts = []
+        original = Path.unlink
+
+        def fail_once(path, *args, **kwargs):
+            if path == file:
+                attempts.append(path)
+                if len(attempts) == 1:
+                    raise PermissionError("locked")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", fail_once)
+        with pytest.raises(OSError, match="cleanup pending"):
+            await runtime.expire_occurrences(now=1061)
+        assert attempts == [file] and file.exists()
+        assert media.read(item["id"], image, now=1001) is None
+        assert await runtime.expire_occurrences(now=1121) == 0
+        assert attempts == [file, file] and not file.exists()
+        assert runtime.retention_error is None
+
+    asyncio.run(scenario())

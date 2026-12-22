@@ -1,3 +1,4 @@
+import { fetchToposync } from "@toposync/plugin-api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { activityError, activityUrl, getActivityImages, type ActivityImage, type ActivityImagePage } from "../../util/activity";
 import { i18n } from "../../util/i18n";
@@ -81,7 +82,7 @@ export function ActivitySequence({ identifier, participant, observedEnd, clockDo
     setExpired(false);
     const controller = new AbortController();
     const objectUrls: string[] = [];
-    void Promise.all(currentImages.map(item => fetch(activityUrl(identifier, `/images/${encodeURIComponent(item.id)}`), { signal: controller.signal, cache: "no-store" }).then(response => {
+    void Promise.all(currentImages.map(item => fetchToposync(activityUrl(identifier, `/images/${encodeURIComponent(item.id)}`), { signal: controller.signal, cache: "no-store" }).then(response => {
       if (!response.ok) throw Object.assign(new Error("Image unavailable"), { status: response.status });
       return response.blob();
     }).then(async blob => {

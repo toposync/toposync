@@ -515,6 +515,7 @@ def register_home_assistant_pipeline_operators(registry: OperatorRegistry) -> No
         outputs=[],
         capabilities=["notifications", "origin_only", "sink", "home_assistant", "external"],
         defaults=HomeAssistantNotifyConfig().model_dump(),
+        state_kind="external_side_effect",
         share_strategy="never",
         owner="com.toposync.home_assistant",
         runtime_factory=lambda config, deps: HomeAssistantNotifyRuntime(config, deps),
@@ -528,6 +529,7 @@ def register_home_assistant_pipeline_operators(registry: OperatorRegistry) -> No
         capabilities=["home_assistant", "sink", "realtime", "external", "actuation"],
         defaults=HomeAssistantBooleanStateConfig().model_dump(),
         produces_payload_keys=[],
+        state_kind="external_side_effect",
         share_strategy="never",
         owner="com.toposync.home_assistant",
         ui={

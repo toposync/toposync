@@ -438,7 +438,11 @@ A política exata de dependências compartilhadas ainda precisa de validação c
 
 ## Operadores de pipeline {/* #pipeline-operators */}
 
-Extensões podem registrar operadores de domínio durante o setup do backend.
+Extensões podem registrar operadores de domínio durante a inicialização do
+servidor. O exemplo pressupõe um detector puro e sem estado. Para um operador
+que envia uma notificação, substitua `share_strategy="by_signature"` por
+`state_kind="external_side_effect"`. Para operadores com estado e resultados
+nomeados, consulte [compartilhamento entre pipelines](./pipelines.mdx#operator-sharing).
 
 ```py
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry

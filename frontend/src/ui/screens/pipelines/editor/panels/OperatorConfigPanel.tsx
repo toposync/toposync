@@ -1,55 +1,30 @@
 import React from "react";
-import { GestureConfigCard, PersonGroundConfigCard, PointingConfigCard } from "./HumanMotionPanels";
+import type { PanelEditors } from "./panelEditors";
+import { PipelinePanelBoundary } from "../PipelinePanelBoundary";
 import type { PipelineOperatorPanel } from "@toposync/plugin-api";
-import { buildPipelineStepReferenceRequest } from "./pipelineStepSnapshots";
+import "./HumanMotionPanels.css";
+import { panelControls, PanelPreview } from "./panelEditors";
+import { buildFilterExpressionUpstreamContext } from "./filterExpressionContext";
+import { buildPipelineStepPreviewRequest, resolveBoundCropCameraSource, referenceFromPreview } from "./pipelineStepSnapshots";
 import { usePipelineReferenceCapture } from "./pipelineReferenceCapture";
 
 import type { CameraContextsResponse, CamerasIndexResponse, PipelineOperatorDefinition } from "../../../../../util/api";
 import { i18n } from "../../../../../util/i18n";
 
-import type { CameraAreaOption, InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } from "../../types";
+import type { CameraAreaOption, InteractiveStep, TelemetryFieldInspectorRequest } from "../../types";
 
 import {
   CategoryGateConfigCard,
-  CinematicDirectorConfigCard,
   DebounceConfigCard,
   DebugConfigCard,
-  DemandGateConfigCard,
   FilterConfigCard,
-  HomeAssistantBooleanStateConfigCard,
-  HomeAssistantNotifyConfigCard,
   NotifyConfigCard,
-  PublishVideoConfigCard,
   VelocityThrottleConfigCard,
   ScheduleGateConfigCard,
   StationaryEventConfigCard,
   StoreImagesConfigCard,
   ThrottleConfigCard,
 } from "./CorePanels";
-import {
-  AreaRestrictionConfigCard,
-  ArtifactPrivacyConfigCard,
-  CameraMappingConfigCard,
-  CameraSourceConfigCard,
-  ImageAdjustConfigCard,
-  ImageCropConfigCard,
-  ImagePrivacyConfigCard,
-  ImagePerspectiveCropConfigCard,
-  ImageResizeConfigCard,
-  MotionBgSubAdaptiveConfigCard,
-  MotionGateConfigCard,
-  MotionSampleBgConfigCard,
-  ObjectCropConfigCard,
-  OnvifEventSourceConfigCard,
-  OnvifStateGateConfigCard,
-  VelocityEstimationConfigCard,
-} from "./CameraPanels";
-import {
-  VisionConfigCard,
-  VisionGroupEventsConfigCard,
-  VisionSpatialRelationEventConfigCard,
-} from "./VisionPanels";
-
 type UpdateConfig = (updater: (config: Record<string, unknown>) => Record<string, unknown>) => void;
 
 type Props = {
@@ -65,8 +40,6 @@ type Props = {
 
   interactiveCameraId: string;
   camerasIndex: CamerasIndexResponse;
-  cameraSelectOptions: SelectOption[];
-  cameraSelectOptionById: Map<string, SelectOption>;
   activeCameraContexts: CameraContextsResponse | null;
   activeCameraContextsError: string | null;
   cameraAreaOptions: CameraAreaOption[];
@@ -74,7 +47,7 @@ type Props = {
 
   showAdvanced: boolean;
   onUpdateConfig: UpdateConfig;
-  onInsertStepAfter: (afterUid: string, operatorId: string, defaultsOverride?: Record<string, unknown>) => void;
+  onInsertStepAfter?: (afterUid: string, operatorId: string, defaultsOverride?: Record<string, unknown>) => void;
   onOpenTelemetryField?: (request: TelemetryFieldInspectorRequest) => void;
 };
 
@@ -85,114 +58,15 @@ function BuiltinOperatorConfigPanel({
   operatorsById,
   config,
   pipelineName,
-  processingServerId,
-  onOpenProcessingServers,
-  interactiveCameraId,
-  camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
-  activeCameraContexts,
-  activeCameraContextsError,
-  cameraAreaOptions,
-  operatorPanels = {},
   readOnly,
   showAdvanced,
   onUpdateConfig,
-  onInsertStepAfter,
-  onOpenTelemetryField,
 }: Props): React.ReactElement | null {
   const operatorId = step.operatorId;
   const { t } = i18n.useI18n();
 
   if (operatorId === "core.schedule_gate") {
     return <ScheduleGateConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "camera.source") {
-    return (
-      <CameraSourceConfigCard
-        config={config}
-        camerasIndex={camerasIndex}
-        cameraSelectOptions={cameraSelectOptions}
-        cameraSelectOptionById={cameraSelectOptionById}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.onvif_state_gate") {
-    return (
-      <OnvifStateGateConfigCard
-        config={config}
-        camerasIndex={camerasIndex}
-        cameraSelectOptions={cameraSelectOptions}
-        cameraSelectOptionById={cameraSelectOptionById}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.onvif_event_source") {
-    return (
-      <OnvifEventSourceConfigCard
-        config={config}
-        camerasIndex={camerasIndex}
-        cameraSelectOptions={cameraSelectOptions}
-        cameraSelectOptionById={cameraSelectOptionById}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (
-    operatorId === "vision.classify_image" ||
-    operatorId === "vision.track" ||
-    operatorId === "vision.detect" ||
-    operatorId === "vision.pose_estimate" ||
-    operatorId === "vision.segment_instances"
-  ) {
-    return (
-      <VisionConfigCard
-        operatorId={operatorId}
-        stepUid={step.uid}
-        nodeId={step.nodeId}
-        config={config}
-        processingServerId={processingServerId}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-        steps={steps}
-        index={index}
-        operatorsById={operatorsById}
-        onInsertStepAfter={onInsertStepAfter}
-        onOpenTelemetryField={onOpenTelemetryField}
-        onOpenProcessingServers={onOpenProcessingServers}
-      />
-    );
-  }
-  if (operatorId === "vision.group_events") {
-    return (
-      <VisionGroupEventsConfigCard
-        config={config}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.person_ground_estimate") {
-    return <PersonGroundConfigCard config={config} onUpdateConfig={onUpdateConfig} showAdvanced={showAdvanced} contexts={activeCameraContexts} />;
-  }
-  if (operatorId === "vision.gesture_recognize") {
-    return <GestureConfigCard config={config} onUpdateConfig={onUpdateConfig} showAdvanced={showAdvanced} />;
-  }
-  if (operatorId === "camera.pointing_target") {
-    return <PointingConfigCard config={config} onUpdateConfig={onUpdateConfig} showAdvanced={showAdvanced} />;
-  }
-  if (operatorId === "vision.spatial_relation_event") {
-    return (
-      <VisionSpatialRelationEventConfigCard
-        config={config}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
   }
   if (operatorId === "core.category_gate") {
     return <CategoryGateConfigCard config={config} onUpdateConfig={onUpdateConfig} />;
@@ -202,139 +76,6 @@ function BuiltinOperatorConfigPanel({
   }
   if (operatorId === "core.stationary_event") {
     return <StationaryEventConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "camera.camera_mapping") {
-    return (
-      <CameraMappingConfigCard
-        interactiveCameraId={interactiveCameraId}
-        activeCameraContexts={activeCameraContexts}
-        activeCameraContextsError={activeCameraContextsError}
-      />
-    );
-  }
-  if (operatorId === "camera.area_restriction") {
-    return (
-      <AreaRestrictionConfigCard
-        config={config}
-        interactiveCameraId={interactiveCameraId}
-        activeCameraContexts={activeCameraContexts}
-        activeCameraContextsError={activeCameraContextsError}
-        cameraAreaOptions={cameraAreaOptions}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.velocity_estimation") {
-    return (
-      <VelocityEstimationConfigCard
-        config={config}
-        steps={steps}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.motion_gate") {
-    return (
-      <MotionGateConfigCard
-        config={config}
-        stepUid={step.uid}
-        nodeId={step.nodeId}
-        pipelineName={pipelineName}
-        steps={steps}
-        operatorsById={operatorsById}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-        onOpenTelemetryField={onOpenTelemetryField}
-      />
-    );
-  }
-  if (operatorId === "camera.motion_bgsub_adaptive") {
-    return (
-      <MotionBgSubAdaptiveConfigCard
-        config={config}
-        stepUid={step.uid}
-        nodeId={step.nodeId}
-        pipelineName={pipelineName}
-        steps={steps}
-        operatorsById={operatorsById}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-        onOpenTelemetryField={onOpenTelemetryField}
-      />
-    );
-  }
-  if (operatorId === "camera.motion_sample_bg") {
-    return (
-      <MotionSampleBgConfigCard
-        config={config}
-        stepUid={step.uid}
-        nodeId={step.nodeId}
-        pipelineName={pipelineName}
-        steps={steps}
-        operatorsById={operatorsById}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-        onOpenTelemetryField={onOpenTelemetryField}
-      />
-    );
-  }
-  if (operatorId === "camera.image_crop") {
-    return (
-      <ImageCropConfigCard
-        config={config}
-        pipelineName={pipelineName}
-        steps={steps}
-        operatorsById={operatorsById}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.image_perspective_crop") {
-    return (
-      <ImagePerspectiveCropConfigCard
-        config={config}
-        pipelineName={pipelineName}
-        steps={steps}
-        operatorsById={operatorsById}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.image_adjust") {
-    return <ImageAdjustConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "camera.image_privacy") {
-    return (
-      <ImagePrivacyConfigCard
-        config={config}
-        pipelineName={pipelineName}
-        steps={steps}
-        operatorsById={operatorsById}
-        index={index}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-  if (operatorId === "camera.artifact_privacy") {
-    return (
-      <ArtifactPrivacyConfigCard
-        config={config}
-        steps={steps}
-        index={index}
-        operatorsById={operatorsById}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
   }
   if (operatorId === "core.throttle") {
     return <ThrottleConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
@@ -346,12 +87,6 @@ function BuiltinOperatorConfigPanel({
   }
   if (operatorId === "core.debounce") {
     return <DebounceConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "camera.image_resize") {
-    return <ImageResizeConfigCard config={config} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "vision.crop_objects") {
-    return <ObjectCropConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
   }
   if (operatorId === "core.debug") {
     return (
@@ -395,52 +130,77 @@ function BuiltinOperatorConfigPanel({
   if (operatorId === "core.notify") {
     return <NotifyConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
   }
-  if (operatorId === "home_assistant.notify") {
-    return <HomeAssistantNotifyConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "home_assistant.boolean_state") {
-    return <HomeAssistantBooleanStateConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "stream.demand_gate") {
-    return <DemandGateConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "stream.publish_video") {
-    return <PublishVideoConfigCard config={config} showAdvanced={showAdvanced} onUpdateConfig={onUpdateConfig} />;
-  }
-  if (operatorId === "cinematic.director_source") {
-    return (
-      <CinematicDirectorConfigCard
-        config={config}
-        camerasIndex={camerasIndex}
-        cameraSelectOptions={cameraSelectOptions}
-        cameraSelectOptionById={cameraSelectOptionById}
-        showAdvanced={showAdvanced}
-        onUpdateConfig={onUpdateConfig}
-      />
-    );
-  }
-
   return null;
 }
 
 export function OperatorConfigPanel(props: Props): React.ReactElement | null {
   const panel = props.operatorPanels?.[props.step.operatorId];
-  const resolution = React.useMemo(() => buildPipelineStepReferenceRequest(
+  return <>
+    {(!panel || panel.placement === "after") && <BuiltinOperatorConfigPanel {...props} />}
+    {panel && <ExtensionPanel key={JSON.stringify([panel.id, props.step.uid])} {...props} panel={panel} />}
+  </>;
+}
+
+function ExtensionPanel(props: Props & { panel: PipelineOperatorPanel }) {
+  const { panel } = props;
+  const preview = React.useMemo(() => buildPipelineStepPreviewRequest(
     props.steps, props.index, props.pipelineName, props.step.nodeId, props.operatorsById,
-    props.processingServerId,
-  ), [props.steps, props.index, props.pipelineName, props.step.nodeId, props.operatorsById, props.processingServerId]);
+  ), [props.steps, props.index, props.pipelineName, props.step.nodeId, props.operatorsById]);
+  const resolution = referenceFromPreview(preview, props.processingServerId);
   const requestText = !props.readOnly && resolution.enabled ? JSON.stringify(resolution.request) : "";
   const request = React.useMemo(() => requestText ? JSON.parse(requestText) : null, [requestText]);
   const revision = JSON.stringify([requestText, props.step.uid, props.step.nodeId, props.config]);
   const referenceCapture = usePipelineReferenceCapture(request, revision,
     props.readOnly ? "read_only" : resolution.enabled ? "invalid_graph" : resolution.reason.code);
-  const extension = panel?.render({
-    i18n, operatorId: props.step.operatorId, stepUid: props.step.uid, nodeId: props.step.nodeId,
-    processingServerId: props.processingServerId || "local", cameraId: props.interactiveCameraId,
-    config: props.config, showAdvanced: props.showAdvanced,
-    referenceCapture,
-    updateConfig: patch => props.onUpdateConfig(previous => ({ ...previous, ...patch })),
-    replaceConfig: next => props.onUpdateConfig(() => next),
-  });
-  return <>{(!panel || panel.placement === "after") && <BuiltinOperatorConfigPanel {...props} />}{extension}</>;
+  const cameras = React.useMemo(() => (props.camerasIndex.cameras ?? []).map(camera => ({
+    id: camera.id, name: camera.name, enabled: camera.enabled, control: { type: camera.control?.type },
+    sources: camera.sources?.map(source => ({
+      id: source.id, name: source.name, enabled: source.enabled, is_default: source.is_default,
+      kind: source.kind, role: source.role, video: { width: source.video?.width, height: source.video?.height },
+    })),
+  })), [props.camerasIndex]);
+  const bound = React.useMemo(() => resolveBoundCropCameraSource(props.steps, props.index), [props.steps, props.index]);
+  const upstream = React.useCallback(() => buildFilterExpressionUpstreamContext(
+    props.steps, props.index, props.operatorsById,
+  ), [props.steps, props.index, props.operatorsById]);
+  const editable = !props.readOnly;
+  const active = React.useRef(false);
+  React.useLayoutEffect(() => {
+    active.current = editable;
+    return () => { active.current = false; };
+  }, [editable]);
+  const edit: UpdateConfig = updater => {
+    if (active.current) props.onUpdateConfig(updater);
+  };
+  const { uid, operatorId, nodeId } = props.step;
+  return <PanelPreview preview={preview} bound={bound}>
+    <PipelinePanelBoundary render={() => panel.render({
+      i18n, operatorId, stepUid: uid, nodeId, purpose: "manual", cameras,
+      processingServerId: props.processingServerId || "local", cameraId: props.interactiveCameraId,
+      config: props.config, showAdvanced: props.showAdvanced, referenceCapture,
+      upstreamOperators: props.steps.slice(0, props.index).map(item => item.operatorId),
+      downstreamOperators: props.steps.slice(props.index + 1).map(item => item.operatorId),
+      availableOperators: Object.keys(props.operatorsById),
+      openProcessingServers: props.onOpenProcessingServers,
+      editors: {
+        ...panelControls, upstream, bound,
+        preview: preview.enabled ? { enabled: true } : preview,
+        contexts: props.activeCameraContexts, contextError: props.activeCameraContextsError,
+        areas: props.cameraAreaOptions,
+      } satisfies PanelEditors,
+      ...(editable ? {
+        editConfig: edit,
+      } : {}),
+      ...(editable && props.onInsertStepAfter ? {
+        insertStepAfter: (id: string, initial?: Record<string, unknown>) => {
+          if (active.current) props.onInsertStepAfter?.(uid, id, initial);
+        },
+      } : {}),
+      openTelemetry: props.onOpenTelemetryField ? metric => props.onOpenTelemetryField?.({
+        ...metric, stepUid: uid, nodeId, operatorId,
+      }) : undefined,
+      updateConfig: patch => edit(previous => ({ ...previous, ...patch })),
+      replaceConfig: next => edit(() => next),
+    })} />
+  </PanelPreview>;
 }

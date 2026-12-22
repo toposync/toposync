@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator
 
 from . import automatic as automatic_policy
+from .commit import wait_for_completion
 from .automatic import LIVE_OBSERVATION, AutomaticState
 from .registrations import RegistrationTable, collecting
 
@@ -437,20 +439,6 @@ def _path_stamp(path: Path) -> _FileStamp | None:
     return _stamp_from_stat(st)
 
 
-async def _wait_for_completion(task: asyncio.Task[Any]) -> bool:
-    """Hold the lock through cancellation. The caller must inspect task.result() before unlocking."""
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-        except Exception:
-            # Let each caller handle the failure according to its commit boundary.
-            break
-    return cancelled
-
-
 def _has_previous_data(paths: UserDataPaths) -> bool:
     path = paths.config_path
     if path.is_symlink():
@@ -536,9 +524,15 @@ def _build_config(
     )
 
 
+@dataclass(slots=True)
+class _SettingsPreview:
+    config: AppConfig | None
+
+
 class ConfigStore:
     def __init__(self, *, paths: UserDataPaths):
         self._paths = paths
+        self._preview: ContextVar[_SettingsPreview | None] = ContextVar("settings_preview", default=None)
         self._lock = asyncio.Lock()
         self._config: AppConfig | None = None
         self._config_stamp: _FileStamp | None = None
@@ -619,7 +613,7 @@ class ConfigStore:
             task = asyncio.create_task(self._pipeline_resource_reconcilers[owner](
                 [pipeline.model_copy(deep=True) for pipeline in self._config.pipelines],
             ))
-            cancelled = await _wait_for_completion(task)
+            cancelled = await wait_for_completion(task)
             try:
                 task.result()
             except Exception:
@@ -726,7 +720,13 @@ class ConfigStore:
     def last_confirmed_at(self) -> str | None:
         return self._last_confirmed_at
 
+    def _preview_config(self) -> AppConfig | None:
+        preview = self._preview.get()
+        return preview.config if preview else None
+
     def _check_writable(self) -> None:
+        if self._preview_config() is not None:
+            raise ConfigRevisionConflictError()
         if self.degraded:
             raise ConfigUnavailableError()
 
@@ -774,7 +774,7 @@ class ConfigStore:
         write = asyncio.create_task(asyncio.to_thread(
             _atomic_write_json, self._paths.config_path, cfg.model_dump(), expected_stamp=self._config_stamp,
         ))
-        cancelled = await _wait_for_completion(write)
+        cancelled = await wait_for_completion(write)
         try:
             stamp = write.result()
         except OSError as error:
@@ -792,6 +792,8 @@ class ConfigStore:
         return _path_stamp(self._paths.config_path)
 
     async def load(self) -> AppConfig:
+        if (preview := self._preview_config()) is not None:
+            return preview
         async with self._lock:
             return await self._load_locked()
 
@@ -832,6 +834,8 @@ class ConfigStore:
 
     async def get_runtime_snapshot(self) -> AppConfig:
         """Observe committed edits immediately; amortize external-file probes across runtime consumers."""
+        if (preview := self._preview_config()) is not None:
+            return preview
         if self._config is not None and time.monotonic() < self._runtime_next_probe:
             return self._config
         async with self._runtime_poll_lock:
@@ -953,6 +957,65 @@ class ConfigStore:
         settings = await self.get_settings()
         return copy.deepcopy(settings.extensions.get(extension_id, {}))
 
+    def _with_settings(
+        self, cfg: AppConfig, settings: AppSettings,
+        preserve_extension_settings: Callable[[str], bool] | None,
+        preserve_local_core: bool,
+    ) -> AppConfig:
+        extensions = {
+            extension_id: self._filter_extension_patch(
+                extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
+            )
+            for extension_id, proposed in settings.extensions.items()
+            if preserve_extension_settings is None or not preserve_extension_settings(extension_id)
+        }
+        if preserve_extension_settings is not None:
+            extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
+                               if preserve_extension_settings(extension_id)})
+        self._derive_extension_settings(cfg.settings, extensions)
+        if preserve_local_core:
+            core = dict(cfg.settings.core)
+            if "timezone" in settings.core:
+                core["timezone"] = settings.core["timezone"]
+        else:
+            core = {key: value for key, value in settings.core.items() if key != "automatic"}
+        if "automatic" in cfg.settings.core:
+            core["automatic"] = cfg.settings.core["automatic"]
+        settings = AppSettings(core=core, extensions=extensions)
+        return _normalize_config(_build_config(cfg, settings=settings))
+
+    @asynccontextmanager
+    async def preview_settings(
+        self, settings: AppSettings | None, *,
+        preserve_extension_settings: Callable[[str], bool],
+    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        """Prepare operators against an isolated snapshot. Publish only on explicit commit."""
+        current = await self.require_writable()
+        candidate = current if settings is None else self._with_settings(
+            current, settings, preserve_extension_settings, True,
+        )
+        preview = _SettingsPreview(candidate.model_copy(deep=True))
+        token = self._preview.set(preview)
+
+        async def confirm() -> None:
+            if preview.config is None or preview.config != candidate:
+                raise ConfigRevisionConflictError()
+            # Only the commit task can write. Tasks spawned by prepare keep their
+            # read-only view until publication, then follow the live store.
+            self._preview.set(None)
+            async with self._writable_config() as latest:
+                if latest is not current:
+                    raise ConfigRevisionConflictError()
+                if candidate.settings != current.settings:
+                    await self._persist_locked(candidate)
+                preview.config = None
+
+        try:
+            yield confirm
+        finally:
+            preview.config = None
+            self._preview.reset(token)
+
     async def replace_settings(
         self,
         settings: AppSettings,
@@ -964,28 +1027,7 @@ class ConfigStore:
         async with self._writable_config() as cfg:
             if expected_config is not None and expected_config is not cfg:
                 raise ConfigRevisionConflictError()
-            extensions = {
-                extension_id: self._filter_extension_patch(
-                    extension_id, cfg.settings.extensions.get(extension_id, {}), proposed
-                )
-                for extension_id, proposed in settings.extensions.items()
-                if preserve_extension_settings is None or not preserve_extension_settings(extension_id)
-            }
-            if preserve_extension_settings is not None:
-                extensions.update({extension_id: value for extension_id, value in cfg.settings.extensions.items()
-                                   if preserve_extension_settings(extension_id)})
-            self._derive_extension_settings(cfg.settings, extensions)
-            if preserve_local_core:
-                core = dict(cfg.settings.core)
-                if "timezone" in settings.core:
-                    core["timezone"] = settings.core["timezone"]
-            else:
-                core = {key: value for key, value in settings.core.items() if key != "automatic"}
-            if "automatic" in cfg.settings.core:
-                core["automatic"] = cfg.settings.core["automatic"]
-            settings = AppSettings(core=core, extensions=extensions)
-            cfg2 = _build_config(cfg, settings=settings)
-            cfg2 = _normalize_config(cfg2)
+            cfg2 = self._with_settings(cfg, settings, preserve_extension_settings, preserve_local_core)
             await self._persist_locked(cfg2)
             return cfg2.settings
 
@@ -1107,7 +1149,7 @@ class ConfigStore:
                     "profile_generation": current.profile_generation,
                 })
                 persistence = asyncio.create_task(self._persist_locked(imported))
-                cancelled = await _wait_for_completion(persistence)
+                cancelled = await wait_for_completion(persistence)
                 persistence.result()
                 committed = True
                 if cancelled:

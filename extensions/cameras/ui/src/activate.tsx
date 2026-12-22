@@ -1,5 +1,8 @@
 import { StationaryObservationSummary, supportsStationaryObservation, stationaryObservationTranslations } from "./notifications/StationaryObservationSummary";
 import React from "react";
+import { registerCameraPanels } from "./pipelines/registerPanels";
+import { OnvifStateGateConfigCard, CameraMappingConfigCard, AreaRestrictionConfigCard } from "./pipelines/CameraPanels";
+import { ManualPanel } from "../../../../frontend/packages/pipeline-ui/ManualPanel";
 import { AutomaticNativeObservationPanel, AutomaticObservationStatus } from "./pipelines/AutomaticNativeObservationPanel";
 import { LineCrossingPanel } from "./pipelines/LineCrossingPanel";
 import { AutomaticPassageProfile, UnusualPassagePanel } from "./pipelines/UnusualPassagePanel";
@@ -26,10 +29,11 @@ import { humanObservationTranslations } from "./notifications/humanObservationTr
 import { AudioObservationDetails, audioHistoryTranslations, supportsAudioObservation } from "./notifications/AudioObservationDetails";
 
 export function activate(host: ToposyncHost): void {
-  host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.automatic-native", operatorId: "camera.onvif_state_gate", placement: "after",
+  registerCameraPanels(host);
+  host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.automatic-native", operatorId: "camera.onvif_state_gate",
     renderStatus: status => <AutomaticObservationStatus status={status} i18n={host.i18n} />,
     renderSummary: config => <p>{host.i18n.t(config.enabled === true ? "ext.cameras.automatic.native.qualified" : "ext.cameras.automatic.native.continuous")}{config.enabled === true && <><br />{host.i18n.t(config.fallback_to_video === true ? "ext.cameras.automatic.native.fallback" : "ext.cameras.automatic.native.no_fallback")}</>}</p>,
-    render: props => props.purpose === "automatic" ? <AutomaticNativeObservationPanel {...props} /> : null });
+    render: props => props.purpose === "automatic" ? <AutomaticNativeObservationPanel {...props} /> : <ManualPanel panel={props}><OnvifStateGateConfigCard /></ManualPanel> });
   host.i18n.registerTranslations(passageTranslations);
   host.i18n.registerTranslations(passageReviewTranslations);
   host.registerElementEditorPanel?.({
@@ -45,11 +49,12 @@ export function activate(host: ToposyncHost): void {
     render: props => <LineCrossingPanel key={props.stepUid} {...props} />,
   });
   host.registerPipelineOperatorPanel({
-    id: "com.toposync.cameras.passage-mapping", operatorId: "camera.camera_mapping", placement: "after",
-    render: props => props.showAdvanced && <label className="formChoice"><input type="checkbox"
+    id: "com.toposync.cameras.passage-mapping", operatorId: "camera.camera_mapping",
+    render: props => <><ManualPanel panel={props}><CameraMappingConfigCard /></ManualPanel>
+      {props.showAdvanced && <label className="formChoice"><input type="checkbox"
       checked={props.config.qualify_passage_exposure === true}
       onChange={event => props.updateConfig({ qualify_passage_exposure: event.target.checked })} />
-      {props.i18n.t("ext.cameras.passage.qualify")}</label>,
+      {props.i18n.t("ext.cameras.passage.qualify")}</label>}</>,
   });
   host.registerPipelineOperatorPanel({
     id: "com.toposync.cameras.unusual-passage", operatorId: "camera.unusual_passage",
@@ -59,8 +64,9 @@ export function activate(host: ToposyncHost): void {
   host.i18n.registerTranslations(visualRegionTranslations);
   host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.panorama-region", operatorId: "camera.panorama_region",
     render: props => <VisualRegionPanel host={host} {...props} /> });
-  host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.area-preview", operatorId: "camera.area_restriction", placement: "after",
-    render: props => <VisualRegionPanel host={host} {...props} area /> });
+  host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.area-preview", operatorId: "camera.area_restriction",
+    render: props => <><ManualPanel panel={props}><AreaRestrictionConfigCard /></ManualPanel>
+      <VisualRegionPanel host={host} {...props} area /></> });
   host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.region-occurrence", operatorId: "camera.region_occurrence",
     render: ({ i18n, config, updateConfig }) => <div className="pipelinesOperatorConfigCard">
       <p>{i18n.t("ext.cameras.visual_region.observation_connection")}</p>

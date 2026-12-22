@@ -91,6 +91,8 @@ const messages = {
   needArea: ["Choose a mapped area on the floor plan.", "Escolha uma área mapeada na planta."],
   checkCameras: ["Check how the selected cameras work together.", "Confira as configurações que ligam as câmeras selecionadas."],
   checkEvents: ["Review the selected camera events or use continuous observation.", "Confira os eventos selecionados na câmera ou use a observação contínua."],
+  incompatibleCategories: ["Remove unsupported categories or change the observation.", "Remova as categorias incompatíveis ou altere a observação."],
+  removeCategory: ["Remove {category}", "Remover {category}"],
   checkCategory: ["Choose a supported category for this activity.", "Escolha uma categoria compatível com a atividade."],
   needProfile: ["Choose a profile and enter a question.", "Escolha um perfil e digite uma pergunta."],
   diagnosticCode: ["Diagnostic code", "Código de diagnóstico"],

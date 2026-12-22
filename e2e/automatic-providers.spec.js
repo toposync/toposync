@@ -1,4 +1,5 @@
 const { test, expect } = require("@playwright/test");
+const { openAutomaticComponent } = require("./fixtures/automatic");
 const { deferred } = require("./fixtures/composition");
 
 function snapshot(reasons = {}, revision = 4) {
@@ -56,6 +57,10 @@ async function openAutomatic(page, { locale = "en", prefix = "", allowed = true,
       return route.fulfill({ json: data[path] ?? {} });
     }
     fixture.requests.push({ method: request.method(), pathname, body: request.postData() });
+    if (initial && path === "/api/automatic/preview" && request.method() === "POST") {
+      return route.fulfill({ json: { activities: { saved: { state: "active", sources: [], issues: [] } },
+        preparations: {}, pipelines: [] } });
+    }
     if (initial && path === "/api/automatic" && request.method() === "PUT") {
       const { configuration, expected_revision } = request.postDataJSON();
       expect(expected_revision).toEqual(fixture.current.configuration.revision);
@@ -65,7 +70,7 @@ async function openAutomatic(page, { locale = "en", prefix = "", allowed = true,
     if (path !== "/api/automatic/providers/retry") return route.abort();
     return route.fulfill(await fixture.response);
   });
-  await page.goto(prefix + "/settings?panel=__automatic__");
+  await openAutomaticComponent(page, prefix);
   return fixture;
 }
 
@@ -201,4 +206,65 @@ test("denied access never offers a provider check or reveals technical details",
   await expect(page.getByRole("button", { name: "Check extensions again" })).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("private.");
   expect(fixture.requests).toEqual([]);
+});
+
+
+function categorySnapshot() {
+  const initial = snapshot();
+  const [presence] = initial.catalog;
+  const people = { value: "person", title: { en: "People", "pt-BR": "Pessoas" } };
+  const cars = { value: "car", title: { en: "Cars", "pt-BR": "Carros" } };
+  const categories = { name: "categories", title: { en: "Categories" }, type: "multiple", default: ["person"] };
+  presence.fields = [{ ...categories, choices: [people, cars] }];
+  initial.catalog.push({ ...presence, id: "fixture.gestures", title: { en: "Gestures", "pt-BR": "Gestos" },
+    fields: [{ ...categories, choices: [people] }] });
+  initial.catalog.push({ id: "core.record", kind: "consequence", title: { en: "Record" }, available: true,
+    required_consents: [], missing_operators: [] });
+  initial.configuration.enabled = true;
+  initial.configuration.defaults["fixture.gestures"] = { categories: ["car"] };
+  initial.configuration.intents[0].condition = { categories: ["car"] };
+  initial.configuration.intents[0].customizations = { categories: ["person", "car"] };
+  return initial;
+}
+
+test("Automatic component previews and saves only the categories confirmed under ingress", async ({ page }) => {
+  const fixture = await openAutomatic(page, { prefix: "/ingress", initial: categorySnapshot() });
+  await page.getByRole("button", { name: "Edit activity", exact: true }).click();
+  const choice = page.getByRole("combobox", { name: "What", exact: true });
+  await choice.selectOption("fixture.gestures");
+  const review = page.getByRole("button", { name: "Review activity", exact: true });
+  await expect(review).toBeDisabled();
+  await expect(page.getByLabel("People", { exact: true })).toBeChecked();
+  const remove = page.getByRole("button", { name: "Remove Cars", exact: true });
+  await expect(remove).toBeVisible();
+  await choice.selectOption("fixture.presence");
+  await expect(page.getByLabel("Cars", { exact: true })).toBeChecked();
+  await choice.selectOption("fixture.gestures");
+  expect(fixture.requests).toEqual([]);
+  await remove.click();
+  await review.click();
+  await page.getByRole("button", { name: "Save and start observing" }).click();
+  await expect.poll(() => fixture.requests.length).toBe(2);
+  expect(fixture.requests.map(item => item.pathname)).toEqual(["/ingress/api/automatic/preview", "/ingress/api/automatic"]);
+  const [preview, saved] = fixture.requests.map(item => JSON.parse(item.body).configuration.intents[0]);
+  await expect(page.getByRole("button", { name: "Edit activity", exact: true })).toBeVisible();
+  expect(saved).toEqual(preview);
+  expect(saved.condition.categories).toEqual(["person"]);
+  expect(saved.customizations).not.toHaveProperty("categories");
+});
+
+
+test("catalog changes invalidate a reviewed selection before either save action", async ({ page }) => {
+  const initial = categorySnapshot();
+  const fixture = await openAutomatic(page, { initial });
+  await page.getByRole("button", { name: "Edit activity", exact: true }).click();
+  await page.getByRole("button", { name: "Review activity", exact: true }).click();
+  const save = page.getByRole("button", { name: "Save and start observing" });
+  await expect(save).toBeEnabled();
+  fixture.current.catalog[0].fields[0].choices.pop();
+  await expect(save).toBeDisabled({ timeout: 7500 });
+  await expect(page.getByRole("button", { name: "Save for later" })).toBeDisabled();
+  await page.getByRole("button", { name: "Back to editor", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove car" })).toBeVisible();
+  expect(fixture.requests).toHaveLength(1);
 });

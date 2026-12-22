@@ -1,0 +1,182 @@
+---
+title: Grafo de pipeline v2
+description: "Contrato do grafo de pipeline do Toposync para desenvolvedores."
+keywords: ["toposync", "pipelines", "DAG", "filas", "operadores"]
+image: /img/social-card.png
+sidebar_position: 6
+---
+
+# Grafo de pipeline v2 {/* #pipeline-graph-v2 */}
+
+O grafo público é acíclico. Cada aresta identifica o tráfego, a fila e a política
+de entrega. Na execução, o sistema aplica `queue.max_items`, `queue.drop_policy`,
+`traffic.modality` e a preservação de OPEN e CLOSE. Os demais campos de política
+da aresta são reservados. Por exemplo, preencher `max_age_ms` não garante
+o descarte de pacotes antigos.
+
+## Princípios {/* #principles */}
+
+- O compilador do servidor valida o grafo.
+- Ciclos de controle ficam dentro do operador. Mantenha o grafo público sem ciclos.
+- Para combinar entradas, use um operador explícito. Cada porta de entrada recebe uma única aresta.
+- Ao descartar atualizações, preserve os pacotes de abertura e encerramento.
+
+## Erros de configuração {/* #configuration-errors */}
+
+Uma configuração inválida retorna HTTP 400 com `detail`. Quando o esquema
+identifica campos específicos, `validation_errors` traz uma lista de objetos com
+`node_id`, `operator_id`, `loc`, `type` e `msg`. A lista `loc` contém nomes e índices.
+O formulário e a edição em JSON usam o mesmo compilador.
+
+As entradas estruturadas omitem `input`, `ctx` e a URL de documentação do Pydantic.
+Um operador desconhecido, por exemplo, pode gerar somente `detail`.
+
+## Grafo completo {/* #graph-shape */}
+
+Os dois operadores já vêm no núcleo. O exemplo gera dados sintéticos sem câmera.
+
+```json
+{
+  "schema_version": 2,
+  "uid": "graph_demo",
+  "revision": 1,
+  "nodes": [
+    {
+      "uid": "node_source",
+      "id": "source",
+      "operator": "core.synthetic_source",
+      "config": { "rate_hz": 5 }
+    },
+    { "uid": "node_sink", "id": "sink", "operator": "core.sink" }
+  ],
+  "edges": [
+    {
+      "uid": "edge_demo",
+      "from": { "node": "source", "port": "out" },
+      "to": { "node": "sink", "port": "in" },
+      "traffic": { "modality": "data.record", "continuous": true },
+      "queue": { "max_items": 4, "drop_policy": "drop_oldest" }
+    }
+  ]
+}
+```
+
+O `uid` identifica o grafo mesmo quando você muda um rótulo, move um nó ou
+reordena as listas.
+
+## Nó {/* #node-shape */}
+
+Os exemplos seguintes são fragmentos separados de nó, aresta e fila.
+Este nó ilustra um operador de extensão.
+
+```json
+{
+  "uid": "node_detect_01",
+  "id": "detect",
+  "operator": "vision.detect",
+  "config": {},
+  "state": {},
+  "ui": {
+    "label": "Detectar pessoas e veículos"
+  }
+}
+```
+
+O `id` permite uma referência legível. Preserve o `uid` para associar estado,
+métricas e posição no editor.
+
+## Aresta {/* #edge-shape */}
+
+```json
+{
+  "uid": "edge_motion_detect_01",
+  "from": { "node": "motion", "port": "out" },
+  "to": { "node": "detect", "port": "in" },
+  "traffic": {
+    "modality": "video.frame",
+    "semantic_class": "frame",
+    "continuous": true,
+    "loss_tolerance": "lossy_updates_only"
+  },
+  "queue": {
+    "max_items": 1,
+    "max_artifact_bytes": 134217728,
+    "max_age_ms": 1000,
+    "drop_policy": "latest_only",
+    "key_policy": "none",
+    "key_path": ""
+  },
+  "backpressure": {
+    "mode": "pause_upstream",
+    "warn_at_utilization": 0.7,
+    "critical_at_utilization": 0.9,
+    "propagate_pressure": true
+  },
+  "lifecycle": {
+    "preserve_open": true,
+    "preserve_close": true,
+    "compact_updates": true
+  },
+  "debug": {
+    "sample_headers": true,
+    "retain_last": 10,
+    "retain_artifact_refs": true,
+    "retain_artifact_data": false
+  }
+}
+```
+
+Coloque a política da fila em `queue`. Remova `maxsize` e `drop_policy` da raiz da aresta.
+
+```json
+{
+  "queue": {
+    "max_items": 1,
+    "drop_policy": "latest_only"
+  }
+}
+```
+
+## Exemplo conceitual de processamento {/* #first-runtime-targets */}
+
+```text
+camera.source
+  -> camera.motion_gate
+  -> limitador de fluxo interno
+  -> vision.detect
+  -> rotas por categoria
+  -> ramos para pessoas e veículos parados
+```
+
+A fila antes de `vision.detect` limita os quadros pendentes. As opções de controle
+de pressão descrevem a intenção. Elas não garantem redução da taxa de captura.
+
+## Históricos espaciais e frequência de atualização {/* #spatial-histories */}
+
+O rastreamento acumula observações mapeadas entre atualizações. Agrupamentos
+preservam o histórico de cada membro. Os limitadores do núcleo levam esses
+históricos às notificações sem mudar intervalos, captura, inferência ou armazenamento
+de imagens das receitas. O marcador do grupo fica separado das trajetórias.
+
+A versão 1 de `payload.spatial_history` organiza `trails` por `subject_id`.
+Cada ponto inclui coordenadas finitas `x` e `z`, o instante de mídia `ts`,
+`composition_id` e a origem `scope`. Após perda de mapeamento ou mudança de
+captura, calibração, composição ou categoria, `gap_before` inicia outro trecho.
+O histórico ignora repetições e observações antigas do mesmo escopo. CLOSE entrega
+as últimas observações e libera o estado. A hora de entrega e imagens sem vínculo
+ficam fora da trajetória.
+
+O histórico guarda até 512 pontos por sujeito, 2.048 por ocorrência e 64 sujeitos.
+Os limitadores mantêm até 128 fluxos. Ao truncar, preservam as extremidades,
+informam `truncated` e marcam lacunas. Uma reinicialização abrupta pode perder
+dados ainda em memória. Notificações antigas preservam a trilha simples.
+A vista 2D mostra trajetórias independentes. A vista 3D pode expor `bounds`
+para enquadrar a seleção. Atualizações preservam a navegação manual.
+A qualidade do mapeamento e da detecção requer validação própria.
+
+As lacunas mantêm motivos de falha mesmo quando o mapeamento volta antes da
+próxima atualização. O fluxo de notificações dispõe de 512 KiB por mensagem.
+Primeiro omite imagens temporárias e informa `image_transport_byte_limit`.
+Se os metadados excederem o orçamento, `resync` solicita a notificação completa
+por HTTP. O histórico salvo permanece inteiro. Redimensionar uma seleção sem
+interação reajusta o enquadramento. A navegação manual mantém prioridade.

@@ -1,13 +1,13 @@
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { resolveToposyncUrl, type HostI18n, type HostUi, type NavigableViewportController } from "@toposync/plugin-api";
+import { fetchToposync, type HostI18n, type HostUi, type NavigableViewportController } from "@toposync/plugin-api";
 import type { ObjectContour } from "./objectContour";
 
 export async function prepareObjectImage(file: File, signal: AbortSignal, contour?: ObjectContour) {
   const form = new FormData();
   form.append("file", file);
   if (contour) form.append("foreground_polygon", JSON.stringify(contour));
-  const response = await fetch(resolveToposyncUrl("/api/models/prepare-image"), { method: "POST", body: form, signal });
+  const response = await fetchToposync("/api/models/prepare-image", { method: "POST", body: form, signal });
   signal.throwIfAborted();
   if (!response.ok) {
     const failure = await response.json().catch(() => null);

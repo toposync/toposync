@@ -7,12 +7,14 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from toposync.runtime.automatic import result_producers, suspended_graph
+from toposync.runtime.commit import finish_commit
 from toposync.runtime.config_store import (
     EXTENSION_MANAGEMENT_KEY,
     PROCESSING_SERVERS_KEY,
+    AppConfig,
     AppSettings,
     Composition,
     ConfigStore,
@@ -40,7 +42,9 @@ from ..recommendations import PipelineActivationError
 from ..runtime import BoundedChannel, DropPolicy
 from ..shared_runtime import PipelineBundleRuntime, SharedRuntimeBuildError
 from .plan import build_distributed_graphs, required_operator_configs, required_transport_capabilities
-from .transport import HttpProcessingTransport, PROCESSING_READY_EVENT_TYPE
+from .transport import (
+    PREPARED_CONFIGURATION, PROCESSING_READY_EVENT_TYPE, HttpProcessingTransport, ProcessingActivationRejected,
+)
 from .stream_contract import PRIVATE_INBOX_MAX_ITEMS, ProcessingContinuityError
 
 
@@ -72,9 +76,43 @@ class _ServerHandle:
     last_event_id: int = 0
     event_epoch: str = ""
     continuity_error: str | None = None
+    configuration_issue: Literal["upgrade_required", "unconfirmed", "activation_failed"] | None = None
+    affected_pipelines: list[str] = field(default_factory=list)
+    applied_revision: str | None = None
+    confirmed: bool = False
+    superseded: bool = False
+    update_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     started_at: float = field(default_factory=time.time)
     observability_applied_records: int = 0
     observability_skipped_records: int = 0
+
+    def clear_issue(self) -> None:
+        self.configuration_issue = None
+        self.affected_pipelines.clear()
+
+    def record_failure(self, error: Exception, requested: dict[str, Any]) -> None:
+        self.clear_issue()
+        if not isinstance(error, ProcessingActivationRejected):
+            self.configuration_issue = "unconfirmed"
+            return
+        self.configuration_issue = "activation_failed"
+        # Scope the error only when the server explicitly confirms which
+        # previously applied revision survived the rejected addition.
+        if (self.confirmed and self.applied_revision and self.applied_revision == error.applied_revision
+                and requested.get("settings") == self.config_payload.get("settings")):
+            self.affected_pipelines = sorted(
+                item["name"] for item in requested["pipelines"] if item not in self.config_payload["pipelines"]
+            )
+
+    @property
+    def configuration_error(self) -> str | None:
+        if self.configuration_issue == "upgrade_required":
+            return "Upgrade the processing server before changing its configuration."
+        if self.configuration_issue == "activation_failed":
+            return f"Processing server {self.server.id} could not activate the requested configuration."
+        if self.configuration_issue:
+            return f"Processing server {self.server.id}: configuration update not confirmed."
+        return None
 
 
 def _processing_settings_payload(
@@ -155,6 +193,7 @@ class PipelinesOrchestrator:
         self._last_settings_sig: str = ""
         self._last_shared_settings: dict[str, Any] | None = None
         self._last_remote_sig: str = ""
+        self._remote_snapshot: AppConfig | None = None
         self._last_error: str | None = None
         self._activation_errors: dict[str, str] = {}
         self._activation_issues: dict[str, list[dict[str, str]]] = {}
@@ -254,6 +293,9 @@ class PipelinesOrchestrator:
                 "last_event_id": handle.last_event_id,
                 "event_epoch": handle.event_epoch,
                 "continuity_error": handle.continuity_error,
+                "configuration_issue": handle.configuration_issue,
+                "affected_pipelines": list(handle.affected_pipelines),
+                "applied_revision": handle.applied_revision,
                 "observability_applied_records": handle.observability_applied_records,
                 "observability_skipped_records": handle.observability_skipped_records,
             }
@@ -265,7 +307,9 @@ class PipelinesOrchestrator:
             "pipelines": pipelines,
             "servers": servers,
             "graph_info": {"graphs": graph_info},
-            "last_error": self._last_error,
+            "last_error": self._last_error or next(
+                (item.configuration_error for item in self._servers.values() if item.configuration_error), None
+            ),
             "activation_errors": dict(self._activation_errors),
         }
 
@@ -295,13 +339,13 @@ class PipelinesOrchestrator:
 
     async def _run(self) -> None:
         while not self._stop.is_set():
+            self._reload.clear()
             try:
                 await self._reconcile()
             except Exception as exc:  # noqa: BLE001
                 self._last_error = str(exc)
                 logger.warning("pipelines reconcile failed: %s", exc)
             try:
-                self._reload.clear()
                 await asyncio.wait_for(
                     self._reload.wait(),
                     timeout=self._poll_interval_s,
@@ -316,15 +360,22 @@ class PipelinesOrchestrator:
             await self._reconcile_plan()
 
     async def _reconcile_plan(self, *, reviewed_activities: set[str] | None = None) -> None:
+        # An edit may overtake an in-flight POST. Resolve one newer snapshot
+        # immediately; continuous edits yield to the normal reload loop.
+        for _ in range(2):
+            await self._reconcile_snapshot(reviewed_activities=reviewed_activities)
+            if not any(handle.superseded for handle in self._servers.values()):
+                return
+            self._last_sig = self._last_remote_sig = ""
+
+    async def _reconcile_snapshot(self, *, reviewed_activities: set[str] | None) -> None:
         config = await self._config_store.get_config()
         if self._automatic is not None:
             await self._automatic.prepare_config(config)
         pipelines = [*config.pipelines, *self._automatic.managed_pipelines] if self._automatic else config.pipelines
         servers = await self._config_store.list_processing_servers()
         settings = config.settings
-        settings_payload = _processing_settings_payload(
-            settings, can_share_settings=self._can_share_settings, shareable_extension_ids=self._shareable_extension_ids,
-        )
+        settings_payload = self._shared_settings(settings)
         # Local activation can depend on private settings. Only the shared projection
         # controls updates to running processing servers.
         local_settings = settings.model_dump(
@@ -441,6 +492,7 @@ class PipelinesOrchestrator:
                 for node in pipeline.graph.get("nodes", []) if node.get("config", {}).get("demand_id")
             )]
 
+        self._remote_snapshot = config
         servers_by_id = {s.id: s for s in servers}
         local: list[Pipeline] = []
         remote_groups: dict[str, list[Pipeline]] = {}
@@ -470,7 +522,6 @@ class PipelinesOrchestrator:
             await self._local_bundle.runtime.stop()
             self._local_bundle = None
 
-        self._last_sig = desired_sig
         self._failed_local_plan = None
         self._last_settings_sig = settings_sig
 
@@ -479,27 +530,41 @@ class PipelinesOrchestrator:
             "servers": [server.model_dump(mode="json") for server in servers],
         }, sort_keys=True)
         if remote_sig == self._last_remote_sig:
+            self._last_sig = desired_sig
             if settings_payload != self._last_shared_settings:
                 await self._sync_remote_settings(remote_groups=remote_groups, settings_payload=settings_payload)
             return
-        retained_urls = {server.url.rstrip("/") for server in servers if server.id in remote_groups}
-        await self._stop_remote(retained_urls=retained_urls)
-        self._last_remote_sig = remote_sig
-        self._last_shared_settings = settings_payload
+        # A cancelled cutover must not leave an old signature suppressing the next reconciliation.
+        self._last_sig = self._last_remote_sig = ""
+        # Revoke before any candidate can block on another destination.
+        for sid, handle in list(self._servers.items()):
+            group = remote_groups.get(sid, [])
+            previous = [Pipeline.model_validate(item) for item in handle.config_payload["pipelines"]]
+            retained = [item for item in previous if item in group]
+            if not retained or servers_by_id.get(sid) != handle.server:
+                await self._stop_server(handle)
+            elif handle.superseded or len(retained) != len(previous):
+                if await finish_commit(self._rebind_retained(handle, retained, settings_payload)):
+                    raise asyncio.CancelledError
 
+        existing = {sid: group for sid, group in remote_groups.items() if sid in self._servers}
+        if existing:
+            await self._ensure_remote_configs(remote_groups=existing, settings_payload=settings_payload)
         for sid, group in remote_groups.items():
             server = servers_by_id.get(sid)
             if server is None:
-                logger.warning(
-                    "unknown processing server id=%s (skipping pipelines=%s)",
-                    sid,
-                    [p.name for p in group],
-                )
+                logger.warning("unknown processing server id=%s", sid)
                 continue
-            private_stream = "private_artifacts_v1" in required_transport_capabilities(group, self._registry)
-            for p in group:
-                await self._start_origin_pipeline_for_remote(p, private_stream=private_stream)
-            await self._start_remote_server(server, group, settings_payload=settings_payload)
+            if sid in existing:
+                continue
+            started = await self._start_remote_server(server, group, settings_payload=settings_payload)
+            if started is not False:
+                await self._resume_remote_origins(
+                    _remote_config_payload(group, settings_payload=settings_payload, registry=self._registry)
+                )
+        self._last_sig = desired_sig
+        self._last_remote_sig = remote_sig
+        self._last_shared_settings = settings_payload
 
     async def _sync_remote_settings(
         self,
@@ -507,23 +572,7 @@ class PipelinesOrchestrator:
         remote_groups: dict[str, list[Pipeline]],
         settings_payload: dict[str, Any],
     ) -> None:
-        ok = True
-        for sid, group in remote_groups.items():
-            handle = self._servers.get(sid)
-            if handle is None or handle.continuity_error:
-                ok = False
-                logger.warning("processing server %s is not connected; settings sync deferred", sid)
-                continue
-            payload = _remote_config_payload(
-                group, settings_payload=settings_payload, registry=self._registry
-            )
-            handle.config_payload = payload
-            try:
-                await handle.transport.push_config(payload)
-            except Exception as exc:  # noqa: BLE001
-                ok = False
-                logger.warning("processing settings sync failed server=%s: %s", sid, exc)
-        if ok:
+        if await self._ensure_remote_configs(remote_groups=remote_groups, settings_payload=settings_payload):
             self._last_shared_settings = settings_payload
 
     async def _ensure_remote_configs(
@@ -531,34 +580,132 @@ class PipelinesOrchestrator:
         *,
         remote_groups: dict[str, list[Pipeline]],
         settings_payload: dict[str, Any],
-    ) -> None:
+    ) -> bool:
+        confirmed = True
         for sid, group in remote_groups.items():
             handle = self._servers.get(sid)
-            if handle is None or handle.continuity_error:
+            if handle is None or handle.continuity_error or handle.superseded:
+                confirmed = False
                 continue
-            expected_names = {p.name for p in group}
-            try:
-                status = await handle.transport.status()
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("processing status check failed server=%s: %s", sid, exc)
-                continue
-            remote_names_raw = status.get("pipelines")
-            remote_names = {
-                str(item or "").strip()
-                for item in (remote_names_raw if isinstance(remote_names_raw, list) else [])
-                if str(item or "").strip()
-            }
-            if bool(status.get("active")) and expected_names.issubset(remote_names):
-                continue
-            payload = _remote_config_payload(
-                group, settings_payload=settings_payload, registry=self._registry
-            )
-            handle.config_payload = payload
-            try:
-                await handle.transport.push_config(payload)
-                logger.info("re-synced processing config server=%s", sid)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("processing config re-sync failed server=%s: %s", sid, exc)
+            payload = _remote_config_payload(group, settings_payload=settings_payload, registry=self._registry)
+            async with handle.update_lock:
+                try:
+                    status = await handle.transport.status()
+                    names = status.get("pipelines")
+                    exact = bool(status.get("active")) and isinstance(names, list) and sorted(names) == sorted(
+                        pipeline.name for pipeline in group
+                    )
+                    prepared = status.get("configuration_protocol") == PREPARED_CONFIGURATION
+                    unchanged = handle.confirmed and payload == handle.config_payload
+                    if exact and unchanged and (not prepared or (
+                        handle.applied_revision and status.get("applied_revision") == handle.applied_revision
+                    )):
+                        handle.clear_issue()
+                        continue
+                    if not prepared and status.get("active") and handle.confirmed and not unchanged:
+                        handle.clear_issue()
+                        handle.configuration_issue = "upgrade_required"
+                        confirmed = False
+                        continue
+                    await self._configure_server(handle, payload)
+                    if handle.superseded:
+                        confirmed = False
+                except Exception as exc:
+                    confirmed = False
+                    handle.record_failure(exc, payload)
+                    logger.warning("processing config not confirmed server=%s error=%s", sid, type(exc).__name__)
+        return confirmed
+
+    def _shared_settings(self, settings: AppSettings) -> dict[str, Any]:
+        return _processing_settings_payload(
+            settings, can_share_settings=self._can_share_settings, shareable_extension_ids=self._shareable_extension_ids,
+        )
+
+    async def _still_authorized(
+        self, snapshot: AppConfig | None, server: ProcessingServer, payload: dict[str, Any],
+    ) -> bool:
+        if snapshot is None:
+            return True
+        current = await self._config_store.get_config()
+        if current is snapshot:
+            return True
+        # Compare saved flows, not their runtime projections, which can carry
+        # resolved geometry or an expanded result dependency.
+        names = {item["name"] for item in payload["pipelines"]}
+
+        def relevant(config: AppConfig) -> dict[str, Pipeline]:
+            return {item.name: item for item in config.pipelines if item.name in names}
+
+        def destination(config: AppConfig) -> dict[str, Any] | None:
+            return next((item for item in config.settings.core.get(PROCESSING_SERVERS_KEY, [])
+                         if item.get("id") == server.id), None)
+
+        return (
+            relevant(current) == relevant(snapshot)
+            and destination(current) == destination(snapshot)
+            and self._shared_settings(current.settings) == self._shared_settings(snapshot.settings)
+        )
+
+    async def _configure_server(self, handle: _ServerHandle, payload: dict[str, Any]) -> None:
+        # Prepare consumers off the routing table. A rejected producer must
+        # never receive an inbox, even if the first packets race the response.
+        snapshot = self._remote_snapshot
+        candidates = []
+        private = "private_artifacts_v1" in payload.get("required_capabilities", [])
+        replacing = private != ("private_artifacts_v1" in handle.config_payload.get("required_capabilities", []))
+        transport = self._transport_for(handle.server) if replacing else handle.transport
+        accepted = False
+        try:
+            for item in payload["pipelines"]:
+                pipeline = Pipeline.model_validate(item)
+                if pipeline.enabled and (replacing or pipeline.name not in self._inboxes):
+                    origin = await self._prepare_origin(pipeline, private_stream=private)
+                    if origin:
+                        candidates.append(origin)
+            if not await self._still_authorized(snapshot, handle.server, payload):
+                handle.superseded = True
+                return
+            result = await transport.push_config(payload)
+            if not await self._still_authorized(snapshot, handle.server, payload):
+                # Track the remote snapshot for revocation without publishing
+                # its candidate inboxes, even for an edit with the same name.
+                handle.superseded = True
+                handle.config_payload = payload
+                if handle.pump_task is not asyncio.current_task():
+                    await self._stop_pump(handle)
+                if replacing:
+                    await handle.transport.close()
+                    handle.transport = transport
+                return
+            accepted = True
+        finally:
+            if handle.superseded:
+                handle.confirmed = False
+                self._reload.set()
+            if not accepted:
+                if replacing and transport is not handle.transport:
+                    await transport.close()
+                for candidate in candidates:
+                    await candidate.runtime.stop()
+
+        revision = (result or {}).get("applied_revision")
+        if replacing:
+            async def switch_stream() -> None:
+                await self._stop_server(handle, release=False)
+                for candidate in candidates:
+                    self._publish_origin(candidate)
+                self._attach_stream(handle.server, transport, payload, applied_revision=revision)
+
+            if await finish_commit(switch_stream()):
+                raise asyncio.CancelledError
+            return
+
+        for candidate in candidates:
+            self._publish_origin(candidate)
+        handle.config_payload = payload
+        handle.applied_revision = revision
+        handle.confirmed = True
+        handle.clear_issue()
 
     async def _stop_all(self) -> None:
         await self._stop_remote()
@@ -568,38 +715,50 @@ class PipelinesOrchestrator:
             finally:
                 self._local_bundle = None
 
-    async def _stop_remote(self, *, retained_urls: frozenset[str] | set[str] = frozenset()) -> None:
-        # Stop producers before consumers: a reconnect must not recreate an
-        # origin runtime while reconciliation is tearing that runtime down.
-        for handle in list(self._servers.values()):
-            handle.pump_task.cancel()
-            try:
-                await handle.pump_task
-            except asyncio.CancelledError:
-                pass
-            if handle.server.url.rstrip("/") not in retained_urls:
-                try:
-                    await handle.transport.release_config()
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("processing config release failed server=%s: %s", handle.server.id, exc)
+    async def _rebind_retained(
+        self, handle: _ServerHandle, retained: list[Pipeline], settings_payload: dict[str, Any],
+    ) -> None:
+        # A revoked pipeline invalidates the old stream, not the surviving producers.
+        # Confirm the retained subset before any fallible preparation of additions.
+        previous_private = "private_artifacts_v1" in handle.config_payload.get("required_capabilities", [])
+        retained_private = "private_artifacts_v1" in required_transport_capabilities(retained, self._registry)
+        keep = {item.name for item in retained} if previous_private == retained_private else set()
+        await self._stop_server(handle, keep_origins=keep, release=False)
+        previous_settings = handle.config_payload.get("settings", {})
+        await self._start_remote_server(
+            handle.server, retained, settings_payload=previous_settings if previous_settings == settings_payload else {},
+        )
+
+    @staticmethod
+    async def _stop_pump(handle: _ServerHandle) -> None:
+        handle.pump_task.cancel()
+        try:
+            await handle.pump_task
+        except asyncio.CancelledError:
+            pass
+
+    async def _stop_server(
+        self, handle: _ServerHandle, *, keep_origins: set[str] | frozenset[str] = frozenset(), release: bool = True,
+    ) -> None:
+        await self._stop_pump(handle)
+        await self._suspend_remote_origins(handle.server.id, keep=keep_origins)
+        try:
+            if release:
+                await handle.transport.release_config()
+        except Exception as exc:
+            logger.warning("processing config release failed server=%s: %s", handle.server.id, type(exc).__name__)
+        finally:
+            self._servers.pop(handle.server.id, None)
             try:
                 await handle.transport.close()
             except Exception:
-                pass
-        self._servers.clear()
+                logger.exception("Processing transport shutdown failed server=%s", handle.server.id)
 
-        for handle in list(self._pipelines.values()):
-            try:
-                await handle.runtime.stop()
-            except Exception:
-                pass
-        self._pipelines.clear()
-
-        for q in list(self._inboxes.values()):
-            try:
-                await q.put({"packet": {}}, timeout_s=0.0, cancel_event=None)
-            except Exception:
-                pass
+    async def _stop_remote(self) -> None:
+        for handle in list(self._servers.values()):
+            await self._stop_server(handle)
+        for name in list(self._pipelines):
+            await self._retire_origin(name)
         self._inboxes.clear()
 
     def _build_runtime_dependencies(
@@ -725,6 +884,17 @@ class PipelinesOrchestrator:
         )
 
     async def _start_origin_pipeline_for_remote(self, pipeline: Pipeline, *, private_stream: bool | None = None) -> None:
+        origin = await self._prepare_origin(pipeline, private_stream=private_stream)
+        if origin:
+            self._publish_origin(origin)
+
+    def _publish_origin(self, origin: _PipelineHandle) -> None:
+        inbox = origin.runtime.dependencies.origin_inbox
+        assert inbox is not None
+        self._inboxes[origin.pipeline.name] = inbox
+        self._pipelines[origin.pipeline.name] = origin
+
+    async def _prepare_origin(self, pipeline: Pipeline, *, private_stream: bool | None) -> _PipelineHandle | None:
         graphs = build_distributed_graphs(pipeline, self._registry)
         if graphs.origin_graph is None:
             logger.warning("pipeline has no origin graph name=%s (skipping)", pipeline.name)
@@ -736,39 +906,39 @@ class PipelinesOrchestrator:
             maxsize=PRIVATE_INBOX_MAX_ITEMS if private else 64,
             drop_policy=DropPolicy.BLOCK if private else DropPolicy.DROP_OLDEST,
         )
-        self._inboxes[pipeline.name] = inbox
         origin_pipeline = Pipeline(name=pipeline.name, graph=graphs.origin_graph)
-        try:
-            compiled = self._compiler.compile_pipeline(origin_pipeline)
-        except GraphCompileError as exc:
-            logger.warning("origin pipeline compile failed name=%s: %s", pipeline.name, exc)
-            return
+        compiled = self._compiler.compile_pipeline(origin_pipeline)
 
         deps = self._build_runtime_dependencies(origin_inbox=inbox, pipelines=[pipeline])
         runtime = PipelineRuntime(compiled=compiled, registry=self._registry, dependencies=deps)
         await runtime.start()
-        self._pipelines[pipeline.name] = _PipelineHandle(
-            pipeline=pipeline, runtime=runtime, started_at=time.time(), mode="origin"
-        )
+        return _PipelineHandle(pipeline=pipeline, runtime=runtime, started_at=time.time(), mode="origin")
 
-    async def _suspend_remote_origins(self, server_id: str) -> None:
-        for name, handle in list(self._pipelines.items()):
-            if handle.mode != "origin" or handle.pipeline.processing_server_id != server_id:
-                continue
-            # Keep the handle registered until shutdown finishes, so cancellation
-            # during reconciliation still leaves it available to _stop_all.
+    async def _retire_origin(self, name: str) -> None:
+        inbox = self._inboxes.pop(name, None)
+        if inbox is not None:
+            inbox.revoke()
+        handle = self._pipelines.get(name)
+        if handle is not None:
             await handle.runtime.stop()
             if self._pipelines.get(name) is handle:
                 self._pipelines.pop(name, None)
-                self._inboxes.pop(name, None)
+
+    async def _suspend_remote_origins(
+        self, server_id: str, *, keep: set[str] | frozenset[str] = frozenset(),
+    ) -> None:
+        for name, handle in list(self._pipelines.items()):
+            if name not in keep and handle.mode == "origin" and handle.pipeline.processing_server_id == server_id:
+                await self._retire_origin(name)
 
     async def _resume_remote_origins(self, config_payload: dict[str, Any]) -> None:
+        private = "private_artifacts_v1" in config_payload.get("required_capabilities", [])
         for item in config_payload.get("pipelines", []):
             if self._stop.is_set():
                 return
             pipeline = Pipeline.model_validate(item)
-            if pipeline.enabled and pipeline.name not in self._pipelines:
-                await self._start_origin_pipeline_for_remote(pipeline)
+            if pipeline.enabled and pipeline.name not in self._inboxes:
+                await self._start_origin_pipeline_for_remote(pipeline, private_stream=private)
 
     async def _start_remote_server(
         self,
@@ -776,27 +946,42 @@ class PipelinesOrchestrator:
         pipelines: list[Pipeline],
         *,
         settings_payload: dict[str, Any],
-    ) -> None:
+    ) -> bool:
         if server.kind != "http":
             logger.warning(
                 "processing server kind=%s not supported yet (id=%s)", server.kind, server.id
             )
-            return
-        transport = HttpProcessingTransport(
-            base_url=server.url,
-            username=getattr(server, "username", ""),
-            password=getattr(server, "password", ""),
-        )
+            return False
+        transport = self._transport_for(server)
         payload = _remote_config_payload(
             pipelines, settings_payload=settings_payload, registry=self._registry
         )
 
         first_config_attempt = asyncio.get_running_loop().create_future()
 
+        handle = self._attach_stream(server, transport, payload, first_config_attempt=first_config_attempt)
+        await asyncio.wait((first_config_attempt, handle.pump_task), return_when=asyncio.FIRST_COMPLETED)
+        return first_config_attempt.done() and first_config_attempt.result()
+
+    @staticmethod
+    def _transport_for(server: ProcessingServer) -> HttpProcessingTransport:
+        return HttpProcessingTransport(
+            base_url=server.url,
+            username=getattr(server, "username", ""),
+            password=getattr(server, "password", ""),
+        )
+
+    def _attach_stream(
+        self, server: ProcessingServer, transport: HttpProcessingTransport, payload: dict[str, Any],
+        *, first_config_attempt: asyncio.Future[bool] | None = None, applied_revision: str | None = None,
+    ) -> _ServerHandle:
+        # A negotiated replacement already has its first confirmation. Only
+        # fresh connections and subsequent reconnects must send configuration.
         async def pump() -> None:
             last_event_id = 0
             event_epoch = ""
             backoff_s = 0.5
+            needs_configuration = first_config_attempt is not None
             private = "private_artifacts_v1" in payload.get("required_capabilities", [])
 
             async def acknowledge() -> None:
@@ -819,24 +1004,20 @@ class PipelinesOrchestrator:
             try:
                 while True:
                     try:
-                        handle = self._servers.get(server.id)
-                        config_payload = (
-                            dict(handle.config_payload)
-                            if handle is not None and handle.config_payload
-                            else dict(payload)
-                        )
-                        private = "private_artifacts_v1" in config_payload.get("required_capabilities", [])
-                        try:
-                            await transport.push_config(config_payload)
-                        except Exception as exc:
-                            if not first_config_attempt.done():
-                                self._last_error = str(exc)
-                            raise
-                        finally:
-                            if not first_config_attempt.done():
-                                first_config_attempt.set_result(None)
-                        if not private:
-                            await self._resume_remote_origins(config_payload)
+                        handle = self._servers[server.id]
+                        if needs_configuration and not handle.superseded:
+                            try:
+                                async with handle.update_lock:
+                                    await self._configure_server(handle, handle.config_payload)
+                            except Exception as exc:
+                                handle.record_failure(exc, handle.config_payload)
+                                raise
+                            finally:
+                                if first_config_attempt is not None and not first_config_attempt.done():
+                                    first_config_attempt.set_result(handle.confirmed)
+                        if handle.superseded:
+                            return
+                        needs_configuration = True
                         async for event in transport.stream_events(
                             last_event_id=last_event_id, event_epoch=event_epoch,
                         ):
@@ -850,8 +1031,9 @@ class PipelinesOrchestrator:
                             if not private and event_type == PROCESSING_READY_EVENT_TYPE:
                                 if incoming_epoch and incoming_epoch != event_epoch:
                                     if event_epoch:
-                                        await self._suspend_remote_origins(server.id)
-                                        await self._resume_remote_origins(config_payload)
+                                        async with handle.update_lock:
+                                            await self._suspend_remote_origins(server.id)
+                                            await self._resume_remote_origins(handle.config_payload)
                                     event_epoch = incoming_epoch
                                     last_event_id = 0
                                 continue
@@ -874,7 +1056,17 @@ class PipelinesOrchestrator:
                                     await acknowledge()
                                 continue
                             name = str(event.get("pipeline_name") or "").strip()
+                            if handle.superseded:
+                                return
+                            if name not in self._inboxes and handle.update_lock.locked():
+                                # New producer packets can race the HTTP confirmation.
+                                async with handle.update_lock:
+                                    if handle.superseded:
+                                        return
+                            origin = self._pipelines.get(name)
                             inbox = self._inboxes.get(name)
+                            if origin and origin.pipeline.processing_server_id != server.id:
+                                inbox = None
                             if inbox is None:
                                 if private:
                                     raise ProcessingContinuityError("private_origin_inbox_missing")
@@ -901,13 +1093,9 @@ class PipelinesOrchestrator:
                         return
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("processing pump failed server=%s: %s", server.id, exc)
-                        if not private:
-                            await self._suspend_remote_origins(server.id)
-                        await asyncio.sleep(backoff_s)
-                        backoff_s = min(10.0, backoff_s * 1.5)
-                        continue
                     if not private:
-                        await self._suspend_remote_origins(server.id)
+                        async with handle.update_lock:
+                            await self._suspend_remote_origins(server.id)
                     await asyncio.sleep(backoff_s)
                     backoff_s = min(10.0, backoff_s * 1.5)
             except asyncio.CancelledError:
@@ -919,16 +1107,17 @@ class PipelinesOrchestrator:
                     handle.event_epoch = event_epoch
 
         pump_task = asyncio.create_task(pump(), name=f"processing_pump[{server.id}]")
-        self._servers[server.id] = _ServerHandle(
+        handle = _ServerHandle(
             server=server,
             transport=transport,
             pump_task=pump_task,
             config_payload=payload,
+            applied_revision=applied_revision,
+            confirmed=first_config_attempt is None,
         )
 
-        # The pump owns the initial configuration and its retries. A second
-        # request here can observe the previous stream instance during startup.
-        await asyncio.wait((first_config_attempt, pump_task), return_when=asyncio.FIRST_COMPLETED)
+        self._servers[server.id] = handle
+        return handle
 
     def _apply_processing_observability_event(
         self,

@@ -93,6 +93,11 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.editor.airflow_mount_y_hint":
       "Leave empty to use the default. Negative values place it below the floor (e.g., inside pools).",
     "ext.home_assistant.action.toggle": "Toggle",
+    "ext.home_assistant.action.on": "On",
+    "ext.home_assistant.action.off": "Off",
+    "ext.home_assistant.action.unavailable": "Unavailable",
+    "ext.home_assistant.action.removed": "Entity removed",
+    "ext.home_assistant.action.historical": "Unavailable. Last reading {{seconds}} s ago ({{value}})",
     "ext.home_assistant.action.loading": "Loading…",
     "ext.home_assistant.action.no_items": "No entities/devices selected.",
   },
@@ -192,6 +197,11 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.editor.airflow_mount_y_hint":
       "Deixe vazio para usar o padrão. Valores negativos colocam abaixo do chão (ex.: dentro de piscinas).",
     "ext.home_assistant.action.toggle": "Alternar",
+    "ext.home_assistant.action.on": "Ligado",
+    "ext.home_assistant.action.off": "Desligado",
+    "ext.home_assistant.action.unavailable": "Indisponível",
+    "ext.home_assistant.action.removed": "Entidade removida",
+    "ext.home_assistant.action.historical": "Indisponível. Última leitura há {{seconds}} s ({{value}})",
     "ext.home_assistant.action.loading": "Carregando...",
     "ext.home_assistant.action.no_items": "Nenhuma entidade/dispositivo selecionado.",
   },

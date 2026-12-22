@@ -10,6 +10,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import ValidationError
+
 from toposync.runtime.pipelines.inspection import inspection_execution
 from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies, TransformOperatorRuntime
 from toposync.runtime.pipelines.images import MAIN_ARTIFACT_NAME, resolve_image_artifact_for_data
@@ -23,6 +25,11 @@ from .image_utils import crop_bbox01, expand_bbox01, image_size, normalize_bbox0
 from .schemas import AiConditionFilterConfig, AiSmartCropConfig
 
 
+_UNAVAILABLE_RESULTS = frozenset({
+    "ai_service_unavailable", "all_ai_profiles_failed", "no_ai_profile_available", "invalid_ai_service_response",
+})
+
+
 def _inspect_condition(context, packet, *, result=None, status, reason="", reused=False):
     if not getattr(context, "inspection_active", lambda: False)():
         return
@@ -31,8 +38,7 @@ def _inspect_condition(context, packet, *, result=None, status, reason="", reuse
             status = "unknown"
         properties = {"evaluation_source": "cached_result" if reused else "current_result" if result else "no_result"}
         reason = reason or (result.reason if result else "")
-        if reason in {"ai_service_unavailable", "all_ai_profiles_failed", "no_ai_profile_available",
-            "invalid_ai_service_response", "concurrency_full", "primary_concurrency_full", "missing_image",
+        if reason in _UNAVAILABLE_RESULTS or reason in {"concurrency_full", "primary_concurrency_full", "missing_image",
             "missing_condition_description", "stale_evidence", "missing_image_or_condition", "subject_context_unavailable",
             "stream_capacity", "replayed_evidence", "evaluation_interval", "evaluation_failed"}:
             properties["activity_reason"] = reason
@@ -69,9 +75,11 @@ class _SmartCropState:
 @dataclass(slots=True)
 class _ConditionState:
     occurrence_id: str | None = None
-    last_eval_at: float = 0.0
+    last_eval_at: float = float("-inf")
+    last_success_at: float = float("-inf")
     last_result: ConditionEvaluationResult | None = None
-    stream_allowed: bool | None = None
+    failure_reason: str = ""
+    emitted: bool = False
     last_capture: tuple | None = None
     last_publication_time: float = float("-inf")
 
@@ -732,11 +740,11 @@ class AiConditionFilterRuntime(TransformOperatorRuntime):
         if freshness.age_seconds is None or freshness.age_seconds > self._config.evidence_timeout_seconds:
             return outputs + self._close_occurrence(state, packet, "stale_evidence")
         _record_condition_confidence_telemetry(packet=packet, context=context, result=result)
-        _inspect_condition(context, packet, result=result,
-            status="matched" if result.observable is not False and result.matches and result.confidence >= self._config.confidence_threshold else "not_matched")
+        matches = self._matches(result)
+        _inspect_condition(context, packet, result=result, status="matched" if matches else "not_matched")
         if result.observable is False:
             return outputs + self._close_occurrence(state, packet, "evidence_unobservable")
-        if not result.matches or result.confidence < self._config.confidence_threshold:
+        if not matches:
             return outputs + self._close_occurrence(state, packet, "not_confirmed")
         if state.started_at is None:
             state.started_at = timestamp
@@ -804,64 +812,72 @@ class AiConditionFilterRuntime(TransformOperatorRuntime):
     ) -> list[Packet]:
         if self._config.emit_mode == "annotate":
             return await self._process_annotation(packet, profile_id, fallback_profile_ids, context)
-        stream_key = packet.stream_id
-        state = self._states.setdefault(stream_key, _ConditionState())
-
         if packet.lifecycle == Lifecycle.CLOSE:
-            allowed = bool(state.stream_allowed)
-            self._states.pop(stream_key, None)
-            return [self._annotate(packet, result=state.last_result, status="closed")] if allowed else []
+            state = self._states.pop(packet.stream_id, None)
+            if state is None or not state.emitted:
+                return []
+            return [self._annotate(packet, result=None if state.failure_reason else state.last_result, status="closed")]
 
+        state = self._states.setdefault(packet.stream_id, _ConditionState())
+        outputs = await self._filter_packet(packet, context, state, profile_id, fallback_profile_ids, concurrency_reason)
+        if outputs:
+            state.emitted = True
+        return outputs
+
+    def _matches(self, result: ConditionEvaluationResult) -> bool:
+        return (result.observable is not False and result.matches
+                and result.confidence >= self._config.confidence_threshold)
+
+    async def _filter_packet(self, packet, context, state: _ConditionState, profile_id,
+                             fallback_profile_ids, concurrency_reason) -> list[Packet]:
         description = self._config.condition_description.strip()
         if not description:
             _inspect_condition(context, packet, status="skipped", reason="missing_condition_description")
             return [self._annotate(packet, result=None, status="skipped", reason="missing_condition_description")]
 
         artifact_name, image = resolve_image_artifact_for_data(
-            packet,
-            input_artifact_name=self._config.input_artifact_name,
+            packet, input_artifact_name=self._config.input_artifact_name,
         )
-        image_key = artifact_name
         if image is None:
             return self._handle_failure(packet, state=state, reason="missing_image", context=context)
 
         now = time.monotonic()
-        result = self._cached_result(state=state, now=now)
-        reused = result is not None
-        if result is None:
-            result = await self._evaluate_condition(
-                image=image,
-                description=description,
-                profile_id=profile_id,
-                fallback_profile_ids=fallback_profile_ids,
-            )
+        reused = now - state.last_eval_at < self._config.evaluation_interval_seconds
+        if not reused:
+            try:
+                result = await self._evaluate_condition(
+                    image=image, description=description, profile_id=profile_id, fallback_profile_ids=fallback_profile_ids,
+                )
+            except ValidationError:
+                result = ConditionEvaluationResult(reason="invalid_ai_service_response")
+            except Exception:
+                result = ConditionEvaluationResult(reason="ai_service_unavailable")
+            # Concurrent profiles may finish out of order. A late response cannot undo a newer decision.
+            if now < state.last_eval_at or self._states.get(packet.stream_id) is not state:
+                _inspect_condition(context, packet, status="unknown", reason="stale_evidence")
+                return []
             state.last_eval_at = now
-            if result.reason not in {
-                "ai_service_unavailable",
-                "all_ai_profiles_failed",
-                "no_ai_profile_available",
-                "invalid_ai_service_response",
-            }:
+            state.failure_reason = result.reason if result.reason in _UNAVAILABLE_RESULTS else ""
+            if state.failure_reason:
+                if getattr(context, "metrics", None) is not None:
+                    context.metrics.error_count += 1
+            else:
+                state.last_success_at = now
                 state.last_result = result
 
-        passes = bool(result.observable is not False and result.matches and result.confidence >= self._config.confidence_threshold)
+        if state.failure_reason:
+            return self._handle_failure(packet, state=state, reason=state.failure_reason, context=context)
+        result = state.last_result
+        if result is None:
+            return []
+        passes = self._matches(result)
         _record_condition_confidence_telemetry(packet=packet, context=context, result=result)
         _inspect_condition(context, packet, result=result, status="matched" if passes else "not_matched",
             reason=concurrency_reason, reused=reused)
-        if packet.lifecycle == Lifecycle.OPEN:
-            state.stream_allowed = passes
-        elif state.stream_allowed is None and passes:
-            state.stream_allowed = True
-
-        annotated = self._annotate(
-            packet,
-            result=result,
-            status="matched" if passes else "not_matched",
-            reason=concurrency_reason,
-            input_artifact_name=artifact_name,
-            input_image_key=image_key,
-        )
-        return [annotated] if passes else []
+        if not passes:
+            return []
+        return [self._annotate(packet, result=result, status="matched", reason=concurrency_reason,
+                               input_artifact_name=artifact_name, input_image_key=artifact_name)]
 
     async def _process_annotation(self, packet, profile_id, fallback_profile_ids, context):
         # Annotation never decides lifecycle or suppresses the upstream occurrence.
@@ -909,7 +925,7 @@ class AiConditionFilterRuntime(TransformOperatorRuntime):
                 capture[1] < state.last_capture[1] or (
                     capture[1] == state.last_capture[1] and capture[2] <= state.last_capture[2])):
             return unknown("replayed_evidence")
-        if state.last_eval_at and time.monotonic() - state.last_eval_at < self._config.evaluation_interval_seconds:
+        if time.monotonic() - state.last_eval_at < self._config.evaluation_interval_seconds:
             return unknown("evaluation_interval")
         state.last_capture = capture
         state.last_publication_time = float(evidence["published_at"])
@@ -923,8 +939,7 @@ class AiConditionFilterRuntime(TransformOperatorRuntime):
             return unknown("evaluation_failed")
         if "occurrence_reference" in packet.payload and not await occurrence_enrichment_allowed(packet, self._deps):
             return []
-        unavailable = result.reason in {"ai_service_unavailable", "all_ai_profiles_failed",
-            "no_ai_profile_available", "invalid_ai_service_response"}
+        unavailable = result.reason in _UNAVAILABLE_RESULTS
         status = "unknown" if (result.observable is False or unavailable
                                or self._config.bind_subject_context and result.observable is not True
                                or result.confidence < self._config.confidence_threshold) else ("matched" if result.matches else "not_matched")
@@ -1037,31 +1052,19 @@ class AiConditionFilterRuntime(TransformOperatorRuntime):
         self._fallback_profile_ids_cache = list(profile_ids)
         return profile_ids
 
-    def _cached_result(self, *, state: _ConditionState, now: float) -> ConditionEvaluationResult | None:
-        result = state.last_result
-        if result is None:
-            return None
-        age = now - state.last_eval_at
-        if self._config.evaluation_interval_seconds > 0 and age < self._config.evaluation_interval_seconds:
-            return result
-        if self._config.reuse_last_decision_seconds > 0 and age <= self._config.reuse_last_decision_seconds:
-            return result
-        return None
-
     def _handle_failure(self, packet: Packet, *, state: _ConditionState, reason: str, context=None) -> list[Packet]:
         policy = self._config.failure_policy
+        lifetime = self._config.reuse_last_decision_seconds
+        result = state.last_result
+        if (policy == "reuse_last" and lifetime > 0 and result is not None
+                and time.monotonic() - state.last_success_at <= lifetime):
+            _inspect_condition(context, packet, result=result, status="reused", reason=reason, reused=True)
+            if self._matches(result):
+                return [self._annotate(packet, result=result, status="reused", reason=reason)]
+            return []
         _inspect_condition(context, packet, status="unknown", reason=reason)
         if policy == "pass_through":
-            return [self._annotate(packet, result=state.last_result, status="skipped", reason=reason)]
-        if (policy == "reuse_last" and state.last_result is not None
-                and self._config.reuse_last_decision_seconds > 0
-                and time.monotonic() - state.last_eval_at <= self._config.reuse_last_decision_seconds):
-            passes = bool(
-                state.last_result.matches and state.last_result.confidence >= self._config.confidence_threshold
-            )
-            annotated = self._annotate(packet, result=state.last_result, status="reused", reason=reason)
-            _inspect_condition(context, packet, result=state.last_result, status="reused", reason=reason, reused=True)
-            return [annotated] if passes else []
+            return [self._annotate(packet, result=None, status="skipped", reason=reason)]
         return []
 
     def _annotate(

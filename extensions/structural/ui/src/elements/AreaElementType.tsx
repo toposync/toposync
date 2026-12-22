@@ -180,6 +180,7 @@ function sampleTrianglePoint(tri: TriangleXZ): { x: number; z: number } {
 export function createAreaElementType(i18n: HostI18n): ElementType {
   return {
     type: AREA_ELEMENT_TYPE_ID,
+    editorPath: "polygon",
     layerGroup: "areas",
     name: { key: "ext.structural.area.name", fallback: "Area" },
     description: {

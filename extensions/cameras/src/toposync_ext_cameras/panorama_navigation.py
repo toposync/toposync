@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Literal
 
 import numpy as np
 
+from .panorama_motion_session import optical_generation
 from .panorama_capture import PanoramaCaptureError
 from .panorama_scan import (
     CORRECTION_PRECONDITION_PIXELS,
@@ -2027,6 +2028,7 @@ class VisualNavigator:
                     and time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1):
                 raise _ExpiredQualifiedFrame()
             raise PanoramaCaptureError("panorama_frame_not_recent")
+        generation = optical_generation(self.scanner.last_frame)
         reservation = self._reserve_command()
         self.scanner.last_movement_observation = None
         self.last_pulse_stationary = False
@@ -2050,7 +2052,9 @@ class VisualNavigator:
             previous_guard = self.scanner.camera.dispatch_guard
             self.scanner.camera.dispatch_guard = self.dispatch_guard
         try:
-            if time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1:
+            self.scanner._check()
+            if (generation != optical_generation(self.scanner.last_frame) or not self.scanner.last_frame
+                    or not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1):
                 raise _ExpiredQualifiedFrame()
             capabilities = self.scanner.capabilities
             if capabilities.get("velocity_supported") or capabilities.get("relative_supported"):
@@ -3787,7 +3791,8 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         if remaining_corrections:
             terminal_state = "budget_exhausted"
     scanner.checkpoint["return_correction_state"] = terminal_state
-    replay = getattr(scanner, "_last_return_replay", None)
+    take_replay = getattr(scanner, "take_return_replay", None)
+    replay = take_replay() if take_replay else None
     if terminal_state in {"rejected", "budget_exhausted"} and replay is not None:
         try:
             replay.value["return_correction_failure"] = trace[-1].get("reason", terminal_state) if trace else terminal_state
@@ -3798,8 +3803,6 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
                 scanner.checkpoint["return_failure_replay_unavailable"] = True
         except Exception:
             scanner.checkpoint["return_failure_replay_unavailable"] = True
-    if replay is not None:
-        scanner._last_return_replay = None
     if callable(persist):
         await persist()
     return result

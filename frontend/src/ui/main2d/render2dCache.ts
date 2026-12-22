@@ -1,7 +1,8 @@
+import { effectTargetsFor } from "./effectTargets";
 import { fileExists } from "./renderFileExists";
 import { stableStringify } from "./shared";
 import { createAbortError, throwIfAborted, InflightRenders } from "./inflight";
-import { resolveToposyncUrl, type CompositionElement, type Element3DInstance, type ElementType, type ViewSettings } from "@toposync/plugin-api";
+import { fetchToposync, resolveToposyncUrl, type CompositionElement, type Element3DInstance, type ElementType, type ViewSettings } from "@toposync/plugin-api";
 import * as THREE from "three";
 
 import { markToposyncPerformance } from "../../util/performance";
@@ -88,11 +89,6 @@ function readVector3(value: unknown, fallback: { x: number; y: number; z: number
     y: readNumber(rec.y, fallback.y),
     z: readNumber(rec.z, fallback.z),
   };
-}
-
-function readSpecialView(value: unknown): "none" | "lamp" | "airflow" {
-  const v = readString(value).trim().toLowerCase();
-  return v === "lamp" || v === "airflow" ? v : "none";
 }
 
 function computeViewBoundsXZ(bounds: THREE.Box3, paddingRatio: number): { viewBounds: BoundsXZ; viewWidth: number; viewHeight: number } {
@@ -517,7 +513,7 @@ function manifestFilePrefix(compositionId: string, signature: string): string {
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T | null> {
   throwIfAborted(signal);
-  const response = await fetch(url, { signal });
+  const response = await fetchToposync(url, { signal });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
   throwIfAborted(signal);
@@ -530,7 +526,7 @@ async function uploadBlob(dir: string, filename: string, blob: Blob, signal?: Ab
   form.append("dir", dir);
   form.append("filename", filename);
   form.append("file", blob, filename);
-  const response = await fetch("/api/files/upload", { method: "POST", body: form, signal });
+  const response = await fetchToposync("/api/files/upload", { method: "POST", body: form, signal });
   if (!response.ok) throw new Error(`Failed to upload ${filename}: ${response.status}`);
   throwIfAborted(signal);
   const data = (await response.json()) as UploadFileResponse;
@@ -566,17 +562,6 @@ function canvasToPngBlob(canvas: HTMLCanvasElement, message: string, signal?: Ab
   });
 }
 
-function pickOverlayTargets(elements: CompositionElement[]): Array<{ elementId: string; specialView: "lamp" | "airflow"; element: CompositionElement }> {
-  const out: Array<{ elementId: string; specialView: "lamp" | "airflow"; element: CompositionElement }> = [];
-  for (const el of elements) {
-    if (el.type !== HOME_ASSISTANT_ELEMENT_TYPE_ID) continue;
-    const props = asRecord(el.props);
-    const special = readSpecialView(props.special_view);
-    if (special === "lamp" || special === "airflow") out.push({ elementId: el.id, specialView: special, element: el });
-  }
-  return out;
-}
-
 function shouldCaptureElementInBaseSnapshot(element: CompositionElement, elementTypesById: Record<string, ElementType>): boolean {
   const def = elementTypesById[element.type];
   if (!def?.create3D) return false;
@@ -587,25 +572,6 @@ function shouldCaptureElementInBaseSnapshot(element: CompositionElement, element
     console.warn(`[main2d:baseSnapshotMarker:${element.type}]`, err);
     return true;
   }
-}
-
-type AirflowOverlayMode = "cool" | "heat" | "neutral";
-
-function forceHomeAssistantVisualOn(
-  el: CompositionElement,
-  args: { specialView: "lamp" } | { specialView: "airflow"; mode: AirflowOverlayMode },
-): CompositionElement {
-  const props = asRecord(el.props);
-  const primaryState =
-    args.specialView === "lamp" ? "on" : args.mode === "heat" ? "heat" : args.mode === "neutral" ? "fan_only" : "cool";
-  return {
-    ...el,
-    props: {
-      ...props,
-      server_id: "",
-      primary_state: primaryState,
-    },
-  };
 }
 
 function createInstances(
@@ -690,7 +656,7 @@ async function captureBaseAndOverlays(args: {
   const { compositionId, elements, elementTypesById } = args;
   const signal = args.signal;
   throwIfAborted(signal);
-  const overlayTargets = pickOverlayTargets(elements);
+  const overlayTargets = effectTargetsFor(elements, elementTypesById);
   const baseElements = elements.filter((el) => shouldCaptureElementInBaseSnapshot(el, elementTypesById));
 
   const paddingRatio = 0.08;
@@ -734,74 +700,42 @@ async function captureBaseAndOverlays(args: {
     const overlays: Array<Main2DOverlayManifest & { blob: Blob }> = [];
     for (const target of overlayTargets) {
       throwIfAborted(signal);
-      const variants: Array<Main2DOverlayManifest & { forced: CompositionElement; warmupSeconds: number }> =
-        target.specialView === "lamp"
-          ? [
-              {
-                elementId: target.elementId,
-                kind: "lamp",
-                url: "",
-                forced: forceHomeAssistantVisualOn(target.element, { specialView: "lamp" }),
-                warmupSeconds: 0.35,
-              },
-            ]
-          : ([
-              {
-                elementId: target.elementId,
-                kind: "airflow",
-                mode: "cool",
-                url: "",
-                forced: forceHomeAssistantVisualOn(target.element, { specialView: "airflow", mode: "cool" }),
-                warmupSeconds: 2.0,
-              },
-              {
-                elementId: target.elementId,
-                kind: "airflow",
-                mode: "heat",
-                url: "",
-                forced: forceHomeAssistantVisualOn(target.element, { specialView: "airflow", mode: "heat" }),
-                warmupSeconds: 2.0,
-              },
-              {
-                elementId: target.elementId,
-                kind: "airflow",
-                mode: "neutral",
-                url: "",
-                forced: forceHomeAssistantVisualOn(target.element, { specialView: "airflow", mode: "neutral" }),
-                warmupSeconds: 2.0,
-              },
-            ] satisfies Array<Main2DOverlayManifest & { forced: CompositionElement; warmupSeconds: number }>);
-
-      for (const variant of variants) {
-        throwIfAborted(signal);
-        const { forced, warmupSeconds, ...overlayManifest } = variant;
-        // No extra lighting: we want the special-view element to drive the glow.
-        const overlayInstances = createInstances(scene, camera, renderer, [forced], elementTypesById, view, compositionId, signal);
-        try {
-          if (overlayManifest.kind === "lamp") {
-            const forcedInstance = overlayInstances[0]?.instance ?? null;
-            if (forcedInstance) hideNonLightRenderables(forcedInstance.object);
-          }
-          await warmupCapture(
-            overlayInstances.map((entry) => ({ element: entry.element, instance: entry.instance })),
-            renderer,
-            scene,
-            camera,
-            {
-              maxWaitMs: 5000,
-              warmupSeconds,
-              stepMs: 50,
-            },
-            signal,
-          );
-          throwIfAborted(signal);
-          renderer.render(scene, camera);
-          const blob = await canvasToPngBlob(renderer.domElement, "Failed to encode 2D overlay render", signal);
-          overlays.push({ ...overlayManifest, blob });
-        } finally {
-          disposeInstances(overlayInstances);
-          for (const entry of overlayInstances) scene.remove(entry.instance.object);
+      // The v9 cache format supports these two overlay shapes. The extension owns the render inputs.
+      const { kind, mode } = asRecord(target.signature);
+      const elementId = target.element.id;
+      let overlayManifest: Main2DOverlayManifest;
+      if (kind === "lamp") overlayManifest = { elementId, kind, url: "" };
+      else if (kind === "airflow" && (mode === "cool" || mode === "heat" || mode === "neutral")) {
+        overlayManifest = { elementId, kind, mode, url: "" };
+      } else continue;
+      const forced = target.element;
+      const warmupSeconds = target.warmupSeconds ?? 0;
+      // No extra lighting: we want the special-view element to drive the glow.
+      const overlayInstances = createInstances(scene, camera, renderer, [forced], elementTypesById, view, compositionId, signal);
+      try {
+        if (target.hideNonLightRenderables) {
+          const forcedInstance = overlayInstances[0]?.instance ?? null;
+          if (forcedInstance) hideNonLightRenderables(forcedInstance.object);
         }
+        await warmupCapture(
+          overlayInstances.map((entry) => ({ element: entry.element, instance: entry.instance })),
+          renderer,
+          scene,
+          camera,
+          {
+            maxWaitMs: 5000,
+            warmupSeconds,
+            stepMs: 50,
+          },
+          signal,
+        );
+        throwIfAborted(signal);
+        renderer.render(scene, camera);
+        const blob = await canvasToPngBlob(renderer.domElement, "Failed to encode 2D overlay render", signal);
+        overlays.push({ ...overlayManifest, blob });
+      } finally {
+        disposeInstances(overlayInstances);
+        for (const entry of overlayInstances) scene.remove(entry.instance.object);
       }
     }
 

@@ -1,5 +1,10 @@
+export const CONFIGURATION_DIAGNOSTICS_PATH: "/api/settings/diagnostics";
+export const CONFIGURATION_UNAVAILABLE_EVENT: "toposync:configuration-unavailable";
 export function getToposyncBasePath(): string;
 export function resolveToposyncUrl(input: string): string;
-export function requestJson<T = unknown>(input: string, init?: RequestInit): Promise<T>;
-export function requestVoid(input: string, init?: RequestInit): Promise<void>;
-export function requestForm<T = unknown>(input: string, form: FormData, init?: RequestInit): Promise<T>;
+export function resolveToposyncWebSocketUrl(input: string): string;
+export function fetchToposync(input: string, init?: RequestInit): Promise<Response>;
+export function parseHttpError(response: Response, fallback?: string): Promise<string>;
+export function requestJson<T = unknown>(input: string, init?: RequestInit, fallback?: string): Promise<T>;
+export function requestVoid(input: string, init?: RequestInit, fallback?: string): Promise<void>;
+export function requestForm<T = unknown>(input: string, form: FormData, init?: RequestInit, fallback?: string): Promise<T>;

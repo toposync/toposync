@@ -1,38 +1,27 @@
 from __future__ import annotations
 
-import importlib.util
 import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 
 
+from scripts import test_distribution_install as smoke
+from scripts import toposync_distribution as distribution
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load_distribution_smoke_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "test_distribution_install_script",
-        ROOT / "scripts/test_distribution_install.py",
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_distribution_smoke_uses_shared_frontend_builds(monkeypatch) -> None:
-    smoke = _load_distribution_smoke_script()
-    commands: list[list[str]] = []
-    monkeypatch.setattr(smoke, "_run", lambda command: commands.append(command))
-
-    smoke._build_frontends()
+    commands = []
+    monkeypatch.setattr(
+        distribution.subprocess, "run", lambda command, **kwargs: commands.append(command)
+    )
+    distribution.build_frontends()
 
     assert commands == [
         ["npm", "run", "build:frontend"],
@@ -41,14 +30,12 @@ def test_distribution_smoke_uses_shared_frontend_builds(monkeypatch) -> None:
 
 
 def test_default_distribution_includes_streaming_without_other_addons() -> None:
-    smoke = _load_distribution_smoke_script()
     assert "com.toposync.streaming" in smoke.EXPECTED_EXTENSION_IDS
     assert "com.toposync.cinematic" not in smoke.EXPECTED_EXTENSION_IDS
     assert "com.toposync.ai" not in smoke.EXPECTED_EXTENSION_IDS
 
 
 def test_agent_journey_uses_installed_python_without_captures(tmp_path, monkeypatch) -> None:
-    smoke = _load_distribution_smoke_script()
     calls = []
     monkeypatch.setenv("TOPOSYNC_AGENT_SCREENSHOTS", str(tmp_path))
     monkeypatch.setattr(smoke, "_run", lambda command, env: calls.append((command, env)))
@@ -60,14 +47,13 @@ def test_agent_journey_uses_installed_python_without_captures(tmp_path, monkeypa
 
 
 def test_camera_manifest_and_dependency_require_matching_core() -> None:
-    smoke = _load_distribution_smoke_script()
-    project = smoke._load_project(ROOT / "extensions/cameras/pyproject.toml")
+    project = distribution.project(ROOT / "extensions/cameras")
     core = next(
         item for item in map(Requirement, project["dependencies"]) if item.name == "toposync-core"
     )
     minimum = smoke.DEFAULT_EXTENSION_MANIFESTS["cameras"]["requires_core_version"]
     assert SpecifierSet(minimum) == core.specifier
-    assert core.specifier.contains(smoke.CORE_PROJECT["version"], prereleases=True)
+    assert core.specifier.contains(distribution.project(ROOT)["version"], prereleases=True)
     assert not core.specifier.contains("0.11.0")
 
 
@@ -76,7 +62,6 @@ def test_camera_manifest_and_dependency_require_matching_core() -> None:
 def test_distribution_rejects_agent_kits_by_filename(
     destination, filename, tmp_path, monkeypatch
 ) -> None:
-    smoke = _load_distribution_smoke_script()
     monkeypatch.setattr(smoke, "_run", lambda command: None)
     with tarfile.open(tmp_path / "toposync_core-1.tar.gz", "w:gz") as source:
         if destination == "source":
@@ -89,7 +74,6 @@ def test_distribution_rejects_agent_kits_by_filename(
 
 
 def test_distribution_smoke_accepts_manifest_declared_frontends() -> None:
-    smoke = _load_distribution_smoke_script()
     payload = [
         {
             "id": identifier,
@@ -124,7 +108,6 @@ def test_distribution_workflow_uses_supported_playwright_runner() -> None:
 
 @pytest.mark.parametrize("missing_vision_frontend", [False, True])
 def test_distribution_smoke_requires_declared_vision_frontend(missing_vision_frontend) -> None:
-    smoke = _load_distribution_smoke_script()
     payload = []
     for extension_id in smoke.EXPECTED_EXTENSION_IDS:
         item = {"id": extension_id}
@@ -142,8 +125,11 @@ def test_distribution_smoke_requires_declared_vision_frontend(missing_vision_fro
 
 @pytest.mark.parametrize("bundle", sorted((ROOT / "packages").glob("*/pyproject.toml")))
 def test_bundle_dependencies_accept_current_local_projects(bundle: Path) -> None:
-    manifests = [ROOT / "pyproject.toml", *ROOT.glob("extensions/*/pyproject.toml"),
-                 *ROOT.glob("packages/*/pyproject.toml")]
+    manifests = [
+        ROOT / "pyproject.toml",
+        *ROOT.glob("extensions/*/pyproject.toml"),
+        *ROOT.glob("packages/*/pyproject.toml"),
+    ]
     projects = [tomllib.loads(path.read_text())["project"] for path in manifests]
     versions = {project["name"]: project["version"] for project in projects}
     project = tomllib.loads(bundle.read_text())["project"]
@@ -193,17 +179,38 @@ def test_all_extension_build_hooks_are_sdist_portable() -> None:
             assert hook_path.is_relative_to(manifest.parent.resolve()), manifest
             assert hook_path.is_file(), manifest
 
+
 def test_runtime_selection_belongs_to_bundles_and_not_streaming():
     def requirements(path):
-        return [Requirement(value) for value in tomllib.loads((ROOT / path).read_text())["project"]["dependencies"]]
+        return [
+            Requirement(value)
+            for value in tomllib.loads((ROOT / path).read_text())["project"]["dependencies"]
+        ]
+
     for path in ("extensions/vision/pyproject.toml", "packages/toposync-streaming/pyproject.toml"):
         names = {requirement.name for requirement in requirements(path)}
-        assert not names.intersection({"toposync", "toposync-vision-cuda", "toposync-vision-directml",
-                                       "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"})
-    cpu = next(item for item in requirements("packages/toposync/pyproject.toml") if item.name == "onnxruntime")
+        assert not names.intersection(
+            {
+                "toposync",
+                "toposync-vision-cuda",
+                "toposync-vision-directml",
+                "onnxruntime",
+                "onnxruntime-gpu",
+                "onnxruntime-directml",
+            }
+        )
+    cpu = next(
+        item
+        for item in requirements("packages/toposync/pyproject.toml")
+        if item.name == "onnxruntime"
+    )
     assert "1.30.0" in cpu.specifier
     assert "1.29.0" not in cpu.specifier
-    for variant, package in (("cpu", "onnxruntime"), ("cuda", "onnxruntime-gpu"), ("directml", "onnxruntime-directml")):
+    for variant, package in (
+        ("cpu", "onnxruntime"),
+        ("cuda", "onnxruntime-gpu"),
+        ("directml", "onnxruntime-directml"),
+    ):
         recipe = (ROOT / "requirements" / f"runtime-{variant}.txt").read_text()
         assert f"{package}==" in recipe
         assert "--hash=sha256:" in recipe

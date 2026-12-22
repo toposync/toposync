@@ -18,7 +18,7 @@ after(() => fs.rmSync(temporaryDirectory, { recursive: true, force: true }));
 // Generate fresh canonical vectors from the existing Python implementation.
 // All observations are synthetic; held-out probes never enter the estimator.
 const repository = path.resolve(__dirname, "../../../..");
-const vectors = JSON.parse(execFileSync(path.join(repository, ".venv/bin/python"), ["-c", `
+const vectors = JSON.parse(execFileSync(process.env.TOPOSYNC_TEST_PYTHON || path.join(repository, ".venv/bin/python"), ["-c", `
 import json, math
 import numpy as np
 from toposync_ext_cameras.processing.panorama_mapping import (

@@ -11,34 +11,15 @@ import type {
   RenderViewContext,
 } from "@toposync/plugin-api";
 
-import { areaClipSignature, controlPointSetIntersectsAreaClip } from "./areaClip";
-import { fetchCameraPtzPresets, fetchCameraPtzStatus, fetchLiveViews } from "./api";
-import { mappedControlPointSets, resolveProjectionCandidates } from "./candidates";
+import { controlPointSetIntersectsAreaClip } from "./areaClip";
+import { useProjectionSources } from "./useProjectionSources";
+import { releaseProjection, reconcileProjections, type ProjectionEntry } from "./projectionEntries";
+import { mappedControlPointSets } from "./candidates";
 import { usePanoramaGroundLayer } from "./panoramaGroundLayer";
 import { markerEntries, markerVideoStatus, type MarkerVideoStatus } from "./markers";
-import { controlPointSetProjectionSignature, mediaContentRectSignature, type ProjectionMeshDensity, type ProjectionStrategyId } from "./projection";
-import { createProjectionGeometry } from "./projectionGeometry";
-import { resolveActiveProjectionPose } from "./ptzProjection";
 import { readSpatialVideoSettings, SPATIAL_VIDEO_RENDER_VIEW_ID } from "./spatialSettings";
 import { SpatialVideoCompatibilityNotice } from "./SpatialVideoCompatibilityNotice";
-import { StreamTextureSource, textureFrameVersion } from "./streamTexture";
-import type { CameraControlPointSet, CameraLiveView, PtzPreset, PtzStatus, WorldPoint } from "./types";
-
-type ProjectionEntry = {
-  candidateId: string;
-  source: StreamTextureSource;
-  unsubscribe: () => void;
-  mesh: THREE.Mesh;
-  material: THREE.MeshBasicMaterial;
-  set: CameraControlPointSet;
-  clipPolygon: WorldPoint[] | null;
-  setId: string;
-  setSignature: string;
-  areaClipSignature: string;
-  uvRectSignature: string;
-  strategyId: ProjectionStrategyId;
-  meshDensity: ProjectionMeshDensity;
-};
+import { textureFrameVersion } from "./streamTexture";
 
 const MAX_PIXEL_RATIO = 2;
 const DEFAULT_WORLD_BOUNDS: BoundsXZ = { minX: -1, maxX: 1, minZ: -1, maxZ: 1 };
@@ -383,11 +364,6 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   const sceneBoundsRef = useRef<BoundsXZ>(sceneBounds);
   const [viewBounds, setViewBounds] = useState<BoundsXZ>(DEFAULT_WORLD_BOUNDS);
   const viewBoundsRef = useRef<BoundsXZ>(DEFAULT_WORLD_BOUNDS);
-  const [liveViews, setLiveViews] = useState<CameraLiveView[]>([]);
-  const [liveViewsLoading, setLiveViewsLoading] = useState(true);
-  const [liveViewsError, setLiveViewsError] = useState<string | null>(null);
-  const [ptzByCamera, setPtzByCamera] = useState<Record<string, PtzStatus | null>>({});
-  const [presetsByCamera, setPresetsByCamera] = useState<Record<string, PtzPreset[]>>({});
   const [version, setVersion] = useState(0);
   const spatialSettings = useMemo(
     () => readSpatialVideoSettings(viewSettings.renderViewSettings?.[SPATIAL_VIDEO_RENDER_VIEW_ID]),
@@ -449,101 +425,9 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     setViewBounds(next);
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLiveViewsLoading(true);
-    setLiveViewsError(null);
-    void fetchLiveViews(controller.signal)
-      .then((items) => {
-        setLiveViews(items);
-        setLiveViewsLoading(false);
-      })
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        setLiveViewsError(error instanceof Error ? error.message : String(error));
-        setLiveViewsLoading(false);
-      });
-    return () => controller.abort();
-  }, [compositionId]);
-
-  const candidates = useMemo(
-    () => resolveProjectionCandidates(elements, elementTypesById, liveViews),
-    [elementTypesById, elements, liveViews],
+  const { candidates, activePoses, unavailable, liveViewsLoading, liveViewsError } = useProjectionSources(
+    { compositionId, elements, elementTypesById }, projectionEntriesRef,
   );
-  const ptzCandidates = useMemo(() => candidates.filter((candidate) => candidate.hasPtz !== false), [candidates]);
-
-  const activePoses = useMemo(() => {
-    const out = new Map<string, ReturnType<typeof resolveActiveProjectionPose>>();
-    for (const candidate of candidates) {
-      out.set(
-        candidate.id,
-        resolveActiveProjectionPose({
-          sets: candidate.controlPointSets,
-          fallback: candidate.initialControlPointSet,
-          ptzStatus: ptzByCamera[candidate.cameraId] ?? null,
-          previousSetId: projectionEntriesRef.current.get(candidate.id)?.setId ?? null,
-          presets: presetsByCamera[candidate.cameraId] ?? [],
-        }),
-      );
-    }
-    return out;
-  }, [candidates, presetsByCamera, ptzByCamera]);
-
-  useEffect(() => {
-    if (ptzCandidates.length === 0) {
-      setPresetsByCamera({});
-      return;
-    }
-    const controller = new AbortController();
-    void Promise.all(
-      ptzCandidates.map(async (candidate) => {
-        try {
-          const presets = await fetchCameraPtzPresets(candidate.cameraId, candidate.cameraSourceId, controller.signal);
-          return [candidate.cameraId, presets] as const;
-        } catch {
-          return [candidate.cameraId, [] as PtzPreset[]] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (controller.signal.aborted) return;
-      const next: Record<string, PtzPreset[]> = {};
-      for (const [cameraId, presets] of entries) next[cameraId] = presets;
-      setPresetsByCamera(next);
-    });
-    return () => controller.abort();
-  }, [ptzCandidates]);
-
-  useEffect(() => {
-    if (ptzCandidates.length === 0) {
-      setPtzByCamera({});
-      return;
-    }
-    let cancelled = false;
-    const controller = new AbortController();
-    let timeoutId: number | null = null;
-    const poll = async () => {
-      const next: Record<string, PtzStatus | null> = {};
-      await Promise.all(
-        ptzCandidates.map(async (candidate) => {
-          try {
-            next[candidate.cameraId] = await fetchCameraPtzStatus(candidate.cameraId, candidate.cameraSourceId, controller.signal);
-          } catch {
-            next[candidate.cameraId] = null;
-          }
-        }),
-      );
-      if (cancelled) return;
-      setPtzByCamera(next);
-      const moving = Object.values(next).some((status) => String(status?.move_status || "").toLowerCase() === "moving");
-      timeoutId = window.setTimeout(poll, moving ? 300 : 1500);
-    };
-    void poll();
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (timeoutId != null) window.clearTimeout(timeoutId);
-    };
-  }, [ptzCandidates]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -617,12 +501,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
       document.removeEventListener("visibilitychange", invalidate);
       observer.disconnect();
       cancelAnimationFrame(raf);
-      for (const entry of projectionEntriesRef.current.values()) {
-        entry.unsubscribe();
-        entry.source.destroy();
-        entry.mesh.geometry.dispose();
-        entry.material.dispose();
-      }
+      for (const entry of projectionEntriesRef.current.values()) releaseProjection(entry);
       projectionEntriesRef.current.clear();
       renderer.dispose();
       container.removeChild(renderer.domElement);
@@ -647,123 +526,10 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   useEffect(() => {
     const group = projectionGroupRef.current;
     if (!group) return;
-    const nextIds = new Set(candidates.map((candidate) => candidate.id));
-    for (const [id, entry] of projectionEntriesRef.current) {
-      if (nextIds.has(id)) continue;
-      group.remove(entry.mesh);
-      entry.unsubscribe();
-      entry.source.destroy();
-      entry.mesh.geometry.dispose();
-      entry.material.dispose();
-      projectionEntriesRef.current.delete(id);
-    }
-
-    for (const candidate of candidates) {
-      const pose = activePoses.get(candidate.id);
-      const set = pose?.set ?? candidate.initialControlPointSet;
-      const setSignature = controlPointSetProjectionSignature(set);
-      const clipSignature = areaClipSignature(candidate.areaClip);
-      const clipPolygon = candidate.areaClip?.polygon ?? null;
-      const visible = pose?.status !== "unmatched" && controlPointSetIntersectsAreaClip(set, candidate.areaClip);
-      const existing = projectionEntriesRef.current.get(candidate.id);
-      const currentContentRect = existing?.source.getSnapshot().contentRect ?? null;
-      const uvRectSignature = mediaContentRectSignature(currentContentRect);
-      if (
-        existing &&
-        (existing.setId !== set.id ||
-          existing.setSignature !== setSignature ||
-          existing.areaClipSignature !== clipSignature ||
-          existing.uvRectSignature !== uvRectSignature ||
-          existing.strategyId !== projectionStrategyId ||
-          existing.meshDensity !== meshDensity)
-      ) {
-        const geometry = createProjectionGeometry(set, projectionStrategyId, meshDensity, { clipPolygon, uvRect: currentContentRect });
-        if (geometry) {
-          existing.mesh.geometry.dispose();
-          existing.mesh.geometry = geometry;
-          existing.set = set;
-          existing.clipPolygon = clipPolygon;
-          existing.setId = set.id;
-          existing.setSignature = setSignature;
-          existing.areaClipSignature = clipSignature;
-          existing.uvRectSignature = uvRectSignature;
-          existing.strategyId = projectionStrategyId;
-          existing.meshDensity = meshDensity;
-        } else {
-          group.remove(existing.mesh);
-          existing.unsubscribe();
-          existing.source.destroy();
-          existing.mesh.geometry.dispose();
-          existing.material.dispose();
-          projectionEntriesRef.current.delete(candidate.id);
-          continue;
-        }
-      }
-      if (existing) {
-        existing.set = set;
-        existing.clipPolygon = clipPolygon;
-        existing.mesh.userData.spatialPoseVisible = visible;
-        existing.mesh.visible = visible && Boolean(existing.material.map);
-        existing.material.opacity = pose?.moving ? 0.68 : 0.82;
-        continue;
-      }
-
-      const geometry = createProjectionGeometry(set, projectionStrategyId, meshDensity, { clipPolygon });
-      if (!geometry) continue;
-      const material = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: pose?.moving ? 0.68 : 0.82,
-        depthTest: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -4,
-      });
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.renderOrder = 8;
-      mesh.visible = false;
-      mesh.userData.spatialPoseVisible = visible;
-      const source = new StreamTextureSource(candidate);
-      const unsubscribe = source.subscribe(() => {
-        const snapshot = source.getSnapshot();
-        const entry = projectionEntriesRef.current.get(candidate.id);
-        const nextUvRectSignature = mediaContentRectSignature(snapshot.contentRect);
-        if (entry && entry.uvRectSignature !== nextUvRectSignature) {
-          const nextGeometry = createProjectionGeometry(entry.set, entry.strategyId, entry.meshDensity, {
-            clipPolygon: entry.clipPolygon,
-            uvRect: snapshot.contentRect ?? null,
-          });
-          if (nextGeometry) {
-            entry.mesh.geometry.dispose();
-            entry.mesh.geometry = nextGeometry;
-            entry.uvRectSignature = nextUvRectSignature;
-          }
-        }
-        material.map = snapshot.texture;
-        material.needsUpdate = true;
-        mesh.visible = Boolean(mesh.userData.spatialPoseVisible) && Boolean(snapshot.texture);
-        requestRender();
-      });
-      projectionEntriesRef.current.set(candidate.id, {
-        candidateId: candidate.id,
-        source,
-        unsubscribe,
-        mesh,
-        material,
-        set,
-        clipPolygon,
-        setId: set.id,
-        setSignature,
-        areaClipSignature: clipSignature,
-        uvRectSignature: mediaContentRectSignature(source.getSnapshot().contentRect),
-        strategyId: projectionStrategyId,
-        meshDensity,
-      });
-      group.add(mesh);
-      source.start();
-    }
+    reconcileProjections({
+      group, entries: projectionEntriesRef.current, candidates, activePoses, projectionStrategyId, meshDensity,
+      requestRender, movingOpacity: 0.68, stillOpacity: 0.82, polygonOffsetUnits: -4,
+    });
     requestRender();
   }, [activePoses, candidates, meshDensity, projectionStrategyId, requestRender]);
 
@@ -990,7 +756,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
       <SpatialVideoCompatibilityNotice
         loading={liveViewsLoading || panoramaLayer.loading}
         error={liveViewsError}
-        issues={panoramaLayer.issues} i18n={i18n} onConfigure={onConfigureElement}
+        issues={panoramaLayer.issues} unavailable={unavailable} i18n={i18n} onConfigure={onConfigureElement}
         hasCompatibleProjection={candidates.length > 0 || panoramaLayer.ready > 0}
       />
     </div>

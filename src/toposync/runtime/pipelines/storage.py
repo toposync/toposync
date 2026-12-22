@@ -682,16 +682,9 @@ class PipelineStorageManager:
                     (time.time(), seq),
                 )
                 deleted.append(rel_path)
-            except PermissionError as exc:
-                self._conn.execute(
-                    """
-                    UPDATE storage_object
-                    SET status = 'delete_pending', updated_at = ?, delete_error = ?
-                    WHERE seq = ?
-                    """,
-                    (time.time(), str(exc), seq),
-                )
-                pending.append(rel_path)
+            except sqlite3.Error:
+                # Metadata failures cannot be classified as a deferred file removal.
+                raise
             except Exception as exc:
                 self._conn.execute(
                     """

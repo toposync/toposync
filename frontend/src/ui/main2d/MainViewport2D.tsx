@@ -10,7 +10,7 @@ import type {
   NotificationRenderer,
 } from "@toposync/plugin-api";
 
-import { isAbortError } from "../../util/api";
+import { effectTargetsFor } from "./effectTargets";
 import { i18n } from "../../util/i18n";
 import { NotificationFraming, fitNotificationPoints, pinPoints } from "../notifications/notificationFraming";
 import { Notification2DPinView } from "../notifications/Notification2DPinView";
@@ -40,99 +40,11 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-const HOME_ASSISTANT_ELEMENT_TYPE_ID = "com.toposync.home_assistant.item";
-const HOME_ASSISTANT_DEFAULT_LAMP_INTENSITY = 3.0;
-const HOME_ASSISTANT_MAX_LAMP_INTENSITY = 10.0;
-const HOME_ASSISTANT_REST_POLL_INTERVAL_MS = 1000;
 const MAIN2D_MARKER_BUTTON_SIZE_PX = 44;
 const MAIN2D_MARKER_CLUSTER_THRESHOLD_PX = MAIN2D_MARKER_BUTTON_SIZE_PX * 0.92;
 
-type HomeAssistantLiveState = { entity_id?: string; state?: string; attributes?: Record<string, unknown> };
-
-function asRecord(value: unknown): Record<string, unknown> {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
-  return {};
-}
-
-function readString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function readNumber(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function readSpecialView(value: unknown): "none" | "lamp" | "airflow" {
-  const v = readString(value).trim().toLowerCase();
-  return v === "lamp" || v === "airflow" ? v : "none";
-}
-
-function readPrimaryEntityId(props: Record<string, unknown>): string {
-  const configured = readString(props.primary_entity_id).trim();
-  if (configured) return configured;
-  const items = Array.isArray(props.items) ? props.items : [];
-  if (items.length !== 1) return "";
-  const item = asRecord(items[0]);
-  return readString(item.kind) === "entity" ? readString(item.id).trim() : "";
-}
-
-function domainFromEntityId(entityId: string): string {
-  const idx = entityId.indexOf(".");
-  if (idx <= 0) return "";
-  return entityId.slice(0, idx);
-}
-
-function boolStateForDomain(domain: string, rawState: string): boolean | null {
-  const d = domain.toLowerCase();
-  const s = rawState.trim().toLowerCase();
-  if (!s || s === "unknown" || s === "unavailable") return null;
-
-  if (d === "lock") return s === "locked";
-  if (d === "cover") return s === "closed" || s === "closing";
-  if (d === "climate") return s !== "off";
-
-  return s === "on";
-}
-
-type AirflowMode = "off" | "neutral" | "cool" | "heat";
-
 function markerKey(marker: Main2DMarker, fallbackElementId: string): string {
   return marker.id || marker.elementId || fallbackElementId;
-}
-
-function liveStateSignature(state: HomeAssistantLiveState | null | undefined): string {
-  if (!state || typeof state !== "object") return "";
-  return JSON.stringify({
-    state: typeof state.state === "string" ? state.state : "",
-    attributes: state.attributes && typeof state.attributes === "object" ? state.attributes : null,
-  });
-}
-
-function climateFlowFromLiveState(
-  live: HomeAssistantLiveState | null,
-  fallbackStateRaw: string,
-): { active: boolean; mode: AirflowMode; factor: number } {
-  const state = readString(live?.state ?? fallbackStateRaw).trim().toLowerCase();
-  const action = readString(live?.attributes?.hvac_action).trim().toLowerCase();
-
-  if (!state || state === "unknown" || state === "unavailable") return { active: false, mode: "off", factor: 0 };
-  if (state === "off" || action === "off") return { active: false, mode: "off", factor: 0 };
-
-  if (action === "idle") {
-    const inferredMode: AirflowMode =
-      state.includes("heat") ? "heat" : state.includes("cool") || state === "dry" ? "cool" : "neutral";
-    return { active: true, mode: inferredMode, factor: 0.22 };
-  }
-
-  if (action.includes("heat")) return { active: true, mode: "heat", factor: 1.0 };
-  if (action.includes("cool") || action.includes("dry")) return { active: true, mode: "cool", factor: 1.0 };
-  if (action.includes("fan")) return { active: true, mode: "neutral", factor: 0.75 };
-
-  if (state.includes("heat")) return { active: true, mode: "heat", factor: 0.85 };
-  if (state.includes("cool") || state === "dry") return { active: true, mode: "cool", factor: 0.85 };
-  if (state === "fan_only") return { active: true, mode: "neutral", factor: 0.65 };
-
-  return { active: true, mode: "neutral", factor: 0.75 };
 }
 
 export function MainViewport2D({
@@ -176,34 +88,6 @@ export function MainViewport2D({
   );
   const render = useRenderManifest(renderableElements.length ? load : null, "image");
   const { manifest } = render;
-  const homeAssistantElements = useMemo(
-    () =>
-      elements.filter((element) => element.type === HOME_ASSISTANT_ELEMENT_TYPE_ID).map((element) => {
-        const props = asRecord(element.props);
-        const serverId = readString(props.server_id).trim();
-        const entityId = readPrimaryEntityId(props);
-        const specialView = readSpecialView(props.special_view);
-        const fallbackState = readString(props.primary_state).trim().toLowerCase();
-        const lampIntensity = readNumber(props.lamp_intensity, HOME_ASSISTANT_DEFAULT_LAMP_INTENSITY);
-        const airflowIntensity = readNumber(props.airflow_intensity, 1.0);
-        return {
-          id: element.id,
-          name: element.name,
-          compositionElement: element,
-          serverId,
-          entityId,
-          specialView,
-          fallbackState,
-          lampIntensity,
-          airflowIntensity,
-        };
-      }),
-    [elements],
-  );
-
-  const [homeAssistantLiveStates, setHomeAssistantLiveStates] = useState<Record<string, HomeAssistantLiveState>>({});
-  const fallbackStateByEntityKeyRef = useRef<Record<string, string>>({});
-
   const invalidate = useCallback(() => {
     if (invalidateRafRef.current != null) return;
     invalidateRafRef.current = window.requestAnimationFrame(() => {
@@ -244,185 +128,6 @@ export function MainViewport2D({
       }
     };
   }, [elementTypesById, elements, invalidate]);
-
-  const homeAssistantWatchTargets = useMemo(() => {
-    const byServer = new Map<string, Set<string>>();
-    for (const homeAssistantElement of homeAssistantElements) {
-      if (!homeAssistantElement.serverId || !homeAssistantElement.entityId) continue;
-      const set = byServer.get(homeAssistantElement.serverId) ?? new Set<string>();
-      set.add(homeAssistantElement.entityId);
-      byServer.set(homeAssistantElement.serverId, set);
-    }
-    return Array.from(byServer.entries())
-      .map(([serverId, entityIds]) => ({ serverId, entityIds: Array.from(entityIds).sort() }))
-      .sort((a, b) => a.serverId.localeCompare(b.serverId));
-  }, [homeAssistantElements]);
-
-  const homeAssistantWatchKey = useMemo(
-    () => homeAssistantWatchTargets.map((t) => `${t.serverId}:${t.entityIds.join(",")}`).join("|"),
-    [homeAssistantWatchTargets],
-  );
-
-  useEffect(() => {
-    const prev = fallbackStateByEntityKeyRef.current;
-    const next: Record<string, string> = {};
-    const changes: Array<{ key: string; entityId: string; fallbackState: string }> = [];
-
-    for (const homeAssistantElement of homeAssistantElements) {
-      if (!homeAssistantElement.serverId || !homeAssistantElement.entityId) continue;
-      const fallbackState = homeAssistantElement.fallbackState.trim().toLowerCase();
-      if (!fallbackState) continue;
-
-      const key = `${homeAssistantElement.serverId}|${homeAssistantElement.entityId}`;
-      next[key] = fallbackState;
-
-      const previousFallback = prev[key];
-      if (previousFallback && previousFallback !== fallbackState) {
-        changes.push({ key, entityId: homeAssistantElement.entityId, fallbackState });
-      }
-    }
-
-    fallbackStateByEntityKeyRef.current = next;
-
-    if (changes.length === 0) return;
-
-    setHomeAssistantLiveStates((current) => {
-      let changed = false;
-      const merged = { ...current };
-
-      for (const entry of changes) {
-        const existing = current[entry.key];
-        const existingState = readString(existing?.state).trim().toLowerCase();
-        if (existingState === entry.fallbackState) continue;
-        merged[entry.key] = {
-          entity_id: entry.entityId,
-          state: entry.fallbackState,
-          attributes: existing?.attributes,
-        };
-        changed = true;
-      }
-
-      return changed ? merged : current;
-    });
-  }, [homeAssistantElements]);
-
-  useEffect(() => {
-    const sources: EventSource[] = [];
-    const pollTimers: number[] = [];
-    const restControllers = new Map<string, AbortController>();
-    let cancelled = false;
-
-    setHomeAssistantLiveStates({});
-
-    const upsertSnapshot = (serverId: string, data: unknown) => {
-      if (!data || typeof data !== "object") return;
-      setHomeAssistantLiveStates((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [entityId, state] of Object.entries(data as Record<string, any>)) {
-          if (!state || typeof state !== "object") continue;
-          const key = `${serverId}|${entityId}`;
-          const entry = {
-            entity_id: readString((state as any).entity_id) || entityId,
-            state: readString((state as any).state),
-            attributes:
-              (state as any).attributes && typeof (state as any).attributes === "object" ? (state as any).attributes : undefined,
-          };
-          if (liveStateSignature(prev[key]) === liveStateSignature(entry)) continue;
-          next[key] = entry;
-          changed = true;
-        }
-        return changed ? next : prev;
-      });
-    };
-
-    async function fetchInitialStates(serverId: string, entityIds: string[]) {
-      if (cancelled || entityIds.length === 0) return;
-      restControllers.get(serverId)?.abort();
-      const controller = new AbortController();
-      restControllers.set(serverId, controller);
-      try {
-        const response = await fetch(`/api/home_assistant/${encodeURIComponent(serverId)}/states`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ entity_ids: entityIds }),
-          signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (cancelled || controller.signal.aborted) return;
-        upsertSnapshot(serverId, data);
-      } catch (err) {
-        if (isAbortError(err)) return;
-        // Best-effort fallback; SSE remains the primary realtime path.
-      } finally {
-        if (restControllers.get(serverId) === controller) restControllers.delete(serverId);
-      }
-    }
-
-    for (const target of homeAssistantWatchTargets) {
-      void fetchInitialStates(target.serverId, target.entityIds);
-      const url = `/api/home_assistant/${encodeURIComponent(target.serverId)}/stream?entity_ids=${encodeURIComponent(target.entityIds.join(","))}`;
-      const eventSource = new EventSource(url);
-      sources.push(eventSource);
-
-      const handleSnapshot = (event: Event) => {
-        if (cancelled) return;
-        const msg = event as MessageEvent;
-        try {
-          const data = JSON.parse(msg.data);
-          upsertSnapshot(target.serverId, data);
-        } catch {
-          // ignore
-        }
-      };
-
-      const handleStateChanged = (event: Event) => {
-        if (cancelled) return;
-        const msg = event as MessageEvent;
-        try {
-          const data = JSON.parse(msg.data);
-          const entityId = readString((data as any)?.entity_id).trim();
-          const state = (data as any)?.state;
-          if (!entityId || !state || typeof state !== "object") return;
-
-          setHomeAssistantLiveStates((prev) => {
-            const key = `${target.serverId}|${entityId}`;
-            const entry = {
-              entity_id: readString((state as any).entity_id) || entityId,
-              state: readString((state as any).state),
-              attributes: (state as any).attributes && typeof (state as any).attributes === "object" ? (state as any).attributes : undefined,
-            };
-            if (liveStateSignature(prev[key]) === liveStateSignature(entry)) return prev;
-            return { ...prev, [key]: entry };
-          });
-        } catch {
-          // ignore
-        }
-      };
-
-      eventSource.addEventListener("snapshot", handleSnapshot);
-      eventSource.addEventListener("state_changed", handleStateChanged);
-
-      pollTimers.push(window.setInterval(() => {
-        void fetchInitialStates(target.serverId, target.entityIds);
-      }, HOME_ASSISTANT_REST_POLL_INTERVAL_MS));
-    }
-
-    return () => {
-      cancelled = true;
-      for (const controller of restControllers.values()) controller.abort();
-      restControllers.clear();
-      for (const eventSource of sources) {
-        try {
-          eventSource.close();
-        } catch {
-          // ignore
-        }
-      }
-      for (const timer of pollTimers) window.clearInterval(timer);
-    };
-  }, [homeAssistantWatchKey]);
 
   const lastFit = useRef<{ load: typeof load; width: number; height: number; scale: number; x: number; y: number }>();
   const recomputeFit = useCallback(() => {
@@ -600,41 +305,13 @@ export function MainViewport2D({
   const overlayViews = useMemo(() => {
     if (!manifest) return [];
 
-    const out: Array<{ key: string; url: string; opacity: number }> = [];
-    for (const overlay of manifest.overlays) {
-      const homeAssistantElement = homeAssistantElements.find((e) => e.id === overlay.elementId) ?? null;
-      if (!homeAssistantElement) continue;
-
-      const liveKey =
-        homeAssistantElement.serverId && homeAssistantElement.entityId
-          ? `${homeAssistantElement.serverId}|${homeAssistantElement.entityId}`
-          : "";
-      const live = liveKey ? homeAssistantLiveStates[liveKey] ?? null : null;
-      const fallbackState = homeAssistantElement.fallbackState;
-      const stateRaw = readString(live?.state ?? fallbackState)
-        .trim()
-        .toLowerCase();
-      const domain = homeAssistantElement.entityId ? domainFromEntityId(homeAssistantElement.entityId) : "";
-
-      if (overlay.kind === "lamp") {
-        const boolState = domain ? boolStateForDomain(domain, stateRaw) : null;
-        const intensity = clamp(homeAssistantElement.lampIntensity, 0, HOME_ASSISTANT_MAX_LAMP_INTENSITY);
-        const opacity = boolState === true ? clamp(0.75 * intensity, 0.2, 1.0) : 0;
-        out.push({ key: `${overlay.elementId}:lamp`, url: overlay.url, opacity });
-        continue;
-      }
-
-      if (overlay.kind === "airflow") {
-        const flow = climateFlowFromLiveState(live, fallbackState);
-        const intensity = clamp(homeAssistantElement.airflowIntensity, 0, 3);
-        const baseOpacity = flow.active ? clamp(flow.factor * 0.7 * intensity, 0.1, 1.0) : 0;
-        const matches = flow.mode !== "off" && overlay.mode === flow.mode;
-        out.push({ key: `${overlay.elementId}:airflow:${overlay.mode}`, url: overlay.url, opacity: matches ? baseOpacity : 0 });
-      }
-    }
-
-    return out;
-  }, [homeAssistantElements, homeAssistantLiveStates, manifest]);
+    const targets = effectTargetsFor(elements, elementTypesById);
+    const opacity = new Map(targets.map((target) => [target.id, target.opacity ?? 1]));
+    return manifest.overlays.map((overlay) => {
+      const key = [overlay.elementId, overlay.kind, "mode" in overlay ? overlay.mode : null].filter(Boolean).join(":");
+      return { key, url: overlay.url, opacity: opacity.get(key) ?? 0 };
+    });
+  }, [elements, elementTypesById, manifest, stateVersion]);
 
   const notificationOverlay = useMemo(() => {
     if (!activeNotification || !activeNotificationRenderer?.create2DOverlay) return null;

@@ -32,6 +32,7 @@ class RecordOccurrenceConfig(RecordActivityParameters):
 class RecordOccurrenceRuntime(SinkRuntime):
     def __init__(self, config, dependencies):
         self.config = RecordOccurrenceConfig.model_validate(config)
+        self._needs_sample = self.config.enrich or self.config.captures_enabled
         self.services = dependencies.services
         self._recorder_token = None
         self._pending_record = None
@@ -104,7 +105,7 @@ class RecordOccurrenceRuntime(SinkRuntime):
                 request_notice=self.config.notice == "simulated", admit_live_update=True,
                 show_in_app=self.config.notice == "in_app", notice_priority=self.config.notice_priority,
                 capture_requested=self.config.captures_enabled,
-                **({"return_change": True} if self.config.enrich else {})))
+                **({"return_change": True} if self._needs_sample else {})))
             result = await asyncio.shield(self._pending_record)
         except OccurrenceConflict as error:
             if str(error) == "occurrence_requires_open" and (value.lifecycle == "CLOSE" or value.replay):
@@ -120,11 +121,13 @@ class RecordOccurrenceRuntime(SinkRuntime):
         finally:
             if self._pending_record is not None and self._pending_record.done():
                 self._pending_record = None
-        if not self._closed and self.config.captures_enabled and value.lifecycle != "CLOSE":
-            self._enqueue_capture(packet, value, result.document if self.config.enrich else result, context)
-        if self._closed or not self.config.enrich or not result.changed or value.replay:
+        if self._closed or not self._needs_sample or not result.sample_admitted:
             return []
         document = result.document
+        if self.config.captures_enabled and value.lifecycle != "CLOSE":
+            self._enqueue_capture(packet, value, document, context)
+        if not self.config.enrich or value.replay:
+            return []
         if document["status"] == "CLOSE" or not document["enrichment_allowed"]:
             return []
         reference = OccurrenceReference(occurrence_id=document["id"], evidence_id=value.evidence_id,

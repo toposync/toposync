@@ -1,0 +1,129 @@
+const { test, expect } = require("@playwright/test");
+const { compositionFixture } = require("./fixtures/composition");
+
+const id = "light.fixture";
+function reading(state, sequence, generation = 1, valid = 1500, status = "current") {
+  return {
+    entity_id: id, state, toposync: {
+      generation, sequence, age_ms: 0, valid_for_ms: valid, status, reason: status === "current" ? null : status,
+    },
+  };
+}
+
+for (const locale of ["pt-BR", "en"]) {
+  test(`live light expires without restoring the composition, then recovers in ${locale}`, async ({ page }) => {
+    const { composition, writes, unexpectedWrites } = await compositionFixture(page, { locale });
+    composition.elements = [{
+      id: "lamp", type: "com.toposync.home_assistant.item", name: "Lamp",
+      position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+      props: { server_id: "local", items: [{ kind: "entity", domain: "light", id }],
+        primary_entity_id: id, primary_state: "on", special_view: "lamp", lamp_intensity: 2 },
+    }];
+    await page.route("**/api/extensions", route => route.continue());
+    await page.route("**/api/files/exists?**", route => route.fulfill({ json: { exists: true } }));
+    const image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'/%3E";
+    await page.route("**/files/render2d/*_manifest.json", route => route.fulfill({ json: {
+      version: 9, compositionId: composition.id, widthPx: 100, heightPx: 100, bounds: { minX: -5, maxX: 5, minZ: -5, maxZ: 5 },
+      base: { url: image }, overlays: [{ elementId: "lamp", kind: "lamp", url: image }],
+    } }));
+    let response = null;
+    await page.route("**/api/home_assistant/local/states", route => response
+      ? route.fulfill({ json: { [id]: response } }) : route.fulfill({ status: 503, json: {} }));
+    await page.addInitScript(() => {
+      const original = window.EventSource;
+      window.streams = [];
+      window.EventSource = class extends EventTarget {
+        constructor(url) {
+          super();
+          if (!url.includes("home_assistant/")) return new original(url);
+          this.url = url;
+          window.streams.push(this);
+        }
+        close() { this.closed = true; }
+      };
+    });
+    await page.goto("/");
+    const marker = page.locator(".main2dHomeAssistantMarker");
+    const overlay = page.locator(".main2dOverlay");
+    await expect(marker).toHaveClass(/isUnknown/);
+    await expect(overlay).toHaveCSS("opacity", "0");
+    await expect.poll(() => page.evaluate(() => window.streams.length)).toBe(1);
+    await marker.dblclick();
+    const button = page.getByRole("button", { name: locale === "en" ? "Toggle" : "Alternar", exact: true });
+    await expect(button).toBeDisabled();
+    const push = (state, index = 0, snapshot = false) => page.evaluate(({ state, index, snapshot }) => {
+      const key = state.entity_id;
+      const data = snapshot ? { [key]: state } : { entity_id: key, state };
+      window.streams[index].dispatchEvent(new MessageEvent(snapshot ? "snapshot" : "state_changed", { data: JSON.stringify(data) }));
+    }, { state, index, snapshot });
+    await push(reading("on", 4));
+    await expect(overlay).toHaveCSS("opacity", "1");
+    await expect(button).toBeEnabled();
+    await expect(marker).toHaveClass(/isUnknown/);
+    await expect(overlay).toHaveCSS("opacity", "0");
+    await expect(button).toBeDisabled();
+    await expect(page.getByText(locale === "en" ? /Last reading/ : /Última leitura/)).toBeVisible();
+    await push(reading("on", 4));
+    await push(reading("on", 3));
+    await expect(button).toBeDisabled();
+    await push(reading("unavailable", 5, 1, 0, "removed"));
+    await expect(page.getByText(locale === "en" ? /Entity removed/ : /Entidade removida/)).toBeVisible();
+    await page.evaluate(() => window.streams[0].onerror());
+    await expect.poll(() => page.evaluate(() => window.streams.length)).toBe(2);
+    await push(reading("off", 1, 2), 1, true);
+    await expect(marker).toHaveClass(/isOff/);
+    await push(reading("on", 99, 3));
+    response = reading("on", 100, 1);
+    await expect(page.getByText(locale === "en" ? /• Off/ : /• Desligado/)).toBeVisible();
+    await expect(overlay).toHaveCSS("opacity", "0");
+    response = reading("on", 2, 2);
+    await expect(overlay).toHaveCSS("opacity", "1");
+    await expect(button).toBeEnabled();
+    expect(writes).toEqual([]);
+    expect(unexpectedWrites).toEqual([]);
+  });
+}
+
+test("speech keeps selections and draft through speaker expiry and recovery", async ({ page }) => {
+  const { installPipelineEditorFixture, openPipelineEditor } = require("./fixtures/pipeline-editor");
+  const fixture = await installPipelineEditorFixture(page);
+  await page.route("**/api/extensions", route => route.continue());
+  await page.route("**/api/pipelines/operators", route => route.fulfill({ json: {
+    operators: ["camera.source", "home_assistant.speak"].map(id => ({
+      id, description: id, defaults: {}, config_schema: {}, capabilities: [], share_strategy: "never",
+      inputs: id === "camera.source" ? [] : [{ name: "in", type: "frame" }], outputs: [{ name: "out", type: "frame" }],
+    })),
+  } }));
+  const voice = "tts.local", speaker = "media_player.local";
+  fixture.pipeline.graph.nodes[1] = { id: "store", operator: "home_assistant.speak", config: {
+    server_id: "local", tts_entity_id: voice, media_player_entity_id: speaker, enabled: false, message: "Welcome",
+  } };
+  let sequence = 0, available = true;
+  await page.route("**/api/home_assistant/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/servers")) return route.fulfill({ json: [{ id: "local", name: "Fixture" }] });
+    if (path.endsWith("/registry")) return route.fulfill({ json: { entities: [{ entity_id: voice }, { entity_id: speaker }] } });
+    if (path.endsWith("/services")) return route.fulfill({ json: [{ service: "speak" }] });
+    if (path.endsWith("/stream")) return route.fulfill({ status: 204 });
+    if (!available) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: {
+      [voice]: { ...reading("unknown", ++sequence), entity_id: voice },
+      [speaker]: { ...reading("idle", ++sequence), entity_id: speaker, attributes: { supported_features: 512 } },
+    } });
+  });
+  await openPipelineEditor(page);
+  await page.locator('.react-flow__node[data-id="store"]').click();
+  const enable = page.getByRole("checkbox", { name: /Enable spoken output|Ativar saída falada/ });
+  await expect(enable).toBeEnabled();
+  const text = page.getByLabel(/Description \(optional\)|Descrição \(opcional\)/);
+  await text.fill("Edited locally");
+  available = false;
+  await expect(enable).toBeDisabled();
+  await expect(page.getByLabel(/Speaker|Alto-falante/)).toHaveValue(speaker);
+  await expect(text).toHaveValue("Edited locally");
+  available = true;
+  await expect(enable).toBeEnabled();
+  await expect(text).toHaveValue("Edited locally");
+  expect(fixture.saves).toEqual([]);
+  expect(fixture.unexpected).toEqual([]);
+});

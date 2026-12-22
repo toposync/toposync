@@ -2,13 +2,14 @@
 
 import asyncio
 import time
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from test_auth_local import _create_client, _setup_owner
 from test_automatic_api import register_capability
 from toposync.runtime import automatic
-from toposync.runtime.config_store import ConfigWriteError, Pipeline
+from toposync.runtime.config_store import ConfigStore, ConfigWriteError, Pipeline, UserDataPaths
+from toposync.runtime.pipelines import OperatorRegistry, PipelineGraphCompiler
+from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.pipelines.distributed.processing_server import ProcessingServerRuntime
 from toposync.runtime.pipelines.templates import CAMERAS_EXTENSION_ID, build_pipeline_graph_v2
 
@@ -188,7 +189,7 @@ def test_privacy_restricts_before_persistence_and_survives_a_failed_write(tmp_pa
         assert running(client) == {"manual_fixture"}
 
 
-def test_processing_server_excludes_legacy_producers_and_demands_from_old_origins():
+def test_processing_server_excludes_legacy_producers_and_demands_from_old_origins(tmp_path, monkeypatch):
     manual = manual_pipeline("fixture")
     manual.graph["meta"] = {"outputs": [{"key": "automatic.lights"}]}
     producer = manual_pipeline("other")
@@ -200,8 +201,14 @@ def test_processing_server_excludes_legacy_producers_and_demands_from_old_origin
     downstream.graph["nodes"][0].update(operator="core.result_input", config={"key": "alias"})
     independent = manual_pipeline("independent")
     independent.graph["nodes"][0].update(operator="core.result_input", config={"key": "automatic.lights"})
-    runtime = SimpleNamespace(_config_lock=asyncio.Lock(), _reconcile=AsyncMock())
-    asyncio.run(ProcessingServerRuntime.apply_config(runtime, {
-        "pipelines": [producer, manual, consumer, downstream, independent],
-    }))
-    runtime._reconcile.assert_awaited_once_with([manual, independent])
+    registry = OperatorRegistry()
+    paths = UserDataPaths(data_dir=tmp_path, config_path=tmp_path / "config.json", files_dir=tmp_path / "files")
+    runtime = ProcessingServerRuntime(
+        config_store=ConfigStore(paths=paths), services=ServiceRegistry(),
+        operator_registry=registry, compiler=PipelineGraphCompiler(registry),
+    )
+    apply = AsyncMock()
+    monkeypatch.setattr(runtime, "_apply", apply)
+    asyncio.run(runtime.apply_config({"pipelines": [producer, manual, consumer, downstream, independent]}))
+    apply.assert_awaited_once()
+    assert apply.await_args.args == ([manual, independent],)

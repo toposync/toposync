@@ -276,7 +276,36 @@ export type PipelineReferenceCapture =
       inputPipeline?: unknown }
   | { available: false; reason: "read_only" | "remote_execution" | "invalid_graph" | "no_camera_source" | "no_camera_selected" | "no_pipeline_name" };
 
+/** Display metadata only. No connection URLs, credentials or editor state. */
+export type PipelineCamera = {
+  id: string;
+  name: string;
+  enabled?: boolean;
+  control?: { type?: string };
+  sources?: Array<{
+    id: string;
+    name?: string;
+    enabled?: boolean;
+    is_default?: boolean;
+    kind?: string;
+    role?: string;
+    video?: { width?: number | null; height?: number | null };
+  }>;
+};
+
+/** Editor integrations may supply additional UI controls via declaration merging. */
+export interface PipelinePanelEditors {}
+
+export type PipelinePanelMetric = {
+  configKey: string;
+  metricId: string;
+  label: string;
+  value: number;
+};
+
 export type PipelineOperatorPanel = {
+  /** Optional shortcuts beside numeric fields in the generic advanced editor. */
+  fieldMetrics?: Record<string, string>;
   id: string;
   operatorId: string;
   placement?: "replace" | "after";
@@ -301,6 +330,17 @@ export type PipelineOperatorPanel = {
     config: Record<string, unknown>;
     showAdvanced: boolean;
     purpose?: "automatic" | "manual";
+    cameras?: PipelineCamera[];
+    editors?: PipelinePanelEditors;
+    upstreamOperators?: readonly string[];
+    downstreamOperators?: readonly string[];
+    availableOperators?: readonly string[];
+    openProcessingServers?: () => void;
+    /** Only provided to editable manual steps. The host binds the current step. */
+    insertStepAfter?: (operatorId: string, initialConfig?: Record<string, unknown>) => void;
+    openTelemetry?: (metric: PipelinePanelMetric) => void;
+    /** Apply a functional edit to the latest config without losing concurrent field updates. */
+    editConfig?: (updater: (current: Record<string, unknown>) => Record<string, unknown>) => void;
     sources?: Array<{ camera_id: string; source_id: string; camera_name: string; source_name: string }>;
     observationCategories?: string[];
     observationCapability?: string;
@@ -361,8 +401,8 @@ export type ElementType = {
   name: LocalizedString;
   description?: LocalizedString;
   layerGroup?: string;
-  /** Treat props.vertices as an open path in the composition editor. */
-  editorPath?: "open";
+  /** Edit world-space props.vertices (open or polygon) or props.a and props.b (segment). */
+  editorPath?: "open" | "polygon" | "segment";
   /** Maximum number of vertices the editor can insert through a midpoint handle. */
   maxEditorVertices?: number;
   placeable?: boolean;
@@ -396,6 +436,7 @@ export type ElementType = {
     elements: CompositionElement[];
   }) => Main2DEffectTarget[];
   hitTest2D?: (args: { element: CompositionElement; world: PlanePoint; viewport: Viewport2DContext }) => boolean;
+  rotate2D?: (args: { element: CompositionElement; pivot: PlanePoint; deltaRad: number }) => CompositionElementPatch;
   translate2D?: (args: { element: CompositionElement; delta: PlanePoint }) => CompositionElementPatch;
   renderActionModal?: (args: {
     element: CompositionElement;
@@ -891,11 +932,7 @@ export type ToposyncHost = {
   ui: HostUi;
 };
 
-export function getToposyncBasePath(): string;
-export function resolveToposyncUrl(url: string): string;
-export function requestJson<T = unknown>(input: string, init?: RequestInit): Promise<T>;
-export function requestVoid(input: string, init?: RequestInit): Promise<void>;
-export function requestForm<T = unknown>(input: string, form: FormData, init?: RequestInit): Promise<T>;
+export * from "./basePath";
 /** Share keyboard ownership between host and extension body-portal dialogs.
  * Call on open and invoke the returned cleanup on close/unmount.
  * Additive local API: older hosts may not export these functions at runtime.

@@ -41,50 +41,34 @@ Para comandos de desenvolvimento local, veja [Configuração de desenvolvimento]
 
 Um pipeline salvo tem nome, flag `enabled`, `processing_server_id`, modo de editor, código Python opcional e um objeto de grafo.
 
-O grafo contém:
+O editor salva um grafo na versão 2. Atribua um `uid` estável ao grafo, a cada nó e
+a cada aresta. Cada nó também tem um `id` usado nas conexões entre portas.
+Separe a configuração dos operadores dos campos de layout e metadados.
 
-- `schema_version`: obrigatório, atualmente `>= 1`;
-- `nodes`: instâncias de operador com `id`, `operator` e `config`;
-- `edges`: conexões de uma porta de nó para outra;
-- `limits`: limites opcionais de runtime, como orçamento de memória para artifacts;
-- `layout` e `meta`: campos de editor e metadados que não devem alterar a semântica de execução.
-
-Formato mínimo:
+Cole o grafo no editor. A fonte interna gera cinco registros por segundo e o
+destino os consome localmente. O exemplo funciona sem câmera ou extensão.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "uid": "graph_demo",
+  "revision": 1,
   "nodes": [
     {
-      "id": "camera",
-      "operator": "camera.source",
-      "config": {
-        "camera_id": "front"
-      }
+      "uid": "node_source",
+      "id": "source",
+      "operator": "core.synthetic_source",
+      "config": { "rate_hz": 5 }
     },
-    {
-      "id": "motion",
-      "operator": "camera.motion_gate",
-      "config": {}
-    },
-    {
-      "id": "notify",
-      "operator": "core.notify",
-      "config": {
-        "title": "Motion detected"
-      }
-    }
+    { "uid": "node_sink", "id": "sink", "operator": "core.sink" }
   ],
   "edges": [
     {
-      "from": { "node": "camera", "port": "out" },
-      "to": { "node": "motion", "port": "in" },
-      "maxsize": 1,
-      "drop_policy": "latest_only"
-    },
-    {
-      "from": { "node": "motion", "port": "out" },
-      "to": { "node": "notify", "port": "in" }
+      "uid": "edge_demo",
+      "from": { "node": "source", "port": "out" },
+      "to": { "node": "sink", "port": "in" },
+      "traffic": { "modality": "data.record", "continuous": true },
+      "queue": { "max_items": 4, "drop_policy": "drop_oldest" }
     }
   ]
 }
@@ -106,7 +90,35 @@ Uma definição de operador declara:
 - metadados de UI para agrupamento e ordenação no editor;
 - diagnósticos opcionais para alertar configurações inválidas ou arriscadas antes do runtime.
 
-Use `share_strategy="by_signature"` para trabalho puro e reutilizável. Use `share_strategy="never"` para operadores com efeitos colaterais ou estado interno. O registry marca esses operadores automaticamente com capacidades `pure` ou `side_effect`.
+### Compartilhamento entre pipelines {/* #operator-sharing */}
+
+Para uma transformação pura e sem estado, `share_strategy="by_signature"`
+permite que nós equivalentes compartilhem trabalho. A configuração, os
+nós de origem e as políticas das arestas de entrada precisam coincidir.
+
+Para um efeito externo, como enviar uma notificação, declare
+`state_kind="external_side_effect"` ou inclua `side_effect` em `capabilities`.
+Nesse caso, omitir `share_strategy` seleciona `never`. O registro recusa
+`by_signature` explícito ou a capacidade `pure` em conjunto com qualquer uma
+dessas declarações. Usar apenas `share_strategy="never"` não declara um efeito.
+
+Se apenas um modo executa uma ação externa, passe uma função pura como
+`side_effect_when=lambda config: config["framing"] == "maintain"`. Ela recebe a
+configuração validada com os valores padrão. Quando retorna verdadeiro, a ação fica
+isolada e fora dos resultados reutilizáveis. Uma declaração de efeito incondicional
+sempre prevalece. Uma falha ou retorno diferente de booleano impede a compilação.
+
+Operadores com estado, como rastreadores, só podem compartilhar estado se não
+produzirem efeitos externos e os nós tiverem os mesmos valores não vazios em
+`state.resource_owner` e `state.resource_partition`. O campo `owner` de
+`register_operator` não fornece esses valores. Use partições distintas para históricos
+independentes.
+
+Para um resultado nomeado com dependências que mantêm estado, defina
+`state_owner` e `state_partition` na entrada correspondente de `meta.outputs`.
+A compilação recusa declarações conflitantes de proprietário, partição ou
+`production_scope` e impede efeitos externos nas dependências de resultados
+reutilizáveis.
 
 ## Contrato de pacote {/* #packet-contract */}
 
@@ -200,6 +212,26 @@ Todo pipeline tem um `processing_server_id`.
 
 O origin continua dono da configuração canônica. Quando um pipeline aponta para um processing server remoto, o orquestrador envia o pipeline e um snapshot de settings para esse servidor. Eventos e observabilidade do lado de processamento voltam para o origin.
 
+Atualize os servidores de processamento antes da origem. O estado do servidor
+informa `configuration_protocol: "prepared_v1"` independentemente dos esquemas
+dos operadores. Com o servidor ativo, a origem compara o conjunto exato de
+pipelines e a revisão opaca `applied_revision`. Se a resposta HTTP se perder,
+a confirmação exige uma revisão e o mesmo identificador em `confirmed_request`
+e no `config_request_id` enviado.
+
+Durante `prepare`, leia a configuração candidata pelo serviço de configuração
+recebido pelo operador. Reserve ações externas para a execução. Se uma inclusão
+falhar, os pipelines inalterados e ainda autorizados continuam em execução.
+A remoção invalida a fila de reenvio anterior. Uma edição salva na origem pode
+aguardar confirmação remota. Confira `configuration_issue` no estado do servidor
+antes de informar que a alteração foi aplicada.
+
+O código `activation_failed` indica que o servidor recusou a ativação.
+Quando a revisão anterior está confirmada e `affected_pipelines` contém nomes,
+mostre o aviso apenas nesses fluxos. `unconfirmed` indica resultado incerto.
+Após uma revogação parcial, reconecte os fluxos ainda autorizados antes de
+adicionar produtores. Descarte o identificador do fluxo privado anterior.
+
 O plano distribuído usa as capacidades dos operadores:
 
 - operadores com `origin_only` ficam no origin;
@@ -247,7 +279,7 @@ Novos operadores devem seguir estas regras:
 - Prefira ids orientados a tarefa, como `vision.detect`, em vez de ids específicos de vendor.
 - Use modelos Pydantic de configuração com validação estrita sempre que possível.
 - Declare entradas, saídas, payload keys exigidas, artifacts exigidos, campos produzidos e modalidades.
-- Marque trabalho com efeito colateral usando `share_strategy="never"`.
+- [Declare os efeitos externos](#operator-sharing) mesmo quando o operador já executa de forma isolada.
 - Marque trabalho preso ao origin com a capacidade `origin_only`.
 - Coloque trabalho bloqueante atrás do scheduler com execution mode apropriado.
 - Preserve o lifecycle do packet, salvo quando o operador intencionalmente cria um novo stream de eventos.

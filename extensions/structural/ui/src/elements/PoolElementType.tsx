@@ -229,6 +229,7 @@ function buildWallGeometry(
 export function createPoolElementType(i18n: HostI18n): ElementType {
   return {
     type: POOL_ELEMENT_TYPE_ID,
+    editorPath: "polygon",
     layerGroup: "areas",
     name: { key: "ext.structural.pool.name", fallback: "Pool" },
     description: { key: "ext.structural.pool.desc", fallback: "Swimming pool (hole) in 2D." },

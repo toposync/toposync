@@ -65,7 +65,7 @@ test("switching models or servers cannot inherit readiness", () => {
 });
 
 test("the panel's actual provisioning item, status and summary consume verified selection", () => {
-  const filename = path.join(panelDirectory, "VisionPanels.tsx");
+  const filename = path.resolve(__dirname, "../../extensions/vision/ui/src/pipelines/VisionPanels.tsx");
   const source = fs.readFileSync(filename, "utf8");
   const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declarations = {};

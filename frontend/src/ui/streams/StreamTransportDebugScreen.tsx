@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type Hls from "hls.js";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync, resolveToposyncUrl, resolveToposyncWebSocketUrl } from "@toposync/plugin-api";
 
 import {
   getStreamingCameraLiveViewPlayback,
@@ -299,7 +299,7 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), Math.max(500, timeoutMs));
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchToposync(url, { ...init, signal: controller.signal });
   } finally {
     window.clearTimeout(timeoutId);
   }
@@ -440,13 +440,6 @@ function waitForVideoElementFrame(videoElement: HTMLVideoElement, timeoutMs: num
   });
 }
 
-function normalizeWebSocketUrl(rawUrl: string): string {
-  const parsed = new URL(rawUrl, window.location.href);
-  if (parsed.protocol === "http:") parsed.protocol = "ws:";
-  else if (parsed.protocol === "https:") parsed.protocol = "wss:";
-  return parsed.toString();
-}
-
 function mimeFromMseControlMessage(raw: string): string | null {
   const text = String(raw || "").trim();
   if (!text) return null;
@@ -531,7 +524,7 @@ function selectDebugOutput(
   ];
   const seen = new Set<string>();
   for (const output of orderedUrlOutputs) {
-    const url = String(output.url || "").trim();
+    const url = resolveToposyncUrl(String(output.url || "").trim());
     const outputId = String(output.output_id || "").trim();
     const key = `${outputId}:${url}`;
     if (!url || seen.has(key)) continue;
@@ -927,7 +920,7 @@ export function StreamTransportDebugScreen(): JSX.Element {
       hls?.destroy();
       hls = null;
       if (whepSessionUrl) {
-        fetch(whepSessionUrl, { method: "DELETE" }).catch(() => undefined);
+        fetchToposync(whepSessionUrl, { method: "DELETE" }).catch(() => undefined);
       }
       whepSessionUrl = null;
       peerConnection?.close();
@@ -1152,7 +1145,7 @@ export function StreamTransportDebugScreen(): JSX.Element {
       appendEvent("info", "webrtc.offer", "Posting WHEP offer.", { sdp_length: localDescription.length });
       const headers: Record<string, string> = { "content-type": "application/sdp", accept: "application/sdp" };
       if (authHeader) headers.authorization = authHeader;
-      const response = await fetch(selectedOutput.mediaAuthType === "basic" ? withBasicAuthInUrl(selectedOutput.url, selectedOutput.auth) : selectedOutput.url, {
+      const response = await fetchToposync(selectedOutput.mediaAuthType === "basic" ? withBasicAuthInUrl(selectedOutput.url, selectedOutput.auth) : selectedOutput.url, {
         method: "POST",
         headers,
         body: localDescription,
@@ -1173,7 +1166,7 @@ export function StreamTransportDebugScreen(): JSX.Element {
 
     async function startMse(): Promise<void> {
       if (typeof MediaSource === "undefined") throw new Error("MediaSource is unavailable in this browser.");
-      const wsUrl = normalizeWebSocketUrl(selectedOutput.url);
+      const wsUrl = resolveToposyncWebSocketUrl(selectedOutput.url);
       appendEvent("info", "mse.start", "Starting generic WebSocket MSE playback.", { url: shortUrl(wsUrl) });
       const sessionGeneration = mseSessionGeneration + 1;
       mseSessionGeneration = sessionGeneration;
@@ -1317,7 +1310,7 @@ export function StreamTransportDebugScreen(): JSX.Element {
 
     async function startJsmpeg(): Promise<void> {
       if (!canvasElement) throw new Error("JSMpeg canvas is unavailable.");
-      const wsUrl = normalizeWebSocketUrl(selectedOutput.url);
+      const wsUrl = resolveToposyncWebSocketUrl(selectedOutput.url);
       appendEvent("info", "jsmpeg.start", "Starting JSMpeg canvas playback.", { url: shortUrl(wsUrl) });
       await new Promise<void>((resolve, reject) => {
         let settled = false;

@@ -33,6 +33,8 @@ from .processing.panorama_correspondences import (
     DISTRIBUTED_CONNECTION_MINIMUM_INLIERS,
 )
 from .panorama_capture import PanoramaCaptureError
+from .panorama_checkpoint import write_checkpoint, writer_for
+from .panorama_motion_session import MotionSession, optical_generation
 from .processing.panorama_stability import VisualStabilityDetector
 from .panorama_region import acquire_region, region_policy, region_progress, region_resume_error
 
@@ -1698,9 +1700,7 @@ def _control_reference_evidence(comparison: dict, frame: dict) -> tuple[dict, st
 
 
 def _write_json(path: Path, value: Any) -> None:
-    temporary = path.with_suffix(".partial")
-    temporary.write_text(json.dumps(value, allow_nan=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    write_checkpoint(path, value, indent=2)
 
 
 def _write_image(path: Path, image: np.ndarray, maximum_bytes: int | None = None) -> str:
@@ -2299,11 +2299,12 @@ class _Scan:
         self.coverage: dict = {"kind": "attempted_reachable_domain", "boundaries": self.boundaries}
         self.complete = False
         self._stop_failed = False
-        self._persistence_failed = False
+        self._writer = writer_for(self.directory / "scan-manifest.json")
+        self._persistence_failed = self.checkpoint.get("motion_blocked") == "checkpoint_write_failed"
         self._pending_telemetry: dict | None = None
         self.checkpoint.pop("last_settled_absolute", None)
 
-    def _diagnostic(self, attempt: _AttemptDiagnostic) -> None:
+    async def _diagnostic(self, attempt: _AttemptDiagnostic) -> None:
         telemetry = attempt.telemetry()
         if telemetry is not None:
             self._pending_telemetry = telemetry
@@ -2312,11 +2313,17 @@ class _Scan:
         attempts.append(attempt.finish())
         del attempts[:-MAX_DIAGNOSTIC_ATTEMPTS]
         try:
-            _write_json(self.directory / "scan-diagnostics.json", diagnostics)
+            path = self.directory / "scan-diagnostics.json"
+            await writer_for(path).commit(diagnostics, lambda snapshot: _write_json(path, snapshot))
         except OSError:
             # Diagnostics must never mask the original failure or prevent Stop.
             if not any(issue.get("code") == "diagnostic_write_failed" for issue in self.issues):
                 self.issues.append({"code": "diagnostic_write_failed"})
+
+    def take_return_replay(self):
+        replay = getattr(self, "_last_return_replay", None)
+        self._last_return_replay = None
+        return replay
 
     async def _preserve_replay(self, attempt: _AttemptDiagnostic, *, correction_failed: bool = False) -> None:
         """Persist only after Stop; never put private images in public telemetry."""
@@ -2475,21 +2482,37 @@ class _Scan:
             issues=self.issues,
             **{"return": self.saved_return},
         )
-        _write_json(
-            self.directory / "scan-manifest.json",
-            {
-                **self.checkpoint,
-                "issues": self.issues,
-                "physical_state": self.physical_state,
-            },
-        )
-        await self._emit(
-            "returning" if self.returning else "capturing",
-            captures=self.captures,
-            checkpoint=self.checkpoint,
-        )
+        path = self.directory / "scan-manifest.json"
+        try:
+            snapshot = await self._writer.commit(
+                {**self.checkpoint, "physical_state": self.physical_state},
+                lambda value: _write_json(path, value),
+            )
+            await self._emit(
+                "returning" if self.returning else "capturing",
+                captures=snapshot["captures"],
+                checkpoint=snapshot,
+            )
+        except (OSError, ValueError, TypeError, PanoramaCaptureError) as error:
+            if isinstance(error, PanoramaCaptureError) and error.code not in {
+                "capture_write_failed", "checkpoint_write_failed", "job_storage_exceeded",
+                "panorama_storage_full", "insufficient_disk_space",
+            }:
+                raise
+            self._persistence_failed = True
+            self.checkpoint["motion_blocked"] = "checkpoint_write_failed"
+            if isinstance(error, PanoramaCaptureError):
+                raise
+            raise PanoramaCaptureError("checkpoint_write_failed") from error
 
-    def _record_internal_failure(self, error: Exception, *, stage: str) -> None:
+    def _check_motion(self) -> None:
+        self._check(budget=not self.returning)
+        if self.checkpoint.get("motion_blocked"):
+            raise PanoramaCaptureError(
+                "checkpoint_write_failed" if self._persistence_failed else "movement_unconfirmed"
+            )
+
+    async def _record_internal_failure(self, error: Exception, *, stage: str) -> None:
         """Persist a bounded local traceback without exception messages or transports."""
         records = getattr(self, "_internal_failures", [])
         frames = []
@@ -2518,9 +2541,9 @@ class _Scan:
         )
         self._internal_failures = records[-4:]
         try:
-            _write_json(
-                self.directory / "internal-failure.json",
-                {"failures": self._internal_failures},
+            path = self.directory / "internal-failure.json"
+            await writer_for(path).commit(
+                {"failures": self._internal_failures}, lambda value: _write_json(path, value)
             )
         except Exception:
             # This diagnostic must never interfere with physical cleanup.
@@ -2652,7 +2675,7 @@ class _Scan:
             diagnostic.value["outcome"] = error.code
             raise
         finally:
-            self._diagnostic(diagnostic)
+            await self._diagnostic(diagnostic)
 
     async def _confirm_stop(self, *, observation_timeout: float = 3.0, reuse_accepted: bool = False) -> None:
         accepted = False
@@ -2800,7 +2823,7 @@ class _Scan:
             diagnostic.value["outcome"] = "reference_observed"
             return self.last_frame
         finally:
-            self._diagnostic(diagnostic)
+            await self._diagnostic(diagnostic)
 
     async def _terminal_scene(self, frames: deque[dict]) -> dict | None:
         """Classify observable detail after a failed attempt, never readiness.
@@ -3323,7 +3346,7 @@ class _Scan:
     ) -> dict:
         """Observe the actual movement concurrently with its controller command."""
         self.last_movement_observation = None
-        self._check(budget=not self.returning)
+        self._check_motion()
         if observation_guard is not None:
             observation_guard()
         if motion_velocity_update is not None and (
@@ -3479,7 +3502,7 @@ class _Scan:
                         await self._preserve_motion_pair(expected_frame, baseline, diagnostic)
                     except OSError:
                         diagnostic.value["rejected_pair_unavailable"] = True
-                    self._diagnostic(diagnostic)
+                    await self._diagnostic(diagnostic)
                     raise PanoramaCaptureError("correction_precondition_changed")
 
                 # The command has not been created or dispatched. Preserve the
@@ -3510,7 +3533,7 @@ class _Scan:
                 remaining = attempt_deadline - time.monotonic()
                 if remaining <= 0:
                     self.physical_state = "unknown"
-                    self._diagnostic(diagnostic)
+                    await self._diagnostic(diagnostic)
                     raise PanoramaCaptureError("correction_precondition_changed")
                 first_baseline = baseline
                 try:
@@ -3521,7 +3544,7 @@ class _Scan:
                         verified=False,
                         reason="stopped_window_unavailable",
                     )
-                    self._diagnostic(diagnostic)
+                    await self._diagnostic(diagnostic)
                     raise PanoramaCaptureError("correction_precondition_changed") from None
                 same_stream = bool(
                     isinstance(first_baseline.get("capture_instance"), str)
@@ -3543,7 +3566,7 @@ class _Scan:
                 )
                 if not same_stream:
                     self.physical_state = "stopped"
-                    self._diagnostic(diagnostic)
+                    await self._diagnostic(diagnostic)
                     raise PanoramaCaptureError("correction_precondition_changed")
                 self.last_frame = baseline
                 precondition = await asyncio.to_thread(
@@ -3589,59 +3612,21 @@ class _Scan:
             }
             commands.append(region_command)
 
+        stop_operation: asyncio.Task[bool] | None = None
+        motion = MotionSession(
+            target=copy.deepcopy(target), generation=optical_generation(baseline), clock=time.monotonic, started=start,
+            checkpoint=self.checkpoint, result=diagnostic.value, check=self._check_motion,
+            persist=self._persist, stop_started=lambda: stop_operation is not None,
+            current_frame=lambda: self.last_frame,
+        )
+
         async def issue_command() -> Any:
-            if transition is not None or expected_frame is not None:
-                dispatch_received = _finite(baseline.get("received_monotonic"))
-                dispatch_age = (
-                    time.monotonic() - dispatch_received
-                    if dispatch_received is not None
-                    else math.inf
-                )
-                if not 0 <= dispatch_age <= MAX_CORRECTION_FRAME_AGE_SECONDS:
-                    raise PanoramaCaptureError("correction_precondition_changed")
-            if self.region_policy is not None:
-                self._check()
-                if not 0 <= time.monotonic() - baseline["received_monotonic"] <= MAX_CORRECTION_FRAME_AGE_SECONDS:
-                    raise PanoramaCaptureError("correction_precondition_changed")
-            try:
-                receipt = await command()
-            except PanoramaCaptureError as error:
-                # The public error code is deliberately credential-free. Keep
-                # enough private evidence to distinguish an unconfirmed command
-                # from a command that was accepted but whose motion was not seen.
-                diagnostic.value.update(
-                    command_outcome=(
-                        "unconfirmed" if error.code == "movement_unconfirmed" else "rejected"
-                    ),
-                    command_failure_code=error.code,
-                )
-                ptz_failure_code = getattr(error, "ptz_failure_code", None)
-                ptz_failure_stage = getattr(error, "ptz_failure_stage", None)
-                if ptz_failure_code is not None:
-                    diagnostic.value["ptz_failure_code"] = ptz_failure_code
-                if ptz_failure_stage is not None:
-                    diagnostic.value["ptz_failure_stage"] = ptz_failure_stage
-                raise
-            except Exception:
-                diagnostic.value["command_outcome"] = "unexpected_exception"
-                raise
-            diagnostic.value["command_accepted_seconds"] = time.monotonic() - start
-            diagnostic.value["command_outcome"] = "accepted"
-            if isinstance(receipt, dict):
-                diagnostic.value["command_receipt"] = {
-                    key: receipt[key] for key in (
-                        "command_id", "command_kind", "motion_epoch", "accepted",
-                        "stale_after_execution", "command_elapsed_seconds",
-                        "pulse_remaining_seconds", "device_timeout_s",
-                        "transport_elapsed_seconds", "command_started_monotonic", "command_finished_monotonic",
-                    ) if key in receipt
-                }
-            if (
-                cursor is not None
-                and not self.returning
-                and cursor.get("recovery", {}).get("state") == "confirmed"
-                and cursor["stage"] in {"pan", "step"}
-            ):
+            require_recent = transition is not None or expected_frame is not None or self.region_policy is not None
+            receipt = await motion.issue(
+                command, target, baseline, MAX_CORRECTION_FRAME_AGE_SECONDS if require_recent else None
+            )
+            if (cursor is not None and not self.returning and cursor.get("recovery", {}).get("state") == "confirmed"
+                    and cursor["stage"] in {"pan", "step"}):
                 cursor["continued_after_recovery"] = True
             return receipt
 
@@ -3762,11 +3747,12 @@ class _Scan:
                 if transition is not None:
                     transition.update(state="not_issued", outcome="stale_precondition")
                     await self._persist()
-                self._diagnostic(diagnostic)
+                await self._diagnostic(diagnostic)
                 raise PanoramaCaptureError("correction_precondition_changed")
             self._check(budget=not self.returning)
         diagnostic.value["command_outcome"] = "pending"
         window_deadline = time.monotonic() + following_seconds if following_seconds is not None else None
+        motion.window_deadline = window_deadline
         operation = asyncio.create_task(issue_command())
         frames: deque[dict] = deque()
         terminal_frames: deque[dict] = deque()
@@ -3777,11 +3763,9 @@ class _Scan:
         velocity_updates = []
         diagnostic.value["motion_velocity_updates"] = velocity_updates
         velocity_context = {"velocity": dict(requested_velocity or {}), "accepted_monotonic": None}
-        velocity_deadline = None
         if window_deadline is not None:
             diagnostic.value["following_window_seconds"] = following_seconds
             diagnostic.value["following_window_deadline_monotonic"] = window_deadline
-        stop_operation: asyncio.Task[bool] | None = None
         pose_time = start - 1
         pose_matches = 0
         pose_operation = None
@@ -3868,73 +3852,6 @@ class _Scan:
             if stop_operation is None:
                 stop_operation = asyncio.create_task(request_stop(reason))
 
-        async def issue_velocity_update(plan: dict, entry: dict) -> None:
-            nonlocal velocity_deadline
-            stage = "reservation"
-            entry["update_started_monotonic"] = time.monotonic()
-            try:
-                # Persist the intent before transport; each update consumes the same
-                # navigation and regional budgets as a fresh command.
-                if self.region_policy is not None:
-                    commands = self.checkpoint.setdefault("region_commands", [])
-                    limit = self.region_policy["maximum_commands"] - self.region_policy["return_commands_reserved"]
-                    if len(commands) >= limit:
-                        raise PanoramaCaptureError("region_budget_exhausted")
-                    commands.append(entry)
-                plan["reserve"](entry)
-                stage = "persistence"
-                persistence_started = time.monotonic()
-                await self._persist()
-                entry["persistence_seconds"] = time.monotonic() - persistence_started
-                stage = "pre_dispatch_guard"
-                now = time.monotonic()
-                next_deadline = velocity_deadline
-                if "duration_seconds" in plan:
-                    next_deadline = min(now + plan["duration_seconds"], window_deadline - .1)
-                remaining = min(2., next_deadline - now - .1)
-                if remaining < .05:
-                    entry["failure_constraint"] = "insufficient_pulse_time"
-                    raise PanoramaCaptureError("visual_feedback_expired")
-                def guard():
-                    nonlocal stage
-                    stage = "transport_dispatch_guard" if "transport_started_monotonic" in entry else "pre_dispatch_guard"
-                    entry.update(last_guard_monotonic=time.monotonic(),
-                        last_guard_frame_age_seconds=time.monotonic() - entry["frame_received_monotonic"],
-                        last_guard_remaining_seconds=velocity_deadline - time.monotonic())
-                    self._check()
-                    now = time.monotonic()
-                    if (stop_operation is not None or now >= velocity_deadline
-                            or next_deadline - now < remaining):
-                        entry["failure_constraint"] = ("stop_started" if stop_operation is not None else
-                            "pulse_deadline" if now >= velocity_deadline else "reserved_dispatch_time")
-                        raise PanoramaCaptureError("visual_feedback_expired")
-                    if not 0 <= time.monotonic() - entry["frame_received_monotonic"] <= .35:
-                        entry["failure_constraint"] = "frame_age"
-                        raise PanoramaCaptureError("visual_feedback_expired")
-                    plan["dispatch_guard"]()
-                    stage = "transport" if "transport_started_monotonic" in entry else "pre_dispatch_guard"
-                guard()
-                entry["transport_started_monotonic"] = time.monotonic()
-                stage = "transport"
-                receipt = await self.camera.move_velocity(**entry["velocity"], timeout_s=remaining, dispatch_guard=guard)
-                entry.update(state="accepted", acceptance_confirmed=True, accepted_monotonic=time.monotonic(),
-                    command_id=receipt.get("command_id"), timeout_seconds=remaining)
-                if "duration_seconds" in plan:
-                    # Acknowledgement never renews the outer window or hides transport time.
-                    velocity_deadline = min(next_deadline, now + remaining,
-                        entry["accepted_monotonic"] + max(0., receipt.get("pulse_remaining_seconds", remaining)))
-                    entry["deadline_monotonic"] = velocity_deadline
-                velocity_context.update(velocity=entry["velocity"], accepted_monotonic=entry["accepted_monotonic"])
-            except BaseException as error:
-                # A lost acknowledgement can hide a real command. Record the failed
-                # operation without claiming that the device never moved.
-                entry.update(state="cancelled" if isinstance(error, asyncio.CancelledError) else "failed",
-                    acceptance_confirmed=entry.get("acceptance_confirmed", False), failure_stage=stage,
-                    failure_code=error.code if isinstance(error, PanoramaCaptureError) else
-                        "cancelled" if isinstance(error, asyncio.CancelledError) else "internal_error",
-                    failed_monotonic=time.monotonic())
-                raise
-
         last_motion_frame_key = None
         last_motion_frame_poll = -float("inf")
 
@@ -3948,16 +3865,16 @@ class _Scan:
                 diagnostic.value["frame_observer_failed"] = True
 
         def poll_motion_feedback() -> None:
-            nonlocal update_operation, velocity_deadline, last_motion_frame_poll
+            nonlocal update_operation, last_motion_frame_poll
             # Target validity outlives the motor pulse: probes and settling
             # must not spend their remaining budget on an obsolete subject.
             if observation_guard is not None:
                 observation_guard()
             if operation.done():
                 operation.result()
-                if velocity_deadline is None:
+                if motion.velocity_deadline is None:
                     receipt = diagnostic.value.get("command_receipt", {})
-                    velocity_deadline = start + (
+                    motion.velocity_deadline = start + (
                         diagnostic.value.get("command_accepted_seconds", 0)
                         + max(0., receipt["pulse_remaining_seconds"])
                         if "pulse_remaining_seconds" in receipt else duration)
@@ -3965,7 +3882,7 @@ class _Scan:
                 # A finite pulse must stop while video or visual analysis is waiting;
                 # absolute travel still requires its independent arrival observation.
                 if (target is None and duration > 0 and not stopped and stop_operation is None
-                        and time.monotonic() >= velocity_deadline):
+                        and time.monotonic() >= motion.velocity_deadline):
                     start_stop("pulse_deadline")
                 if update_operation is not None and update_operation.done():
                     update_operation.result()
@@ -3981,8 +3898,8 @@ class _Scan:
                 plan = None
                 if (motion_velocity_update is not None and update_operation is None and not stopped
                         and stop_operation is None
-                        and velocity_deadline - time.monotonic() >= .1):
-                    plan = motion_velocity_update({**velocity_context, "deadline_monotonic": velocity_deadline,
+                        and motion.velocity_deadline - time.monotonic() >= .1):
+                    plan = motion_velocity_update({**velocity_context, "deadline_monotonic": motion.velocity_deadline,
                         **({"window_deadline_monotonic": window_deadline, "maximum_duration_seconds": duration,
                             "observed_response_seconds": max(0., diagnostic.value.get("first_motion_transition_seconds", 0)
                                 - diagnostic.value.get("command_accepted_seconds", 0))}
@@ -4021,7 +3938,10 @@ class _Scan:
                         "capture_evidence": copy.deepcopy(plan["capture_evidence"]),
                         "frame_received_monotonic": plan["frame_received_monotonic"]}
                     velocity_updates.append(entry)
-                    update_operation = asyncio.create_task(issue_velocity_update(plan, entry))
+                    update_operation = asyncio.create_task(motion.update_velocity(
+                        plan, entry, region_policy=self.region_policy,
+                        move_velocity=self.camera.move_velocity, velocity_context=velocity_context,
+                    ))
 
         async def await_motion_observation(awaitable, *, poll_completed=True):
             observation = asyncio.create_task(awaitable)
@@ -4517,7 +4437,7 @@ class _Scan:
                 diagnostic.value["replay_write_failed"] = True
             finally:
                 diagnostic.value["replay_write_seconds"] = time.monotonic() - replay_started
-            self._diagnostic(diagnostic)
+            await self._diagnostic(diagnostic)
 
             if region_command is not None:
                 region_command["state"] = (
@@ -6176,7 +6096,7 @@ class _Scan:
                 await self._preserve_motion_pair({"image": image}, frame, diagnostic)
             except OSError:
                 diagnostic.value["rejected_pair_unavailable"] = True
-        self._diagnostic(diagnostic)
+        await self._diagnostic(diagnostic)
         return accepted
 
     async def _pending_baseline_unchanged(self, intent: dict[str, Any]) -> bool:
@@ -6266,7 +6186,7 @@ class _Scan:
                 await self._preserve_motion_pair({"image": image}, frame, diagnostic)
             except OSError:
                 diagnostic.value["rejected_pair_unavailable"] = True
-        self._diagnostic(diagnostic)
+        await self._diagnostic(diagnostic)
         return accepted
 
     async def _finish_limit_probe_intent(
@@ -7800,19 +7720,19 @@ class _Scan:
             except PanoramaCaptureError as error:
                 route["correction"].update(state="failed", reason=error.code)
                 diagnostic.value["outcome"] = error.code
-                self._diagnostic(diagnostic)
+                await self._diagnostic(diagnostic)
                 await self._persist()
                 raise
             diagnostic.value["movement_id"] = cursor.get("transition", {}).get("movement_id")
             if self.physical_state != "stopped" or result.get("stable") is not True:
                 diagnostic.value["outcome"] = "visual_return_correction_unconfirmed"
-                self._diagnostic(diagnostic)
+                await self._diagnostic(diagnostic)
                 return None
             matched = await self._visual_return_matches(route, result["frame"])
             route["correction"]["state"] = "observed"
             if matched is not None:
                 diagnostic.value["outcome"] = "visual_graph_node_verified"
-                self._diagnostic(diagnostic)
+                await self._diagnostic(diagnostic)
                 return matched, result["frame"]
             following = await asyncio.to_thread(_match, reference, result["frame"]["image"])
             next_plan = _visual_band_return_correction_plan(
@@ -7825,7 +7745,7 @@ class _Scan:
                 ),
                 after_pixels=following.get("displacement"),
             )
-            self._diagnostic(diagnostic)
+            await self._diagnostic(diagnostic)
             await self._persist()
             if next_plan is None:
                 return None
@@ -8036,7 +7956,7 @@ class _Scan:
                     await self._preserve_motion_pair(previous_frame, self.last_frame, diagnostic)
                 except OSError:
                     diagnostic.value["rejected_pair_unavailable"] = True
-                self._diagnostic(diagnostic)
+                await self._diagnostic(diagnostic)
                 await self._persist()
                 raise PanoramaCaptureError("band_origin_return_unverified")
             if await self._advance_visual_band_return(
@@ -9203,7 +9123,8 @@ class _Scan:
                 comparison["verified"] = False
                 comparison.setdefault("code", "visual_response_unavailable")
         comparison["maximum_error_pixels"] = maximum_error_pixels
-        _write_json(self.directory / "return-validation.json", comparison)
+        path = self.directory / "return-validation.json"
+        await writer_for(path).commit(comparison, lambda snapshot: _write_json(path, snapshot))
         if _return_confirmed(comparison, maximum_error_pixels):
             await asyncio.to_thread(
                 _write_image, self.directory / "return-final.jpg", frame["image"]
@@ -10003,6 +9924,8 @@ class _Scan:
 
     async def run(self, *, return_only: bool, verify_control: bool = False,
                   verification_check_limit: int | None = None) -> dict:
+        if self.checkpoint.get("motion_blocked"):
+            self._check_motion()
         self.capabilities = await self.camera.discover()
         if self.region_policy is not None and not return_only:
             if any(self.capabilities.get("axes", {}).get(axis) is not True for axis in ("pan", "tilt")):
@@ -10153,6 +10076,7 @@ class _Scan:
                     if (
                         self.physical_state == "stopped"
                         and not (separate_region_outcomes and return_started)
+                        and not self.checkpoint.get("motion_blocked")
                         and not uncertain_regional_command
                     ):
                         await self._restore()
@@ -10165,8 +10089,8 @@ class _Scan:
             self.complete = False
             stage = "return" if separate_region_outcomes and return_started else "acquisition"
             self.issues.append({"code": f"{stage}_failed"})
-            self._record_internal_failure(error, stage=stage)
             await self._confirm_stop()
+            await self._record_internal_failure(error, stage=stage)
         finally:
             # Preserve a temporary return preset for deliberate return after Stop.
             # Normal completion attempts removal; failed cleanup remains auditable.
@@ -10207,7 +10131,7 @@ class _Scan:
                     self._persistence_failed = True
                     self.complete = False
                     self.issues.append({"code": "checkpoint_write_failed"})
-                    self._record_internal_failure(error, stage="final_checkpoint")
+                    await self._record_internal_failure(error, stage="final_checkpoint")
             finally:
                 await self.camera.close()
         return self.result()

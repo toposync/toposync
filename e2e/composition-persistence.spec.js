@@ -245,3 +245,38 @@ test("an incomplete activation response is checked against the server before ent
   expect(fixture.writes).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test("cancelled and invalid drags keep the saved measurement and its undo history", async ({ page }) => {
+  const fixture = await compositionFixture(page);
+  const canvas = await editAndDraw(page);
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  const original = fixture.writes[0].elements;
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  const box = await canvas.boundingBox();
+  const a = { x: box.x + box.width * 0.6, y: box.y + box.height * 0.5 };
+  const b = { x: box.x + box.width * 0.8, y: box.y + box.height * 0.65 };
+  await page.mouse.click((a.x + b.x) / 2, (a.y + b.y) / 2);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 60, a.y - 90, { steps: 6 });
+  // Keep the preview open beyond the autosave interval.
+  await page.waitForTimeout(700);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(fixture.writes).toHaveLength(1);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByRole("alert").filter({ hasText: "Check the shape" })).toBeVisible();
+  await page.waitForTimeout(700);
+  expect(fixture.writes).toHaveLength(1);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".drawingError")).toHaveCount(0);
+  await expect.poll(() => fixture.writes.length).toBe(2);
+  expect(fixture.writes[1].elements[0].props.a.x).toBeCloseTo(original[0].props.a.x + 0.1);
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => fixture.writes.length).toBe(3);
+  expect(fixture.writes[2].elements).toEqual(original);
+  expect(fixture.unexpectedWrites).toEqual([]);
+});

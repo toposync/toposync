@@ -69,8 +69,9 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
         setStatus(performance.now() >= hintAt ? (item ? "pending" : "noNotice") : "");
       } catch (error) {
         if (controller.signal.aborted) return;
-        setStatus(activityError(error));
-        if (activityError(error) !== "failed") { stopped = true; return; }
+        const reason = activityError(error);
+        setStatus(reason);
+        if (reason !== "failed" && reason !== "storageUnavailable") { stopped = true; return; }
         failures++;
       } finally { loading = false; }
       if (suspended()) return;

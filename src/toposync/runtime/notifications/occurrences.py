@@ -126,6 +126,16 @@ class OccurrenceChange:
     changed: bool
     requested_delivery: str | None = None
     invalidated_notifications: tuple[str, ...] = ()
+    sample_admitted: bool = False
+
+
+class OccurrenceExpirationFailed(RuntimeError):
+    """Each successful erase has already committed and needs invalidation."""
+
+    def __init__(self, changes: list[OccurrenceChange], errors: list[Exception]):
+        super().__init__("Occurrence expiration incomplete")
+        self.changes = changes
+        self.errors = errors
 
 
 class OccurrenceConflict(ValueError):
@@ -185,6 +195,7 @@ class OccurrenceStore:
     maximum_participants = 128
     maximum_evidence = 2048
     maximum_members = 512
+    maximum_messages = 4096
     maximum_enrichments = 128
 
     def __init__(self, notifications: NotificationStore) -> None:
@@ -214,16 +225,30 @@ class OccurrenceStore:
         return json.loads(row["document_json"]) if row else None
 
     @staticmethod
-    def _remember(connection, identifier: str, message: BaseModel) -> bool:
+    def _new_receipt(connection, identifier: str, message: BaseModel) -> tuple[str, str] | None:
         key = _digest([identifier, message.message_id])
         digest = _digest(message.model_dump(mode="json", exclude={"replay", "title", "camera_name", "source_name", "recording_references"}))
         previous = connection.execute("SELECT digest FROM occurrence_message WHERE id = ?", (key,)).fetchone()
         if previous:
             if previous["digest"] != digest:
                 raise OccurrenceConflict("occurrence_message_changed")
-            return False
-        if connection.execute("SELECT count(*) FROM occurrence_message WHERE occurrence_id = ?", (identifier,)).fetchone()[0] >= 4096:
-            raise OccurrenceConflict("occurrence_message_capacity")
+            return None
+        return key, digest
+
+    @staticmethod
+    def _message_count(connection, identifier: str) -> int:
+        return connection.execute("SELECT count(*) FROM occurrence_message WHERE occurrence_id = ?",
+                                  (identifier,)).fetchone()[0]
+
+    def _remember(self, connection, identifier: str, receipt: tuple[str, str], *, structural: bool = False) -> bool:
+        # Every member can join once and close once. Ordinary messages cannot use this reserve.
+        count = self._message_count(connection, identifier)
+        if count >= self.maximum_messages:
+            if not structural:
+                return False
+            if count >= self.maximum_messages + 2 * self.maximum_members:
+                raise OccurrenceConflict("occurrence_message_capacity")
+        key, digest = receipt
         connection.execute("INSERT INTO occurrence_message VALUES (?, ?, ?)", (key, identifier, digest))
         return True
 
@@ -239,6 +264,45 @@ class OccurrenceStore:
               document["expires_at"], document["revision"], document["status"]))
         connection.execute("INSERT INTO occurrence_revision VALUES (?, ?, ?, ?, ?)",
             (document["id"], document["revision"], kind, now, evidence_id))
+
+    @staticmethod
+    def _validated_sample(previous: dict | None, contribution: Contribution) -> dict:
+        sample = {key: getattr(contribution, key) for key in (
+            "participant_id", "camera_id", "source_id", "observed_at", "started_at", "clock_domain",
+            "capture_instance", "capture_generation", "frame_sequence", "position",
+            "coordinate_reference", "mapping_revision", "position_error_metres", "association_reason", "gap")}
+        sample = json.loads(_json(sample))
+        if contribution.recording_references:
+            sample["recording_references"] = [reference.model_dump(mode="json")
+                                              for reference in contribution.recording_references]
+        sample.update({key: getattr(contribution, key) for key in ("camera_name", "source_name")
+                       if getattr(contribution, key) is not None})
+        if previous is not None:
+            # Repeated captures keep their first labels and external recording locators.
+            if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name", "recording_references"}):
+                raise OccurrenceConflict("occurrence_evidence_changed")
+            return previous
+        return sample
+
+    @staticmethod
+    def _update_timing(document: dict, contribution: Contribution, *, admitted_sample: bool) -> None:
+        document["coverage"]["gaps"] |= contribution.gap
+        if (admitted_sample and not contribution.replay
+                and contribution.clock_domain == document["clock_domain"]
+                and contribution.observed_at > document["last_observed_at"]):
+            document["observation_state"] = "observing"
+        if document["clock_domain"] != contribution.clock_domain:
+            document["duration_status"] = "incomparable_clocks"
+        if document["duration_status"] != "incomparable_clocks":
+            start = contribution.started_at if contribution.started_at is not None else contribution.observed_at
+            # A late consumer cannot recover an unobserved interval from later producer updates.
+            start = max(document.get("admitted_at", 0), start)
+            document["started_at"] = min(document["started_at"], start)
+            document["last_observed_at"] = max(document["last_observed_at"], contribution.observed_at)
+            document["duration_seconds"] = (document["last_observed_at"] - document["started_at"]
+                if document["duration_status"] == "observed" else None)
+        else:
+            document["duration_seconds"] = None
 
     def record(self, contribution: Contribution, *, retention_seconds: float,
                request_notice: bool = False, show_in_app: bool = False, notice_priority: str = "medium", now: float | None = None,
@@ -263,7 +327,8 @@ class OccurrenceStore:
                 # Complete an existing episode using the scope recorded at OPEN, including its original replay hash.
                 contribution = contribution.model_copy(update={
                     "scope": contribution.scope.model_copy(update={"place_fingerprint": None})})
-            if not self._remember(connection, identifier, contribution):
+            receipt = self._new_receipt(connection, identifier, contribution)
+            if receipt is None:
                 return OccurrenceChange(document, False)
             if document is None:
                 if contribution.lifecycle != "OPEN" and not admitted:
@@ -303,7 +368,6 @@ class OccurrenceStore:
                 raise OccurrenceConflict("occurrence_member_changed")
             if document["status"] == "CLOSE" or (member and member["closed"]):
                 return OccurrenceChange(document, False)
-            document["title"] = contribution.title
             if member is None and contribution.lifecycle == "CLOSE":
                 raise OccurrenceConflict("occurrence_member_missing")
             if contribution.participant_id not in document["participants"]:
@@ -315,50 +379,33 @@ class OccurrenceStore:
                 raise OccurrenceConflict("occurrence_participant_category_changed")
             if member is None and len(document["members"]) >= self.maximum_members:
                 raise OccurrenceConflict("occurrence_member_capacity")
-            sample = {key: getattr(contribution, key) for key in (
-                "participant_id", "camera_id", "source_id", "observed_at", "started_at", "clock_domain",
-                "capture_instance", "capture_generation", "frame_sequence", "position",
-                "coordinate_reference", "mapping_revision", "position_error_metres", "association_reason", "gap")}
-            sample = json.loads(_json(sample))
-            if contribution.recording_references:
-                sample["recording_references"] = [reference.model_dump(mode="json")
-                                                  for reference in contribution.recording_references]
-            sample.update({key: getattr(contribution, key) for key in ("camera_name", "source_name")
-                           if getattr(contribution, key) is not None})
             previous = document["evidence"].get(contribution.evidence_id)
-            if previous is not None:
-                # Repeated captures keep their first labels and external recording locators.
-                if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name", "recording_references"}):
-                    raise OccurrenceConflict("occurrence_evidence_changed")
-                sample = previous
-            if previous is None and len(document["evidence"]) >= self.maximum_evidence:
-                raise OccurrenceConflict("occurrence_evidence_capacity")
-            document["evidence"][contribution.evidence_id] = sample
+            sample = self._validated_sample(previous, contribution)
+            structural = member is None or contribution.lifecycle == "CLOSE"
+            remembered = self._remember(connection, identifier, receipt, structural=structural)
+            admitted_sample = previous is None and remembered and len(document["evidence"]) < self.maximum_evidence
+            if admitted_sample:
+                document["evidence"][contribution.evidence_id] = sample
+            elif previous is None or not remembered:
+                coverage = document["coverage"]
+                new_clock_gap = (contribution.clock_domain != document["clock_domain"]
+                                 and document["duration_status"] != "incomparable_clocks")
+                if coverage.get("samples_truncated") and not structural and not new_clock_gap:
+                    return OccurrenceChange(document, False)
+                coverage.update(samples_truncated=True, gaps=True)
+                if document["duration_status"] == "observed":
+                    document["duration_status"] = "partial"
+            document["title"] = contribution.title
             document["members"][contribution.member_id] = {"participant_id": contribution.participant_id,
                 "closed": contribution.lifecycle == "CLOSE"}
-            document["coverage"]["gaps"] |= contribution.gap
-            if (previous is None and not contribution.replay
-                    and contribution.clock_domain == document["clock_domain"]
-                    and contribution.observed_at > document["last_observed_at"]):
-                document["observation_state"] = "observing"
-            if document["clock_domain"] != contribution.clock_domain:
-                document["duration_status"] = "incomparable_clocks"
-            if document["duration_status"] != "incomparable_clocks":
-                start = contribution.started_at if contribution.started_at is not None else contribution.observed_at
-                # A late consumer cannot recover an unobserved interval from later producer updates.
-                start = max(document.get("admitted_at", 0), start)
-                document["started_at"] = min(document["started_at"], start)
-                document["last_observed_at"] = max(document["last_observed_at"], contribution.observed_at)
-                document["duration_seconds"] = (document["last_observed_at"] - document["started_at"]
-                    if document["duration_status"] == "observed" else None)
-            else:
-                document["duration_seconds"] = None
+            self._update_timing(document, contribution, admitted_sample=admitted_sample)
             document["status"] = "UPDATE" if document["revision"] else "OPEN"
             if all(value["closed"] for value in document["members"].values()):
                 document.update(status="CLOSE", ended_at=document["last_observed_at"] if document["duration_status"] != "incomparable_clocks" else None,
                     close_reason=contribution.reason)
-            self._save(connection, document, now=now, kind="ADMIT" if admitted else contribution.lifecycle, evidence_id=contribution.evidence_id)
-            return OccurrenceChange(document, True, requested_delivery)
+            self._save(connection, document, now=now, kind="ADMIT" if admitted else contribution.lifecycle,
+                       evidence_id=contribution.evidence_id if previous is not None or admitted_sample else None)
+            return OccurrenceChange(document, True, requested_delivery, sample_admitted=admitted_sample)
 
     def interrupt(self, objective_id: str, kind: str, scope: Scope, *, now: float | None = None) -> list[str]:
         now = TypeAdapter(Timestamp).validate_python(time.time() if now is None else now)
@@ -377,7 +424,7 @@ class OccurrenceStore:
                         continue
                     document["observation_state"] = "interrupted"
                     document["coverage"]["gaps"] = True
-                    if document["duration_status"] == "observed":
+                    if document["duration_status"] in {"observed", "partial"}:
                         document["duration_status"] = "interrupted"
                     document["duration_seconds"] = None
                     self._save(connection, document, now=now, kind="interrupted")
@@ -424,14 +471,16 @@ class OccurrenceStore:
                     "camera_id", "source_id", "capture_instance", "capture_generation", "frame_sequence",
                     "coordinate_reference", "mapping_revision")):
                     return False
-            return len(document["enrichments"]) < self.maximum_enrichments
+            return (len(document["enrichments"]) < self.maximum_enrichments
+                    and self._message_count(self.notifications._conn, reference.occurrence_id) < self.maximum_messages)
 
     def enrich(self, enrichment: Enrichment, *, now: float | None = None) -> OccurrenceChange:
         enrichment = Enrichment.model_validate(enrichment)
         now = TypeAdapter(Timestamp).validate_python(time.time() if now is None else now)
         with self._transaction() as connection:
             document = self._enrichment_document(connection, enrichment, now)
-            if not self._remember(connection, document["id"], enrichment):
+            receipt = self._new_receipt(connection, document["id"], enrichment)
+            if receipt is None or not self._remember(connection, document["id"], receipt):
                 return OccurrenceChange(document, False)
             if len(document["enrichments"]) >= self.maximum_enrichments:
                 raise OccurrenceConflict("occurrence_enrichment_capacity")
@@ -627,11 +676,16 @@ class OccurrenceStore:
                 WHERE expires_at <= ? AND status NOT IN ('deleted', 'expired')
                 ORDER BY expires_at LIMIT ?""", (now, max(1, min(limit, 250)))).fetchall()
         expired = []
+        errors = []
         for row in rows:
             try:
                 expired.append(self.erase(row["id"], expected_revision=row["revision"], reason="expired", now=now))
             except OccurrenceConflict:
                 continue  # A concurrent revision is considered by the next bounded sweep.
+            except Exception as error:
+                errors.append(error)
+        if errors:
+            raise OccurrenceExpirationFailed(expired, errors) from errors[0]
         return expired
 
     def recover(self, *, now: float | None = None) -> int:

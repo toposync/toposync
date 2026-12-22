@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
@@ -74,9 +75,12 @@ def analyze_pipeline_flow(
 
     def heavy_signature(node: CompiledNode) -> str:
         cfg = dict(node.normalized_config)
-        if node.operator_id == "vision.detect":
-            for key in ("categories", "category", "classes", "labels"):
-                cfg.pop(key, None)
+        registered = registry.get(node.operator_id)
+        if registered is not None and registered.effective_output is not None:
+            selection = registered.effective_output(deepcopy(cfg))
+            for key, value in selection.items():
+                if key in cfg and cfg[key] == value:
+                    del cfg[key]
         payload = {"operator_id": node.operator_id, "config": cfg}
         return json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
 
@@ -125,7 +129,7 @@ def analyze_pipeline_flow(
                 node_id=representative.node_id,
                 operator_id=representative.operator_id,
                 message="This graph runs the same heavy AI step more than once for the same immediate input.",
-                suggestion="Run the detector/model once with combined categories and route downstream branches after it.",
+                suggestion="Run the computation once with combined outputs and route downstream branches after it.",
                 details={
                     "duplicate_node_ids": sorted(node.node_id for node in ordered),
                     "signature": signature,
@@ -166,7 +170,7 @@ def analyze_pipeline_flow(
         if (
             target_defn is not None
             and target.operator_id != "core.sink"
-            and target_defn.state_kind == "external_side_effect"
+            and target.has_external_effect
             and target_defn.pressure_behavior == "block"
             and edge.channel_drop_policy != DropPolicy.BLOCK
             and requires_blocking_delivery(edge)

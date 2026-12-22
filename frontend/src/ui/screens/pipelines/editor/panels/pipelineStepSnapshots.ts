@@ -138,7 +138,12 @@ export function buildPipelineStepReferenceRequest(
   operatorsById: Record<string, PipelineOperatorDefinition>, processingServerId: string,
 ): PipelineStepPreviewResolution | { enabled: false; reason: { code: "remote_execution" } } {
   if (processingServerId !== "local") return { enabled: false, reason: { code: "remote_execution" } };
-  const result = buildPipelineStepPreviewRequest(steps, currentIndex, pipelineName, nodeId, operatorsById);
+  return referenceFromPreview(buildPipelineStepPreviewRequest(steps, currentIndex, pipelineName, nodeId, operatorsById), processingServerId);
+}
+
+export function referenceFromPreview(result: PipelineStepPreviewResolution, processingServerId: string):
+  PipelineStepPreviewResolution | { enabled: false; reason: { code: "remote_execution" } } {
+  if (processingServerId !== "local") return { enabled: false, reason: { code: "remote_execution" } };
   if (!result.enabled) return result;
   return { enabled: true, request: {
     pipeline: { ...result.request.pipeline, processing_server_id: processingServerId },

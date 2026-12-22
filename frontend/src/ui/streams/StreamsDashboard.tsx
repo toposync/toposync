@@ -31,7 +31,7 @@ import {
   type StreamingTransmissionUrlOutput,
   type StreamingTransmissionUrlsResponse,
 } from "../../util/api";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync, resolveToposyncUrl, resolveToposyncWebSocketUrl } from "@toposync/plugin-api";
 import { i18n } from "../../util/i18n";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
@@ -689,7 +689,7 @@ function selectOutputByProtocol(
     const outputKey = `${output.output_id}:${output.url}`;
     if (seen.has(outputKey)) continue;
     seen.add(outputKey);
-    const url = String(output.url || "").trim();
+    const url = resolveToposyncUrl(String(output.url || "").trim());
     if (!url) continue;
     const outputId = String(output.output_id || "").trim();
     const mediaAuthType = output.media_auth_type ?? "none";
@@ -803,13 +803,6 @@ function canUseMse(): boolean {
   return typeof MediaSource !== "undefined";
 }
 
-function normalizeWebSocketUrl(rawUrl: string): string {
-  const parsed = new URL(rawUrl, window.location.href);
-  if (parsed.protocol === "http:") parsed.protocol = "ws:";
-  else if (parsed.protocol === "https:") parsed.protocol = "wss:";
-  return parsed.toString();
-}
-
 function mimeFromMseControlMessage(raw: string): string | null {
   const text = String(raw || "").trim();
   if (!text) return null;
@@ -891,7 +884,7 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, signal?: Ab
   try {
     if (signal?.aborted) abortController.abort();
     else signal?.addEventListener("abort", handleAbort, { once: true });
-    return await fetch(url, { ...init, signal: abortController.signal });
+    return await fetchToposync(url, { ...init, signal: abortController.signal });
   } finally {
     signal?.removeEventListener("abort", handleAbort);
     window.clearTimeout(timeoutId);
@@ -1916,7 +1909,7 @@ export function StreamTilePlayer({
       controller?.abort();
       controller = new AbortController();
       try {
-        const response = await fetch(withCacheBust(stillUrl), {
+        const response = await fetchToposync(withCacheBust(stillUrl), {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -2325,7 +2318,7 @@ export function StreamTilePlayer({
       const sessionUrl = whepSessionUrl;
       whepSessionUrl = null;
       if (sessionUrl) {
-        void fetch(sessionUrl, {
+        void fetchToposync(sessionUrl, {
           method: "DELETE",
           mode: "cors",
           headers: webrtcAuthHeader ? { authorization: webrtcAuthHeader } : undefined,
@@ -2442,7 +2435,7 @@ export function StreamTilePlayer({
       if (!mseUrl) throw new Error("MSE URL is not available.");
       if (!canUseMse()) throw new Error("MediaSource is not available in this browser.");
       setTransport("mse");
-      const wsUrl = normalizeWebSocketUrl(mseUrl);
+      const wsUrl = resolveToposyncWebSocketUrl(mseUrl);
       recordWebPlaybackEvent("mse_start", {
         severity: "info",
         data: withTransportTelemetry({ url: wsUrl, output_id: mseOutputId ?? hlsOutputId ?? outputId }),
@@ -3059,7 +3052,7 @@ export function StreamTilePlayer({
       const frameOutput = urls?.outputs.find(output => output.protocol === "jsmpeg"
         && output.output_id === (jsmpegOutputId ?? hlsOutputId ?? outputId));
       setTransport("jsmpeg");
-      const wsUrl = normalizeWebSocketUrl(jsmpegUrl);
+      const wsUrl = resolveToposyncWebSocketUrl(jsmpegUrl);
       recordWebPlaybackEvent("jsmpeg_start", {
         severity: "info",
         data: withTransportTelemetry({ url: wsUrl, output_id: jsmpegOutputId ?? hlsOutputId ?? outputId }),

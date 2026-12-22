@@ -1,4 +1,4 @@
-import { requestForm, requestJson, requestVoid, resolveToposyncUrl } from "@toposync/plugin-api";
+import { parseHttpError, requestForm, requestJson, requestVoid, fetchToposync } from "@toposync/plugin-api";
 
 import type {
   CameraCalibratedView,
@@ -25,20 +25,6 @@ import type {
 } from "../types";
 import { readRecord } from "../parsing";
 
-async function readErrorDetail(response: Response, fallback: string): Promise<string> {
-  const text = await response.text().catch(() => "");
-  if (!text) return fallback;
-  try {
-    const parsed = JSON.parse(text) as { detail?: unknown };
-    const detail = parsed?.detail;
-    if (typeof detail === "string" && detail.trim()) return detail.trim();
-    if (Array.isArray(detail) && detail.length) return detail.map((item) => String(item)).join(" ");
-  } catch {
-    // Non-JSON error bodies are already useful enough to show directly.
-  }
-  return text;
-}
-
 const CAMERA_SNAPSHOT_FRESHNESS_UNVERIFIABLE = "camera_snapshot_freshness_unverifiable";
 
 class CameraSnapshotFreshnessUnverifiableError extends Error {
@@ -63,9 +49,9 @@ export function isCameraSnapshotFreshnessUnverifiableError(
 }
 
 async function requestImageResponse(input: string, init: RequestInit | undefined, fallback: string): Promise<Response> {
-  const response = await fetch(resolveToposyncUrl(input), init);
+  const response = await fetchToposync(input, init);
   if (!response.ok) {
-    const detail = await readErrorDetail(response, fallback);
+    const detail = await parseHttpError(response, fallback);
     if (response.headers.get("X-Toposync-Snapshot-Freshness")?.toLowerCase() === "unverifiable") {
       throw new CameraSnapshotFreshnessUnverifiableError(detail);
     }
@@ -519,7 +505,7 @@ async function requestPanorama<T>(path: string, init?: RequestInit, timeoutMilli
   if (init?.signal?.aborted) controller.abort();
   const timeout = timeoutMilliseconds ? setTimeout(abort, timeoutMilliseconds) : undefined;
   try {
-    const response = await fetch(resolveToposyncUrl(path), { ...init, signal: controller.signal });
+    const response = await fetchToposync(path, { ...init, signal: controller.signal });
     if (!response.ok) {
       const payload = await response.json().catch(() => null) as { detail?: { code?: string; message?: string } | string } | null;
       const detail = payload?.detail;

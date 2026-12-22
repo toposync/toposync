@@ -10,7 +10,7 @@ export function readBoundaryVertices(value: unknown): PlanePoint[] {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return [];
     const previous = vertices[vertices.length - 1];
     if (!previous || distanceBetweenPoints(previous, point) > 1e-6) {
-      vertices.push({ x: point.x, z: point.z });
+      vertices.push({ ...point });
     }
   }
   return vertices;

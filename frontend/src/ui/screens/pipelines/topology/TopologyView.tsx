@@ -21,15 +21,16 @@ import { getProcessingServerStatus } from "../../../../util/api";
 import { i18n } from "../../../../util/i18n";
 import { isRecord, buildGraphFromInteractiveSteps, buildInteractiveStepsFromGraph, createInteractiveStep, prettyOperatorDescription, prettyOperatorName } from "../utils";
 import { PIPELINE_OPERATOR_RECIPES } from "../constants";
-import { readTaskCatalog, readPalmModels, PalmModelControls, installPoseArtifact, type VisionModelCatalogItem } from "../editor/panels/VisionPanels";
+import { readTaskCatalog, readPalmModels, PalmModelControls, installPoseArtifact, type VisionModelCatalogItem } from "../editor/panels/VisionModelCatalog";
 import { selectHumanMotionModels } from "../editor/panels/visionCatalogSelection";
-import type { SelectOption, TelemetryFieldInspectorRequest } from "../types";
+import type { TelemetryFieldInspectorRequest } from "../types";
 import { useCameraContexts } from "../editor/useCameraContexts";
 import {
   addTopologyGraphNodeContextual,
   connectTopologyGraphEdge,
   deleteTopologyGraphEdge,
   deleteTopologyGraphNode,
+  insertAfterPanelStep,
   insertTopologyGraphNodeOnEdge,
   updateTopologyGraphEdgePolicy,
   updateTopologyGraphNodeConfig,
@@ -195,22 +196,6 @@ export function TopologyView({
     const sourceNode = built.model.nodes.find((node) => node.data.operatorId === "camera.source");
     return String(sourceNode?.data.config?.camera_id ?? "").trim();
   }, [built]);
-  const cameraSelectOptions = useMemo<SelectOption[]>(() => {
-    const cameras = Array.isArray(camerasIndex.cameras) ? camerasIndex.cameras : [];
-    return cameras
-      .map((camera) => {
-        const name = String(camera.name || "").trim();
-        const id = String(camera.id || "").trim();
-        return { value: id, label: name ? `${name} (${id})` : id };
-      })
-      .filter((option) => option.value.length > 0)
-      .sort((a, b) => a.label.localeCompare(b.label));
-  }, [camerasIndex]);
-  const cameraSelectOptionById = useMemo(() => {
-    const map = new Map<string, SelectOption>();
-    for (const option of cameraSelectOptions) map.set(option.value, option);
-    return map;
-  }, [cameraSelectOptions]);
   const { activeCameraContexts, activeCameraContextsError, cameraAreaOptions } = useCameraContexts(interactiveCameraId);
   const canEdit = Boolean(editable && built.ok && onChangeGraph);
   const presetContext = useMemo(() => ({ graph, processingServerId, editable: canEdit }),
@@ -654,7 +639,7 @@ export function TopologyView({
   );
 
   const handleUpdateNodeConfig = useCallback(
-    (nodeId: string, config: Record<string, unknown>) => {
+    (nodeId: string, config: Parameters<typeof updateTopologyGraphNodeConfig>[2]) => {
       if (!canEdit) return;
       commitGraphResult(updateTopologyGraphNodeConfig(latestGraphRef.current, nodeId, config));
     },
@@ -980,14 +965,15 @@ export function TopologyView({
         operatorsById={operatorsById}
         interactiveCameraId={interactiveCameraId}
         camerasIndex={camerasIndex}
-        cameraSelectOptions={cameraSelectOptions}
-        cameraSelectOptionById={cameraSelectOptionById}
         activeCameraContexts={activeCameraContexts}
         activeCameraContextsError={activeCameraContextsError}
         cameraAreaOptions={cameraAreaOptions}
         operatorPanels={operatorPanels}
         onOpenTelemetryField={onOpenTelemetryField}
         onUpdateNodeConfig={handleUpdateNodeConfig}
+        onInsertStepAfter={(uid, id, initial = {}) => {
+          if (canEdit) commitGraphResult(insertAfterPanelStep(latestGraphRef.current, uid, id, initial, operatorsById));
+        }}
         onConnect={handleInspectorConnect}
         onUpdateEdgePolicy={handleUpdateEdgePolicy}
         onDeleteNode={(nodeId) => deleteNodeIds([nodeId])}

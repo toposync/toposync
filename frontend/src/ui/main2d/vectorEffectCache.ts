@@ -1,3 +1,4 @@
+import { fetchToposync } from "@toposync/plugin-api";
 import { fileExists } from "./renderFileExists";
 import { createAbortError, throwIfAborted, InflightRenders } from "./inflight";
 import {
@@ -451,7 +452,7 @@ async function uploadBlob(dir: string, filename: string, blob: Blob, signal?: Ab
   form.append("dir", dir);
   form.append("filename", filename);
   form.append("file", blob, filename);
-  const response = await fetch("/api/files/upload", { method: "POST", body: form, signal });
+  const response = await fetchToposync("/api/files/upload", { method: "POST", body: form, signal });
   if (!response.ok) throw new Error(`Failed to upload ${filename}: ${response.status}`);
   throwIfAborted(signal);
   const data = (await response.json()) as UploadFileResponse;
@@ -460,7 +461,7 @@ async function uploadBlob(dir: string, filename: string, blob: Blob, signal?: Ab
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T | null> {
   throwIfAborted(signal);
-  const response = await fetch(url, { signal });
+  const response = await fetchToposync(url, { signal });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
   throwIfAborted(signal);

@@ -43,7 +43,7 @@ export function CameraPipelinePresetModal({
   activeSourceId,
   mappedCompositions: compositions,
   onMapping,
-  suggestedName, suggestedId,
+  suggestedName, suggestedId, ptzPresets,
   processingServers,
   i18n,
   onClose,
@@ -61,6 +61,7 @@ export function CameraPipelinePresetModal({
   onMapping?: () => void;
   suggestedName?: string;
   suggestedId?: string;
+  ptzPresets?: CameraPipelinePreset[];
 }): React.ReactElement | null {
   const { t, locale } = i18n.useI18n();
   const formId = React.useId();
@@ -109,6 +110,17 @@ export function CameraPipelinePresetModal({
     setError(null);
   }, [activeSourceId, camera.id, open, preset]);
 
+  const ptzReason = !Array.isArray(ptzPresets) ? "catalog"
+    : !ptzPresets.length ? "operator"
+    : !preset || !ptzPresets.includes(preset) ? "recipe"
+    : selectedSource?.id !== sourceId || selectedSource.origin?.has_ptz !== true ? "source"
+    : !mappedCompositions.some(space => space.id === compositionId) ? "mapping" : null;
+  const requestFocus = !ptzReason && enablePtzAttention;
+  useEffect(() => {
+    setEnablePtzAttention(false);
+    setNativeTrackingDisabledConfirmed(false);
+  }, [ptzReason, compositionId, sourceId]);
+
   function updateSource(nextSourceId: string): void {
     setSourceId(nextSourceId);
     setCompositionId(mappedForSource(compositions, nextSourceId)[0]?.id ?? "");
@@ -151,8 +163,8 @@ export function CameraPipelinePresetModal({
           presetConfirmsStop(preset) ? Math.max(0, Number(minStationarySeconds) || 0) : undefined,
         orientation_reference: preset === "person_stopped" ? orientationReference.trim() : undefined,
         notification_priority: notificationPriority,
-        enable_ptz_attention: enablePtzAttention,
-        ptz_attention_native_tracking_disabled_confirmed: nativeTrackingDisabledConfirmed,
+        enable_ptz_attention: requestFocus,
+        ptz_attention_native_tracking_disabled_confirmed: requestFocus && nativeTrackingDisabledConfirmed,
       }, undefined, suggestedId);
       onCreated(response.pipeline_name, sourceId);
       onClose();
@@ -170,12 +182,9 @@ export function CameraPipelinePresetModal({
   const title = recipeTitle(preset, locale) || t(`ext.cameras.pipeline_preset.${preset}.title`);
   const noSource = !videoSources.some(item => item.id === sourceId);
   const noMapping = isMappingPreset && !mappedCompositions.some(space => space.id === compositionId);
-  // Only lifecycle events can request physical focus from the processing graph.
-  const canOfferPtzAttention = selectedSource?.origin?.has_ptz === true &&
-    (presetSupportsArea(preset) || preset === "presence_area" || preset === "people_quiet");
   const createBlockedReasons: string[] = [];
   if (onvifPending) createBlockedReasons.push(t("ext.cameras.onvif.qualify"));
-  if (enablePtzAttention && !nativeTrackingDisabledConfirmed) {
+  if (requestFocus && !nativeTrackingDisabledConfirmed) {
     createBlockedReasons.push(
       t(
         "ext.cameras.pipeline_preset.blocked.ptz_confirmation",
@@ -247,7 +256,10 @@ export function CameraPipelinePresetModal({
           </div>
         </div>
 
-        {canOfferPtzAttention ? (
+        {ptzReason && isMappingPreset && !noMapping && (
+          <div className="settingsDescription" role="status">{t(`ext.cameras.pipeline_preset.ptz.${ptzReason}`)}</div>
+        )}
+        {!ptzReason ? (
           <div className="field">
             <label className="chipButton" style={{ justifyContent: "flex-start" }}>
               <input

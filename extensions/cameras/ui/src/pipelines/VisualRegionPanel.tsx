@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { resolveToposyncUrl, type ToposyncHost, type ImageMaskEditorProps } from "@toposync/plugin-api";
+import { fetchToposync, resolveToposyncUrl, type ToposyncHost, type ImageMaskEditorProps } from "@toposync/plugin-api";
 import { SubModal } from "../ui/SubModal";
 
 type Choice = { camera_id: string; camera_name: string; source_id: string; source_name: string; kind: string; reason: string | null };
@@ -7,7 +7,7 @@ type Reference = { framing_available: boolean; id: string; revision: number; ima
 type Preview = { image: string; classification: string; reason: string; visibility?: { state: string }; detection_available: boolean; frame_age_seconds?: number; capture_evidence?: { published_at: number }; observations?: { classification: string }[] };
 
 async function request<T>(path: string, signal: AbortSignal, body?: unknown): Promise<T> {
-  const response = await fetch(resolveToposyncUrl(path), { signal, method: body ? "POST" : "GET", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+  const response = await fetchToposync(path, { signal, method: body ? "POST" : "GET", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const result = await response.json();
   if (!response.ok) throw new Error(result?.detail?.message || result?.detail?.code || `HTTP ${response.status}`);
   return result;

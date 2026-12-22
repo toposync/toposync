@@ -26,12 +26,6 @@ export function createBoundaryElementType(i18n: HostI18n): ElementType {
     hitTest2D({ element, world, viewport }) {
       return distanceToPath(world, readBoundaryVertices(element.props.vertices)) <= 10 / Math.max(1, viewport.scale);
     },
-    translate2D({ element, delta }) {
-      return {
-        position: { x: element.position.x + delta.x, z: element.position.z + delta.z },
-        props: { vertices: readBoundaryVertices(element.props.vertices).map(p => ({ x: p.x + delta.x, z: p.z + delta.z })) },
-      };
-    },
     renderEditorModal: args => <BoundaryEditor {...args} i18n={i18n} />,
   };
 }

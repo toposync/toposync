@@ -243,7 +243,7 @@ test("global stream invalidation cancels stale reads and coalesces resync withou
   let stream, timerId = 0, abortedLists = 0, clearedPixels = 0, revision = 0;
   let state = { byId: { private: {} }, visibleIds: ["private"] }, selected = "private", history = {};
   const app = {
-    backendAvailable: true, console: { warn() {} }, Event,
+    backendAvailable: true, firstSpacePending: false, console: { warn() {} }, Event,
     EventSource: class { constructor() { stream = this; } close() { this.closed = true; } },
     window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
       dispatchEvent(event) { dispatched.push(event.type); listeners.get(event.type)?.(event); return !event.defaultPrevented; } },

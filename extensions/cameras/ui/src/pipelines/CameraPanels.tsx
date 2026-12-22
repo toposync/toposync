@@ -1,61 +1,18 @@
 import React from "react";
-import Select, { type MultiValue, type SingleValue } from "react-select";
-import type { StylesConfig } from "react-select";
+import Select, { type MultiValue, type SingleValue, type StylesConfig } from "react-select";
+import type { PipelineCamera } from "@toposync/plugin-api";
+import { getCameraOnvifEvents, type CameraOnvifEventDescriptor, type CameraOnvifEventsResponse } from "./onvifEvents";
+import { useManualPanel, usePanelCameras } from "../../../../../frontend/packages/pipeline-ui/ManualPanel";
+import { humanizeIdentifier, textConfigValue } from "../../../../../frontend/packages/pipeline-ui/format";
+import { pipelinesReactSelectStyles, type SelectOption } from "../../../../../frontend/packages/pipeline-ui/select";
+import { PipelinesNumberInput } from "../../../../../frontend/packages/pipeline-ui/PipelinesNumberInput";
 
-import type {
-  CameraContextsResponse,
-  CameraOnvifEventDescriptor,
-  CameraOnvifEventsResponse,
-  CamerasIndexResponse,
-  CameraSourceSummary,
-  PipelineOperatorDefinition,
-} from "../../../../../util/api";
-import { getCameraOnvifEvents } from "../../../../../util/api";
-import { i18n } from "../../../../../util/i18n";
-
-import { buildArtifactSuggestions, pipelinesReactSelectStyles } from "../../constants";
-import type { CameraAreaOption, InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } from "../../types";
-import { humanizeIdentifier, prettyOperatorName, textConfigValue } from "../../utils";
-import { PipelinesNumberInput } from "../PipelinesNumberInput";
-import {
-  CropRectangleDrawModal,
-  MotionMaskDrawModal,
-  PerspectiveCropDrawModal,
-  PrivacyRegionDrawModal,
-  type SnapshotSource,
-} from "./ImageDrawModals";
-import { FilterExpressionEditor } from "./FilterExpressionEditor";
-import { buildFilterExpressionUpstreamContext } from "./filterExpressionContext";
-import { buildPipelineStepPreviewRequest, resolveBoundCropCameraSource } from "./pipelineStepSnapshots";
-
-type UpdateConfig = (updater: (config: Record<string, unknown>) => Record<string, unknown>) => void;
+type CameraAreaOption = ReturnType<typeof useManualPanel>["editors"]["areas"][number];
+type CameraSourceSummary = NonNullable<PipelineCamera["sources"]>[number];
 
 type ImageDrawUnavailableReason =
   | { code: "invalid_graph"; detail?: string }
-  | { code: "no_camera_source" | "no_camera_selected" | "no_pipeline_name" }
-  | { code: "blocked"; operatorId?: string };
-
-type ImageDrawEligibility =
-  | { enabled: true; snapshotSource: SnapshotSource }
-  | {
-      enabled: false;
-      snapshotSource: SnapshotSource | null;
-      reason: ImageDrawUnavailableReason;
-    };
-
-function resolveImageDrawEligibility(
-  steps: InteractiveStep[],
-  currentIndex: number,
-  pipelineName: string | null,
-  nodeId: string,
-  operatorsById: Record<string, PipelineOperatorDefinition>,
-): ImageDrawEligibility {
-  const built = buildPipelineStepPreviewRequest(steps, currentIndex, pipelineName, nodeId, operatorsById);
-  if (!built.enabled) {
-    return { enabled: false, snapshotSource: null, reason: built.reason };
-  }
-  return { enabled: true, snapshotSource: { kind: "pipeline_step", request: built.request } };
-}
+  | { code: "no_camera_source" | "no_camera_selected" | "no_pipeline_name" };
 
 function imageDrawUnavailableMessage(
   t: (key: string, vars?: Record<string, unknown>) => string,
@@ -65,27 +22,12 @@ function imageDrawUnavailableMessage(
   if (reason.code === "no_camera_selected") return t("core.ui.pipelines.panels.image_draw.unavailable.no_camera");
   if (reason.code === "no_pipeline_name") return t("core.ui.pipelines.panels.image_draw.unavailable.no_pipeline");
   if (reason.code === "invalid_graph") return String(reason.detail || t("core.ui.pipelines.panels.image_draw.unavailable.no_pipeline"));
-  if (reason.code === "blocked") {
-    return t("core.ui.pipelines.panels.image_draw.unavailable.blocked", { operator: prettyOperatorName(reason.operatorId ?? "") });
-  }
   return t("core.ui.pipelines.panels.image_draw.unavailable.no_pipeline");
 }
 
-type CameraSourceProps = {
-  config: Record<string, unknown>;
-  camerasIndex: CamerasIndexResponse;
-  cameraSelectOptions: SelectOption[];
-  cameraSelectOptionById: Map<string, SelectOption>;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function CameraSourceConfigCard({
-  config,
-  camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
-  onUpdateConfig,
-}: CameraSourceProps): React.ReactElement {
+export function CameraSourceConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced } = useManualPanel();
+  const { camerasIndex, cameraSelectOptions, cameraSelectOptionById } = usePanelCameras();
   const { t } = i18n.useI18n();
   const cameraIdInConfig = String((config as any).camera_id ?? "").trim();
   const sourceIdInConfig = String((config as any).source_id ?? "").trim();
@@ -192,15 +134,6 @@ export function CameraSourceConfigCard({
   );
 }
 
-type OnvifOperatorCameraProps = {
-  config: Record<string, unknown>;
-  camerasIndex: CamerasIndexResponse;
-  cameraSelectOptions: SelectOption[];
-  cameraSelectOptionById: Map<string, SelectOption>;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
-
 type OnvifEventOption = SelectOption & {
   descriptor: CameraOnvifEventDescriptor;
 };
@@ -303,14 +236,9 @@ function selectedCameraOptionForConfig(
   return cameraSelectOptionById.get(cameraId) ?? { value: cameraId, label: cameraId };
 }
 
-export function OnvifStateGateConfigCard({
-  config,
-  camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
-  showAdvanced,
-  onUpdateConfig,
-}: OnvifOperatorCameraProps): React.ReactElement {
+export function OnvifStateGateConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced } = useManualPanel();
+  const { camerasIndex, cameraSelectOptions, cameraSelectOptionById } = usePanelCameras();
   const { t } = i18n.useI18n();
   const cameraId = String((config as any).camera_id ?? "").trim();
   const topic = String((config as any).topic ?? "").trim();
@@ -446,14 +374,9 @@ export function OnvifStateGateConfigCard({
   );
 }
 
-export function OnvifEventSourceConfigCard({
-  config,
-  camerasIndex,
-  cameraSelectOptions,
-  cameraSelectOptionById,
-  showAdvanced,
-  onUpdateConfig,
-}: OnvifOperatorCameraProps): React.ReactElement {
+export function OnvifEventSourceConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced } = useManualPanel();
+  const { camerasIndex, cameraSelectOptions, cameraSelectOptionById } = usePanelCameras();
   const { t } = i18n.useI18n();
   const cameraId = String((config as any).camera_id ?? "").trim();
   const pollIntervalMs = Number((config as any).poll_interval_ms ?? 500);
@@ -545,17 +468,8 @@ function cameraSourceLabel(source: CameraSourceSummary): string {
   return [name, role, resolution].filter(Boolean).join(" · ");
 }
 
-type CameraMappingProps = {
-  interactiveCameraId: string;
-  activeCameraContexts: CameraContextsResponse | null;
-  activeCameraContextsError: string | null;
-};
-
-export function CameraMappingConfigCard({
-  interactiveCameraId,
-  activeCameraContexts,
-  activeCameraContextsError,
-}: CameraMappingProps): React.ReactElement {
+export function CameraMappingConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, cameraId: interactiveCameraId = "", editors: { contexts: activeCameraContexts, contextError: activeCameraContextsError, areas: cameraAreaOptions } } = useManualPanel();
   const { t } = i18n.useI18n();
   return (
     <div className="pipelinesOperatorConfigCard">
@@ -593,23 +507,8 @@ export function CameraMappingConfigCard({
   );
 }
 
-type AreaRestrictionProps = {
-  config: Record<string, unknown>;
-  interactiveCameraId: string;
-  activeCameraContexts: CameraContextsResponse | null;
-  activeCameraContextsError: string | null;
-  cameraAreaOptions: CameraAreaOption[];
-  onUpdateConfig: UpdateConfig;
-};
-
-export function AreaRestrictionConfigCard({
-  config,
-  interactiveCameraId,
-  activeCameraContexts,
-  activeCameraContextsError,
-  cameraAreaOptions,
-  onUpdateConfig,
-}: AreaRestrictionProps): React.ReactElement {
+export function AreaRestrictionConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, cameraId: interactiveCameraId = "", editors: { contexts: activeCameraContexts, contextError: activeCameraContextsError, areas: cameraAreaOptions } } = useManualPanel();
   const { t } = i18n.useI18n();
   const selectedAreas = Array.isArray(config.areas) ? config.areas as { id?: string; name: string }[] : [];
   const compositionId = String(config.composition_id || "");
@@ -689,26 +588,13 @@ export function AreaRestrictionConfigCard({
   );
 }
 
-type VelocityProps = {
-  config: Record<string, unknown>;
-  steps: InteractiveStep[];
-  index: number;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function VelocityEstimationConfigCard({
-  config,
-  steps,
-  index,
-  showAdvanced,
-  onUpdateConfig,
-}: VelocityProps): React.ReactElement {
+export function VelocityEstimationConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, upstreamOperators } = useManualPanel();
   const { t } = i18n.useI18n();
   const modeRaw = String((config as any).filter_mode ?? "annotate").trim().toLowerCase() || "annotate";
   const stoppedMpsRaw = Number((config as any).stopped_speed_threshold ?? 0.04);
   const stoppedKmh = Number.isFinite(stoppedMpsRaw) ? stoppedMpsRaw * 3.6 : 0.0;
-  const hasMappingBefore = steps.slice(0, index).some((item) => item.operatorId === "camera.camera_mapping");
+  const hasMappingBefore = upstreamOperators?.includes("camera.camera_mapping");
 
   const modeOptions: Array<{ value: string; label: string; hint: string }> = [
     { value: "annotate", label: t("core.ui.pipelines.panels.velocity.mode.annotate.label"), hint: t("core.ui.pipelines.panels.velocity.mode.annotate.hint") },
@@ -764,19 +650,6 @@ export function VelocityEstimationConfigCard({
   );
 }
 
-type MotionGateProps = {
-  config: Record<string, unknown>;
-  stepUid: string;
-  nodeId: string;
-  pipelineName: string | null;
-  steps: InteractiveStep[];
-  operatorsById: Record<string, PipelineOperatorDefinition>;
-  index: number;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-  onOpenTelemetryField?: (request: TelemetryFieldInspectorRequest) => void;
-};
-
 type MotionMaskMode = "include" | "exclude";
 
 function parseMotionMaskMode(value: unknown): MotionMaskMode {
@@ -790,18 +663,8 @@ function parseMotionMaskStrokes(value: unknown): MotionMaskStroke[] {
   return Array.isArray(value) ? (value as MotionMaskStroke[]) : [];
 }
 
-export function MotionGateConfigCard({
-  config,
-  stepUid,
-  nodeId,
-  pipelineName,
-  steps,
-  operatorsById,
-  index,
-  showAdvanced,
-  onUpdateConfig,
-  onOpenTelemetryField,
-}: MotionGateProps): React.ReactElement {
+export function MotionGateConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, openTelemetry: onOpenTelemetryField, editors: { preview: drawEligibility, MotionMaskDrawModal } } = useManualPanel();
   const { t } = i18n.useI18n();
 
   const thresholdRaw = Number((config as any).threshold ?? 0.01);
@@ -823,10 +686,6 @@ export function MotionGateConfigCard({
 	    : 0.1;
 	  const maskStrokes = parseMotionMaskStrokes((config as any).mask_strokes);
 
-  const drawEligibility = React.useMemo(
-    () => resolveImageDrawEligibility(steps, index, pipelineName, nodeId, operatorsById),
-    [steps, index, pipelineName, nodeId, operatorsById],
-  );
 
   const [isDrawOpen, setIsDrawOpen] = React.useState(false);
 
@@ -844,9 +703,6 @@ export function MotionGateConfigCard({
               title={t("core.ui.pipelines.telemetry.field.open_histogram")}
               onClick={() =>
                 onOpenTelemetryField({
-                  stepUid,
-                  nodeId,
-                  operatorId: "camera.motion_gate",
                   configKey: "threshold",
                   metricId: "motion.score",
                   label: t("core.ui.pipelines.panels.motion_gate.threshold"),
@@ -989,7 +845,6 @@ export function MotionGateConfigCard({
       <MotionMaskDrawModal
         open={isDrawOpen}
         onClose={() => setIsDrawOpen(false)}
-        snapshotSource={drawEligibility.snapshotSource}
         mode={maskMode}
         brushDiameter01={maskBrushDiameter01}
         strokes={maskStrokes}
@@ -1006,20 +861,8 @@ export function MotionGateConfigCard({
   );
 }
 
-type MotionBgSubAdaptiveProps = MotionGateProps;
-
-export function MotionBgSubAdaptiveConfigCard({
-  config,
-  stepUid,
-  nodeId,
-  pipelineName,
-  steps,
-  operatorsById,
-  index,
-  showAdvanced,
-  onUpdateConfig,
-  onOpenTelemetryField,
-}: MotionBgSubAdaptiveProps): React.ReactElement {
+export function MotionBgSubAdaptiveConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, openTelemetry: onOpenTelemetryField, editors: { preview: drawEligibility, MotionMaskDrawModal } } = useManualPanel();
   const { t } = i18n.useI18n();
 
   const thresholdRaw = Number((config as any).threshold ?? 0.01);
@@ -1067,10 +910,6 @@ export function MotionBgSubAdaptiveConfigCard({
     : 0.1;
   const maskStrokes = parseMotionMaskStrokes((config as any).mask_strokes);
 
-  const drawEligibility = React.useMemo(
-    () => resolveImageDrawEligibility(steps, index, pipelineName, nodeId, operatorsById),
-    [steps, index, pipelineName, nodeId, operatorsById],
-  );
 
   const [isDrawOpen, setIsDrawOpen] = React.useState(false);
 
@@ -1088,9 +927,6 @@ export function MotionBgSubAdaptiveConfigCard({
               title={t("core.ui.pipelines.telemetry.field.open_histogram")}
               onClick={() =>
                 onOpenTelemetryField({
-                  stepUid,
-                  nodeId,
-                  operatorId: "camera.motion_bgsub_adaptive",
                   configKey: "threshold",
                   metricId: "motion.score",
                   label: t("core.ui.pipelines.panels.motion_gate.threshold"),
@@ -1431,7 +1267,6 @@ export function MotionBgSubAdaptiveConfigCard({
       <MotionMaskDrawModal
         open={isDrawOpen}
         onClose={() => setIsDrawOpen(false)}
-        snapshotSource={drawEligibility.snapshotSource}
         mode={maskMode}
         brushDiameter01={maskBrushDiameter01}
         strokes={maskStrokes}
@@ -1448,20 +1283,8 @@ export function MotionBgSubAdaptiveConfigCard({
   );
 }
 
-type MotionSampleBgProps = MotionGateProps;
-
-export function MotionSampleBgConfigCard({
-  config,
-  stepUid,
-  nodeId,
-  pipelineName,
-  steps,
-  operatorsById,
-  index,
-  showAdvanced,
-  onUpdateConfig,
-  onOpenTelemetryField,
-}: MotionSampleBgProps): React.ReactElement {
+export function MotionSampleBgConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, openTelemetry: onOpenTelemetryField, editors: { preview: drawEligibility, MotionMaskDrawModal } } = useManualPanel();
   const { t } = i18n.useI18n();
 
   const thresholdRaw = Number((config as any).threshold ?? 0.01);
@@ -1526,10 +1349,6 @@ export function MotionSampleBgConfigCard({
     : 0.1;
   const maskStrokes = parseMotionMaskStrokes((config as any).mask_strokes);
 
-  const drawEligibility = React.useMemo(
-    () => resolveImageDrawEligibility(steps, index, pipelineName, nodeId, operatorsById),
-    [steps, index, pipelineName, nodeId, operatorsById],
-  );
 
   const [isDrawOpen, setIsDrawOpen] = React.useState(false);
 
@@ -1547,9 +1366,6 @@ export function MotionSampleBgConfigCard({
               title={t("core.ui.pipelines.telemetry.field.open_histogram")}
               onClick={() =>
                 onOpenTelemetryField({
-                  stepUid,
-                  nodeId,
-                  operatorId: "camera.motion_sample_bg",
                   configKey: "threshold",
                   metricId: "motion.score",
                   label: t("core.ui.pipelines.panels.motion_gate.threshold"),
@@ -2005,7 +1821,6 @@ export function MotionSampleBgConfigCard({
       <MotionMaskDrawModal
         open={isDrawOpen}
         onClose={() => setIsDrawOpen(false)}
-        snapshotSource={drawEligibility.snapshotSource}
         mode={maskMode}
         brushDiameter01={maskBrushDiameter01}
         strokes={maskStrokes}
@@ -2022,17 +1837,8 @@ export function MotionSampleBgConfigCard({
   );
 }
 
-type ImageCropProps = {
-  config: Record<string, unknown>;
-  pipelineName: string | null;
-  steps: InteractiveStep[];
-  operatorsById: Record<string, PipelineOperatorDefinition>;
-  index: number;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function ImageCropConfigCard({ config, pipelineName, steps, operatorsById, index, showAdvanced, onUpdateConfig }: ImageCropProps): React.ReactElement {
+export function ImageCropConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, nodeId, editors: { preview: drawEligibility, CropRectangleDrawModal, bound: boundSource } } = useManualPanel();
   const { t } = i18n.useI18n();
   const unitsRaw = String((config as any).units ?? "percent").trim().toLowerCase();
   const units = unitsRaw === "pixels" ? "pixels" : "percent";
@@ -2045,14 +1851,8 @@ export function ImageCropConfigCard({ config, pipelineName, steps, operatorsById
   const percentMax = 100;
   const clampPercent = (value: number) => Math.max(0, Math.min(percentMax, value));
 
-  const nodeId = String(steps[index]?.nodeId ?? "").trim();
-  const drawEligibility = React.useMemo(
-    () => resolveImageDrawEligibility(steps, index, pipelineName, nodeId, operatorsById),
-    [steps, index, pipelineName, nodeId, operatorsById],
-  );
   const [isDrawOpen, setIsDrawOpen] = React.useState(false);
   const [draftRegion, setDraftRegion] = React.useState({ left, top, right, bottom });
-  const boundSource = resolveBoundCropCameraSource(steps, index);
   const binding = config.snapshot_binding;
   const bindingContext = JSON.stringify([nodeId, binding, boundSource]);
   React.useEffect(() => setIsDrawOpen(false), [bindingContext]);
@@ -2065,7 +1865,7 @@ export function ImageCropConfigCard({ config, pipelineName, steps, operatorsById
       }}>{t("core.ui.pipelines.panels.image_crop.reconfirm")}</button>
       {!boundSource && <p role="status">{t("core.ui.pipelines.panels.image_crop.bound_source_required")}</p>}
       <CropRectangleDrawModal open={isDrawOpen} onClose={() => setIsDrawOpen(false)} units={units}
-        snapshotSource={boundSource ? { kind: "camera", ...boundSource } : null}
+        useCamera
         values={draftRegion} onChange={setDraftRegion}
         onConfirm={(values, snapshotBinding) => {
           if (!boundSource || snapshotBinding.camera_id !== boundSource.cameraId || snapshotBinding.source_id !== boundSource.sourceId) return;
@@ -2217,7 +2017,6 @@ export function ImageCropConfigCard({ config, pipelineName, steps, operatorsById
       <CropRectangleDrawModal
         open={isDrawOpen}
         onClose={() => setIsDrawOpen(false)}
-        snapshotSource={drawEligibility.snapshotSource}
         units={units}
         values={{ left, top, right, bottom }}
         onChange={(nextValues) =>
@@ -2233,16 +2032,6 @@ export function ImageCropConfigCard({ config, pipelineName, steps, operatorsById
     </div>
   );
 }
-
-type ImagePerspectiveCropProps = {
-  config: Record<string, unknown>;
-  pipelineName: string | null;
-  steps: InteractiveStep[];
-  operatorsById: Record<string, PipelineOperatorDefinition>;
-  index: number;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
 
 function readPerspectivePoints(config: Record<string, unknown>, units: "percent" | "pixels"): number[][] {
   const raw = (config as any).points;
@@ -2280,25 +2069,13 @@ function readPerspectivePoints(config: Record<string, unknown>, units: "percent"
   ]);
 }
 
-export function ImagePerspectiveCropConfigCard({
-  config,
-  pipelineName,
-  steps,
-  operatorsById,
-  index,
-  showAdvanced,
-  onUpdateConfig,
-}: ImagePerspectiveCropProps): React.ReactElement {
+export function ImagePerspectiveCropConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, editors: { preview: drawEligibility, PerspectiveCropDrawModal } } = useManualPanel();
   const { t } = i18n.useI18n();
   const unitsRaw = String((config as any).units ?? "percent").trim().toLowerCase();
   const units = unitsRaw === "pixels" ? "pixels" : "percent";
 
   const points = readPerspectivePoints(config, units);
-  const nodeId = String(steps[index]?.nodeId ?? "").trim();
-  const drawEligibility = React.useMemo(
-    () => resolveImageDrawEligibility(steps, index, pipelineName, nodeId, operatorsById),
-    [steps, index, pipelineName, nodeId, operatorsById],
-  );
   const [isDrawOpen, setIsDrawOpen] = React.useState(false);
 
   const outputRatioRaw = String((config as any).output_ratio_preset ?? "auto").trim().toLowerCase();
@@ -2527,7 +2304,6 @@ export function ImagePerspectiveCropConfigCard({
       <PerspectiveCropDrawModal
         open={isDrawOpen}
         onClose={() => setIsDrawOpen(false)}
-        snapshotSource={drawEligibility.snapshotSource}
         units={units}
         points={points}
         onChange={(nextPoints) => onUpdateConfig((prev) => ({ ...prev, points: nextPoints }))}
@@ -2535,12 +2311,6 @@ export function ImagePerspectiveCropConfigCard({
     </div>
   );
 }
-
-type ImageAdjustProps = {
-  config: Record<string, unknown>;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
 
 type PrivacyEffect = "black" | "white" | "gray" | "blur_medium" | "blur_high";
 
@@ -2550,25 +2320,8 @@ function parsePrivacyEffect(value: unknown): PrivacyEffect {
   return "blur_medium";
 }
 
-type ImagePrivacyProps = {
-  config: Record<string, unknown>;
-  pipelineName: string | null;
-  steps: InteractiveStep[];
-  operatorsById: Record<string, PipelineOperatorDefinition>;
-  index: number;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function ImagePrivacyConfigCard({
-  config,
-  pipelineName,
-  steps,
-  operatorsById,
-  index,
-  showAdvanced,
-  onUpdateConfig,
-}: ImagePrivacyProps): React.ReactElement {
+export function ImagePrivacyConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, editors: { preview: drawEligibility, PrivacyRegionDrawModal } } = useManualPanel();
   const { t } = i18n.useI18n();
   const unitsRaw = String((config as any).units ?? "percent").trim().toLowerCase();
   const units = unitsRaw === "pixels" ? "pixels" : "percent";
@@ -2590,11 +2343,6 @@ export function ImagePrivacyConfigCard({
   };
   const regionDefined = Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom) && right > left && bottom > top;
 
-  const nodeId = String(steps[index]?.nodeId ?? "").trim();
-  const drawEligibility = React.useMemo(
-    () => resolveImageDrawEligibility(steps, index, pipelineName, nodeId, operatorsById),
-    [steps, index, pipelineName, nodeId, operatorsById],
-  );
   const [isDrawOpen, setIsDrawOpen] = React.useState(false);
 
   return (
@@ -2771,7 +2519,6 @@ export function ImagePrivacyConfigCard({
       <PrivacyRegionDrawModal
         open={isDrawOpen}
         onClose={() => setIsDrawOpen(false)}
-        snapshotSource={drawEligibility.snapshotSource}
         units={units}
         values={{ left, top, right, bottom }}
         effect={effect}
@@ -2790,28 +2537,12 @@ export function ImagePrivacyConfigCard({
   );
 }
 
-type ArtifactPrivacyProps = {
-  config: Record<string, unknown>;
-  steps: InteractiveStep[];
-  index: number;
-  operatorsById: Record<string, PipelineOperatorDefinition>;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function ArtifactPrivacyConfigCard({
-  config,
-  steps,
-  index,
-  operatorsById,
-  onUpdateConfig,
-}: ArtifactPrivacyProps): React.ReactElement {
+export function ArtifactPrivacyConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced, editors: { upstream, buildArtifactSuggestions, FilterExpressionEditor } } = useManualPanel();
   const { t } = i18n.useI18n();
   const expression = textConfigValue((config as any).expression);
   const invert = Boolean((config as any).invert ?? false);
-  const upstreamContext = React.useMemo(
-    () => buildFilterExpressionUpstreamContext(steps, index, operatorsById),
-    [steps, index, operatorsById],
-  );
+  const upstreamContext = React.useMemo(upstream, [upstream]);
   const artifactSuggestions = React.useMemo(() => {
     const defaults = buildArtifactSuggestions(t);
     const optionByValue = new Map(defaults.map((option) => [String(option.value || "").trim(), option] as const));
@@ -2863,7 +2594,8 @@ export function ArtifactPrivacyConfigCard({
   );
 }
 
-export function ImageAdjustConfigCard({ config, showAdvanced, onUpdateConfig }: ImageAdjustProps): React.ReactElement {
+export function ImageAdjustConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced } = useManualPanel();
   const { t } = i18n.useI18n();
   const saturation = Number((config as any).saturation ?? 1.0);
   const brightness = Number((config as any).brightness ?? 0.0);
@@ -2959,12 +2691,8 @@ export function ImageAdjustConfigCard({ config, showAdvanced, onUpdateConfig }: 
   );
 }
 
-type ImageResizeProps = {
-  config: Record<string, unknown>;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function ImageResizeConfigCard({ config, onUpdateConfig }: ImageResizeProps): React.ReactElement {
+export function ImageResizeConfigCard(): React.ReactElement {
+  const { i18n, config, onUpdateConfig, showAdvanced } = useManualPanel();
   const { t } = i18n.useI18n();
   const maxEdgePx = Number((config as any).max_edge_px ?? 1280);
   const allowUpscale = Boolean((config as any).allow_upscale ?? false);
@@ -2993,87 +2721,6 @@ export function ImageResizeConfigCard({ config, onUpdateConfig }: ImageResizePro
         <span>{t("core.ui.pipelines.panels.image_resize.allow_upscale")}</span>
         <input type="checkbox" checked={allowUpscale} onChange={(event) => onUpdateConfig((prev) => ({ ...prev, allow_upscale: event.target.checked }))} />
       </label>
-    </div>
-  );
-}
-
-type ObjectCropProps = {
-  config: Record<string, unknown>;
-  showAdvanced: boolean;
-  onUpdateConfig: UpdateConfig;
-};
-
-export function ObjectCropConfigCard({
-  config,
-  showAdvanced,
-  onUpdateConfig,
-}: ObjectCropProps): React.ReactElement {
-  const { t } = i18n.useI18n();
-  const paddingRatio = Number((config as any).padding_ratio ?? 0.08);
-  const minCropSizePx = Number((config as any).min_crop_size_px ?? 8);
-  const bboxField = textConfigValue((config as any).bbox_field, "subject.bbox01");
-  const cropCloseFrames = Boolean((config as any).crop_close_frames ?? false);
-
-  const clamp = (value: number, min: number, max: number, fallback: number) => {
-    if (!Number.isFinite(value)) return fallback;
-    return Math.max(min, Math.min(max, value));
-  };
-
-  return (
-    <div className="pipelinesOperatorConfigCard">
-      <div className="pipelinesScalarGrid" style={{ marginTop: 8 }}>
-        <label className="pipelinesLabel pipelinesScalarLabel">
-          <span>{t("core.ui.pipelines.panels.object_crop.padding")}</span>
-          <PipelinesNumberInput
-            className="pipelinesInput"
-            min={0}
-            max={0.5}
-            step={0.01}
-            value={clamp(paddingRatio, 0, 0.5, 0.08)}
-            onChange={(nextValue) => onUpdateConfig((prev) => ({ ...prev, padding_ratio: clamp(nextValue, 0, 0.5, 0.08) }))}
-          />
-        </label>
-
-        <label className="pipelinesLabel pipelinesScalarLabel">
-          <span>{t("core.ui.pipelines.panels.object_crop.min_crop_size_px")}</span>
-          <PipelinesNumberInput
-            className="pipelinesInput"
-            min={1}
-            max={4096}
-            step={1}
-            value={clamp(minCropSizePx, 1, 4096, 8)}
-            onChange={(nextValue) => onUpdateConfig((prev) => ({ ...prev, min_crop_size_px: clamp(nextValue, 1, 4096, 8) }))}
-          />
-        </label>
-      </div>
-      <div className="pipelinesStepHint" style={{ marginTop: 8 }}>
-        {t("core.ui.pipelines.panels.object_crop.hint")}
-      </div>
-
-      {showAdvanced ? (
-        <>
-          <div className="sectionDivider" />
-
-          <label className="pipelinesLabel">
-            <span>{t("core.ui.pipelines.panels.object_crop.bbox_field")}</span>
-            <input
-              className="pipelinesInput"
-              type="text"
-              value={bboxField}
-              onChange={(event) => onUpdateConfig((prev) => ({ ...prev, bbox_field: event.target.value }))}
-            />
-          </label>
-
-          <label className="pipelinesLabel">
-            <span>{t("core.ui.pipelines.panels.object_crop.crop_close_frames")}</span>
-            <input
-              type="checkbox"
-              checked={cropCloseFrames}
-              onChange={(event) => onUpdateConfig((prev) => ({ ...prev, crop_close_frames: event.target.checked }))}
-            />
-          </label>
-        </>
-      ) : null}
     </div>
   );
 }

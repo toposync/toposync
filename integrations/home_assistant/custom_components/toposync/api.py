@@ -66,7 +66,9 @@ class ToposyncClient:
 
     async def get_cameras_manifest(self) -> dict[str, Any]:
         data = await self._json("GET", "/api/streams/home-assistant/cameras")
-        return data if isinstance(data, dict) else {"cameras": []}
+        if not isinstance(data, dict):
+            raise ValueError("Invalid Toposync camera manifest")
+        return data
 
     async def get_visual_states(self) -> dict[str, Any] | None:
         """None means an older server without this capability, never an empty sensor list."""

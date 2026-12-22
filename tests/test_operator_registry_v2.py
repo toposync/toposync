@@ -48,6 +48,64 @@ def test_operator_definition_v2_defaults_are_conservative() -> None:
     assert definition.can_drop_updates is True
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        {"state_kind": "external_side_effect"},
+        {"capabilities": ["  Side_Effect  ", "side_effect"]},
+        {"state_kind": "stateful_global", "capabilities": ["side_effect"]},
+    ],
+)
+def test_effect_defaults_to_isolated_and_round_trips(declaration) -> None:
+    operator = OperatorRegistry().register_operator(operator_id="test.publish", **declaration)
+    serialized = operator.model_dump(mode="json")
+    assert serialized["share_strategy"] == "never"
+    assert serialized["capabilities"] == ["side_effect"]
+    assert type(operator).model_validate(serialized) == operator
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        {"state_kind": "external_side_effect", "capabilities": [" PuRe "]},
+        {"capabilities": ["pure", " SIDE_EFFECT "]},
+        {"state_kind": "external_side_effect", "share_strategy": "by_signature"},
+        {"capabilities": ["side_effect"], "share_strategy": "by_signature"},
+    ],
+)
+def test_conflicting_effect_declarations_never_publish(declaration) -> None:
+    registry = OperatorRegistry()
+    before = registry.revision
+    with pytest.raises(OperatorRegistrationError, match="test.publish"):
+        registry.register_operator(operator_id="test.publish", **declaration)
+    assert registry.revision == before
+    assert registry.get("test.publish") is None
+    corrected = registry.register_operator(operator_id="test.publish", share_strategy="never")
+    assert "side_effect" not in corrected.capabilities
+    assert "pure" not in corrected.capabilities
+
+
+def test_conditional_effect_does_not_mutate_the_catalog_or_override_explicit_effects():
+    registry = OperatorRegistry()
+    definition = registry.register_operator(
+        operator_id="test.switch", state_kind="stateful_per_camera",
+        side_effect_when=lambda config: config["send"],
+    )
+    operator = registry.get("test.switch")
+    assert definition.share_strategy == "never" and not definition.capabilities
+    assert operator.definition_for({"send": True}).has_external_effect
+    assert operator.definition_for({"send": False}) is definition
+    assert not definition.has_external_effect
+    registry.register_operator(
+        operator_id="test.always", capabilities=["side_effect"], side_effect_when=lambda _: False,
+    )
+    assert registry.get("test.always").definition_for({}).has_external_effect
+    with pytest.raises(OperatorRegistrationError):
+        registry.register_operator(
+            operator_id="test.invalid", side_effect_when=lambda _: True, share_strategy="by_signature",
+        )
+
+
 def test_operator_registry_accepts_v2_metadata_and_lists_it() -> None:
     registry = OperatorRegistry()
     registry.register_operator(

@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "uid": "graph_demo",
+  "revision": 1,
+  "nodes": [
+    {
+      "uid": "node_source",
+      "id": "source",
+      "operator": "core.synthetic_source",
+      "config": { "rate_hz": 5 }
+    },
+    { "uid": "node_sink", "id": "sink", "operator": "core.sink" }
+  ],
+  "edges": [
+    {
+      "uid": "edge_demo",
+      "from": { "node": "source", "port": "out" },
+      "to": { "node": "sink", "port": "in" },
+      "traffic": { "modality": "data.record", "continuous": true },
+      "queue": { "max_items": 4, "drop_policy": "drop_oldest" }
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync } from "@toposync/plugin-api";
 import { i18n } from "../util/i18n";
 
 type Annotation = { id: string; label: string; confidence?: number; overlay_status?: string; polygon?: number[][] };
@@ -42,7 +42,7 @@ export function StoredImageEvidence({ url, label, onError }: { url: string; labe
     if (parsed.origin !== window.location.origin || files < 0) return;
     const controller = new AbortController();
     const rel = decodeURIComponent(parsed.pathname.slice(files + 7));
-    fetch(resolveToposyncUrl(`/api/pipeline-image-evidence?rel_path=${encodeURIComponent(rel)}`), {
+    fetchToposync(`/api/pipeline-image-evidence?rel_path=${encodeURIComponent(rel)}`, {
       credentials: "same-origin", signal: controller.signal,
     }).then(async response => {
       if (!response.ok) throw new Error("Evidence unavailable");

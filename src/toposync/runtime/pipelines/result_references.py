@@ -6,7 +6,7 @@ from copy import deepcopy
 import hashlib
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from toposync.runtime.config_store import Pipeline
 from .images import MAIN_ARTIFACT_NAME, normalize_artifact_name
@@ -33,6 +33,13 @@ class ResultOutput(BaseModel):
     production_scope: str = Field(min_length=1, max_length=256)
     state_owner: str | None = Field(default=None, min_length=1, max_length=128)
     state_partition: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("production_scope", "state_owner", "state_partition")
+    @classmethod
+    def _require_nonblank_scope(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("A result scope cannot be blank")
+        return value
 
 
 class ResultReference(BaseModel):
@@ -154,21 +161,23 @@ def expand_result_references(
                 operator = registry.get(node["operator"])
                 if operator is None:
                     raise ValueError(f"Unknown result operator: {node['operator']}")
-                if operator.definition.state_kind == "external_side_effect":
+                definition = operator.definition
+                if operator.side_effect_when is not None:
+                    config = registry.normalize_config(node["operator"], node.get("config"))
+                    definition = operator.definition_for(config)
+                if definition.has_external_effect:
                     raise ValueError("An effect cannot be a reusable result dependency")
                 state = node.setdefault("state", {})
-                if (
-                    state.get("production_scope", output.production_scope)
-                    != output.production_scope
-                ):
-                    raise ValueError("Conflicting production scopes for a result dependency")
-                state["production_scope"] = output.production_scope
-                if operator.definition.state_kind.startswith("stateful"):
+                scope = {"production_scope": output.production_scope}
+                if definition.requires_state_scope:
                     if not output.state_owner or not output.state_partition:
                         raise ValueError("Stateful result requires explicit owner and partition")
-                    state.update(
+                    scope.update(
                         resource_owner=output.state_owner, resource_partition=output.state_partition
                     )
+                for key, value in scope.items():
+                    if state.setdefault(key, value) != value:
+                        raise ValueError(f"Conflicting {key} for a result dependency: {node['id']}")
 
         for node in list(graph["nodes"]):
             if node["operator"] != "core.result_input":

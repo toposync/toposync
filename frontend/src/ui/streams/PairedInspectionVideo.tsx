@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { resolveToposyncUrl, type InspectionSnapshot } from "@toposync/plugin-api";
+import { fetchToposync, type InspectionSnapshot } from "@toposync/plugin-api";
 import { i18n } from "../../util/i18n";
 import { inspectionRead } from "./inspectionRead";
 import { decodePairedFrame, expirePrivateVisuals, placeInspectionLabel, projectInspectionBoxes, projectInspectionMasks, projectInspectionVisuals, readInspectionResponse, type PairedInspectionMetadata } from "./pairedInspection";
@@ -128,7 +128,7 @@ export function PairedInspectionVideo({ session, nodeId, frozen, boxes, layers, 
       let delay = options.current.layers.has("masks") ? 500 : 200;
       try {
         const response = await inspectionRead(async signal => {
-          const response = await fetch(resolveToposyncUrl(`/api/streams/inspection/${encodeURIComponent(session)}/${encodeURIComponent(nodeId)}/frame${options.current.layers.has("masks") ? "?masks=true" : ""}`),
+          const response = await fetchToposync(`/api/streams/inspection/${encodeURIComponent(session)}/${encodeURIComponent(nodeId)}/frame${options.current.layers.has("masks") ? "?masks=true" : ""}`,
             { credentials: "same-origin", cache: "no-store", signal });
           if (response.status === 409 || response.status === 429) {
             const data = JSON.parse(new TextDecoder().decode(await readInspectionResponse(response)));

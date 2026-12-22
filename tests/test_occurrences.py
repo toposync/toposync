@@ -90,7 +90,9 @@ def test_pause_preserves_episode_and_notice_without_claiming_continuous_duration
         second = await runtime.register_occurrence_recorder(**key)
         document = await runtime.record_occurrence(value, retention_seconds=60.0, request_notice=True)
         identifier = document["id"]
-        get = lambda: runtime.occurrences.get(identifier, read_filter=lambda _: True)
+        def get():
+            return runtime.occurrences.get(identifier, read_filter=lambda _: True)
+
         await runtime.unregister_occurrence_recorder(token=first)
         assert get()["observation_state"] == "observing"
         await runtime.unregister_occurrence_recorder(token=second)
@@ -384,7 +386,9 @@ def test_read_scope_precedes_limit_and_queries_by_place_participant_and_time(tmp
     store = NotificationsRuntime(data_dir=tmp_path).occurrences
     permitted = record(store).document
     record(store, contribution(objective_id='private', scope={'camera_ids': ['back']}, camera_id='back'))
-    read = lambda document: 'back' not in document['access_scope']['camera_ids']
+    def read(document):
+        return 'back' not in document['access_scope']['camera_ids']
+
     documents, cursor = store.list(read_filter=read, limit=1, now=1001.0, camera_id='front', participant_id='entity-1', created_after=999.0, created_before=1001.0)
     assert [item['id'] for item in documents] == [permitted['id']] and cursor is None
     assert store.list(read_filter=read, area_id='elsewhere', now=1001.0)[0] == []
@@ -546,3 +550,123 @@ def test_upgraded_recorder_finishes_legacy_scope_without_retroactive_place_proof
     close = contribution("closed", scope=upgraded, lifecycle="CLOSE", observed_at=12)
     finished = runtime.occurrences.record(close, retention_seconds=60).document
     assert finished["status"] == "CLOSE" and "place_fingerprint" not in finished["scope"]
+
+
+def _near_capacity(store, *, evidence=1, messages=1):
+    document = store.record(contribution(), retention_seconds=60, request_notice=True).document
+    identifier = document["id"]
+    with store._transaction() as connection:
+        # Avoid thousands of cumulative rewrites of the same large JSON document.
+        document["evidence"].update({f"sample-{i}": document["evidence"]["open"] for i in range(1, evidence)})
+        connection.execute("UPDATE occurrence SET document_json=? WHERE id=?", (json.dumps(document), identifier))
+        connection.executemany("INSERT INTO occurrence_message VALUES (?, ?, ?)",
+                               ((f"receipt-{i}", identifier, "digest") for i in range(1, messages)))
+    return identifier
+
+
+def _receipts(store, identifier):
+    return store.notifications._conn.execute(
+        "SELECT count(*) FROM occurrence_message WHERE occurrence_id = ?", (identifier,)).fetchone()[0]
+
+
+def test_evidence_limit_keeps_references_and_allows_last_member_to_close(tmp_path):
+    store = NotificationsRuntime(data_dir=tmp_path).occurrences
+    identifier = _near_capacity(store, evidence=2047)
+
+    def send(key, **kwargs):
+        return store.record(contribution(key, **kwargs), retention_seconds=60, request_notice=True)
+
+    more = dict(member_id="second", participant_id="person-2")
+    full = send("last", **more)
+    assert len(full.document["evidence"]) == 2048
+    assert not full.document["coverage"]["gaps"]
+    missing = send("extra", lifecycle="UPDATE", observed_at=12)
+    assert missing.changed and not missing.sample_admitted
+    assert missing.document["coverage"]["samples_truncated"] and missing.document["coverage"]["gaps"]
+    assert missing.document["duration_seconds"] is None
+    assert not send("extra-2", lifecycle="UPDATE", observed_at=13).changed
+    assert not send("extra", lifecycle="UPDATE", observed_at=12).changed
+    with pytest.raises(OccurrenceConflict, match="message_changed"):
+        send("extra", lifecycle="UPDATE", observed_at=13)
+    partial = send("close1", lifecycle="CLOSE", observed_at=14)
+    assert partial.document["status"] == "UPDATE" and partial.document["members"]["visit-1"]["closed"]
+    final = send("close2", lifecycle="CLOSE", observed_at=16, reason="left", **more)
+    assert final.document["status"] == "CLOSE" and final.document["ended_at"] == 16
+    assert final.document["duration_seconds"] is None and final.document["close_reason"] == "left"
+    assert final.document["evidence"] == full.document["evidence"]
+    assert len(store.deliveries(identifier)) == 1
+    assert store.notifications._conn.execute(
+        "SELECT count(*) FROM occurrence_revision WHERE evidence_id IS NOT NULL AND revision > ?",
+        (full.document["revision"],)).fetchone()[0] == 0
+    assert store.recover() == 0
+    assert store.get(identifier, read_filter=lambda _: True) == final.document
+
+
+def test_receipt_limit_reserves_only_first_admission_and_valid_close(tmp_path):
+    store = NotificationsRuntime(data_dir=tmp_path).occurrences
+    identifier = _near_capacity(store, messages=4095)
+
+    def send(key, **kwargs):
+        return store.record(contribution(key, **kwargs), retention_seconds=60)
+
+    assert send("last", lifecycle="UPDATE").changed
+    assert _receipts(store, identifier) == 4096
+    assert send("extra", lifecycle="UPDATE").document["coverage"]["samples_truncated"]
+    assert _receipts(store, identifier) == 4096
+    with pytest.raises(OccurrenceConflict, match="scope_changed"):
+        send("invalid", lifecycle="CLOSE", scope={"camera_ids": ["front"]})
+    with pytest.raises(OccurrenceConflict, match="member_missing"):
+        send("other", lifecycle="CLOSE", member_id="second")
+    assert _receipts(store, identifier) == 4096
+    assert send("second", member_id="second").changed
+    assert _receipts(store, identifier) == 4097
+    assert not send("second", member_id="second").changed
+    assert not send("second-open", member_id="second").changed
+    assert send("close", lifecycle="CLOSE").changed
+    assert not send("late", lifecycle="UPDATE").changed
+    assert _receipts(store, identifier) == 4098
+    with ThreadPoolExecutor(4) as pool:
+        changes = list(pool.map(lambda _: send("end", lifecycle="CLOSE", member_id="second",
+            clock_domain="other", reason="done"), range(8)))
+    assert sum(change.changed for change in changes) == 1
+    document = changes[0].document
+    assert document["status"] == "CLOSE" and document["close_reason"] == "done"
+    assert document["duration_status"] == "incomparable_clocks" and document["ended_at"] is None
+    assert _receipts(store, identifier) == 4099
+    with pytest.raises(OccurrenceConflict, match="message_changed"):
+        send("end", lifecycle="CLOSE", member_id="second", clock_domain="other", reason="different")
+    assert not send("later", lifecycle="CLOSE").changed
+    assert _receipts(store, identifier) == 4099
+
+
+def test_receipt_reserve_is_bounded_and_enrichments_cannot_take_close_slots(tmp_path):
+    store = NotificationsRuntime(data_dir=tmp_path).occurrences
+    identifier = _near_capacity(store, messages=4096)
+    assert not store.enrich(enrichment(identifier)).changed
+    assert _receipts(store, identifier) == 4096
+    for index in range(1, 512):
+        record(store, contribution(f"join-{index}", member_id=f"visit-{index + 1}"))
+    with pytest.raises(OccurrenceConflict, match="member_capacity"):
+        record(store, contribution("overflow", member_id="overflow"))
+    for index in range(512):
+        final = record(store, contribution(f"close-{index}", member_id=f"visit-{index + 1}", lifecycle="CLOSE"))
+    assert final.document["status"] == "CLOSE"
+    # The first member was already admitted within the regular budget.
+    assert _receipts(store, identifier) == 4096 + 511 + 512
+    assert not record(store, contribution("late", lifecycle="CLOSE")).changed
+    assert _receipts(store, identifier) < 5120
+
+
+def test_truncation_preserves_interruptions_and_divergent_evidence_conflicts(tmp_path):
+    store = NotificationsRuntime(data_dir=tmp_path).occurrences
+    store.maximum_evidence = 1
+    first = record(store)
+    value = contribution()
+    store.interrupt(value.objective_id, value.kind, value.scope)
+    with pytest.raises(OccurrenceConflict, match="evidence_changed"):
+        record(store, contribution("conflict", lifecycle="UPDATE", evidence_id="open", observed_at=20))
+    closed = record(store, contribution("end", lifecycle="CLOSE", observed_at=21))
+    assert closed.document["status"] == "CLOSE" and closed.document["ended_at"] == 21
+    assert closed.document["duration_status"] == "interrupted"
+    assert closed.document["duration_seconds"] is None
+    assert closed.document["coverage"]["samples_truncated"] and closed.document["evidence"] == first.document["evidence"]

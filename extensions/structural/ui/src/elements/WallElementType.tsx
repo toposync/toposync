@@ -502,6 +502,7 @@ function addWindowInsert(
 export function createWallElementType(i18n: HostI18n): ElementType {
   return {
     type: WALL_ELEMENT_TYPE_ID,
+    editorPath: "segment",
     layerGroup: "walls",
     name: { key: "ext.structural.wall.name", fallback: "Wall" },
     description: { key: "ext.structural.wall.desc", fallback: "Simple wall (line) in 2D." },

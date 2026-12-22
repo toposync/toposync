@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { requestJson, type HostI18n } from "@toposync/plugin-api";
-import { fetchHomeAssistantRegistry, fetchHomeAssistantServers, fetchHomeAssistantStates } from "../api/homeAssistantApi";
+import type { HostI18n } from "@toposync/plugin-api";
+import { fetchHomeAssistantRegistry, fetchHomeAssistantServers, fetchHomeAssistantServices } from "../api/homeAssistantApi";
+import { useHomeAssistantLiveStates } from "../liveStates";
 import type { HomeAssistantRegistryEntity, HomeAssistantServerPublic } from "../types";
 
 export function SpeechPanel({ i18n, config, updateConfig, showAdvanced }: {
@@ -8,7 +9,7 @@ export function SpeechPanel({ i18n, config, updateConfig, showAdvanced }: {
 }): React.ReactElement {
   const { t } = i18n.useI18n();
   const [servers, setServers] = useState<HomeAssistantServerPublic[]>([]);
-  const [entities, setEntities] = useState<HomeAssistantRegistryEntity[]>([]);
+  const [candidates, setEntities] = useState<HomeAssistantRegistryEntity[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [supported, setSupported] = useState(false);
@@ -23,25 +24,26 @@ export function SpeechPanel({ i18n, config, updateConfig, showAdvanced }: {
   useEffect(() => {
     let active = true;
     setEntities([]); setSupported(false); setError("");
+    setLoading(Boolean(serverId));
     if (!serverId) return;
-    setLoading(true);
     Promise.all([
       fetchHomeAssistantRegistry(serverId),
-      requestJson<{ service: string }[]>(`/api/home_assistant/${encodeURIComponent(serverId)}/services?domain=tts`),
-    ]).then(async ([registry, services]) => {
+      fetchHomeAssistantServices(serverId, "tts"),
+    ]).then(([registry, services]) => {
       const candidates = registry.entities.filter((entity) => entity.entity_id.startsWith("tts.") || entity.entity_id.startsWith("media_player."));
-      const states = await fetchHomeAssistantStates(serverId, candidates.map((entity) => entity.entity_id));
       if (!active) return;
-      setEntities(candidates.filter((entity) => {
-        const state = states[entity.entity_id];
-        return state && state.state !== "unavailable" &&
-          (entity.entity_id.startsWith("tts.") || (state.state !== "unknown" && (Number(state.attributes?.supported_features ?? 0) & 512) !== 0));
-      }));
+      setEntities(candidates);
       setSupported(services.some((service) => service.service === "speak"));
     }).catch(() => { if (active) setError(t("ext.home_assistant.speech.discovery_failed")); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [serverId, t]);
+  const states = useHomeAssistantLiveStates(serverId, candidates.map((entity) => entity.entity_id));
+  const entities = candidates.filter((entity) => {
+    const state = states[entity.entity_id];
+    return state?.toposync?.status === "current" &&
+      (entity.entity_id.startsWith("tts.") || (Number(state.attributes?.supported_features ?? 0) & 512) !== 0);
+  });
   const ready = supported && ["tts_entity_id", "media_player_entity_id"].every((key) => entities.some((entity) => entity.entity_id === config[key]));
   return <div>
     <p>{t("ext.home_assistant.speech.hint")}</p>
@@ -59,13 +61,15 @@ export function SpeechPanel({ i18n, config, updateConfig, showAdvanced }: {
       <span className="label">{t(`ext.home_assistant.speech.${key}`)}</span>
       <select className="input" disabled={!supported || loading} value={String(config[key] ?? "")} onChange={(event) => updateConfig({ [key]: event.target.value, enabled: false })}>
         <option value="">{t("ext.home_assistant.speech.choose")}</option>
+        {config[key] && !entities.some((entity) => entity.entity_id === config[key])
+          ? <option disabled value={String(config[key])}>{String(config[key])} · {t("ext.home_assistant.action.unavailable")}</option> : null}
         {entities.filter((entity) => entity.entity_id.startsWith(prefix)).map((entity) => <option key={entity.entity_id} value={entity.entity_id}>{entity.name || entity.entity_id}</option>)}
       </select>
     </label>)}
     <label className="field"><span className="label">{t("ext.home_assistant.speech.message")}</span>
       <textarea className="input" maxLength={1000} value={String(config.message ?? "")} placeholder={t("ext.home_assistant.speech.message_default")} onChange={(event) => updateConfig({ message: event.target.value })} />
     </label>
-    <label><input type="checkbox" disabled={!ready} checked={config.enabled === true} onChange={(event) => updateConfig({ enabled: event.target.checked })} /> {t("ext.home_assistant.speech.enable")}</label>
+    <label><input type="checkbox" disabled={!ready && config.enabled !== true} checked={config.enabled === true} onChange={(event) => updateConfig({ enabled: event.target.checked })} /> {t("ext.home_assistant.speech.enable")}</label>
     <p role="status">{t("ext.home_assistant.speech.unconfirmed")}</p>
     {showAdvanced ? <>
       <label className="field"><span className="label">{t("ext.home_assistant.speech.expiry")}</span>

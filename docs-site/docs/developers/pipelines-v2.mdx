@@ -1,6 +1,6 @@
 ---
 title: Pipeline Graph v2
-description: "Developer contract for the next Toposync pipeline graph schema."
+description: "Developer contract for the current Toposync pipeline graph schema."
 keywords: ["toposync", "pipelines", "DAG", "backpressure", "runtime graph", "operators"]
 image: /img/social-card.png
 sidebar_position: 6
@@ -8,7 +8,7 @@ sidebar_position: 6
 
 # Pipeline Graph v2 {/* #pipeline-graph-v2 */}
 
-Pipeline Graph v2 is the next pipeline contract for Toposync. It keeps the
+Pipeline Graph v2 is the current pipeline contract for Toposync. It keeps the
 public graph acyclic, but makes the operational parts of a topology explicit:
 node identity, edge identity, traffic class, queue policy, backpressure,
 lifecycle preservation, and debug sampling.
@@ -44,18 +44,31 @@ as an unknown operator, retain their existing response without `validation_error
 
 ## Graph shape {/* #graph-shape */}
 
+A complete graph using two built-in operators follows. It runs without camera access.
+
 ```json
 {
   "schema_version": 2,
-  "uid": "graph_front_yard",
+  "uid": "graph_demo",
   "revision": 1,
-  "nodes": [],
-  "edges": [],
-  "subgraphs": [],
-  "resources": {},
-  "limits": {},
-  "layout": {},
-  "meta": {}
+  "nodes": [
+    {
+      "uid": "node_source",
+      "id": "source",
+      "operator": "core.synthetic_source",
+      "config": { "rate_hz": 5 }
+    },
+    { "uid": "node_sink", "id": "sink", "operator": "core.sink" }
+  ],
+  "edges": [
+    {
+      "uid": "edge_demo",
+      "from": { "node": "source", "port": "out" },
+      "to": { "node": "sink", "port": "in" },
+      "traffic": { "modality": "data.record", "continuous": true },
+      "queue": { "max_items": 4, "drop_policy": "drop_oldest" }
+    }
+  ]
 }
 ```
 
@@ -63,6 +76,8 @@ as an unknown operator, retain their existing response without `validation_error
 moving nodes on the canvas should not change it.
 
 ## Node shape {/* #node-shape */}
+
+The following node, edge and queue are separate schema fragments. The node illustrates an extension operator.
 
 ```json
 {
@@ -136,7 +151,7 @@ Do not use root-level `maxsize` or `drop_policy` in v2 edges.
 
 ## First runtime targets {/* #first-runtime-targets */}
 
-The first useful v2 topology is a shared perception branch:
+A conceptual shared perception branch might look like this.
 
 ```text
 camera.source
@@ -148,9 +163,8 @@ camera.source
   -> vehicle stopped branch
 ```
 
-The important part is not the canvas. It is that the shared edge into
-`vision.detect` has a visible queue policy and backpressure behavior before the
-expensive model runs.
+The queue before `vision.detect` limits pending frames. Backpressure settings
+describe intent and do not guarantee a lower capture rate.
 
 ## Spatial histories across cadence limits {/* #spatial-histories */}
 

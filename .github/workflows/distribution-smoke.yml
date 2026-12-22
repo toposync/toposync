@@ -23,6 +23,18 @@ jobs:
       - run: npm ci
       - run: uv run --locked pytest -q tests/test_streaming_on_demand_writer_bridge.py tests/test_streaming_chaos.py tests/test_streaming_engine_recovery.py tests/test_streaming_mediamtx_binary.py tests/test_streaming_go2rtc_binary.py tests/test_vision_local_build_rfdetr.py
 
+      - name: Verify platform and distribution contracts
+        run: |
+          npm run build:extension-ui -- ptz_attention
+          uv run --locked python -m pytest -q \
+            tests/test_distribution_install_contract.py tests/test_distribution_channels.py \
+            tests/test_pipeline_documentation.py tests/test_pipeline_effect_sharing.py \
+            tests/test_processing_reconfiguration.py tests/test_camera_panorama_checkpoint.py \
+            tests/test_home_assistant_live_states.py tests/test_home_assistant_camera_discovery.py
+          npm --workspace @toposync/frontend run test:main2d
+          npm run test:wall-geometry
+          node --test frontend/tests/networkClient.test.cjs frontend/tests/openPathViewport.test.cjs
+
   distribution-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

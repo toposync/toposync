@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { HostUi, NavigableViewportController } from "@toposync/plugin-api";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { fetchToposync, resolveToposyncUrl } from "@toposync/plugin-api";
 import type { CameraSourcePanoramaArtifact, CameraSourcePanoramaCrop } from "../types";
 import { adjustPanoramaCrop, FULL_PANORAMA_CROP, panoramaCropFromCorners, panoramaCropSeamOffset, panoramaCropSegments, panoramaPreviewCrop, samePanoramaCrop, validPanoramaCrop, wrapPanoramaCoordinate } from "./panoramaCrop";
 import type { PanoramaCropHandle, PanoramaPoint } from "./panoramaCrop";
@@ -59,7 +59,7 @@ export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, l
 }
 
 export async function exportPanoramaCrop(artifact: CameraSourcePanoramaArtifact, crop: CameraSourcePanoramaCrop): Promise<Blob> {
-  const response = await fetch(resolveToposyncUrl(artifact.image_url));
+  const response = await fetchToposync(artifact.image_url);
   if (!response.ok) throw new Error("panorama_image_unavailable");
   const objectUrl = URL.createObjectURL(await response.blob());
   try {

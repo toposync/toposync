@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { resolveToposyncUrl, type InspectionNode } from "@toposync/plugin-api";
+import { fetchToposync, type InspectionNode } from "@toposync/plugin-api";
 import { i18n } from "../../util/i18n";
 import { inspectionRead } from "./inspectionRead";
 import { readInspectionResponse } from "./pairedInspection";
@@ -40,7 +40,7 @@ export function InspectionStageImage({ session, node, revision, now, boxes, onAc
       let httpStatus = 0;
       try {
         const bytes = await inspectionRead(async signal => {
-          const response = await fetch(resolveToposyncUrl(path), { signal, credentials: "same-origin", cache: "no-store" });
+          const response = await fetchToposync(path, { signal, credentials: "same-origin", cache: "no-store" });
           httpStatus = response.status;
           if (!response.ok) throw new Error("inspection_image_unavailable");
           return readInspectionResponse(response);

@@ -1,4 +1,4 @@
-import { resolveToposyncUrl } from "../../packages/plugin-api/basePath";
+import { fetchToposync } from "../../packages/plugin-api/basePath";
 
 export type Preferences = { enabled: boolean; minimum_priority: "high" | "medium" | "low"; revision: number };
 const marker = "toposync.desktop.notifications";
@@ -6,7 +6,7 @@ let proof = /^#desktop=(\d+\.bind\.[0-9a-f]{64})$/.exec(location.hash)?.[1];
 if (proof) history.replaceState(history.state, "", location.pathname + location.search);
 
 export async function desktopRequest<T>(method = "GET", path = "", body?: unknown): Promise<T> {
-  const res = await fetch(resolveToposyncUrl("/api/desktop/notifications" + path), {
+  const res = await fetchToposync("/api/desktop/notifications" + path, {
     method, headers: { "X-Toposync-Desktop": "1", "Content-Type": "application/json" },
     body: JSON.stringify(body), signal: AbortSignal.timeout(10000), cache: "no-store",
   });

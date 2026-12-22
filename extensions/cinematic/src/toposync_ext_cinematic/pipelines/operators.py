@@ -190,6 +190,8 @@ def register_cinematic_pipeline_operators(registry: OperatorRegistry) -> None:
         produces_media_fields=["modality", "ts", "width", "height", "frame_rate"],
         output_modalities=["video"],
         expression_hints=_expression_hints(),
+        state_kind="runtime_resource",
+        resource_kind="camera",
         share_strategy="never",
         owner=EXTENSION_ID,
         runtime_factory=lambda config, deps: CinematicDirectorSourceRuntime(config, deps),

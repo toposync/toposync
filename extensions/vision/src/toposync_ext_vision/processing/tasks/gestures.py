@@ -113,6 +113,60 @@ class _Gesture:
     loss_has_unknown: bool = False
 
 
+@dataclass
+class _PalmMotion:
+    """Only the reversal count uses the sliding window. Duration spans the current motion."""
+
+    angles: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=128))
+    since: float | None = None
+
+    def reset(self) -> None:
+        self.angles.clear()
+        self.since = None
+
+    def observe(self, timestamp: float, angle: float, cooldown_until: float,
+                config: VisionGestureRecognizeConfig) -> float | None:
+        if timestamp < cooldown_until:
+            self.reset()
+            return None
+        history = self.angles
+        if self.since is not None and self.since < cooldown_until:
+            self.reset()
+        # Downsample at high rates without losing the most recent observation.
+        if len(history) >= 2 and history[-1][0] - history[-2][0] < config.wave_window_seconds / (history.maxlen - 2):
+            history.pop()
+        history.append((timestamp, angle))
+        cutoff = max(timestamp - config.wave_window_seconds, cooldown_until)
+        while history[0][0] < cutoff:
+            history.popleft()
+
+        anchor = history[0][1]
+        direction = reversals = 0
+        first_motion = last_motion = None
+        for observed_at, current in history:
+            delta = (current - anchor + 180) % 360 - 180
+            if abs(delta) < 12:
+                continue
+            sign = 1 if delta > 0 else -1
+            reversals += int(direction not in (0, sign))
+            direction, anchor = sign, current
+            if first_motion is None:
+                first_motion = observed_at
+            last_motion = observed_at
+
+        paused = last_motion is not None and timestamp - last_motion > .5
+        if paused or reversals < config.wave_minimum_reversals or last_motion is None:
+            if paused or self.since is not None:
+                self.reset()
+                history.append((timestamp, angle))
+            return None
+        if self.since is None:
+            self.since = first_motion
+        if last_motion - self.since >= config.minimum_duration_seconds - 1e-9:
+            return self.since
+        return None
+
+
 class _CaptureSample(NamedTuple):
     instance: str
     generation: int
@@ -148,7 +202,7 @@ class _Actor:
     interrupted_gestures: set[str] = field(default_factory=set)
     previous_shoulder_span: float = 0.0
     wrist_patches: dict[str, WristPatch] = field(default_factory=dict)
-    palm_angles: dict[str, deque] = field(default_factory=dict)
+    palm_angles: dict[str, _PalmMotion] = field(default_factory=dict)
     wrists: dict[str, deque] = field(
         default_factory=lambda: {side: deque(maxlen=128) for side in ("left", "right")}
     )
@@ -667,10 +721,10 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
             return confirmed
         for side in ("left", "right"):
             name = f"wave:{side}"
-            history = actor.palm_angles.setdefault(side, deque(maxlen=128))
-            sampling_gap = bool(history and timestamp - history[-1][0] > .2 + 1e-9)
+            motion = actor.palm_angles.setdefault(side, _PalmMotion())
+            sampling_gap = bool(motion.angles and timestamp - motion.angles[-1][0] > .2 + 1e-9)
             if sampling_gap:
-                history.clear()
+                motion.reset()
             angles = [_number(h.get("open_palm_angle_degrees")) for h in hands
                       if isinstance(h, dict) and h.get("landmark_reference") == "stream_image"
                       and h.get("skeleton_id") == "mediapipe_hand_21"
@@ -680,37 +734,10 @@ class VisionGestureRecognizeRuntime(TransformOperatorRuntime):
                 continue
             if sampling_gap and side_evidence is not None:
                 side_evidence[side]["palm_sampling_gap"] = True
-            # Keep the latest observation for gap detection and enough time in the
-            # bounded history for long gestures, even when the input is high-rate.
-            if (len(history) >= 2 and history[-1][0] - history[-2][0]
-                    < self._config.wave_window_seconds / (history.maxlen - 2)):
-                history.pop()
-            history.append((timestamp, angles[0]))
-            cutoff = timestamp - self._config.wave_window_seconds
             gesture = actor.gestures.get(name)
-            if gesture:
-                cutoff = max(cutoff, gesture.cooldown_until)
-            while history and history[0][0] < cutoff:
-                history.popleft()
-            if not history:
-                continue
-            anchor = history[0][1]
-            direction = reversals = 0
-            first_motion = last_motion = None
-            for ts, angle in list(history)[1:]:
-                delta = (angle - anchor + 180) % 360 - 180
-                if abs(delta) < 12:
-                    continue
-                sign = 1 if delta > 0 else -1
-                reversals += int(direction not in (0, sign))
-                direction, anchor = sign, angle
-                if first_motion is None:
-                    first_motion = ts
-                last_motion = ts
-            if (reversals >= self._config.wave_minimum_reversals
-                    and last_motion - first_motion >= self._config.minimum_duration_seconds - 1e-9
-                    and timestamp - last_motion <= .5):
-                confirmed[name] = first_motion
+            onset = motion.observe(timestamp, angles[0], gesture.cooldown_until if gesture else -math.inf, self._config)
+            if onset is not None:
+                confirmed[name] = onset
         return confirmed
 
     def _advance(self, actor, candidates, timestamp, unknown, palm_onsets):

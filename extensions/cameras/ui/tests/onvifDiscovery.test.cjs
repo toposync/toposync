@@ -101,8 +101,9 @@ async function deliverCancelledRequests(page) {
       window.discoveries.push(entry);
       init.signal?.addEventListener("abort", () => { entry.cancelled = true; });
       const response = await fetch(url, { ...init, signal: undefined });
-      const read = response.json.bind(response);
-      response.json = async () => {
+      const reader = response.ok ? "json" : "text";
+      const read = response[reader].bind(response);
+      response[reader] = async () => {
         const result = await read();
         entry.received = true;
         return result;

@@ -58,7 +58,7 @@ function harness({ publication = false, imageProps } = {}) {
       if (name === 'react/jsx-runtime') return require(name);
       if (name.endsWith('/api')) return api;
       if (name.endsWith('/i18n')) return {i18n: {useI18n: () => ({t: key => key})}};
-      if (name === '@toposync/plugin-api') return {resolveToposyncUrl: value => value};
+      if (name === '@toposync/plugin-api') return {fetchToposync: context.fetch, resolveToposyncUrl: value => value};
       if (name.endsWith('/Icon')) return {Icon: 'icon'};
       if (name === './inspectionRead') return readContext.exports;
       if (name === './pairedInspection') return {readInspectionResponse: async () => new Uint8Array([1])};

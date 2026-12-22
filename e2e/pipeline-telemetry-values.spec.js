@@ -51,3 +51,14 @@ for (const aggregate of [false, true]) {
     expect(fixture.unexpected).toEqual([]);
   });
 }
+
+
+test("operator panel opens a metric with the host step identity", async ({ page }) => {
+  const { openComponent } = require("./fixtures/openComponent");
+  await openComponent(page, "operator-panel");
+  await page.getByRole("button", { name: "Score history" }).click();
+  expect(JSON.parse(await page.locator("#metric").textContent())).toEqual({
+    stepUid: "uid_first", nodeId: "first", operatorId: "external.analyze",
+    metricId: "external.score", configKey: "limit", label: "Score", value: 3,
+  });
+});

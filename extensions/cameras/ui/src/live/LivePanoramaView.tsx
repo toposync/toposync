@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { resolveToposyncUrl } from '@toposync/plugin-api';
+import { fetchToposync, resolveToposyncUrl } from '@toposync/plugin-api';
 import type { HostI18n, LiveViewFrame, NavigableViewportController, NavigableViewportState, ToposyncHost } from '@toposync/plugin-api';
 import { createPanoramaVideoRenderer, createSessionPanoramaBackground, stationaryPhotoPair, sameRegisteredView, frameStillSharesRegisteredView, type RegisteredPhotoObservation, type VideoGeometry } from './panoramaVideo';
 import { AutomationPauseControl } from './AutomationPauseControl';
@@ -10,7 +10,7 @@ import { hasCompletedLiveResult, isExternalMotionEpoch, livePanoramaStyles } fro
 import { PanoramaPresetMarkers, type PanoramaPresetPoint } from './PanoramaPresetMarkers';
 const root = '/api/cameras/live-panorama';
 async function request(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
-    const response = await fetch(resolveToposyncUrl(path), { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, signal, keepalive: method === 'DELETE' }).catch(error => {
+    const response = await fetchToposync(path, { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, signal, keepalive: method === 'DELETE' }).catch(error => {
         if (error instanceof TypeError)
             throw new Error('connection_interrupted');
         throw error;

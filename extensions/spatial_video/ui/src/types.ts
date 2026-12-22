@@ -140,6 +140,8 @@ export type PtzPreset = {
 };
 
 export type ProjectionCandidate = {
+  role: string;
+  transmissionId: string;
   id: string;
   cameraId: string;
   cameraSourceId?: string | null;

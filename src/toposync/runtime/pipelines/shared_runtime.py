@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .compiler import CompilationReport, CompiledEdge, CompiledNode, CompiledPipeline
-from .execution import PipelineRuntime, PipelineRuntimeDependencies
+from .execution import ActivationCommit, PipelineRuntime, PipelineRuntimeDependencies
 from .operator_registry import OperatorRegistry
 
 
@@ -106,6 +106,7 @@ def build_merged_pipeline_plan(
                     normalized_config=dict(node.normalized_config),
                     signature=node.signature,
                     shareable=node.shareable,
+                    has_external_effect=node.has_external_effect,
                 )
             merged_node_id = node_id_by_key[merge_key]
             occurrence = MergedNodeOccurrence(pipeline_name=pipeline.name, node_id=node.node_id)
@@ -223,8 +224,8 @@ class PipelineBundleRuntime:
             dependencies=self.dependencies,
         )
 
-    async def start(self) -> None:
-        await self._runtime.start()
+    async def start(self, *, before_activate: ActivationCommit | None = None) -> None:
+        await self._runtime.start(before_activate=before_activate)
 
     async def stop(self) -> None:
         await self._runtime.stop()
@@ -232,7 +233,10 @@ class PipelineBundleRuntime:
     async def invalidate_occurrence(self, identifier: str) -> None:
         await self._runtime.invalidate_occurrence(identifier)
 
-    async def reconcile(self, report: CompilationReport, dependencies: PipelineRuntimeDependencies | None = None) -> None:
+    async def reconcile(
+        self, report: CompilationReport, dependencies: PipelineRuntimeDependencies | None = None,
+        *, before_activate: ActivationCommit | None = None,
+    ) -> None:
         plan = build_merged_pipeline_plan(report, bundle_name=self.bundle_name)
         dependencies = replace(dependencies or self.dependencies,
             pipeline_stats_node_occurrences=_build_bundle_stats_node_occurrences(plan=plan),
@@ -240,7 +244,7 @@ class PipelineBundleRuntime:
             inspection_edge_occurrences=_inspection_edge_occurrences(report, plan),
             pipeline_graph_limits_by_pipeline={pipeline.name: dict(pipeline.limits) for pipeline in report.pipelines})
         try:
-            await self._runtime.reconcile(plan.merged_pipeline, dependencies)
+            await self._runtime.reconcile(plan.merged_pipeline, dependencies, before_activate=before_activate)
         finally:
             # Cancellation can propagate after the physical swap has committed.
             if self._runtime.compiled is plan.merged_pipeline:

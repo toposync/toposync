@@ -35,7 +35,13 @@ def test_cinematic_extension_registers_director_source_operator() -> None:
     assert "realtime" in registered.definition.capabilities
     assert "cinematic" in registered.definition.capabilities
     assert "gate_control" in registered.definition.capabilities
-    assert "side_effect" in registered.definition.capabilities
+    assert registered.definition.state_kind == "runtime_resource"
+    assert registered.definition.resource_kind == "camera"
+    assert "side_effect" not in registered.definition.capabilities
+    assert "pure" not in registered.definition.capabilities
+    assert not registered.definition.can_share(
+        {"resource_owner": "director", "resource_partition": "camera"}
+    )
     assert registered.definition.output_modalities == ["video"]
     assert MAIN_ARTIFACT_NAME in registered.definition.produces_artifacts
     assert "cinematic" in registered.definition.produces_payload_keys

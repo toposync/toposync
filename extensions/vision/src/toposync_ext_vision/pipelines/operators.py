@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from toposync.runtime.pipelines.images import MAIN_ARTIFACT_NAME
 from toposync.runtime.pipelines.operator_registry import (
@@ -317,6 +317,21 @@ def _vision_model_diagnostics(task: str) -> Any:
         ]
 
     return collect
+
+
+def _emits_detection_events(config: dict[str, Any]) -> bool:
+    return config.get("emit_mode", "events") == "events"
+
+
+def _validate_detection_topology(
+    config: dict[str, Any], has_downstream: Callable[[str], bool]
+) -> str | None:
+    if _emits_detection_events(config) and has_downstream("vision.track"):
+        return (
+            "vision.detect emit_mode='events' cannot feed vision.track; "
+            "use emit_mode='annotate' before tracking"
+        )
+    return None
 
 
 def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
@@ -699,10 +714,12 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
                 "lifecycle."
             ),
             config_model=VisionDetectConfig,
+            validate_topology=_validate_detection_topology,
+            effective_output=lambda config: {"categories": config["categories"]},
             inputs=[{"name": "in", "required": True}],
             outputs=[{"name": "out"}],
             capabilities=["vision", "detection", "heavy_compute", "split_stream"],
-            split_stream_when=lambda config: config.get("emit_mode", "events") == "events",
+            split_stream_when=_emits_detection_events,
             defaults=VisionDetectConfig().model_dump(),
             execution_mode="thread_pool",
             max_concurrency=1,

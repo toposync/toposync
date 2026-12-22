@@ -185,7 +185,7 @@ def test_setup_and_unload_wire_one_coordinator_and_keep_camera_data(tmp_path, mo
             data = hass.data["toposync"]["isolated"]
             coordinator = data["visual_state_coordinator"]
             assert coordinator.data["door"]["state"]["class_id"] == "closed"
-            assert data["manifest"]["cameras"][0]["id"] == "preserved"
+            assert await data["manifest_cache"].get_camera("preserved") == {"id": "preserved"}
             assert forwarded == ["camera", "sensor", "binary_sensor"]
             assert await integration.async_unload_entry(hass, entry)
             for callback in callbacks:
@@ -199,7 +199,7 @@ def test_setup_and_unload_wire_one_coordinator_and_keep_camera_data(tmp_path, mo
 
 @pytest.mark.parametrize("status", [None, 408, 429, 500, 503, 599, 400, 401, 403, 404, 600])
 def test_setup_retries_only_transient_connection_failures(tmp_path, monkeypatch, status):
-    from homeassistant.exceptions import ConfigEntryNotReady
+    from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
     integration = load_integration()
 
     async def run():
@@ -214,12 +214,17 @@ def test_setup_retries_only_transient_connection_failures(tmp_path, monkeypatch,
         monkeypatch.setattr(integration, "async_get_clientsession", lambda *_: None)
         entry = SimpleNamespace(entry_id="isolated", data={"url": "http://unused.invalid"})
         expected = ConfigEntryNotReady if status in {None, 408, 429, 500, 503, 599} else ToposyncApiError
+        if status in {401, 403}:
+            expected = ConfigEntryAuthFailed
         try:
             with pytest.raises(expected) as raised:
                 await integration.async_setup_entry(hass, entry)
             if expected is ConfigEntryNotReady:
                 assert raised.value.__cause__ is failure
                 assert str(raised.value) == "Toposync is temporarily unavailable"
+            elif expected is ConfigEntryAuthFailed:
+                assert raised.value.__cause__ is failure
+                assert str(raised.value) == "Toposync authentication failed"
             else:
                 assert raised.value is failure
             assert "isolated" not in hass.data.get("toposync", {})

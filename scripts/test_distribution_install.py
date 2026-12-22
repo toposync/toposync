@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import secrets
 import shlex
 import shutil
@@ -12,7 +11,6 @@ import subprocess
 import tarfile
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.request
 import zipfile
@@ -22,53 +20,17 @@ from pathlib import Path
 from uuid import uuid4
 
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from . import toposync_distribution as distribution
+else:
+    import toposync_distribution as distribution
+
+ROOT = distribution.ROOT
 HOST = "127.0.0.1"
-
-
-def _load_project(path: Path) -> dict[str, object]:
-    with path.open("rb") as handle:
-        return tomllib.load(handle)["project"]
-
-
-CORE_PROJECT = _load_project(ROOT / "pyproject.toml")
-APP_PROJECT = _load_project(ROOT / "packages" / "toposync" / "pyproject.toml")
-STREAMING_PROJECT = _load_project(ROOT / "packages" / "toposync-streaming" / "pyproject.toml")
-APP_VERSION = str(APP_PROJECT["version"])
-
-
-def _distribution_extension_names(project: dict[str, object] = APP_PROJECT) -> tuple[str, ...]:
-    extension_prefix = "toposync-ext-"
-    extension_names: list[str] = []
-    for dependency in project.get("dependencies", []):
-        match = re.match(r"\s*([A-Za-z0-9_.-]+)", str(dependency))
-        if not match:
-            continue
-        package_name = match.group(1).lower().replace("_", "-")
-        if package_name.startswith(extension_prefix):
-            extension_names.append(package_name[len(extension_prefix) :].replace("-", "_"))
-    return tuple(extension_names)
-
-
-DEFAULT_EXTENSION_NAMES = _distribution_extension_names()
-STREAMING_AI_EXTENSION_NAMES = (*_distribution_extension_names(STREAMING_PROJECT), "ai")
-
-
-def _load_extension_manifest(extension_name: str) -> dict[str, object]:
-    manifest_path = (
-        ROOT
-        / "extensions"
-        / extension_name
-        / "src"
-        / f"toposync_ext_{extension_name}"
-        / "extension.json"
-    )
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
-
-
+DEFAULT_EXTENSION_NAMES = distribution.extension_names("default")
+STREAMING_AI_EXTENSION_NAMES = distribution.extension_names("streaming-ai")
 DEFAULT_EXTENSION_MANIFESTS = {
-    extension_name: _load_extension_manifest(extension_name)
-    for extension_name in DEFAULT_EXTENSION_NAMES
+    name: distribution.manifest(name) for name in DEFAULT_EXTENSION_NAMES
 }
 EXPECTED_EXTENSION_IDS = tuple(
     str(DEFAULT_EXTENSION_MANIFESTS[extension_name]["id"])
@@ -169,32 +131,6 @@ def _wait_for_server(
     )
 
 
-def _build_frontends() -> None:
-    _print_step("Building bundled frontend assets")
-    _run(["npm", "run", "build:frontend"])
-    _run(["npm", "run", "build:extensions"])
-
-
-def _build_wheelhouse(wheelhouse_dir: Path, *, include_optional: bool = False) -> None:
-    _print_step("Building wheelhouse")
-    targets = [
-        ROOT,
-        ROOT / "packages" / "toposync",
-        *(ROOT / "extensions" / extension_name for extension_name in DEFAULT_EXTENSION_NAMES),
-    ]
-    if include_optional:
-        targets.append(ROOT / "packages" / "toposync-streaming")
-        targets.extend(
-            ROOT / "extensions" / name
-            for name in STREAMING_AI_EXTENSION_NAMES
-            if name not in DEFAULT_EXTENSION_NAMES
-        )
-    for target in targets:
-        _run(["uv", "build", "--wheel", "--out-dir", wheelhouse_dir, target])
-    _assert_core_wheel_has_bundled_frontend(wheelhouse_dir)
-    _assert_vision_wheel_publishable(wheelhouse_dir)
-
-
 def _check_package_contents(wheelhouse_dir: Path) -> None:
     _print_step("Checking source and wheel archives for agent kits")
     _run(["uv", "build", "--sdist", "--out-dir", wheelhouse_dir, ROOT])
@@ -208,54 +144,6 @@ def _check_package_contents(wheelhouse_dir: Path) -> None:
                 raise RuntimeError(f"{wheel.name} contains an agent kit")
 
 
-def _assert_core_wheel_has_bundled_frontend(wheelhouse_dir: Path) -> None:
-    core_wheels = sorted(wheelhouse_dir.glob("toposync_core-*.whl"))
-    if len(core_wheels) != 1:
-        raise RuntimeError(
-            f"Expected exactly one core wheel in wheelhouse, found {len(core_wheels)}"
-        )
-    core_wheel = core_wheels[0]
-    with zipfile.ZipFile(core_wheel) as archive:
-        names = archive.namelist()
-    required_files = {
-        "toposync/_frontend/dist/index.html",
-    }
-    missing = sorted(required_files.difference(names))
-    if missing:
-        raise RuntimeError(f"Core wheel is missing bundled frontend assets: {', '.join(missing)}")
-
-
-def _assert_vision_wheel_publishable(wheelhouse_dir: Path) -> None:
-    vision_wheels = sorted(wheelhouse_dir.glob("toposync_ext_vision-*.whl"))
-    if len(vision_wheels) != 1:
-        raise RuntimeError(
-            f"Expected exactly one vision wheel in wheelhouse, found {len(vision_wheels)}"
-        )
-    vision_wheel = vision_wheels[0]
-    max_bytes = 100 * 1024 * 1024
-    size_bytes = vision_wheel.stat().st_size
-    if size_bytes >= max_bytes:
-        raise RuntimeError(
-            f"Vision wheel is too large for default PyPI limits: {vision_wheel.name} ({size_bytes} bytes)"
-        )
-    with zipfile.ZipFile(vision_wheel) as archive:
-        names = archive.namelist()
-    if any(name.startswith("toposync_ext_vision/models/") for name in names):
-        raise RuntimeError(
-            f"Vision wheel unexpectedly packaged model artifacts: {vision_wheel.name}"
-        )
-
-
-def _wheel_for_project(wheelhouse_dir: Path, project_name: object) -> Path:
-    wheel_prefix = str(project_name).replace("-", "_").replace(".", "_")
-    wheels = sorted(wheelhouse_dir.glob(f"{wheel_prefix}-*.whl"))
-    if len(wheels) != 1:
-        raise RuntimeError(
-            f"Expected exactly one {project_name} wheel in wheelhouse, found {len(wheels)}"
-        )
-    return wheels[0]
-
-
 def _install_distribution(
     *, wheelhouse_dir: Path, venv_dir: Path, streaming_and_ai: bool = False
 ) -> None:
@@ -264,14 +152,12 @@ def _install_distribution(
     python = _venv_python(venv_dir)
     _run([python, "-m", "pip", "install", "--upgrade", "pip"])
 
-    extensions = STREAMING_AI_EXTENSION_NAMES if streaming_and_ai else DEFAULT_EXTENSION_NAMES
-    projects = [
-        CORE_PROJECT,
-        STREAMING_PROJECT if streaming_and_ai else APP_PROJECT,
-        *(_load_project(ROOT / "extensions" / name / "pyproject.toml") for name in extensions),
+    channel = "streaming-ai" if streaming_and_ai else "default"
+    expected = distribution.contract(channel)
+    first_party_wheels = distribution.verify_wheelhouse(wheelhouse_dir, expected)
+    constraints = [
+        f"{name}=={package['version']}" for name, package in expected["packages"].items()
     ]
-    first_party_wheels = [_wheel_for_project(wheelhouse_dir, p["name"]) for p in projects]
-    constraints = [f"{p['name']}=={p['version']}" for p in projects]
     constraints_path = venv_dir / "constraints.txt"
     constraints_path.write_text("\n".join(constraints) + "\n", encoding="utf-8")
 
@@ -291,6 +177,14 @@ def _install_distribution(
         ]
     )
 
+    subprocess.run(
+        [python, "-I", ROOT / "desktop/src/toposync_desktop/channel.py"],
+        cwd=venv_dir,
+        input=json.dumps(expected),
+        text=True,
+        check=True,
+    )
+
 
 def _assert_extensions(payload: object) -> list[str]:
     if not isinstance(payload, list):
@@ -303,6 +197,8 @@ def _assert_extensions(payload: object) -> list[str]:
         extension_id = str(item.get("id") or "").strip()
         if not extension_id:
             raise RuntimeError(f"/api/extensions returned an extension without id: {item!r}")
+        if extension_id in by_id:
+            raise RuntimeError(f"default: duplicate extension id {extension_id}")
         by_id[extension_id] = item
 
     expected_ids = set(EXPECTED_EXTENSION_IDS)
@@ -456,7 +352,9 @@ def _check_agent_access(base_url: str, *, streaming_and_ai: bool) -> None:
             ("com.toposync.streaming", "/api/streams/health"),
             ("com.toposync.ai", "/api/ai/catalog"),
         ):
-            bundle_names = STREAMING_AI_EXTENSION_NAMES if streaming_and_ai else DEFAULT_EXTENSION_NAMES
+            bundle_names = (
+                STREAMING_AI_EXTENSION_NAMES if streaming_and_ai else DEFAULT_EXTENSION_NAMES
+            )
             if extension.split(".")[-1] not in bundle_names:
                 if path in routes:
                     raise RuntimeError(f"Unexpected optional extension: {extension}")
@@ -474,23 +372,47 @@ def _check_agent_access(base_url: str, *, streaming_and_ai: bool) -> None:
         request(owner, f"{kits}/{reference.hex}", method="DELETE")
     request(agent, catalog, token=token, expected=401)
     print(f"[ok] {len(operations)} read operations, prefixed discovery, 409, 403 and revoked 401")
-    kit, _ = request(owner, kits, method="POST", body={
-        **body, "request_id": str(uuid4()), "mode": "operate",
-    })
+    kit, _ = request(
+        owner,
+        kits,
+        method="POST",
+        body={
+            **body,
+            "request_id": str(uuid4()),
+            "mode": "operate",
+        },
+    )
     token = kit["token"]
     try:
         if kit["format"] != "toposync-agent/v2" or kit["scopes"] != ["read", "operate"]:
             raise RuntimeError("Invalid v2 operator kit")
         page, _ = request(agent, catalog + "?q=planta", token=token)
-        if not any(item["method"] == "PUT" and item["path"] == "/api/composition" for item in page["items"]):
+        if not any(
+            item["method"] == "PUT" and item["path"] == "/api/composition" for item in page["items"]
+        ):
             raise RuntimeError("Missing composition write in installed catalog")
         current, headers = request(agent, "/api/composition", token=token)
         current["name"] = "Kit verification"
         revision = headers["ETag"]
-        request(agent, "/api/compositions/preview", method="POST", token=token,
-                body={"composition": current, "revision": revision, "view": "3d"})
-        request(agent, "/api/composition", method="PUT", token=token, body=current, revision=revision)
-        request(agent, "/api/composition", method="PUT", token=token, body=current, revision=revision, expected=409)
+        request(
+            agent,
+            "/api/compositions/preview",
+            method="POST",
+            token=token,
+            body={"composition": current, "revision": revision, "view": "3d"},
+        )
+        request(
+            agent, "/api/composition", method="PUT", token=token, body=current, revision=revision
+        )
+        request(
+            agent,
+            "/api/composition",
+            method="PUT",
+            token=token,
+            body=current,
+            revision=revision,
+            expected=409,
+        )
         request(agent, "/api/settings", token=token, expected=403)
     finally:
         request(owner, f"{kits}/{kit['id']}", method="DELETE")
@@ -572,8 +494,17 @@ def main() -> int:
         temp_root = Path(tmp)
         wheelhouse_dir = temp_root / "wheelhouse"
         wheelhouse_dir.mkdir()
-        _build_frontends()
-        _build_wheelhouse(wheelhouse_dir, include_optional=True)
+        distribution.build_frontends()
+        channels = [name for name in distribution.CHANNELS if name != "preview"]
+        folders = [folder for name in channels for folder in distribution.projects(name)]
+        distribution.build_wheelhouse(wheelhouse_dir, folders)
+        verified = set()
+        for channel in channels:
+            files = distribution.verify_wheelhouse(wheelhouse_dir, distribution.contract(channel))
+            verified.update(files)
+        unexpected = set(wheelhouse_dir.glob("*.whl")) - verified
+        if unexpected:
+            raise ValueError(f"Unexpected wheels outside declared channels: {sorted(unexpected)}")
         _check_package_contents(wheelhouse_dir)
 
         for streaming_and_ai in (False, True):

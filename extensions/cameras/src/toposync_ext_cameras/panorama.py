@@ -43,6 +43,7 @@ from .processing.panorama_mapping import (
     render_panorama,
 )
 from .panorama_navigation import FINE_CONTINUOUS_SPEEDS, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, MAXIMUM_NAVIGATION_COMMANDS
+from .panorama_checkpoint import write_checkpoint, writer_for
 from .panorama_reference import PanoramaReferenceCoordinator
 from .panorama_storage import storage_capacity
 from .settings import camera_source_has_ptz, get_camera_device, get_camera_source, iter_camera_sources
@@ -398,10 +399,12 @@ class PanoramaService:
 
     @staticmethod
     def _atomic(path: Path, value: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False))
-        temporary.replace(path)
+        write_checkpoint(path, value)
+
+    async def _save_progress(self, job: dict[str, Any]) -> None:
+        path = self.root / job["id"] / "job.json"
+        job["updated_at"] = time.time()
+        await writer_for(path).commit(job, self._save)
 
     def _save(self, job: dict[str, Any]) -> None:
         job["updated_at"] = time.time()
@@ -1683,7 +1686,7 @@ class PanoramaService:
             if event.get("checkpoint") and borrowed_control is None:
                 job["_navigation_checkpoint"] = event["checkpoint"]
             job["navigation"] = {"phase": event.get("phase"), "physical_state": event.get("physical_state", "unknown")}
-            self._save(job)
+            await self._save_progress(job)
 
         def cancelled() -> bool:
             if job["id"] in self.cancelled:
@@ -1910,7 +1913,7 @@ class PanoramaService:
                         job["_attention_trial"] = {"status": "running", "stages": stages}
                         if velocity_evidence is not None:
                             job["_attention_trial"]["velocity_probe"] = velocity_evidence
-                        self._save(job)
+                        await self._save_progress(job)
                         # Prepare the normal-speed response at the monitoring
                         # view, before the existing final restoration. A distant
                         # arrival can invalidate that local model on the way home.
@@ -1918,7 +1921,7 @@ class PanoramaService:
                         if label == probe_stage and velocity_probe is not None and not probe_during_return:
                             velocity_evidence = await navigator.qualify_velocity(**velocity_probe)
                             job["_attention_trial"]["velocity_probe"] = velocity_evidence
-                            self._save(job)
+                            await self._save_progress(job)
                     evidence = {"verified": True, "kind": "attention_round_trip_verified", "stages": stages}
                     if velocity_evidence is not None:
                         evidence["velocity_probe"] = velocity_evidence
@@ -2174,7 +2177,7 @@ class PanoramaService:
                             *job.get("_attention_navigation_history", []),
                             job["_attention_navigation_trace"],
                         ][-8:]
-                    self._save(job)
+                    await self._save_progress(job)
                 finally:
                     try:
                         if continuous_preparation is not None:

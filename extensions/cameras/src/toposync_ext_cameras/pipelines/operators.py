@@ -3709,6 +3709,8 @@ def register_camera_pipeline_operators(registry: OperatorRegistry) -> None:
         capabilities=["source", "camera", "onvif", "realtime"],
         defaults=OnvifEventSourceConfig().model_dump(),
         produces_payload_keys=["camera_id", "onvif_event"],
+        state_kind="runtime_resource",
+        resource_kind="camera",
         share_strategy="never",
         owner="com.toposync.cameras",
         ui={

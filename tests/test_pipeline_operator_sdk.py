@@ -239,6 +239,7 @@ def test_operator_registry_adds_purity_capability() -> None:
     )
     registry.register_operator(
         operator_id="test.side_effect_node",
+        state_kind="external_side_effect",
         inputs=[{"name": "in", "required": True}],
         outputs=[{"name": "out"}],
         defaults={},

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { requestJson, resolveToposyncUrl, type HostUi } from "@toposync/plugin-api";
+import { requestJson, fetchToposync, type HostUi } from "@toposync/plugin-api";
 import type { CameraConfig, CameraPipelinePresetRequest } from "../types";
 import { createCameraPipelinePreset } from "../api/camerasApi";
 import { mappedForSource, recipeCreationError, recipeNotification, recipeTitle } from "./cameraFlowRecipes";
@@ -85,7 +85,7 @@ export function CameraObservationPresetModal({
     try {
       async function analyzeReference(file: File) {
         if (file.size > 12_000_000) throw new Error(t("ext.cameras.audioRecipe.invalid"));
-        const response = await fetch(resolveToposyncUrl("/api/cameras/audio/analyze?started_at=0&clock_basis=synthetic"), {
+        const response = await fetchToposync("/api/cameras/audio/analyze?started_at=0&clock_basis=synthetic", {
           method: "POST", body: file, headers: { "Content-Type": "audio/wav" },
         });
         if (!response.ok) throw new Error(t("ext.cameras.audioRecipe.invalid"));

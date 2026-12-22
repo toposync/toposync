@@ -1,5 +1,24 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Persistência de movimento e retomada local — 22/12/2026
+
+A sessão de movimento vincula alvo, geração de vídeo e resultado do comando.
+As atualizações de velocidade reservam orçamento antes do envio e conferem
+novamente posse, alvo, geração e validade da observação depois da gravação.
+O limite de 350 ms continua valendo para essas atualizações. O tempo gasto
+esperando o disco entra no prazo.
+
+A gravação de progresso usa cópia independente e ordem por destino. Cancelar
+libera a parada enquanto uma gravação iniciada termina. Perda da confirmação
+de movimento ou falha de gravação bloqueia outro movimento automático.
+Confira o estado do controlador, a posição observada e o armazenamento antes
+de iniciar nova aquisição. Uma captura parcial ainda pode ser aproveitável.
+
+A validação desta alteração é local, com vídeo e controle simulados. Ela não
+certifica cobertura lateral ou inferior, reconstrução física, retorno ou
+calibração. O par histórico negativo continua indisponível. O ensaio físico
+depende de autorização separada e segue as seções 5 e 6 do contrato de entrega.
+
 ## Referência, calibração e fluxos — 15/12/2026
 
 A ficha separa a referência salva, a cobertura, a calibração no espaço e a

@@ -8,7 +8,10 @@ import { manualResultTranslations } from "./ManualAssociationResult";
 import { Association, AssociationSummary, associationTranslations } from "./Association";
 import { RecognitionPolicyPanel, RecognitionPolicySummary } from "./RecognitionPolicy";
 import { VisualStatePanel } from "./VisualStatePanel";
+import { registerVisionPanels } from "./pipelines/registerPanels";
+
 export function activate(host: ToposyncHost): void {
+  registerVisionPanels(host);
   host.i18n.registerTranslations(translations);
   host.i18n.registerTranslations(visualStateTranslations);
   host.i18n.registerTranslations(associationTranslations);

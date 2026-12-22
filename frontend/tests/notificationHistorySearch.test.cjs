@@ -108,7 +108,7 @@ const apiFilename = path.resolve(__dirname, "../src/util/api.ts");
 const apiAst = ts.createSourceFile(apiFilename, fs.readFileSync(apiFilename,"utf8"), ts.ScriptTarget.Latest, true);
 const listFunction = apiAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "listNotifications");
 function listContext(fetch, resolveToposyncUrl = url => url) {
-  const value = {fetch,URLSearchParams,resolveToposyncUrl}; vm.createContext(value);
+  const value = {fetchToposync: (url, init) => fetch(resolveToposyncUrl(url), init), URLSearchParams}; vm.createContext(value);
   vm.runInContext(ts.transpileModule(listFunction.getText(apiAst).replace("export ",""), {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,value);
   return value;
 }

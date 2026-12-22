@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import sqlite3
 from typing import Literal
 from urllib.parse import quote
 
@@ -21,12 +23,26 @@ class ActivityRevision(BaseModel):
 def install_activity_routes(app: FastAPI) -> None:
     router = APIRouter(prefix="/api/activity", tags=["activity"])
 
+    async def expire_for_read(request):
+        history = request.app.state.notifications
+        try:
+            await history.expire_occurrences(for_read=True)
+        except Exception:
+            if not history.retention_error:
+                raise
+            logging.getLogger(__name__).exception("Activity maintenance pending")
+        if history.retention_error == "occurrence_storage_unavailable":
+            raise HTTPException(503, history.retention_error)
+
     async def visible(request, identifier, *, write=False):
         access = NotificationAccess(request)
         access.principal("core:occurrences:write" if write else "core:notifications:read")
         store = request.app.state.notifications.occurrences
-        await request.app.state.notifications.expire_occurrences()
-        document = await asyncio.to_thread(store.get, identifier, read_filter=access)
+        await expire_for_read(request)
+        try:
+            document = await asyncio.to_thread(store.get, identifier, read_filter=access)
+        except sqlite3.Error as error:
+            raise HTTPException(503, "occurrence_storage_unavailable") from error
         if document is None:
             raise HTTPException(404, "Occurrence unavailable")
         if document["status"] in {"deleted", "expired"}:
@@ -77,12 +93,14 @@ def install_activity_routes(app: FastAPI) -> None:
         access.principal()
         response.headers["Cache-Control"] = "private, no-store"
         try:
-            await request.app.state.notifications.expire_occurrences()
+            await expire_for_read(request)
             items, cursor = await asyncio.to_thread(request.app.state.notifications.occurrences.list, read_filter=access,
                 objective_id=objective_id, order=order, in_app_only=in_app_only,
                 limit=limit, before=before, camera_id=camera_id, area_id=area_id, participant_id=participant_id,
                 created_after=created_after, created_before=created_before,
                 observed_after=observed_after, observed_before=observed_before, clock_domain=clock_domain)
+        except sqlite3.Error as error:
+            raise HTTPException(503, "occurrence_storage_unavailable") from error
         except OccurrenceConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:

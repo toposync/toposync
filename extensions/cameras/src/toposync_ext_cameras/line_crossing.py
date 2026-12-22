@@ -23,6 +23,7 @@ from toposync.runtime.services import composition_evidence_current
 
 from .line_barriers import Barrier, BarrierPoint, resolve_barriers
 from .processing.composition_revision import composition_revision
+from .processing.mapped_detection import mapped_detection
 
 
 MAX_BARRIERS = 512
@@ -61,10 +62,6 @@ class LineCrossingConfig(BaseModel):
 
 def _record(value):
     return value if isinstance(value, dict) else {}
-
-
-def _finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,61 +281,16 @@ def _crossings(trail, barrier, current, joins):
 def _sample(packet, config):
     payload = packet.payload
     subject = _record(payload.get("subject"))
-    mapping = _record(payload.get("mapping"))
-    media = _record(payload.get("media"))
-    tracks = _record(payload.get("vision")).get("tracks")
-    if not isinstance(tracks, list) or len(tracks) != 1:
+    if subject.get("category") not in config.categories:
         return None
-    track = _record(tracks[0])
-    metadata = _record(track.get("metadata"))
-    projection = _record(metadata.get("world_projection"))
-    world = _record(track.get("world_anchor"))
-    radius = projection.get("support_radius_m")
+    point = mapped_detection(packet, config.composition_id)
+    if point is None:
+        return None
+    mapping = payload["mapping"]
     revision = mapping.get("panorama_revision") or mapping.get("map_revision")
-    if (
-        subject.get("category") not in config.categories
-        or track.get("label") != subject.get("category")
-        or not payload.get("tracklet_id")
-        or track.get("tracklet_id") != payload.get("tracklet_id")
-        or metadata.get("observation_state") != "detection_associated"
-        or type(payload.get("track_observation_index")) is not int
-        or mapping.get("status") != "mapped"
-        or mapping.get("composition_id") != config.composition_id
-        or not revision
-        or not mapping.get("calibrated_view_id")
-        or mapping.get("move_status") == "moving"
-        or projection.get("status") != "estimated"
-        or projection.get("extrapolated") is not False
-        or not _finite(radius)
-        or radius < 0
-        or not all(_finite(world.get(axis)) for axis in ("x", "z"))
-        or not _finite(media.get("ts"))
-        or not resolve_source_id(packet)
-    ):
-        return None
-    if packet.metadata.get("ptz_view_requires_qualification") or "pan_tilt_zoom_state" in payload:
-        pose = _record(payload.get("pan_tilt_zoom_state"))
-        evidence = mapping.get("pose_evidence")
-        if evidence not in {"numeric_pose", "visual_signature", "visual_frame_rotation"}:
-            return None
-        if (
-            pose.get("move_status") == "moving"
-            or packet.metadata.get("ptz_geometry_safe") is False
-            or (evidence == "numeric_pose" and pose.get("geometry_safe") is not True)
-        ):
-            return None
-    timestamp = media["ts"]
-    clock = _record(media.get("time_reference"))
+    timestamp = payload["media"]["ts"]
+    clock = _record(payload["media"].get("time_reference"))
     source = _record(payload.get("source"))
-    if (
-        source.get("device_id") != payload.get("camera_id")
-        or track.get("camera_id") != payload.get("camera_id")
-        or (
-            track.get("source_stream_id")
-            and track["source_stream_id"] != payload.get("source_stream_id")
-        )
-    ):
-        return None
     reference = (
         subject["category"],
         payload["tracklet_id"],
@@ -355,10 +307,10 @@ def _sample(packet, config):
         clock.get("recording_id"),
     )
     return Sample(
-        world["x"],
-        world["z"],
+        point.x,
+        point.z,
         timestamp,
-        max(0.05, radius),
+        max(0.05, point.radius),
         payload["capture_evidence"]["sequence"],
         payload["track_observation_index"],
         clock.get("kind") == "host_observation" and 0 < timestamp < 253402300800,

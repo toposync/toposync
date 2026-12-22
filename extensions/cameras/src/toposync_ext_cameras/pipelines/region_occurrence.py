@@ -3,13 +3,15 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from pydantic import Field
+
+from ..observation_categories import ObservationCategories
 from toposync.runtime.pipelines.packet_contract import resolve_source_device_id, resolve_source_id
 
 from ..area_events import OccurrenceConfig, AreaOccurrenceRuntime
 
 
 class RegionOccurrenceConfig(OccurrenceConfig):
-    categories: list[str] = Field(default_factory=list)
+    categories: ObservationCategories = Field(default_factory=list)
     region_name: str = Field(default="Região", min_length=1, max_length=100)
 
 
@@ -53,8 +55,8 @@ class RegionOccurrenceRuntime(AreaOccurrenceRuntime):
             return None
         return {"inside": True, "outside": False}.get(observation.get("classification"))
 
-    def _event(self, key, state, lifecycle, status):
-        packet = super()._event(key, state, lifecycle, status)
+    def _event(self, key, state, event):
+        packet = super()._event(key, state, event)
         payload = dict(packet.payload)
         payload["region_occurrence"] = payload.pop("area_occurrence")
         payload.pop("area_label", None)

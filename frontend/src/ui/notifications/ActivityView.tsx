@@ -4,10 +4,14 @@ import { i18n } from "../../util/i18n";
 import { isAbortError } from "../../util/api";
 import { activityError, activityIdentifier, activityUrl, changeActivity, getActivity, participantEvidence, type ActivityDetail } from "../../util/activity";
 import { ActivitySequence } from "./ActivitySequence";
-import { activityDate, activityMeasure, activityNumber, activitySourceLabel, activityState, type RecordedSource } from "./activityLabels";
+import { activityDate, activityMeasure, activityNumber, activityOriginLabels, activitySourceLabel, activityState, type RecordedSource } from "./activityLabels";
 
 type View = { key: string; data: ActivityDetail | null; error: string | null };
 const pageSize = 30;
+
+function sameVisit(view: View, identifier: string | null) {
+  return view.data?.occurrence.id === identifier && view.data?.occurrence.visit_update_sequence !== undefined;
+}
 
 export function ActivitySummary({ notification }: { notification: Notification }) {
   const { t, locale } = i18n.useI18n();
@@ -26,9 +30,9 @@ export function ActivityView({ notification, expectPhoto, sources }: {
   const { t, locale } = i18n.useI18n();
   const identifier = activityIdentifier(notification);
   const revision = (notification.payload as { occurrence_revision?: number } | undefined)?.occurrence_revision;
-  const key = `${identifier}:${notification.updatedAt}:${revision}`;
-  const [view, setView] = useState<View>({ key, data: null, error: null });
   const [refresh, setRefresh] = useState(0);
+  const key = `${identifier}:${notification.updatedAt}:${revision}:${refresh}`;
+  const [view, setView] = useState<View>({ key, data: null, error: null });
   const [selected, setSelected] = useState("");
   const [page, setPage] = useState(0);
   const [confirmation, setConfirmation] = useState<"delete" | "revoke" | null>(null);
@@ -38,14 +42,27 @@ export function ActivityView({ notification, expectPhoto, sources }: {
   const confirmButton = useRef<HTMLButtonElement>(null);
   const confirmationId = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const data = view.key === key ? view.data : null;
-  const error = view.key === key ? view.error : null;
-  const reload = () => { setView({ key, data: null, error: null }); setRefresh(value => value + 1); };
+  // A revision within the same visit must not remount the player or reset focus.
+  const previousVisit = view.key !== key && sameVisit(view, identifier);
+  const data = view.key === key || previousVisit ? view.data : null;
+  const error = view.key === key || previousVisit ? view.error : null;
+  const reload = () => setRefresh(value => value + 1);
+
+  useEffect(() => {
+    // The old request's expiry timer is cancelled as soon as the revision changes.
+    if (!previousVisit || !data) return;
+    const expires = Math.min(data.occurrence.expires_at, ...data.occurrence.artifacts.map(item => item.expires_at));
+    const timer = setTimeout(() => setView(previous => previous.data === data
+      ? { key, data: null, error: data.occurrence.expires_at * 1000 <= Date.now() ? "expired" : "changed" }
+      : previous), Math.max(0, Math.min(expires * 1000 - Date.now(), 2147483647)));
+    return () => clearTimeout(timer);
+  }, [previousVisit, data, key]);
 
   useEffect(() => {
     const controller = new AbortController();
     let expiry: ReturnType<typeof setTimeout> | undefined;
-    setView({ key, data: null, error: null });
+    setView(previous => sameVisit(previous, identifier)
+      ? { ...previous, error: null } : { key, data: null, error: null });
     setConfirmation(null); setMutationError(null);
     const invalidate = () => {
       controller.abort();
@@ -66,7 +83,10 @@ export function ActivityView({ notification, expectPhoto, sources }: {
           if (!ended) setRefresh(value => value + 1);
         }, Math.min(remaining, 2147483647));
       }).catch(error => {
-        if (!controller.signal.aborted && !isAbortError(error)) setView({ key, data: null, error: activityError(error) });
+        if (controller.signal.aborted || isAbortError(error)) return;
+        const failure = activityError(error);
+        setView(previous => sameVisit(previous, identifier) && (failure === "failed" || failure === "storageUnavailable")
+          ? { ...previous, error: failure } : { key, data: null, error: failure });
       });
     } else if (!identifier) setView({ key, data: null, error: "unavailable" });
     window.addEventListener("focus", invalidate);
@@ -78,7 +98,7 @@ export function ActivityView({ notification, expectPhoto, sources }: {
       window.removeEventListener("toposync:identity-gallery-changed", invalidate);
       document.removeEventListener("visibilitychange", invalidate);
     };
-  }, [key, identifier, refresh]);
+  }, [key, identifier]);
   useEffect(() => () => mutation.current?.abort(), [identifier]);
   useEffect(() => { if (confirmation) confirmButton.current?.focus(); }, [confirmation]);
   useEffect(() => { setPage(0); }, [selected, identifier]);
@@ -104,7 +124,7 @@ export function ActivityView({ notification, expectPhoto, sources }: {
   const number = (value: number) => activityNumber(locale, value);
   const seconds = (value: number) => activityMeasure(t, locale, value, "second");
   const days = (value: number) => activityMeasure(t, locale, value, "day");
-  if (error) return <section className="activityView" aria-label={t("activity.title")}><p role="alert">{t(`activity.${error}`)}</p><button className="chipButton" type="button" onClick={reload}>{t("activity.refresh")}</button></section>;
+  if (error && !data) return <section className="activityView" aria-label={t("activity.title")}><p role="alert">{t(`activity.${error}`)}</p><button className="chipButton" type="button" onClick={reload}>{t("activity.refresh")}</button></section>;
   if (!data) return <p role="status">{t("activity.loading")}</p>;
   const occurrence = data.occurrence;
   const participants = Object.values(occurrence.participants);
@@ -115,17 +135,28 @@ export function ActivityView({ notification, expectPhoto, sources }: {
     ? item.identification.name : t("activity.anonymous", { number: index + 1 });
   const cameras = [...new Set(Object.values(occurrence.evidence).map(sample =>
     sample.camera_name || sources?.find(source => source.camera_id === sample.camera_id)?.camera_name).filter(Boolean))];
-  return <section className="activityView" lang={locale} aria-label={t("activity.title")} data-occurrence-id={identifier} data-notification-id={notification.id}>
+  const origins = activityOriginLabels(t, occurrence, sources);
+  const visit = occurrence.visit_update_sequence !== undefined;
+  const offset = occurrence.last_observed_at - occurrence.started_at;
+  return <section className="activityView" lang={locale} aria-busy={previousVisit && !error} aria-label={t("activity.title")} data-occurrence-id={identifier} data-notification-id={notification.id}>
     <h3>{t("activity.title")} · {activityState(t, occurrence)}</h3>
-    {cameras.length > 0 && <p>{t(cameras.length > 1 ? "activity.camerasList" : "activity.cameraList", {names: cameras.join(", ")})}</p>}
+    {origins.all.length > 0
+      ? <p>{t("activity.visitOrigins", { names: origins.all.join(", ") })}
+          {origins.active.length > 0 && <><br />{t("activity.activeOrigins", { names: origins.active.join(", ") })}</>}</p>
+      : cameras.length > 0 && <p>{t(cameras.length > 1 ? "activity.camerasList" : "activity.cameraList", {names: cameras.join(", ")})}</p>}
+    {occurrence.continuity_uncertain ? <p>{t("activity.continuityUncertain")}</p>
+      : occurrence.initial_inventory && <p>{t("activity.initialInventory")}</p>}
     {Number.isFinite(occurrence.created_at) && <p>{t("activity.when", { date: date(occurrence.created_at) })}</p>}
+    {visit && Number.isFinite(offset) && offset >= 0 && occurrence.duration_status !== "incomparable_clocks"
+      && <p>{t("activity.lastConfirmation", { offset: seconds(offset) })}</p>}
+    {visit && occurrence.close_reason && <p>{t(`activity.reason_${occurrence.close_reason}`, {}, t("activity.reason_other"))}</p>}
     {data.maintenance_error && <p role="alert">{t("activity.maintenance_error")}</p>}
     {identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""}
       observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} expectPhoto={expectPhoto}
       evidence={occurrence.evidence} sources={sources} />}
-    {occurrence.coverage.samples_truncated
-      ? <p role="status">{t("activity.sampleLimit")}</p>
-      : occurrence.coverage.gaps && <p>{t("activity.gap")}</p>}
+    {occurrence.coverage.samples_truncated && <p role="status">{t("activity.sampleLimit")}</p>}
+    {occurrence.coverage.gaps && (!occurrence.coverage.samples_truncated || occurrence.duration_status === "interrupted")
+      && <p>{t("activity.gap")}</p>}
     {!occurrence.enrichment_allowed && <p>{t("activity.revoked")}</p>}
     <details open={participants.length > 1 || undefined}><summary>{t("activity.moreDetails")}</summary>
     <p className="muted">{t("activity.coverage")}</p>
@@ -174,13 +205,14 @@ export function ActivityView({ notification, expectPhoto, sources }: {
           : item.kind === "CLOSE" ? "lastObservation" : item.kind;
         return <li key={item.revision}>{t("activity.revision", { number: number(item.revision) })} · {t(`activity.${revision}`, {}, t("activity.unknownRevision"))} · {t("activity.recorded", { date: date(item.recorded_at) })}</li>;
       })}</ol>
-      {occurrence.close_reason && <p>{t("activity.reason")} · {t(`activity.reason_${occurrence.close_reason}`, {}, t("activity.reason_other"))}</p>}
+      {!visit && occurrence.close_reason && <p>{t("activity.reason")} · {t(`activity.reason_${occurrence.close_reason}`, {}, t("activity.reason_other"))}</p>}
     </details>
     {!!data.deliveries.length && <details><summary>{t("activity.receipts")}</summary><ul>{data.deliveries.map(item => <li key={item.id}>{t(`activity.${item.status === "failed" ? "failed_receipt" : item.status === "unknown" ? "unknown_receipt" : item.status}`, {}, t("activity.unknown_receipt"))} · {t("activity.simulated")}</li>)}</ul></details>}
     </details>
     <div className="activityActions"><button className="chipButton" type="button" disabled={busy} onClick={reload}>{t("activity.refresh")}</button><a className="chipButton" href={activityUrl(occurrence.id, "/manifest")} download>{t("activity.export")}</a>
-      {data.permissions.manage ? (["revoke", "delete"] as const).map(action => <button key={action} className="chipButton" type="button" disabled={busy || action === "revoke" && !occurrence.enrichment_allowed} onClick={event => { trigger.current = event.currentTarget; setConfirmation(action); }}>{t(`activity.${action}`)}</button>) : <span>{t("activity.read_only")}</span>}
+      {data.permissions.manage ? (["revoke", "delete"] as const).map(action => <button key={action} className="chipButton" type="button" disabled={busy || previousVisit || action === "revoke" && !occurrence.enrichment_allowed} onClick={event => { trigger.current = event.currentTarget; setConfirmation(action); }}>{t(`activity.${action}`)}</button>) : <span>{t("activity.read_only")}</span>}
     </div>
+    {error && <p role="alert">{t(`activity.${error}`)}</p>}
     {mutationError && <p role="alert">{t(`activity.${mutationError}`)}</p>}
     {confirmation && <div className="notificationDetailField" role="alertdialog" aria-label={t(`activity.${confirmation}`)} aria-describedby={confirmationId}><p id={confirmationId}>{t(`activity.confirm_${confirmation}`)}</p><div className="activityActions"><button ref={confirmButton} type="button" className="chipButton" disabled={busy} onClick={() => void apply()}>{t(busy ? "activity.saving" : "activity.confirm")}</button><button type="button" className="chipButton" disabled={busy} onClick={() => { setConfirmation(null); trigger.current?.focus(); }}>{t("activity.cancel")}</button></div></div>}
   </section>;

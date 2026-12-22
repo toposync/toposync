@@ -15,6 +15,13 @@ from .store import NotificationStore, _VISIBLE_PRIORITY_BUCKETS
 
 Identifier = Annotated[str, Field(min_length=1, max_length=256, strict=True, pattern=r"^[^\s*]+$")]
 Timestamp = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
+Origins = Annotated[list[tuple[Identifier, Identifier]], Field(max_length=16)]
+_VISIT_FIELDS = ("observation_state", "initial_inventory", "continuity_uncertain", "origins", "active_origins")
+
+
+def suppress_visit_notice(*, reason: str, initial_inventory: bool, suppress_initial_inventory: bool,
+                          continuity_uncertain: bool = False) -> bool:
+    return continuity_uncertain or reason == "continuity_uncertain" or (initial_inventory and suppress_initial_inventory)
 
 
 class Scope(BaseModel):
@@ -77,9 +84,30 @@ class Contribution(BaseModel):
     position_error_metres: float | None = Field(default=None, ge=0)
     association_reason: str | None = Field(default=None, max_length=256, strict=True)
     gap: bool = False
+    observation_state: Literal["observing", "interrupted"] | None = None
+    visit_update_sequence: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
+    initial_inventory: bool | None = Field(default=None, strict=True)
+    continuity_uncertain: bool | None = Field(default=None, strict=True)
+    origins: Origins | None = None
+    active_origins: Origins | None = None
     reason: str = Field(default="observed", min_length=1, max_length=256, strict=True)
     replay: bool = False
     recording_references: list[ExternalRecordingReference] = Field(default_factory=list, max_length=8)
+
+    @model_serializer(mode="wrap")
+    def serialize_contribution(self, serializer):
+        result = serializer(self)
+        # Optional visit fields must not change receipts for pre-existing producers.
+        for key in ("visit_update_sequence", *_VISIT_FIELDS):
+            if getattr(self, key) is None:
+                result.pop(key, None)
+        return result
+
+    @property
+    def visit_control(self) -> bool:
+        return self.visit_update_sequence is not None and self.lifecycle == "UPDATE" and (
+            self.observation_state == "interrupted" or self.reason == "origins_changed"
+        )
 
     @model_validator(mode="after")
     def source_scope(self):
@@ -87,6 +115,17 @@ class Contribution(BaseModel):
             raise ValueError("Observed start cannot follow its evidence")
         if self.camera_id not in self.scope.camera_ids:
             raise ValueError("Occurrence contribution is outside the source scope")
+        if self.visit_update_sequence is None and any(getattr(self, key) is not None for key in _VISIT_FIELDS):
+            raise ValueError("Visit state requires an ordered update")
+        if self.observation_state == "interrupted" and self.lifecycle == "OPEN":
+            raise ValueError("An interruption cannot open a visit")
+        for origins in (self.origins, self.active_origins):
+            if origins is not None and (
+                len(set(origins)) != len(origins) or any(camera not in self.scope.camera_ids for camera, _ in origins)
+            ):
+                raise ValueError("Visit origins must be unique and within the source scope")
+        if self.active_origins and not set(self.active_origins) <= set(self.origins or ()):
+            raise ValueError("Active origins must belong to the visit")
         if self.position is not None and (self.coordinate_reference is None or self.mapping_revision is None):
             raise ValueError("A trajectory position requires its coordinate reference and mapping revision")
         return self
@@ -179,6 +218,13 @@ CREATE TABLE IF NOT EXISTS occurrence_revision (
     PRIMARY KEY(occurrence_id, revision)
 );
 CREATE INDEX IF NOT EXISTS occurrence_message_owner ON occurrence_message(occurrence_id);
+CREATE TABLE IF NOT EXISTS occurrence_visit_cursor (
+    occurrence_id TEXT PRIMARY KEY,
+    sequence INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    observed_at REAL NOT NULL,
+    evidence_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS occurrence_delivery (
     id TEXT PRIMARY KEY,
     occurrence_id TEXT NOT NULL,
@@ -189,6 +235,19 @@ CREATE TABLE IF NOT EXISTS occurrence_delivery (
 );
 CREATE INDEX IF NOT EXISTS occurrence_delivery_owner ON occurrence_delivery(occurrence_id);
 """
+
+# A saturated visit still advances without rewriting thousands of retained samples or
+# accumulating one revision per frame. The cursor is committed with the occurrence.
+_VISIT_COLUMNS = "visit.sequence AS visit_sequence, visit.observed_at AS visit_time"
+_OCCURRENCES = "FROM occurrence LEFT JOIN occurrence_visit_cursor AS visit ON visit.occurrence_id = occurrence.id"
+
+
+def _read_document(row):
+    document = json.loads(row["document_json"])
+    if row["visit_sequence"] is not None:
+        document["visit_update_sequence"] = row["visit_sequence"]
+        document["last_observed_at"] = row["visit_time"]
+    return document
 
 
 class OccurrenceStore:
@@ -221,8 +280,9 @@ class OccurrenceStore:
 
     @staticmethod
     def _load(connection, identifier: str):
-        row = connection.execute("SELECT document_json FROM occurrence WHERE id = ?", (identifier,)).fetchone()
-        return json.loads(row["document_json"]) if row else None
+        row = connection.execute(f"SELECT document_json, {_VISIT_COLUMNS} {_OCCURRENCES} WHERE id = ?",
+                                 (identifier,)).fetchone()
+        return _read_document(row) if row else None
 
     @staticmethod
     def _new_receipt(connection, identifier: str, message: BaseModel) -> tuple[str, str] | None:
@@ -264,6 +324,8 @@ class OccurrenceStore:
               document["expires_at"], document["revision"], document["status"]))
         connection.execute("INSERT INTO occurrence_revision VALUES (?, ?, ?, ?, ?)",
             (document["id"], document["revision"], kind, now, evidence_id))
+        if document["status"] in {"CLOSE", "deleted", "expired"}:
+            connection.execute("DELETE FROM occurrence_visit_cursor WHERE occurrence_id = ?", (document["id"],))
 
     @staticmethod
     def _validated_sample(previous: dict | None, contribution: Contribution) -> dict:
@@ -279,15 +341,79 @@ class OccurrenceStore:
                        if getattr(contribution, key) is not None})
         if previous is not None:
             # Repeated captures keep their first labels and external recording locators.
+            if contribution.visit_update_sequence is not None:
+                # The visit can acquire a gap without changing the original capture.
+                sample["gap"] = previous.get("gap")
             if any(previous.get(key) != value for key, value in sample.items() if key not in {"camera_name", "source_name", "recording_references"}):
                 raise OccurrenceConflict("occurrence_evidence_changed")
             return previous
         return sample
 
     @staticmethod
-    def _update_timing(document: dict, contribution: Contribution, *, admitted_sample: bool) -> None:
+    def _interrupt_document(document: dict):
+        document["observation_state"] = "interrupted"
+        document["coverage"]["gaps"] = True
+        if document["duration_status"] in {"observed", "partial"}:
+            document["duration_status"] = "interrupted"
+        document["duration_seconds"] = None
+        if "active_origins" in document:
+            document["active_origins"] = []
+
+    @staticmethod
+    def _accept_visit(connection, document: dict, contribution: Contribution, member: dict | None, digest: str) -> bool:
+        sequence = contribution.visit_update_sequence
+        last = document.get("visit_update_sequence")
+        if sequence is None and last is None:
+            return True
+        if document["revision"] and (sequence is None or last is None or member is None):
+            # A visit has one stable participant and member, even across cameras.
+            raise OccurrenceConflict("occurrence_visit_changed")
+        if last is not None:
+            if sequence < last:
+                return False
+            if sequence == last or contribution.visit_control:
+                cursor = connection.execute("SELECT digest, evidence_id FROM occurrence_visit_cursor WHERE occurrence_id=?",
+                                            (document["id"],)).fetchone()
+                if cursor is None:
+                    raise OccurrenceConflict("occurrence_visit_cursor_unavailable")
+                if sequence == last:
+                    if cursor["digest"] != digest:
+                        raise OccurrenceConflict("occurrence_visit_update_changed")
+                    return False
+                if cursor["evidence_id"] != contribution.evidence_id:
+                    return False
+            if contribution.lifecycle == "OPEN" or (contribution.replay and contribution.lifecycle == "UPDATE"):
+                return False
+            if not contribution.visit_control and contribution.lifecycle == "UPDATE":
+                same_clock = contribution.clock_domain == document["clock_domain"]
+                if same_clock and contribution.observed_at < document["last_observed_at"]:
+                    return False
+                if (same_clock and document["observation_state"] == "interrupted"
+                        and contribution.observed_at == document["last_observed_at"]):
+                    return False
+        for key in ("initial_inventory", "continuity_uncertain"):
+            value = getattr(contribution, key)
+            if value is not None and document.setdefault(key, value) != value:
+                raise OccurrenceConflict("occurrence_inventory_changed")
+        return True
+
+    @staticmethod
+    def _save_visit(connection, document: dict, contribution: Contribution, digest: str) -> None:
+        document["visit_update_sequence"] = contribution.visit_update_sequence
+        if contribution.lifecycle == "CLOSE":
+            if "active_origins" in document:
+                document["active_origins"] = []
+            return
+        connection.execute("""INSERT INTO occurrence_visit_cursor VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(occurrence_id) DO UPDATE SET sequence=excluded.sequence, digest=excluded.digest,
+                observed_at=excluded.observed_at, evidence_id=excluded.evidence_id""",
+            (document["id"], contribution.visit_update_sequence, digest, document["last_observed_at"],
+             contribution.evidence_id))
+
+    @staticmethod
+    def _update_timing(document: dict, contribution: Contribution, *, new_observation: bool) -> None:
         document["coverage"]["gaps"] |= contribution.gap
-        if (admitted_sample and not contribution.replay
+        if (new_observation and not contribution.replay
                 and contribution.clock_domain == document["clock_domain"]
                 and contribution.observed_at > document["last_observed_at"]):
             document["observation_state"] = "observing"
@@ -320,7 +446,8 @@ class OccurrenceStore:
         requested_delivery = None
         with self._transaction() as connection:
             document = self._load(connection, identifier)
-            admitted = document is None and admit_live_update and contribution.lifecycle == "UPDATE" and not contribution.replay
+            admitted = (document is None and admit_live_update and contribution.lifecycle == "UPDATE"
+                        and not contribution.replay and not contribution.visit_control)
             if document and (document["status"] in {"deleted", "expired"} or now >= document["expires_at"]):
                 raise OccurrenceConflict("occurrence_unavailable")
             if document and contribution.scope.place_fingerprint and "place_fingerprint" not in document["scope"]:
@@ -348,6 +475,8 @@ class OccurrenceStore:
                     "participants": {}, "members": {}, "evidence": {}, "enrichments": [],
                     "coverage": {"continuous_video": False, "basis": "observations", "gaps": False},
                 }
+                if contribution.visit_update_sequence is not None and contribution.scope.area_ids:
+                    document["access_scope"]["requires_composition_read"] = True
                 if capture_requested is not None:
                     document["capture_requested"] = capture_requested
                 if admitted:
@@ -370,6 +499,8 @@ class OccurrenceStore:
                 return OccurrenceChange(document, False)
             if member is None and contribution.lifecycle == "CLOSE":
                 raise OccurrenceConflict("occurrence_member_missing")
+            if not self._accept_visit(connection, document, contribution, member, receipt[1]):
+                return OccurrenceChange(document, False)
             if contribution.participant_id not in document["participants"]:
                 if len(document["participants"]) >= self.maximum_participants:
                     raise OccurrenceConflict("occurrence_participant_capacity")
@@ -381,24 +512,61 @@ class OccurrenceStore:
                 raise OccurrenceConflict("occurrence_member_capacity")
             previous = document["evidence"].get(contribution.evidence_id)
             sample = self._validated_sample(previous, contribution)
+            visit = contribution.visit_update_sequence is not None
+            origins_changed = False
+            if visit:
+                for key in ("origins", "active_origins"):
+                    value = getattr(contribution, key)
+                    if value is not None:
+                        origins = [list(pair) for pair in value]
+                        origins_changed |= origins != document.get(key)
+                        document[key] = origins
+                if contribution.visit_control:
+                    self._remember(connection, identifier, receipt)
+                    if contribution.observation_state == "interrupted":
+                        self._interrupt_document(document)
+                        document["interruption_reason"] = contribution.reason
+                    self._save_visit(connection, document, contribution, receipt[1])
+                    self._save(connection, document, now=now, kind=(
+                        "interrupted" if contribution.observation_state == "interrupted" else "origins_changed"
+                    ))
+                    return OccurrenceChange(document, True)
             structural = member is None or contribution.lifecycle == "CLOSE"
             remembered = self._remember(connection, identifier, receipt, structural=structural)
-            admitted_sample = previous is None and remembered and len(document["evidence"]) < self.maximum_evidence
+            admitted_sample = (previous is None and remembered and len(document["evidence"]) < self.maximum_evidence
+                               and not (visit and document["coverage"].get("samples_truncated")))
+            summary_only = False
             if admitted_sample:
                 document["evidence"][contribution.evidence_id] = sample
-            elif previous is None or not remembered:
+            elif previous is None or (not remembered and not visit):
                 coverage = document["coverage"]
                 new_clock_gap = (contribution.clock_domain != document["clock_domain"]
                                  and document["duration_status"] != "incomparable_clocks")
                 if coverage.get("samples_truncated") and not structural and not new_clock_gap:
-                    return OccurrenceChange(document, False)
+                    if not visit:
+                        return OccurrenceChange(document, False)
+                    summary_only = (not origins_changed and document["observation_state"] == "observing"
+                                    and document["title"] == contribution.title)
                 coverage.update(samples_truncated=True, gaps=True)
                 if document["duration_status"] == "observed":
                     document["duration_status"] = "partial"
             document["title"] = contribution.title
             document["members"][contribution.member_id] = {"participant_id": contribution.participant_id,
                 "closed": contribution.lifecycle == "CLOSE"}
-            self._update_timing(document, contribution, admitted_sample=admitted_sample)
+            if visit and contribution.observation_state == "interrupted":
+                self._interrupt_document(document)
+            elif visit and contribution.gap and document["duration_status"] in {"observed", "partial"}:
+                # A late consumer can receive a resumed visit without its interruption control.
+                document["duration_status"] = "interrupted"
+                summary_only = False
+            # New, live evidence can resume observation even when the sample budget is full.
+            self._update_timing(document, contribution, new_observation=(
+                previous is None and contribution.lifecycle == "UPDATE" if visit else admitted_sample
+            ))
+            if visit:
+                self._save_visit(connection, document, contribution, receipt[1])
+                if summary_only:
+                    return OccurrenceChange(document, False)
             document["status"] = "UPDATE" if document["revision"] else "OPEN"
             if all(value["closed"] for value in document["members"].values()):
                 document.update(status="CLOSE", ended_at=document["last_observed_at"] if document["duration_status"] != "incomparable_clocks" else None,
@@ -414,19 +582,15 @@ class OccurrenceStore:
         changed, cursor = [], ""
         while True:
             with self._transaction() as connection:
-                rows = connection.execute("""SELECT id, document_json FROM occurrence
+                rows = connection.execute(f"""SELECT id, document_json, {_VISIT_COLUMNS} {_OCCURRENCES}
                     WHERE objective_id = ? AND status IN ('OPEN', 'UPDATE') AND id > ?
                     ORDER BY id LIMIT 250""", (objective_id, cursor)).fetchall()
                 for row in rows:
-                    document = json.loads(row["document_json"])
+                    document = _read_document(row)
                     if (document["kind"] != kind or document["scope"] not in (scope, legacy_scope) or now >= document["expires_at"]
                             or document.get("observation_state") == "interrupted"):
                         continue
-                    document["observation_state"] = "interrupted"
-                    document["coverage"]["gaps"] = True
-                    if document["duration_status"] in {"observed", "partial"}:
-                        document["duration_status"] = "interrupted"
-                    document["duration_seconds"] = None
+                    self._interrupt_document(document)
                     self._save(connection, document, now=now, kind="interrupted")
                     changed.append(document["id"])
             if not rows:
@@ -577,7 +741,13 @@ class OccurrenceStore:
                 evidence_filters.append(f"json_extract(value, '$.observed_at') {operator} ?")
                 arguments.append(value)
         if evidence_filters:
-            where.append("EXISTS (SELECT 1 FROM json_each(document_json, '$.evidence') WHERE " + " AND ".join(evidence_filters) + ")")
+            matches = "EXISTS (SELECT 1 FROM json_each(document_json, '$.evidence') WHERE " + " AND ".join(evidence_filters) + ")"
+            if camera_id is not None and len(evidence_filters) == 1:
+                # A view can confirm the candidate before another camera supplies OPEN.
+                # More specific participant/time filters require one matching sample.
+                matches = f"({matches} OR EXISTS (SELECT 1 FROM json_each(document_json, '$.origins') WHERE json_extract(value, '$[0]') = ?))"
+                arguments.append(camera_id)
+            where.append(matches)
         if before is not None:
             previous = self.get(before, read_filter=read_filter, now=now)
             if previous is None or previous["status"] in {"deleted", "expired"}:
@@ -587,8 +757,8 @@ class OccurrenceStore:
         where.append("notification_visible(document_json)")
         # Keep the first eligible occurrence even while publication is pending.
         # A projection has its own source authorization and lifetime.
-        select = """
-            SELECT json_remove(document_json, '$.members', '$.evidence', '$.enrichments') AS document_json,
+        select = f"""
+            SELECT json_remove(document_json, '$.members', '$.evidence', '$.enrichments') AS document_json, {_VISIT_COLUMNS},
                 CASE WHEN json_type(document_json, '$.show_in_app') = 'true' THEN (
                     SELECT n.id FROM notification n
                     WHERE n.dedupe_key = 'occurrence:' || occurrence.id
@@ -600,14 +770,14 @@ class OccurrenceStore:
                       ELSE 0 END
                       AND notification_visible(n.payload_json)
                 ) END AS in_app_notification_id
-            FROM occurrence WHERE """
+            {_OCCURRENCES} WHERE """
         ordering = " ORDER BY created_at ASC, id ASC" if oldest else " ORDER BY created_at DESC, id DESC"
         rows = self.notifications._run_read(lambda connection: connection.execute(
             select + " AND ".join(where) + ordering + " LIMIT ?",
             [*sorted(_VISIBLE_PRIORITY_BUCKETS), *arguments, limit if oldest else limit + 1]).fetchall(), read_filter=read_filter)
         documents = []
         for row in rows:
-            document = json.loads(row["document_json"])
+            document = _read_document(row)
             if document.get("show_in_app") is True:
                 document["in_app_notification_id"] = row["in_app_notification_id"]
             documents.append(document)
@@ -696,9 +866,12 @@ class OccurrenceStore:
         recovered = 0
         while True:
             with self._transaction() as connection:
-                rows = connection.execute("SELECT document_json FROM occurrence WHERE status IN ('OPEN', 'UPDATE') LIMIT 250").fetchall()
+                rows = connection.execute(f"SELECT document_json, {_VISIT_COLUMNS} {_OCCURRENCES}"
+                                          " WHERE status IN ('OPEN', 'UPDATE') LIMIT 250").fetchall()
                 for row in rows:
-                    document = json.loads(row["document_json"])
+                    document = _read_document(row)
+                    if "active_origins" in document:
+                        document["active_origins"] = []
                     document.update(status="CLOSE", ended_at=document["last_observed_at"] if document["duration_status"] != "incomparable_clocks" else None,
                         close_reason="runtime_restart")
                     for member in document["members"].values():

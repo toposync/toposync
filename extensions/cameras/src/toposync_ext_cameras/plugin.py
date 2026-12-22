@@ -79,6 +79,12 @@ from .pipeline_templates import (
     CAT_ACTIVITY_RECIPES,
 )
 from .area_events import build_area_occurrence_graph, register_area_occurrence_operator
+from .observation_categories import (
+    DEFAULT_AREA_CATEGORIES,
+    DEFAULT_OBSERVATION_MODEL_ID,
+    ObservationCategories,
+    normalize_categories,
+)
 from .audio import AudioBaseline
 from .audio_events import build_audio_recipe
 from toposync.runtime.pipelines.execution_observation import pipeline_execution_observation
@@ -146,7 +152,7 @@ RtspSnapshotCaptureModePolicy = Literal["auto", "first_frame_first", "keyframe_f
 EXTENSION_ID = "com.toposync.cameras"
 _LOGGER = logging.getLogger(__name__)
 CLIENT_CLOSED_REQUEST_STATUS = 499
-DEFAULT_CAMERA_DETECTION_MODEL_ID = "rfdetr_det_medium"
+DEFAULT_CAMERA_DETECTION_MODEL_ID = DEFAULT_OBSERVATION_MODEL_ID
 PIPELINE_NAME_MAX_LENGTH = 120
 CAMERA_PIPELINE_PRESETS = (
     "visual_state",
@@ -329,6 +335,7 @@ class DetectionModelReadiness:
     reason: str
     local_build_supported: bool
     local_build_reason: str
+    categories: tuple[str, ...] = ()
 
     @property
     def available(self) -> bool:
@@ -827,7 +834,7 @@ class CameraPipelinePresetRequest(BaseModel):
     model_id: str = ""
     composition_id: str = ""
     area_id: str = ""
-    area_categories: list[Literal["person", "cat", "dog"]] | None = Field(default=None, min_length=1, max_length=3)
+    area_categories: ObservationCategories | None = Field(default=None, min_length=1, max_length=32)
     event_topic: str = ""
     event_item_name: str = ""
     stopped_speed_threshold: float | None = Field(default=None, ge=0.0, le=1000.0)
@@ -906,7 +913,15 @@ def _find_detection_model_readiness(
             item.get("availability") or item.get("status"),
             artifact_exists=artifact_exists,
         )
+        labels = _as_record(item.get("classes")).get("labels")
+        categories = ()
+        if isinstance(labels, list) and all(isinstance(label, str) for label in labels):
+            try:
+                categories = tuple(normalize_categories(labels))
+            except ValueError:
+                pass  # A malformed server catalog must not enable a selection.
         return DetectionModelReadiness(
+            categories=categories,
             model_id=item_model_id,
             display_name=_read_string(
                 item.get("display_name") or item.get("displayName") or item.get("name")
@@ -964,6 +979,7 @@ async def _ensure_camera_preset_detection_model_ready(
     *,
     processing_server_id: str,
     model_id: str,
+    area_categories: list[str] | None = None,
 ) -> None:
     status = await _collect_camera_preset_processing_status(
         store,
@@ -971,6 +987,11 @@ async def _ensure_camera_preset_detection_model_ready(
     )
     readiness = _find_detection_model_readiness(status, model_id=model_id)
     if readiness is not None and readiness.available:
+        if area_categories is not None:
+            if not readiness.categories:
+                raise HTTPException(409, "Detection categories are unavailable on the selected server")
+            if not set(area_categories).issubset(readiness.categories):
+                raise HTTPException(422, "The selected detector does not support every requested category")
         return
 
     sid = _read_string(processing_server_id).lower() or "local"
@@ -6514,6 +6535,8 @@ class CamerasExtension(BaseExtension):
                     store,
                     processing_server_id=processing_server_id,
                     model_id=detection_model_id,
+                    area_categories=(body.area_categories or list(DEFAULT_AREA_CATEGORIES))
+                    if preset in {"area_presence", "area_entry"} else None,
                 )
 
             try:

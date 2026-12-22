@@ -13,6 +13,7 @@ export type DetectionModelInstallJob = {
 export type DetectionModelCatalogItem = {
   modelId: string;
   displayName: string;
+  categories: string[];
   availability: DetectionModelAvailability;
   artifactExists: boolean;
   localBuildSupported: boolean;
@@ -82,6 +83,22 @@ function normalizeAvailability(raw: unknown, artifactExists: boolean, installJob
   return "missing";
 }
 
+const portugueseCategories = new Map([
+  ["person", "pessoa"], ["cat", "gato"], ["dog", "cão"], ["car", "carro"],
+  ["truck", "caminhão"], ["bus", "ônibus"], ["motorcycle", "motocicleta"], ["bicycle", "bicicleta"],
+]);
+
+export function observationCategoryLabel(category: string, locale: string): string {
+  return locale.startsWith("pt") ? portugueseCategories.get(category) ?? category : category;
+}
+
+function detectorCategories(classes: unknown): string[] {
+  const labels = readRecord(classes).labels;
+  if (!Array.isArray(labels) || !labels.every(label => typeof label === "string"
+    && label.trim() && Array.from(label.trim()).length <= 64 && !/\p{C}/u.test(label))) return [];
+  return [...new Set(labels.map(label => label.trim().toLowerCase()))];
+}
+
 function normalizeModel(rawValue: unknown): DetectionModelCatalogItem | null {
   const raw = readRecord(rawValue);
   const acquisition = readRecord(raw.acquisition);
@@ -93,6 +110,7 @@ function normalizeModel(rawValue: unknown): DetectionModelCatalogItem | null {
   const localBuildMissingToolsRaw = raw.local_build_missing_tools ?? raw.localBuildMissingTools;
   return {
     modelId,
+    categories: detectorCategories(raw.classes),
     displayName: readString(raw.display_name ?? raw.displayName ?? raw.name) || modelId,
     availability: normalizeAvailability(raw.availability ?? raw.status, artifactExists, installJob),
     artifactExists,
@@ -131,6 +149,7 @@ export function readDetectionModelCatalog(statusPayload: unknown): DetectionMode
     byId.set(DEFAULT_DETECTION_MODEL_ID, {
       modelId: DEFAULT_DETECTION_MODEL_ID,
       displayName: DEFAULT_DETECTION_MODEL_NAME,
+      categories: [],
       availability: "missing",
       artifactExists: false,
       localBuildSupported: false,

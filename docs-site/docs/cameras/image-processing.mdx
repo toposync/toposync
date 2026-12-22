@@ -26,6 +26,23 @@ Validate camera access before adding image processing:
 
 This avoids debugging camera access, streaming, and vision at the same time.
 
+## Visits across cameras {/* #visits-across-cameras */}
+
+A presence rule can follow one object through several cameras mapped to
+the same physical area. Overlapping views count time once. If one camera
+loses the object, another can keep the visit active. A confirmed exit and
+return create a new visit.
+
+New area presence and entry recipes allow 30 seconds from the last confirmed
+observation to reconcile a short loss of coverage. A resumed visit keeps
+the interruption visible and its continuous duration becomes unavailable.
+A timeout alone cannot establish an exit. Previously saved pipelines keep
+their original timeout behavior.
+
+For multiple cameras, use anonymous association with a verified shared
+clock, position error bounds and configured transitions. Each camera needs
+its own valid calibration. A shared map alone cannot establish identity.
+
 ## Streaming, mapping, and detection are separate tests {/* #separate-tests */}
 
 Do not treat a static image stream as proof that people detection works. A

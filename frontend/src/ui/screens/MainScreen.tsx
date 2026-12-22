@@ -696,7 +696,8 @@ export function MainScreen({
     const trackingId = asTrimmedString(payload.tracking_id) || asTrimmedString(data.tracking_id);
     const eventId = asTrimmedString(payload.event_id) || asTrimmedString(data.event_id);
     const eventCode = asTrimmedString(payload.event_code) || asTrimmedString(data.event_code);
-    const duration = payload.source === "pipelines" && event.duration_seconds === 0
+    const duration = event.duration_status === "interrupted" ? t("activity.duration_interrupted")
+      : payload.source === "pipelines" && event.duration_seconds === 0
       ? t("core.ui.notifications.details.single_observation")
       : formatDurationVerbose(event.duration_seconds, locale);
     const createdAt = formatDateTimeLong(locale, activeNotification.createdAt);

@@ -7,12 +7,14 @@ from typing import Literal
 
 from pydantic import Field
 
+from ..observation_categories import ObservationCategories
+
 from ..area_events import AreaOccurrenceRuntime, OccurrenceConfig
 
 
 class FrameOccurrenceConfig(OccurrenceConfig):
     mode: Literal["presence"] = "presence"
-    categories: list[str] = Field(default_factory=lambda: ["person"])
+    categories: ObservationCategories = Field(default_factory=lambda: ["person"])
 
 
 class FrameOccurrenceRuntime(AreaOccurrenceRuntime):
@@ -39,8 +41,8 @@ class FrameOccurrenceRuntime(AreaOccurrenceRuntime):
             return None
         return right > 0 and left < 1 and bottom > 0 and top < 1
 
-    def _event(self, key, state, lifecycle, status):
-        packet = super()._event(key, state, lifecycle, status)
+    def _event(self, key, state, event):
+        packet = super()._event(key, state, event)
         payload = dict(packet.payload)
         payload["frame_occurrence"] = payload.pop("area_occurrence")
         payload.pop("area_label", None)

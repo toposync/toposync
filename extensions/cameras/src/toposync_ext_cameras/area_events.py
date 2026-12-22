@@ -19,6 +19,9 @@ from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
 from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
 from toposync.runtime.pipelines.inspection import inspect_packet_visuals
 from .pipelines.inspection import zone_visual
+from .observation_categories import DEFAULT_AREA_CATEGORIES, ObservationCategories
+from .visit_lifecycle import Inventory, Visit, VisitEvent, continuity_window
+from .visit_recovery import observed_box, previous_segment, uncertain_return
 
 from .pipelines.postprocess import AreaRestrictionPolygon, _point_in_polygon, resolve_composition_area
 
@@ -31,12 +34,20 @@ class OccurrenceConfig(BaseModel):
     evidence_timeout_seconds: float = Field(default=5.0, gt=0, le=3600)
     maximum_subjects: int = Field(default=128, ge=1, le=4096)
     visit_window_seconds: float = Field(default=300.0, gt=0, le=86400)
+    visit_continuity_seconds: float | None = Field(default=None, gt=0, le=3600)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.visit_continuity_seconds is not None and self.visit_continuity_seconds < self.evidence_timeout_seconds:
+            raise ValueError("Visit continuity must cover the evidence timeout")
+        return self
 
 
 class AreaOccurrenceConfig(OccurrenceConfig):
     area: AreaRestrictionPolygon | None = None
     composition_id: str = ""
-    categories: list[Literal["person", "dog", "cat", "car", "truck", "bus", "motorcycle"]] = Field(default_factory=lambda: ["person", "dog", "cat"])
+    categories: ObservationCategories = Field(default_factory=lambda: list(DEFAULT_AREA_CATEGORIES))
+    classify_only: bool = False
 
     @field_validator("area")
     @classmethod
@@ -48,6 +59,8 @@ class AreaOccurrenceConfig(OccurrenceConfig):
     @model_validator(mode="after")
     def validate_reference(self):
         self.composition_id = self.composition_id.strip()
+        if self.classify_only and (not self.composition_id or self.visit_continuity_seconds is not None):
+            raise ValueError("An associated area classifies mapped observations before the visit timer")
         if self.composition_id and (self.area is None or self.area.id is None):
             raise ValueError("A mapped area reference requires an area identifier")
         return self
@@ -71,19 +84,16 @@ def _area_reference_diagnostics(config, context):
     )]
 
 
-@dataclass
-class _AreaState:
+@dataclass(slots=True)
+class _AreaState(Visit):
+    last_input_at: float = float("-inf")
+    visit_id: str | None = None
+    detached: bool = False
+    boxes: deque[tuple] = field(default_factory=lambda: deque(maxlen=5))
+    pending_link: tuple | None = None
     occurrence_sequence: int = 0
-    observed_entry: bool = False
     visits: deque[float] = field(default_factory=lambda: deque(maxlen=256))
     visits_overflow_until: float = float("-inf")
-    inside: bool | None = None
-    started_at: float | None = None
-    opened: bool = False
-    last_timestamp: float = float("-inf")
-    last_emitted_at: float = float("-inf")
-    last_seen: float = 0
-    last_packet: Packet | None = None
     capture: tuple[str, int, int] | None = None
     published_at: float = float("-inf")
 
@@ -96,9 +106,15 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
         self._area_config_snapshot = None
         self.states: OrderedDict[tuple, _AreaState] = OrderedDict()
         self.closed_subjects = ClosedSubjectLedger()
+        self.inventory = Inventory()
         self.occurrence_epoch = uuid.uuid4().hex
         self.occurrence_sequence = 0
+        self._set_boundary()
+
+    def _set_boundary(self):
         self.polygon = [(point.x, point.z) for point in self.area.points] if self.area else []
+        self.area_revision = (hashlib.sha256(repr((self.area.id, self.polygon)).encode()).hexdigest()
+                              if self.area else "unavailable")
 
     async def _refresh_area(self, context):
         if not self.config.composition_id:
@@ -127,15 +143,18 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
             state.inside = None
             # Keep capture/timestamp fences: an older packet cannot reopen a visit.
         self.area = area
-        self.polygon = [(point.x, point.z) for point in area.points] if area else []
+        self._set_boundary()
+        self.inventory = Inventory()
         return outputs
 
     def _expire_observations(self):
         outputs = []
         now = time.monotonic()
         for key, state in list(self.states.items()):
-            if now - state.last_seen > self.config.evidence_timeout_seconds:
-                outputs.extend(self._close(key, state, "evidence_timeout"))
+            if now - state.last_seen <= self.config.evidence_timeout_seconds:
+                continue
+            outputs.extend(self._visit_events(key, state, state.expire(now)))
+            if not state.opened:
                 self.states.pop(key, None)
                 self.closed_subjects.forget_active(key)
         return outputs
@@ -145,8 +164,36 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
 
     async def process_packet(self, packet: Packet, context) -> list[Packet]:
         outputs = await self._refresh_area(context)
+        if getattr(self.config, "classify_only", False):
+            return [self._classified_packet(packet)]
         outputs.extend(await self._process_subject_packet(packet, context))
         return outputs + self._expire_observations()
+
+    def _classified_packet(self, packet):
+        # A mapped camera is one witness. Only the entity operator owns the visit.
+        association = packet.payload.get("association") or {}
+        point = association.get("position")
+        error = association.get("position_error_metres")
+        subject = packet.payload.get("subject") or {}
+        inside = None
+        if (self.area and subject.get("category") in self.config.categories
+                and (packet.payload.get("mapping") or {}).get("composition_id") == self.config.composition_id
+                and isinstance(point, (tuple, list)) and len(point) == 2
+                and all(type(v) in (int, float) and math.isfinite(v) for v in (*point, error)) and error >= 0):
+            x, z = point
+            inside = _point_in_polygon(x=x, z=z, polygon=self.polygon)
+            for (ax, az), (bx, bz) in zip(self.polygon, self.polygon[1:] + self.polygon[:1]):
+                dx, dz = bx - ax, bz - az
+                length_squared = dx * dx + dz * dz
+                projection = ((x - ax) * dx + (z - az) * dz) / length_squared if length_squared else 0
+                fraction = min(1, max(0, projection))
+                distance = math.dist(point, (ax + dx * fraction, az + dz * fraction))
+                if distance <= error:
+                    inside = None
+                    break
+        observation = {"inside": inside, "area_id": self.config.area.id, "revision": self.area_revision,
+                       "area": self.area.name if self.area else self.config.area.name}
+        return replace(packet, payload={**packet.payload, "area_observation": observation})
 
     async def _process_subject_packet(self, packet: Packet, context) -> list[Packet]:
         subject = packet.payload.get("subject") or {}
@@ -166,6 +213,11 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
                 if (evidence.get("capture_instance"), evidence.get("generation")) != state.capture[:2]:
                     return []
             self.closed_subjects.close(key, subject)
+            reason = packet.metadata.get("vision_track_end_reason")
+            if (state and state.visit_continuity_seconds and state.opened and not packet.metadata.get("category_gate_end_reason")
+                    and reason in {"idle_timeout", "source_reset", "capture_changed", "pause_timeout", "source_closed"}):
+                state.detached = True
+                return self._visit_events(key, state, state.interrupt(reason))
             self.states.pop(key, None)
             return self._close(key, state, "subject_closed") if state is not None else []
         if self.area is None:
@@ -182,63 +234,88 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
         if freshness.age_seconds is None or freshness.age_seconds > self.config.evidence_timeout_seconds:
             if state is None:
                 return []
-            state.inside = None
-            return self._close(key, state, "unconfirmed")
+            return self._visit_events(key, state, state.interrupt("unconfirmed"))
         if self.closed_subjects.observe(key, subject):
             return []
         if key not in self.states and len(self.states) >= self.config.maximum_subjects:
             evicted_key, evicted = self.states.popitem(last=False)
             self.closed_subjects.forget_active(evicted_key)
             outputs.extend(self._close(evicted_key, evicted, "subject_capacity"))
-        state = self.states.setdefault(key, _AreaState())
-        self.states.move_to_end(key)
         evidence = packet.payload["capture_evidence"]
         capture = (evidence["capture_instance"], evidence["generation"], evidence["sequence"])
-        if state.capture is not None and capture[:2] != state.capture[:2]:
-            outputs.extend(self._close(key, state, "source_reset"))
-            state.inside = None
-            state.last_timestamp = float("-inf")
         timestamp = resolve_media_ts(packet)
-        if timestamp <= state.last_timestamp:
+        seen = time.monotonic() - freshness.age_seconds
+        reset = state and state.capture and capture[:2] != state.capture[:2]
+        if reset:
+            # A recycled technical key cannot by itself bridge decoder sessions.
+            outputs.extend(self._close(key, state, "source_reset"))
+            state = None
+        if state is None:
+            state = self.states[key] = _AreaState(
+                mode=self.config.mode, minimum_duration_seconds=self.config.minimum_duration_seconds,
+                evidence_timeout_seconds=self.config.evidence_timeout_seconds,
+                visit_continuity_seconds=self.config.visit_continuity_seconds,
+                update_interval_seconds=self.config.update_interval_seconds,
+            )
+        self.states.move_to_end(key)
+        if timestamp <= state.last_input_at:
             return outputs
-        if timestamp - state.last_timestamp > self.config.evidence_timeout_seconds:
-            outputs.extend(self._close(key, state, "evidence_gap"))
-            state.inside = None
-        state.last_timestamp = timestamp
-        state.capture = capture
-        state.published_at = evidence["published_at"]
         inside = self._classify(packet, subject)
-        await inspect_packet_visuals(context, packet, lambda: [zone_visual(packet, name=self.area.name,
-            identifier=self.area.id, state="zone_unavailable" if inside is None else "zone_inside" if inside else "zone_outside")])
-        if inside is None:
-            state.inside = None
-            return outputs + self._close(key, state, "unconfirmed")
-        state.last_seen = time.monotonic() - freshness.age_seconds
-        previous_inside = state.inside
-        state.inside = inside
-        if not inside:
-            return outputs + self._close(key, state, "left_area")
-        if state.started_at is None:
-            if self.config.mode == "entry" and previous_inside is not False:
+        await inspect_packet_visuals(context, packet, lambda: [zone_visual(
+            packet, name=self.area.name, identifier=self.area.id,
+            state="zone_unavailable" if inside is None else "zone_inside" if inside else "zone_outside")])
+        if state.visit_continuity_seconds and inside and state.started_at is None and state.inside is None:
+            candidate = previous_segment(self.states, key, packet, timestamp, seen)
+            if candidate and (candidate != state.pending_link or timestamp - state.last_input_at > state.evidence_timeout_seconds):
+                # Require two consecutive independent positives before changing ownership.
+                state.pending_link = candidate
+                state.last_input_at, state.last_seen = timestamp, seen
+                state.capture, state.published_at = capture, evidence["published_at"]
                 return outputs
-            state.started_at = timestamp
-            state.observed_entry = previous_inside is False
-        state.last_packet = packet
-        if timestamp - state.started_at < self.config.minimum_duration_seconds:
-            return outputs
-        if state.opened and timestamp - state.last_emitted_at < self.config.update_interval_seconds:
-            return outputs
-        lifecycle = Lifecycle.UPDATE if state.opened else Lifecycle.OPEN
-        if not state.opened:
-            self.occurrence_sequence += 1
-            state.occurrence_sequence = self.occurrence_sequence
-        if not state.opened and state.observed_entry:
-            if len(state.visits) == state.visits.maxlen:
-                state.visits_overflow_until = state.visits[0] + self.config.visit_window_seconds
-            state.visits.append(state.started_at)
-        state.opened = True
-        state.last_emitted_at = timestamp
-        return outputs + [self._event(key, state, lifecycle, "confirmed")]
+            if candidate:
+                state = self.states[key] = self.states.pop(candidate)
+                state.detached = False
+        state.pending_link = None
+        state.last_input_at = timestamp
+        state.capture, state.published_at = capture, evidence["published_at"]
+        initial = uncertain = False
+        if state.visit_continuity_seconds:
+            initial = inside is not None and self.inventory.observe(timestamp, state.evidence_timeout_seconds)
+            uncertain = state.started_at is None and inside is True and (
+                bool(reset) or uncertain_return(self.states, key, packet)
+            )
+        elif timestamp - state.last_timestamp > state.evidence_timeout_seconds and not state.opened:
+            state.visits.clear()
+            state.visits_overflow_until = float("-inf")
+        events = state.observe(packet, inside=inside, timestamp=timestamp, seen=seen,
+                               initial_inventory=initial, continuity_uncertain=uncertain)
+        outputs.extend(self._visit_events(key, state, events))
+        if state.visit_continuity_seconds:
+            box = observed_box(packet)
+            if box and inside:
+                state.boxes.append(box)
+            elif inside is False:
+                state.boxes.clear()
+        return outputs
+
+    def _visit_events(self, key, state, events: list[VisitEvent]):
+        outputs = []
+        for event in events:
+            if event.lifecycle == Lifecycle.OPEN:
+                self.occurrence_sequence += 1
+                state.occurrence_sequence = self.occurrence_sequence
+                if state.observed_entry:
+                    if len(state.visits) == state.visits.maxlen:
+                        state.visits_overflow_until = state.visits[0] + self.config.visit_window_seconds
+                    state.visits.append(event.started_at)
+            outputs.append(self._event(key, state, event))
+            if event.lifecycle == Lifecycle.CLOSE:
+                state.visit_id = None
+                state.boxes.clear()
+                if event.reason != "left_area":
+                    state.visits.clear()
+                    state.visits_overflow_until = float("-inf")
+        return outputs
 
     def _classify(self, packet, subject):
         world = packet.payload.get("world")
@@ -257,12 +334,14 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
             return None
         return _point_in_polygon(x=x, z=z, polygon=self.polygon)
 
-    def _event(self, key, state, lifecycle, status):
-        packet = state.last_packet
+    def _event(self, key, state, event: VisitEvent):
+        packet, started_at = event.packet, event.started_at
+        lifecycle, status = event.lifecycle, event.reason
         timestamp = resolve_media_ts(packet)
         while state.visits and state.visits[0] <= timestamp - self.config.visit_window_seconds:
             state.visits.popleft()
-        identity = hashlib.sha256(f"{key}:{state.capture[:2]}:{self.area.name}:{state.started_at}".encode()).hexdigest()[:32]
+        identity = state.visit_id or hashlib.sha256(f"{key}:{state.capture[:2]}:{self.area.name}:{started_at}".encode()).hexdigest()[:32]
+        state.visit_id = identity
         payload = dict(packet.payload)
         payload["area_label"] = self.area.name
         # A name alone cannot establish a mapped identity, nor inherit another area's identifier.
@@ -270,11 +349,15 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
         if self.area.id is not None:
             payload["area_id"] = self.area.id
         subject = dict(packet.payload["subject"])
-        subject.update({"type": "event", "id": identity, "lifecycle": lifecycle.value, "started_ts": state.started_at})
-        duration = resolve_media_ts(packet) - state.started_at
+        subject.update({"type": "event", "id": identity, "lifecycle": lifecycle.value, "started_ts": started_at})
+        fields = event.fields if state.visit_continuity_seconds else {}
+        subject.update(fields)
+        duration = fields.get("duration_seconds", timestamp - started_at)
         category = {"person": "Pessoa", "dog": "Cão", "cat": "Gato"}.get(subject.get("category"), str(subject.get("category") or "Objeto"))
         action = "entrada observada" if self.config.mode == "entry" else "presença observada"
-        description = f"{category}: {action} na área {self.area.name}. Evidência por {duration:.1f} segundos."
+        description = f"{category}: {action} na área {self.area.name}."
+        description += (f" Evidência por {duration:.1f} segundos." if duration is not None
+                        else " Observação com interrupção.")
         if len(state.visits) > 1:
             qualifier = "Pelo menos " if timestamp < state.visits_overflow_until else ""
             description = (f"{qualifier}{len(state.visits)} entradas observadas em "
@@ -293,22 +376,21 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
                 "visits": {"count": len(state.visits), "window_seconds": self.config.visit_window_seconds,
                            "count_is_lower_bound": timestamp < state.visits_overflow_until,
                            "scope": "continuous_tracking", "requires_observed_entry": True},
-                "started_at": state.started_at, "last_evidence_at": resolve_media_ts(packet),
+                "started_at": started_at, "last_evidence_at": timestamp, **fields,
                 "duration_seconds": duration, "description": description},
         })
+        token = f"{packet.packet_id}:{identity}:{lifecycle.value}"
+        if fields:
+            token += f":{fields['visit_update_sequence']}"
         return replace(packet, stream_id=f"area:{identity}", lifecycle=lifecycle, payload=payload,
-            parent_packet_id=packet.packet_id,
-            packet_id=hashlib.sha256(f"{packet.packet_id}:{identity}:{lifecycle.value}".encode()).hexdigest())
+            parent_packet_id=packet.packet_id, packet_id=hashlib.sha256(token.encode()).hexdigest())
 
     def _close(self, key, state, reason):
-        outputs = [self._event(key, state, Lifecycle.CLOSE, reason)] if state.opened else []
-        if reason != "left_area":
-            state.visits.clear()
-            state.visits_overflow_until = float("-inf")
-        state.observed_entry = False
-        state.started_at = None
-        state.opened = False
-        state.last_packet = None
+        state.boxes.clear()
+        state.pending_link = None
+        outputs = self._visit_events(key, state, state.close(reason))
+        state.visits.clear()
+        state.visits_overflow_until = float("-inf")
         return outputs
 
 
@@ -338,7 +420,7 @@ def build_area_occurrence_graph(*, preset, camera_id, source_id, detection_model
         raise ValueError("Choose a mapped area for this recipe")
     grouped = preset == "area_group_entry"
     mode = "entry" if preset in {"area_entry", "area_group_entry"} else "presence"
-    categories = ["person"] if grouped else list(dict.fromkeys(categories or ["person", "dog", "cat"]))
+    categories = ["person"] if grouped else list(dict.fromkeys(categories or DEFAULT_AREA_CATEGORIES))
     nodes = [
         {"id": "source", "operator": "camera.source", "config": {"camera_id": camera_id, "source_id": source_id}},
         {"id": "fps", "operator": "core.fps_reducer", "config": {"target_fps": 4}},
@@ -349,6 +431,7 @@ def build_area_occurrence_graph(*, preset, camera_id, source_id, detection_model
         {"id": "area", "operator": "camera.area_occurrence", "config": {
             "area": area, "composition_id": composition_id, "mode": mode, "categories": categories,
             "minimum_duration_seconds": 0 if grouped else 1,
+            **({"visit_continuity_seconds": continuity_window()} if preset in {"area_presence", "area_entry"} else {}),
             "update_interval_seconds": 1 if preset in {"area_presence", "area_entry"} else 0}},
         {"id": "store", "operator": "core.store_images", "config": {"format": "webp"}},
         {"id": "notify", "operator": "core.notify", "config": {

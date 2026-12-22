@@ -153,7 +153,8 @@ def test_area_suppressed_update_keeps_latest_evidence_for_idle_close():
     asyncio.run(scenario())
 
 
-def test_perimeter_description_persists_facts_and_loss_without_duplicate_alert(tmp_path):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_perimeter_description_persists_facts_and_loss_without_duplicate_alert(tmp_path, legacy):
     async def scenario():
         graph = build_area_occurrence_graph(
             preset="area_entry", camera_id="one", source_id="main", detection_model_id="detector",
@@ -161,6 +162,8 @@ def test_perimeter_description_persists_facts_and_loss_without_duplicate_alert(t
             graph_uid="perimeter",
         )
         configurations = {node["id"]: node["config"] for node in graph["nodes"]}
+        if legacy:
+            configurations["area"].pop("visit_continuity_seconds")
         data = tmp_path / "configuration"
         config_store = ConfigStore(paths=UserDataPaths(
             data_dir=data, config_path=data / "config.json", files_dir=data / "files",
@@ -198,9 +201,14 @@ def test_perimeter_description_persists_facts_and_loss_without_duplicate_alert(t
             await sink.process_packet(packet, context)
             assert _render_template(packet, "{{payload.area_occurrence.description}}") == packet.payload["area_occurrence"]["description"]
         record = records[-1][0]
-        assert record.description.endswith("Observação encerrada; presença atual não confirmada.")
+        if legacy:
+            assert record.description.endswith("Observação encerrada; presença atual não confirmada.")
+            assert record.payload["data"]["area_occurrence"]["duration_seconds"] == 2
+        else:
+            assert record.description.endswith("Observação com interrupção.")
+            assert record.payload["data"]["area_occurrence"]["duration_seconds"] is None
+            assert record.payload["event"]["observation_state"] == "interrupted"
         assert "Saída" not in record.description
-        assert record.payload["data"]["area_occurrence"]["duration_seconds"] == 2
         assert record.payload["data"]["area_id"] == "area-pool"
         assert record.payload["data"]["area_label"] == "piscina"
         assert [item.id for item in store.list(data_filter={"area_id": "area-pool"})[0]] == [record.id]

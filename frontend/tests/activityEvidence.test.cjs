@@ -217,3 +217,74 @@ test('private evidence expiry clears the real activity view before event expiry 
   assert.equal(timers.size, 0); assert.equal(refreshes, 1); assert.equal(calls, 2);
   nextCleanup();
 });
+
+test('visit labels distinguish present and previous views, preserve the recorded name and hide internal identifiers', () => {
+  const occurrence = {
+    status: 'UPDATE', origins: [['a','one'],['b','two']], active_origins: [['b','two']],
+    evidence: { first: {camera_id:'a', source_id:'one', camera_name:'Portão'} },
+  };
+  const sources = [{camera_id:'b', source_id:'two', camera_name:'Garagem'}];
+  i18n.setLocale('pt-BR');
+  const views = labels.activityOriginLabels(i18n.t, occurrence, sources);
+  assert.equal(views.all.join(', '), 'Câmera Portão, Câmera Garagem');
+  assert.equal(views.active.join(', '), 'Câmera Garagem');
+  for (const patch of [{status:'CLOSE'}, {observation_state:'interrupted'}]) {
+    assert.equal(labels.activityOriginLabels(i18n.t, {...occurrence,...patch}, sources).active.length, 0);
+  }
+  assert.equal(labels.activityOriginLabels(i18n.t, occurrence).active.join(', '), 'Vídeo sem nome');
+});
+
+test('history explains a confirmed exit, an inconclusive end and an interrupted observation without a made-up duration', () => {
+  const occurrence = {
+    id: 'a'.repeat(64), status: 'CLOSE', observation_state: 'interrupted', close_reason:'inconclusive',
+    started_at: 1, last_observed_at: 8, duration_status:'interrupted', duration_seconds: null,
+    coverage:{gaps:true, samples_truncated:true}, visit_update_sequence: 4, initial_inventory: true,
+    participants: {}, evidence: {}, artifacts: [], enrichments: [],
+    retention: {event_text:{}, images:{}, private_identity:{}, diagnostics:{}, video:{}},
+  };
+  const notification = {id:'notification', type:'occurrences.activity', updatedAt:3, payload:{occurrence_id:occurrence.id}};
+  const data = {occurrence, permissions:{manage:false}, revisions:[], deliveries:[]};
+  const { ActivityView } = load('../src/ui/notifications/ActivityView.tsx', {
+    ...imports, '../../util/activity':activity, './ActivitySequence':{ActivitySequence:()=>null},
+    react:{ ...react, useState(value) {
+      return react.useState(value?.key ? {...value, data} : value);
+    }},
+  });
+  const render = () => renderToStaticMarkup(react.createElement(ActivityView, {notification}));
+  for (const locale of ['pt-BR','en']) {
+    i18n.setLocale(locale);
+    occurrence.close_reason = 'inconclusive';
+    occurrence.continuity_uncertain = false;
+    const html = render();
+    for (const key of ['activity.initialInventory', 'activity.reason_inconclusive', 'activity.duration_interrupted',
+      'activity.sampleLimit', 'activity.gap']) assert.ok(html.includes(i18n.t(key)), key);
+    assert.ok(html.includes(locale === 'pt-BR' ? 'Última confirmação · 7 segundos' : 'Last confirmation · 7 seconds'));
+    occurrence.close_reason = 'left_area';
+    occurrence.continuity_uncertain = true;
+    const exit = render();
+    assert.ok(exit.includes(i18n.t('activity.reason_left_area')));
+    assert.ok(exit.includes(i18n.t('activity.continuityUncertain')));
+    assert.ok(!exit.includes(i18n.t('activity.initialInventory')));
+  }
+});
+
+test('a direct notification drops the live indicator during an observation gap and reports it on resumption', () => {
+  const { builtinNotificationRenderers } = load('../src/ui/notifications/pipelinesNotifications.tsx', {
+    ...imports, '@toposync/plugin-api': {resolveToposyncUrl: value => value}, './ActivityView': {}, './activityOverlay': {},
+  });
+  const renderer = builtinNotificationRenderers.find(item => item.type === 'pipelines.event');
+  const render = state => renderToStaticMarkup(renderer.render({
+    type:'pipelines.event', payload:{status:'open', realtime:true, event:{
+      observation_state:state, gap:true, duration_status:'interrupted', duration_seconds:null,
+    }},
+  }));
+  for (const locale of ['pt-BR','en']) {
+    i18n.setLocale(locale);
+    const interrupted = render('interrupted');
+    assert.ok(interrupted.includes(i18n.t('activity.interrupted')));
+    assert.ok(!interrupted.includes('notificationLivePip'));
+    const resumed = render('observing');
+    assert.ok(resumed.includes(i18n.t('activity.gap')));
+    assert.ok(resumed.includes('notificationLivePip'));
+  }
+});

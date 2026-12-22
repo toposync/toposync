@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from toposync.runtime.config_store import ConfigStore
 from toposync.runtime.notifications.automatic_origin import automatic_rule_for_consumer, occurrence_digest
+from toposync.runtime.notifications.occurrences import Scope, suppress_visit_notice
 
 from .execution import PipelineRuntimeDependencies, SinkRuntime, TransformOperatorRuntime
 from .images import (
@@ -581,6 +582,16 @@ class StoreImagesConfig(BaseModel):
         return str(value or "").strip()
 
 
+def _visit_control(packet: Packet, subject: dict) -> bool:
+    """A coverage change carries no new observation, even if a frame was retained upstream."""
+    if "visit_update_sequence" not in subject:
+        return False
+    activity = packet.payload.get("entity_activity")
+    return subject.get("observation_state") == "interrupted" or (
+        isinstance(activity, dict) and activity.get("reason") == "origins_changed"
+    )
+
+
 class StoreImagesRuntime(TransformOperatorRuntime):
     def __init__(self, config: dict[str, Any], dependencies: PipelineRuntimeDependencies) -> None:
         self._config = StoreImagesConfig.model_validate(config)
@@ -588,6 +599,9 @@ class StoreImagesRuntime(TransformOperatorRuntime):
         self._fallback_storage_manager: PipelineStorageManager | None = None
 
     async def process_packet(self, packet: Packet, context) -> list[Packet]:  # noqa: ANN001
+        subject = _resolve_subject(packet)
+        if _visit_control(packet, subject):
+            return [packet]
         min_width = int(self._config.min_frame_width)
         min_height = int(self._config.min_frame_height)
         if min_width > 0 or min_height > 0:
@@ -602,7 +616,6 @@ class StoreImagesRuntime(TransformOperatorRuntime):
         pipeline_name = _resolve_logical_pipeline_name(context)
         node_id = _resolve_logical_node_id(context)
         camera_id = _resolve_string(packet, "camera_id") or "no_camera"
-        subject = _resolve_subject(packet)
         subject_id = str(subject.get("id") or "").strip() or _resolve_subject_string(packet, "id")
         subject_type = str(subject.get("type") or "").strip() or _resolve_subject_string(packet, "type")
         subject_lifecycle = (
@@ -886,6 +899,11 @@ class NotifyConfig(BaseModel):
                 raise ValueError("Payload paths must contain simple identifiers separated by dots")
         return list(dict.fromkeys(paths))
     dedupe_by_occurrence: bool = False
+    suppress_initial_inventory: bool = False
+    visit_scope: Scope | None = Field(
+        default=None,
+        description="Complete consumer authorization scope for a mapped multi-source visit.",
+    )
 
     @field_validator(
         "notification_type", "title", "description", "input_artifact_name", "dedupe_key_template"
@@ -1051,6 +1069,11 @@ class _NotifyState:
     clock_scope: tuple[Any, ...]
     store_dedupe_key: str
     duration_valid: bool = True
+    visit_update_sequence: int = 0
+    observation_state: str | None = None
+    active_origins: tuple[tuple[str, str], ...] = ()
+    visit_duration: float | None = None
+    had_gap: bool = False
     notification_occurrence_id: str | None = None
     pending_close: dict[str, Any] | None = None
     last_projection: dict[str, Any] = field(default_factory=dict)
@@ -1077,9 +1100,30 @@ class _NotifyState:
             "complete": self.access_scope["complete"] and bool(self.access_scope["camera_ids"]),
         }
 
+    def observe_visit(self, subject: dict, activity: dict | None, *, control: bool) -> bool:
+        """Coverage transitions bypass the ordinary update interval."""
+        previous = (self.observation_state, self.active_origins, self.had_gap)
+        self.observation_state = subject["observation_state"]
+        if activity:
+            self.active_origins = tuple(tuple(pair) for pair in activity.get("active_origins", []))
+        if self.observation_state == "interrupted" or (not self.had_gap and subject.get("gap") is True):
+            self.mapping_gap = self.had_gap = True
+            self.spatial_history.ingest({
+                "version": 1, "trails": [{"subject_id": subject["id"], "gap": True}],
+            })
+        duration = subject.get("duration_seconds")
+        if not control and type(duration) in (int, float) and math.isfinite(duration) and duration >= 0:
+            self.visit_duration = float(duration)
+        return control or previous != (self.observation_state, self.active_origins, self.had_gap)
+
     def event(self) -> dict[str, Any]:
         duration = self.last_ts - self.started_ts
         status = "observed" if math.isfinite(duration) else "invalid_interval"
+        if self.observation_state is not None:
+            if self.had_gap:
+                status = "interrupted"
+            elif self.visit_duration is not None:
+                duration = self.visit_duration
         if not self.duration_valid:
             status = "clock_changed"
         return {
@@ -1088,6 +1132,8 @@ class _NotifyState:
             "duration_seconds": max(0.0, duration) if status == "observed" else None,
             "time_basis": self.time_basis,
             "duration_status": status,
+            **({"observation_state": self.observation_state, "gap": self.had_gap}
+               if self.observation_state is not None else {}),
         }
 
 
@@ -1101,11 +1147,46 @@ def _notify_media_time(packet: Packet) -> float | None:
     return None
 
 
-def _notify_clock_scope(packet: Packet) -> tuple[Any, ...]:
+def _notify_clock_scope(packet: Packet, subject: dict, visit_scope: Scope | None) -> tuple[Any, ...]:
     capture = packet.payload.get("capture_evidence")
     capture = capture if isinstance(capture, dict) else {}
-    return (packet.stream_id, get_source_descriptor(packet).get("clock_domain"),
-            capture.get("capture_instance"), capture.get("generation"))
+    stream = packet.stream_id
+    domain = get_source_descriptor(packet).get("clock_domain")
+    if "visit_update_sequence" in subject:
+        # A projected result may carry the validated clock only on its observation.
+        observation = packet.payload.get("activity_observation")
+        if not domain and isinstance(observation, dict):
+            domain = observation.get("clock_domain")
+        if isinstance(domain, str) and domain:
+            return (subject["id"], domain, None, None)
+        if visit_scope and len(visit_scope.camera_ids) > 1:
+            stream = _resolve_string(packet, "camera_id")
+    return (stream, domain, capture.get("capture_instance"), capture.get("generation"))
+
+
+def _visit_in_scope(packet: Packet, scope: Scope | None) -> bool:
+    """A producer cannot select or shrink the set of cameras needed to read the notice."""
+    activity = packet.payload.get("entity_activity")
+    if scope is None:
+        return activity is None
+    camera, area = _resolve_string(packet, "camera_id"), _resolve_string(packet, "area_id")
+    if (camera not in scope.camera_ids or packet.payload.get("camera_id", camera) != camera
+            or (area and area not in scope.area_ids)):
+        return False
+    if activity is None:
+        return len(scope.camera_ids) == 1
+    if (not isinstance(activity, dict) or not scope.association_scope
+            or activity.get("scope") != scope.association_scope):
+        return False
+    for name in ("origins", "active_origins"):
+        origins = activity.get(name, [])
+        if not isinstance(origins, (list, tuple)) or len(origins) > 128:
+            return False
+        if any(not isinstance(origin, (list, tuple)) or len(origin) != 2
+               or not isinstance(origin[1], str) or not 0 < len(origin[1]) <= 256
+               or origin[0] not in scope.camera_ids for origin in origins):
+            return False
+    return True
 
 
 class NotifyRuntime(SinkRuntime):
@@ -1124,9 +1205,39 @@ class NotifyRuntime(SinkRuntime):
                 "core.notify requires PipelineRuntimeDependencies.notifications_upsert"
             )
 
-        logical_dedupe_key = self._dedupe_key(packet, context)
+        subject = _resolve_subject(packet)
+        sequence = subject.get("visit_update_sequence")
+        visit = "visit_update_sequence" in subject
+        activity = packet.payload.get("entity_activity")
+        control = _visit_control(packet, subject)
+        if self._config.visit_scope is not None and not visit:
+            return []
+        if visit and (
+            type(sequence) is not int or sequence < 1
+            or not isinstance(subject.get("id"), str) or not 0 < len(subject["id"]) <= 512
+            or subject.get("type") != "event"
+            or subject.get("observation_state") not in ("observing", "interrupted")
+            or not _visit_in_scope(packet, self._config.visit_scope)
+            or suppress_visit_notice(
+                reason=activity.get("reason", "") if activity else "",
+                continuity_uncertain=subject.get("continuity_uncertain") is True,
+                initial_inventory=subject.get("initial_inventory") is True,
+                suppress_initial_inventory=self._config.suppress_initial_inventory,
+            )
+        ):
+            return []
+        logical_dedupe_key = subject["id"] if visit else self._dedupe_key(packet, context)
         occurrence_id = self._occurrence_id(packet, context, logical_dedupe_key)
         dedupe_key = occurrence_id or logical_dedupe_key
+        state = self._state.get(dedupe_key)
+        if visit and (
+            (state is None and (packet.lifecycle != Lifecycle.OPEN or control))
+            or (state is not None and (packet.lifecycle == Lifecycle.OPEN or sequence <= state.visit_update_sequence))
+        ):
+            return []
+        demand_id = packet.metadata.get("notification_demand_id")
+        if visit and demand_id and not self._demand_allowed(demand_id):
+            return []
         has_revision = "composition_evidence" in packet.payload or "composition_evidence" in packet.metadata
         if has_revision:
             from ..services import composition_evidence_current
@@ -1145,13 +1256,23 @@ class NotifyRuntime(SinkRuntime):
         now_monotonic = time.monotonic()
         ts = _resolve_ts(packet, "frame_ts")
         media_ts = _notify_media_time(packet)
+        if visit and media_ts is None:
+            last_evidence = subject.get("last_evidence_at")
+            if type(last_evidence) in (int, float) and math.isfinite(last_evidence):
+                media_ts = ts = float(last_evidence)
         time_basis = "media" if media_ts is not None else "packet_created_at"
         sample_ts = media_ts if media_ts is not None else float(packet.created_at)
-        clock_scope = _notify_clock_scope(packet)
+        clock_scope = _notify_clock_scope(packet, subject, self._config.visit_scope)
+        if visit and state and not control and packet.lifecycle == Lifecycle.UPDATE:
+            observation = packet.payload.get("activity_observation")
+            if packet.metadata.get("replay") or (isinstance(observation, dict) and observation.get("replay")):
+                return []
+            if clock_scope == state.clock_scope and (
+                sample_ts < state.last_ts or (state.observation_state == "interrupted" and sample_ts == state.last_ts)
+            ):
+                return []
 
-        state = self._state.get(dedupe_key)
         if state is None:
-            subject = _resolve_subject(packet)
             started_ts = subject.get("started_ts", sample_ts) if subject.get("type") in {"event", "group_event"} else sample_ts
             valid_start = type(started_ts) in (int, float) and math.isfinite(started_ts) and started_ts <= sample_ts
             if "started_ts" in subject and media_ts is None:
@@ -1170,7 +1291,13 @@ class NotifyRuntime(SinkRuntime):
                 notification_occurrence_id=occurrence_id,
                 last_emit_monotonic=0.0,
             )
+            if visit and self._config.visit_scope is not None:
+                scope = self._config.visit_scope
+                state.access_scope.update(camera_ids=list(scope.camera_ids), area_ids=list(scope.area_ids))
             self._state[dedupe_key] = state
+        elif control:
+            # Neither the arrival time of a control nor its retained frame advances the clock.
+            pass
         elif state.time_basis == "media" and (
             media_ts is None
             or (packet.lifecycle == Lifecycle.CLOSE and clock_scope != state.clock_scope)
@@ -1189,10 +1316,12 @@ class NotifyRuntime(SinkRuntime):
                 state.duration_valid = False
             elif state.duration_valid:
                 state.last_ts = max(state.last_ts, sample_ts)
+        visit_changed = visit and state.observe_visit(subject, activity, control=control)
         self._state.move_to_end(dedupe_key)
 
         scope = packet.payload.get("access_scope")
         if (has_revision or packet.metadata.get("requires_composition_read")
+                or (visit and (state.access_scope["area_ids"] or packet.payload.get("area_id")))
                 or (isinstance(scope, dict) and scope.get("requires_composition_read"))):
             state.access_scope["requires_composition_read"] = True
         for key, identifier in (("camera_ids", _resolve_string(packet, "camera_id")),
@@ -1202,8 +1331,7 @@ class NotifyRuntime(SinkRuntime):
                     state.access_scope["complete"] = False
                 else:
                     state.access_scope[key].append(identifier)
-        activity = packet.payload.get("entity_activity")
-        if isinstance(activity, dict):
+        if not visit and isinstance(activity, dict):
             origins = activity.get("origins")
             if not isinstance(origins, (list, tuple)) or len(origins) > 128:
                 state.access_scope["complete"] = False
@@ -1217,12 +1345,14 @@ class NotifyRuntime(SinkRuntime):
                     else:
                         state.access_scope["camera_ids"].append(origin[0])
 
-        previous_history = state.spatial_history.snapshot()
-        state.spatial_history.observe(packet)
-        changed = previous_history != state.spatial_history.snapshot()
-        world_point = _resolve_packet_world_point(packet)
+        changed = visit_changed
+        if not control:
+            previous_history = state.spatial_history.snapshot()
+            state.spatial_history.observe(packet)
+            changed |= previous_history != state.spatial_history.snapshot()
+        world_point = None if control else _resolve_packet_world_point(packet)
         mapping = packet.payload.get("mapping")
-        if (isinstance(mapping, dict) or world_point is not None
+        if not control and (isinstance(mapping, dict) or world_point is not None
                 or state.spatial_history.had_mapping_gaps
                 or (state.spatial_status and packet.lifecycle != Lifecycle.CLOSE)):
             mapping = mapping if isinstance(mapping, dict) else {}
@@ -1276,8 +1406,12 @@ class NotifyRuntime(SinkRuntime):
                 changed = True
             state.mapping_gap = False
 
+        if control:
+            packet = replace(packet, artifacts={}, payload={
+                key: value for key, value in packet.payload.items() if key != "stored_images"
+            })
         stored = packet.payload.get("stored_images")
-        if isinstance(stored, dict):
+        if not control and isinstance(stored, dict):
             for key_raw, entries_raw in stored.items():
                 key = str(key_raw or "").strip()
                 if not key:
@@ -1322,13 +1456,14 @@ class NotifyRuntime(SinkRuntime):
 
         interval = float(self._config.update_interval_seconds)
         lifecycle = packet.lifecycle
-        if lifecycle == Lifecycle.UPDATE and interval > 0.0 and state.last_emit_monotonic:
+        if not visit_changed and lifecycle == Lifecycle.UPDATE and interval > 0.0 and state.last_emit_monotonic:
             if (now_monotonic - state.last_emit_monotonic) < interval:
+                if visit:
+                    state.visit_update_sequence = sequence
                 if self._config.historical_evidence_paths:
                     state.last_description = _render_template(packet, self._config.description)
                 return []
 
-        subject = _resolve_subject(packet)
         subject_id = str(subject.get("id") or "").strip() or _resolve_subject_string(packet, "id")
         subject_type = str(subject.get("type") or "").strip() or _resolve_subject_string(packet, "type")
 
@@ -1354,9 +1489,13 @@ class NotifyRuntime(SinkRuntime):
                     state.stored_images,
                     preferred_key=input_artifact_name,
                 )
-        if not image_path:
+        if not image_path and not control:
             image_path = await self._select_thumbnail_path(packet, context)
         data = _select_notification_data(packet)
+        if visit and isinstance(activity, dict):
+            data["entity_activity"] = _sanitize_for_json({
+                key: activity[key] for key in ("origins", "active_origins", "reason") if key in activity
+            })
         if self._config.historical_evidence_paths:
             data["historical_evidence"] = state.historical_evidence
         projection_signature = {}
@@ -1390,7 +1529,7 @@ class NotifyRuntime(SinkRuntime):
             projection_envelope["localized_text"] = localized_text
             projection_signature["localized_text"] = localized_text
         image_signature = {}
-        if self._config.include_ephemeral_image:
+        if self._config.include_ephemeral_image and not control:
             image_capture, image_capture_status = _project_notification_payload(
                 packet.payload, ["capture_evidence"]
             )
@@ -1405,6 +1544,7 @@ class NotifyRuntime(SinkRuntime):
                 "revision": int(state.revision),
                 "access_scope": state.access_scope,
                 "duration_status": state.event()["duration_status"],
+                **({"last_evidence_at": state.last_ts} if visit else {}),
                 **projection_signature,
                 **({"historical_evidence": state.historical_evidence} if self._config.historical_evidence_paths else {}),
                 **image_signature,
@@ -1415,6 +1555,8 @@ class NotifyRuntime(SinkRuntime):
             and state.last_signature
             and signature == state.last_signature
         ):
+            if visit:
+                state.visit_update_sequence = sequence
             return []
 
         status = "closed" if lifecycle == Lifecycle.CLOSE else "open"
@@ -1460,7 +1602,7 @@ class NotifyRuntime(SinkRuntime):
             payload["derivative_source"] = _copy_notification_projection(derivative)
 
         image_arguments = {}
-        if self._config.include_ephemeral_image:
+        if self._config.include_ephemeral_image and not control:
             from .notification_image import build_ephemeral_notification_image
 
             ephemeral_image, reason = await asyncio.to_thread(
@@ -1474,8 +1616,7 @@ class NotifyRuntime(SinkRuntime):
 
         write = dict(type=self._config.notification_type, title=title, description=description,
                      image_path=image_path, payload=payload, dedupe_key=state.store_dedupe_key)
-        demand_id = packet.metadata.get("notification_demand_id")
-        if demand_id and not (self._dependencies.demand_registry and self._dependencies.demand_registry.allowed(demand_id)):
+        if demand_id and not self._demand_allowed(demand_id):
             if not state.last_signature:
                 self._state.pop(dedupe_key, None)
             return []
@@ -1488,6 +1629,8 @@ class NotifyRuntime(SinkRuntime):
             if not state.last_signature and lifecycle != Lifecycle.CLOSE:
                 self._state.pop(dedupe_key, None)
             raise
+        if visit:
+            state.visit_update_sequence = sequence
         state.last_emit_monotonic = now_monotonic
         state.last_signature = signature
         state.last_title = title
@@ -1512,6 +1655,10 @@ class NotifyRuntime(SinkRuntime):
             })
 
         return []
+
+    def _demand_allowed(self, demand_id: str) -> bool:
+        registry = self._dependencies.demand_registry
+        return registry is not None and registry.allowed(demand_id)
 
     async def shutdown(self) -> None:
         # Ensure the "close must happen" invariant for open notifications when the runtime shuts down.
@@ -1589,14 +1736,15 @@ class NotifyRuntime(SinkRuntime):
         return f"pipeline:{node_id}:camera:{camera_id}:token:{digest}"
 
     def _occurrence_id(self, packet: Packet, context, logical_key: str) -> str | None:
-        if not self._config.dedupe_by_occurrence:
-            return None
         subject = _resolve_subject(packet)
+        visit = "visit_update_sequence" in subject
+        if not self._config.dedupe_by_occurrence and not visit:
+            return None
         correlation = packet.payload.get("correlation_id") or packet.metadata.get("correlation_id")
         if (
             subject.get("type") not in {"event", "group_event"}
             or not subject.get("id")
-            or not correlation
+            or (not correlation and not visit)
         ):
             return None
         # O produtor deve renovar a correlação por visita; nomes não definem ocorrências.
@@ -1604,6 +1752,12 @@ class NotifyRuntime(SinkRuntime):
         scope = (["automatic_result", *consumer] if isinstance(consumer, list) and len(consumer) == 3
                  and all(isinstance(value, str) and value for value in consumer)
                  else [_resolve_logical_pipeline_name(context), _resolve_logical_node_id(context)])
+        if visit:
+            # The visit is already unique within the rule. Camera labels, source streams
+            # and template values may all change during a handoff.
+            origin = (self._config.visit_scope.model_dump(mode="json") if self._config.visit_scope
+                      else [_resolve_string(packet, "camera_id"), resolve_source_id(packet)])
+            return occurrence_digest([*scope, "visit", origin, subject["id"]])
         parts = [
             *scope,
             resolve_source_id(packet) or packet.payload.get("source_stream_id") or packet.stream_id,

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import type { HostI18n, PipelineReviewPanel } from "@toposync/plugin-api";
 import { fetchCameraContexts, fetchCamerasIndex } from "../api/camerasApi";
 import type { CameraContextsResponse, CamerasIndex } from "../types";
+import { observationCategoryLabel } from "./visionModelCatalog";
 
 type Node = { id: string; operator: string; config: Record<string, unknown> };
 type SavedArea = { id?: string; name?: string; points?: Array<{ x: number; z: number }> };
@@ -100,7 +101,7 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
           : node.operator === "vision.group_events" ? (node.config.mode === "proximity" ? text("Agrupamento por proximidade", "Grouping by proximity") : text("Atividade agrupada", "Grouped activity"))
           : node.operator === "camera.area_occurrence" ? `${node.config.mode === "entry" ? text("Entrada", "Entry") : text("Presença", "Presence")} · ${areaName(node)}`
           : text("Detecção visual", "Visual detection")}
-        {Array.isArray(node.config.categories) ? ` · ${(node.operator === "vision.detect" && Array.isArray(categories) ? categories : node.config.categories).map(category => ({ person: text("pessoa", "person"), cat: text("gato", "cat"), dog: text("cão", "dog"), car: text("carro", "car"), truck: text("caminhão", "truck"), bus: text("ônibus", "bus"), motorcycle: text("motocicleta", "motorcycle"), bicycle: text("bicicleta", "bicycle") })[String(category)] || String(category)).join(", ")}` : ""}
+        {Array.isArray(node.config.categories) ? ` · ${(node.operator === "vision.detect" && Array.isArray(categories) ? categories : node.config.categories).map(category => observationCategoryLabel(String(category), locale)).join(", ")}` : ""}
         {node.operator === "vision.group_events" && node.config.mode === "proximity" &&
           typeof node.config.group_distance_meters === "number" && Number.isFinite(node.config.group_distance_meters) &&
           <span> · {new Intl.NumberFormat(locale).format(node.config.group_distance_meters)} m.

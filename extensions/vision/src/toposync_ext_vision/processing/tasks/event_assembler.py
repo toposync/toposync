@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -905,4 +906,24 @@ class TrackEventAssembler:
                 )
             )
 
+        # A throttled peer can still make a proposed local reconnection ambiguous.
+        # Preserve category cohorts across the gate without emitting other subjects' positions.
+        categories = defaultdict(dict)
+        if packet.payload["frame_tracks"] is not None:
+            for item in tracks:
+                categories[item.label][item.tracklet_id] = item.bbox01
+        for output in outputs:
+            if output.lifecycle == Lifecycle.CLOSE:
+                continue
+            peers = categories.get(output.payload["subject"]["category"])
+            output.metadata["category_frame_tracks"] = sorted(peers) if peers else None
+            current = output.payload["tracklet_id"]
+            # Only early observations can establish a new binding. A second box
+            # overlapping this one might also match the same stationary object.
+            if peers and current in peers and len(peers) > 1 and output.payload["track_observation_index"] <= 4:
+                output.metadata["isolated_track"] = all(
+                    _bbox_iou(peers[current], other) == 0 for key, other in peers.items() if key != current
+                )
+            else:
+                output.metadata.pop("isolated_track", None)
         return outputs

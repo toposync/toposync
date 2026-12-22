@@ -53,6 +53,8 @@ export type ActivityDetail = {
     started_at: number; created_at: number; ended_at: number | null; last_observed_at: number;
     duration_seconds: number | null; duration_status: string; clock_domain: string;
     observation_state?: "observing" | "interrupted";
+    visit_update_sequence?: number; initial_inventory?: boolean; continuity_uncertain?: boolean;
+    origins?: [string, string][]; active_origins?: [string, string][];
     close_reason: string | null; expires_at: number; enrichment_allowed: boolean;
     participants: Record<string, ActivityParticipant>; evidence: Record<string, ActivityEvidence>;
     coverage: { gaps: boolean; continuous_video: boolean; samples_truncated?: boolean };

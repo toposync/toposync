@@ -1,8 +1,36 @@
 """Discoverable vision behaviors backed by the camera planner and existing operators."""
 
+from toposync_ext_cameras.observation_categories import DEFAULT_OBSERVATION_MODEL_ID
+
 from .identity.pipelines import RecognizeIdentityConfig
 from .pipelines.schemas import VisionPoseEstimateConfig, VisionSegmentInstancesConfig
 from .registry.manifests import build_default_model_registry
+from .registry.recommendations import detector_categories
+
+
+_CATEGORY_TITLES = {
+    "person": ("People", "Pessoas"),
+    "car": ("Cars", "Carros"),
+    "truck": ("Trucks", "Caminhões"),
+    "bus": ("Buses", "Ônibus"),
+    "motorcycle": ("Motorcycles", "Motocicletas"),
+    "dog": ("Dogs", "Cães"),
+    "cat": ("Cats", "Gatos"),
+    "bicycle": ("Bicycles", "Bicicletas"),
+}
+_LEGACY_CATEGORIES = ("person", "car", "truck", "bus", "motorcycle", "dog", "cat")
+
+
+def _detector_labels(registry, model_id: str) -> list[str] | None:
+    requested = model_id.strip().lower()
+    model = next((item for item in registry.list_manifests(task="detection")
+                  if item.model_id == requested), None)
+    return detector_categories(model) if model else None
+
+
+def _category_choice(label: str) -> dict:
+    english, portuguese = _CATEGORY_TITLES.get(label, (label, label))
+    return {"value": label, "title": {"en": english, "pt-BR": portuguese}}
 
 
 def register_automatic_capabilities(services):
@@ -22,10 +50,16 @@ def register_automatic_capabilities(services):
         detector_cache[model_id] = (time.monotonic() + 3, reason)
         return reason
 
+    async def categories(*, model_id):
+        return _detector_labels(await asyncio.to_thread(build_default_model_registry), model_id)
+
     services.register("vision.detector.config_blocker", detector_blocker)
+    services.register("vision.detector.categories", categories)
+
     def catalog():
         entries = []
         models = build_default_model_registry()
+        visit_labels = _detector_labels(models, DEFAULT_OBSERVATION_MODEL_ID) or []
         for name, en, pt, extra, scopes in [
             ("presence", "Presence", "Presença", [], ["camera", "image_region", "physical_area"]),
             ("entry", "Observed entry", "Entrada observada", [], ["image_region", "physical_area"]),
@@ -83,6 +117,7 @@ def register_automatic_capabilities(services):
                 ["camera", "image_region", "physical_area"],
             ),
         ]:
+            labels = visit_labels if name in {"presence", "entry", "dwell"} else _LEGACY_CATEGORIES
             entry = {
                 "id": "vision." + name,
                 "kind": "observation",
@@ -110,19 +145,8 @@ def register_automatic_capabilities(services):
                         "name": "categories",
                         "type": "multiple",
                         "title": {"en": "Observe", "pt-BR": "Observar"},
-                        "default": ["person"],
-                        "choices": [
-                            {"value": value, "title": {"en": en, "pt-BR": pt}}
-                            for value, en, pt in [
-                                ("person", "People", "Pessoas"),
-                                ("car", "Cars", "Carros"),
-                                ("truck", "Trucks", "Caminhões"),
-                                ("bus", "Buses", "Ônibus"),
-                                ("motorcycle", "Motorcycles", "Motocicletas"),
-                                ("dog", "Dogs", "Cães"),
-                                ("cat", "Cats", "Gatos"),
-                            ]
-                        ],
+                        "default": ["person"] if "person" in labels else [],
+                        "choices": [_category_choice(label) for label in labels],
                     },
                     {
                         "name": "minimum_duration_seconds",

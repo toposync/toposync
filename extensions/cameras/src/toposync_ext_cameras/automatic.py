@@ -17,6 +17,8 @@ from .pipelines.postprocess import (
     _parse_mapping_control_point_sets_from_props,
     resolve_composition_area,
 )
+from .observation_categories import DEFAULT_OBSERVATION_MODEL_ID, ObservationCategories
+from .visit_lifecycle import continuity_window
 from .settings import CamerasExtensionSettings, get_default_camera_source
 from .visual_region_models import VisualRegionConfig
 from .onvif.recipe_optimization import CameraOnvifOptimization
@@ -41,12 +43,13 @@ LINE_OBSERVATION = "camera.line_protection"
 LINE_NOTICE = "camera.line_notice"
 LIVE_DETECTION = "camera.live_detection"
 LIVE_OUTPUT = "camera.live_output"
+VISIT_CAPABILITIES = {"vision.presence", "vision.entry", "vision.dwell"}
 
 
 class ObservationCondition(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    model_id: str = "rfdetr_det_medium"
-    categories: list[str] = Field(default_factory=lambda: ["person"], min_length=1, max_length=32)
+    model_id: str = DEFAULT_OBSERVATION_MODEL_ID
+    categories: ObservationCategories = Field(default_factory=lambda: ["person"], min_length=1, max_length=32)
     minimum_duration_seconds: float = Field(default=1, ge=0, le=3600)
     evidence_timeout_seconds: float = Field(default=5, gt=0, le=60)
     max_speed_mps: float = Field(default=1 / 3.6, ge=0, le=100)
@@ -523,9 +526,15 @@ def plan_observation(*, intent, configuration):
             "state_owner": "automatic-observation", "state_partition": "source-or-place",
         }]})
         return {"graph": graph, "sources": sources, "preparation": preparation, "limitations": limitations}
-    if associate:
+    visit = intent.capability in VISIT_CAPABILITIES
+    shared_visit = visit and associate and area is not None
+    if associate and not shared_visit:
         tail = add("association", "vision.associate_entities", association, tail)
     tail = add("categories", "core.category_gate", {"categories": condition.categories}, tail)
+    if shared_visit:
+        # The category gate reconstructs CLOSE from its last accepted packet.
+        # Associate after it so that batch and membership describe this emission.
+        tail = add("association", "vision.associate_entities", {**association, "visit_continuity": True}, tail)
     if native and not scoped_recognition:
         tail = add(
             "retain_observation",
@@ -540,6 +549,9 @@ def plan_observation(*, intent, configuration):
         "minimum_duration_seconds": condition.minimum_duration_seconds,
         "evidence_timeout_seconds": condition.evidence_timeout_seconds,
     }
+    visit_mode = "entry" if intent.capability == "vision.entry" else "presence"
+    if visit:
+        occurrence["visit_continuity_seconds"] = continuity_window(condition.evidence_timeout_seconds)
     if intent.capability == "vision.stationary":
         tail = add(
             "velocity",
@@ -587,8 +599,7 @@ def plan_observation(*, intent, configuration):
                 "occurrence",
                 "camera.area_occurrence",
                 {
-                    **occurrence,
-                    "mode": "entry" if intent.capability == "vision.entry" else "presence",
+                    **({"classify_only": True} if shared_visit else {**occurrence, "mode": visit_mode}),
                     "categories": condition.categories,
                     "area": area.model_dump(),
                     "composition_id": intent.scope.composition_id,
@@ -611,7 +622,7 @@ def plan_observation(*, intent, configuration):
                 "camera.region_occurrence",
                 {
                     **occurrence,
-                    "mode": "entry" if intent.capability == "vision.entry" else "presence",
+                    "mode": visit_mode,
                     "categories": condition.categories,
                     "region_name": region.name,
                 },
@@ -634,6 +645,7 @@ def plan_observation(*, intent, configuration):
                 "mode": "route" if intent.capability == "vision.route" else "occurrence",
                 "evidence_timeout_seconds": condition.evidence_timeout_seconds,
                 "continuity_seconds": association.get("horizon_seconds", 120),
+                **({**occurrence, "visit_mode": visit_mode} if shared_visit else {}),
             },
             tail,
         )
@@ -719,6 +731,7 @@ def plan_observation(*, intent, configuration):
         if any(node["operator"] == operator for node in nodes)
         # Identity evidence is source-specific; the private M3 review resolves it by entity.
         and not (scoped_recognition and field == "recognition")
+        and not (shared_visit and field == "area_occurrence")
     ]
     contract = {
         "type": "packet",
@@ -1141,6 +1154,14 @@ def register_automatic_planner(services):
             result.update(state="unavailable", reason="source_preparation_changed")
             return result
         condition = ObservationCondition.model_validate(kwargs["intent"].condition)
+        if (result.get("graph") and intent.capability in VISIT_CAPABILITIES
+                and "vision.detector.categories" in services.list_ids("vision.detector.")):
+            supported = await services.call("vision.detector.categories", model_id=condition.model_id)
+            # Unknown models are handled by the compiler's existing server diagnostics.
+            if supported is not None and not set(condition.categories).issubset(supported):
+                result.pop("graph")
+                result.update(state="unavailable", reason="category_not_supported")
+                return result
         if (
             result.get("graph")
             and condition.native_observation

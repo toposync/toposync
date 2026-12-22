@@ -56,3 +56,54 @@ permanent visit archive.
 Post-tracker fixtures and synthetic gallery vectors validate the software
 contract. They do not establish detector/tracker quality, clock synchronization,
 calibration accuracy or recognition performance on actual video.
+
+## One visit across a mapped area
+
+A visit belongs to one rule and one anonymous entity in a physical area.
+Each observation keeps its original camera and capture. An entity can make
+several visits. Leaving the polygon and returning starts another visit even
+when the tracker keeps the same identifier.
+
+For a manual graph, use the following order.
+
+1. Map and track each camera in the same composition. Merge the streams,
+   then apply one category gate before association. Keep complete batches
+   and disable update compaction between these stateful operators.
+2. Enable `visit_continuity` on `vision.associate_entities`. Select
+   `anonymous_continuity` on every participating source. Set the verified
+   clock domain, time uncertainty, coordinate reference and total error
+   bound in metres for each view. Declare `overlap` for simultaneous views
+   and directed `transition` windows for blind transfers.
+3. Connect `camera.area_occurrence` with `classify_only: true`, the physical
+   area, composition and admitted categories. The output retains observations
+   inside, outside and near an uncertain boundary. The effective margin is
+   the larger of the projection support radius and the declared view error.
+   A predicted point, an extrapolation or a moving camera cannot prove a crossing.
+4. Connect `vision.entity_activity` in `occurrence` mode using the same scope.
+   Select `visit_mode` of `presence` or `entry` and set
+   `minimum_duration_seconds`, `evidence_timeout_seconds` and
+   `visit_continuity_seconds` here. For example, with a five-second minimum,
+   A covering seconds 0 to 3 and B covering 2 to 5 confirm one visit at second
+   5 with exact clocks. Gaps before confirmation restart the duration check.
+5. For history, pass the result through `vision.activity_evidence` to
+   `core.record_occurrence`. For direct notices, enable
+   `dedupe_by_occurrence` on `core.notify` and declare `visit_scope` on the
+   consumer. Set `camera_ids` to every participating camera, `area_ids` to
+   the monitored areas and `association_scope` to the associator scope.
+   Authorize the full set when reading either result.
+
+A lost view only removes its contribution while another view confirms
+presence. If coverage breaks, an existing visit emits an interrupted update
+and can resume with the same identifier. Its continuous duration becomes
+unavailable. The transition window and available association evidence bound
+each transfer. A new segment returning to A requires A's old segment to have
+closed and another camera to provide an unambiguous later observation.
+A complete loss of evidence past the visit window closes the observation
+as inconclusive. Only a verified crossing proves an exit.
+
+For a single source, set `visit_continuity_seconds` on the frame, visual
+region or area occurrence operator instead. New area presence and entry
+recipes use 30 seconds with the default five-second evidence timeout.
+Previously saved graphs without the option retain their terminal timeout.
+A process restart starts another history interval. Restored consumers
+suppress notices for an initial inventory that has no observed arrival.

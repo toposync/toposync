@@ -734,14 +734,18 @@ function renderPipelinesNotification(notification: Notification): React.ReactNod
 
   const status = asString(payload.status, "").trim().toLowerCase();
   const realtime = payload.realtime === true;
-  const duration = formatDurationCompact(asRecord(payload.event).duration_seconds);
+  const event = asRecord(payload.event);
+  const interrupted = status !== "closed" && event.observation_state === "interrupted";
+  const duration = interrupted ? i18n.t("activity.interrupted")
+    : event.duration_status === "interrupted" ? i18n.t("activity.gap")
+    : formatDurationCompact(event.duration_seconds);
 
   const locationLabel = asString(data.area_label, "").trim();
 
   const description = notificationDescription(notification, payload, data);
   const metaParts = [locationLabel, duration].filter(Boolean);
   const meta = metaParts.join(" • ");
-  const isLive = status === "open" && realtime;
+  const isLive = status === "open" && realtime && !interrupted;
 
   return (
     <div className="notificationCameraBody">

@@ -127,3 +127,61 @@ test("an empty observation does not imply loss of the camera image", () => {
   assert.equal(messages.automaticText("pt-BR", waiting), "Aguardando detecção");
   assert.notEqual(waiting, "waitingForVideo");
 });
+
+test("a visit update retains the selected frame and focus while waiting, and clears them on revocation", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  await page.setContent('<div id="root"></div>');
+  for (const lib of ["react", "react-dom"]) {
+    await page.addScriptTag({path: path.join(path.dirname(require.resolve(lib)), "umd", lib + ".development.js")});
+  }
+  await page.evaluate(([activity, labels, view]) => {
+    const modules = {
+      react: React, "@toposync/plugin-api": { resolveToposyncUrl: value => value },
+      "./api": {requestJson: () => new Promise((resolve, reject) => {
+        window.receive = interrupted => resolve({
+          occurrence:{id:"a".repeat(64), revision:1, visit_update_sequence:1, status:"UPDATE",
+            observation_state:interrupted?"interrupted":"observing", evidence:{}, participants:{},
+            duration_status:interrupted?"interrupted":"observed", duration_seconds:interrupted?null:1,
+            started_at:1, last_observed_at:2, expires_at:Date.now()/1000+120, artifacts:[], enrichments:[],
+            coverage:{gaps:interrupted}, retention:{event_text:{}, images:{}, private_identity:{}, diagnostics:{}, video:{}}},
+          permissions:{manage:false}, revisions:[], deliveries:[],
+        });
+        window.fail = status => reject({status});
+      })},
+      "../../util/api": {isAbortError:()=>false},
+      "../../util/i18n": {i18n: {useI18n: () => ({locale:"en", t: key => key})}},
+      "./ActivitySequence": { ActivitySequence: () => React.createElement("input",{id:"frame",type:"range"}) },
+    };
+    function load(code) {
+      const exports = {};
+      new Function("require", "exports", code)(name => modules[name], exports);
+      return exports;
+    }
+    modules["../../util/activity"] = load(activity);
+    modules["./activityLabels"] = load(labels);
+    const {ActivityView} = load(view);
+    const root = ReactDOM.createRoot(document.querySelector("#root"));
+    window.render = revision => ReactDOM.flushSync(() => root.render(React.createElement(ActivityView, {
+      notification: {id:"notice", type:"occurrences.activity", updatedAt:revision,
+        payload:{occurrence_id:"a".repeat(64), occurrence_revision:revision}},
+    })));
+    window.render(1);
+    window.receive(false);
+  }, [source("util/activity.ts"), source("ui/notifications/activityLabels.ts"), source("ui/notifications/ActivityView.tsx")]);
+  const frame = page.locator("#frame");
+  await frame.focus();
+  await frame.evaluate(element => {element.value = "73"; window.render(2);});
+  const kept = () => frame.evaluate(element => element.value === "73" && document.activeElement === element);
+  assert.ok(await kept());
+  await page.evaluate(() => window.receive(true));
+  await page.locator("h3", {hasText:"activity.interrupted"}).waitFor({timeout:2000});
+  assert.ok(await kept());
+  await page.evaluate(() => { window.render(3); window.fail(500); });
+  await page.locator('[role="alert"]', {hasText:"activity.failed"}).waitFor({timeout:2000});
+  assert.ok(await kept());
+  await page.evaluate(() => { window.render(4); window.fail(403); });
+  await page.locator('[role="alert"]', {hasText:"activity.unavailable"}).waitFor({timeout:2000});
+  assert.equal(await frame.count(), 0);
+});

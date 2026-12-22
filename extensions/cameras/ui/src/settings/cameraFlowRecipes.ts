@@ -30,14 +30,14 @@ export const CAMERA_PIPELINE_PRESET_CARDS: RecipeCard[] = [
   },
   {
     preset: "area_presence", requirement: "area", observation: true,
-    title: ["Pessoas e pets em uma área", "People and pets in an area"],
-    purpose: ["Veja quem permanece na região que você desenhou.", "See who stays in a region you drew."],
+    title: ["Presença em uma área", "Presence in an area"],
+    purpose: ["Acompanhe o que permanece na área desenhada.", "Track what stays in the area you drew."],
     tags: [mappedArea],
   },
   {
     preset: "area_entry", requirement: "area", observation: true,
     title: ["Entrada em uma área", "Area entry"],
-    purpose: ["Receba um aviso quando alguém entrar na área.", "Get notified when someone enters the area."],
+    purpose: ["Receba um aviso quando um objeto selecionado entrar na área.", "Get notified when a selected object enters the area."],
     tags: [mappedArea],
   },
   {

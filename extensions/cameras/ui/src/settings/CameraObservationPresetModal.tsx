@@ -4,8 +4,12 @@ import type { CameraConfig, CameraPipelinePresetRequest } from "../types";
 import { createCameraPipelinePreset } from "../api/camerasApi";
 import { mappedForSource, recipeCreationError, recipeNotification, recipeTitle } from "./cameraFlowRecipes";
 import { useRecipeProcessing } from "./useRecipeProcessing";
+import { observationCategoryLabel } from "./visionModelCatalog";
 import { SubModal } from "../ui/SubModal";
 import type { CameraPipelinePresetModal } from "./CameraPipelinePresetModal";
+
+const initialAreaCategories = ["person", "cat", "dog"];
+const maximumAreaCategories = 32;
 
 export function CameraObservationPresetModal({
   open, preset, camera, cameras = [], activeSourceId, mappedCompositions: compositions, onMapping, suggestedName, suggestedId, processingServers, i18n, onClose, onCreated, ui,
@@ -21,7 +25,7 @@ export function CameraObservationPresetModal({
   useEffect(() => { setRegion(undefined); setRegionEditorOpen(false); }, [open, preset, camera.id, sourceId, regionContext]);
   const [name, setName] = useState("");
   const [areaId, setAreaId] = useState("");
-  const [categories, setCategories] = useState<Array<"person" | "cat" | "dog">>(["person", "cat", "dog"]);
+  const [categories, setCategories] = useState<string[]>(initialAreaCategories);
   const [serverId, setServerId] = useState("local");
   const [signals, setSignals] = useState<{ topic: string; item_name: string; label: string }[]>([]);
   const [signalId, setSignalId] = useState("");
@@ -42,7 +46,7 @@ export function CameraObservationPresetModal({
     setSourceId(sources.find((source) => source.id === activeSourceId)?.id || sources[0]?.id || "");
     setName(suggestedName || "");
     setAreaId("");
-    setCategories(["person", "cat", "dog"]);
+    setCategories(initialAreaCategories);
     setSignalId("");
     setServerId("local");
     setError(null);
@@ -75,9 +79,11 @@ export function CameraObservationPresetModal({
   if (!open || (!area && !audio && !visual && preset !== "cat_litter_use" && preset !== "cat_drinking")) return null;
   const selectedArea = mappedCompositions.flatMap(composition => (composition.areas ?? []).map(item => ({...item, compositionId: composition.id}))).find(item => JSON.stringify([item.compositionId, item.id]) === areaId);
   const key = visual ? "ext.cameras.visualState" : audio ? "ext.cameras.audioRecipe" : visitor ? "ext.cameras.visitor" : area ? `ext.cameras.area.${preset === "area_presence" ? "presence" : preset === "area_group_entry" ? "group" : "entry"}` : `ext.cameras.cat.${preset === "cat_litter_use" ? "litter" : "water"}`;
+  const availableCategories = new Set(processing.categories);
+  const unsupported = categories.filter(category => !availableCategories.has(category));
   const blocked = saving || !sourceId || !preset || (area && (!selectedArea || !processing.ready))
     || (visitor && !selectedSignal) || (audio && (!reference || Boolean(peerId && (!selectedPeer || !peerReference))))
-    || (selectableCategories && categories.length === 0) || (cat && !regionReady);
+    || (selectableCategories && (!categories.length || unsupported.length > 0)) || (cat && !regionReady);
   async function save(): Promise<void> {
     if (blocked || !preset) return;
     setSaving(true);
@@ -183,10 +189,24 @@ export function CameraObservationPresetModal({
     </div>}
     {selectableCategories && <fieldset disabled={saving} style={{ margin: "0 0 16px", padding: 0, border: 0, minWidth: 0 }}>
       <legend className="label" style={{ padding: 0 }}>{t("ext.cameras.area.categories")}</legend>
-      {(["person", "cat", "dog"] as const).map(category => <label key={category} style={{ display: "inline-flex", alignItems: "center", gap: 8, minHeight: 44, marginRight: 16 }}>
-        <input type="checkbox" checked={categories.includes(category)} onChange={event => setCategories(previous => event.target.checked ? [...previous, category] : previous.filter(value => value !== category))} />
-        {t(`ext.cameras.area.category.${category}`)}
-      </label>)}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 150px), 1fr))",
+        height: "min(220px, 34vh)", alignContent: "start", overflowY: "auto", gap: 4 }}>
+        {[...processing.categories, ...unsupported].map(category => {
+          const selected = categories.includes(category);
+          return <label key={category} style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 44, overflowWrap: "anywhere" }}>
+            <input type="checkbox" checked={selected}
+              disabled={!processing.categories.length || (!selected && categories.length >= maximumAreaCategories)}
+              onChange={event => {
+                const checked = event.target.checked;
+                setCategories(previous => checked ? [...previous, category] : previous.filter(value => value !== category));
+              }} />
+            {observationCategoryLabel(category, locale)}
+            {processing.categories.length > 0 && !availableCategories.has(category) && t("ext.cameras.area.unsupported")}
+          </label>;
+        })}
+      </div>
+      {processing.ready && !processing.categories.length && <p role="alert">{t("ext.cameras.area.noCatalog")}</p>}
+      {processing.categories.length > 0 && unsupported.length > 0 && <p role="alert">{t("ext.cameras.area.changeSelection")}</p>}
       <p className="settingsDescription">{t("ext.cameras.area.categoriesHelp")}</p>
       {categories.length === 0 && <p role="alert">{t("ext.cameras.area.categoriesRequired")}</p>}
     </fieldset>}

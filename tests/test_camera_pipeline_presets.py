@@ -307,13 +307,18 @@ def _create_client(
     monkeypatch.setenv("TOPOSYNC_AUTH_MODE", "bypass")
     if patch_model_readiness:
 
-        async def _allow_detection_model(*_args: Any, **_kwargs: Any) -> None:
-            return None
+        async def _ready_detection_models(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {"vision": {"task_catalogs": {"detection": {"items": [
+                {"model_id": "rfdetr_det_medium", "availability": "available",
+                 "classes": {"labels": ["person", "cat", "dog", "car", "bicycle", "backpack"]}},
+                {"model_id": "custom_detector_ready", "availability": "available",
+                 "classes": {"labels": ["box"]}},
+            ]}}}}
 
         monkeypatch.setattr(
             cameras_plugin_mod,
-            "_ensure_camera_preset_detection_model_ready",
-            _allow_detection_model,
+            "_collect_camera_preset_processing_status",
+            _ready_detection_models,
         )
     entry_points = [
         _ExtensionEntryPoint("toposync_ext_cameras.plugin:CamerasExtension"),
@@ -377,7 +382,7 @@ def test_area_recipe_requires_explicit_area_and_compiles(tmp_path, monkeypatch, 
             assert occurrence["minimum_duration_seconds"] == 0
 
 
-@pytest.mark.parametrize("categories", [["cat"], ["person", "dog"]])
+@pytest.mark.parametrize("categories", [["cat"], ["person", "dog"], ["car", "bicycle", "backpack"]])
 def test_area_recipe_preserves_selected_categories(tmp_path, monkeypatch, categories):
     with _create_client(tmp_path, monkeypatch) as client:
         _configure_camera(client)
@@ -413,7 +418,7 @@ def test_area_recipe_preserves_selected_categories(tmp_path, monkeypatch, catego
             assert outputs[0].payload["area_occurrence"]["observed_subject"]["category"] == categories[0]
 
         asyncio.run(replay())
-        for invalid in ([], ["child"], ["car"]):
+        for invalid in ([], ["child"], ["   "], ["bad\nlabel"], ["a" * 65], [str(index) for index in range(33)]):
             response = client.post("/api/cameras/cameras/cam1/pipelines/presets", json={**body, "area_categories": invalid})
             assert response.status_code == 422
         response = client.post("/api/cameras/cameras/cam1/pipelines/presets", json={**body, "preset": "area_group_entry"})

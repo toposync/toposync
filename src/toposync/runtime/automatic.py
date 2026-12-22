@@ -11,8 +11,26 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 MAX_MANAGED_PREPARATIONS = 4096
 LIVE_OBSERVATION = "core.live_observation"
+VISIT_CONSUMERS = frozenset({"core.record_occurrence", "core.notify"})
 # Release policy, deliberately independent of saved preferences and client input.
 AUTOMATIC_AVAILABLE = False
+
+
+def tracks_visits(graph: dict) -> bool:
+    """Opt-in producer contract. Older saved graphs keep their original behavior."""
+    nodes = graph.get("nodes")
+    return isinstance(nodes, list) and any(
+        isinstance(node, dict) and isinstance(node.get("config"), dict)
+        and node["config"].get("visit_continuity_seconds") is not None
+        for node in nodes
+    )
+
+
+def restored_visit_consumer(node: dict) -> dict:
+    """Bind recovery to the running consumer, never the saved or shared producer."""
+    if node.get("operator") not in VISIT_CONSUMERS:
+        return node
+    return {**node, "config": {**node.get("config", {}), "suppress_initial_inventory": True}}
 
 
 def result_producers(pipelines):

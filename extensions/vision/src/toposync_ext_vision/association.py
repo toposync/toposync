@@ -17,6 +17,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+MAX_POSITION_ERROR_METRES = 100
+
+
 class Values(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -30,7 +33,7 @@ class AssociationSource(Values):
     clock_domain: str = Field(default="", max_length=128)
     clock_uncertainty_seconds: float | None = Field(default=None, ge=0, le=60)
     coordinate_reference: str = Field(default="", max_length=128)
-    position_error_metres: float | None = Field(default=None, ge=0, le=100)
+    position_error_metres: float | None = Field(default=None, ge=0, le=MAX_POSITION_ERROR_METRES)
 
 
 class AssociationTransition(Values):
@@ -51,12 +54,25 @@ class AssociationConfig(Values):
     group_distance_metres: float | None = Field(default=None, gt=0, le=20)
     max_observations: int = Field(default=2048, ge=16, le=8192)
     max_batch: int = Field(default=128, ge=1, le=512)
+    visit_continuity: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def unique_sources(self):
         keys = [(s.camera_id, s.source_id) for s in self.sources]
         if len(set(keys)) != len(keys):
             raise ValueError("duplicate source")
+        if self.visit_continuity and (
+            any(
+                source.identity_policy != "anonymous_continuity"
+                or not source.coordinate_reference
+                or not source.clock_domain
+                or source.position_error_metres is None
+                or source.clock_uncertainty_seconds is None
+                for source in self.sources
+            )
+            or len({(s.clock_domain, s.coordinate_reference) for s in self.sources}) != 1
+        ):
+            raise ValueError("Mapped visits require anonymous sources with verified clocks and geometry")
         cameras = {s.camera_id for s in self.sources}
         for transition in self.transitions:
             if transition.source_camera not in cameras or transition.target_camera not in cameras:
@@ -66,7 +82,9 @@ class AssociationConfig(Values):
         return self
 
     def fingerprint(self):
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+        # Earlier versions did not serialize this opt-in mode. Keep their persisted scopes valid.
+        exclude = None if self.visit_continuity else {"visit_continuity"}
+        return hashlib.sha256(self.model_dump_json(exclude=exclude).encode()).hexdigest()
 
 
 class Observation(Values):
@@ -84,7 +102,7 @@ class Observation(Values):
     position: tuple[float, float] | None = None
     coordinate_reference: str = Field(default="", max_length=128)
     geometry: str = Field(default="", max_length=256)
-    position_error: float | None = Field(default=None, ge=0, le=100)
+    position_error: float | None = Field(default=None, ge=0, le=MAX_POSITION_ERROR_METRES)
     policy: Literal[
         "no_identification", "anonymous_continuity", "keep_confirmed_identity", "recognize_here"
     ]
@@ -115,6 +133,21 @@ class Observation(Values):
 
 class AssociationConflict(ValueError):
     pass
+
+
+def _complete_frame(batch: list[Observation], live_ids: set[str] | None = None) -> bool:
+    # A transport flush is not proof that every track in the capture arrived.
+    last = batch[-1]
+    expected = set(last.frame_tracks or [])
+    if not expected or any(set(item.frame_tracks or []) != expected for item in batch):
+        return False
+    active = [item for item in batch if not item.closed or (live_ids and item.id in live_ids)]
+    return {item.track for item in active} == expected and all(
+        item.position is not None
+        and item.uncertainty is not None
+        and item.coordinate_reference == last.coordinate_reference
+        for item in active
+    )
 
 
 class AssociationStore:
@@ -209,8 +242,45 @@ class AssociationStore:
             (Observation.model_validate(r["observation"]), r) for r in self.observations.values()
         ]
 
-    def _score(self, observation: Observation, entity: str, records):
+    @staticmethod
+    def _visit_witnesses(observation, members, current_sources):
+        """A returning camera needs a newer, independent witness in a still-valid view."""
+        local_segments = {}
+        witnesses = {}
+        for other, record in members:
+            if other.camera == observation.camera:
+                local_segments[other.local_key] = other
+            elif current_sources[other.camera, other.source] == (other.epoch, other.geometry):
+                # A point once occupied by the entity is not evidence of its current position.
+                witnesses[other.camera, other.source] = other, record
+        if any(not record.get("complete_frame") for _, record in witnesses.values()):
+            return ()
+        if not local_segments:
+            return (other for other, _ in witnesses.values())
+        if any(
+            not old.closed
+            or old.source != observation.source
+            or old.epoch != observation.epoch
+            or old.geometry != observation.geometry
+            or old.category != observation.category
+            or old.clock != observation.clock
+            or old.uncertainty is None
+            or old.sequence >= observation.sequence
+            for old in local_segments.values()
+        ):
+            return ()
+        last_end = max(old.observed_at + old.uncertainty for old in local_segments.values())
+        if observation.observed_at - observation.uncertainty <= last_end:
+            return ()
+        return (
+            other for other, _ in witnesses.values()
+            if other.uncertainty is not None and other.observed_at - other.uncertainty > last_end
+        )
+
+    def _score(self, observation: Observation, entity: str, records, current_sources):
         members = [(o, r) for o, r in records if r["entity"] == entity]
+        if self.config.visit_continuity and observation.policy != "anonymous_continuity":
+            return None
         if observation.policy == "no_identification" or any(
             o.policy == "no_identification" for o, _ in members
         ):
@@ -228,8 +298,12 @@ class AssociationStore:
             for o, _ in members
         ):
             return None
+        witnesses = (
+            self._visit_witnesses(observation, members, current_sources)
+            if self.config.visit_continuity else (o for o, _ in members)
+        )
         compatible = []
-        for previous, _ in members:
+        for previous in witnesses:
             if previous.camera == observation.camera:
                 # Same-camera local tracks stay distinct; a human may review fragments.
                 return None
@@ -290,6 +364,12 @@ class AssociationStore:
         if len(observations) > self.config.max_batch:
             raise AssociationConflict("association_batch_limit")
         with self.lock:
+            # OPEN and CLOSE may carry the same capture. Deduplication retains its terminal
+            # state, but the observed sample still belongs to the live frame cohort.
+            live_ids = (
+                {item.id for item in observations if not item.closed}
+                if self.config.visit_continuity else None
+            )
             unique = {}
             for observation in observations:
                 previous = unique.get(observation.id)
@@ -317,11 +397,13 @@ class AssociationStore:
                         observation.source,
                         observation.epoch,
                         observation.sequence,
+                        observation.category if self.config.visit_continuity else "",
                     ),
                     [],
                 ).append(observation)
             for _, batch in sorted(batches.items(), key=lambda item: item[0]):
                 revision_before = self.revision
+                complete = not self.config.visit_continuity or _complete_frame(batch, live_ids)
                 records = self._records()
                 pending = []
                 seen = set()
@@ -345,6 +427,7 @@ class AssociationStore:
                                 record["entity"],
                                 record["reason"],
                                 record["components"],
+                                complete_frame=record.get("complete_frame", False),
                             )
                         result[observation.id] = self.observations[observation.id]
                         continue
@@ -353,6 +436,14 @@ class AssociationStore:
                         for o, _ in records
                         if (o.camera, o.source) == (observation.camera, observation.source)
                     ]
+                    if self.config.visit_continuity and source_records:
+                        latest = source_records[-1]
+                        if latest.epoch == observation.epoch and (
+                            observation.sequence < latest.sequence
+                            or (observation.clock == latest.clock and observation.observed_at < latest.observed_at)
+                        ):
+                            # A late new track cannot claim a bridge through an older capture.
+                            continue
                     if source_records and source_records[-1].epoch != observation.epoch:
                         if any(o.epoch == observation.epoch for o in source_records):
                             continue
@@ -363,6 +454,10 @@ class AssociationStore:
                         ):
                             continue
                     local = [(o, r) for o, r in records if o.local_key == observation.local_key]
+                    if self.config.visit_continuity and local and (
+                        local[-1][0].closed or local[-1][0].category != observation.category
+                    ):
+                        continue
                     if local and observation.sequence <= max(o.sequence for o, _ in local):
                         continue
                     if local and observation.observed_at < max(o.observed_at for o, _ in local):
@@ -382,6 +477,7 @@ class AssociationStore:
                             if observation.local_key in self.corrections
                             else "local_track",
                             None,
+                            complete_frame=complete,
                         )
                     else:
                         changed = bool(
@@ -392,12 +488,15 @@ class AssociationStore:
                             )
                         )
                         pending.append((observation, changed))
-                by_entity = {}
-                for previous, record in records:
-                    by_entity.setdefault(record["entity"], []).append((previous, record))
+                by_entity, current_sources = {}, {}
+                if pending and complete:
+                    for previous, record in records:
+                        by_entity.setdefault(record["entity"], []).append((previous, record))
+                        if self.config.visit_continuity:
+                            current_sources[previous.camera, previous.source] = previous.epoch, previous.geometry
                 entities = sorted(by_entity)
                 scores = {
-                    (o.id, entity): self._score(o, entity, by_entity[entity])
+                    (o.id, entity): self._score(o, entity, by_entity[entity], current_sources)
                     for o, changed in pending
                     if not changed
                     for entity in entities
@@ -432,7 +531,7 @@ class AssociationStore:
                         }
                     if observation.local_key in self.corrections:
                         entity, reason = self.corrections[observation.local_key], "human_correction"
-                    self._record(observation, entity, reason, components)
+                    self._record(observation, entity, reason, components, complete_frame=complete)
                 for observation in batch:
                     if observation.id in self.observations:
                         result[observation.id] = self.observations[observation.id]
@@ -442,7 +541,7 @@ class AssociationStore:
             self._save()
             return result
 
-    def _record(self, observation, entity, reason, components):
+    def _record(self, observation, entity, reason, components, *, complete_frame):
         self.revision += 1
         self.observations[observation.id] = {
             "observation": observation.model_dump(mode="json"),
@@ -455,6 +554,8 @@ class AssociationStore:
             "gap": reason in ("transition", "source_or_geometry_changed")
             or (self.restart and observation.local_key not in self._resumed_keys),
         }
+        if self.config.visit_continuity:
+            self.observations[observation.id]["complete_frame"] = complete_frame
         self._resumed_keys.add(observation.local_key)
 
     def group_for(self, observation: Observation, entity: str) -> dict | None:
@@ -474,13 +575,7 @@ class AssociationStore:
         last = batch[-1]
         if not last.clock or last.uncertainty is None:
             return
-        expected = set(last.frame_tracks or [])
-        # A transport flush is not proof that every track in the capture arrived.
-        if any(not item.closed for item in batch) and (
-                not expected or {item.track for item in batch if not item.closed} != expected
-                or any(set(item.frame_tracks or []) != expected for item in batch)
-                or any(not item.closed and (item.position is None or item.uncertainty is None
-                    or item.coordinate_reference != last.coordinate_reference) for item in batch)):
+        if any(not item.closed for item in batch) and not _complete_frame(batch):
             return
         records = self._records()
         source_latest = {(item.camera, item.source): item for item, _ in records}

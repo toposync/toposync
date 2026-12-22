@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from dataclasses import replace
 import hashlib
 import json
@@ -13,7 +14,7 @@ from toposync.runtime.pipelines import BaseOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import get_media_descriptor
 from toposync.runtime.pipelines.runtime import Lifecycle
 
-from .association import AssociationConfig, AssociationConflict, Observation
+from .association import AssociationConfig, AssociationConflict, MAX_POSITION_ERROR_METRES, Observation
 from .identity.pipelines import PRIVATE_DECISION_ARTIFACT, PRIVATE_EVIDENCE_ARTIFACT, occurrence_key
 from .identity.spatial import spatial_context
 from .processing.inspection import association_visual
@@ -45,7 +46,9 @@ def observation_from_packet(packet, config: AssociationConfig) -> Observation:
         profile.clock_uncertainty_seconds if clock and clock == profile.clock_domain else None
     )
     spatial = spatial_context(packet)
-    mapping = payload.get("mapping") or {}
+    mapping = payload.get("mapping")
+    if not isinstance(mapping, dict):
+        mapping = {}
     unsafe = (
         packet.metadata.get("ptz_geometry_safe") is False or mapping.get("move_status") == "moving"
     )
@@ -63,6 +66,7 @@ def observation_from_packet(packet, config: AssociationConfig) -> Observation:
     )
     geometry = ""
     if position is not None:
+        localization = mapping.get("visual_localization")
         geometry = hashlib.sha256(
             json.dumps(
                 [
@@ -70,11 +74,29 @@ def observation_from_packet(packet, config: AssociationConfig) -> Observation:
                     spatial.calibrated_view_id,
                     spatial.calibration_revision,
                     mapping.get("motion_epoch"),
-                    mapping.get("visual_localization", {}).get("geometry_digest"),
+                    localization.get("geometry_digest") if isinstance(localization, dict) else None,
                 ],
                 sort_keys=True,
             ).encode()
         ).hexdigest()
+    position_error = profile.position_error_metres
+    frame_tracks = payload.get("frame_tracks")
+    if config.visit_continuity:
+        from toposync_ext_cameras.processing.mapped_detection import mapped_detection
+
+        frame_tracks = packet.metadata.get("category_frame_tracks", frame_tracks)
+        measurement = mapped_detection(packet, profile.coordinate_reference)
+        if (
+            measurement is None
+            or position != (measurement.x, measurement.z)
+            or position_error is None
+            or uncertainty is None
+            or measurement.radius > MAX_POSITION_ERROR_METRES
+        ):
+            position, position_error = None, None
+        else:
+            # The configured total error cannot be smaller than this sample's support.
+            position_error = max(position_error, measurement.radius)
     track = payload.get("tracklet_id") or subject["id"]
     identity = [
         camera,
@@ -100,11 +122,11 @@ def observation_from_packet(packet, config: AssociationConfig) -> Observation:
         position=position,
         coordinate_reference=profile.coordinate_reference,
         geometry=geometry,
-        position_error=profile.position_error_metres,
+        position_error=position_error,
         policy=profile.identity_policy,
         occurrence=occurrence_key(packet) if profile.identity_policy == "recognize_here" else None,
         closed=packet.lifecycle == Lifecycle.CLOSE,
-        frame_tracks=payload.get("frame_tracks"),
+        frame_tracks=frame_tracks,
     )
 
 
@@ -166,6 +188,7 @@ class AssociationRuntime(BaseOperatorRuntime):
         }
         results = self.store.ingest([observation for _, observation in pending])
         emitted = set()
+        accepted = []
         inspected = {}
         for packet, observation in pending:
             emission = (observation.id, observation.closed)
@@ -175,9 +198,18 @@ class AssociationRuntime(BaseOperatorRuntime):
             record = results.get(observation.id)
             if record is not None and previous_revisions.get(observation.id) == record["revision"]:
                 continue
+            if self.config.visit_continuity and not observation.closed and observation.id in previous_revisions:
+                # The only allowed change to a retained capture is its terminal signal.
+                continue
             if record is None:
                 context.inspect("filtered", packet, reason="association_out_of_order")
                 continue
+            accepted.append((packet, observation, record.copy()))
+        if self.config.visit_continuity:
+            sizes = Counter(record["entity"] for _, _, record in accepted)
+            indexes = Counter()
+            revision = self.store.revision
+        for packet, observation, record in accepted:
             projection = {
                 "schema_version": 1,
                 "scope": self.config.scope,
@@ -189,6 +221,18 @@ class AssociationRuntime(BaseOperatorRuntime):
                 "group": self.store.group_for(observation, record["entity"]),
                 "group_status": record["group_status"],
             }
+            if self.config.visit_continuity:
+                entity = record["entity"]
+                projection.update(
+                    position=list(observation.position) if observation.position is not None else None,
+                    position_error_metres=observation.position_error,
+                    clock_uncertainty_seconds=observation.uncertainty,
+                    batch_id=f"{revision}:{entity}",
+                    batch_index=indexes[entity],
+                    batch_size=sizes[entity],
+                    batch_seconds=self.config.batch_seconds,
+                )
+                indexes[entity] += 1
             # Identity remains exclusively in the authorized gallery/review API.
             payload = {**packet.payload, "association": projection}
             artifacts = packet.artifacts

@@ -34,6 +34,8 @@ class AutomaticController:
         self.state = AutomaticState()
         self.capabilities = {}
         self.leases = {}
+        # Only an explicit creation in this process may notify its starting inventory.
+        self._new_visit_intents: set[str] = set()
         self.statuses = {}
         self.managed_rules = {}
         self.preserve_notice_origins = preserve_notice_origins
@@ -505,12 +507,19 @@ class AutomaticController:
             graph = plan.get("graph")
             if graph is None:
                 continue
+            tracks_visits = automatic.tracks_visits(graph)
+            association = effective.condition.get("association")
+            scope = {
+                "camera_ids": cameras,
+                "area_ids": [original.scope.area_id] if original.scope.area_id else [],
+                "association_scope": association.get("scope") if isinstance(association, dict) else None,
+                **({"place_fingerprint": plan["place_fingerprint"]} if plan.get("place_fingerprint") else {}),
+            }
             if original.consequence.capability == "core.record":
                 output = next((item for item in graph.get("meta", {}).get("outputs", [])
                                if item["key"] == "automatic." + original.id), None)
                 if output is None or "activity_observation" not in output["contract"].get("payload_keys", []):
                     raise ValueError("Recording requires the observation evidence contract")
-                place = plan.get("place_fingerprint")
                 effect = {
                     "operator": "core.record_occurrence",
                     "config": {
@@ -519,24 +528,36 @@ class AutomaticController:
                         "title": original.name,
                         "kind": original.capability,
                         "enrich": bool(plan.get("enrichment")),
-                        "scope": {"camera_ids": cameras,
-                                  **({"place_fingerprint": place} if place else {}),
-                                  "area_ids": [original.scope.area_id] if original.scope.area_id else [],
-                                  "association_scope": (effective.condition.get("association") or {}).get("scope")},
+                        "scope": scope,
                     },
                 }
             else:
                 effect = await self.services.call(
                     consequence["planner"], consequence=original.consequence, configuration=config
                 )
+                if tracks_visits and effect["operator"] == "core.notify":
+                    if len(cameras) > 1 and not scope["association_scope"]:
+                        raise ValueError("A shared visit notification requires an association scope")
+                    # The reviewed observation determines the full scope, never an individual packet.
+                    effect = {**effect, "config": {
+                        **effect["config"], "dedupe_by_occurrence": True,
+                        "visit_scope": scope,
+                    }}
             effect_operator = self.operators.get(effect["operator"])
             if effect_operator is None:
                 raise ValueError("Consequence operator unavailable")
             effect["config"] = effect_operator.config_model.model_validate(
                 effect["config"]
             ).model_dump(mode="json")
+            if effect["operator"] in automatic.VISIT_CONSUMERS:
+                # Activation belongs to the lease, not the saved plan or an extension request.
+                effect["config"].pop("suppress_initial_inventory", None)
+                if not tracks_visits:
+                    effect["config"].pop("visit_scope", None)
             graph.setdefault("meta", {})["automatic"] = {
-                **({"managed": True, "composition_id": original.scope.composition_id} if managed else {}),
+                **({"managed": True} if managed else {}),
+                **({"visit_continuity": True, "area_id": original.scope.area_id} if tracks_visits else {}),
+                **({"composition_id": original.scope.composition_id} if managed or tracks_visits else {}),
                 "intent_id": original.id,
                 "revision": original.revision,
                 "sources": sources,
@@ -754,6 +775,12 @@ class AutomaticController:
                 retained_plans.append(old)
         plans = retained_plans
         await self.store.commit_automatic(state, expected_config=config, derived_pipelines=plans)
+        self._new_visit_intents.intersection_update(intent.id for intent in state.intents)
+        self._new_visit_intents.update(
+            info["intent_id"] for pipeline in plans
+            if (info := pipeline.graph["meta"]["automatic"]).get("visit_continuity")
+            and info["intent_id"] not in previous_by_id
+        )
         self.config = await self.store.load()
         self.state, self.statuses = state, statuses
         self._privacy_barrier = None
@@ -879,8 +906,18 @@ class AutomaticController:
                             else:
                                 self.demands.renew(identifier)
                             demand = self.demands.demands[identifier]
-                            if demand.consequence != info["consequence"] or demand.enrichment != info.get("enrichment"):
-                                demand.consequence = info["consequence"]
+                            effect = info["consequence"]
+                            if info.get("visit_continuity"):
+                                # Retain the lease's activation decision across renewals and edits.
+                                restored = (
+                                    intent.id not in self._new_visit_intents if demand.consequence is None
+                                    else demand.consequence["config"].get("suppress_initial_inventory", False)
+                                )
+                                self._new_visit_intents.discard(intent.id)
+                                if restored:
+                                    effect = automatic.restored_visit_consumer(effect)
+                            if demand.consequence != effect or demand.enrichment != info.get("enrichment"):
+                                demand.consequence = effect
                                 demand.enrichment = info.get("enrichment")
                                 self.demands.revision += 1
                                 self.demands.changed()

@@ -570,6 +570,8 @@ class VisionTrackRuntime(TransformOperatorRuntime):
 
     def _reset_stream(self, packet: Packet, context, *, reason: str) -> list[Packet]:
         outputs = self._event_assembler.close_stream(packet)
+        for output in outputs:
+            output.metadata["vision_track_end_reason"] = reason
         self._clear_state_for_stream(packet.stream_id)
         logger = getattr(context, "logger", None)
         if logger is not None:

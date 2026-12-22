@@ -1,5 +1,5 @@
 import type { i18n } from "../../util/i18n";
-import type { ActivityEvidence } from "../../util/activity";
+import type { ActivityDetail, ActivityEvidence } from "../../util/activity";
 
 type Translate = typeof i18n.t;
 
@@ -38,4 +38,17 @@ export function activitySourceLabel(t: Translate, sample: RecordedSource, source
   if (camera) return t("activity.cameraOnly", { camera });
   if (source) return t("activity.sourceOnly", { source });
   return t("activity.unnamedSource");
+}
+
+export function activityOriginLabels(t: Translate, occurrence: ActivityDetail["occurrence"], sources?: RecordedSource[]) {
+  const recorded = Object.values(occurrence.evidence);
+  const labels = (origins: [string, string][]) => origins.map(([camera_id, source_id]) => {
+    const sample = recorded.find(item => item.camera_id === camera_id && item.source_id === source_id);
+    return activitySourceLabel(t, sample ?? { camera_id, source_id }, sources);
+  });
+  return {
+    all: labels(occurrence.origins ?? []),
+    active: occurrence.status === "CLOSE" || occurrence.observation_state === "interrupted"
+      ? [] : labels(occurrence.active_origins ?? []),
+  };
 }

@@ -337,6 +337,15 @@ class CategoryGateRuntime(TransformOperatorRuntime):
             self._last_accepted.pop(key, None)
             if previous is not None:
                 closed = self._with_lifecycle(previous, Lifecycle.CLOSE)
+                # Keep the admitted sample. Only a matching capture can explain why it ended.
+                origin = previous.payload.get("capture_evidence") or {}
+                end = packet.payload.get("capture_evidence") or {}
+                if (isinstance(origin, dict) and isinstance(end, dict) and origin.get("capture_instance")
+                        and all(origin.get(name) == end.get(name) for name in ("capture_instance", "generation"))):
+                    cause = packet.metadata.get("vision_track_end_reason")
+                    if cause in ("idle_timeout", "capture_changed", "source_closed", "pause_timeout",
+                                 "source_reset", "category_changed"):
+                        closed.metadata["vision_track_end_reason"] = cause
                 if not allowed:
                     closed.metadata["category_gate_end_reason"] = "category_rejected"
                     logger = getattr(context, "logger", None)

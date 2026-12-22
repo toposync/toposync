@@ -8,7 +8,9 @@ import json
 import asyncio
 import logging
 
-from ..notifications.occurrences import Contribution, Enrichment, Identifier, OccurrenceConflict, OccurrenceReference, Scope
+from ..notifications.occurrences import (
+    Contribution, Enrichment, Identifier, OccurrenceConflict, OccurrenceReference, Scope, suppress_visit_notice,
+)
 from .execution import SinkRuntime, TransformOperatorRuntime
 from .runtime import Lifecycle
 from ..notifications.activity_media import CaptureSettings
@@ -27,6 +29,7 @@ class RecordOccurrenceConfig(RecordActivityParameters):
     kind: Identifier | None = None
     scope: Scope | None = None
     enrich: bool = False
+    suppress_initial_inventory: bool = False
 
 
 class RecordOccurrenceRuntime(SinkRuntime):
@@ -99,16 +102,21 @@ class RecordOccurrenceRuntime(SinkRuntime):
         value = Contribution.model_validate({**evidence, **fixed})
         if value.lifecycle != packet.lifecycle.value.upper():
             raise ValueError("Occurrence lifecycle differs from its packet")
+        allow_notice = value.visit_update_sequence is None or (not value.visit_control and not suppress_visit_notice(
+            reason=value.reason, initial_inventory=bool(value.initial_inventory),
+            suppress_initial_inventory=self.config.suppress_initial_inventory,
+            continuity_uncertain=bool(value.continuity_uncertain),
+        ))
         try:
             self._pending_record = asyncio.create_task(self.services.call("occurrences.record", contribution=value,
                 retention_seconds=float(self.config.retention_days * 86400),
-                request_notice=self.config.notice == "simulated", admit_live_update=True,
-                show_in_app=self.config.notice == "in_app", notice_priority=self.config.notice_priority,
+                request_notice=allow_notice and self.config.notice == "simulated", admit_live_update=True,
+                show_in_app=allow_notice and self.config.notice == "in_app", notice_priority=self.config.notice_priority,
                 capture_requested=self.config.captures_enabled,
                 **({"return_change": True} if self._needs_sample else {})))
             result = await asyncio.shield(self._pending_record)
         except OccurrenceConflict as error:
-            if str(error) == "occurrence_requires_open" and (value.lifecycle == "CLOSE" or value.replay):
+            if str(error) == "occurrence_requires_open" and (value.lifecycle == "CLOSE" or value.visit_control or value.replay):
                 if context is not None:
                     context.inspect("filtered", packet, reason="occurrence_not_observed")
                 return []

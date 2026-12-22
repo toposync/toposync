@@ -113,11 +113,11 @@ export function useRecipeProcessing(
   const { payload: modelStatusPayload, error: modelStatusError, loading: modelStatusLoading, refresh: refreshModels } =
     useDetectionModelStatus(open ? normalizedProcessingServerId : null);
   const detectionModels = useMemo(() => readDetectionModelCatalog(modelStatusPayload), [modelStatusPayload]);
-  const selectedModel = findDetectionModel(detectionModels, modelId) ?? detectionModels[0] ?? null;
+  const selectedModel = findDetectionModel(detectionModels, modelId);
   const selectedModelReady = isDetectionModelReady(selectedModel);
 
   const selectedServerLabel = processingServerLabel(normalizedProcessingServerId, processingServers, t);
-  const selectedModelName = selectedModel?.displayName || DEFAULT_DETECTION_MODEL_NAME;
+  const selectedModelName = selectedModel?.displayName || modelId || DEFAULT_DETECTION_MODEL_NAME;
   const selectedModelId = selectedModel?.modelId || modelId || DEFAULT_DETECTION_MODEL_ID;
   const selectedModelReason = selectedModel ? detectorReason(selectedModel.localBuildReason, t) : "";
   const selectedModelMissingTools = selectedModel?.localBuildMissingTools ?? [];
@@ -168,7 +168,6 @@ export function useRecipeProcessing(
         <label className="label" htmlFor={`${formId}-processing-server`}>{t("ext.cameras.pipeline_preset.processing_server", {}, "Processing server")}</label>
         <select id={`${formId}-processing-server`} className="input" value={processingServerId} onChange={(event) => {
           setProcessingServerId(event.target.value);
-          setModelId(DEFAULT_DETECTION_MODEL_ID);
         }} disabled={creating}>
           <option value="local">{t("ext.cameras.settings.ingest.host.local", {}, "Main environment")}</option>
           {processingServers
@@ -194,6 +193,7 @@ export function useRecipeProcessing(
             }}
             disabled={creating}
           >
+            {!selectedModel && <option value={selectedModelId} disabled>{selectedModelId}</option>}
             {detectionModels.map((item) => (
               <option key={item.modelId} value={item.modelId}>
                 {modelStatusHasPayload ? modelOptionLabel(item, t) : item.displayName}
@@ -320,5 +320,9 @@ export function useRecipeProcessing(
       </div>
     </div>
   </details>;
-  return { fields, processingServerId, modelId: selectedModelId, ready: Boolean(modelStatusHasPayload && !modelStatusError && selectedModelReady) };
+  return {
+    fields, processingServerId, modelId: selectedModelId,
+    categories: selectedModel?.categories ?? [],
+    ready: Boolean(modelStatusHasPayload && !modelStatusError && selectedModelReady),
+  };
 }

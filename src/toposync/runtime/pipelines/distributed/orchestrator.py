@@ -9,7 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from toposync.runtime.automatic import result_producers, suspended_graph
+from toposync.runtime.automatic import (
+    VISIT_CONSUMERS, restored_visit_consumer, result_producers, suspended_graph, tracks_visits,
+)
 from toposync.runtime.commit import finish_commit
 from toposync.runtime.config_store import (
     EXTENSION_MANAGEMENT_KEY,
@@ -188,6 +190,7 @@ class PipelinesOrchestrator:
         self._local_bundle: _BundleHandle | None = None
         self._inboxes: dict[str, BoundedChannel[dict[str, Any]]] = {}
         self._servers: dict[str, _ServerHandle] = {}
+        self._restored_visit_sinks: dict[tuple[str, str], set[str]] | None = None
         self._last_sig: str = ""
         self._failed_local_plan: tuple[str, str] | None = None
         self._last_settings_sig: str = ""
@@ -368,6 +371,39 @@ class PipelinesOrchestrator:
                 return
             self._last_sig = self._last_remote_sig = ""
 
+    def _bind_restored_visits(self, saved: list[Pipeline], desired: list[Pipeline]) -> list[Pipeline]:
+        # Automatic consumers bind their activation on individual leases. Direct
+        # recipes need the same policy, but only if already enabled at startup.
+        previous = self._restored_visit_sinks
+        if previous == {}:
+            return desired
+        restored = {}
+        for item in saved:
+            key = item.name, item.graph.get("uid")
+            if not item.enabled or not isinstance(key[1], str) or (previous is not None and key not in previous):
+                continue
+            if tracks_visits(item.graph):
+                consumers = {
+                    node["uid"] for node in item.graph["nodes"]
+                    if isinstance(node, dict) and isinstance(node.get("uid"), str)
+                    and node.get("operator") in VISIT_CONSUMERS
+                }
+                if previous is not None:
+                    consumers.intersection_update(previous[key])
+                if consumers:
+                    restored[key] = consumers
+        self._restored_visit_sinks = restored
+        bound = []
+        for pipeline in desired:
+            graph = pipeline.graph
+            consumers = restored.get((pipeline.name, graph.get("uid")))
+            if consumers:
+                nodes = [restored_visit_consumer(node) if node.get("uid") in consumers else node
+                         for node in graph["nodes"]]
+                pipeline = pipeline.model_copy(update={"graph": {**graph, "nodes": nodes}})
+            bound.append(pipeline)
+        return bound
+
     async def _reconcile_snapshot(self, *, reviewed_activities: set[str] | None) -> None:
         config = await self._config_store.get_config()
         if self._automatic is not None:
@@ -394,6 +430,7 @@ class PipelinesOrchestrator:
             await self._prune_revoked_local_demands()
             desired = [pipeline for pipeline in desired if not demands.pipeline_blocked(pipeline)]
             desired.extend(demands.pipelines())
+        desired = self._bind_restored_visits(config.pipelines, desired)
         services = self._runtime_deps_base.services
         producers = result_producers(pipelines)
         preparation_errors = {

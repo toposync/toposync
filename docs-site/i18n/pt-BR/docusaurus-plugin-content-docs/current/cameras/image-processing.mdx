@@ -26,6 +26,23 @@ Valide o acesso da câmera antes de adicionar processamento de imagem:
 
 Isso evita depurar acesso da câmera, streaming e visão ao mesmo tempo.
 
+## Visitas entre câmeras {/* #visits-across-cameras */}
+
+Uma regra de presença pode acompanhar um objeto por várias câmeras mapeadas
+na mesma área física. O tempo em que duas câmeras veem o objeto conta uma
+única vez. Se uma perder a visão, a outra pode manter a visita ativa.
+Uma saída confirmada seguida de retorno abre outra visita.
+
+As novas receitas de presença e entrada em área permitem retomar uma visita
+por até 30 segundos desde a última confirmação. Quando todas as vistas perdem
+a cobertura, a ficha mostra a interrupção e deixa de informar uma duração
+contínua. O fim do prazo sozinho não comprova saída. Os fluxos salvos
+anteriormente mantêm o comportamento original.
+
+Para usar várias câmeras, configure a associação anônima com relógio comum
+verificado, margens de erro e transições entre as vistas. Cada câmera precisa
+de calibração válida. O mapa compartilhado sozinho não comprova a identidade.
+
 ## Streaming, mapeamento e detecção são testes separados {/* #separate-tests */}
 
 Não trate um stream de imagem estática como prova de que a detecção de pessoas

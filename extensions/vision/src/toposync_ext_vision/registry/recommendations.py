@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from toposync_ext_cameras.observation_categories import normalize_categories
+
 from .builtin_data import (
     OFFICIAL_DETECTION_MODEL_IDS,
     OFFICIAL_RTMDET_SEGMENTATION_MODEL_IDS,
@@ -219,11 +221,21 @@ def _runtime_backend_status_by_id(
     return out
 
 
-def _labels_count(manifest: ModelManifest) -> int:
+def detector_categories(manifest: ModelManifest) -> list[str]:
+    """Only advertise labels that can travel through the observation contract."""
+    if manifest.task != "detection":
+        return []
     try:
-        return len(manifest.classes.resolved_labels())
-    except Exception:
-        return len(list(manifest.classes.labels or []))
+        return normalize_categories(manifest.classes.resolved_labels())
+    except ValueError:
+        return []
+
+
+def _class_catalog(manifest: ModelManifest) -> dict[str, Any]:
+    if manifest.task == "detection":
+        labels = detector_categories(manifest)
+        return {"source": manifest.classes.source, "count": len(labels), "labels": labels}
+    return {"source": manifest.classes.source, "count": len(manifest.classes.resolved_labels())}
 
 
 def _availability_for_manifest(
@@ -389,10 +401,7 @@ def _catalog_entry(
             "rescale_factor": float(manifest.input.rescale_factor),
         },
         "adapter_family": manifest.resolved_adapter_family(),
-        "classes": {
-            "source": manifest.classes.source,
-            "count": _labels_count(manifest),
-        },
+        "classes": _class_catalog(manifest),
         "license": {
             "code_license": manifest.license.code_license,
             "weights_license": manifest.license.weights_license,

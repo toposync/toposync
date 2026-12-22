@@ -1367,14 +1367,17 @@ async def _lifespan(app: FastAPI):
             return False
         context = AuthContext(principal=principal, mode=auth.mode, requires_setup=False,
                               agent_token=bool(agent_id), agent_id=agent_id, agent_scopes=scopes)
-        if info.get("managed"):
+        if info.get("managed") or info.get("visit_continuity"):
             if not info.get("sources") or (purpose == "automatic" and principal.role != "owner"):
                 return False
-            # Managed observations inherit access to the underlying physical space.
+            # Managed observations and visits inherit access to the underlying physical space.
             # Check again on every delivery, including manual consumers of this result.
             try:
                 if info.get("composition_id"):
                     auth.authorize(context=context, action="core:compositions:read")
+                if info.get("visit_continuity") and info.get("area_id"):
+                    auth.authorize(context=context, action="core:area:read",
+                                   resource_type="core:area", resource_selector=info["area_id"])
                 for source in info["sources"]:
                     auth.authorize(context=context, action="core:camera:read",
                                    resource_type="core:camera", resource_selector=source["camera_id"])

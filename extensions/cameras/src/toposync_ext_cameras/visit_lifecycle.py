@@ -6,7 +6,7 @@ duration. The monotonic clock only expires evidence during silence.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from math import inf
+from math import inf, isfinite
 from typing import Literal
 
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
@@ -18,16 +18,20 @@ def continuity_window(evidence_timeout_seconds: float = 5.0) -> float:
 
 @dataclass(slots=True)
 class Inventory:
-    """The first uninterrupted observation window of a physical view."""
+    """One startup window per view, even if there are no subjects at first."""
 
     start: float | None = None
-    last: float | None = None
+    finished: bool = False
 
-    def observe(self, timestamp: float, timeout: float) -> bool:
-        if self.start is None or self.last is None or (timestamp - self.last > timeout and self.last - self.start < timeout):
-            self.start = timestamp
-        self.last = timestamp if self.last is None else max(self.last, timestamp)
-        return timestamp - self.start <= timeout
+    def observe(self, timestamp: float, timeout: float, packet: Packet) -> bool:
+        if self.finished:
+            return False
+        if self.start is None:
+            first = packet.metadata.get("tracking_started_at")
+            self.start = first if type(first) in (float, int) and isfinite(first) and first <= timestamp else timestamp
+        # Idle periods between subjects cannot rearm a restored consumer.
+        self.finished = not 0 <= timestamp - self.start <= timeout
+        return not self.finished
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +124,8 @@ class Visit:
 
     def observe(self, packet: Packet, *, inside: bool | None, timestamp: float, seen: float,
                 gap: bool = False, initial_inventory: bool = False,
-                uncertainty: float = 0.0, continuity_uncertain: bool = False) -> list[VisitEvent]:
+                uncertainty: float = 0.0, continuity_uncertain: bool = False,
+                at_boundary: bool = False) -> list[VisitEvent]:
         if timestamp < self.last_timestamp:
             return []
         elapsed = timestamp - self.last_timestamp
@@ -128,7 +133,13 @@ class Visit:
             elapsed = max(elapsed, seen - self.last_seen)
         outputs = self._advance(elapsed)
         if gap or inside is None:
+            # A candidate still needs a fresh, uninterrupted confirmation interval.
+            # Keep its witnessed approach from outside until the evidence expires.
+            previous_side = False if self.observed_entry and not self.opened else self.inside
             outputs.extend(self.interrupt("evidence_gap" if gap else "unconfirmed"))
+            if at_boundary and not gap and self.visit_continuity_seconds is not None:
+                # A measured boundary can bridge a crossing, never extend the evidence clock.
+                self.inside = previous_side
         if inside is None:
             return outputs
         previous = self.inside

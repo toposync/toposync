@@ -64,6 +64,18 @@ Each observation keeps its original camera and capture. An entity can make
 several visits. Leaving the polygon and returning starts another visit even
 when the tracker keeps the same identifier.
 
+Within a camera, successive tracker segments joined by the event assembler
+share a local event identity. Frame membership still uses the raw segment
+identifiers so that two simultaneous subjects remain distinguishable.
+The source, capture generation, geometry and identity policy constrain the
+local identity.
+
+RF-DETR can report several candidate labels for one proposal. ByteWorld
+uses that proposal only once per frame, preferring a compatible track and
+otherwise opening a track for the strongest eligible label. Distinct
+proposals remain eligible even when their boxes coincide. The proposal
+index carries no identity between frames.
+
 For a manual graph, use the following order.
 
 1. Map and track each camera in the same composition. Merge the streams,
@@ -96,14 +108,26 @@ A lost view only removes its contribution while another view confirms
 presence. If coverage breaks, an existing visit emits an interrupted update
 and can resume with the same identifier. Its continuous duration becomes
 unavailable. The transition window and available association evidence bound
-each transfer. A new segment returning to A requires A's old segment to have
+each transfer. A new local event returning to A requires A's old event to have
 closed and another camera to provide an unambiguous later observation.
 A complete loss of evidence past the visit window closes the observation
 as inconclusive. Only a verified crossing proves an exit.
 
+During a visit, the entity operator holds a possible exit for up to two
+association batch intervals (200 milliseconds by default), capped by the
+evidence timeout. A simultaneous positive observation from another view
+can cancel that exit even in the next batch. The next unambiguously later
+measurement or the first processing cycle after the deadline settles it.
+Clock uncertainty determines simultaneity independently of delivery delay.
+
 For a single source, set `visit_continuity_seconds` on the frame, visual
 region or area occurrence operator instead. New area presence and entry
 recipes use 30 seconds with the default five-second evidence timeout.
+In both single and shared mapped visits, a detection whose support touches
+the boundary cannot establish a side. It can link opposite sides within
+the evidence timeout, but it cannot advance the confirmation timer.
 Previously saved graphs without the option retain their terminal timeout.
 A process restart starts another history interval. Restored consumers
 suppress notices for an initial inventory that has no observed arrival.
+The inventory window starts with the first processed frame, including an
+empty scene. A quiet period between subjects cannot restart that window.

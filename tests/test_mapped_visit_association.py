@@ -12,6 +12,7 @@ from toposync_ext_vision.association import AssociationConfig, AssociationStore
 from toposync_ext_vision.association_runtime import AssociationRuntime, observation_from_packet
 from test_vision_association import observation
 from test_vision_association_runtime import packet
+from test_vision_track_events import _runtime as track_assembler
 
 
 def config(*, enabled=True, mode="overlap"):
@@ -95,6 +96,92 @@ def test_visit_configuration_does_not_change_legacy_fingerprint():
                 ],
             }
         )
+
+
+@pytest.mark.parametrize("category", ["person", "car"])
+def test_stitched_event_keeps_its_entity_and_the_raw_frame_cohort(category):
+    async def run():
+        settings = config()
+        store = AssociationStore(settings)
+        assembler = track_assembler()
+        entities = {}
+        for stamp, segment in enumerate(("first", "replacement")):
+            frame = mapped_packet("a", stamp, segment)
+            frame.payload.update(frame_ts=stamp, source_stream_id="a")
+            tracks = frame.payload["vision"]["tracks"]
+            tracks[0].update(
+                label=category,
+                bbox01=[0.1, 0.1, 0.3, 0.5],
+                world_anchor={"x": 0, "z": 0},
+            )
+            tracks.append(
+                {
+                    **tracks[0],
+                    "tracklet_id": "peer",
+                    "bbox01": [0.6, 0.1, 0.9, 0.6],
+                    "world_anchor": {"x": 4, "z": 0},
+                }
+            )
+            events = await assembler.process_packet(frame, None)
+            batch = [observation_from_packet(event, settings) for event in events]
+            records = store.ingest(batch)
+            assert {item.track for item in batch} == {segment, "peer"}
+            for event, item in zip(events, batch):
+                assert set(item.frame_tracks) == {segment, "peer"}
+                assert records[item.id]["complete_frame"]
+                entity = records[item.id]["entity"]
+                assert entities.setdefault(event.payload["subject"]["id"], entity) == entity
+        assert len(entities) == len(set(entities.values())) == 2
+
+    asyncio.run(run())
+
+
+def test_local_event_identity_respects_capture_geometry_and_legacy_track_keys():
+    first = mapped_packet("a", 0, "one")
+    later = mapped_packet("a", 1, "two")
+    for item in first, later:
+        item.payload["subject"]["id"] = "same-event"
+    legacy = config(enabled=False)
+    assert (
+        observation_from_packet(first, legacy).local_key
+        != observation_from_packet(later, legacy).local_key
+    )
+    settings = config()
+    start = observation_from_packet(first, settings)
+    resumed = observation_from_packet(later, settings)
+    assert start.local_key == resumed.local_key
+    assert start.local_key != resumed.model_copy(update={"generation": 2}).local_key
+    assert start.local_key != resumed.model_copy(update={"geometry": "changed"}).local_key
+    later.payload["subject"]["id"] = "another-event"
+    assert observation_from_packet(later, settings).local_key != resumed.local_key
+
+
+def test_two_simultaneous_segments_cannot_claim_the_same_local_event():
+    settings = config()
+    store = AssociationStore(settings)
+    store.ingest([observation_from_packet(mapped_packet("a", 0, "first"), settings)])
+    batch = []
+    for segment in ("first", "other"):
+        value = mapped_packet("a", 1, segment)
+        value.payload["subject"]["id"] = "first"
+        value.payload["frame_tracks"] = ["first", "other"]
+        batch.append(observation_from_packet(value, settings))
+    assert store.ingest(batch) == {}
+
+
+def test_replaying_a_persisted_capture_does_not_reassign_its_legacy_key(tmp_path):
+    settings = config()
+    path = tmp_path / "association.json"
+    store = AssociationStore(settings, path)
+    item = observation_from_packet(mapped_packet("a", 1), settings)
+    legacy = item.model_copy(update={"local_event_id": None})
+    original = store.ingest([legacy])[item.id]
+    assert "local_event_id" not in original["observation"]
+    resumed = AssociationStore(settings, path)
+    assert resumed.ingest([item])[item.id] == original
+    terminal = resumed.ingest([item.model_copy(update={"closed": True})])[item.id]
+    assert terminal["entity"] == original["entity"]
+    assert terminal["observation"]["closed"] and "local_event_id" not in terminal["observation"]
 
 
 @pytest.mark.parametrize("radius,expected", [(0.01, 0.05), (0.16, 0.16)])

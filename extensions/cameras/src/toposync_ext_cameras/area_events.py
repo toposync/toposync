@@ -19,6 +19,7 @@ from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
 from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
 from toposync.runtime.pipelines.inspection import inspect_packet_visuals
 from .pipelines.inspection import zone_visual
+from .processing.mapped_detection import mapped_detection
 from .observation_categories import DEFAULT_AREA_CATEGORIES, ObservationCategories
 from .visit_lifecycle import Inventory, Visit, VisitEvent, continuity_window
 from .visit_recovery import observed_box, previous_segment, uncertain_return
@@ -169,30 +170,35 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
         outputs.extend(await self._process_subject_packet(packet, context))
         return outputs + self._expire_observations()
 
+    def _measured_side(self, x: float, z: float, radius: float) -> bool | Literal["boundary"]:
+        """A position only proves a side if its entire support clears every edge."""
+        for (ax, az), (bx, bz) in zip(self.polygon, self.polygon[1:] + self.polygon[:1]):
+            dx, dz = bx - ax, bz - az
+            length_squared = dx * dx + dz * dz
+            projection = ((x - ax) * dx + (z - az) * dz) / length_squared if length_squared else 0
+            fraction = min(1, max(0, projection))
+            distance = math.hypot(x - (ax + dx * fraction), z - (az + dz * fraction))
+            if distance <= radius or math.isclose(distance, radius, abs_tol=1e-12):
+                return "boundary"
+        return _point_in_polygon(x=x, z=z, polygon=self.polygon)
+
     def _classified_packet(self, packet):
         # A mapped camera is one witness. Only the entity operator owns the visit.
         association = packet.payload.get("association") or {}
         point = association.get("position")
         error = association.get("position_error_metres")
         subject = packet.payload.get("subject") or {}
-        inside = None
+        side = None
         if (self.area and subject.get("category") in self.config.categories
                 and (packet.payload.get("mapping") or {}).get("composition_id") == self.config.composition_id
                 and isinstance(point, (tuple, list)) and len(point) == 2
                 and all(type(v) in (int, float) and math.isfinite(v) for v in (*point, error)) and error >= 0):
-            x, z = point
-            inside = _point_in_polygon(x=x, z=z, polygon=self.polygon)
-            for (ax, az), (bx, bz) in zip(self.polygon, self.polygon[1:] + self.polygon[:1]):
-                dx, dz = bx - ax, bz - az
-                length_squared = dx * dx + dz * dz
-                projection = ((x - ax) * dx + (z - az) * dz) / length_squared if length_squared else 0
-                fraction = min(1, max(0, projection))
-                distance = math.dist(point, (ax + dx * fraction, az + dz * fraction))
-                if distance <= error:
-                    inside = None
-                    break
-        observation = {"inside": inside, "area_id": self.config.area.id, "revision": self.area_revision,
+            side = self._measured_side(*point, error)
+        observation = {"inside": None if side == "boundary" else side,
+                       "area_id": self.config.area.id, "revision": self.area_revision,
                        "area": self.area.name if self.area else self.config.area.name}
+        if side == "boundary":
+            observation["at_boundary"] = True
         return replace(packet, payload={**packet.payload, "area_observation": observation})
 
     async def _process_subject_packet(self, packet: Packet, context) -> list[Packet]:
@@ -260,7 +266,9 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
         self.states.move_to_end(key)
         if timestamp <= state.last_input_at:
             return outputs
-        inside = self._classify(packet, subject)
+        side = self._classify(packet, subject)
+        at_boundary = side == "boundary"
+        inside = None if at_boundary else side
         await inspect_packet_visuals(context, packet, lambda: [zone_visual(
             packet, name=self.area.name, identifier=self.area.id,
             state="zone_unavailable" if inside is None else "zone_inside" if inside else "zone_outside")])
@@ -280,14 +288,14 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
         state.capture, state.published_at = capture, evidence["published_at"]
         initial = uncertain = False
         if state.visit_continuity_seconds:
-            initial = inside is not None and self.inventory.observe(timestamp, state.evidence_timeout_seconds)
+            initial = inside is not None and self.inventory.observe(timestamp, state.evidence_timeout_seconds, packet)
             uncertain = state.started_at is None and inside is True and (
                 bool(reset) or uncertain_return(self.states, key, packet)
             )
         elif timestamp - state.last_timestamp > state.evidence_timeout_seconds and not state.opened:
             state.visits.clear()
             state.visits_overflow_until = float("-inf")
-        events = state.observe(packet, inside=inside, timestamp=timestamp, seen=seen,
+        events = state.observe(packet, inside=inside, at_boundary=at_boundary, timestamp=timestamp, seen=seen,
                                initial_inventory=initial, continuity_uncertain=uncertain)
         outputs.extend(self._visit_events(key, state, events))
         if state.visit_continuity_seconds:
@@ -317,7 +325,7 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
                     state.visits_overflow_until = float("-inf")
         return outputs
 
-    def _classify(self, packet, subject):
+    def _classify(self, packet, subject) -> bool | Literal["boundary"] | None:
         world = packet.payload.get("world")
         try:
             mapping = packet.payload.get("mapping")
@@ -332,6 +340,17 @@ class AreaOccurrenceRuntime(TransformOperatorRuntime):
             x = z = float("nan")
         if not math.isfinite(x) or not math.isfinite(z) or subject.get("category") not in self.config.categories:
             return None
+        if self.config.composition_id and self.config.visit_continuity_seconds:
+            # Producers of explicit world points need no detector. A tracked measurement,
+            # however, must carry its own valid projection and uncertainty.
+            if "vision" in packet.payload or "track_observation_index" in packet.payload:
+                measurement = mapped_detection(packet, self.config.composition_id)
+                if measurement is None or (x, z) != (measurement.x, measurement.z):
+                    return None
+                return self._measured_side(x, z, measurement.radius)
+            if (mapping.get("status", "mapped") != "mapped" or mapping.get("move_status") == "moving"
+                    or packet.metadata.get("ptz_geometry_safe") is False):
+                return None
         return _point_in_polygon(x=x, z=z, polygon=self.polygon)
 
     def _event(self, key, state, event: VisitEvent):

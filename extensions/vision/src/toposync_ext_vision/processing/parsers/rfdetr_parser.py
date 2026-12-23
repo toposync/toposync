@@ -107,7 +107,7 @@ def parse_rfdetr_outputs(
                 score=score,
                 bbox01=_normalize_rfdetr_bbox01(dets[query_index], manifest),
                 model_id=manifest.model_id,
-                metadata={"parser": "rfdetr_detr"},
+                metadata={"parser": "rfdetr_detr", "proposal_index": query_index},
             )
         )
     return detections

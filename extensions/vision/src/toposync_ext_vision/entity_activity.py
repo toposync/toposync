@@ -38,6 +38,17 @@ class _View:
     seen: float
     inside: bool | None
 
+    def coincides(self, timestamp, uncertainty):
+        return abs(timestamp - self.timestamp) <= uncertainty + self.uncertainty
+
+
+@dataclass(slots=True)
+class _PendingExit:
+    key: tuple[str, str, str]
+    packet: Packet
+    view: _View
+    deadline: float
+
 
 @dataclass(slots=True)
 class _Entity:
@@ -49,6 +60,7 @@ class _Entity:
     origins: list[tuple[str, str]] = field(default_factory=list)
     activity_id: str = ""
     sequence: int = 0
+    pending_exit: _PendingExit | None = None
 
     def active_origins(self):
         active = {key[:2] for key, view in self.members.items() if view.inside}
@@ -92,6 +104,9 @@ class EntityActivityRuntime(TransformOperatorRuntime):
     async def shutdown(self):
         # A partial batch can still own frame artifacts. Never flush it on cancellation.
         self._batches.clear()
+        if self._visits_enabled:
+            for state in self.entities.values():
+                state.pending_exit = None
 
     def _event(self, entity, state, lifecycle, reason):
         packet = state["packet"]
@@ -192,6 +207,9 @@ class EntityActivityRuntime(TransformOperatorRuntime):
         state = self.entities[entity]
         previous = state.members.pop(key)
         self._owners.pop(key, None)
+        if state.pending_exit:
+            # A local track ending cannot erase a qualified crossing or settle a disagreement.
+            return []
         if not state.active_origins():
             events = state.visit.interrupt("observations_closed")
         elif previous.inside:
@@ -207,6 +225,10 @@ class EntityActivityRuntime(TransformOperatorRuntime):
                 del self._batches[entity]
         outputs = []
         for entity, state in list(self.entities.items()):
+            if state.pending_exit:
+                if now < state.pending_exit.deadline:
+                    continue
+                outputs.extend(self._commit_exit(entity, state))
             lost_source = False
             for view in state.members.values():
                 if (
@@ -263,7 +285,7 @@ class EntityActivityRuntime(TransformOperatorRuntime):
         del self._batches[entity]
         return list(batch.packets.values())
 
-    def _observations(self, batch):
+    def _observations(self, entity, batch):
         # A close carries its last real observation, which can precede another camera's latest sample.
         # For coincident observations, let uninterrupted witnesses confirm the object first.
         # A camera losing its view must not insert a transient gap before a simultaneous positive.
@@ -301,9 +323,12 @@ class EntityActivityRuntime(TransformOperatorRuntime):
             )
         )
         for packet, stamp, uncertainty, inside in observations:
+            # An existing visit (even during confirmation) can use the positive
+            # witness. Reconcile its opposing exit exactly as for separate batches.
+            state = self.entities.get(entity)
             if partial and inside is False:
                 inside = None
-            elif inside is not None and any(
+            elif inside is not None and (state is None or state.visit.started_at is None) and any(
                 other.payload["camera_id"] != packet.payload["camera_id"]
                 and result is not None
                 and result != inside
@@ -384,6 +409,9 @@ class EntityActivityRuntime(TransformOperatorRuntime):
                 "source_or_geometry_changed",
             }:
                 return []
+            old = self.entities[owner]
+            if old.pending_exit and old.pending_exit.key == key:
+                old.pending_exit = None
             outputs.extend(self._release_member(owner, key))
         self._latest_observation = max(timestamp, self._latest_observation)
         seen = time.monotonic() - age
@@ -404,6 +432,21 @@ class EntityActivityRuntime(TransformOperatorRuntime):
             state = self.entities[entity] = _Entity(visit, clock, category, seen)
         if key not in state.members and len(state.members) >= 16:
             return outputs
+        pending = state.pending_exit
+        if pending:
+            # Compare capture clocks, independently of how long delivery took.
+            simultaneous = (
+                origin != pending.key[:2]
+                and pending.view.coincides(timestamp, uncertainty)
+            )
+            if simultaneous and inside is True:
+                pending.view.inside = None
+                state.pending_exit = None
+            elif timestamp <= pending.view.timestamp or simultaneous or inside is None:
+                # Neither a duplicate nor an unavailable projection can extend the deadline.
+                return outputs
+            else:
+                outputs.extend(self._commit_exit(entity, state))
         if self.closed.observe(key, subject):
             return outputs
         self.entities.move_to_end(entity)
@@ -415,6 +458,11 @@ class EntityActivityRuntime(TransformOperatorRuntime):
             )
         )
         return outputs
+
+    def _commit_exit(self, entity, state):
+        pending = state.pending_exit
+        state.pending_exit = None
+        return self._apply_observation(entity, state, pending.packet, pending.key[:2], pending.view)
 
     def _decide(self, entity, state, packet, key, observation):
         visit = state.visit
@@ -434,29 +482,49 @@ class EntityActivityRuntime(TransformOperatorRuntime):
                 and inside is not None
                 and view.inside is not None
                 and view.inside != inside
-                and abs(timestamp - view.timestamp) <= uncertainty + view.uncertainty
+                and view.coincides(timestamp, uncertainty)
             ):
                 inside = None
         observation.inside = inside
         state.members[key] = observation
-        gap = bool(association.get("gap"))
+        seconds = association.get("batch_seconds")
+        if (
+            inside is False
+            and visit.started_at is not None
+            and type(seconds) in (int, float)
+            and 0 < seconds <= 1
+        ):
+            # A simultaneous witness may be in the next associator flush. Allow that flush
+            # and one delivery interval, without holding an image or delaying a later return.
+            delay = min(2 * seconds, self.config.evidence_timeout_seconds)
+            state.pending_exit = _PendingExit(
+                key, replace(packet, artifacts={}), observation, time.monotonic() + delay
+            )
+            return []
         if inside is None and state.active_origins():
             # Loss of an individual estimate does not affect another qualified view.
             events = visit.control("origins_changed") if before != state.active_origins() else []
             return self._project(entity, state, events)
+        return self._apply_observation(entity, state, packet, origin, observation)
+
+    def _apply_observation(self, entity, state, packet, origin, observation):
+        visit = state.visit
+        timestamp, inside = observation.timestamp, observation.inside
+        association = packet.payload["association"]
+        gap = bool(association.get("gap"))
         if gap and any(
             view.inside
             and other[:2] != origin
-            and timestamp - view.timestamp <= uncertainty + view.uncertainty
+            and timestamp - view.timestamp <= observation.uncertainty + view.uncertainty
             for other, view in state.members.items()
         ):
             gap = False
         if gap or inside is False:
             state.clear_coverage()
-            state.members[key].inside = inside
+            observation.inside = inside
         inventory = self._inventory.setdefault(origin, Inventory())
         initial = inside is not None and inventory.observe(
-            timestamp, self.config.evidence_timeout_seconds
+            timestamp, self.config.evidence_timeout_seconds, packet
         )
         uncertain = association.get("reason") in {
             "ambiguous_competitors",
@@ -472,7 +540,8 @@ class EntityActivityRuntime(TransformOperatorRuntime):
             gap=gap,
             initial_inventory=uncertain or initial,
             continuity_uncertain=uncertain,
-            uncertainty=uncertainty,
+            uncertainty=observation.uncertainty,
+            at_boundary=inside is None and packet.payload["area_observation"].get("at_boundary") is True,
         )
         # Deliver controls against the previous evidence *before* crediting the next camera.
         # One observation can expire an old visit and start another.
@@ -531,7 +600,7 @@ class EntityActivityRuntime(TransformOperatorRuntime):
             return outputs
         if self._visits_enabled:
             batch = self._collect(packet, entity, association)
-            for observation in self._observations(batch):
+            for observation in self._observations(entity, batch):
                 outputs.extend(self._observation(entity, *observation))
             return outputs
         origin = (camera, source)

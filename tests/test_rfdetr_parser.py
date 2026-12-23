@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from toposync_ext_vision.processing.parsers import parse_rfdetr_outputs
+from toposync_ext_vision.processing.trackers import ByteWorldTrackerBackend
 from toposync_ext_vision.registry import ModelManifest
 
 
@@ -85,6 +86,29 @@ def test_rfdetr_parser_can_decode_declared_xyxy_boxes() -> None:
     detections = parse_rfdetr_outputs(outputs, manifest=manifest)
 
     assert detections[0].bbox01 == pytest.approx((0.1, 0.2, 0.3, 0.4), abs=1e-6)
+
+
+def test_one_query_can_offer_several_labels_but_only_one_track_per_frame():
+    manifest = _build_manifest(labels=["person", "car", "boat"])
+    tracker = ByteWorldTrackerBackend(open_confidence_threshold=0.5, continue_confidence_threshold=0.25)
+    # A second query has an identical box. It is a separate measurement and must survive.
+    boxes = np.asarray([[[.5, .5, .3, .5]] * 3], dtype=np.float32)
+    identifiers = {}
+    for stamp, (car, boat) in enumerate([(1.3, .3), (.2, .5), (1.4, -.4)], start=1):
+        outputs = {
+            "dets": boxes,
+            "labels": np.asarray([[[-8, car, boat], [1, -8, -8], [-8, -8, -8]]], dtype=np.float32),
+        }
+        candidates = parse_rfdetr_outputs(outputs, manifest=manifest)
+        assert {item.label for item in candidates} == {"car", "boat", "person"}
+        tracks = tracker.update("garage", None, candidates, frame_ts=stamp)
+        assert sorted(item.label for item in tracks) == ["car", "person"]
+        for track in tracks:
+            assert identifiers.setdefault(track.label, track.tracking_id) == track.tracking_id
+
+    # A category filter can still request an alternative classification.
+    [alternative] = parse_rfdetr_outputs(outputs, manifest=manifest, categories={"boat"})
+    assert alternative.label == "boat"
 
 
 def test_rfdetr_parser_maps_official_coco_category_ids() -> None:

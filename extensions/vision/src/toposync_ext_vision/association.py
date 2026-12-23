@@ -9,6 +9,7 @@ import threading
 import tempfile
 import time
 import uuid
+from collections import Counter
 from functools import lru_cache
 from itertools import combinations, groupby
 from pathlib import Path
@@ -95,6 +96,7 @@ class Observation(Values):
     generation: int = Field(strict=True, ge=0)
     sequence: int = Field(strict=True, ge=1)
     track: str = Field(min_length=1, max_length=512)
+    local_event_id: str | None = Field(default=None, min_length=1, max_length=512)
     category: str = Field(min_length=1, max_length=64)
     observed_at: float
     clock: str = Field(default="", max_length=128)
@@ -125,9 +127,15 @@ class Observation(Values):
         return self.instance, self.generation
 
     @property
+    def local_subject(self):
+        # TrackEventAssembler can stitch successive segments into one event.
+        # Keep event keys distinct from legacy tracker keys in saved scopes.
+        return ("event", self.local_event_id) if self.local_event_id is not None else self.track
+
+    @property
     def local_key(self):
         return json.dumps(
-            [self.camera, self.source, *self.epoch, self.track, self.geometry, self.policy]
+            [self.camera, self.source, *self.epoch, self.local_subject, self.geometry, self.policy]
         )
 
 
@@ -380,10 +388,14 @@ class AssociationStore:
                 unique[observation.id] = observation
             observations = list(unique.values())
             self._expire()
-            for observation in observations:
+            for index, observation in enumerate(observations):
                 existing = self.observations.get(observation.id)
                 if existing is not None:
                     previous = Observation.model_validate(existing["observation"])
+                    if previous.local_event_id is None and observation.local_event_id is not None:
+                        # Replays and terminal signals must retain a pre-upgrade capture's key.
+                        observation = observation.model_copy(update={"local_event_id": None})
+                        observations[index] = observation
                     if previous.model_copy(update={"closed": observation.closed}) != observation:
                         raise AssociationConflict("observation_identifier_conflict")
             result = {}
@@ -403,6 +415,12 @@ class AssociationStore:
                 ).append(observation)
             for _, batch in sorted(batches.items(), key=lambda item: item[0]):
                 revision_before = self.revision
+                if self.config.visit_continuity and len(batch) > 1:
+                    # Two simultaneous tracks cannot both continue one local event.
+                    counts = Counter(item.local_subject for item in batch)
+                    batch = [item for item in batch if counts[item.local_subject] == 1]
+                    if not batch:
+                        continue
                 complete = not self.config.visit_continuity or _complete_frame(batch, live_ids)
                 records = self._records()
                 pending = []
@@ -544,7 +562,10 @@ class AssociationStore:
     def _record(self, observation, entity, reason, components, *, complete_frame):
         self.revision += 1
         self.observations[observation.id] = {
-            "observation": observation.model_dump(mode="json"),
+            "observation": observation.model_dump(
+                mode="json",
+                exclude={"local_event_id"} if observation.local_event_id is None else None,
+            ),
             "entity": entity,
             "reason": reason,
             "components": components,

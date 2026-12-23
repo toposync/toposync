@@ -33,6 +33,11 @@ the same physical area. Overlapping views count time once. If one camera
 loses the object, another can keep the visit active. A confirmed exit and
 return create a new visit.
 
+If the estimated position could fall on either side of the boundary,
+the rule waits for a clearer observation. After a restart, the first
+processed frame starts the initial inventory, even when the area is empty.
+An observed crossing can still trigger a notice during that interval.
+
 New area presence and entry recipes allow 30 seconds from the last confirmed
 observation to reconcile a short loss of coverage. A resumed visit keeps
 the interruption visible and its continuous duration becomes unavailable.

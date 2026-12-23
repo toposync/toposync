@@ -33,6 +33,11 @@ na mesma área física. O tempo em que duas câmeras veem o objeto conta uma
 única vez. Se uma perder a visão, a outra pode manter a visita ativa.
 Uma saída confirmada seguida de retorno abre outra visita.
 
+Se a margem de erro da posição alcançar a borda da área, a regra aguarda
+uma observação mais precisa. Após uma reinicialização, o primeiro quadro
+processado inicia o inventário, mesmo com a área vazia. Uma entrada observada
+ainda pode gerar um aviso durante esse intervalo.
+
 As novas receitas de presença e entrada em área permitem retomar uma visita
 por até 30 segundos desde a última confirmação. Quando todas as vistas perdem
 a cobertura, a ficha mostra a interrupção e deixa de informar uma duração

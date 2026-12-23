@@ -78,6 +78,7 @@ class VisionTrackRuntime(TransformOperatorRuntime):
         self._pause_accumulated_by_source_stream: dict[str, float] = {}
         self._last_packet_by_source_stream: dict[str, Packet] = {}
         self._capture_by_source_stream: dict[str, tuple[str, int, int, float]] = {}
+        self._first_frame_by_source_stream: dict[str, float] = {}
         self._inspection_samples = InspectionTrackSamples()
         self._telemetry_top_k = _read_env_int(
             "TOPOSYNC_TELEMETRY_VISION_TOP_K", 3, min_value=1, max_value=16
@@ -525,6 +526,7 @@ class VisionTrackRuntime(TransformOperatorRuntime):
             self._state_by_tracking_key.pop(tracking_key, None)
         self._pause_started_by_source_stream.pop(source_stream_id, None)
         self._pause_accumulated_by_source_stream.pop(source_stream_id, None)
+        self._first_frame_by_source_stream.pop(source_stream_id, None)
         if self._backend is not None:
             self._backend.reset_stream(source_stream_id)
 
@@ -740,6 +742,11 @@ class VisionTrackRuntime(TransformOperatorRuntime):
         )
         if not annotated_packets:
             return outputs
+        # Even an empty processed frame starts coverage. Pauses and idle polls bypass this path.
+        if evidence is not None and math.isfinite(frame_ts):
+            annotated_packets[0].metadata["tracking_started_at"] = self._first_frame_by_source_stream.setdefault(
+                source_stream_id, frame_ts
+            )
         if inspection_frame is not None:
             try:
                 segments = {track.tracking_id: state.correlation_id for track in tracks[:16]

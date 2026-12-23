@@ -3,6 +3,7 @@
 import asyncio
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -163,10 +164,14 @@ def test_area_exit_and_quick_return_are_distinct_even_with_same_association():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_contradictory_simultaneous_measurements_do_not_prove_exit(reverse):
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize(("offset", "uncertainty"), [(0, 0), (0.04, 0.03)])
+def test_contradictory_simultaneous_measurements_do_not_prove_exit(reverse, split, offset, uncertainty):
     batch = [
-        sample("a", 2, batch=("conflict", 0, 2)),
-        sample("b", 2, inside=False, batch=("conflict", 1, 2)),
+        sample("a", 2 + offset, uncertainty=uncertainty,
+               batch=("first", 0, 1) if split else ("conflict", 0, 2)),
+        sample("b", 2, inside=False, uncertainty=uncertainty,
+               batch=("second", 0, 1) if split else ("conflict", 1, 2)),
     ]
     if reverse:
         batch.reverse()
@@ -174,6 +179,103 @@ def test_contradictory_simultaneous_measurements_do_not_prove_exit(reverse):
     assert sum(event.lifecycle == Lifecycle.OPEN for event in events) == 1
     assert not any(event.lifecycle == Lifecycle.CLOSE for event in events)
     assert len({event.stream_id for event in events}) == 1
+    assert events[-1].payload["entity_activity"]["last_evidence_at"] == 3
+
+
+@pytest.mark.parametrize("mode", ["presence", "entry"])
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_view_during_confirmation_cannot_erase_the_other_witness(mode, split, reverse):
+    conflict = [
+        sample("a", 2, inside=False, batch=("a", 0, 1) if split else ("both", 0, 2)),
+        sample("b", 2, batch=("b", 0, 1) if split else ("both", 1, 2)),
+    ]
+    if reverse:
+        conflict.reverse()
+    [opened] = run(
+        runtime(visit_mode=mode, minimum_duration_seconds=2),
+        sample("a", 0, inside=False), sample("a", 1), sample("b", 1), *conflict, sample("b", 3),
+    )
+    assert opened.lifecycle == Lifecycle.OPEN
+    assert opened.payload["entity_activity"]["started_at"] == 1
+    assert opened.payload["entity_activity"]["duration_seconds"] == 2
+
+
+def test_pending_exit_can_be_contradicted_while_recovering_an_interrupted_visit():
+    events = run(
+        runtime(),
+        sample("a", 1),
+        sample("a", 2, inside=None),
+        sample("b", 3, inside=False, batch=("outside", 0, 1)),
+        sample("c", 4, inside=None, batch=("uncertain", 0, 1)),
+        sample("a", 3, batch=("inside", 0, 1)),
+    )
+    assert [event.lifecycle for event in events] == [Lifecycle.OPEN, Lifecycle.UPDATE, Lifecycle.UPDATE]
+    assert events[-1].stream_id == events[0].stream_id
+    assert events[-1].payload["entity_activity"]["reason"] == "resumed"
+
+
+def test_only_a_measured_boundary_can_bridge_an_entry():
+    boundary = sample("a", 2, inside=None)
+    pathway = [sample("a", 1, inside=False), boundary, sample("a", 3)]
+    assert not run(runtime(visit_mode="entry"), *pathway)
+    boundary.payload["area_observation"]["at_boundary"] = True
+    [entered] = run(runtime(visit_mode="entry"), *pathway)
+    assert entered.lifecycle == Lifecycle.OPEN and entered.payload["entity_activity"]["started_at"] == 3
+
+
+def test_ordered_return_is_a_new_visit_even_before_the_delivery_deadline():
+    operator = runtime()
+    [opened] = run(operator, sample("a", 1))
+    assert not run(operator, sample("a", 2, inside=False, batch=("outside", 0, 1)))
+    # The clocks do not overlap, even though the return was delivered almost immediately.
+    closed, returned = run(operator, sample("b", 2.05, batch=("inside", 0, 1)))
+    assert closed.lifecycle == Lifecycle.CLOSE and closed.stream_id == opened.stream_id
+    assert closed.payload["entity_activity"]["reason"] == "left_area"
+    assert closed.payload["entity_activity"]["last_evidence_at"] == 1
+    assert returned.lifecycle == Lifecycle.OPEN and returned.stream_id != opened.stream_id
+
+
+@pytest.mark.parametrize("close_track", [False, True])
+def test_exit_deadline_survives_silence_and_local_track_end(monkeypatch, close_track):
+    now = 100
+    monkeypatch.setattr("toposync_ext_vision.entity_activity.time", SimpleNamespace(monotonic=lambda: now))
+    operator = runtime()
+    [opened] = run(operator, sample("a", 1))
+    outside = sample("a", 2, inside=False, batch=("outside", 0, 1))
+    assert not run(operator, outside)
+    now += 0.12
+    if close_track:
+        assert not run(operator, outside.with_lifecycle(Lifecycle.CLOSE))
+    # A different clock is not a witness. Duplicate measurements cannot postpone a decision.
+    assert not run(
+        operator,
+        sample("b", 2, clock="other", batch=("invalid", 0, 1)),
+        sample("c", 2, inside=False, batch=("again", 0, 1)),
+    )
+    assert not asyncio.run(operator.on_idle(None))
+    now += 0.1
+    [closed] = asyncio.run(operator.on_idle(None))
+    assert closed.stream_id == opened.stream_id and closed.lifecycle == Lifecycle.CLOSE
+    assert closed.payload["entity_activity"]["reason"] == "left_area"
+    assert closed.payload["entity_activity"]["last_evidence_at"] == 1
+    assert not asyncio.run(operator.on_idle(None))
+
+
+def test_new_boundary_invalidates_pending_exit(monkeypatch):
+    now = 100
+    monkeypatch.setattr("toposync_ext_vision.entity_activity.time", SimpleNamespace(monotonic=lambda: now))
+    operator = runtime()
+    opened, retired, next_visit = run(
+        operator,
+        sample("a", 1),
+        sample("a", 2, inside=False, batch=("outside", 0, 1)),
+        sample("b", 3, revision="floor2"),
+    )
+    assert retired.stream_id == opened.stream_id != next_visit.stream_id
+    assert retired.payload["entity_activity"]["reason"] == "area_changed"
+    now += 1
+    assert not asyncio.run(operator.on_idle(None))
 
 
 def test_media_order_is_used_in_a_complete_batch_and_incomplete_data_cannot_prove_exit():

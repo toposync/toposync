@@ -49,6 +49,7 @@ def mapped_detection(packet: Packet, composition_id: str) -> MappedDetection | N
         or not revision
         or not mapping.get("calibrated_view_id")
         or mapping.get("move_status") == "moving"
+        or packet.metadata.get("ptz_geometry_safe") is False
         or projection.get("status") != "estimated"
         or projection.get("extrapolated") is not False
         or not _finite(radius)
@@ -58,6 +59,13 @@ def mapped_detection(packet: Packet, composition_id: str) -> MappedDetection | N
         or not resolve_source_id(packet)
     ):
         return None
+    # A retained anchor from a different capture cannot qualify this detection.
+    recorded = _record(subject.get("source_anchor")).get("capture_evidence")
+    if recorded is not None and recorded != payload.get("capture_evidence"):
+        return None
+    for anchor in (subject.get("world_anchor"), payload.get("world_anchor")):
+        if anchor is not None and any(_record(anchor).get(axis) != world[axis] for axis in ("x", "z")):
+            return None
     if packet.metadata.get("ptz_view_requires_qualification") or "pan_tilt_zoom_state" in payload:
         pose = _record(payload.get("pan_tilt_zoom_state"))
         evidence = mapping.get("pose_evidence")
@@ -65,7 +73,6 @@ def mapped_detection(packet: Packet, composition_id: str) -> MappedDetection | N
             return None
         if (
             pose.get("move_status") == "moving"
-            or packet.metadata.get("ptz_geometry_safe") is False
             or (evidence == "numeric_pose" and pose.get("geometry_safe") is not True)
         ):
             return None

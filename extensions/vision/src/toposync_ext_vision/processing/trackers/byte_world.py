@@ -14,6 +14,18 @@ from .simple_iou_kalman import (
 )
 
 
+def _claim_proposal(detection: DetectionObject, claimed: set[tuple]) -> bool:
+    """Alternative labels of one detector proposal share a single measurement."""
+    index = detection.metadata.get("proposal_index")
+    if type(index) is not int or index < 0:
+        return True
+    key = detection.model_id, index, detection.bbox01
+    if key in claimed:
+        return False
+    claimed.add(key)
+    return True
+
+
 def _normalize_world_anchor(raw: Any) -> dict[str, float] | None:
     if not isinstance(raw, dict):
         return None
@@ -307,6 +319,7 @@ class ByteWorldTrackerBackend:
         detections: list[DetectionObject],
         detection_world_anchors: list[dict[str, float] | None],
         unmatched_tracking_ids: set[str],
+        claimed_proposals: set[tuple],
         now_ts: float,
         confidence_band: str,
     ) -> tuple[list[tuple[str, int, float]], set[str], set[int]]:
@@ -335,6 +348,8 @@ class ByteWorldTrackerBackend:
         used_detections: set[int] = set()
         for cost, tracking_id, index in candidates:
             if tracking_id in used_tracks or index in used_detections:
+                continue
+            if not _claim_proposal(detections[index], claimed_proposals):
                 continue
             used_tracks.add(tracking_id)
             used_detections.add(index)
@@ -467,6 +482,9 @@ class ByteWorldTrackerBackend:
 
         active_states: list[_ByteWorldTrackState] = []
         unmatched_tracking_ids = set(states)
+        # Proposal indices are local to this frame. Prefer a compatible existing
+        # track, then the strongest remaining label for each new object.
+        claimed_proposals: set[tuple] = set()
 
         high_detections = [filtered[index] for index in high_indexes]
         high_world = [detection_world_anchors[index] for index in high_indexes]
@@ -476,13 +494,12 @@ class ByteWorldTrackerBackend:
             detections=high_detections,
             detection_world_anchors=high_world,
             unmatched_tracking_ids=unmatched_tracking_ids,
+            claimed_proposals=claimed_proposals,
             now_ts=now_ts,
             confidence_band="open",
         )
-        matched_high_original_indexes: set[int] = set()
         for tracking_id, high_index, cost in high_matches:
             original_index = high_indexes[high_index]
-            matched_high_original_indexes.add(original_index)
             state = states[tracking_id]
             self._update_state(
                 state,
@@ -504,6 +521,7 @@ class ByteWorldTrackerBackend:
             detections=low_detections,
             detection_world_anchors=low_world,
             unmatched_tracking_ids=unmatched_tracking_ids,
+            claimed_proposals=claimed_proposals,
             now_ts=now_ts,
             confidence_band="continue",
         )
@@ -522,11 +540,11 @@ class ByteWorldTrackerBackend:
             )
             active_states.append(state)
 
-        for high_index in unmatched_high:
+        for high_index in sorted(unmatched_high):
             original_index = high_indexes[high_index]
-            if original_index in matched_high_original_indexes:
-                continue
             detection = filtered[original_index]
+            if not _claim_proposal(detection, claimed_proposals):
+                continue
             state = self._next_track(
                 key,
                 detection,

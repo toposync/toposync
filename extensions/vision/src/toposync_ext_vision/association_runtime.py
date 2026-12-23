@@ -115,6 +115,7 @@ def observation_from_packet(packet, config: AssociationConfig) -> Observation:
         generation=capture.get("generation"),
         sequence=capture.get("sequence"),
         track=track,
+        local_event_id=subject["id"] if config.visit_continuity else None,
         category=subject.get("category"),
         observed_at=stamp,
         clock=clock or "",

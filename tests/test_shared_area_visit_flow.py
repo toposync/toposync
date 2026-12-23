@@ -36,8 +36,10 @@ def _observation(camera, timestamp, *, x=0.5, segment="first"):
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("notice", ["simulated", "in_app"])
-def test_shared_area_keeps_one_visit_through_overlap_and_loss_of_all_views(tmp_path, reverse, notice):
+def test_shared_area_keeps_one_visit_through_overlap_and_loss_of_all_views(tmp_path, reverse, notice, monkeypatch):
     async def scenario():
+        now = 100.0
+        monkeypatch.setattr("toposync_ext_vision.entity_activity.time", SimpleNamespace(monotonic=lambda: now))
         config = configuration()
         # Keep the observed exit inside the calibrated square, outside the smaller monitored area.
         config.compositions[0].elements[0].props["vertices"] = [
@@ -69,12 +71,15 @@ def test_shared_area_keeps_one_visit_through_overlap_and_loss_of_all_views(tmp_p
         await recorder.prepare(None)
         events = []
 
+        async def record(visits):
+            for visit in visits:
+                for result in await evidence.process_packet(visit, None):
+                    await recorder.process_packet(result, None)
+                    events.append(result.payload["activity_observation"])
+
         async def emit(associated):
             for classified in await classifier.process_packet(associated, None):
-                for visit in await activity.process_packet(classified, None):
-                    for result in await evidence.process_packet(visit, None):
-                        await recorder.process_packet(result, None)
-                        events.append(result.payload["activity_observation"])
+                await record(await activity.process_packet(classified, None))
 
         async def observe(*packets):
             # Drive the production batch boundary explicitly, without waiting on wall-clock timers.
@@ -128,9 +133,19 @@ def test_shared_area_keeps_one_visit_through_overlap_and_loss_of_all_views(tmp_p
             assert after["duration_status"] == "interrupted" and after["duration_seconds"] is None
             assert after["coverage"]["gaps"] and len(after["evidence"]) == 2
 
-            # A returns with a new segment. The same entity crosses the area boundary and returns.
+            # Simultaneous conflicting views in separate batches must not split the history.
             await observe(_observation("a", 13, segment="return"))
-            await observe(_observation("a", 14, x=0.9, segment="return"))
+            conflict = [_observation("a", 14, x=0.9, segment="return"), _observation("b", 14, x=0.7)]
+            for measurement in reversed(conflict) if reverse else conflict:
+                await observe(measurement)
+            now += 0.3
+            await record(await activity.on_idle(None))
+            assert read(identifier)["status"] != "CLOSE"
+
+            # A later unopposed crossing must close even if the next observation is delayed.
+            await observe(_observation("a", 15, x=0.9, segment="return"))
+            now += 0.3
+            await record(await activity.on_idle(None))
             closed = read(identifier)
             assert closed["status"] == "CLOSE" and closed["close_reason"] == "left_area"
             assert len(closed["participants"]) == len(closed["members"]) == 1
@@ -141,13 +156,13 @@ def test_shared_area_keeps_one_visit_through_overlap_and_loss_of_all_views(tmp_p
             assert len(delivered) == (1 if notice == "in_app" else 0)
             assert len(history.list_sync()[0]) == 1
 
-            for stamp in range(15, 21):
+            for stamp in range(16, 22):
                 await observe(_observation("a", stamp, segment="return"))
             assert [item["lifecycle"] for item in events if item["lifecycle"] != "UPDATE"] == [
                 "OPEN", "CLOSE", "OPEN",
             ]
             assert events[-1]["episode_id"] != opening["episode_id"]
-            assert events[-1]["started_at"] == 15
+            assert events[-1]["started_at"] == 16
             assert len(history.list_sync()[0]) == 2
             assert len(delivered) == (2 if notice == "in_app" else 0)
         finally:

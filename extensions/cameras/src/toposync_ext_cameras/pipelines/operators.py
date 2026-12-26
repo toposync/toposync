@@ -663,12 +663,23 @@ def _pan_tilt_zoom_state_from_snapshot(snapshot: dict[str, Any]) -> dict[str, An
     last_command = (
         snapshot.get("last_command") if isinstance(snapshot.get("last_command"), dict) else {}
     )
+    automatic_stop = snapshot.get("last_automatic_stop")
+    # Only the receipt of the current command can explain this control epoch.
+    expiry_stop = (
+        isinstance(automatic_stop, dict)
+        and automatic_stop.get("accepted") is True
+        and automatic_stop.get("reason") == "lease_expired"
+        and last_command.get("kind") == "stop"
+        and bool(last_command.get("command_id"))
+        and last_command["command_id"] == automatic_stop.get("command_id")
+    )
     return {
         "pan": pose.get("pan"),
         "tilt": pose.get("tilt"),
         "zoom": pose.get("zoom"),
         "move_status": snapshot.get("move_status"),
         "preset_token": last_command.get("preset_token"),
+        **({"lease_expiry_stop": True} if expiry_stop else {}),
         "geometry_safe": snapshot.get("geometry_safe") is True,
         "motion_epoch": _nonnegative_motion_epoch(snapshot.get("motion_epoch")),
         "motion_state": str(snapshot.get("motion_state") or "unknown").strip().lower(),
@@ -1747,53 +1758,65 @@ class CameraSourceRuntime(SourceOperatorRuntime):
         self._ptz_settings_refresh_after_monotonic = now + self._ptz_settings_refresh_interval_s
         return self._ptz_guard_required
 
-    async def _ptz_geometry_snapshot(self) -> dict[str, Any] | None:
+    async def _refresh_ptz_geometry(self) -> dict[str, Any] | None:
+        """Finish any due device I/O before sampling the decoder's latest frame."""
         if not await self._uses_ptz_geometry_guard():
             return None
         services = self._dependencies.services
-        if services is None:
-            return {"geometry_safe": False, "motion_state": "unknown", "motion_epoch": 0}
-        camera_id = self._camera_id or str(self._config.camera_id or "").strip()
-        source_id = self._source_id or str(self._config.source_id or "").strip()
-        ptz_device_id = str(self._ptz_device_id or "").strip()
-        if not ptz_device_id:
-            return {"geometry_safe": False, "motion_state": "unknown", "motion_epoch": 0}
+        device = self._ptz_device_id
+        now = time.monotonic()
+        if not device or services is None or now < _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.get(device, 0.0):
+            return None
+        # Other lenses must not queue a second read during slow device I/O.
+        # The controller's minimum interval starts when the read completes.
+        _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE[device] = math.inf
         try:
-            raw = await services.call(
+            refreshed = await services.call(
                 "cameras.control.snapshot",
-                ptz_device_id=ptz_device_id,
+                camera_id=self._camera_id or str(self._config.camera_id or "").strip(),
+                source_id=self._source_id or str(self._config.source_id or "").strip() or None,
+                ptz_device_id=device,
+                include_readiness=False,
+                refresh_physical=True,
+            )
+        except Exception:
+            refreshed = None
+        finally:
+            _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE[device] = time.monotonic() + self._ptz_physical_refresh_interval_s
+        if not isinstance(refreshed, dict):
+            _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE[device] = 0.0
+            return {"geometry_safe": False, "motion_state": "unknown"}
+        return refreshed
+
+    async def _ptz_geometry_snapshot(self, refreshed: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Fence the sampled image against the current controller, without more device I/O."""
+        if not self._ptz_guard_required:
+            return None
+        services = self._dependencies.services
+        unknown = {"geometry_safe": False, "motion_state": "unknown", "motion_epoch": 0}
+        if not self._ptz_device_id or services is None:
+            return unknown
+        try:
+            snapshot = await services.call(
+                "cameras.control.snapshot",
+                ptz_device_id=self._ptz_device_id,
                 include_readiness=False,
                 refresh_physical=False,
             )
         except Exception:
-            return {"geometry_safe": False, "motion_state": "unknown", "motion_epoch": 0}
-        snapshot = raw if isinstance(raw, dict) else {}
-        now = time.monotonic()
-        device_key = ptz_device_id
-        refresh_after = _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.get(device_key, 0.0)
-        if now >= refresh_after:
-            next_refresh = now + self._ptz_physical_refresh_interval_s
-            _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE[device_key] = next_refresh
-            try:
-                refreshed = await services.call(
-                    "cameras.control.snapshot",
-                    camera_id=camera_id,
-                    source_id=source_id or None,
-                    ptz_device_id=ptz_device_id,
-                    include_readiness=False,
-                    refresh_physical=True,
-                )
-            except Exception:
-                refreshed = None
-            if isinstance(refreshed, dict):
-                snapshot = refreshed
-            else:
-                _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE[device_key] = 0.0
-                return {
-                    "geometry_safe": False,
-                    "motion_state": "unknown",
-                    "motion_epoch": _nonnegative_motion_epoch(snapshot.get("motion_epoch")),
-                }
+            return unknown
+        if not isinstance(snapshot, dict):
+            return unknown
+        if refreshed is not None:
+            # A camera move during sampling or a failed refresh must never be
+            # hidden by a subsequent stable (possibly cached) controller state.
+            epoch = snapshot.get("motion_epoch")
+            if (type(epoch) is not int or epoch < 0 or type(refreshed.get("motion_epoch")) is not int
+                    or refreshed["motion_epoch"] != epoch
+                    or refreshed.get("ptz_device_id") != snapshot.get("ptz_device_id")):
+                return {**unknown, "motion_epoch": _nonnegative_motion_epoch(epoch)}
+            if refreshed.get("geometry_safe") is not True:
+                return refreshed
         return snapshot
 
     async def _consume_gate_packets(self, context) -> None:  # noqa: ANN001
@@ -1962,6 +1985,13 @@ class CameraSourceRuntime(SourceOperatorRuntime):
 
         # Another consumer can raise the shared decoder cadence without raising ours.
         if self._grabber is not None and time.monotonic() < self._next_frame_monotonic:
+            # The controller can be due before the next frame. Use that idle
+            # time without emitting early or increasing a slow source's poll rate.
+            # A failed read (no deadline) is retried only on a frame request.
+            due = _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.get(self._ptz_device_id, 0.0)
+            if (self._ptz_guard_required and self._frame_interval_seconds <= self._ptz_physical_refresh_interval_s
+                    and 0 < due <= time.monotonic()):
+                await self._refresh_ptz_geometry()
             return None
 
         try:
@@ -2002,6 +2032,8 @@ class CameraSourceRuntime(SourceOperatorRuntime):
         if self._grabber is None:
             return None
         self._waiting_for_source_config = False
+        requested_at = time.monotonic()
+        refreshed = await self._refresh_ptz_geometry()
         capture_frame = await self._capture_service.get_latest(
             self._lease_id, min_frame_ts=self._last_ts
         )
@@ -2024,12 +2056,11 @@ class CameraSourceRuntime(SourceOperatorRuntime):
             self._gate_observation_until = time.monotonic() + self._config.gate_min_observation_seconds
         self._record_source_health(context, frame_ts=float(frame_ts), metrics=dict(capture_frame.metrics))
         self._last_ts = frame_ts
-        now = time.monotonic()
         self._next_frame_monotonic += self._frame_interval_seconds
-        if self._next_frame_monotonic <= now:
-            self._next_frame_monotonic = now + self._frame_interval_seconds
+        if self._next_frame_monotonic <= requested_at:
+            self._next_frame_monotonic = requested_at + self._frame_interval_seconds
 
-        ptz_snapshot = await self._ptz_geometry_snapshot()
+        ptz_snapshot = await self._ptz_geometry_snapshot(refreshed)
         ptz_state = (
             _pan_tilt_zoom_state_from_snapshot(ptz_snapshot) if ptz_snapshot is not None else None
         )

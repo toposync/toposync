@@ -499,6 +499,7 @@ def test_camera_snapshot_uses_warm_hub_reuses_lease_and_expires(
         assert first.headers["x-toposync-snapshot-transport"] == "shared"
         assert "x-toposync-snapshot-frame-age-seconds" in first.headers
         assert len(fake_hub.acquire_calls) == 1
+        assert fake_hub.acquire_calls[0]["prefer_existing_rate"] is True
 
         second = client.get("/api/cameras/cameras/lab_rtsp_camera/snapshot?source_id=main")
         assert second.status_code == 200

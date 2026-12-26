@@ -227,3 +227,61 @@ def test_strict_optional_crop_preserves_event_without_using_neighbor_or_old_crop
         assert cropped.artifacts["visitor"].data.shape == (60, 40, 3)
         assert cropped.artifacts["main"] is packet.artifacts["main"]
     asyncio.run(scenario())
+
+
+def test_second_detection_uses_source_pixels_after_object_crop() -> None:
+    from toposync.runtime.pipelines.image_geometry import image_geometry
+
+    async def scenario() -> None:
+        evidence = {"capture_instance": "source", "generation": 1, "sequence": 7}
+        source = Packet.create(
+            stream_id="camera:test",
+            payload={"capture_evidence": evidence, "subject": {"bbox01": [.2, .3, .6, .7]}},
+            artifacts={"main": Artifact("main", np.zeros((100, 100, 3), dtype=np.uint8),
+                                        metadata={"image_geometry": image_geometry(100, 100, evidence)})},
+        )
+        crop = VisionCropObjectsRuntime({"padding_ratio": 0, "output_artifact_name": "detail"})
+        [detail] = await crop.process_packet(source, _Context())
+        assert detail.artifacts["main"] is source.artifacts["main"]
+        detector = VisionDetectRuntime(
+            {"model_id": "fake.detector", "emit_mode": "annotate", "input_artifact_name": "detail"},
+            PipelineRuntimeDependencies(
+                detector_backend_factory=lambda _: _OneObjectDetector(),
+                vision_model_registry=_model_registry(),
+            ),
+        )
+        [result] = await detector.process_packet(detail, _Context())
+        [person] = result.payload["vision"]["detections"]
+        expected = ([20, 30, 20, 30] + 39 * np.array([.2, .3, .5, .7])) / 99
+        np.testing.assert_allclose(person["bbox01"], expected)
+        shape = person["metadata"]["source_shape"]
+        assert shape["capture_evidence"] == evidence
+        np.testing.assert_allclose(shape["base01"], [(expected[0] + expected[2]) / 2, expected[3]])
+        assert source.artifacts["main"].metadata["image_geometry"]["image_size"] == [100, 100]
+
+    asyncio.run(scenario())
+
+
+def test_legacy_object_crop_composes_the_selected_image_only() -> None:
+    from toposync_ext_vision.processing.artifact_helpers import project_detection_bbox_to_stream_space
+
+    async def scenario() -> None:
+        window = [.25, .25, .75, .75]
+        box = [.375, .375, .625, .625]
+        packet = Packet.create(
+            stream_id="camera:test",
+            payload={"subject": {"bbox01": box}, "frame_crop": {"bbox01": window, "output_artifact_name": "main"}},
+            artifacts={"main": Artifact("main", np.zeros((80, 80, 3), dtype=np.uint8))},
+        )
+        for name in ("main", "detail"):
+            crop = VisionCropObjectsRuntime({"padding_ratio": 0, "output_artifact_name": name})
+            [out] = await crop.process_packet(packet, None)
+            assert "image_geometry" not in out.artifacts[name].metadata
+            assert out.artifacts[name].data.shape[:2] == (40, 40)
+            full = (0., 0., 1., 1.)
+            assert project_detection_bbox_to_stream_space(full, out, selected_artifact_name=name) == tuple(box)
+            assert project_detection_bbox_to_stream_space(full, packet) == tuple(window)
+            if name != "main":
+                assert project_detection_bbox_to_stream_space(full, out) == tuple(window)
+
+    asyncio.run(scenario())

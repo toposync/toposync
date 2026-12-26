@@ -1306,6 +1306,7 @@ class PreparedCompositionMapping(BaseModel):
 class CameraMappingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     qualify_passage_exposure: bool = False
+    attach_region_support: bool = False
     calibration_signature: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     prepared_composition_mapping: PreparedCompositionMapping | None = None
     camera_id: str = ""
@@ -4861,7 +4862,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     "mapping_revision": str(job["revision"]), "panorama_revision": job["revision"],
                     "tiles": qualified_ground_tiles(packet, ground),
                 }
-            if not mapped_points:
+            if not mapped_points and not (self._config.attach_region_support and visual and not planar):
                 return result
         except Exception:
             return unmapped("panorama_invalid_calibration")
@@ -4878,12 +4879,21 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             "quality": {"status": "ready"},
         }
         if visual and not planar:
+            if not mapped_points:
+                # Region support is available even when no base intersects calibrated ground.
+                payload["mapping"].update(status="unmapped", reason="outside_calibrated_ground")
             payload["mapping"]["visual_localization"] = deepcopy({
                 key: localization[key] for key in ("source_artifact_id", "geometry_digest", "capture_evidence",
                     "source_id", "revision", "lens", "rotation_matrix",
                     "reference_id", "validation_matches", "validation_p95_pixels", "analysis_width")
                 if key in localization
             })
+            if self._config.attach_region_support:
+                # Downstream region decisions must use the same pose and validation matches.
+                payload["mapping"]["visual_localization"].update(
+                    support_pixels=deepcopy(localization.get("support_pixels", [])),
+                    source_artifact_revision=binding.get("revision"),
+                )
         metadata = dict(result.metadata)
         if self._config.attach_mapping_metadata:
             metadata.update(

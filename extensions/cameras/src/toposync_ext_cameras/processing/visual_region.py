@@ -7,7 +7,7 @@ import numpy as np
 
 from toposync.runtime.pipelines.image_geometry import geometry_matrix, source_pixels
 
-from .panorama_mapping import _lens_arrays, _rotation_basis
+from .panorama_mapping import _calibrated_pixels, _lens_arrays, _rotation_basis
 
 
 def observed_pixels(pixels, geometry):
@@ -55,17 +55,27 @@ def rasterize_region(strokes, width, height, *, wrap=False):
     return mask
 
 
+def source_rays(original, located):
+    """Map source pixels into the shared panorama basis."""
+    matrix, distortion, _, _ = _lens_arrays(located["lens"])
+    ideal = _calibrated_pixels(original, matrix, distortion)
+    return np.column_stack((ideal, np.ones(len(ideal)))) @ _rotation_basis(located["rotation_matrix"]).T
+
+
 def frame_to_reference(pixels, located, geometry, reference_size):
     original = source_pixels(pixels, np.asarray(geometry["to_source"], dtype=float))
     if "homography" in located:
         return (source_pixels(original, np.asarray(located["homography"]))
                 * (np.asarray(reference_size) - 1) / (np.asarray(located["reference_size"]) - 1))
-    matrix, distortion, _, _ = _lens_arrays(located["lens"])
-    ideal = cv2.undistortPoints(original.reshape(-1, 1, 2), matrix, distortion).reshape(-1, 2)
-    rays = np.column_stack((ideal, np.ones(len(ideal)))) @ _rotation_basis(located["rotation_matrix"]).T
+    rays = source_rays(original, located)
     u = (np.arctan2(rays[:, 1], rays[:, 0]) / (2 * np.pi) + .5) % 1
     v = .5 - np.arctan2(rays[:, 2], np.hypot(rays[:, 0], rays[:, 1])) / np.pi
     return np.column_stack((u, v)) * (np.asarray(reference_size) - 1)
+
+
+def _reference_rays(uv):
+    pan, tilt = (uv[:, 0] * 2 - 1) * np.pi, (.5 - uv[:, 1]) * np.pi
+    return np.column_stack((np.cos(tilt) * np.cos(pan), np.cos(tilt) * np.sin(pan), np.sin(tilt)))
 
 
 def reference_to_frame(pixels, located, geometry, reference_size):
@@ -75,9 +85,7 @@ def reference_to_frame(pixels, located, geometry, reference_size):
         valid = np.ones(len(pixels), dtype=bool)
     else:
         uv = pixels / (np.asarray(reference_size) - 1)
-        pan, tilt = (uv[:, 0] * 2 - 1) * np.pi, (.5 - uv[:, 1]) * np.pi
-        rays = np.column_stack((np.cos(tilt) * np.cos(pan), np.cos(tilt) * np.sin(pan), np.sin(tilt)))
-        local = rays @ _rotation_basis(located["rotation_matrix"])
+        local = _reference_rays(uv) @ _rotation_basis(located["rotation_matrix"])
         matrix, distortion, _, _ = _lens_arrays(located["lens"])
         original = cv2.projectPoints(local, np.zeros(3), np.zeros(3), matrix, distortion)[0].reshape(-1, 2)
         valid = local[:, 2] > 1e-6
@@ -184,6 +192,60 @@ def project_region(mask, coverage, located, geometry):
     return projected, valid, {"state": state, "visible_fraction": visible / total}
 
 
+def local_support_error(tested, located, geometry, *, diagnostics=None):
+    """Return a conservative frame-space error only within nearby held-out matches."""
+    support = np.asarray(located.get("support_pixels", []), dtype=float)
+    if diagnostics is not None:
+        diagnostics["matches"] = len(support)
+    if len(support) < 3:
+        if diagnostics is not None:
+            diagnostics["reason"] = "insufficient_matches"
+        return None
+    support = source_pixels(support, np.linalg.inv(geometry["to_source"]))
+    hull = cv2.convexHull(support.astype(np.float32))
+    for point in tested:
+        coordinates = tuple(map(float, point))
+        if cv2.pointPolygonTest(hull, coordinates, False) < 0:
+            if diagnostics is not None:
+                diagnostics.update(reason="outside_hull",
+                                   hull_gap_frame_pixels=-cv2.pointPolygonTest(hull, coordinates, True))
+            return None
+    original_tested = source_pixels(tested, np.asarray(geometry["to_source"]))
+    original_support = np.asarray(located["support_pixels"])
+    nearest = np.linalg.norm(original_tested[:, None] - original_support[None, :], axis=2).min(axis=1)
+    limit = .2 * min(geometry["source_size"])
+    if diagnostics is not None:
+        diagnostics.update(nearest_source_pixels=float(nearest.max()), limit_source_pixels=limit)
+    if np.any(nearest > limit):
+        if diagnostics is not None:
+            diagnostics["reason"] = "nearest_too_far"
+        return None
+    source_error = located["validation_p95_pixels"] * geometry["source_size"][0] / located["analysis_width"]
+    displaced = np.concatenate([original_tested + offset for offset in
+                               ([source_error, 0], [-source_error, 0], [0, source_error], [0, -source_error])])
+    mapped = source_pixels(displaced, np.linalg.inv(geometry["to_source"]))
+    error = max(1, int(np.ceil(np.linalg.norm(mapped - np.tile(tested, (4, 1)), axis=1).max())))
+    return error
+
+
+def measured_source_shape(shape, evidence):
+    """Read the detector's source geometry only for the capture that produced it."""
+    if not evidence or not isinstance(shape, dict) or shape.get("capture_evidence") != evidence:
+        return None
+    try:
+        polygon = np.asarray(shape["polygon01"], dtype=float)
+        base = np.asarray(shape["base01"], dtype=float)
+        center = np.asarray(shape["center01"], dtype=float)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if polygon.shape != (4, 2) or base.shape != (2,) or center.shape != (2,):
+        return None
+    coordinates = np.concatenate((polygon.ravel(), base, center))
+    if not np.isfinite(coordinates).all() or np.any(coordinates < 0) or np.any(coordinates > 1):
+        return None
+    return polygon, base, center
+
+
 def evaluate_detection(config, detection, mask, valid, located, geometry, evidence):
     unknown = {"classification": "indeterminate", "reason": "visual_region_detection_geometry_missing"}
     if not isinstance(detection, dict):
@@ -201,16 +263,10 @@ def evaluate_detection(config, detection, mask, valid, located, geometry, eviden
         if left >= right or top >= bottom:
             return unknown
         if source_shape:
-            if source_shape.get("capture_evidence") != evidence:
+            shape = measured_source_shape(source_shape, evidence)
+            if shape is None:
                 return unknown
-            polygon = np.asarray(source_shape["polygon01"], dtype=float)
-            base = np.asarray(source_shape["base01"], dtype=float)
-            center = np.asarray(source_shape["center01"], dtype=float)
-            if polygon.shape != (4, 2) or base.shape != (2,) or center.shape != (2,):
-                return unknown
-            coordinates = np.concatenate((polygon.ravel(), base, center))
-            if not np.isfinite(coordinates).all() or np.any(coordinates < 0) or np.any(coordinates > 1):
-                return unknown
+            polygon, base, center = shape
         else:
             # Unknown transforms must not turn their bounding envelope into a precise contour.
             if geometry["to_source"] != [[1, 0, 0], [0, 1, 0], [0, 0, 1]]:
@@ -221,26 +277,11 @@ def evaluate_detection(config, detection, mask, valid, located, geometry, eviden
         polygon = source_pixels(polygon * scale, np.linalg.inv(geometry["to_source"]))
         anchor = source_pixels(np.asarray([base if config.criterion == "base" else center]) * scale,
                                np.linalg.inv(geometry["to_source"]))[0]
-        support = np.asarray(located.get("support_pixels", []), dtype=float)
-        if len(support) < 3:
-            return {**unknown, "reason": "visual_region_local_support_missing"}
-        support = source_pixels(support, np.linalg.inv(geometry["to_source"]))
-        hull = cv2.convexHull(support.astype(np.float32))
         tested = [anchor] if config.criterion in {"base", "center"} else polygon
-        if any(cv2.pointPolygonTest(hull, tuple(map(float, point)), False) < 0 for point in tested):
-            return {**unknown, "reason": "visual_region_local_support_missing"}
-        original_tested = source_pixels(tested, np.asarray(geometry["to_source"]))
-        original_support = np.asarray(located["support_pixels"])
-        nearest = np.linalg.norm(original_tested[:, None] - original_support[None, :], axis=2).min(axis=1)
-        if np.any(nearest > .2 * min(geometry["source_size"])):
+        error = local_support_error(tested, located, geometry)
+        if error is None:
             return {**unknown, "reason": "visual_region_local_support_missing"}
         width, height = geometry["image_size"]
-        source_error = located["validation_p95_pixels"] * geometry["source_size"][0] / located["analysis_width"]
-        source_tested = source_pixels(tested, np.asarray(geometry["to_source"]))
-        displaced = np.concatenate([source_tested + offset for offset in
-                                    ([source_error, 0], [-source_error, 0], [0, source_error], [0, -source_error])])
-        mapped = source_pixels(displaced, np.linalg.inv(geometry["to_source"]))
-        error = max(1, int(np.ceil(np.linalg.norm(mapped - np.tile(tested, (4, 1)), axis=1).max())))
         # Conservative boundary band; empirical residuals are not a physical accuracy certificate.
         distance_inside = cv2.distanceTransform((mask > 0).astype(np.uint8), cv2.DIST_L2, 5)
         distance_outside = cv2.distanceTransform((mask == 0).astype(np.uint8), cv2.DIST_L2, 5)
@@ -268,3 +309,66 @@ def evaluate_detection(config, detection, mask, valid, located, geometry, eviden
                 "overlap_bounds": [lower, upper]}
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, cv2.error, np.linalg.LinAlgError):
         return unknown
+
+
+def evaluate_mapped_bases(masks, coverage, geometry, located, bases, previous, *,
+                          diagnostics=None, support_diagnostics=None):
+    """Project only the observed bases and their error margins into shared source masks."""
+    width, height = geometry["image_size"]
+    geometry_matrix(geometry, width, height)
+    if (coverage is None or any(mask.shape != coverage.shape for mask in masks)
+            or not geometry.get("capture_evidence")
+            or located.get("capture_evidence") != geometry["capture_evidence"]):
+        raise ValueError("visual_region_unavailable")
+    size = coverage.shape[1::-1]
+    scale = np.asarray(size) - 1
+    inverse = np.linalg.inv(geometry["to_source"])
+
+    def classify(pixel, key=None):
+        def unavailable(reason):
+            if diagnostics is not None and key is not None:
+                diagnostics[key] = reason
+            return None
+
+        support = {} if support_diagnostics is not None and key is not None else None
+        error = local_support_error([pixel], located, geometry, diagnostics=support)
+        if support is not None:
+            support_diagnostics[key] = support
+        if error is None:
+            return unavailable("local_support_missing")
+        if error > 32:
+            return unavailable("localization_error_excessive")
+        # Bound work and check the entire error band, including holes in coverage.
+        offsets = np.arange(-error, error + 1)
+        points = np.stack(np.meshgrid(offsets, offsets), axis=-1).reshape(-1, 2) + pixel
+        if not observed_pixels(points, geometry).all():
+            return unavailable("base_truncated")
+        mapped = frame_to_reference(points, located, geometry, size)
+        if not reference_mask_points(coverage, mapped).all():
+            return unavailable("coverage_missing")
+        membership = []
+        for mask in masks:
+            inside = reference_mask_points(mask, mapped)
+            membership.append(True if inside.all() else None if inside.any() else False)
+        normalized = mapped / scale
+        center = normalized[len(normalized) // 2]
+        result = {"membership": membership, "base": tuple(center), "error_pixels": error}
+        if "rotation_matrix" in located and "homography" not in located:
+            # The same error band used for area admission bounds the spherical
+            # separation from its center, including wrap at the panorama seam.
+            rays = _reference_rays(normalized)
+            cosine = rays @ rays[len(rays) // 2]
+            result["error_radians"] = float(np.arccos(np.clip(cosine.min(), -1, 1)))
+        return result
+
+    observations = {}
+    for key, point in bases.items():
+        pixel = source_pixels(np.asarray([point]) * (np.asarray(geometry["source_size"]) - 1), inverse)[0]
+        observations[key] = classify(pixel, key)
+    visible = set()
+    if previous:
+        pixels, valid = reference_to_frame(np.asarray(list(previous.values())) * scale, located, geometry, size)
+        for key, pixel, observed in zip(previous, pixels, valid):
+            if observed and classify(pixel) is not None:
+                visible.add(key)
+    return observations, visible

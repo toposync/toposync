@@ -61,7 +61,7 @@ def install_activity_routes(app: FastAPI) -> None:
         inspection = request.app.state.pipeline_inspection
         artifacts = private["private_evidence"]["artifacts"]
         media = request.app.state.notifications.activity_media
-        captures = await asyncio.to_thread(media.has_images, document["id"]) if media else False
+        captures = await asyncio.to_thread(media.has_images, document["id"], privacy_revision=document["privacy_revision"]) if media else False
         return {**document, "participants": {key: {**value,
             "identification": private["participants"].get(key, {"status": "unavailable"})}
             for key, value in document["participants"].items()}, "artifacts": artifacts,
@@ -134,10 +134,13 @@ def install_activity_routes(app: FastAPI) -> None:
                      after: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=120)):
         _, document = await visible(request, identifier)
         media = request.app.state.notifications.activity_media
-        page = await asyncio.to_thread(media.page, identifier, after=after, limit=limit) if media else {"images": [], "next_cursor": None}
+        page = await asyncio.to_thread(media.page, identifier, after=after, limit=limit,
+            privacy_revision=document["privacy_revision"]) if media else {"images": [], "next_cursor": None}
         if media:
             page["capture"] = {"state": await asyncio.to_thread(media.capture_state, document, page)}
-        await visible(request, identifier)
+        _, current = await visible(request, identifier)
+        if current["privacy_revision"] != document["privacy_revision"]:
+            raise HTTPException(409, "Occurrence changed; refresh the selection")
         response.headers["Cache-Control"] = "private, no-store"
         for item in page["images"]:
             item["image_href"] = f"images/{item['id']}" if item["available"] else None
@@ -145,11 +148,18 @@ def install_activity_routes(app: FastAPI) -> None:
 
     @router.get("/{identifier}/images/{image_id}")
     async def image(request: Request, identifier: str, image_id: str):
-        await visible(request, identifier)
-        media = request.app.state.notifications.activity_media
-        blob = await asyncio.to_thread(media.read, identifier, image_id) if media else None
-        await visible(request, identifier)
-        if blob is None:
+        _, document = await visible(request, identifier)
+        runtime = request.app.state.notifications
+        media = runtime.activity_media
+        if image_id == "best":
+            selected = await runtime.best_capture(identifier=identifier, read_filter=NotificationAccess(request))
+            if not selected:
+                raise HTTPException(404, "Image unavailable")
+            image_id = selected["id"]
+        blob = await asyncio.to_thread(media.read, identifier, image_id,
+            privacy_revision=document["privacy_revision"]) if media else None
+        _, current = await visible(request, identifier)
+        if blob is None or current["privacy_revision"] != document["privacy_revision"]:
             raise HTTPException(404, "Image unavailable")
         return Response(blob, media_type="image/webp", headers={"Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff"})

@@ -1,6 +1,10 @@
 import { parseHttpError, requestForm, requestJson, requestVoid, fetchToposync } from "@toposync/plugin-api";
 
 import type {
+  AttentionRoute,
+  AttentionRouteCatalog,
+  AttentionRouteDraft,
+  AttentionRouteZoomReference,
   CameraCalibratedView,
   CameraContextsResponse,
   CameraPipelinePresetRequest,
@@ -464,14 +468,47 @@ export async function fetchCameraPanoramaJob(cameraId: string, jobId: string, si
   return requestPanorama(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/${encodeURIComponent(jobId)}`, { signal });
 }
 
+function attentionRoutesPath(cameraId: string, jobId: string): string {
+  return `/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/${encodeURIComponent(jobId)}/attention-routes`;
+}
+
+export function fetchAttentionRoutes(cameraId: string, jobId: string, signal?: AbortSignal): Promise<AttentionRouteCatalog> {
+  return requestPanorama(attentionRoutesPath(cameraId, jobId), { signal }, 20_000);
+}
+
+function postAttentionRoute<T>(cameraId: string, jobId: string, action: string, body: object): Promise<T> {
+  return requestPanorama(`${attentionRoutesPath(cameraId, jobId)}/${action}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }, 120_000);
+}
+
+export function testAttentionRoute(cameraId: string, jobId: string, body: AttentionRouteDraft & {
+  revision: number; idempotency_key: string; manual_check_confirmed: true;
+  zoom_reference?: AttentionRouteZoomReference;
+}): Promise<AttentionRoute> {
+  return postAttentionRoute(cameraId, jobId, "trials", body);
+}
+
+export function stopAttentionRouteTrial(cameraId: string, jobId: string, revision: number, key: string): Promise<{ ok: true }> {
+  return postAttentionRoute(cameraId, jobId, `trials/${encodeURIComponent(key)}/stop`, { revision });
+}
+
+export function approveAttentionRoute(cameraId: string, jobId: string, route: AttentionRoute, zoomGainConfirmed: boolean): Promise<AttentionRoute> {
+  return postAttentionRoute(cameraId, jobId, `${encodeURIComponent(route.id)}/approve`, {
+    revision: route.revision, coverage_confirmed: true,
+    ...(route.zoom_source_id && zoomGainConfirmed ? { zoom_gain_confirmed: true } : {}),
+  });
+}
+
 export async function createCameraPanorama(cameraId: string, body: { element_id: string; source_id: string; reuse_draft?: boolean; review_job_id?: string; review_revision?: number } & ({ profile: import("../types").CameraPanoramaProfile; scan: import("../types").CameraPanoramaScan } | { source_artifact_id: string; source_artifact_revision: number })): Promise<import("../types").CameraPanoramaJob> {
   return requestPanorama(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
 }
 
-export async function updateCameraPanorama(cameraId: string, jobId: string, action: "capture" | "cancel" | "points" | "preview" | "check" | "check-result" | "activate" | "return-framing", body: { revision: number; points?: import("../types").CameraPanoramaPoint[]; point_id?: string; check_id?: string; result?: "correct" | "offset" | "unverifiable"; observed_image?: { x: number; y: number } }): Promise<import("../types").CameraPanoramaJob> {
-  return requestPanorama(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/${encodeURIComponent(jobId)}/${action}`, {
+export async function updateCameraPanorama(cameraId: string, jobId: string, action: "capture" | "cancel" | "points" | "preview" | "check" | "check-result" | "activate" | "return-framing" | "verify-return", body: { revision: number; points?: import("../types").CameraPanoramaPoint[]; point_id?: string; check_id?: string; result?: "correct" | "offset" | "unverifiable"; observed_image?: { x: number; y: number } }): Promise<import("../types").CameraPanoramaJob> {
+  const endpoint = action === "verify-return" ? "return-framing?verify_only=true" : action;
+  return requestPanorama(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/${encodeURIComponent(jobId)}/${endpoint}`, {
     method: action === "points" ? "PUT" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
 }

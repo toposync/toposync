@@ -14,6 +14,11 @@ async function editor(options = {}) {
   const context = await browser.newContext();
   await context.route("**/*", (route) => route.abort());
   const page = await context.newPage();
+  if (options.focus) {
+    await page.clock.install();
+    await page.setViewportSize({ width: 375, height: 740 });
+    page.setDefaultTimeout(3500);
+  }
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setContent('<div id="root"></div>');
@@ -29,7 +34,7 @@ async function editor(options = {}) {
     await page.addScriptTag({ path: path.join(path.dirname(require.resolve(name)), `umd/${name}.development.js`) });
   }
   const modules = {};
-  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop", "CameraNavigationPointsPanel", "navigationPoints", "sourcePanoramaTranslations"]) {
+  for (const name of ["PanoramaCropEditor", "PanoramaPointList", "panoramaEditor", "panoramaCrop", "CameraNavigationPointsPanel", "navigationPoints", "sourcePanoramaTranslations", "usePanoramaEventFocus"]) {
     const extension = (name.startsWith("Panorama") || name === "CameraNavigationPointsPanel") ? "tsx" : "ts";
     modules[`./${name}`] = typescript.transpileModule(fs.readFileSync(path.join(__dirname, `../src/settings/${name}.${extension}`), "utf8"), {
       compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
@@ -37,6 +42,15 @@ async function editor(options = {}) {
   }
   await page.evaluate(({ modules, options }) => {
     const cache = { react: React, "react-dom": ReactDOM, "@toposync/plugin-api": { resolveToposyncUrl: (url) => url } };
+    if (options.focus) {
+      window.requests = [];
+      window.focusReply = { devices: [options.focus] };
+      cache["@toposync/plugin-api"].requestJson = async (url, init) => {
+        window.requests.push([init.method || "GET", "/ingress" + url]);
+        if (window.focusReply.denied) throw Object.assign(new Error("Access denied"), { status: 403 });
+        return { generated_at: Date.now() / 1000, ...structuredClone(window.focusReply) };
+      };
+    }
     const load = (name) => {
       if (cache[name]) return cache[name];
       if (!modules[name]) throw new Error(`Unexpected editor dependency: ${name}`);
@@ -45,14 +59,17 @@ async function editor(options = {}) {
       return cache[name] = module.exports;
     };
     const Editor = options.panel ? load("./CameraNavigationPointsPanel").CameraNavigationPointsPanel : load("./PanoramaCropEditor")[options.preview ? "PanoramaImage" : "PanoramaCropEditor"];
-    const ui = { NavigableViewport: ({ children, className }) => React.createElement("div", { className, style: { width: 800, height: 400 } }, children) };
+    const ui = { NavigableViewport: ({ children, className }) => React.createElement("div", { className, style: options.focus
+      ? { width: "100%", height: 180 } : { width: 800, height: 400 } }, children) };
     window.calls = { save: [], apply: [], prepare: [], stop: 0, close: 0 };
     if (options.deletion) calls.delete = [];
     const root = ReactDOM.createRoot(document.getElementById("root"));
     const points = options.points ?? [{ id: "a".repeat(32), name: "Existing", u: .2, v: .2, persistence: "preset", status: "ready", origin: "camera_existing" }];
     let props = {
       ui,
+      showEventFocus: Boolean(options.focus),
       artifact: {
+        camera_id: "front", source_id: "wide", geometry_digest: "c".repeat(64), stale: false,
         id: "b".repeat(32), revision: 1, crop_revision: 1, projection: "equirectangular", width: 800, height: 400, crop: null,
         image_url: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="gray"/></svg>')}`,
       },
@@ -94,6 +111,7 @@ async function editor(options = {}) {
         diagnostic: (code) => code, onRefresh: () => { calls.refresh += 1; }, onRecognize: () => { calls.recognize += 1; } };
     }
     window.updateEditor = (next) => { props = { ...props, ...next }; root.render(React.createElement(Editor, props)); };
+    window.updateArtifact = (next) => updateEditor({ artifact: { ...props.artifact, ...next } });
     updateEditor({});
   }, { modules, options });
   await page.locator(options.panel ? '[data-testid="panorama-point-catalog"]' : options.preview ? ".sourcePanoramaPreviewViewport" : '[data-testid="panorama-crop-editor"]').waitFor();
@@ -334,6 +352,72 @@ test("fourteen new presets remain preparable after ten points have already been 
   } finally { await close(); }
 });
 
+
+const focus = {
+  active_event_key: "event:A", state: "FOCUSED", paused: false,
+  event_focus: {
+    event_key: "event:A", event_id: "A", subject_id: "person-2", stale: false,
+    camera_id: "front", source_id: "wide", source_artifact_id: "b".repeat(32),
+    source_artifact_revision: 1, geometry_digest: "c".repeat(64), last_confirmed_at: 1700000000,
+    panorama_point: { x: 1, y: 0 },
+  },
+};
+
+test("event focus crosses the seam passively and stays tied to the active event and revision", async () => {
+  const { page, close } = await editor({ preview: true, language: "pt-BR", focus, points: [],
+    crop: { u_start: .9, u_width: .2, v_start: 0, v_height: 1 } });
+  try {
+    const marker = page.locator(".sourcePanoramaEventFocus");
+    const caption = page.locator(".sourcePanoramaEventCaption");
+    await marker.waitFor();
+    assert.deepEqual(await marker.evaluate(el => [el.style.left, el.style.top, getComputedStyle(el).pointerEvents]),
+      ["50%", "0%", "none"]);
+    assert.match(await caption.innerText(), /Foco por evento · A · person-2/);
+    await page.evaluate(() => {
+      const session = window.focusReply.devices[0];
+      session.event_focus.stale = true;
+      session.candidate_event_key = "event:B";
+      session.event_focus.event_id = "A".repeat(120);
+    });
+    await page.clock.fastForward(2600);
+    await page.getByText("Última posição confirmada").waitFor();
+    assert.equal(await marker.getAttribute("data-stale"), "true");
+    assert.equal(await caption.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await page.evaluate(() => updateArtifact({ revision: 2 }));
+    await marker.waitFor({ state: "detached" });
+    assert.equal(await caption.count(), 0);
+    assert.deepEqual(await page.evaluate(() => [...new Set(requests.map(value => value.join(" ")))]),
+      ["GET /ingress/api/ptz-attention/status"]);
+  } finally { await close(); }
+});
+
+test("a mismatched or inaccessible observation never leaves a marker or subject on the panorama", async () => {
+  const { page, close } = await editor({ preview: true, focus, points: [] });
+  try {
+    const marker = page.locator(".sourcePanoramaEventFocus");
+    await marker.waitFor();
+    for (const change of [{ event_key: "event:B" }, { geometry_digest: "d".repeat(64) },
+      { source_id: "tele" }, { camera_id: "other" }, { source_artifact_id: "a".repeat(32) },
+      { panorama_point: { x: 1.1, y: .2 } }]) {
+      await page.evaluate(({ focus, change }) => {
+        window.focusReply.devices = [{ ...focus, event_focus: { ...focus.event_focus, ...change } }];
+      }, { focus, change });
+      await page.clock.fastForward(2600);
+      await marker.waitFor({ state: "detached" });
+      assert.equal(await page.getByText(/person-2/).count(), 0);
+      await page.evaluate(focus => { window.focusReply.devices = [focus]; }, focus);
+      await page.clock.fastForward(2600);
+      await marker.waitFor();
+    }
+    await page.evaluate(() => { window.focusReply.denied = true; });
+    await page.clock.fastForward(2600);
+    await marker.waitFor({ state: "detached" });
+    const count = await page.evaluate(() => requests.length);
+    await page.clock.fastForward(8000);
+    assert.equal(await page.evaluate(() => requests.length), count);
+    assert.equal(await page.getByText(/person-2/).count(), 0);
+  } finally { await close(); }
+});
 
 test("main panorama shows centered points across its seam and selection never moves the camera", async () => {
   const { page, close } = await editor({ preview: true, crop: { u_start: .9, u_width: .2, v_start: .2, v_height: .4 }, points: [

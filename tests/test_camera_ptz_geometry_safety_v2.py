@@ -606,8 +606,8 @@ def test_camera_source_bootstraps_ptz_guard_and_leaves_non_ptz_unchanged(monkeyp
         asyncio.run(scenario())
     )
     assert [bool(call.get("refresh_physical")) for call in calls] == [
-        False,
         True,
+        False,
         False,
         False,
         False,
@@ -691,6 +691,67 @@ def test_camera_source_ptz_guard_requires_explicit_capability(
     assert ptz_device_id == ("front" if expected else "")
 
 
+async def _read_geometry(runtime):
+    refreshed = await runtime._refresh_ptz_geometry()  # noqa: SLF001
+    return await runtime._ptz_geometry_snapshot(refreshed)  # noqa: SLF001
+
+
+@pytest.mark.parametrize("case", ["stable", "moved", "expired", "failed", "changed_device"])
+def test_camera_source_samples_after_slow_read_and_rechecks_control_before_delivery(case):
+    async def scenario():
+        _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.clear()
+        services = ServiceRegistry()
+        order = []
+        sequence = 1
+
+        async def snapshot(**kwargs):
+            nonlocal sequence
+            current = dict(ptz_device_id="front", geometry_safe=True, motion_epoch=4, motion_state="stable")
+            if kwargs["refresh_physical"]:
+                order.append("refresh")
+                # The decoder publishes while GetStatus is still in flight.
+                await asyncio.sleep(0)
+                sequence += 1
+            else:
+                order.append("check")
+                if case == "moved":
+                    current["motion_epoch"] += 1
+                if case == "expired":
+                    current.update(geometry_safe=False, motion_state="unknown")
+                if case == "failed":
+                    raise RuntimeError("controller unavailable")
+                if case == "changed_device":
+                    current["ptz_device_id"] = "other"
+            return current
+
+        async def latest(lease_id, *, min_frame_ts):
+            order.append("frame")
+            return SimpleNamespace(
+                fresh=True, released=False, frame_ts=float(sequence), height=8, width=8, metrics={},
+                frame=np.full((8, 8, 3), sequence, dtype=np.uint8),
+                capture_evidence={"capture_instance": "decoder", "generation": 1, "sequence": sequence},
+            )
+
+        services.register("cameras.control.snapshot", snapshot)
+        runtime = CameraSourceRuntime(
+            {"camera_id": "front", "source_id": "wide_main"},
+            PipelineRuntimeDependencies(config_store=_SettingsStore(control_type="onvif", source_has_ptz=True),
+                                        services=services),
+        )
+        runtime._grabber = object()
+        runtime._capture_service = SimpleNamespace(get_latest=latest)
+        context = SimpleNamespace(inputs={}, pipeline_name="fresh", node_id="source")
+        packet = await runtime.produce(context)
+        assert order == ["refresh", "frame", "check"]
+        assert packet.payload["capture_evidence"]["sequence"] == packet.payload["frame_ts"] == 2
+        assert np.all(packet.artifacts[MAIN_ARTIFACT_NAME].data == 2)
+        assert packet.metadata["ptz_geometry_safe"] is (case == "stable")
+        if case == "moved":
+            assert packet.metadata["ptz_motion_epoch"] == 5
+
+    asyncio.run(scenario())
+
+
 def test_camera_source_periodically_revalidates_safe_physical_state_and_settings() -> None:
     async def scenario() -> tuple[list[dict[str, Any]], int, list[dict[str, Any] | None]]:
         _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.clear()
@@ -720,17 +781,17 @@ def test_camera_source_periodically_revalidates_safe_physical_state_and_settings
         runtime._ptz_settings_refresh_interval_s = 0.0  # noqa: SLF001
         runtime._ptz_physical_refresh_interval_s = 0.0  # noqa: SLF001
 
-        snapshots = [await runtime._ptz_geometry_snapshot() for _index in range(2)]  # noqa: SLF001
+        snapshots = [await _read_geometry(runtime) for _index in range(2)]  # noqa: SLF001
         settings.ptz_capable = False
-        snapshots.append(await runtime._ptz_geometry_snapshot())  # noqa: SLF001
+        snapshots.append(await _read_geometry(runtime))  # noqa: SLF001
         return calls, settings.calls, snapshots
 
     calls, settings_calls, snapshots = asyncio.run(scenario())
     assert [bool(call.get("refresh_physical")) for call in calls] == [
-        False,
         True,
         False,
         True,
+        False,
     ]
     assert settings_calls == 3
     assert all(snapshot and snapshot["geometry_safe"] is True for snapshot in snapshots[:2])
@@ -765,15 +826,15 @@ def test_camera_source_physical_refresh_failure_fails_closed_and_retries() -> No
         )
         runtime._ptz_settings_refresh_interval_s = 60.0  # noqa: SLF001
         runtime._ptz_physical_refresh_interval_s = 60.0  # noqa: SLF001
-        snapshots = [await runtime._ptz_geometry_snapshot() for _index in range(2)]  # noqa: SLF001
+        snapshots = [await _read_geometry(runtime) for _index in range(2)]  # noqa: SLF001
         return calls, snapshots
 
     calls, snapshots = asyncio.run(scenario())
     assert [bool(call.get("refresh_physical")) for call in calls] == [
-        False,
         True,
         False,
         True,
+        False,
     ]
     assert all(snapshot and snapshot["geometry_safe"] is False for snapshot in snapshots)
     assert all(snapshot and snapshot["motion_epoch"] == 0 for snapshot in snapshots)
@@ -809,8 +870,92 @@ def test_camera_source_throttles_physical_refresh_per_shared_device() -> None:
         ]
         for runtime in runtimes:
             runtime._ptz_physical_refresh_interval_s = 60.0  # noqa: SLF001
-            assert await runtime._ptz_geometry_snapshot()  # noqa: SLF001
+            assert await _read_geometry(runtime)  # noqa: SLF001
         return calls
 
     calls = asyncio.run(scenario())
-    assert [bool(call.get("refresh_physical")) for call in calls] == [False, True, False]
+    assert [bool(call.get("refresh_physical")) for call in calls] == [True, False, False]
+
+
+@pytest.mark.parametrize("interval, early", [(.25, True), (.1, True), (1., False)])
+def test_ptz_read_overlaps_frame_wait_without_emitting_or_retrying_on_every_idle_poll(monkeypatch, interval, early):
+    from toposync_ext_cameras.pipelines import operators
+
+    clock = [10.]
+    monkeypatch.setattr(operators, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def scenario():
+        calls = []
+        services = ServiceRegistry()
+
+        async def snapshot(**kwargs):
+            assert kwargs["refresh_physical"]
+            calls.append(clock[0])
+            if len(calls) == 2:
+                raise RuntimeError("unavailable")
+            clock[0] += .55
+            return {"motion_epoch": 1, "geometry_safe": True}
+
+        services.register("cameras.control.snapshot", snapshot)
+        runtime = CameraSourceRuntime(
+            {"camera_id": "front", "source_id": "wide_main"},
+            PipelineRuntimeDependencies(config_store=_SettingsStore(control_type="onvif", source_has_ptz=True),
+                                        services=services),
+        )
+        _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.clear()
+        runtime._grabber = object()
+        runtime._frame_interval_seconds = interval
+        runtime._next_frame_monotonic = 10.9
+        assert await runtime._refresh_ptz_geometry()
+        context = SimpleNamespace(inputs={})
+        for t in (10.79, 10.81, 10.83, 10.85):
+            clock[0] = t
+            assert await runtime.produce(context) is None
+        assert calls == ([10., 10.81] if early else [10.])
+        assert runtime._next_frame_monotonic == 10.9
+        clock[0] = 10.91
+        assert await runtime._refresh_ptz_geometry()
+        assert calls[-1] == 10.91
+
+    asyncio.run(scenario())
+
+
+def test_shared_status_read_is_not_queued_twice_or_stranded_by_cancellation(monkeypatch):
+    from toposync_ext_cameras.pipelines import operators
+
+    clock = [10.]
+    monkeypatch.setattr(operators, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def scenario():
+        entered = asyncio.Event()
+        services = ServiceRegistry()
+        calls = []
+
+        async def snapshot(**kwargs):
+            calls.append(clock[0])
+            if len(calls) == 1:
+                entered.set()
+                await asyncio.Event().wait()
+            return {"motion_epoch": 1, "geometry_safe": True}
+
+        services.register("cameras.control.snapshot", snapshot)
+        dependencies = PipelineRuntimeDependencies(
+            config_store=_SettingsStore(control_type="onvif", source_has_ptz=True), services=services,
+        )
+        _PTZ_PHYSICAL_REFRESH_AFTER_BY_DEVICE.clear()
+        wide, zoom = (CameraSourceRuntime({"camera_id": "front", "source_id": lens}, dependencies)
+                      for lens in ("wide_main", "zoom_main"))
+        pending = asyncio.create_task(wide._refresh_ptz_geometry())
+        await asyncio.wait_for(entered.wait(), 1.)
+        clock[0] = 10.6
+        assert await zoom._refresh_ptz_geometry() is None
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        clock[0] = 10.84
+        assert await zoom._refresh_ptz_geometry() is None
+        clock[0] = 10.86
+        assert await zoom._refresh_ptz_geometry()
+        assert calls == [10., 10.86]
+
+    asyncio.run(scenario())

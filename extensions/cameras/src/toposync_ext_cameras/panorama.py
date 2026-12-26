@@ -18,7 +18,7 @@ import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 from urllib.parse import quote
 
 import cv2
@@ -46,11 +46,20 @@ from .panorama_navigation import FINE_CONTINUOUS_SPEEDS, MAXIMUM_LIVE_CENTER_ERR
 from .panorama_checkpoint import write_checkpoint, writer_for
 from .panorama_reference import PanoramaReferenceCoordinator
 from .panorama_storage import storage_capacity
-from .settings import camera_source_has_ptz, get_camera_device, get_camera_source, iter_camera_sources
+from .settings import (
+    camera_source_has_ptz,
+    camera_zoom_sources,
+    get_camera_device,
+    get_camera_source,
+    iter_camera_sources,
+)
 from .source_panorama import (
     SourcePanoramaService, _identity as source_panorama_identity,
     _geometry_identity as source_panorama_geometry_identity, _artifact_identity_matches,
 )
+
+if TYPE_CHECKING:
+    from .panorama_routes import RouteRun
 
 _PREFIX = "/api/cameras/cameras/{camera_id}/panorama"
 _MAX_STORAGE = 512 * 1024 * 1024
@@ -58,7 +67,7 @@ _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_CAPTURES = 48
 _MAX_DECODED_PIXELS = 64_000_000
 _IDENTIFIER = re.compile(r"^[a-f0-9]{32}$")
-_IMAGE_NAME = re.compile(r"^(?:capture-\d{3}|check-[a-f0-9]{32}|panorama|coverage)\.(?:jpg|png)$")
+_IMAGE_NAME = re.compile(r"^(?:capture-\d{3}|(?:check|route)-[a-f0-9]{32}|panorama|coverage)\.(?:jpg|png)$")
 
 
 class _Input(BaseModel):
@@ -238,6 +247,23 @@ def _error(code: str, message: str, status: int = 409) -> HTTPException:
     )
 
 
+def _pending_return(job: dict) -> bool:
+    checkpoint = job.get("_navigation_checkpoint") or {}
+    return bool(checkpoint.get("return") or checkpoint.get("pending_returns")
+                or checkpoint.get("visual_original_ray") or checkpoint.get("route_id"))
+
+
+def _can_return(job: dict) -> bool:
+    return _pending_return(job) and bool(job["_navigation_checkpoint"].get("initial_path"))
+
+
+def _recovery_options(job: dict) -> dict:
+    options = {"can_return": _can_return(job)}
+    if (job.get("_navigation_checkpoint") or {}).get("route_return_reserved"):
+        options["verify_only"] = True
+    return options
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -384,7 +410,7 @@ class PanoramaService:
                 )
                 self._save(job)
             if job.get("navigation", {}).get("phase") not in (None, "complete", "failed", "interrupted"):
-                job["navigation"].update(phase="interrupted", physical_state="unknown")
+                job["navigation"].update(phase="interrupted", physical_state="unknown", **_recovery_options(job))
                 job["stop_confirmed"] = False
                 self._save(job)
             self.jobs[job["id"]] = job
@@ -420,8 +446,11 @@ class PanoramaService:
                 if value.get("command_id") == command_id:
                     operation[key] = value
             # The eight-item UI history is not the audit trail; command ids are not paths.
-            filename = hashlib.sha256(command_id.encode()).hexdigest() + ".json"
-            self._atomic(self.root / job["id"] / "attention" / filename, operation)
+            self._atomic(self.attention_operation_path(job, command_id), operation)
+
+    def attention_operation_path(self, job: dict, command_id: str) -> Path:
+        filename = hashlib.sha256(command_id.encode()).hexdigest() + ".json"
+        return self.root / job["id"] / "attention" / filename
 
     async def _public(
         self, job: dict[str, Any], *, pointer: dict[str, Any] | None = None
@@ -622,6 +651,25 @@ class PanoramaService:
         if camera is None:
             raise _error("unknown_camera", "The camera is no longer available", 404)
         return matches[0][0], matches[0][1], camera
+
+    async def zoom_sources(self, camera_id: str, source_id: str) -> list[dict[str, Any]]:
+        """Resolve the current optical binding privately, including changes since catalog."""
+        settings = (await self.store.get_settings()).extensions.get("com.toposync.cameras", {})
+        camera = get_camera_device(settings, camera_id=camera_id)
+        if not camera or not camera.get("enabled", True) or not get_camera_source(
+            camera, source_id=source_id, enabled_only=True
+        ):
+            return []
+        return [
+            {
+                "id": item["id"],
+                "name": item.get("name", item["id"]),
+                "_identity": source_panorama_identity(camera, item),
+                **{key: item["video"][key] for key in ("width", "height", "fps")
+                   if item.get("video", {}).get(key) is not None},
+            }
+            for item in camera_zoom_sources(camera, source_id=source_id)
+        ]
 
     def _source_digest(self, camera: dict[str, Any], source: dict[str, Any]) -> str:
         return _digest(
@@ -1454,6 +1502,14 @@ class PanoramaService:
     ) -> dict[str, Any]:
         self._authorize(request, camera_id, write=True, control=True)
         job = self._job(camera_id, job_id, body.revision)
+        await self.stop_navigation(job)
+        if job["state"] in {"capturing", "processing", "draft"}:
+            job.update(state="cancelled", error=None)
+        self._save(job)
+        return await self._public(job)
+
+    async def stop_navigation(self, job: dict) -> None:
+        job_id = job["id"]
         navigator = self._navigation_scanners.get(job_id)
         self.cancelled.add(job_id)
         await self._finish(job)
@@ -1465,10 +1521,6 @@ class PanoramaService:
                         await asyncio.sleep(.05)
             except TimeoutError:
                 raise _error("navigation_stop_pending", "Navigation cancellation has not finished") from None
-        if job["state"] in {"capturing", "processing", "draft"}:
-            job.update(state="cancelled", error=None)
-        self._save(job)
-        return await self._public(job)
 
     async def points(
         self, request: Request, camera_id: str, job_id: str, body: Points, *, preview: bool = False
@@ -1646,6 +1698,7 @@ class PanoramaService:
         *, borrowed_control: dict | None = None, maximum_error_pixels: float = 12,
         attention_command_id: str | None = None,
         qualification_home: dict[str, Any] | None = None,
+        route_trial: RouteRun | None = None,
         maximum_commands: int | None = None,
         command_reservation: Callable[[], dict | None] | None = None,
         velocity_probe: dict[str, Any] | None = None,
@@ -1659,15 +1712,31 @@ class PanoramaService:
     ) -> tuple[str, dict[str, Any]]:
         from .panorama_scan import _Scan, _Stopped, _write_image, _return_match, _return_confirmed
         from .panorama_capture import PanoramaCaptureError, PresetOpticsRejected
-        from .panorama_navigation import VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current
+        from .panorama_navigation import (
+            VisualNavigator, MAXIMUM_NAVIGATION_PULSE_SECONDS, _arrival_stop_is_current,
+            acquire_navigation_control, observe_stopped_reference,
+        )
         from .panorama_target_motion import TargetMotion
 
         if verify_return_only and target is not None:
             raise PanoramaCaptureError("invalid_target")
         if self.camera_factory is None:
             raise _error("visual_control_unavailable", "Visual camera control is unavailable")
+        pending = job.get("_navigation_checkpoint") or {}
+        recovering_route = bool(pending.get("route_id"))
+        if recovering_route:
+            from .panorama_routes import RouteRun
+
+            if (target is not None or route_trial is not None or borrowed_control is not None
+                    or qualification_home is not None or not _can_return(job)
+                    or (not verify_return_only and (pending.get("route_return_reserved") or not job.get("stop_confirmed")))):
+                raise _error("return_cleanup_required", "Verify the original camera view before moving")
+            route_trial = await RouteRun.for_recovery(self, request, job, pending["route_id"])
+            maximum_commands = 1
         directory = self.root / job["id"] / "navigation"
-        checkpoint = {} if borrowed_control is not None or qualification_home is not None else dict(job.get("_navigation_checkpoint") or {})
+        new_operation = borrowed_control is not None or qualification_home is not None or (
+            route_trial is not None and not recovering_route)
+        checkpoint = {} if new_operation else dict(job.get("_navigation_checkpoint") or {})
         checkpoint["active_seconds"] = 0.0
         checkpoint.pop("navigation_commands", None)
         preparation = {"started_at": time.time()}
@@ -1683,13 +1752,14 @@ class PanoramaService:
                                      **({"borrowed_control": borrowed_control} if borrowed_control is not None else {}))
 
         async def progress(event: dict[str, Any]) -> None:
-            if event.get("checkpoint") and borrowed_control is None:
+            if event.get("checkpoint") and (borrowed_control is None or route_trial is not None):
                 job["_navigation_checkpoint"] = event["checkpoint"]
-            job["navigation"] = {"phase": event.get("phase"), "physical_state": event.get("physical_state", "unknown")}
+            job["navigation"] = {"phase": event.get("phase"), "physical_state": event.get("physical_state", "unknown"),
+                                 **_recovery_options(job)}
             await self._save_progress(job)
 
         def cancelled() -> bool:
-            if job["id"] in self.cancelled:
+            if job["id"] in self.cancelled or (route_trial is not None and route_trial.cancelled):
                 return True
             if target_guard is not None:
                 target_guard()
@@ -1703,16 +1773,13 @@ class PanoramaService:
 
         scanner.return_comparator = compare_return
 
-        # Three qualification stages, its final image and one recovery image.
-        # Optional replays cannot spend the capacity reserved for this evidence.
-        scanner.replay_storage_guard = lambda: storage_capacity(
-            self.root, _MAX_STORAGE, reserved_bytes=5 * _MAX_IMAGE_BYTES)
+        scanner.replay_storage_guard = lambda: self.replay_capacity(self.root)
         await self._reserve(job["camera_id"], job["id"])
         prepared("reserved")
         self._navigation_scanners[job["id"]] = scanner
         metadata_binding = {key: job.get(key) for key in
             ("id", "revision", "source_id", "_source_digest", "_composition_digest", "source_panorama")}
-        metadata = getattr(self, "_attention_metadata", {}).pop(job["camera_id"], None)
+        metadata = self.take_navigation_metadata(job["camera_id"], metadata_binding)
         discovery_reused = False
         image_url, evidence = "", {}
         failure_code = None
@@ -1734,39 +1801,28 @@ class PanoramaService:
         job["stop_confirmed"] = False
         try:
             discovery_reused = bool(borrowed_control is not None and metadata
-                and metadata["binding"] == metadata_binding
                 and callable(getattr(camera, "reuse_discovery_from", None))
-                and camera.reuse_discovery_from(metadata["camera"]))
+                and camera.reuse_discovery_from(metadata))
             # Protocol metadata crosses leases; acquire still verifies the new owner's fence and current optics.
             if discovery_reused and callable(getattr(camera, "acquire_with_capabilities", None)):
-                scanner.capabilities = await camera.acquire_with_capabilities()
+                await acquire_navigation_control(scanner, camera, with_capabilities=True)
                 prepared("discovered_and_acquired")
             else:
                 scanner.capabilities = (await camera.refresh_discovery_observations()
                     if discovery_reused else await camera.discover())
                 prepared("discovered")
-                await camera.acquire()
+                await acquire_navigation_control(scanner, camera)
             prepared("acquired")
-            scanner.acquired = True
             if not await scanner._stop():
                 raise PanoramaCaptureError("stop_unconfirmed")
             prepared("stopped")
-            if borrowed_control is not None and scanner.capabilities.get("velocity_supported"):
+            if route_trial is None and borrowed_control is not None and scanner.capabilities.get("velocity_supported"):
                 # Reuse live-panorama protocol preparation while observing the stopped view.
                 continuous_preparation = asyncio.create_task(camera.prepare_continuous_move())
-            # Both observations follow the confirmed Stop and precede any movement.
-            position_read = asyncio.create_task(camera.position())
-            try:
-                scanner.last_frame = await scanner._reference_window(
-                    **({"observation_guard": observe_target} if target_motion is not None else {}))
-                prepared("reference")
-                scanner.last_pose = await position_read
-                prepared("position")
-            finally:
-                if not position_read.done():
-                    position_read.cancel()
-                await asyncio.gather(position_read, return_exceptions=True)
-            scanner.physical_state = "stopped"
+            await observe_stopped_reference(
+                scanner, read_position=camera.position, prepared=prepared,
+                observation_guard=observe_target if target_motion is not None else None,
+            )
             navigation_binding = _digest({
                 "camera_id": job["camera_id"], "source_id": job["source_id"],
                 "job_id": job["id"], "revision": job["revision"],
@@ -1796,7 +1852,16 @@ class PanoramaService:
                     selected.probe_starts = copy.deepcopy(starts["samples"][:4])
                 return selected
 
-            if target is None:
+            if route_trial is not None:
+                localizer = await self.reference_localizer(job["camera_id"], job["source_id"], job["source_panorama"])
+                navigator = make_navigator(localizer)
+                # The adapter may still be resolving device metadata when Stop arrives.
+                camera.dispatch_guard = navigator.dispatch_guard = scanner._check
+                if recovering_route:
+                    await route_trial.recover(navigator, navigation_binding, verify_only=verify_return_only)
+                else:
+                    await route_trial.run(navigator, navigation_binding)
+            elif target is None:
                 response_binding = navigation_binding
                 if verify_return_only:
                     if not scanner.checkpoint.get("initial_path"):
@@ -1902,13 +1967,9 @@ class PanoramaService:
                             **({"velocity_probe": velocity_probe} if label == "return" and probe_during_return else {}))
                         if label == "return" and probe_during_return:
                             velocity_evidence = observed.pop("velocity_probe")
-                        stage_filename = f"check-{uuid.uuid4().hex}.jpg"
-                        okay, encoded = await asyncio.to_thread(cv2.imencode, ".jpg", scanner.last_frame["image"])
-                        if not okay:
-                            raise PanoramaCaptureError("capture_write_failed")
-                        self._image_write(job, stage_filename, encoded.tobytes())
+                        stage_url = await self.save_check_image(job, scanner.last_frame)
                         stages.append({"stage": label, "target": destination, "evidence": observed,
-                                       "image_url": self._image_url(job, stage_filename),
+                                       "image_url": stage_url,
                                        "elapsed_seconds": time.monotonic() - started})
                         job["_attention_trial"] = {"status": "running", "stages": stages}
                         if velocity_evidence is not None:
@@ -2061,8 +2122,13 @@ class PanoramaService:
                     else:
                         await scanner._confirm_stop()
                     job["stop_confirmed"] = scanner.physical_state == "stopped" and control_stopped
+                    if route_trial is not None and job["stop_confirmed"] and not failure_code:
+                        # Stop observes a new frame. Only that frame can certify the final guard.
+                        evidence = await route_trial.finish(navigator, recovering=recovering_route)
+                        restored = True
                     scanner.checkpoint["final_stop_reused"] = arrival_reused
-                    if borrowed_control is not None and job["stop_confirmed"] and not failure_code and not arrival_reused:
+                    if (route_trial is None and borrowed_control is not None and job["stop_confirmed"]
+                            and not failure_code and not arrival_reused):
                         # Cleanup observes newer video; arrival must refer to that
                         # stopped frame, not to the frame preceding Stop.
                         try:
@@ -2094,7 +2160,7 @@ class PanoramaService:
                             failure_code = error.detail.get("code", "capture_failed") if isinstance(error.detail, dict) else "capture_failed"
                 # Attention saves the same endpoint as JPEG below; encoding a
                 # second full-resolution PNG here can expire its arrival proof.
-                if scanner.last_frame is not None and borrowed_control is None:
+                if scanner.last_frame is not None and borrowed_control is None and route_trial is None:
                     try:
                         await asyncio.to_thread(_write_image, directory / "last-observed-frame.png", scanner.last_frame["image"])
                         scanner.checkpoint["last_observed_frame"] = {
@@ -2103,7 +2169,7 @@ class PanoramaService:
                         }
                     except Exception:
                         scanner.checkpoint["last_observed_frame"] = {"unavailable": True}
-                if borrowed_control is None:
+                if borrowed_control is None or route_trial is not None:
                     job["_navigation_checkpoint"] = scanner.checkpoint
                 if response_binding is not None:
                     # Losing the target does not invalidate a measured motor response after confirmed Stop.
@@ -2144,6 +2210,11 @@ class PanoramaService:
                                       if isinstance(item, dict) and item.get("axis") in ("pan", "tilt")
                                       and item.get("direction") in (-1, 1)}
                             job["_attention_probe_starts"] = {"binding": response_binding, "samples": list(merged.values())[-4:]}
+            except _Stopped:
+                failure_code = "capture_cancelled"
+                if route_trial is None:
+                    raise
+                raise _error(failure_code, "Navigation was stopped") from None
             except asyncio.CancelledError:
                 failure_code = "capture_cancelled"
                 getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
@@ -2151,13 +2222,16 @@ class PanoramaService:
             except Exception as error:
                 failure_code = getattr(error, "code", "capture_failed")
                 getattr(self, "_attention_responses", {}).pop(job["camera_id"], None)
+                if route_trial is not None and isinstance(error, PanoramaCaptureError):
+                    if failure_code in {"stop_unconfirmed", "control_lost"}:
+                        job["stop_confirmed"] = False
+                    raise _error(failure_code, "The stopped visual arrival could not be confirmed") from None
                 raise
             finally:
                 try:
-                    return_checkpoint = job.get("_navigation_checkpoint") or {}
                     job["navigation"] = {"phase": "failed" if failure_code else "complete", "error_code": failure_code,
                         "physical_state": "restored" if restored and job.get("stop_confirmed") else "stopped" if job.get("stop_confirmed") else scanner.physical_state,
-                        "can_return": bool((return_checkpoint.get("return") or return_checkpoint.get("visual_original_ray") or return_checkpoint.get("pending_returns")) and return_checkpoint.get("initial_path"))}
+                        **_recovery_options(job)}
                     if borrowed_control is not None:
                         job["_attention_navigation_trace"] = {key: scanner.checkpoint.get(key, [])
                             for key in ("navigation_commands", "navigation_observation_timings", "navigation_target_observations", "navigation_motion_observations", "navigation_prediction_attempts", "navigation_response_reuse",
@@ -2202,12 +2276,9 @@ class PanoramaService:
             raise _error("stop_unconfirmed", "The camera stop could not be confirmed")
         if failure_code:
             raise _error(failure_code, "The stopped visual arrival could not be confirmed")
-        filename = f"check-{uuid.uuid4().hex}.jpg"
-        okay, encoded = await asyncio.to_thread(cv2.imencode, ".jpg", scanner.last_frame["image"])
-        if not okay:
-            raise _error("capture_write_failed", "The stopped camera image could not be saved")
-        self._image_write(job, filename, encoded.tobytes())
-        image_url = self._image_url(job, filename)
+        if route_trial is not None and not recovering_route:
+            return route_trial.trial["stages"][-1]["image_url"], evidence
+        image_url = await self.save_check_image(job, scanner.last_frame)
         evidence["image_url"] = image_url
         if "arrival_delivery" in evidence:
             evidence["arrival_delivery"]["image_saved_at"] = time.time()
@@ -2218,6 +2289,16 @@ class PanoramaService:
                 "source_artifact_id": job["source_panorama"]["id"],
                 "geometry_digest": job["source_panorama"]["geometry"]["model_digest"]}
         return image_url, evidence
+
+    async def save_check_image(self, job: dict, frame: dict, *, route_trial: bool = False) -> str:
+        # The access boundary must survive trial history rotation and interrupted writes.
+        prefix = "route" if route_trial else "check"
+        filename = f"{prefix}-{uuid.uuid4().hex}.jpg"
+        okay, encoded = await asyncio.to_thread(cv2.imencode, ".jpg", frame["image"])
+        if not okay:
+            raise _error("capture_write_failed", "The camera image could not be saved")
+        self._image_write(job, filename, encoded.tobytes())
+        return self._image_url(job, filename)
 
     async def _attention_stopped_control(self, job: dict, borrowed_control: dict) -> bool:
         """Refresh native idle evidence alongside the visual Stop window."""
@@ -2243,9 +2324,7 @@ class PanoramaService:
         self._authorize(request, camera_id, control=True)
         job = self._job(camera_id, job_id, body.revision)
         await self._current(job, request)
-        checkpoint = job.get("_navigation_checkpoint") or {}
-        if not (checkpoint.get("return") or checkpoint.get("visual_original_ray")
-                or (checkpoint.get("pending_returns") and checkpoint.get("initial_path"))):
+        if not _can_return(job):
             raise _error("return_reference_unavailable", "The original camera framing is unavailable")
         image_url, _ = await self._visual_operation(request, job, None,
             **({"verify_return_only": True} if verify_only else {}))
@@ -2641,18 +2720,35 @@ class PanoramaService:
             return {"prepared": False}
         binding = copy.deepcopy({key: job.get(key) for key in
             ("id", "revision", "source_id", "_source_digest", "_composition_digest", "source_panorama")})
+        async def current():
+            await self._current(job)
+            return all(job.get(key) == value for key, value in binding.items())
+
+        return await self.prepare_navigation_metadata(camera_id, source_id, job["id"], binding, current)
+
+    @staticmethod
+    def replay_capacity(root: Path):
+        # Across visits, reserve space for three stages, final and recovery images.
+        return storage_capacity(root, _MAX_STORAGE, reserved_bytes=5 * _MAX_IMAGE_BYTES)
+
+    async def prepare_navigation_metadata(self, camera_id, source_id, operation, binding, current):
+        """Warm discovery only. The next lease must refresh physical observations."""
+        if self.camera_factory is None or camera_id in self.busy:
+            return {"prepared": False}
         camera = self.camera_factory(services=self.services, camera_id=camera_id, source_id=source_id,
-            settings={}, job_id=job["id"], output_dir=self.root / job["id"] / "navigation")
+            settings={}, job_id=operation, output_dir=self.root / operation / "navigation")
         try:
             await camera.discover()
-            await self._current(job)
         finally:
             await camera.close()
-        if camera_id in self.busy or any(job.get(key) != value for key, value in binding.items()):
+        if not await current() or camera_id in self.busy:
             return {"prepared": False}
-        self._attention_metadata[camera_id] = {
-            "binding": binding, "camera": camera}
+        self._attention_metadata[camera_id] = {"binding": binding, "camera": camera}
         return {"prepared": True}
+
+    def take_navigation_metadata(self, camera_id, binding):
+        metadata = getattr(self, "_attention_metadata", {}).pop(camera_id, None)
+        return metadata["camera"] if metadata and metadata["binding"] == binding else None
 
     async def resolve_target(self, *, camera_id: str, source_id: str, composition_id: str,
                              target: dict[str, Any], element_id: str = "") -> dict[str, Any]:
@@ -2776,8 +2872,7 @@ class PanoramaService:
                 raise _error("qualification_targets_too_close", "Choose a distinct test target", 422)
             if camera_id in self.busy:
                 raise _error("camera_busy", "Another camera operation is active")
-            navigation = job.get("_navigation_checkpoint") or {}
-            if navigation.get("return") or navigation.get("pending_returns") or navigation.get("visual_original_ray"):
+            if _pending_return(job):
                 raise _error("return_cleanup_required", "Restore the pending camera return before qualification")
             job.pop("_attention_qualification", None)
             job["_attention_trial"] = {"status": "running", "stages": []}
@@ -3040,17 +3135,20 @@ class PanoramaService:
             self._save(job)
             return result
 
+    async def prepared_references(self, request: Request | None, camera_id: str, source_id: str, binding: dict) -> list[dict]:
+        _, _, source = await self.app.state.camera_source_panorama._context(camera_id, source_id, request)
+        return self.native_references(camera_id, source_id, binding, source=source)
+
     async def approach_prepared_reference(
         self, request: Request | None, camera_id: str, source_id: str, binding: dict,
         camera: Any, navigator: Any, ray: Any, *, point_id: str | None = None, point_revision: int | None = None,
     ) -> dict | None:
         """Share native approach and dispatch revalidation across live and event consumers."""
-        from .panorama_capture import PanoramaCaptureError
-        from .panorama_navigation import select_direct_native_reference, select_native_reference
+        from .panorama_capture import PanoramaCaptureError, _return_optics_match
+        from .panorama_navigation import plan_native_approach, select_prepared_preset
 
         async def current_references() -> list[dict]:
-            _, _, source = await self.app.state.camera_source_panorama._context(camera_id, source_id, request)
-            return self.native_references(camera_id, source_id, binding, source=source)
+            return await self.prepared_references(request, camera_id, source_id, binding)
 
         references = await current_references()
         selection = {"reason": "no_prepared_references", "candidates": len(references)}
@@ -3059,14 +3157,26 @@ class PanoramaService:
             checkpoint["navigation_native_selections"] = [
                 *checkpoint.get("navigation_native_selections", []), selection][-16:]
         if point_id is not None:
-            reference = next((item for item in references if item["id"] == point_id
-                              and item["revision"] == point_revision and item["destination"]["kind"] == "preset"), None)
+            reference = select_prepared_preset(references, point_id, point_revision)
             if reference is None:
                 selection["reason"] = "requested_point_unavailable"
                 raise _error("navigation_point_changed", "O ponto mudou ou precisa ser revalidado. Atualize a panorâmica.")
             reference_ray, purpose = reference["ray"], "recall"
             selection["reason"] = "explicit_preset_recall"
         else:
+            # Rank only destinations reachable at the current magnification. A closer
+            # preset at another zoom would otherwise block a usable route at dispatch.
+            if any("optical_state" in point["destination"] for point in references):
+                optics = await camera.navigation_optical_state()
+                compatible = [
+                    point for point in references
+                    if "optical_state" not in point["destination"]
+                    or _return_optics_match(point["destination"]["optical_state"], optics)
+                ]
+                selection["incompatible_optics"] = len(references) - len(compatible)
+                if not compatible:
+                    selection["reason"] = "no_compatible_reference"
+                references = compatible
             if not references:
                 return None
             departure_failure = None
@@ -3079,18 +3189,19 @@ class PanoramaService:
                 # A prepared native destination can recover a lost view; only
                 # fresh localization after that move may authorize refinement.
                 departure, departure_failure = None, error
-            reference = select_direct_native_reference(navigator.localizer, ray, references, departure)
-            reference_ray, purpose = ray, "destination"
-            selection["reason"] = "qualified_native_destination"
-            if reference is None:
-                selection["reason"] = "no_advantageous_reference"
-                reference = select_native_reference(navigator.localizer, departure, ray, references, diagnostics=selection)
-                if reference is None:
-                    if departure_failure is not None:
-                        raise departure_failure
-                    return None
-                reference_ray, purpose = reference["ray"], "approach"
+            plan = plan_native_approach(navigator.localizer, departure, ray, references, diagnostics=selection)
+            if plan is None:
+                if departure_failure is not None:
+                    raise departure_failure
+                return None
+            reference, reference_ray, purpose = plan
         selection.update(point_id=reference.get("id"), purpose=purpose)
+        return await self.visit_reference(camera, navigator, reference, reference_ray, purpose, current_references)
+
+    async def visit_reference(self, camera, navigator, reference: dict, reference_ray, purpose: str,
+                              current_references: Callable) -> dict:
+        from .panorama_capture import PanoramaCaptureError
+
         try:
             await camera.bind_reference_destination(reference["destination"], visual_model_sha256=navigator.localizer.model_digest)
             # Binding can await device metadata; a changed point cannot authorize the later recall.
@@ -3270,8 +3381,7 @@ class PanoramaService:
                 raise _error(
                     "camera_busy", "Finish the camera operation before discarding its draft"
                 )
-            navigation = self.jobs[job_id].get("_navigation_checkpoint") or {}
-            if navigation.get("return") or navigation.get("pending_returns"):
+            if _pending_return(self.jobs[job_id]):
                 raise _error("return_cleanup_required", "Restore the camera and release its saved return before discarding this draft")
             config = await self.store.get_config()
             references = [
@@ -3337,7 +3447,9 @@ def register_panorama_routes(
     )
     app.state.camera_panorama = service
     from .panorama_points import register_panorama_points_routes
+    from .panorama_routes import authorize_route_control, is_route_image, register_attention_routes
     register_panorama_points_routes(app, service)
+    register_attention_routes(app, service)
     services.register("cameras.panorama.get_active", service.get_active)
     services.register("cameras.panorama.localize_frame", service.localize_frame)
     services.register("cameras.panorama.resolve_target", service.resolve_target)
@@ -3381,11 +3493,13 @@ def register_panorama_routes(
         request: Request, camera_id: str, job_id: str, filename: str
     ) -> FileResponse:
         service._authorize(request, camera_id)
-        service._job(camera_id, job_id)
+        job = service._job(camera_id, job_id)
         if not _IMAGE_NAME.fullmatch(filename):
             raise _error("unknown_image", "This image is unavailable", 404)
+        if is_route_image(service, job, filename):
+            authorize_route_control(service, request, camera_id)
         path = service.root / job_id / filename
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             raise _error("unknown_image", "This image is unavailable", 404)
         return FileResponse(
             path,

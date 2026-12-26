@@ -312,6 +312,10 @@ def test_stop_requires_control_and_write_but_no_revision_or_physical_session(job
         assert response.status_code == 200, response.json()
         assert response.json()["job"]["status"] == "stopping"
         assert response.json()["job"]["physical_state"] == "unknown"
+        before = env.service.store.snapshot("camera")
+        repeated = client.post(BASE + "/jobs/" + job["id"] + "/stop", json={})
+        assert repeated.json() == response.json()
+        assert env.service.store.snapshot("camera") == before
         assert job["id"] in env.service.worker.cancelled
         assert set(env.requirements) == {"core:camera:read", "core:camera:control", "core:settings:write"}
         env.service.panorama.camera_factory.assert_not_called()
@@ -418,3 +422,17 @@ def test_automatic_recognition_does_not_call_unknown_inventory_empty(job_environ
         asyncio.run(env.service.start_recognition("camera", env.source, binding, idempotency_key="automatic"))
     assert env.service.store.snapshot("camera")["jobs"] == {}
     env.service.worker.schedule.assert_not_called()
+
+
+def test_recognition_departure_is_part_of_the_idempotent_request(job_environment):
+    env = job_environment
+    with TestClient(env.app) as client:
+        body = recognition_request(client, env)
+        body["validation_departure"] = "negative_pan"
+        response = client.post(BASE + "/jobs", json=body)
+        assert response.status_code == 200, response.json()
+        job_id = response.json()["job"]["id"]
+        assert env.service.get_job("camera", job_id)["request"]["validation_departure"] == "negative_pan"
+        assert client.post(BASE + "/jobs", json=body).json()["job"]["id"] == job_id
+        body["validation_departure"] = "positive_pan"
+        assert client.post(BASE + "/jobs", json=body).status_code == 409

@@ -25,7 +25,7 @@ from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import lsmr
 from scipy.spatial.transform import Rotation
 
-from .panorama_mapping import _rotation_basis
+from .panorama_mapping import _lens_arrays, _rotation_basis
 from .panorama_correspondences import stationary_overlay_points
 
 ALGORITHM_VERSION = "automatic_rotation_brown_v3"
@@ -204,7 +204,12 @@ def _candidate_pairs(features: list[_FeatureImage]) -> list[tuple[int, int]]:
 
 
 def _match(features: list[_FeatureImage], progress: Any, cancelled: Any) -> list[_Edge]:
-    pairs = _candidate_pairs(features)
+    return _match_pairs(features, _candidate_pairs(features), progress, cancelled)
+
+
+def _match_pairs(
+    features: list[_FeatureImage], pairs: list[tuple[int, int]], progress: Any, cancelled: Any,
+) -> list[_Edge]:
     edges: list[_Edge] = []
     observations_per_edge = (
         180 if len(features) <= 40 else max(24, min(180, 32_000 // max(1, len(pairs))))
@@ -474,12 +479,116 @@ def _project(rays: np.ndarray, matrix: np.ndarray, distortion: np.ndarray) -> np
     return normalized * factor[:, None] * np.array([matrix[0, 0], matrix[1, 1]]) + matrix[:2, 2]
 
 
+def _rotation_residuals(
+    left: np.ndarray, right: np.ndarray, local_a: np.ndarray, local_b: np.ndarray,
+    a: np.ndarray, b: np.ndarray, matrix: np.ndarray, distortion: np.ndarray,
+) -> np.ndarray:
+    global_a = np.einsum("nij,nj->ni", left, local_a)
+    global_b = np.einsum("nij,nj->ni", right, local_b)
+    prediction_b = np.einsum("nji,nj->ni", right, global_a)
+    prediction_a = np.einsum("nji,nj->ni", left, global_b)
+    return np.column_stack(
+        (
+            _project(prediction_a, matrix, distortion) - a,
+            _project(prediction_b, matrix, distortion) - b,
+        )
+    )
+
+
+def _alignment_limit(width: int) -> float:
+    return 8.0 * width / ANALYSIS_WIDTH
+
+
+def _require_track_counts(holdout: np.ndarray) -> None:
+    if int(holdout.sum()) < 20 or int((~holdout).sum()) < 50:
+        raise ReconstructionError("insufficient_validation", "Not enough independent visual tracks")
+
+
+def _extension_inputs(photographs, width, height, cancelled):
+    features = _read_inputs(photographs, None, cancelled)
+    if (features[0].width, features[0].height) != (width, height):
+        raise ReconstructionError("optical_identity_changed", "Lens and photograph dimensions differ")
+    digests = set()
+    for feature in features:
+        _check(cancelled)
+        with feature.path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if feature.hints.get("sha256") and digest != feature.hints["sha256"]:
+            raise ReconstructionError("image_changed", "Original photograph changed")
+        if digest in digests:
+            raise ReconstructionError("duplicate_image", "Photographs must be distinct")
+        digests.add(digest)
+    return features
+
+
+def estimate_extension_rotation(
+    lens: dict, references: list[dict], photograph: dict, *,
+    cancelled: Callable[[], bool] | None = None,
+) -> dict:
+    """Register one photograph in a fixed reconstruction, without changing its map.
+
+    References are trusted originals with their stored camera-to-map rotations.
+    This estimates orientation only. Coverage and actuator readiness remain separate.
+    """
+    matrix, distortion, width, height = _lens_arrays(lens)
+    if distortion is None or np.any(distortion[2:]):
+        raise ReconstructionError("unsupported_lens", "Expected the reconstruction radial lens")
+    if len(references) < 2:
+        raise ReconstructionError("insufficient_overlap", "Two distinct references are required")
+    rotations = []
+    for ref in references:
+        _rotation_basis(ref["rotation_matrix"])
+        rotations.append(ref["rotation_matrix"])
+    features = _extension_inputs([*references, photograph], width, height, cancelled)
+
+    index = len(references)
+    pairs = [(i, index) for i in range(index)]
+    edges = _match_pairs(features, pairs, None, cancelled)
+    if len(edges) < 2:
+        raise ReconstructionError("insufficient_overlap", "Not enough overlap with distinct references")
+    first, _, a, b, holdout = _split_tracks(edges)
+    # One feature in the new view can match several originals. Require
+    # independent locations, not just multiple observations of the same ray.
+    _require_track_counts(holdout)
+    _, groups = np.unique(b, axis=0, return_inverse=True)
+    groups = groups.ravel()
+    reserved = np.unique(groups[holdout])
+    training = ~np.isin(groups, reserved)
+    _require_track_counts(np.isin(np.unique(groups), reserved))
+    if sum(count >= 10 for count in Counter(first[training]).values()) < 2:
+        raise ReconstructionError("insufficient_validation", "Insufficient independent reference support")
+    analysis_width = min(width, ANALYSIS_WIDTH)
+    scale = analysis_width / width
+    matrix[:2, :2] *= scale
+    matrix[:2, 2] = (matrix[:2, 2] + 0.5) * scale - 0.5
+    left = np.asarray(rotations, dtype=float)[first]
+    source = _local_rays(a, matrix, distortion)
+    observed = _local_rays(b, matrix, distortion)
+    destination = np.einsum("nij,nj->ni", left[training], source[training])
+    rotation = align_unit_rays(observed[training], destination)
+    _rotation_basis(rotation)
+    validation_rotations = left[holdout]
+    residuals = _rotation_residuals(
+        validation_rotations, np.broadcast_to(rotation, validation_rotations.shape),
+        source[holdout], observed[holdout], a[holdout], b[holdout], matrix, distortion,
+    )
+    errors = np.linalg.norm(residuals.reshape(-1, 2, 2), axis=2).max(axis=1)
+    error = float(np.quantile(errors, 0.95))
+    if not np.isfinite(error) or error > _alignment_limit(analysis_width):
+        raise ReconstructionError("independent_alignment_error", "Extension failed independent alignment")
+    return {
+        "rotation_matrix": rotation.tolist(),
+        "analysis_width": analysis_width,
+        "validation_matches": len(errors),
+        "validation_p95_pixels": error,
+    }
+
+
 def _fit(
     features: list[_FeatureImage], edges: list[_Edge], progress: Any, cancelled: Any
 ) -> tuple[dict, list[np.ndarray], dict]:
     first, second, pixels_a, pixels_b, holdout = _split_tracks(edges)
-    if int(holdout.sum()) < 20 or int((~holdout).sum()) < 50:
-        raise ReconstructionError("insufficient_validation", "Not enough independent visual tracks")
+    _require_track_counts(holdout)
     count = len(features)
     width = min(ANALYSIS_WIDTH, features[0].width)
     height = round(features[0].height * width / features[0].width)
@@ -535,16 +644,7 @@ def _fit(
         matrix, distortion = _intrinsics(parameters, width, height)
         rotations = rotations_for(parameters, initial)
         local_a, local_b = _local_rays(a, matrix, distortion), _local_rays(b, matrix, distortion)
-        global_a = np.einsum("nij,nj->ni", rotations[left], local_a)
-        global_b = np.einsum("nij,nj->ni", rotations[right], local_b)
-        prediction_b = np.einsum("nji,nj->ni", rotations[right], global_a)
-        prediction_a = np.einsum("nji,nj->ni", rotations[left], global_b)
-        return np.column_stack(
-            (
-                _project(prediction_a, matrix, distortion) - a,
-                _project(prediction_b, matrix, distortion) - b,
-            )
-        )
+        return _rotation_residuals(rotations[left], rotations[right], local_a, local_b, a, b, matrix, distortion)
 
     candidates = []
     for candidate_index, (focal_ratio, radial) in enumerate(
@@ -644,7 +744,7 @@ def _fit(
         raise ReconstructionError(
             "noninvertible_lens", "Estimated lens folds inside the photographed image"
         )
-    if float(np.quantile(heldout_errors, 0.95)) > 8.0 * width / ANALYSIS_WIDTH:
+    if float(np.quantile(heldout_errors, 0.95)) > _alignment_limit(width):
         reasons.append("independent_alignment_error")
     if condition > 100_000 or bound_hit:
         reasons.append("weak_intrinsic_observability")
@@ -911,6 +1011,40 @@ def _warp(
         mask[target] = valid.astype(np.uint8) * 255
         scores[target] = np.where(valid, local[:, :, 2], 0)
     return output, mask, scores
+
+
+def supplemental_coverage_counts(
+    model: dict, photographs: list[dict], *, cancelled: Callable[[], bool] | None = None,
+) -> np.ndarray:
+    """Count supplemental photographs per ray in the fixed panorama grid, without moving its seam.
+
+    This measures geometric overlap only. It neither authorizes new areas nor changes
+    the coverage used for localization or navigation.
+    """
+    captures = model["captures"]
+    additions = model.get("supplemental_references", [])
+    start = len(captures) - len(additions)
+    identifiers = [item["id"] for item in captures]
+    if (start < 2 or not additions or identifiers[start:] != additions
+            or identifiers != [photo["id"] for photo in photographs]):
+        raise ReconstructionError("capture_order", "Expected registered photographs in acquisition order")
+    for capture, photo in zip(captures[start:], photographs[start:], strict=True):
+        if not capture.get("sha256") or capture["sha256"] != photo.get("sha256"):
+            raise ReconstructionError("image_changed", "Supplemental photograph changed")
+    lens = model["lens"]
+    _, _, width, height = _lens_arrays(lens)
+    features = _extension_inputs(photographs, width, height, cancelled)
+    # Populate the same stationary overlay exclusions used by the renderer.
+    pairs = [(i, j) for i, j in _candidate_pairs(features) if j >= start]
+    _match_pairs(features, pairs, None, cancelled)
+    counts = np.zeros((OUTPUT_HEIGHT, OUTPUT_WIDTH), dtype=np.uint16)
+    for feature, capture in zip(features[start:], captures[start:], strict=True):
+        _, mask, scores = _warp(feature, lens, np.asarray(capture["rotation_matrix"]),
+                                OUTPUT_WIDTH, OUTPUT_HEIGHT, cancelled, include_image=False)
+        counts += (mask > 0) & (scores > 0)
+        del mask, scores
+    counts.flags.writeable = False
+    return counts
 
 
 def _render(

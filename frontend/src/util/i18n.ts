@@ -2329,6 +2329,11 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.yolo.min_confidence": "Minimum confidence",
     "core.ui.pipelines.panels.yolo.min_confidence_hint":
       "Raise this if you are getting false positives. Lower it if the model is missing real objects.",
+    "core.ui.pipelines.panels.yolo.optional_refinement": "Optional for all categories",
+    "core.ui.pipelines.panels.yolo.require_refinement_hint":
+      "Only the selected categories are rechecked. Below the recheck threshold, they need a matching detection in the detail view. Only one region is checked per frame, so weak detections elsewhere are skipped.",
+    "core.ui.pipelines.panels.yolo.refine_below_confidence_hint":
+      "When a detection meets the minimum confidence but falls below this value, the model can check a region of the same frame again. Set to 0 to disable.",
     "core.ui.pipelines.panels.yolo.filter_frames": "Filter frames (recommended)",
     "core.ui.pipelines.panels.yolo.filter_frames_hint": "When disabled, vision inference still runs but keeps all frames downstream.",
     "core.ui.pipelines.panels.yolo.use_image_region": "Use framing from the previous step",
@@ -5341,6 +5346,11 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.yolo.min_confidence": "Confiança mínima",
     "core.ui.pipelines.panels.yolo.min_confidence_hint":
       "Aumente se estiver vendo falsos positivos. Reduza se o modelo estiver deixando passar objetos reais.",
+    "core.ui.pipelines.panels.yolo.optional_refinement": "Opcional para todas as categorias",
+    "core.ui.pipelines.panels.yolo.require_refinement_hint":
+      "Só as categorias escolhidas são reavaliadas. Abaixo do limite de reavaliação, elas precisam de confirmação no detalhe. Como só uma região é revista por quadro, detecções fracas fora dela são descartadas.",
+    "core.ui.pipelines.panels.yolo.refine_below_confidence_hint":
+      "Quando a confiança da detecção atinge o mínimo e fica abaixo deste valor, o modelo pode analisar novamente uma região do mesmo quadro. Use 0 para desativar.",
     "core.ui.pipelines.panels.yolo.filter_frames": "Filtrar frames (recomendado)",
     "core.ui.pipelines.panels.yolo.filter_frames_hint": "Quando desligado, a inferência de visão ainda roda, mas mantém todos os frames no fluxo.",
     "core.ui.pipelines.panels.yolo.use_image_region": "Usar enquadramento da etapa anterior",

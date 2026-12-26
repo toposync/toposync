@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { HostI18n } from "@toposync/plugin-api";
+import type { HostApi, HostI18n } from "@toposync/plugin-api";
 
 import type {
   AttentionCameraCatalogItem,
@@ -12,7 +12,8 @@ import type {
   AttentionValidationResponse,
   AttentionViewCatalogItem,
 } from "../types";
-import { PanoramaAttentionFields } from "./PanoramaAttentionFields";
+import { PanoramaAttentionFields, reviewMode, routeOption, useOpticalChoices, useRouteChoices } from "./PanoramaAttentionFields";
+import { supportsEventFocus, type OpticalPointOption } from "../api";
 import { SubModal } from "./SubModal";
 
 type Translate = ReturnType<HostI18n["useI18n"]>["t"];
@@ -46,6 +47,7 @@ const DEFAULT_PROFILE: AttentionProfile = {
 };
 
 export function PtzAttentionWizard({
+  api,
   open,
   i18n,
   catalog,
@@ -55,6 +57,7 @@ export function PtzAttentionWizard({
   onValidate,
   onSave,
 }: {
+  api: HostApi;
   open: boolean;
   i18n: HostI18n;
   catalog: AttentionCatalogResponse | null;
@@ -66,7 +69,8 @@ export function PtzAttentionWizard({
 }): React.ReactElement | null {
   const { t } = i18n.useI18n();
   const [step, setStep] = useState(0);
-  const [panoramic, setPanoramic] = useState(true);
+  const [strategy, setStrategy] = useState<"views" | "mapped" | "optical">("mapped");
+  const panoramic = strategy !== "views";
   const [profile, setProfile] = useState<AttentionProfile>(DEFAULT_PROFILE);
   const [validation, setValidation] = useState<AttentionValidationResponse | null>(null);
   const [validating, setValidating] = useState(false);
@@ -76,7 +80,8 @@ export function PtzAttentionWizard({
   useEffect(() => {
     if (!open) return;
     setStep(0);
-    setPanoramic(!initialProfile || Boolean(initialProfile.panorama_element_id));
+    setStrategy(initialProfile?.optical_point ? "optical" :
+      !initialProfile || initialProfile.panorama_element_id ? "mapped" : "views");
     setProfile(initialProfile ? cloneProfile(initialProfile) : { ...DEFAULT_PROFILE, event_policies: [], eligible_view_ids: [] });
     setValidation(null);
     setValidating(false);
@@ -97,6 +102,19 @@ export function PtzAttentionWizard({
     [existingProfiles, initialProfile?.id],
   );
   const selectedCamera = cameras.find((camera) => camera.id === profile.camera_id) ?? null;
+  const opticalAvailable = catalog?.services?.["cameras.panorama.check_optical_point"] === true;
+  const focusAvailable = supportsEventFocus(catalog);
+  const optical = useOpticalChoices(api, profile, selectedCamera, open && step > 0 &&
+    strategy === "optical" && opticalAvailable && Boolean(catalog?.permissions.configure || selectedCamera?.permissions.configure)
+    && Boolean(catalog?.permissions.control || selectedCamera?.permissions.control));
+  const routes = useRouteChoices(api, profile, selectedCamera, open && strategy === "mapped" && step > 0);
+  const usesRoutes = profile.event_policies.some(policy => policy.route);
+  const routesReady = strategy === "optical" ? Boolean(optical.selected && !usesRoutes &&
+    !profile.operator_managed && !profile.follow_view_updates && profile.equal_priority_policy === "keep_current")
+    : !usesRoutes || (
+    !profile.operator_managed && !profile.follow_view_updates && profile.equal_priority_policy === "keep_current" &&
+    profile.event_policies.every(policy => policy.route ? routeOption(routes, policy.route) : !policy.enabled)
+  );
   const cameraViews = selectedCamera?.views ?? [];
   const compositions = useMemo(() => uniqueCompositions(selectedCamera?.views ?? []), [selectedCamera]);
   const readyViews = useMemo(
@@ -117,13 +135,13 @@ export function PtzAttentionWizard({
           (binding.event_type ? policy.event_type === binding.event_type : Boolean(binding.event_type_field)),
       ),
   );
-  const sharedObserver = selectedBindings.some(
+  const sharedObserver = strategy === "optical" || usesRoutes || selectedBindings.some(
     (binding) => Boolean(binding.observer_camera_id) && binding.observer_camera_id === profile.camera_id,
   );
   const sharedObserverAcknowledged = profile.same_head_observer_acknowledged;
 
   useEffect(() => {
-    if (!open || step !== 3 || !canValidateProfile(
+    if (!open || step !== 3 || !routesReady || !canValidateProfile(
       profile,
       selectedCamera,
       readyViews,
@@ -160,7 +178,7 @@ export function PtzAttentionWizard({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [onValidate, open, profile, readyViews, selectedCamera, sharedObserver, sharedObserverAcknowledged, step]);
+  }, [onValidate, open, profile, readyViews, selectedCamera, sharedObserver, sharedObserverAcknowledged, step, routesReady]);
 
   const steps = [
     t("ext.ptz_attention.wizard.step.events", {}, "Events"),
@@ -170,6 +188,10 @@ export function PtzAttentionWizard({
   ];
 
   const stepError = validateStep(step, profile, {
+    routesReady,
+    focusAvailable,
+    optical: strategy === "optical",
+    qualified: optical.selected?.qualified,
     selectedCamera,
     readyViews,
     sharedObserver,
@@ -314,6 +336,10 @@ export function PtzAttentionWizard({
   async function save(): Promise<void> {
     const firstError = [0, 1, 2, 3]
       .map((index) => validateStep(index, profile, {
+        routesReady,
+        focusAvailable,
+        optical: strategy === "optical",
+        qualified: optical.selected?.qualified,
         selectedCamera,
         readyViews,
         sharedObserver,
@@ -384,13 +410,15 @@ export function PtzAttentionWizard({
             onUpdatePolicy={updateEventPolicy}
           />
         ) : null}
-        {step === 1 && panoramic ? <PanoramaAttentionFields t={t} cameras={cameras} profile={profile}
+        {step === 1 && panoramic ? <PanoramaAttentionFields t={t} cameras={cameras} profile={profile} routes={routes}
+          opticalAvailable={opticalAvailable} optical={strategy === "optical" ? optical : null}
+          onOpticalChange={enabled => setStrategy(enabled ? "optical" : "mapped")}
           occupied={occupiedPtzDeviceIds} onChange={setProfile} sharedObserver={sharedObserver}
           globalConfigure={catalog?.permissions.configure === true} /> : null}
         {step === 1 && !panoramic ? <div className="ptzAttentionNotice" data-tone="warning">
           {t("ext.ptz_attention.panorama.migrate_help")}
           <button type="button" className="chipButton" onClick={() => {
-            setPanoramic(true);
+            setStrategy("mapped");
             setProfile(previous => ({ ...previous, mode: "shadow", resume_mode: null,
               home_view_id: "", eligible_view_ids: [], home_target: null, attention_region: [], minimum_target_confidence: 0,
               event_policies: previous.event_policies.map(policy => ({ ...policy, preferred_view_id: "" })) }));
@@ -436,11 +464,14 @@ export function PtzAttentionWizard({
             onUpdatePolicy={updateEventPolicy}
           />
         ) : null}
-        {step === 2 ? <PolicyStep t={t} profile={profile} onChange={setProfile} /> : null}
+        {step === 2 ? <PolicyStep t={t} profile={profile} onChange={setProfile}
+          focusAvailable={focusAvailable} /> : null}
         {step === 3 ? (
           <SafetyStep
             t={t}
             profile={profile}
+            routes={routes}
+            optical={optical.selected}
             bindingEvents={selectedBindings}
             camera={selectedCamera}
             views={readyViews}
@@ -804,7 +835,9 @@ function CameraStep({
   );
 }
 
-function PolicyStep({ t, profile, onChange }: { t: Translate; profile: AttentionProfile; onChange: (profile: AttentionProfile) => void }): React.ReactElement {
+function PolicyStep({ t, profile, onChange, focusAvailable }: {
+  t: Translate; profile: AttentionProfile; onChange: (profile: AttentionProfile) => void; focusAvailable: boolean;
+}): React.ReactElement {
   const campaignEnd = profile.campaign_ends_at ? new Date(profile.campaign_ends_at * 1000) : null;
   const localCampaignEnd = campaignEnd
     ? new Date(campaignEnd.getTime() - campaignEnd.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
@@ -823,6 +856,28 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
     <section>
       <h3 className="ptzAttentionCardTitle">{t("ext.ptz_attention.wizard.policy.title", {}, "How should attention behave?")}</h3>
       <div className="ptzAttentionMuted">{t("ext.ptz_attention.wizard.policy.desc", {}, "Stable defaults prevent rapid switching.")}</div>
+      {profile.optical_point && (focusAvailable || profile.event_focus) ? (
+        <fieldset className="ptzAttentionModeFieldset">
+          <legend>{t("ext.ptz_attention.focus.title")}</legend>
+          <label className="ptzAttentionChoice" data-selected={Boolean(profile.event_focus)}>
+            <input type="checkbox" checked={Boolean(profile.event_focus)}
+              onChange={event => onChange({ ...profile, ...reviewMode(profile),
+                event_focus: event.target.checked ? { min_redirect_seconds: 10 } : undefined })} />
+            <span>{t("ext.ptz_attention.focus.enable")}</span>
+          </label>
+          <p className="ptzAttentionMuted">{t(focusAvailable
+            ? "ext.ptz_attention.focus.help" : "ext.ptz_attention.optical.unsupported")}</p>
+          {profile.event_focus ? <label className="ptzAttentionField">
+            <span>{t("ext.ptz_attention.focus.interval")}</span>
+            <input className="input" type="number" min="0" max="3600" step="1" disabled={!focusAvailable}
+              value={profile.event_focus.min_redirect_seconds}
+              onChange={event => onChange({ ...profile, event_focus: {
+                min_redirect_seconds: clampNumber(event.target.value, profile.event_focus!.min_redirect_seconds, 0, 3600),
+              } })} />
+            <small>{t("ext.ptz_attention.focus.interval_help")}</small>
+          </label> : null}
+        </fieldset>
+      ) : null}
       <div className="ptzAttentionFields" style={{ marginTop: 12 }}>
         <label className="ptzAttentionField">
           <span>{t("ext.ptz_attention.campaign.end", {}, "End campaign at (optional)")}</span>
@@ -836,6 +891,7 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
         <label className="ptzAttentionField">
           <span>{t("ext.ptz_attention.wizard.policy.equal_priority", {}, "When priorities are equal")}</span>
           <select className="input" value={profile.equal_priority_policy ?? "newest_confirmed"}
+            disabled={Boolean(profile.optical_point) || profile.event_policies?.some(policy => policy.route)}
             onChange={event => onChange({ ...profile,
               equal_priority_policy: event.target.value === "newest_confirmed" ? "newest_confirmed" : "keep_current" })}>
             <option value="keep_current">{t("ext.ptz_attention.wizard.policy.keep_current", {}, "Keep the current interest")}</option>
@@ -865,7 +921,7 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
           <label className="ptzAttentionField"><span>{t("ext.ptz_attention.wizard.policy.settle", {}, "Settle timeout")} ({t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")})</span>{numberField("settle_timeout_seconds", profile.settle_timeout_seconds, 0.5, 120, 0.5)}</label>
           <label className="ptzAttentionField"><span>{t("ext.ptz_attention.wizard.policy.lease", {}, "Control lease duration")} ({t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")})</span>{numberField("lease_ttl_seconds", profile.lease_ttl_seconds, 3, 300, 1)}</label>
           <label className="ptzAttentionField"><span>{t("ext.ptz_attention.wizard.policy.maximum_moves", {}, "Maximum movements per minute")}</span>{numberField("max_movements_per_minute", profile.max_movements_per_minute, 1, 120, 1)}</label>
-          {!profile.panorama_element_id ? <label className="ptzAttentionField"><span>{t("ext.ptz_attention.wizard.policy.confidence", {}, "Minimum target confidence")}</span>{numberField("minimum_target_confidence", profile.minimum_target_confidence, 0, 1, 0.05)}</label> : null}
+          {!profile.panorama_element_id && !profile.optical_point ? <label className="ptzAttentionField"><span>{t("ext.ptz_attention.wizard.policy.confidence", {}, "Minimum target confidence")}</span>{numberField("minimum_target_confidence", profile.minimum_target_confidence, 0, 1, 0.05)}</label> : null}
         </div>
       </details>
     </section>
@@ -875,6 +931,8 @@ function PolicyStep({ t, profile, onChange }: { t: Translate; profile: Attention
 function SafetyStep({
   t,
   profile,
+  routes,
+  optical,
   bindingEvents,
   camera,
   views,
@@ -885,6 +943,8 @@ function SafetyStep({
 }: {
   t: Translate;
   profile: AttentionProfile;
+  routes: ReturnType<typeof useRouteChoices>;
+  optical?: OpticalPointOption;
   bindingEvents: AttentionBindingCatalogItem[];
   camera: AttentionCameraCatalogItem | null;
   views: AttentionViewCatalogItem[];
@@ -895,7 +955,9 @@ function SafetyStep({
 }): React.ReactElement {
   const viewLabel = (id: string) => views.find((view) => view.id === id)?.label || id;
   const paused = profile.mode === "paused";
+  const bound = profile.event_policies.some(policy => policy.route);
   const selectedMode = paused ? profile.resume_mode ?? "disabled" : profile.mode;
+  const liveMode = profile.panorama_element_id || profile.optical_point ? "live_panorama" : "live_preset";
   return (
     <section>
       <h3 className="ptzAttentionCardTitle">{t("ext.ptz_attention.wizard.safety.title", {}, "Review safety and execution mode")}</h3>
@@ -916,12 +978,14 @@ function SafetyStep({
           <div><input type="radio" name="attention-mode" disabled={paused} checked={selectedMode === "shadow"} onChange={() => onMode("shadow")} /><span className="ptzAttentionChoiceTitle">{t("ext.ptz_attention.wizard.mode.shadow.title", {}, "Shadow review")}</span></div>
           <div className="ptzAttentionChoiceMeta">{t("ext.ptz_attention.wizard.mode.shadow.desc", {}, "Evaluate without moving the camera.")}</div>
         </label>
-        <label className="ptzAttentionChoice" data-selected={selectedMode === (profile.panorama_element_id ? "live_panorama" : "live_preset")}>
-          <div><input type="radio" name="attention-mode" disabled={paused} checked={selectedMode === (profile.panorama_element_id ? "live_panorama" : "live_preset")} onChange={() => onMode(profile.panorama_element_id ? "live_panorama" : "live_preset")} /><span className="ptzAttentionChoiceTitle">{t("ext.ptz_attention.wizard.mode.live.title", {}, "Live movement")}</span></div>
-          <div className="ptzAttentionChoiceMeta">{profile.panorama_element_id ? t("ext.ptz_attention.panorama.live_help") : t("ext.ptz_attention.wizard.mode.live.desc", {}, "Move only among selected calibrated views.")}</div>
+        <label className="ptzAttentionChoice" data-selected={selectedMode === liveMode}>
+          <div><input type="radio" name="attention-mode" disabled={paused || Boolean(profile.optical_point && !optical?.qualified)}
+            checked={selectedMode === liveMode} onChange={() => onMode(liveMode)} /><span className="ptzAttentionChoiceTitle">{t("ext.ptz_attention.wizard.mode.live.title", {}, "Live movement")}</span></div>
+          <div className="ptzAttentionChoiceMeta">{profile.optical_point ? t(optical?.qualified ? "ext.ptz_attention.optical.live" : "ext.ptz_attention.optical.needs_trial") :
+            profile.panorama_element_id ? t("ext.ptz_attention.panorama.live_help") : t("ext.ptz_attention.wizard.mode.live.desc", {}, "Move only among selected calibrated views.")}</div>
         </label>
         <label className="ptzAttentionChoice" data-selected={selectedMode === "disabled"}>
-          <div><input type="radio" name="attention-mode" disabled={paused} checked={selectedMode === "disabled"} onChange={() => onMode("disabled")} /><span className="ptzAttentionChoiceTitle">{t("ext.ptz_attention.wizard.mode.disabled.title", {}, "Disabled")}</span></div>
+          <div><input type="radio" name="attention-mode" disabled={paused || bound} checked={selectedMode === "disabled"} onChange={() => onMode("disabled")} /><span className="ptzAttentionChoiceTitle">{t("ext.ptz_attention.wizard.mode.disabled.title", {}, "Disabled")}</span></div>
           <div className="ptzAttentionChoiceMeta">{t("ext.ptz_attention.wizard.mode.disabled.desc", {}, "Keep the profile configured without accepting events.")}</div>
         </label>
         </div>
@@ -929,8 +993,23 @@ function SafetyStep({
       <div className="ptzAttentionMetrics">
         <SummaryMetric label={t("ext.ptz_attention.wizard.summary.events", {}, "Event types")} value={profile.event_policies.filter((policy) => policy.enabled).map((policy) => policy.event_type).join(", ") || "-"} />
         <SummaryMetric label={t("ext.ptz_attention.wizard.summary.camera", {}, "Camera")} value={camera?.name || profile.camera_id || "-"} />
+        {bound ? profile.event_policies.filter(policy => policy.enabled).map(policy => {
+          const choice = routeOption(routes, policy.route);
+          return <SummaryMetric key={policy.event_type} label={policy.event_type}
+            value={choice ? `${choice.home} → ${choice.sector} → ${choice.home} · ${choice.zoom}`
+              : t("ext.ptz_attention.routes.unverified")} />;
+        }) : null}
+        {profile.optical_point ? <>
+          <SummaryMetric label={t("ext.ptz_attention.optical.home_zoom")} value={optical ?
+            `${optical.home} · ${optical.binding.zoom_source_id} · ${t("ext.ptz_attention.routes.revision")} ${optical.binding.revision}`
+            : t("ext.ptz_attention.routes.unverified")} />
+          <SummaryMetric label={t("ext.ptz_attention.optical.areas")} value={optical?.areas.join(", ") || "—"} />
+          {profile.event_focus ? <SummaryMetric label={t("ext.ptz_attention.focus.title")}
+            value={t("ext.ptz_attention.focus.limit", { seconds: profile.event_focus.min_redirect_seconds })} /> : null}
+        </> : <>
         <SummaryMetric label={t("ext.ptz_attention.wizard.summary.home", {}, "Home")} value={profile.home_target ? `${profile.home_target.x}, ${profile.home_target.z}` : viewLabel(profile.home_view_id) || "-"} />
         <SummaryMetric label={profile.panorama_element_id ? t("ext.ptz_attention.panorama.region") : t("ext.ptz_attention.wizard.summary.views", {}, "Focus views")} value={profile.panorama_element_id ? `${profile.attention_region?.length ?? 0} ${t("ext.ptz_attention.panorama.vertices")}` : profile.eligible_view_ids.map(viewLabel).join(", ") || "-"} />
+        </>}
         <SummaryMetric label={t("ext.ptz_attention.wizard.mode", {}, "Execution mode")} value={t(`ext.ptz_attention.profile.mode.${profile.mode}`, {}, profile.mode)} />
         <SummaryMetric label={t("ext.ptz_attention.wizard.summary.hard_timeout", {}, "Hard focus timeout")} value={`${profile.max_focus_seconds} ${t("ext.ptz_attention.wizard.policy.seconds", {}, "seconds")}`} />
         <SummaryMetric
@@ -1036,6 +1115,10 @@ function validateStep(
   step: number,
   profile: AttentionProfile,
   context: {
+    routesReady: boolean;
+    focusAvailable: boolean;
+    optical: boolean;
+    qualified?: boolean;
     selectedCamera: AttentionCameraCatalogItem | null;
     readyViews: AttentionViewCatalogItem[];
     sharedObserver: boolean;
@@ -1052,9 +1135,11 @@ function validateStep(
     if (!isEnabledVideoSource(context.selectedCamera, profile.source_id)) {
       return context.t("ext.ptz_attention.wizard.error.source", {}, "Select a video source.");
     }
-    if (context.panoramic && (!profile.panorama_element_id || !profile.home_target || (profile.attention_region?.length ?? 0) < 3)) {
+    if (context.optical && !context.routesReady) return context.t("ext.ptz_attention.optical.required");
+    if (context.panoramic && !context.optical && (!profile.panorama_element_id || !profile.home_target || (profile.attention_region?.length ?? 0) < 3)) {
       return context.t("ext.ptz_attention.panorama.required");
     }
+    if (!context.routesReady) return context.t("ext.ptz_attention.routes.incomplete");
     if (!context.panoramic && (!profile.home_view_id || !context.readyViews.some((view) => view.id === profile.home_view_id))) {
       return context.t("ext.ptz_attention.wizard.error.home", {}, "Select a ready home view.");
     }
@@ -1063,6 +1148,7 @@ function validateStep(
     }
   }
   if (step === 2) {
+    if (profile.event_focus && !context.focusAvailable) return context.t("ext.ptz_attention.optical.unsupported");
     if (profile.max_focus_seconds <= profile.min_focus_seconds) {
       return context.t("ext.ptz_attention.wizard.error.maximum_focus", {}, "Hard focus timeout must be greater than minimum focus.");
     }
@@ -1073,6 +1159,13 @@ function validateStep(
   if (step === 3) {
     if (!profile.name.trim()) return context.t("ext.ptz_attention.wizard.error.name", {}, "Name this profile.");
     const effectiveMode = profile.mode === "paused" ? profile.resume_mode : profile.mode;
+    if (context.optical && (!context.routesReady || (effectiveMode === "live_panorama" && !context.qualified))) {
+      return context.t("ext.ptz_attention.optical.required");
+    }
+    if (!context.routesReady || (profile.event_policies.some(policy => policy.route)
+        && effectiveMode !== "shadow" && effectiveMode !== "live_panorama")) {
+      return context.t("ext.ptz_attention.routes.incomplete");
+    }
     if (effectiveMode === "live_preset" && !hasDistinctReadyEventView(profile, context.readyViews)) {
       return context.t(
         "ext.ptz_attention.wizard.error.distinct_view",
@@ -1110,7 +1203,7 @@ function canValidateProfile(
     profile.event_policies.some((policy) => policy.enabled) &&
     profile.camera_id &&
     isEnabledVideoSource(camera, profile.source_id) &&
-    (profile.panorama_element_id ? Boolean(profile.home_target && (profile.attention_region?.length ?? 0) >= 3) : readyViews.some((view) => view.id === profile.home_view_id)) &&
+    (profile.optical_point || (profile.panorama_element_id ? Boolean(profile.home_target && (profile.attention_region?.length ?? 0) >= 3) : readyViews.some((view) => view.id === profile.home_view_id))) &&
     (effectiveMode !== "live_preset" || hasDistinctReadyEventView(profile, readyViews)) &&
     (!sharedObserver || sharedAcknowledged),
   );

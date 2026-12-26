@@ -94,7 +94,8 @@ function PtzAttentionSettingsPanelContent({ i18n, api }: { i18n: HostI18n; api: 
       collectError(results[1].reason);
     }
     if (results[2].status === "fulfilled") {
-      setStatus(normalizeStatus(results[2].value));
+      const status = results[2].value;
+      setStatus(previous => latestStatus(previous, status));
     } else {
       setStatus(null);
       collectError(results[2].reason);
@@ -119,10 +120,16 @@ function PtzAttentionSettingsPanelContent({ i18n, api }: { i18n: HostI18n; api: 
   useEffect(() => {
     if (permissionDenied) return;
     const controller = new AbortController();
+    let pending = false;
     const timer = window.setInterval(() => {
+      if (pending) return;
+      pending = true;
       void fetchAttentionStatus(api, controller.signal)
-        .then((payload) => setStatus(normalizeStatus(payload)))
-        .catch(() => undefined);
+        .then(payload => {
+          if (!controller.signal.aborted) setStatus(previous => latestStatus(previous, payload));
+        })
+        .catch(() => { if (!controller.signal.aborted) setStatus(null); })
+        .finally(() => { pending = false; });
     }, 2500);
     return () => {
       controller.abort();
@@ -467,6 +474,7 @@ function PtzAttentionSettingsPanelContent({ i18n, api }: { i18n: HostI18n; api: 
                 locale={locale}
                 profile={selectedProfile}
                 session={session}
+                latestDecision={!decisionsError ? decisions.find(item => item.profile_id === selectedProfile.id) : undefined}
                 statusAge={status?.generated_at ? Date.now() / 1000 - status.generated_at : Infinity}
                 camera={camera}
                 currentViewId={currentViewId(session)}
@@ -502,7 +510,8 @@ function PtzAttentionSettingsPanelContent({ i18n, api }: { i18n: HostI18n; api: 
               loading={validationLoading}
               error={validationError}
               session={session}
-              onRetry={() => void runCommand("return-home")}
+              onRetry={selectedProfile?.optical_point || selectedProfile?.event_policies.some(policy => policy.route)
+                ? undefined : () => void runCommand("return-home")}
               disabled={statusStale || !status || !session || commandBusy || !canControl}
             />
           </main>
@@ -558,6 +567,7 @@ function PtzAttentionSettingsPanelContent({ i18n, api }: { i18n: HostI18n; api: 
       )}
 
       <PtzAttentionWizard
+        api={api}
         open={wizardOpen}
         i18n={i18n}
         catalog={catalog}
@@ -576,6 +586,7 @@ function SessionCockpit({
   locale,
   profile,
   session,
+  latestDecision,
   statusAge,
   camera,
   currentViewId,
@@ -596,6 +607,7 @@ function SessionCockpit({
   locale: string;
   profile: AttentionProfile;
   session: AttentionSession | null;
+  latestDecision?: AttentionDecision;
   statusAge: number;
   camera: AttentionCameraCatalogItem | null;
   currentViewId: string;
@@ -617,6 +629,11 @@ function SessionCockpit({
   const activeEvent = session?.active_event_key || session?.candidate_event_key || "-";
   const activeView = camera?.views.find((view) => view.id === currentViewId) ?? null;
   const controlsDisabled = stale || busy || !canControl;
+  const routed = Boolean(profile.optical_point || profile.event_policies?.some(policy => policy.route));
+  const marker = session?.event_focus;
+  const focus = !stale && !session?.paused && session?.state !== "MANUAL_OVERRIDE" &&
+    session?.profile_id === profile.id && marker?.event_key && marker.event_key === session.active_event_key &&
+    marker.camera_id === profile.camera_id && marker.source_id === profile.source_id ? marker : null;
   return (
     <div className="ptzAttentionCard">
       <div className="ptzAttentionCardBody">
@@ -628,8 +645,12 @@ function SessionCockpit({
             </h2>
             <div className="ptzAttentionBadgeRow" style={{ marginTop: 10 }}>
               <StatusBadge tone={modeTone(profile.mode)}>{modeLabel(profile.mode, t)}</StatusBadge>
+              {profile.optical_point ? <StatusBadge tone="neutral">{t("ext.ptz_attention.optical.title")}</StatusBadge> : null}
               <StatusBadge tone={state ? stateTone(state) : "neutral"}>{profile.name}</StatusBadge>
-              {session?.movements_last_minute ? <StatusBadge tone="warning">{session.movements_last_minute}/min</StatusBadge> : null}
+              {session && !stale && (profile.event_focus || session.movements_last_minute > 0) ?
+                <StatusBadge tone={session.movements_last_minute ? "warning" : "neutral"}>
+                  {session.movements_last_minute}/{profile.max_movements_per_minute} · {t("ext.ptz_attention.wizard.policy.maximum_moves")}
+                </StatusBadge> : null}
             </div>
           </div>
           <button className="chipButton" type="button" disabled={!canConfigure || editBlocked || busy} onClick={onEdit}>
@@ -638,9 +659,9 @@ function SessionCockpit({
           </button>
         </div>
 
-        <div className="ptzAttentionTimeline" aria-label={t("ext.ptz_attention.session.title", {}, "Current session") }>
+        {!profile.optical_point && <div className="ptzAttentionTimeline" aria-label={t("ext.ptz_attention.session.title", {}, "Current session") }>
           {[
-            t("ext.ptz_attention.timeline.home", {}, "Home"),
+            routed ? t("ext.ptz_attention.routes.waiting") : t("ext.ptz_attention.timeline.home", {}, "Home"),
             t("ext.ptz_attention.timeline.acquiring", {}, "Acquiring"),
             t("ext.ptz_attention.timeline.focused", {}, "Focused"),
             t("ext.ptz_attention.timeline.returning", {}, "Return"),
@@ -656,9 +677,26 @@ function SessionCockpit({
               <div className="ptzAttentionStageLabel">{label}</div>
             </div>
           ))}
-        </div>
+        </div>}
 
         {profile.mode === "shadow" ? <SessionNotice tone="info">{t("ext.ptz_attention.session.shadow_notice", {}, "Shadow review active.")}</SessionNotice> : null}
+        {profile.event_focus && focus ? <SessionNotice tone={focus.stale ? "warning" : "info"}>
+          <strong>{t(focus.stale ? "ext.ptz_attention.focus.last" : "ext.ptz_attention.focus.title")} · {focus.event_id}</strong>
+          <div>{focus.area_id} · {focus.subject_id} · {opticalPointLabel(focus.panorama_point, t)}</div>
+          <div>{t("ext.ptz_attention.focus.observed", {
+            seconds: Math.floor(focus.observed_seconds), time: formatTime(focus.last_confirmed_at, locale),
+          })}</div>
+          <div>{t("ext.ptz_attention.focus.limit", { seconds: profile.event_focus.min_redirect_seconds })}
+            {" · "}{t("ext.ptz_attention.focus.remaining", { seconds: Math.ceil(focus.redirect_remaining_seconds) })}</div>
+          {focus.reason && <div>{decisionReasonLabel(focus.reason, t)}</div>}
+        </SessionNotice> : null}
+        {routed && latestDecision && !stale ? (
+          <SessionNotice tone={decisionTone(latestDecision)}>
+            <strong>{t("ext.ptz_attention.routes.last")} · {formatDateTime(latestDecision.created_at, locale)}</strong>
+            <div>{decisionActionLabel(latestDecision, t)}{latestDecision.reason ? ` · ${decisionReasonLabel(latestDecision.reason, t)}` : ""}</div>
+            <RouteEvidence decision={latestDecision} t={t} />
+          </SessionNotice>
+        ) : null}
         {state === "FOLLOWING" && !stale ? <SessionNotice tone="info">{t("ext.ptz_attention.session.following_notice")}</SessionNotice> : null}
         {profile.mode !== "shadow" && (state === "FOCUSED" || state === "GRACE") ? <ObservedFramingNotice
           observation={!stale && state === "FOCUSED" ? session?.observed_framing : null} statusAge={statusAge} t={t} /> : null}
@@ -673,10 +711,11 @@ function SessionCockpit({
         <div className="ptzAttentionMetrics">
           <Metric label={t("ext.ptz_attention.session.event", {}, "Event")} value={activeEvent} />
           <Metric label={t("ext.ptz_attention.session.camera", {}, "PTZ camera")} value={camera?.name || profile.camera_id} />
-          <Metric
-            label={profile.panorama_element_id ? t("ext.ptz_attention.panorama.target") : t("ext.ptz_attention.session.view", {}, "Desired view")}
+          {profile.optical_point ? <Metric label={t("ext.ptz_attention.optical.home_zoom")}
+            value={`${profile.optical_point.binding_id} · ${profile.optical_point.zoom_source_id} · ${t("ext.ptz_attention.routes.revision")} ${profile.optical_point.revision}`} /> : <Metric
+            label={routed && !session?.active_target ? t("ext.ptz_attention.routes.configured_home") : profile.panorama_element_id ? t("ext.ptz_attention.panorama.target") : t("ext.ptz_attention.session.view", {}, "Desired view")}
             value={profile.panorama_element_id ? session?.active_target ? `${session.active_target.source_id} · ${t("ext.ptz_attention.panorama.target")}` : profile.home_target ? `${profile.home_target.x}, ${profile.home_target.z}` : "-" : activeView?.label || (state && ["IDLE", "RETURNING"].includes(state) ? viewLabel(camera, profile.home_view_id) : "-")}
-          />
+          />}
           <Metric
             label={t("ext.ptz_attention.session.owner", {}, "Control owner")}
             value={session?.lease_active
@@ -694,7 +733,8 @@ function SessionCockpit({
             {session?.campaign_expired
               ? t("ext.ptz_attention.campaign.expired_help", {}, "Campaign ended. Recover the camera if needed, then edit the deadline before resuming.")
               : session?.campaign_finishing ? t("ext.ptz_attention.campaign.finishing_help", {}, "Campaign finishing. No new targets are accepted while return is verified.")
-              : `${t("ext.ptz_attention.campaign.end", {}, "End campaign at (optional)")}: ${formatDateTime(profile.campaign_ends_at, locale)}`}
+              : t("ext.ptz_attention.optical.remaining", { date: formatDateTime(profile.campaign_ends_at, locale),
+                minutes: Math.max(0, Math.ceil((profile.campaign_ends_at - Date.now() / 1000) / 60)) })}
           </div> : null}
           {state === "RETURNING" && (session?.campaign_expired || session?.campaign_finishing) ? (
             <button className="chipButton" type="button" disabled={controlsDisabled} onClick={() => onCommand("pause")}>
@@ -709,11 +749,11 @@ function SessionCockpit({
               {t("ext.ptz_attention.action.pause", {}, "Pause here")}
             </button>
           )}
-          <button className="chipButton" type="button" disabled={controlsDisabled || state === "IDLE" || state === "MANUAL_OVERRIDE"} onClick={() => onCommand("return-home")}>
+          {!routed && <button className="chipButton" type="button" disabled={controlsDisabled || state === "IDLE" || state === "MANUAL_OVERRIDE"} onClick={() => onCommand("return-home")}>
             {state === "FAULT"
               ? t("ext.ptz_attention.action.retry_return", {}, "Try return again")
               : t("ext.ptz_attention.action.return_home", {}, "Return home now")}
-          </button>
+          </button>}
           {canConfigure ? (
             <button
               className="dangerButton"
@@ -729,6 +769,79 @@ function SessionCockpit({
       </div>
     </div>
   );
+}
+
+type EvidenceProps = { decision: AttentionDecision; t: Translate };
+
+const percent = (value: unknown) => typeof value === "number" && value >= 0 && value <= 1
+  ? `${Math.round(value * 1000) / 10}%` : "";
+
+function opticalPointLabel(value: unknown, t: Translate): string {
+  const point = value as { x?: unknown; y?: unknown } | null;
+  const x = percent(point?.x), y = percent(point?.y);
+  return x && y && t("ext.ptz_attention.optical.point", { x, y });
+}
+
+function OpticalEvidence({ decision, t }: EvidenceProps) {
+  const d = decision.details;
+  const subject = d.subject_category === "car" || d.subject_category === "person"
+    ? t(`ext.ptz_attention.optical.${d.subject_category}`) : "";
+  const location = [typeof d.area_id === "string" && d.area_id, subject,
+    typeof d.subject_id === "string" && d.subject_id,
+    opticalPointLabel(d.panorama_point, t)].filter(Boolean);
+  const prediction = [
+    (d.decision === "guard" || d.decision === "move" || d.decision === "observe") &&
+      t(`ext.ptz_attention.optical.${d.decision}`),
+    percent(d.guard_coverage) && t("ext.ptz_attention.optical.before", { ratio: percent(d.guard_coverage) }),
+    percent(d.target_coverage) && t("ext.ptz_attention.optical.after", { ratio: percent(d.target_coverage) }),
+  ].filter(Boolean);
+  const reserved = typeof d.commands === "number" && Number.isSafeInteger(d.commands) && d.commands > 0;
+  const stages = [
+    d.commands === 0 && t("ext.ptz_attention.routes.no_command"),
+    reserved && t("ext.ptz_attention.optical.reserved", { count: d.commands as number }),
+    typeof d.acknowledged_commands === "number" && Number.isSafeInteger(d.acknowledged_commands) && d.acknowledged_commands >= 0 &&
+      t("ext.ptz_attention.optical.acknowledged", { count: d.acknowledged_commands }),
+    d.movement_observed === true && t("ext.ptz_attention.optical.moved"),
+    d.movement_observed === false && reserved && t("ext.ptz_attention.optical.motion_unknown"),
+    typeof d.physical_state === "string" &&
+      t(d.physical_state === "stopped" ? "ext.ptz_attention.optical.stopped" : "ext.ptz_attention.optical.stop_unconfirmed"),
+    reserved && typeof d.arrival_verified === "boolean" &&
+      t(d.arrival_verified ? "ext.ptz_attention.routes.arrived" : "ext.ptz_attention.routes.arrival_unknown"),
+    typeof d.photo_verified === "boolean" &&
+      t(d.photo_verified ? "ext.ptz_attention.optical.photo" : "ext.ptz_attention.optical.photo_unknown"),
+    typeof d.photo_reason === "string" && d.photo_reason && d.photo_reason !== decision.reason &&
+      decisionReasonLabel(d.photo_reason, t),
+    d.return_pending === true && t("ext.ptz_attention.focus.pending"),
+    reserved && d.return_pending !== true && typeof d.return_verified === "boolean" &&
+      t(d.return_verified ? "ext.ptz_attention.routes.returned" : "ext.ptz_attention.routes.return_unknown"),
+    typeof d.return_reason === "string" && d.return_reason && d.return_reason !== decision.reason &&
+      decisionReasonLabel(d.return_reason, t),
+    d.recovery_required === true && t("ext.ptz_attention.optical.recover"),
+  ].filter(Boolean);
+  return <div className="ptzAttentionMuted">
+    {location.length > 0 && <div>{location.join(" · ")}</div>}
+    {prediction.length > 0 && <div>{prediction.join(" · ")}</div>}
+    {stages.length > 0 && <div>{stages.join(" · ")}</div>}
+  </div>;
+}
+
+function RouteEvidence({ decision, t }: EvidenceProps): React.ReactElement | null {
+  if (decision.details.kind === "optical_point") return <OpticalEvidence decision={decision} t={t} />;
+  if (decision.action !== "route_completed" && decision.action !== "route_blocked") return null;
+  const { arrival_verified, return_verified, commands, route_id } = decision.details;
+  if (commands === 0) return <div className="ptzAttentionMuted">{t("ext.ptz_attention.routes.no_command")}</div>;
+  const executed = typeof arrival_verified === "boolean" || typeof return_verified === "boolean"
+    || (typeof commands === "number" && commands > 0);
+  if (!executed) return null;
+  return <div className="ptzAttentionMuted">
+    {[
+      typeof route_id === "string" ? route_id : "",
+      t(arrival_verified === true ? "ext.ptz_attention.routes.arrived" : "ext.ptz_attention.routes.arrival_unknown"),
+      t(return_verified === true ? "ext.ptz_attention.routes.returned" : "ext.ptz_attention.routes.return_unknown"),
+      typeof commands === "number" && Number.isSafeInteger(commands) && commands >= 0
+        ? t("ext.ptz_attention.routes.commands", { count: commands }) : "",
+    ].filter(Boolean).join(" · ")}
+  </div>;
 }
 
 function DecisionReview({
@@ -775,7 +888,7 @@ function DecisionReview({
                 <div className="ptzAttentionDecision" key={decision.id}>
                   <span className="ptzAttentionDecisionMark" data-tone={decisionTone(decision)} aria-hidden="true" />
                   <div>
-                    <div className="ptzAttentionProfileName">{decisionActionLabel(decision.action, t)}</div>
+                    <div className="ptzAttentionProfileName">{decisionActionLabel(decision, t)}</div>
                     <div className="ptzAttentionMuted">
                       {[
                         decision.pipeline_name,
@@ -786,6 +899,7 @@ function DecisionReview({
                       ].filter(Boolean).join(" · ") || "-"}
                     </div>
                     <ArrivalFramingNotice action={decision.action} details={decision.details} t={t} />
+                    <RouteEvidence decision={decision} t={t} />
                     {typeof decision.details.event_to_decision_ms === "number" ? (
                       <div className="ptzAttentionMuted">
                         {t("ext.ptz_attention.latency.decision", {
@@ -841,19 +955,31 @@ function DiagnosticsCard({
   loading: boolean;
   error: string | null;
   session: AttentionSession | null;
-  onRetry: () => void;
+  onRetry?: () => void;
   disabled: boolean;
 }): React.ReactElement {
   const runtimeFault = session?.fault || "";
+  const progress = !loading && !error ? validation?.qualification_progress : undefined;
   return (
     <div className="ptzAttentionCard">
       <div className="ptzAttentionCardBody">
         <h3 className="ptzAttentionCardTitle">{t("ext.ptz_attention.diagnostics.title", {}, "Readiness and faults")}</h3>
+        {progress ? (
+          <p className="ptzAttentionSubtle">
+            {t("ext.ptz_attention.diagnostics.qualification", {
+              completed: Math.min(progress.completed_marks, progress.required_marks),
+              required: progress.required_marks,
+              passed: progress.passes.reduce((total, count) => total + count, 0),
+              minimum: progress.repetitions * progress.required_marks,
+            })}
+          </p>
+        ) : null}
         {runtimeFault ? (
           <div className="ptzAttentionIssueList">
             <div className="ptzAttentionNotice" data-tone="danger">
               <strong>{t("ext.ptz_attention.fault.code", {}, "Fault code")}: {decisionReasonLabel(runtimeFault, t)}</strong>
-              <div className="ptzAttentionActions"><button className="chipButton" type="button" disabled={disabled} onClick={onRetry}>{t("ext.ptz_attention.action.retry_return", {}, "Try return again")}</button></div>
+              {onRetry ? <div className="ptzAttentionActions"><button className="chipButton" type="button" disabled={disabled} onClick={onRetry}>{t("ext.ptz_attention.action.retry_return", {}, "Try return again")}</button></div>
+                : <p>{t("ext.ptz_attention.optical.recover")}</p>}
             </div>
           </div>
         ) : null}
@@ -946,6 +1072,19 @@ function modeTone(mode: AttentionExecutionMode): Tone {
 
 function decisionTone(decision: AttentionDecision): Tone {
   const action = decision.action.toLowerCase();
+  if (decision.details.recovery_required === true) return "danger";
+  if (decision.details.kind === "optical_point" && action === "route_completed" && decision.state !== "FAULT") {
+    const details = decision.details;
+    const stayed = details.decision === "guard" && details.commands === 0;
+    if (!stayed && details.return_verified !== true) return "danger";
+    return details.photo_verified === true && (stayed || (details.movement_observed === true &&
+      details.arrival_verified === true)) ? "success" : "warning";
+  }
+  if (action === "route_completed" || action === "route_blocked") {
+    if (decision.state === "FAULT" || (decision.details.commands !== 0 && decision.details.return_verified === false)) return "danger";
+    return action === "route_completed" && decision.details.arrival_verified === true &&
+      decision.details.return_verified === true ? "success" : "warning";
+  }
   if (decision.state === "FAULT" || action.includes("fault") || action.includes("failed")) return "danger";
   if (action.includes("suppress") || action.includes("reject") || action.includes("shadow")) return "warning";
   if (action === "focus_acquired") return "info";
@@ -953,8 +1092,14 @@ function decisionTone(decision: AttentionDecision): Tone {
   return "neutral";
 }
 
-function decisionActionLabel(action: string, t: Translate): string {
-  const normalized = String(action || "").trim().toLowerCase();
+function decisionActionLabel(decision: AttentionDecision, t: Translate): string {
+  const normalized = String(decision.action || "").trim().toLowerCase();
+  if (normalized === "focus_acquired" && decision.reason === "guard_photo_verified") {
+    return t("ext.ptz_attention.optical.guard");
+  }
+  if (decision.details.kind === "optical_point" && ["route_preparing", "route_completed", "route_blocked"].includes(normalized)) {
+    return t(`ext.ptz_attention.optical.${normalized}`);
+  }
   return t(`ext.ptz_attention.decision.${normalized}`, {}, normalized.replace(/_/g, " ") || "-");
 }
 
@@ -997,7 +1142,8 @@ function normalizeProfiles(payload: unknown): AttentionProfile[] {
   return [];
 }
 
-function normalizeStatus(payload: AttentionStatusResponse): AttentionStatusResponse {
+function latestStatus(previous: AttentionStatusResponse | null, payload: AttentionStatusResponse): AttentionStatusResponse {
+  if (previous && previous.generated_at > payload.generated_at) return previous;
   return { ...payload, devices: Array.isArray(payload.devices) ? payload.devices : [] };
 }
 

@@ -82,6 +82,16 @@ class VisionDetectConfig(BaseModel):
     inference_interval_seconds: float = Field(default=0.0, ge=0.0, le=60.0)
     input_artifact_name: str = ""
     use_image_region: bool = False
+    refine_below_confidence: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="Recheck accepted detections below this score in one overlapping quadrant. Zero disables it.",
+    )
+
+    require_refinement_for: list[str] = Field(
+        default_factory=list,
+        description="Only recheck these labels and withhold their weak detections unless confirmed. "
+                    "An empty list keeps best-effort rechecking for all labels.",
+    )
 
     @field_validator("model_id", "input_artifact_name")
     @classmethod
@@ -102,7 +112,7 @@ class VisionDetectConfig(BaseModel):
             return "events"
         raise ValueError("emit_mode must be one of: events, filter, annotate")
 
-    @field_validator("categories")
+    @field_validator("categories", "require_refinement_for")
     @classmethod
     def _normalize_categories(cls, value: list[str]) -> list[str]:
         out: list[str] = []

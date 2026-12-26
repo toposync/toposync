@@ -33,6 +33,53 @@ def _category_choice(label: str) -> dict:
     return {"value": label, "title": {"en": english, "pt-BR": portuguese}}
 
 
+async def _analyze_images(*, dependencies, images, model_id, category, confidence_threshold):
+    """Run the configured detector on a short, isolated sequence with no event outputs."""
+    import asyncio
+    import logging
+    from dataclasses import replace
+
+    from toposync.runtime.pipelines.execution import NodeExecutionContext, NodeRuntimeMetrics
+    from toposync.runtime.pipelines.execution_scheduler import ExecutionScheduler
+    from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
+
+    from .processing.tasks.detection import VisionDetectRuntime
+
+    if not model_id or not category or not 1 <= len(images) <= 2:
+        raise ValueError("Expected a detector, category and one or two images")
+    # Keep the model registry, backend factory and scheduler. No image, detection
+    # or packet is published to the normal pipeline, inspection or its observers.
+    runtime = VisionDetectRuntime(
+        {"model_id": model_id, "categories": [category], "confidence_threshold": confidence_threshold,
+         "emit_mode": "annotate", "max_objects_per_frame": 512},
+        replace(dependencies, services=None),
+    )
+    scheduler = dependencies.execution_scheduler or ExecutionScheduler()
+    context = NodeExecutionContext(
+        node_id="detect", operator_id="vision.detect", execution_mode="thread_pool",
+        max_concurrency=1, scheduler=scheduler, pipeline_name="vision.detector.analyze_images",
+        inputs={}, outputs={}, cancel_event=asyncio.Event(), metrics=NodeRuntimeMetrics(),
+        logger=logging.getLogger(__name__),
+    )
+    results = []
+    try:
+        await runtime.prepare(context)
+        for image in images:
+            packet = Packet.create(stream_id="image", lifecycle=Lifecycle.OPEN,
+                                   artifacts={"main": Artifact("main", image, mime_type="image/raw")})
+            annotated, = await runtime.process_packet(packet, context)
+            vision = annotated.payload["vision"]
+            if (vision["model_id"] != model_id.strip().lower()
+                    or any(item["model_id"] != vision["model_id"] for item in vision["detections"])):
+                raise ValueError("Detection model changed during private analysis")
+            results.append(vision["detections"])
+        return results
+    finally:
+        await runtime.shutdown()
+        if dependencies.execution_scheduler is None:
+            await scheduler.shutdown()
+
+
 def register_automatic_capabilities(services):
     import asyncio
     import time
@@ -55,6 +102,7 @@ def register_automatic_capabilities(services):
 
     services.register("vision.detector.config_blocker", detector_blocker)
     services.register("vision.detector.categories", categories)
+    services.register("vision.detector.analyze_images", _analyze_images)
 
     def catalog():
         entries = []

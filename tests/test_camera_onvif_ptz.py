@@ -34,6 +34,24 @@ def test_onvif_ptz_status_aggregates_axis_move_status_without_position() -> None
     assert status.move_status == "IDLE"
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ("IDLE<tt:PanTilt>MOVING</tt:PanTilt>", "MOVING"),
+    ("IDLE<tt:PanTilt>UNKNOWN</tt:PanTilt>", "UNKNOWN"),
+    ("<tt:PanTilt>IDLE</tt:PanTilt><tt:Zoom/>", "UNKNOWN"),
+    ("<tt:PanTilt>IDLE</tt:PanTilt>", "IDLE"),
+    ("<tt:PanTilt>UNKNOWN</tt:PanTilt><tt:Zoom>MOVING</tt:Zoom>", "MOVING"),
+    (" idle ", "IDLE"),
+])
+def test_ptz_status_requires_unambiguous_idle(body: str, expected: str) -> None:
+    from toposync_ext_cameras.onvif.client import PTZ_NS, SOAP12_NS, TT_NS, _parse_ptz_status
+
+    payload = f"""<s:Envelope xmlns:s="{SOAP12_NS}" xmlns:p="{PTZ_NS}" xmlns:tt="{TT_NS}">
+        <s:Body><p:GetStatusResponse><p:PTZStatus>
+        <tt:MoveStatus>{body}</tt:MoveStatus>
+        </p:PTZStatus></p:GetStatusResponse></s:Body></s:Envelope>"""
+    assert _parse_ptz_status(payload.encode(), soap_ns=SOAP12_NS).move_status == expected
+
+
 def test_onvif_client_ptz_presets_status_and_moves(monkeypatch: pytest.MonkeyPatch) -> None:
     from toposync_ext_cameras.onvif.client import OnvifClient
     import toposync_ext_cameras.onvif.client as onvif_mod

@@ -111,6 +111,7 @@ class CameraHub:
         target_fps: float,
         backend: str,
         replace_reader: Any | None = None,
+        prefer_existing_rate: bool = False,
     ) -> Any:
         hub_key = str(key or "").strip()
         if not hub_key:
@@ -127,8 +128,10 @@ class CameraHub:
                 entry = self._entries.get(hub_key)
                 if entry is not None:
                     should_replace = replace_reader is not None and entry.grabber is replace_reader
-                    if requested_fps <= entry.target_fps and not should_replace:
-                        return entry.acquire(requested_fps)
+                    # A still can wait for the running stream's next frames.
+                    # Do not restart a shared decoder just to sample it.
+                    if not should_replace and (prefer_existing_rate or requested_fps <= entry.target_fps):
+                        return entry.acquire(min(requested_fps, entry.target_fps))
                     start_event = self._upgrading.get(hub_key)
                     if start_event is None:
                         start_event = asyncio.Event()

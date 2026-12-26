@@ -27,7 +27,7 @@ from .client import (
     _soap_fault_text,
     _parse_xml,
     _read_soap_payload,
-    _NoSoapRedirects,
+    _soap_opener,
     _raise_if_fault,
     _wrap_envelope,
     _xml_escape,
@@ -721,12 +721,12 @@ def _http_post_soap_http_auth_sync(
 
     manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
     manager.add_password(None, url, username, password)
-    opener = urllib.request.build_opener(
-        _NoSoapRedirects(),
+    req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+    opener = _soap_opener(
+        req,
         urllib.request.HTTPDigestAuthHandler(manager),
         urllib.request.HTTPBasicAuthHandler(manager),
     )
-    req = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
         with opener.open(req, timeout=max(0.5, float(timeout_s))) as resp:  # noqa: S310
             return _read_soap_payload(resp)

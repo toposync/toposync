@@ -2092,7 +2092,9 @@ async def test_plugin_registers_backend_and_closes_store(tmp_path) -> None:
     assert "fence" not in service_status["devices"][0]
     assert "active_preset_token" not in service_status["devices"][0]
     assert "candidate_preset_token" not in service_status["devices"][0]
-    assert any(getattr(route, "path", "") == "/api/ptz-attention/status" for route in app.routes)
+    response = TestClient(app).get("/api/ptz-attention/status")
+    assert response.status_code == 200
+    assert response.json()["devices"][0]["profile_id"] == "plugin_profile"
     await plugin.shutdown()
     assert (tmp_path / "ptz_attention" / "attention.sqlite3").exists()
 

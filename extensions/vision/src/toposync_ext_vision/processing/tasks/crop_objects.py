@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
+from toposync.runtime.pipelines.image_geometry import transformed_geometry
 from toposync.runtime.pipelines.images import (
     MAIN_ARTIFACT_NAME,
     normalize_artifact_name,
@@ -13,7 +14,7 @@ from toposync.runtime.pipelines.images import (
 from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
 
 from ...pipelines.schemas import VisionCropObjectsConfig
-from ..artifact_helpers import read_frame_crop_bbox01
+from ..artifact_helpers import read_frame_crop_bbox01, uncrop_bbox01
 from ..contracts import normalize_bbox01
 
 
@@ -79,6 +80,17 @@ class VisionCropObjectsRuntime(TransformOperatorRuntime):
         if cropped is None:
             return self._missing_crop(packet)
         crop, pixel_bbox01 = cropped
+        source = packet.artifacts[selected_name or MAIN_ARTIFACT_NAME]
+        left = round(pixel_bbox01[0] * image.shape[1])
+        top = round(pixel_bbox01[1] * image.shape[0])
+        geometry = transformed_geometry(
+            source, [[1, 0, -left], [0, 1, -top], [0, 0, 1]], crop.shape[1], crop.shape[0]
+        )
+        # Legacy rectangular crops use normalized edges. A perspective warp
+        # cannot be represented by a single enclosing rectangle.
+        if frame_warp is None and (crop_bbox01 is not None or not self._config.preserve_scene):
+            total = uncrop_bbox01(pixel_bbox01, crop_bbox01) if crop_bbox01 else pixel_bbox01
+            geometry["bbox01_total"] = list(total)
         subject_context = None
         subject = packet.payload.get("subject")
         if isinstance(subject, dict) and subject.get("id") and bbox_source.split("|")[0] == "payload:subject.bbox01":
@@ -94,9 +106,10 @@ class VisionCropObjectsRuntime(TransformOperatorRuntime):
             Artifact(
                 name=output_artifact_name,
                 data=crop,
-                private=bool(packet.artifacts.get(selected_name or MAIN_ARTIFACT_NAME) and packet.artifacts[selected_name or MAIN_ARTIFACT_NAME].private),
+                private=source.private,
                 mime_type="image/raw",
                 metadata={
+                    **geometry,
                     "source": self._operator_id,
                     "subject_context": subject_context,
                     "source_artifact_name": selected_name or MAIN_ARTIFACT_NAME,

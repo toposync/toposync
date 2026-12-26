@@ -31,6 +31,10 @@ from .settings import (
     normalize_cameras_settings,
 )
 
+# The controller holds an automatic lease after a completed command, including
+# Stop. These states alone never certify the physical state of the head.
+CONTROL_REST_STATES = frozenset({"idle", "manual_override", "acquired", "holding"})
+
 
 class PanoramaCaptureError(RuntimeError):
     """A public, credential-free failure code for the acquisition job."""
@@ -542,7 +546,7 @@ class PanoramaCamera:
             return False
         snapshot = await self._guard()
         command = snapshot.get("last_command") or {}
-        return bool(snapshot.get("state") in {"idle", "manual_override", "acquired"}
+        return bool(snapshot.get("state") in CONTROL_REST_STATES
                     and snapshot.get("transport_binding_current") is True
                     and type(snapshot.get("motion_epoch")) is int
                     and snapshot.get("motion_epoch") == receipt["motion_epoch"]
@@ -624,6 +628,7 @@ class PanoramaCamera:
             receipt = await self.services.call(
                 "cameras.control.submit", lease_id=lease["lease_id"], fence=lease["fence"],
                 command_id=command_id, command=command,
+                operation=self.owner_id,
                 **({"dispatch_guard": guard} if not stopping and guard is not None else {}),
             )
         except PanoramaCaptureError:
@@ -1124,6 +1129,11 @@ class PanoramaCamera:
             raise PanoramaCaptureError("return_optical_state_unavailable")
         return {"source": "ONVIF.GetStatus", "space": space, "position": zoom}
 
+    async def navigation_optical_state(self) -> dict[str, Any]:
+        """Sample once for ranking. Dispatch must still verify the chosen destination."""
+        await self._guard()
+        return await self._return_optical_state()
+
     async def verify_return_optical_state(self, saved: dict[str, Any]) -> None:
         """Also call after observed arrival; a preset receipt cannot prove zoom."""
         if "optical_validation" in saved:
@@ -1252,6 +1262,13 @@ class PanoramaCamera:
         # JSON records contain only values; keep caller mutations from changing
         # the exact destination authorized for this adapter's lifetime.
         self._reference_destination = copy.deepcopy(saved)
+
+    async def verify_bound_preset(self, saved: dict[str, Any]) -> None:
+        """Check a prepared return against the device before leaving the guard view."""
+        if saved.get("kind") != "preset" or saved != self._reference_destination:
+            raise PanoramaCaptureError("return_owner_mismatch")
+        await self._guard()
+        await self._verify_return_preset(saved)
 
     async def _verify_return_preset(self, saved: dict[str, Any], *, allow_absent: bool = False) -> bool:
         self._verify_return_owner(saved)

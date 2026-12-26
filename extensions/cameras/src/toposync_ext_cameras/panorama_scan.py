@@ -19,6 +19,7 @@ import uuid
 import zipfile
 from collections import deque
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -36,7 +37,9 @@ from .panorama_capture import PanoramaCaptureError
 from .panorama_checkpoint import write_checkpoint, writer_for
 from .panorama_motion_session import MotionSession, optical_generation
 from .processing.panorama_stability import VisualStabilityDetector
-from .panorama_region import acquire_region, region_policy, region_progress, region_resume_error
+from .panorama_region import (
+    acquire_region, region_acquisition_seconds, region_policy, region_progress, region_resume_error,
+)
 
 _deterministic_homography = deterministic_homography
 
@@ -1765,6 +1768,20 @@ def _texture_support(image: np.ndarray) -> dict:
 
 
 
+@dataclass(frozen=True, slots=True)
+class _FrameFeatures:
+    shape: tuple[int, int]
+    keys: tuple[cv2.KeyPoint, ...]
+    descriptors: np.ndarray | None
+
+
+def _frame_features(image: np.ndarray) -> _FrameFeatures:
+    gray = _gray(image)
+    sift = cv2.SIFT_create(nfeatures=2000, contrastThreshold=0.025)
+    keys, descriptors = sift.detectAndCompute(gray, None)
+    return _FrameFeatures(gray.shape, tuple(keys), descriptors)
+
+
 def _correspondence_match(
     first: np.ndarray,
     second: np.ndarray,
@@ -1775,12 +1792,28 @@ def _correspondence_match(
     minimum_hull_fraction: float | None = None,
 ) -> dict[str, Any]:
     """Match two views with global or command-bound spatial support."""
-    first_gray, second_gray = _gray(first), _gray(second)
-    if first_gray.shape != second_gray.shape:
+    return _match_features(
+        _frame_features(first), _frame_features(second),
+        localized_command_support=localized_command_support,
+        minimum_inliers=minimum_inliers,
+        minimum_occupied_cells=minimum_occupied_cells,
+        minimum_hull_fraction=minimum_hull_fraction,
+    )
+
+
+def _match_features(
+    first: _FrameFeatures,
+    second: _FrameFeatures,
+    *,
+    localized_command_support: bool = False,
+    minimum_inliers: int | None = None,
+    minimum_occupied_cells: int | None = None,
+    minimum_hull_fraction: float | None = None,
+) -> dict[str, Any]:
+    if first.shape != second.shape:
         return {"verified": False, "code": "dimensions_changed"}
-    sift = cv2.SIFT_create(nfeatures=2000, contrastThreshold=0.025)
-    first_keys, first_descriptors = sift.detectAndCompute(first_gray, None)
-    second_keys, second_descriptors = sift.detectAndCompute(second_gray, None)
+    first_keys, first_descriptors = first.keys, first.descriptors
+    second_keys, second_descriptors = second.keys, second.descriptors
     if first_descriptors is None or second_descriptors is None:
         return {"verified": False, "code": "insufficient_texture"}
     pairs = cv2.BFMatcher().knnMatch(first_descriptors, second_descriptors, k=2)
@@ -1810,7 +1843,7 @@ def _correspondence_match(
         return {"verified": False, "code": "insufficient_correspondences"}
     source = np.float32([first_keys[match.queryIdx].pt for match in matches])
     target = np.float32([second_keys[match.trainIdx].pt for match in matches])
-    height, width = first_gray.shape
+    height, width = first.shape
     return match_frame_correspondences(
         source, target, (width, height), minimum_inliers=minimum_inliers,
         minimum_occupied_cells=minimum_occupied_cells, minimum_hull_fraction=minimum_hull_fraction,
@@ -2428,9 +2461,8 @@ class _Scan:
         if self.cancelled():
             raise _Stopped
         if self.region_policy is not None:
-            maximum = self.region_policy["maximum_active_seconds"]
-            if not self.returning:
-                maximum -= self.region_policy["return_seconds_reserved"]
+            maximum = (self.region_policy["maximum_active_seconds"] if self.returning
+                       else region_acquisition_seconds(self.region_policy))
             if self._active_elapsed() >= maximum or (
                 not self.returning and len(self.captures) >= self.region_policy["maximum_captures"]
             ):
@@ -2910,6 +2942,36 @@ class _Scan:
             "source_height": last.get("source_height", last["image"].shape[0]),
         }
 
+    async def _route_stop_hint(
+        self, terminal_frames: deque[dict], frame: dict, at_target: Callable[[dict], bool],
+        *, departure: dict | None = None,
+    ) -> bool | None:
+        """An ordered, motionless window at the destination can request Stop, never prove it."""
+        try:
+            scene = await self._terminal_scene(terminal_frames)
+            if (not scene or not scene["transport_window_verified"] or scene["distinct_frames"] < 5
+                    or scene["classification"] != "scene_texture_available"):
+                return False
+            comparison = await asyncio.to_thread(_match, terminal_frames[0]["image"], terminal_frames[-1]["image"])
+            if not _return_confirmed(comparison, UNCONFIRMED_NO_EFFECT_PIXELS):
+                return None
+            if departure is not None:
+                # A fast preset can lose all inter-frame tracks. Require positive
+                # evidence of a changed view across the gap in the same stream.
+                if (departure["capture_instance"] != frame["capture_instance"]
+                        or departure["generation"] != frame["generation"]
+                        or departure["sequence"] >= terminal_frames[0]["sequence"]):
+                    return False
+                shift = await asyncio.to_thread(_match, departure["image"], frame["image"])
+                displacement = _finite(shift.get("displacement"))
+                if (shift.get("verified") is not True or shift.get("support_scope") != "distributed_scene"
+                        or displacement is None or displacement <= ANCHOR_VALIDATION_MAX_DISPLACEMENT_PIXELS):
+                    return False
+            return await asyncio.to_thread(at_target, frame)
+        except Exception:
+            # Optional recognition cannot replace the normal movement observation.
+            return False
+
     async def _late_endpoint_capture(
         self,
         *,
@@ -3016,13 +3078,7 @@ class _Scan:
             diagnostic.value["late_endpoint_rejection"] = "integral_frame_unavailable"
             return None
         try:
-            path = Path(saved.get("path", "")).resolve()
-            if not path.is_relative_to(self.directory) or not path.is_file():
-                raise PanoramaCaptureError("invalid_checkpoint_file")
-            digest = await asyncio.to_thread(lambda: hashlib.sha256(path.read_bytes()).hexdigest())
-            if digest != saved.get("sha256"):
-                raise PanoramaCaptureError("invalid_checkpoint_image")
-            saved_image = self._private_image(str(path))
+            saved_image = await asyncio.to_thread(self._baseline_image, saved)
         except (OSError, PanoramaCaptureError):
             diagnostic.value["late_endpoint_rejection"] = "durable_baseline_unavailable"
             return None
@@ -3309,7 +3365,7 @@ class _Scan:
         self._check()
 
     def _prune_transition_baselines(self, keep: str | None) -> None:
-        keep_path = Path(keep).resolve() if keep else None
+        keep_path = (self.directory / keep).resolve() if keep else None
         for candidate in self.directory.glob("transition-*.jpg"):
             resolved = candidate.resolve()
             if resolved == keep_path or not resolved.is_relative_to(self.directory):
@@ -3330,6 +3386,7 @@ class _Scan:
         allow_stationary: bool = False,
         transition_estimator: Callable | None = None,
         stable_frame_observer: Callable[[dict], None] | None = None,
+        route_stop_candidate: Callable[[dict], bool] | None = None,
         frame_observer: Callable[[dict], None] | None = None,
         observation_guard: Callable[[], None] | None = None,
         motion_stop_requested: Callable[[], str | None] | None = None,
@@ -3770,6 +3827,11 @@ class _Scan:
         pose_matches = 0
         pose_operation = None
         endpoint_probe_attempts = 0
+        route_moving_seen = False
+        route_support_losses = 0
+        route_support_gap = False
+        route_window_attempts = 0
+        route_quiet_frames = 0
         # Device status is quantized and sometimes leads the motor. This fixed
         # gate only establishes coarse command proximity, never angular accuracy
         # or physical stability. Those require independent optical evidence.
@@ -3983,6 +4045,10 @@ class _Scan:
                     # stable window after its acknowledgement before capture.
                     detector.arm_stop(now=time.monotonic())
                     stopped = True
+                    if diagnostic.value.get("stop_reason") == "route_target_observed":
+                        # Preserve the missing transition and require the navigator's
+                        # independent post-Stop window, optics and new localization.
+                        raise PanoramaCaptureError("motion_not_observed")
                 wait_start = time.monotonic()
                 remaining = observation_deadline - wait_start
                 if remaining <= 1e-6:
@@ -4062,6 +4128,35 @@ class _Scan:
                     diagnostic.value.get("frame_buffer_peak_bytes", 0),
                     buffer_bytes + terminal_bytes + diagnostic.replay_bytes,
                 )
+                if (route_stop_candidate is not None and stop_operation is None and operation.done()
+                        and "first_motion_transition_seconds" not in diagnostic.value
+                        and not diagnostic.value["decoder_generation_changes"]
+                        and diagnostic.value.get("command_outcome") == "accepted"):
+                    receipt = diagnostic.value.get("command_receipt", {})
+                    if (receipt.get("command_kind") == "goto_preset"
+                            and receipt.get("accepted") is True and receipt.get("stale_after_execution") is False
+                            and frame["received_monotonic"] > start + diagnostic.value["command_accepted_seconds"]):
+                        route_moving_seen |= last_result.get("code") == "moving"
+                        route_support_losses = (route_support_losses + 1
+                                                if last_result.get("code") == "insufficient_visual_support" else 0)
+                        route_support_gap |= route_support_losses >= 2
+                    quiet = last_result.get("code") == "motion_transition_unobserved"
+                    route_quiet_frames = route_quiet_frames + 1 if quiet else 0
+                    if (route_moving_seen or route_support_gap) and route_quiet_frames >= len(terminal_frames) >= 5:
+                        # One localization at most. Allow a second disjoint window
+                        # if the lens was still settling, within the original deadline.
+                        route_window_attempts += 1
+                        route_quiet_frames = 0
+                        visible = await await_motion_observation(
+                            self._route_stop_hint(terminal_frames, frame, route_stop_candidate,
+                                                  departure=None if route_moving_seen else baseline))
+                        if visible is not None or route_window_attempts >= 2:
+                            route_stop_candidate = None
+                        diagnostic.value["route_target_observed"] = bool(visible)
+                        diagnostic.value["route_window_attempts"] = route_window_attempts
+                        if visible and time.monotonic() < observation_deadline:
+                            start_stop("route_target_observed")
+                            continue
                 stop_accepted_seconds = _finite(
                     diagnostic.value.get("stop_accepted_seconds")
                 )
@@ -4605,7 +4700,7 @@ class _Scan:
             raise PanoramaCaptureError("optical_state_changed")
         maximum_bytes = None
         if self.region_policy is not None:
-            consumed = sum(Path(photo["path"]).stat().st_size for photo in self.captures)
+            consumed = sum(self._checkpoint_path(photo["path"]).stat().st_size for photo in self.captures)
             maximum_bytes = min(24 * 1024**2, self.region_policy["maximum_input_bytes"] - consumed)
             if maximum_bytes <= 0:
                 raise PanoramaCaptureError("region_budget_exhausted")
@@ -6107,13 +6202,7 @@ class _Scan:
         most recent accepted panorama photograph.
         """
         baseline = intent["baseline"]
-        path = Path(baseline["path"]).resolve()
-        if not path.is_relative_to(self.directory) or not path.is_file():
-            raise PanoramaCaptureError("invalid_checkpoint_file")
-        digest = await asyncio.to_thread(lambda: hashlib.sha256(path.read_bytes()).hexdigest())
-        if digest != baseline["sha256"]:
-            raise PanoramaCaptureError("invalid_checkpoint_image")
-        image = self._private_image(str(path))
+        image = await asyncio.to_thread(self._baseline_image, baseline)
         if self.physical_state != "stopped":
             return False
         frame = self.last_frame
@@ -8806,11 +8895,24 @@ class _Scan:
             )
         )
 
-    def _private_image(self, path: str) -> np.ndarray:
-        candidate = Path(path).resolve()
+    def _checkpoint_path(self, path: str) -> Path:
+        """Resolve persisted filenames inside this job, independently of the process directory."""
+        try:
+            candidate = (self.directory / path).resolve(strict=True)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            raise PanoramaCaptureError("invalid_checkpoint_file") from None
         if not candidate.is_relative_to(self.directory) or not candidate.is_file():
             raise PanoramaCaptureError("invalid_checkpoint_file")
-        image = cv2.imread(str(candidate))
+        return candidate
+
+    def _baseline_image(self, baseline: dict[str, Any]) -> np.ndarray:
+        path = self._checkpoint_path(baseline.get("path", ""))
+        if hashlib.sha256(path.read_bytes()).hexdigest() != baseline.get("sha256"):
+            raise PanoramaCaptureError("invalid_checkpoint_image")
+        return self._private_image(str(path))
+
+    def _private_image(self, path: str) -> np.ndarray:
+        image = cv2.imread(str(self._checkpoint_path(path)))
         if image is None:
             raise PanoramaCaptureError("invalid_checkpoint_image")
         return image

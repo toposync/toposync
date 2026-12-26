@@ -4,9 +4,13 @@ import math
 import json
 import re
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+
+from toposync.runtime.notifications.occurrences import Identifier
+
+from .route_capture import OriginalCapture
 
 
 AttentionMode = Literal["disabled", "shadow", "live_preset", "live_panorama", "paused"]
@@ -26,6 +30,17 @@ ControllerState = Literal[
 
 _PROFILE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 _PACKET_PATH_RE = re.compile(r"^(payload|metadata)(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+
+
+def simple_region(region: list[WorldAnchor]) -> bool:
+    """Keep preset profiles usable while Cameras is being upgraded."""
+    try:
+        from toposync_ext_cameras.processing.regions import simple_region as validate_region
+    except ModuleNotFoundError as error:
+        if error.name != "toposync_ext_cameras.processing.regions":
+            raise
+        raise ValueError("camera_region_validation_unavailable") from error
+    return validate_region(region)
 
 
 def operator_profile_id(camera_id: str) -> str:
@@ -67,7 +82,27 @@ class WorldEnvelope(StrictModel):
         return parsed
 
 
+OPTICAL_COMMANDS_PER_LEG = 4
+
+
+class OpticalPointBinding(StrictModel):
+    """A revision in Cameras owns the authorized regions, guard and lens qualification."""
+    binding_id: str = Field(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_-]+$")
+    revision: int = Field(strict=True, ge=1)
+    zoom_source_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$")
+
+
+class OpticalObservation(StrictModel):
+    observation_id: str = Field(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_-]+$")
+    area_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$")
+    occupancy_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
+    subject_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$")
+    subject_category: Literal["person", "car"]
+    published_at: float = Field(strict=True, gt=0, allow_inf_nan=False)
+
+
 class AttentionTarget(StrictModel):
+    optical_observation: OpticalObservation | None = None
     world_envelope: WorldEnvelope | None = None
     world_anchor: WorldAnchor | None = None
     bbox01: tuple[float, float, float, float] | None = None
@@ -91,11 +126,11 @@ class AttentionTarget(StrictModel):
     @model_validator(mode="after")
     def _one_shape(self) -> "AttentionTarget":
         present = sum(
-            value is not None for value in (self.world_envelope, self.world_anchor, self.bbox01)
+            value is not None for value in (self.world_envelope, self.world_anchor, self.bbox01, self.optical_observation)
         )
         if present != 1:
             raise ValueError(
-                "target requires exactly one of world_envelope, world_anchor, or bbox01"
+                "target requires exactly one of world_envelope, world_anchor, bbox01, or optical_observation"
             )
         return self
 
@@ -103,11 +138,18 @@ class AttentionTarget(StrictModel):
         return self.model_dump(mode="json", exclude_none=True)
 
 
+class RouteBinding(StrictModel):
+    job_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$")
+    route_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$")
+    route_revision: int = Field(strict=True, ge=1)
+
+
 class EventPolicy(StrictModel):
     event_type: str
     enabled: bool = True
     priority: int = Field(default=0, ge=-1000, le=1000)
     preferred_view_id: str = ""
+    route: RouteBinding | None = None
 
     @field_validator("event_type", "preferred_view_id", mode="before")
     @classmethod
@@ -133,7 +175,15 @@ class CampaignCommandBudget(StrictModel):
         return self
 
 
+class EventFocusConfig(StrictModel):
+    """Opt in to holding a fixed point for the lifetime of an event."""
+
+    min_redirect_seconds: float = Field(default=10.0, strict=True, ge=0, le=3600, allow_inf_nan=False)
+
+
 class AttentionProfile(StrictModel):
+    optical_point: OpticalPointBinding | None = None
+    event_focus: EventFocusConfig | None = None
     id: str
     name: str
     mode: AttentionMode = "disabled"
@@ -168,6 +218,14 @@ class AttentionProfile(StrictModel):
     follow_view_updates: bool = False
     follow_interval_seconds: float = Field(default=0.5, ge=0.2, le=60.0)
     follow_observation_timeout_seconds: float = Field(default=2.0, ge=0.5, le=5.0)
+
+    @model_serializer(mode="wrap")
+    def _serialize_profile(self, handler):
+        # Older versions reject unknown fields, including a null event_focus.
+        payload = handler(self)
+        if self.event_focus is None:
+            payload.pop("event_focus", None)
+        return payload
 
     @field_validator("campaign_ends_at", mode="before")
     @classmethod
@@ -224,11 +282,39 @@ class AttentionProfile(StrictModel):
             result.append(text)
         return result
 
+    @property
+    def uses_attention_routes(self) -> bool:
+        return any(policy.route is not None for policy in self.event_policies)
+
+    @property
+    def requires_round_trip(self) -> bool:
+        return self.optical_point is not None or self.uses_attention_routes
+
     @model_validator(mode="after")
     def _mode_contract(self) -> "AttentionProfile":
         effective_mode = self.resume_mode if self.mode == "paused" else self.mode
+        if self.event_focus is not None and self.optical_point is None:
+            raise ValueError("event_focus requires an optical point profile")
+        if self.optical_point:
+            if (not self.source_id or self.source_id == self.optical_point.zoom_source_id
+                    or self.uses_attention_routes or self.operator_managed or self.follow_view_updates
+                    or self.composition_id or self.panorama_element_id or self.home_target or self.attention_region
+                    or self.home_view_id or self.eligible_view_ids or any(p.preferred_view_id for p in self.event_policies)
+                    or effective_mode not in {"disabled", "shadow", "live_panorama"}
+                    or not self.same_head_observer_acknowledged or self.equal_priority_policy != "keep_current"):
+                raise ValueError("optical point requires distinct sources on one acknowledged head and a fixed subject")
+            if (self.campaign_command_budget and
+                    self.campaign_command_budget.return_commands_reserved < OPTICAL_COMMANDS_PER_LEG):
+                raise ValueError("optical point requires enough commands reserved for the return")
+        if self.uses_attention_routes:
+            if (not self.panorama_element_id or self.operator_managed or self.follow_view_updates
+                    or effective_mode not in {"shadow", "live_panorama"}
+                    or not self.same_head_observer_acknowledged or self.equal_priority_policy != "keep_current"):
+                raise ValueError("attention routes require a fixed panoramic profile with same-head acknowledgement and keep_current")
+            if any(policy.enabled and policy.route is None for policy in self.event_policies):
+                raise ValueError("every enabled event policy requires an approved route")
         if self.campaign_command_budget is not None and (
-            self.campaign_ends_at is None or not self.panorama_element_id
+            self.campaign_ends_at is None or not (self.panorama_element_id or self.optical_point)
         ):
             raise ValueError("campaign command budget requires a deadline and panoramic navigation")
         if self.panorama_element_id:
@@ -242,7 +328,7 @@ class AttentionProfile(StrictModel):
                 raise ValueError("attention region must be a simple nondegenerate polygon")
             if len(self.attention_region) < 3 or not target_in_region(self.home_target, self.attention_region):
                 raise ValueError("home target must be inside an explicit attention region")
-        elif effective_mode == "live_panorama" or self.home_target is not None or self.attention_region:
+        elif not self.optical_point and (effective_mode == "live_panorama" or self.home_target is not None or self.attention_region):
             raise ValueError("panorama_element_id is required for panoramic targets")
         if self.follow_view_updates and (
             effective_mode == "live_preset" or self.candidate_confirm_seconds <= 0
@@ -359,6 +445,9 @@ class GroupFramingEstimate(StrictModel):
 
 
 class AttentionIntent(StrictModel):
+    occupancy_id: str = Field(default="", max_length=128)
+    original_capture: OriginalCapture | None = None
+    subject_category: str = Field(default="", max_length=128)
     key: str
     event_id: str
     profile_id: str
@@ -388,10 +477,20 @@ class AttentionIntent(StrictModel):
         if not isinstance(value, dict):
             return {}
         try:
-            encoded = json.dumps({key: value[key] for key in (
+            evidence = {key: value[key] for key in (
                 "member_decisions", "matched_member_event_ids", "matched_members", "distance_quality",
                 "coordinate_space", "distance", "dwell_seconds", "stationary_event", "observer_camera_id")
-                if key in value}, allow_nan=False)
+                if key in value}
+            for key in ("stopped_at", "expires_at", "observed_seconds"):
+                number = value.get(key)
+                if type(number) not in (int, float) or not math.isfinite(number):
+                    continue
+                if number > 0 or (number == 0 and key == "observed_seconds"):
+                    evidence[key] = number
+            revision = value.get("pipeline_revision")
+            if isinstance(revision, str) and re.fullmatch(r"[0-9a-fA-F]{64}", revision):
+                evidence["pipeline_revision"] = revision
+            encoded = json.dumps(evidence, allow_nan=False)
             return json.loads(encoded) if len(encoded.encode()) <= 8192 else {}
         except (ValueError, TypeError, OverflowError, RecursionError):
             return {}
@@ -472,7 +571,35 @@ class PanoramaDestination(StrictModel):
         return value
 
 
+class NormalizedPoint(StrictModel):
+    x: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+    y: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+
+
+SourceArtifactId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+SourceArtifactRevision = Annotated[int, Field(strict=True, ge=1)]
+GeometryDigest = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class OpticalDestination(OpticalPointBinding):
+    camera_id: str
+    source_id: str
+    observation_id: str = Field(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_-]+$")
+    plan_id: str = Field(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_-]+$")
+    expires_at: float = Field(strict=True, gt=0, allow_inf_nan=False)
+    decision: Literal["move", "guard", "observe"]
+    guard_coverage: float | None = Field(default=None, strict=True, ge=0, le=1, allow_inf_nan=False)
+    target_coverage: float | None = Field(default=None, strict=True, ge=0, le=1, allow_inf_nan=False)
+    panorama_point: NormalizedPoint | None = None
+    source_artifact_id: SourceArtifactId | None = None
+    source_artifact_revision: SourceArtifactRevision | None = None
+    geometry_digest: GeometryDigest | None = None
+
+
 class ResolvedTarget(StrictModel):
+    optical_point: OpticalDestination | None = None
+    route: RouteBinding | None = None
+    outbound_seconds: float | None = Field(default=None, ge=0, lt=9, allow_inf_nan=False)
     view_id: str = ""
     preset_token: str = ""
     panorama: PanoramaDestination | None = None
@@ -487,6 +614,11 @@ class ResolvedTarget(StrictModel):
 
     @model_validator(mode="after")
     def _destination(self) -> "ResolvedTarget":
+        if self.optical_point is not None:
+            if (self.route or self.panorama or self.view_id or self.preset_token or self.outbound_seconds is None
+                    or (self.optical_point.decision == "move" and self.outbound_seconds <= 0)):
+                raise ValueError("optical point needs one timed destination")
+            return self
         if self.panorama is None and (not self.view_id or not self.preset_token):
             raise ValueError("resolved legacy destination requires view and preset")
         if self.panorama is not None and (self.view_id or self.preset_token):
@@ -495,6 +627,8 @@ class ResolvedTarget(StrictModel):
 
     @property
     def target_key(self) -> str:
+        if self.optical_point:
+            return self.optical_point.plan_id
         if self.panorama is None:
             return self.preset_token
         import json
@@ -588,7 +722,29 @@ class DecisionRecord(StrictModel):
         return payload
 
 
+class EventFocusStatus(StrictModel):
+    """A marker tied to one observation and the exact panorama used to locate it."""
+
+    occurrence_id: Identifier | None = Field(default=None, exclude=True)
+    event_key: str = Field(min_length=1)
+    event_id: str = Field(min_length=1)
+    subject_id: str = Field(min_length=1, max_length=200)
+    area_id: str = Field(min_length=1, max_length=200)
+    camera_id: str = Field(min_length=1, max_length=200)
+    source_id: str = Field(min_length=1, max_length=200)
+    source_artifact_id: SourceArtifactId
+    source_artifact_revision: SourceArtifactRevision
+    geometry_digest: GeometryDigest
+    panorama_point: NormalizedPoint
+    observed_seconds: float = Field(strict=True, ge=0, allow_inf_nan=False)
+    redirect_remaining_seconds: float = Field(strict=True, ge=0, allow_inf_nan=False)
+    last_confirmed_at: float = Field(strict=True, gt=0, allow_inf_nan=False)
+    reason: str
+    stale: bool = Field(strict=True)
+
+
 class DeviceStatus(StrictModel):
+    event_focus: EventFocusStatus | None = None
     campaign_command_budget: dict[str, Any] | None = None
     campaign_expired: bool = False
     campaign_finishing: bool = False
@@ -619,10 +775,11 @@ class DeviceStatus(StrictModel):
     paused: bool = False
     fault: str = ""
 
-    def public_payload(self) -> dict[str, Any]:
+    def public_payload(self, *, include_event_focus: bool = False) -> dict[str, Any]:
         payload = self.model_dump(
             mode="json",
             exclude={
+                "event_focus",
                 "lease_id",
                 "fence",
                 "active_preset_token",
@@ -631,6 +788,9 @@ class DeviceStatus(StrictModel):
         )
         payload["lease_active"] = bool(self.lease_id)
         payload["fault"] = _public_reason(self.fault)
+        if include_event_focus and self.event_focus is not None:
+            payload["event_focus"] = self.event_focus.model_dump(mode="json")
+            payload["event_focus"]["reason"] = _public_reason(self.event_focus.reason)
         return payload
 
 
@@ -638,27 +798,6 @@ def effective_mode(profile: AttentionProfile) -> ResumableMode:
     if profile.mode == "paused":
         return profile.resume_mode or "disabled"
     return profile.mode
-
-
-def simple_region(region: list[WorldAnchor]) -> bool:
-    vertices = [(point.x, point.z) for point in region]
-    if len(vertices) < 3 or len(set(vertices)) != len(vertices):
-        return False
-    edges = list(zip(vertices, vertices[1:] + vertices[:1]))
-    if abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)) < 1e-9:
-        return False
-    def cross(a, b, c):
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-    def on_segment(a, b, c):
-        return abs(cross(a, b, c)) < 1e-9 and all(min(a[i], b[i]) <= c[i] <= max(a[i], b[i]) for i in (0, 1))
-    for index, (a, b) in enumerate(edges):
-        for other, (c, d) in enumerate(edges[index + 1:], index + 1):
-            if other == index + 1 or (index == 0 and other == len(edges) - 1):
-                continue
-            if (cross(a, b, c) * cross(a, b, d) < 0 and cross(c, d, a) * cross(c, d, b) < 0
-                    or any((on_segment(a, b, c), on_segment(a, b, d), on_segment(c, d, a), on_segment(c, d, b)))):
-                return False
-    return True
 
 
 def target_in_region(point: WorldAnchor, region: list[WorldAnchor], radius: float = 0) -> bool:

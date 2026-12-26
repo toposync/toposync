@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import sqlite3
 import time
 from typing import Any, Literal
 
@@ -12,11 +13,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from toposync.runtime.auth import AuthContext, AuthPrincipal, AuthRuntime
+from toposync.runtime.notifications.access import NotificationAccess
 
+from . import optical_point
 from .bindings import attention_bindings, live_observer_binding_issue
 from .constants import API_PREFIX, OPERATOR_ID_REQUEST
 from .controller import PtzAttentionController
-from .models import AttentionProfile, PanoramaDestination, effective_mode
+from .models import AttentionProfile, DeviceStatus, PanoramaDestination, effective_mode
 from .store import (
     AttentionStore,
     DeviceProfileConflictError,
@@ -39,6 +42,62 @@ class ProfileCommand(_StrictBody):
 class SuspensionCommand(_StrictBody):
     action: Literal["pause", "hold", "resume"]
     revision: int = Field(strict=True, ge=0)
+
+
+def _available_services(controller: PtzAttentionController, profiles: list[AttentionProfile]) -> dict[str, bool]:
+    available = controller.service_status()
+    for profile in profiles:
+        available.update(controller.service_status(profile))
+    for name in (*optical_point.SERVICES, *optical_point.FOCUS_SERVICES, "cameras.panorama.get_active"):
+        available[name] = controller.has_service(name)
+    return available
+
+
+class _EventFocusAccess:
+    """Share occurrence checks within one response, never across stream messages."""
+
+    def __init__(self, request: Request) -> None:
+        self._occurrences = getattr(getattr(request.app.state, "notifications", None), "occurrences", None)
+        self._access = NotificationAccess(request) if getattr(request.app.state, "auth", None) else None
+        self._readable: dict[str, bool] = {}
+
+    async def _can_read(self, identifier: str | None) -> bool:
+        if not isinstance(identifier, str) or not identifier or self._occurrences is None or self._access is None:
+            return False
+        if identifier not in self._readable:
+            try:
+                document = await asyncio.to_thread(self._occurrences.get, identifier, read_filter=self._access)
+            except (HTTPException, sqlite3.Error, RuntimeError):
+                document = None
+            self._readable[identifier] = bool(
+                document and document.get("id") == identifier and document.get("status") in {"OPEN", "UPDATE", "CLOSE"}
+            )
+        return self._readable[identifier]
+
+    async def device(self, item: DeviceStatus, profile: AttentionProfile) -> dict[str, Any]:
+        if profile.event_focus is None:
+            return item.public_payload()
+        focus = item.event_focus
+        visible_key = ""
+        if (focus and focus.event_key == item.active_event_key
+                and focus.camera_id == profile.camera_id and focus.source_id == profile.source_id
+                and await self._can_read(focus.occurrence_id)):
+            visible_key = focus.event_key
+        payload = item.public_payload(include_event_focus=bool(visible_key))
+        if not visible_key:
+            payload.update(active_event_key="", active_target=None, observed_framing=None,
+                           following_framing=None, estimated_group_framing=None, active_priority=None)
+        if item.candidate_event_key != visible_key:
+            payload["candidate_event_key"] = ""
+        return payload
+
+    async def decision(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        details = item.get("details") or {}
+        if not details.get("event_focus") and "occurrence_id" not in details:
+            return item
+        if not await self._can_read(details.get("occurrence_id")):
+            return None
+        return {**item, "details": {key: value for key, value in details.items() if key != "occurrence_id"}}
 
 
 def create_router(
@@ -214,8 +273,7 @@ def create_router(
                 "configure": _can_auth(request, action="core:camera:configure"),
                 "control": _can_auth(request, action="core:camera:control"),
             },
-            "services": {**controller.service_status(),
-                "cameras.panorama.get_active": controller.has_service("cameras.panorama.get_active")},
+            "services": _available_services(controller, profiles),
         }
 
     @router.get("/profiles")
@@ -409,8 +467,8 @@ def create_router(
         ptz_device_id: str = "",
     ) -> dict[str, Any]:
         _require_authenticated(request)
-        allowed_profile_ids = {
-            profile.id
+        allowed_profiles = {
+            profile.id: profile
             for profile in store.list_profiles()
             if _can_auth(
                 request,
@@ -418,14 +476,15 @@ def create_router(
                 camera_id=profile.camera_id,
             )
         }
+        access = _EventFocusAccess(request)
         return {
             "generated_at": time.time(),
             "devices": [
-                item.public_payload()
+                await access.device(item, allowed_profiles[item.profile_id])
                 for item in controller.status(profile_id=profile_id, ptz_device_id=ptz_device_id)
-                if item.profile_id in allowed_profile_ids
+                if item.profile_id in allowed_profiles
             ],
-            "services": controller.service_status(),
+            "services": _available_services(controller, list(allowed_profiles.values())),
         }
 
     @router.get("/decisions")
@@ -453,8 +512,14 @@ def create_router(
             ptz_device_id=ptz_device_id,
             ptz_device_ids=allowed_device_ids,
         )
+        access = _EventFocusAccess(request)
+        visible = []
+        for item in records:
+            decision = await access.decision(item.public_payload())
+            if decision is not None:
+                visible.append(decision)
         return {
-            "decisions": [item.public_payload() for item in records],
+            "decisions": visible,
             "next_cursor": next_cursor,
         }
 
@@ -559,6 +624,11 @@ def create_router(
                         continue
                     if not _event_is_visible(request, store, event):
                         continue
+                    if event.get("type") == "decision":
+                        decision = await _EventFocusAccess(request).decision(event["decision"])
+                        if decision is None:
+                            continue
+                        event = {**event, "decision": decision}
                     yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
             finally:
                 controller.events.unsubscribe(queue)
@@ -576,7 +646,7 @@ async def _validate_profile(
     controller: PtzAttentionController,
     profile: AttentionProfile,
 ) -> dict[str, Any]:
-    if profile.panorama_element_id:
+    if profile.panorama_element_id or profile.optical_point:
         return await _validate_panorama_profile(controller, profile)
     issues: list[dict[str, Any]] = []
     resolved_views: dict[str, dict[str, Any]] = {}
@@ -732,6 +802,7 @@ async def _validate_panorama_profile(controller: PtzAttentionController, profile
     live = effective_mode(profile) == "live_panorama"
     issues = []
     targets = {}
+    progress = None
     reference = None
     services = controller.service_status(profile)
     def issue(code: str, message: str, blocking: bool = True) -> None:
@@ -740,7 +811,28 @@ async def _validate_panorama_profile(controller: PtzAttentionController, profile
     for service, available in services.items():
         if not available:
             issue("service_unavailable", f"Service is unavailable: {service}", live)
-    for label, point in [("home", profile.home_target), *[(str(index), point) for index, point in enumerate(profile.attention_region)]]:
+    if profile.optical_point:
+        binding = optical_point.context(profile)
+        try:
+            check = await controller.services.call(optical_point.CHECK, **binding)
+        except Exception:
+            check = None
+        if not optical_point.ready(check, binding):
+            issue("optical_point_not_ready", "The optical binding is unavailable or stale.", live)
+        elif (type(check.get("commands_per_leg")) is not int
+              or check["commands_per_leg"] != optical_point.OPTICAL_COMMANDS_PER_LEG):
+            issue("optical_command_budget_mismatch", "The camera does not support this return budget.", live)
+        elif profile.event_focus and check.get("event_focus_profile_id") != profile.id:
+            issue("event_focus_binding_required", "Bind this optical point to the active event pipeline for this profile.", live)
+        else:
+            progress = optical_point.qualification_progress(check)
+            if check.get("attention_qualified") is not True:
+                issue("attention_physical_qualification_required", "Confirm the optical point and return first.", live)
+            else:
+                targets["optical_point"] = binding
+    points = [("home", profile.home_target)] if profile.panorama_element_id else []
+    points.extend((str(index), point) for index, point in enumerate(profile.attention_region))
+    for label, point in points:
         try:
             raw = await controller.services.call("cameras.panorama.resolve_target", camera_id=profile.camera_id,
                 source_id=profile.source_id, composition_id=profile.composition_id,
@@ -764,6 +856,30 @@ async def _validate_panorama_profile(controller: PtzAttentionController, profile
                 issue("attention_physical_qualification_required", "Physical qualification of attention arrival and return is required.", live)
         except Exception:
             issue("panorama_target_unresolved", f"Panorama target '{label}' is not supported by the current mapping.")
+    if profile.uses_attention_routes and reference:
+        checked = set()
+        for policy in profile.event_policies:
+            route = policy.route
+            if not policy.enabled or route is None:
+                continue
+            key = (route.job_id, route.route_id, route.route_revision)
+            if key in checked:
+                continue
+            checked.add(key)
+            context = {k: reference[k] for k in (
+                "camera_id", "source_id", "composition_id", "element_id", "job_id", "revision")}
+            valid = False
+            if route.job_id == context["job_id"]:
+                context.update(route.model_dump())
+                try:
+                    ready = await controller.services.call("cameras.panorama.check_attention_route", **context)
+                    valid = (isinstance(ready, dict) and ready.get("status") == "ready"
+                             and ready.get("attention_qualified") is True
+                             and all(ready.get(k) == value for k, value in context.items()))
+                except Exception:
+                    _LOGGER.debug("Route validation unavailable for profile %s", profile.id)
+            if not valid:
+                issue("route_not_ready", "The approved route is unavailable or its mapping has changed.", live)
     automation_ready = None
     if controller.has_service("cameras.control.snapshot"):
         try:
@@ -776,6 +892,7 @@ async def _validate_panorama_profile(controller: PtzAttentionController, profile
         issue("automation_exclusive_control_not_confirmed", "Camera automation exclusive control has not been confirmed.")
     return {"ok": not any(item["blocking"] for item in issues), "profile_id": profile.id, "mode": profile.mode,
         "issues": issues, "resolved_views": {}, "resolved_targets": targets,
+        **({"qualification_progress": progress} if progress is not None else {}),
         "automation_ready": automation_ready, "automation_ready_reason": "" if automation_ready else "automation_exclusive_control_not_confirmed",
         "services": services}
 

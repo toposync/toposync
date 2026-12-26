@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { HostApi, PipelineOperatorPanel } from "@toposync/plugin-api";
 
-import { fetchAttentionCatalog, fetchAttentionStatus, fetchAttentionProfiles } from "../api";
+import { fetchAttentionCatalog, fetchAttentionStatus, fetchAttentionProfiles, supportsEventFocus } from "../api";
 import { PhysicalStatusNotice } from "../settings/PhysicalStatusNotice";
 import type {
   AttentionCameraCatalogItem,
@@ -101,6 +101,9 @@ function PtzAttentionRequestPanel({
   }, [api, current.profile_id, current.camera_id, current.preview_follow_views]);
 
   const selectedProfile = profiles.find((profile) => profile.id === current.profile_id);
+  const availableProfiles = profiles.filter(profile => profile.panorama_element_id ||
+    (profile.optical_point && catalog?.services["cameras.panorama.check_optical_point"] === true
+      && (!profile.event_focus || supportsEventFocus(catalog))));
   const selectedCamera = catalog?.cameras.find((camera) => camera.id === current.camera_id) ?? null;
   const sources = (selectedCamera?.sources ?? []).filter((source) => source.enabled && source.kind === "video" && source.has_ptz);
   const selectedSource = sources.find((source) => source.id === current.source_id) ?? null;
@@ -129,9 +132,12 @@ function PtzAttentionRequestPanel({
       </div>
       <label className="pipelinesLabel"><span>{t("ext.ptz_attention.panorama.profile")}</span>
         <select className="pipelinesSelect" value={current.profile_id} onChange={event => updateConfig({ profile_id: event.target.value,
+          ...(availableProfiles.find(profile => profile.id === event.target.value)?.optical_point ? { target_member_role: "" } : {}),
           camera_id: "", source_id: "", composition_id: "", preview_follow_views: false, preferred_view_id_field: "" })}>
           <option value="">-</option>
-          {profiles.filter(profile => profile.panorama_element_id).map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+          {current.profile_id && !availableProfiles.some(profile => profile.id === current.profile_id) ?
+            <option disabled value={current.profile_id}>{t("ext.ptz_attention.routes.unverified")}</option> : null}
+          {availableProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
         </select>
       </label>
       <div className="pipelinesStepHint">{t("ext.ptz_attention.panorama.profile_help")}</div>
@@ -141,6 +147,9 @@ function PtzAttentionRequestPanel({
         })}
         {selectedProfile.mode === "shadow"
           ? ` ${t("ext.ptz_attention.wizard.mode.shadow.desc")}` : ""}
+        {selectedProfile.event_focus ? <div>{t("ext.ptz_attention.focus.title")} · {t("ext.ptz_attention.focus.limit", {
+          seconds: selectedProfile.event_focus.min_redirect_seconds,
+        })}</div> : null}
       </div> : null}
       {current.profile_id ? <PhysicalStatusNotice session={preview} t={t} /> : null}
       {!current.profile_id ? <details open={Boolean(current.camera_id)}><summary>{t("ext.ptz_attention.panorama.legacy_operator")}</summary>
@@ -226,12 +235,16 @@ function PtzAttentionRequestPanel({
       {showAdvanced ? (
         <>
           <div className="sectionDivider" />
-          <PacketPathField label={t("ext.ptz_attention.operator.member_role")} value={current.target_member_role ?? ""} onChange={(target_member_role) => updateConfig({ target_member_role })} />
-          <div className="pipelinesStepHint">{t("ext.ptz_attention.operator.member_role_help")}</div>
+          {!selectedProfile?.optical_point ? <>
+            <PacketPathField label={t("ext.ptz_attention.operator.member_role")} value={current.target_member_role ?? ""} onChange={(target_member_role) => updateConfig({ target_member_role })} />
+            <div className="pipelinesStepHint">{t("ext.ptz_attention.operator.member_role_help")}</div>
+          </> : null}
           <PacketPathField label={t("ext.ptz_attention.operator.event_id_path", {}, "Event identifier path")} value={current.event_id_field} onChange={(event_id_field) => updateConfig({ event_id_field })} />
           <PacketPathField label={t("ext.ptz_attention.operator.event_type_path", {}, "Event type path")} value={current.event_type_field} onChange={(event_type_field) => updateConfig({ event_type_field })} />
-          <PacketPathField label={t("ext.ptz_attention.operator.target.world_envelope", {}, "World envelope")} value={current.world_envelope_field} onChange={(world_envelope_field) => updateConfig({ world_envelope_field })} />
-          <PacketPathField label={t("ext.ptz_attention.operator.target.world_anchor", {}, "World anchor")} value={current.world_anchor_field} onChange={(world_anchor_field) => updateConfig({ world_anchor_field })} />
+          {!selectedProfile?.optical_point ? <>
+            <PacketPathField label={t("ext.ptz_attention.operator.target.world_envelope", {}, "World envelope")} value={current.world_envelope_field} onChange={(world_envelope_field) => updateConfig({ world_envelope_field })} />
+            <PacketPathField label={t("ext.ptz_attention.operator.target.world_anchor", {}, "World anchor")} value={current.world_anchor_field} onChange={(world_anchor_field) => updateConfig({ world_anchor_field })} />
+          </> : null}
         </>
       ) : null}
     </div>

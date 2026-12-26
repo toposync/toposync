@@ -69,7 +69,7 @@ const styles = `
 .ptzAttentionChoiceMeta { margin-top: 5px; color: var(--color-text-muted); font-size: var(--font-size-12); line-height: var(--line-height-normal); overflow-wrap: anywhere; }
 .ptzAttentionFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .ptzAttentionField { min-width: 0; display: grid; gap: 6px; }
-.ptzAttentionField > span { font-size: var(--font-size-13); font-weight: var(--font-weight-medium); }
+.ptzAttentionField > span { font-size: var(--font-size-13); font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
 .ptzAttentionField input, .ptzAttentionField select { width: 100%; min-width: 0; }
 .ptzAttentionAdvanced { border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); padding: var(--space-3); }
 .ptzAttentionAdvanced summary { cursor: pointer; font-weight: var(--font-weight-medium); }

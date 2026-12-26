@@ -4,17 +4,22 @@ import asyncio
 import base64
 import datetime as dt
 import hashlib
+import logging
 import math
 import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
 import urllib.parse
+import weakref
 import xml.etree.ElementTree as ET
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
 
 
 SOAP12_NS = "http://www.w3.org/2003/05/soap-envelope"
@@ -337,9 +342,96 @@ def _read_soap_payload(response) -> bytes:
     return payload
 
 
+_LOGGER = logging.getLogger(__name__)
+_STATUS_READ_ID: ContextVar[str | None] = ContextVar("onvif_status_read_id", default=None)
+
+
+_STATUS_TRANSPORT_LOCK = threading.Lock()
+_ACTIVE_STATUS_ENDPOINTS: set[str] = set()
+_STATUS_TURNS: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+class _StatusReadInProgress(OnvifError):
+    """A previous status request is still on the wire, possibly past its deadline."""
+
+
+@asynccontextmanager
+async def _status_turn(url: str, timeout_s: float):
+    # Discovery and the controller can poll the same endpoint concurrently.
+    # Serialize live callers before building the envelope, never sharing a pose.
+    # Cancellation releases this turn, but the worker still protects its socket.
+    key = asyncio.get_running_loop(), url
+    with _STATUS_TRANSPORT_LOCK:
+        turn = _STATUS_TURNS.get(key)
+        if turn is None:
+            turn = _STATUS_TURNS[key] = asyncio.Lock()
+    try:
+        async with asyncio.timeout(timeout_s):
+            await turn.acquire()
+    except TimeoutError:
+        raise _StatusReadInProgress("ONVIF status read still in progress") from None
+    try:
+        yield
+    finally:
+        turn.release()
+
+
+def _post_status_once(*, url: str, **options) -> bytes:
+    # The worker owns this reservation. Cancelling the awaiting task does not
+    # close urllib's socket. Never queue behind that socket or reuse its result.
+    with _STATUS_TRANSPORT_LOCK:
+        if url in _ACTIVE_STATUS_ENDPOINTS:
+            raise _StatusReadInProgress("ONVIF status read still in progress")
+        _ACTIVE_STATUS_ENDPOINTS.add(url)
+    try:
+        return _http_post_soap_sync(url=url, **options)
+    finally:
+        with _STATUS_TRANSPORT_LOCK:
+            _ACTIVE_STATUS_ENDPOINTS.remove(url)
+
+
+@contextmanager
+def _status_read() -> Iterator[None]:
+    """Mark polling separately from command preflight. Only debug needs an ID."""
+    read_id = secrets.token_hex(8) if _LOGGER.isEnabledFor(logging.DEBUG) else ""
+    token = _STATUS_READ_ID.set(read_id)
+    started = time.monotonic()
+    outcome = "error"
+    try:
+        yield
+        outcome = "completed"
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    finally:
+        _STATUS_READ_ID.reset(token)
+        _LOGGER.debug("ONVIF GetStatus %s", outcome, extra={"status_timing": {
+            "read_id": read_id,
+            "phase": "read",
+            "outcome": outcome,
+            "started": started,
+            "finished": time.monotonic(),
+        }})
+
+
 class _NoSoapRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise OnvifError("ONVIF service redirects are not accepted")
+
+
+def _soap_opener(request: urllib.request.Request, *auth: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
+    """Prepare a fresh transport without loading a TLS trust store for direct HTTP."""
+    proxy = urllib.request.ProxyHandler()
+    if request.type != "http" or proxy.proxies.get("http"):
+        return urllib.request.build_opener(proxy, _NoSoapRedirects(), *auth)
+    # Redirects are forbidden, so a direct HTTP request cannot switch protocols.
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.HTTPHandler(), urllib.request.HTTPDefaultErrorHandler(),
+                    urllib.request.HTTPErrorProcessor(), _NoSoapRedirects(), *auth):
+        opener.add_handler(handler)
+    return opener
 
 
 def _http_post_soap_sync(
@@ -350,6 +442,11 @@ def _http_post_soap_sync(
     soap_action: str | None,
     soap_version: Literal["1.1", "1.2"],
 ) -> bytes:
+    # asyncio.to_thread copies the read context. The worker can outlive the
+    # caller's deadline, so time the transport here, independently of the task.
+    read_id = _STATUS_READ_ID.get()
+    started = time.monotonic() if read_id else None
+    opening = received = None
     headers = {
         "User-Agent": "Toposync/0.1 (ONVIF)",
         "Accept": "application/soap+xml, text/xml, */*",
@@ -367,7 +464,12 @@ def _http_post_soap_sync(
 
     req = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
-        with urllib.request.build_opener(_NoSoapRedirects()).open(req, timeout=max(0.5, float(timeout_s))) as resp:  # noqa: S310
+        opener = _soap_opener(req)
+        if read_id:
+            opening = time.monotonic()
+        with opener.open(req, timeout=max(0.5, float(timeout_s))) as resp:  # noqa: S310
+            if read_id:
+                received = time.monotonic()
             return _read_soap_payload(resp)
     except urllib.error.HTTPError as exc:
         payload = _read_soap_payload(exc) if hasattr(exc, "read") else b""
@@ -392,6 +494,16 @@ def _http_post_soap_sync(
         raise OnvifError(message) from exc
     except Exception as exc:  # noqa: BLE001
         raise OnvifError(str(exc) or "ONVIF request failed") from exc
+    finally:
+        if read_id:
+            _LOGGER.debug("ONVIF GetStatus transport", extra={"status_timing": {
+                "read_id": read_id,
+                "phase": "transport",
+                "started": started,
+                "opening": opening,
+                "received": received,
+                "finished": time.monotonic(),
+            }})
 
 
 async def _http_post_soap(
@@ -402,8 +514,10 @@ async def _http_post_soap(
     soap_action: str | None,
     soap_version: Literal["1.1", "1.2"],
 ) -> bytes:
+    # Stop and its own transport preflight must remain independent of polling.
+    polling = _STATUS_READ_ID.get() is not None and soap_action == _action(PTZ_NS, "GetStatus")
     return await asyncio.to_thread(
-        _http_post_soap_sync,
+        _post_status_once if polling else _http_post_soap_sync,
         url=url,
         body=body,
         timeout_s=timeout_s,
@@ -835,19 +949,17 @@ def _parse_ptz_status(payload: bytes, *, soap_ns: str) -> OnvifPtzStatus:
     if status is not None:
         move_status_element = status.find(f".//{{{TT_NS}}}MoveStatus")
         if move_status_element is not None:
-            direct_status = str(move_status_element.text or "").strip().upper()
-            axis_statuses = [
-                str(child.text or "").strip().upper()
-                for child in list(move_status_element)
-                if str(child.text or "").strip()
-            ]
-            if direct_status:
-                move_status = direct_status
-            elif any(value == "MOVING" for value in axis_statuses):
+            # Some cameras report a scalar, others one value per axis.
+            # A contradictory or empty reported axis cannot certify rest.
+            values = {str(axis.text or "").strip().upper() for axis in move_status_element}
+            direct = str(move_status_element.text or "").strip().upper()
+            if direct:
+                values.add(direct)
+            if "MOVING" in values:
                 move_status = "MOVING"
-            elif axis_statuses and all(value == "IDLE" for value in axis_statuses):
+            elif values == {"IDLE"}:
                 move_status = "IDLE"
-            elif axis_statuses:
+            elif values:
                 move_status = "UNKNOWN"
     error = _findtext(status, f".//{{{TT_NS}}}Error", default="") if status is not None else ""
     utc_time = _findtext(status, f".//{{{TT_NS}}}UtcTime", default="") if status is not None else ""
@@ -1431,12 +1543,14 @@ class OnvifClient:
 
         body_xml = _tptz_get_status_body(token)
         soap_action = _action(PTZ_NS, "GetStatus")
-        return await self._call_and_parse_ptz_status(
-            url=url,
-            body_xml=body_xml,
-            soap_action=soap_action,
-            transport_profile_token=token,
-        )
+        with _status_read():
+            async with _status_turn(url, self.timeout_s):
+                return await self._call_and_parse_ptz_status(
+                    url=url,
+                    body_xml=body_xml,
+                    soap_action=soap_action,
+                    transport_profile_token=token,
+                )
 
     async def absolute_move(
         self,
@@ -1754,6 +1868,9 @@ class OnvifClient:
                 try:
                     payload = await self._call(url=url, body_xml=body_xml, soap_action=soap_action, soap_ns=ns, soap_version=version, auth=auth)  # type: ignore[arg-type]
                     status = _parse_ptz_status(payload, soap_ns=ns)
+                except _StatusReadInProgress:
+                    # Neither a protocol mismatch nor an authentication failure.
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     last_error = exc
                     continue

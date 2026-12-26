@@ -18,6 +18,49 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
+async def test_live_and_trial_share_enabled_zoom_videos_without_exposing_bindings():
+    from toposync_ext_cameras.panorama import PanoramaService
+
+    pointer = {"active": {"artifact_id": "a" * 32}}
+    primary = {"id": "wide", "role": "zoom", "metadata": {"panorama": pointer}}
+    zoom = {"id": "tele", "role": "zoom", "name": "Detail",
+            "video": {"width": 1920, "height": 1080, "fps": 20}}
+    camera = {"id": "front", "sources": [
+        primary, zoom, {"id": "disabled", "role": "zoom", "enabled": False},
+        {"id": "sound", "kind": "audio", "role": "zoom"}, {"id": "sub", "role": "sub"},
+    ]}
+    settings = {"devices": [camera, {"id": "other", "sources": [{"id": "back", "role": "zoom"}]}]}
+    panorama = SimpleNamespace(
+        store=SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace(
+            extensions={"com.toposync.cameras": settings}))),
+        _source_artifact=lambda *args, **kwargs: None,
+    )
+    sources = SimpleNamespace(
+        read_settings=AsyncMock(return_value=settings),
+        _authorize=lambda *_: None,
+        _pointer=lambda source: source["metadata"].get("panorama", {}),
+        get_source=AsyncMock(return_value={"active": {"id": "a" * 32, "revision": 1}}),
+    )
+    catalog = await LivePanoramaService(panorama, sources).catalog(None)
+    choice, = catalog["choices"]
+    assert choice["secondary_sources"] == [{"id": "tele", "name": "Detail"}]
+    async def current():
+        result, = await PanoramaService.zoom_sources(panorama, "front", "wide")
+        return result
+
+    resolved = await current()
+    assert {k: v for k, v in resolved.items() if k != "_identity"} == {
+        **choice["secondary_sources"][0], **zoom["video"],
+    }
+    zoom["name"] = "Renamed"
+    assert (await current())["_identity"] == resolved["_identity"]
+    zoom["video"]["width"] = 1280
+    assert (await current())["_identity"] != resolved["_identity"]
+    primary["enabled"] = False
+    assert await PanoramaService.zoom_sources(panorama, "front", "wide") == []
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("action", ["retarget", "stop", "close", "failure", "cancel"])
 async def test_early_recognition_is_bounded_and_never_publishes_or_holds_motion(action):
     import threading

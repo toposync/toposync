@@ -41,8 +41,46 @@ def test_rotation_has_independent_pixel_oracle_and_held_out_validation():
     result = fit_frame_rotation(current, reference, lens, np.eye(3))
     assert result is not None
     assert np.allclose(result["rotation_matrix"], expected, atol=1e-6)
+    assert result["training_p95_pixels"] < 1e-5
     assert result["validation_p95_pixels"] < 1e-5
     assert result["validation_matches"] >= 80
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_contextual_matching_keeps_acquisition_policy_on_masked_and_resized_views(
+    tmp_path, monkeypatch, offline,
+):
+    import sys
+    from types import ModuleType
+
+    from toposync_ext_cameras.processing import panorama_features
+
+    # The policy is resolved before inference, including installations without ONNX Runtime.
+    monkeypatch.setitem(sys.modules, "onnxruntime", ModuleType("onnxruntime"))
+    lens, *_ = _correspondences()
+    image = np.zeros((540, 960, 3), np.uint8)
+    path = tmp_path / "reference.png"
+    cv2.imwrite(str(path), image)
+    options = {"allow_model_download": False} if offline else {}
+    localizer = PanoramaLocalizer(
+        {"lens": lens, "captures": [{"id": "one", "rotation_matrix": np.eye(3).tolist()}]},
+        [{"id": "one", "path": str(path)}], model_directory=tmp_path, **options,
+    )
+    calls = []
+
+    def unavailable(directory, *, allow_model_download):
+        assert directory == tmp_path
+        calls.append(allow_model_download)
+        raise FileNotFoundError
+
+    monkeypatch.setattr(panorama_features, "matching_model_files", unavailable)
+    with pytest.raises(FileNotFoundError):
+        localizer._contextual_matching(960, 540)
+    masked = localizer.with_reference_mask(np.ones((16, 32), np.uint8))
+    with pytest.raises(FileNotFoundError):
+        masked._contextual_matching(480, 270)
+    assert localizer.compare_reference(image, image)["code"] == "contextual_matching_unavailable"
+    assert calls == [not offline, not offline, False]
 
 
 @pytest.mark.parametrize("case", ["rotation", "static", "foreground", "zoom", "missing_matcher", "dimensions"])
@@ -803,3 +841,130 @@ def test_independent_return_comparison_preserves_geometry_and_rejects_wrong_supp
         assert result["support_scope"] == "distributed_scene"
     elif case in {"missing_models", "missing_models_resized"}:
         assert result["code"] == "contextual_matching_unavailable"
+
+
+@pytest.mark.parametrize("ordinary", ["accepted", "ambiguous", "insufficient"])
+def test_detailed_recovery_keeps_analysis_pixels_and_never_overrules_a_decision(tmp_path, monkeypatch, ordinary):
+    from types import SimpleNamespace
+    from toposync_ext_cameras.processing import panorama_features
+
+    lens, current, reference, expected = _correspondences()
+    # Higher resolution correspondence proposals must end up in the same analysis grid.
+    for name in ("width", "height", "cx", "cy", "fx", "fy"):
+        lens[name] *= 2
+    lens["cx"] += .5
+    lens["cy"] += .5
+    source = np.full((1080, 1920, 3), 80, np.uint8)
+    path = tmp_path / "original.png"
+    cv2.imwrite(str(path), source)
+    loc = PanoramaLocalizer(
+        {"lens": lens, "captures": [{"id": "one", "rotation_matrix": np.eye(3).tolist()}]},
+        [{"id": "one", "path": str(path)}], model_directory=tmp_path, allow_model_download=False,
+    )
+    resolutions = []
+
+    def create(directory, width, height, *, allow_model_download):
+        assert not allow_model_download
+        resolutions.append((width, height))
+
+        def matches(a, b):
+            assert a == b
+            if width == 960 and ordinary == "insufficient":
+                return np.empty((0, 2)), np.empty((0, 2))
+            if width == 1280:
+                assert a is True
+            return tuple((pixels + .5) * (width / 960) - .5 for pixels in (current, reference))
+
+        return SimpleNamespace(width=width, height=height, features=lambda image, normalize: normalize,
+                               correspondences=matches)
+
+    monkeypatch.setattr(panorama_features, "ContextualMatcher", create)
+    if ordinary == "ambiguous":
+        monkeypatch.setattr(loc, "_fit_contextual", lambda *args: {
+            "status": "unlocalized", "reason": "panorama_visual_localization_ambiguous"})
+    diagnostics = {}
+    result = loc._contextual_locate(source, np.eye(3), ("camera", 1, 1), diagnostics)
+    if ordinary == "ambiguous":
+        assert result["reason"] == "panorama_visual_localization_ambiguous"
+        assert not loc._anchors
+    else:
+        assert result["status"] == "localized"
+        np.testing.assert_allclose(result["rotation_matrix"], expected, atol=1e-6)
+        assert result["analysis_width"] == 960
+        assert len(loc._anchors) == 1
+        np.testing.assert_allclose(next(iter(loc._anchors.values()))["pairs"][0][1], current, atol=1e-6)
+    assert resolutions == ([(960, 540), (1280, 720)] if ordinary == "insufficient" else [(960, 540)])
+
+
+@pytest.mark.parametrize("votes, training_error, expected", [
+    (200, 2., "daylight"),
+    (200, 9., "dawn"),
+    (100, 1., "dawn"),
+])
+def test_supplemental_support_is_selected_as_one_fit(votes, training_error, expected):
+    localizer = object.__new__(PanoramaLocalizer)
+    localizer.model = {"supplemental_references": ["dawn", "daylight"]}
+    localizer.lens = {}
+    dawn = dict(reference_id="dawn", rotation_matrix=np.eye(3).tolist(), inliers=100,
+                training_p95_pixels=2., validation_p95_pixels=1., support_pixels=[[100., 200.]])
+    daylight = dict(dawn, reference_id="daylight", inliers=votes, training_p95_pixels=training_error,
+                    validation_p95_pixels=3., support_pixels=[[650., 140.]])
+    for options in ([daylight, dawn], [dawn, daylight]):
+        result = localizer._select_orientation(options)
+        assert localizer.last_reference == expected
+        selected = daylight if expected == "daylight" else dawn
+        assert result == {"status": "localized", "lens": localizer.lens, **selected}
+
+
+def test_supplemental_consensus_includes_weak_matches_on_opposite_sides():
+    localizer = object.__new__(PanoramaLocalizer)
+    localizer.model = {"supplemental_references": ["center", "left", "right"]}
+    localizer.last_reference = "previous"
+    candidates = [
+        dict(reference_id=name, inliers=votes, training_p95_pixels=1.,
+             rotation_matrix=cv2.Rodrigues(np.array([0., np.radians(angle), 0.]))[0].tolist())
+        for name, votes, angle in [("center", 300, 0.), ("left", 80, -.7), ("right", 70, .7)]
+    ]
+    assert localizer._select_orientation(candidates)["reason"] == "panorama_visual_localization_ambiguous"
+    assert localizer.last_reference == "previous"
+
+
+@pytest.mark.parametrize("difference, inliers, side_error, center_error, expected", [
+    (0.1, 200, 1.0, 0.0, "center"),
+    (0.1, 200, 1.0, 4.0, "side"),
+    (0.1, 200, 18.0, 12.0, "side"),
+    (0.1, 200, 18.0, 2.0, "side"),
+    (0.1, 200, 2.0, 18.0, "side"),
+    (2.0, 290, 1.0, 1.0, "ambiguous"),
+    (2.0, 150, 1.0, 1.0, "side"),
+])
+def test_reference_margin_uses_training_error_only_with_orientation_consensus(
+    difference, inliers, side_error, center_error, expected,
+):
+    lens, *_ = _correspondences()
+    localizer = object.__new__(PanoramaLocalizer)
+    localizer.lens = lens
+    localizer.last_reference = None
+
+    def rotation(degrees):
+        return cv2.Rodrigues(np.array([0., np.radians(degrees), 0.]))[0].tolist()
+
+    localizer.references = [
+        {"id": "side", "rotation_matrix": rotation(30)},
+        {"id": "center", "rotation_matrix": rotation(5)},
+        {"id": "unqualified", "rotation_matrix": rotation(0)},
+    ]
+    options = [
+        dict(reference_id="side", rotation_matrix=rotation(0), inliers=320,
+             training_p95_pixels=side_error, validation_p95_pixels=6., support_pixels=[[80., 100.]]),
+        dict(reference_id="center", rotation_matrix=rotation(difference), inliers=inliers,
+             training_p95_pixels=center_error, validation_p95_pixels=2., support_pixels=[[750., 110.]]),
+    ]
+    result = localizer._select_orientation(options)
+    if expected == "ambiguous":
+        assert result["reason"] == "panorama_visual_localization_ambiguous"
+        assert localizer.last_reference is None
+    else:
+        assert result["reference_id"] == localizer.last_reference == expected
+        original = next(item for item in options if item["reference_id"] == expected)
+        assert result == {"status": "localized", "lens": lens, **original}

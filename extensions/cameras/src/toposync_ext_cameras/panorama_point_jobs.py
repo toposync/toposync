@@ -18,8 +18,8 @@ from .panorama_checkpoint import writer_for
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
 from .panorama_native_coordinates import qualified_native_observation
 from .panorama_navigation import (
-    VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, _ExpiredQualifiedFrame,
-    select_direct_native_reference, select_native_reference, validate_reference_visual_optics,
+    VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, MAXIMUM_NAVIGATION_PULSE_SECONDS, _ExpiredQualifiedFrame,
+    plan_native_approach, validate_reference_visual_optics,
 )
 from .panorama_scan import _Scan, _Stopped, _write_image
 from .processing.panorama_mapping import _rotation_basis, ray_to_panorama_pixel
@@ -406,7 +406,8 @@ class PanoramaPointJobs:
                 if type(displacement) not in (int, float) or not math.isfinite(displacement) or displacement < 0:
                     raise PanoramaCaptureError("native_reference_departure_unconfirmed")
         if measurement is None or measurement["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
-            measurement = await self._depart(scanner, navigator, ray)
+            measurement = await self._depart(
+                scanner, navigator, ray, validation_departure=job["request"].get("validation_departure"))
         if destination["kind"] == "visual":
             result = await navigator.aim(ray, maximum_error_pixels=MAXIMUM_LIVE_CENTER_ERROR_PIXELS)
             arrival = {"state": "observed", "measurement": result.get("measurement"), "verified": result.get("verified")}
@@ -472,7 +473,8 @@ class PanoramaPointJobs:
         return position
 
     @staticmethod
-    async def _depart(scanner: _Scan, navigator: VisualNavigator, ray: list[float]) -> dict:
+    async def _depart(scanner: _Scan, navigator: VisualNavigator, ray: list[float], *,
+                      validation_departure: str | None = None) -> dict:
         # Back toward the observed approach, rather than farther past a panorama edge.
         first = .24
         for step in reversed(getattr(navigator, "trace", [])):
@@ -484,7 +486,13 @@ class PanoramaPointJobs:
                     and math.isfinite(step["amount"]) and step["amount"] != 0):
                 first = -math.copysign(.24, step["amount"])
                 break
-        for amount in (first, -first):
+        # Backlash can make a preset repeatable from only one side. Never
+        # substitute the opposite approach for an explicitly requested one.
+        amounts = (first, -first)
+        if validation_departure is not None:
+            direction = {"negative_pan": -1, "positive_pan": 1}[validation_departure]
+            amounts = (direction * MAXIMUM_NAVIGATION_PULSE_SECONDS,)
+        for amount in amounts:
             scanner._check()
             scanner.last_frame = await scanner._reference_window()
             try:
@@ -519,15 +527,11 @@ class PanoramaPointJobs:
         if not references:
             return
         departure = await navigator.locate()
-        reference = select_direct_native_reference(navigator.localizer, ray, references, departure)
-        purpose = "destination"
-        if reference is None:
-            reference = select_native_reference(navigator.localizer, departure, ray, references)
-            purpose = "approach"
-        if reference is not None:
+        plan = plan_native_approach(navigator.localizer, departure, ray, references)
+        if plan is not None:
+            reference, reference_ray, purpose = plan
             await camera.bind_reference_destination(reference["destination"], visual_model_sha256=navigator.localizer.model_digest)
-            await navigator.approach_reference(reference["destination"],
-                ray if purpose == "destination" else reference["ray"], purpose=purpose)
+            await navigator.approach_reference(reference["destination"], reference_ray, purpose=purpose)
 
     async def _run(self, camera_id: str, job_id: str) -> None:
         try:
@@ -623,11 +627,13 @@ class PanoramaPointJobs:
             except PanoramaCaptureError as error:
                 failure = error.code
         current = await asyncio.to_thread(self.get, camera_id, job_id)
-        if current["status"] in {"queued", "running", "stopping"}:
+        if current["status"] in _ACTIVE:
             values = {"status": "stopping", "phase": "stopping"}
             if failure:
                 values.update(physical_state="stop_unconfirmed", error=failure)
-            return self._update(camera_id, job_id, **values)
+            # The cancellation by request key may already have persisted this exact transition.
+            if any(current.get(key) != value for key, value in values.items()):
+                return self._update(camera_id, job_id, **values)
         return current
 
     async def resume(self, camera_id: str, job_id: str, body: Any) -> dict:

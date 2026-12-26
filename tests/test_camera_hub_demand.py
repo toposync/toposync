@@ -30,6 +30,33 @@ async def acquire(hub, fps):
     )
 
 
+def test_still_requests_share_the_analysis_reader_without_raising_its_rate():
+    async def scenario():
+        hub = CameraHub(frame_grabber_factory=Reader)
+        analysis = await acquire(hub, 4)
+        original = analysis.reader
+
+        async def snapshot():
+            return await hub.acquire(key="camera:front", rtsp_url="rtsp://example", target_fps=25,
+                                     backend="ffmpeg", prefer_existing_rate=True)
+
+        still = await snapshot()
+        assert still.reader is analysis.reader is original
+        assert still.requested_fps == analysis.target_fps == 4
+        assert not original.stopped
+        video = await acquire(hub, 15)
+        assert original.stopped and still.target_fps == 15
+        await hub.release(key="camera:front", grabber=video)
+        assert still.target_fps == analysis.target_fps == 4
+        await hub.release(key="camera:front", grabber=still)
+        await hub.release(key="camera:front", grabber=analysis)
+        standalone = await snapshot()
+        assert standalone.target_fps == 25
+        await hub.release(key="camera:front", grabber=standalone)
+        assert await hub.snapshot() == []
+    asyncio.run(scenario())
+
+
 def test_session_consumer_avoids_decoder_restarts_between_navigation_moves():
     async def scenario():
         readers = []

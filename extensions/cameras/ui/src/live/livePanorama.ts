@@ -11,6 +11,13 @@ export const livePanoramaStyles = `.livePanorama { color: var(--text); height: 1
 .livePanoramaEmpty { margin: auto; max-width: 440px; padding: 24px; color: var(--muted); text-align: center; }
 .livePanoramaControls { position: absolute; z-index: 3; top: 14px; left: 14px; right: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; pointer-events: none; }
 .livePanoramaControls .iconButton { pointer-events: auto; }
+.liveOpticalTrial { position: absolute; z-index: 6; top: 64px; right: 14px; width: min(310px, 100% - 28px); box-sizing: border-box; max-height: calc(100% - 130px); padding: 14px; display: grid; gap: 10px; overflow: auto; overflow-wrap: anywhere; background: var(--panelSolid); border: 1px solid var(--borderStrong); border-radius: 12px; font-size: 13px; }
+.liveOpticalTrial header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.liveOpticalTrial label, .liveOpticalTrial p { display: grid; gap: 4px; margin: 0; min-width: 0; }
+.liveOpticalTrial select { width: 100%; min-width: 0; }
+.liveOpticalTrial label.liveOpticalConsent { display: flex; gap: 6px; align-items: flex-start; }
+.liveOpticalTrial [role="status"] { min-height: 1.3em; }
+@media (max-width: 720px) { .liveOpticalTrial { top: auto; bottom: 80px; max-height: 48%; } }
 .livePanoramaStatus { min-height: 36px; display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panelSolid) 88%, transparent); box-shadow: 0 14px 38px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.10); backdrop-filter: blur(var(--glassBlur)) saturate(var(--glassSaturate)); }
 .livePanoramaPresetLayer { position: absolute; inset: 0; overflow: clip; pointer-events: none; z-index: 2; }
 .livePanoramaPreset { position: absolute; z-index: 2; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; display: grid; place-items: center; cursor: pointer; pointer-events: auto; touch-action: manipulation; transform: translate(-50%, -50%); }

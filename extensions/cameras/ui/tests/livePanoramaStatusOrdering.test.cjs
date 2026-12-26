@@ -20,12 +20,15 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(directory, 'live
 }).outputText, helpers);
 
 function harness() {
-  const pending = [], cleared = [], external = [];
+  const pending = [], cleared = [], external = [], requests = [];
   const context = vm.createContext({
     URLSearchParams, encodeURIComponent, choice: { camera_id: 'camera', source_id: 'source' },
     controller: new AbortController(), disposed: false, motionEpoch: 10,
-    statusRequested: 0, statusApplied: 0,
-    request: () => new Promise(resolve => pending.push(resolve)),
+    inspecting: false,
+    request: url => new Promise((resolve, reject) => {
+      requests.push(url);
+      pending.push({ resolve, reject });
+    }),
     stateRef: { current: { moving: false, sequence: 0 } },
     observationGeneration: { current: 0 }, pendingTarget: { current: null },
     externalMovingRef: { current: false }, setMarker() {}, setError() {},
@@ -34,23 +37,47 @@ function harness() {
     hasCompletedLiveResult: helpers.exports.hasCompletedLiveResult,
   });
   vm.runInContext(code, context);
-  return { context, cleared, external, inspect: () => vm.runInContext('inspect()', context),
-    async resolve(index, epoch, moving = false) {
-      pending[index]({ status: { move_status: moving ? 'MOVING' : 'IDLE' }, control: { motion_epoch: epoch } });
+  return { context, cleared, external, requests, inspect: () => vm.runInContext('inspect()', context),
+    async reject(index) {
+      pending[index].reject(new Error('disconnected'));
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    async resolve(index, epoch, moving = false, state = 'stable') {
+      pending[index].resolve({ control: { move_status: moving ? 'MOVING' : 'IDLE', motion_state: state, motion_epoch: epoch } });
       await new Promise(resolve => setImmediate(resolve));
     } };
 }
 
-test('late older status cannot invalidate a newer registration or report obsolete movement', async () => {
+test('slow refresh is single-flight and the next poll recovers after failure', async () => {
   const h = harness();
   h.inspect(); h.inspect();
+  assert.deepEqual(h.requests, ['/api/cameras/cameras/camera/ptz/control-status?source_id=source&refresh_physical=true']);
+  await h.reject(0);
+  h.inspect();
+  assert.equal(h.requests.length, 2);
   await h.resolve(1, 12);
   assert.equal(h.context.motionEpoch, 12);
   assert.equal(h.cleared.length, 1);
-  await h.resolve(0, 11, true);
-  assert.equal(h.context.motionEpoch, 12);
-  assert.equal(h.cleared.length, 1);
   assert.deepEqual(h.external, []);
+});
+
+test('external motion without a controller command clears the target, including a physical-only report', async () => {
+  const h = harness();
+  h.context.pendingTarget.current = { x: .4, y: .6 };
+  h.inspect(); await h.resolve(0, 10, true);
+  assert.equal(h.context.pendingTarget.current, null);
+  h.inspect(); await h.resolve(1, 10, false, 'moving');
+  h.inspect(); await h.resolve(2, 10);
+  assert.deepEqual(h.external, [true, false]);
+  assert.equal(h.cleared.length, 2);
+});
+
+test('the panel does not misclassify its own move as external', async () => {
+  const h = harness();
+  h.context.stateRef.current.moving = true;
+  h.inspect(); await h.resolve(0, 11, true);
+  assert.deepEqual(h.external, []);
+  assert.equal(h.cleared.length, 0);
 });
 
 test('new status still invalidates movement and stop epochs in request order', async () => {

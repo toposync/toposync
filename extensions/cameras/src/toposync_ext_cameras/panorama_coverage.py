@@ -14,7 +14,7 @@ import math
 from typing import Any
 
 from .panorama_capture import PanoramaCaptureError
-from .panorama_region import MAXIMUM_ATTEMPTS_PER_VIEW, _verified_link
+from .panorama_region import MAXIMUM_ATTEMPTS_PER_VIEW, _verified_link, region_acquisition_seconds
 
 
 def _region(checkpoint: dict) -> dict:
@@ -98,7 +98,19 @@ async def _localize_visit(scanner: Any, visit: dict, seed: dict | None) -> dict:
     reference_id = reference["id"]
     anchor = {"capture_id": reference_id, "path": reference["path"], "row": 0}
     localization = {"anchor": anchor}
-    scanner.last_frame = await scanner._reference_window(timeout=3.0)
+    if visit["axis"] == "pan":
+        # After a previous visit, allow one full scanner observation for drift
+        # to settle. Keep the closing reserve even if the stream stops yielding.
+        remaining = region_acquisition_seconds(scanner.region_policy) - scanner._active_elapsed()
+        try:
+            scanner.last_frame = await asyncio.wait_for(
+                scanner._reference_window(observation_guard=scanner._check), timeout=remaining
+            )
+        except TimeoutError:
+            raise PanoramaCaptureError("stop_observation_unconfirmed") from None
+        scanner._check()
+    else:
+        scanner.last_frame = await scanner._reference_window(timeout=3.0)
     if not await scanner._current_anchor(localization, row=0):
         if not scanner.saved_return or visit.get("recovery"):
             raise PanoramaCaptureError("relocalization_required")

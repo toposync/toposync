@@ -138,6 +138,29 @@ def _rotation_basis(rotation_matrix: Any) -> Any:
     return _camera_basis(0.0, 0.0) @ rotation
 
 
+def _calibrated_pixels(pixels: np.ndarray, matrix: np.ndarray, coefficients: np.ndarray | None) -> np.ndarray:
+    """Invert the lens consistently for clicks and area masks. Reject bad pixels individually."""
+    pixels = np.ascontiguousarray(pixels, dtype=np.float64).reshape(-1, 2)
+    if coefficients is None or not np.any(coefficients):
+        return (pixels - matrix[:2, 2]) / matrix.diagonal()[:2]
+    result = np.empty_like(pixels)
+    # projectPoints also allocates a Jacobian. Bound its size for full-frame masks.
+    block_size = 16384
+    for start in range(0, len(pixels), block_size):
+        block = pixels[start:start + block_size]
+        ideal = cv2.undistortPointsIter(
+            block.reshape(-1, 1, 2), matrix, coefficients, None, None,
+            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-12),
+        ).reshape(-1, 2)
+        recovered, _ = cv2.projectPoints(
+            np.column_stack((ideal, np.ones(len(ideal)))), np.zeros(3), np.zeros(3), matrix, coefficients
+        )
+        error = np.linalg.norm(recovered.reshape(-1, 2) - block, axis=1)
+        ideal[~np.isfinite(error) | (error > 1e-4)] = np.nan
+        result[start:start + len(block)] = ideal
+    return result
+
+
 def image_pixel_to_ray(
     pixel_x: float,
     pixel_y: float,
@@ -155,14 +178,8 @@ def image_pixel_to_ray(
         # Preserve the established legacy runtime path and its cost.
         ideal = cv2.undistortPoints(np.array([[[x, y]]]), matrix, coefficients).reshape(2)
     else:
-        ideal = cv2.undistortPointsIter(
-            np.array([[[x, y]]]), matrix, coefficients, None, None,
-            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-12),
-        ).reshape(2)
-        recovered, _ = cv2.projectPoints(
-            np.array([[ideal[0], ideal[1], 1.0]]), np.zeros(3), np.zeros(3), matrix, coefficients
-        )
-        if not np.isfinite(ideal).all() or np.linalg.norm(recovered.reshape(2) - [x, y]) > 1e-4:
+        ideal = _calibrated_pixels(np.array([[x, y]]), matrix, coefficients)[0]
+        if not np.isfinite(ideal).all():
             raise ValueError("Optical pixel inversion did not converge")
     basis = (
         _rotation_basis(rotation_matrix)

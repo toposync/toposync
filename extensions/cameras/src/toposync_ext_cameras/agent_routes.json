@@ -50,6 +50,18 @@
     "POST /api/cameras/cameras/{camera_id}/ptz/stop",
     "POST /api/cameras/cameras/{camera_id}/rtsp/probe"
   ],
+  "internal": [
+    "GET /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points/{binding_id}/prepare",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points/{binding_id}/trials",
+    "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points/{binding_id}/recover",
+    "GET /api/cameras/cameras/{camera_id}/panorama/{job_id}/attention-routes",
+    "GET /api/cameras/cameras/{camera_id}/panorama/{job_id}/attention-routes/trials/{idempotency_key}",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/attention-routes/trials",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/attention-routes/trials/{idempotency_key}/stop",
+    "POST /api/cameras/cameras/{camera_id}/panorama/{job_id}/attention-routes/{route_id}/approve"
+  ],
   "read images": [
     "GET /api/cameras/cameras/{camera_id}/pipelines",
     "GET /api/cameras/audio/clips/{clip_id}",

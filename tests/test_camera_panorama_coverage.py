@@ -16,7 +16,7 @@ import pytest
 from toposync_ext_cameras import panorama_scan as scan
 from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
 from toposync_ext_cameras.panorama_region import COVERAGE_REGION_POLICY, acquire_region, region_policy
-from toposync_ext_cameras.panorama_coverage import decision, required_captures
+from toposync_ext_cameras.panorama_coverage import _localize_visit, decision, required_captures
 
 
 def environment(tmp_path, monkeypatch, *, mirrored=False, rejection=None, recovery=True, uncertain=None, fixed_step=None, recall_offset=(0.0, 0.0)):
@@ -422,6 +422,63 @@ def test_confirmed_small_advances_exhaust_cumulative_budget(tmp_path, monkeypatc
     assert all(Path(p["path"]).exists() for p in scanner.captures)
     scanner.returning = True
     scanner._check()  # The independent closing reserve remains available.
+
+
+@pytest.mark.parametrize("condition", ["settled", "drifting", "displaced", "budget", "stalled"])
+def test_lateral_localization_allows_late_settling_in_one_stopped_window(tmp_path, monkeypatch, condition):
+    from test_camera_panorama_scan import SimulatedCamera, _clock, _progress
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    path = tmp_path / "reference.png"
+    scan._write_image(path, asyncio.run(camera.frame())["image"])
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None, COVERAGE_REGION_POLICY)
+    scanner.physical_state = "stopped"
+    reference = {"id": "reference", "path": str(path), "row_index": 0, "quality": {"stable": True}}
+    scanner.captures.append(reference)
+    scanner.checkpoint["continuous_cursor"] = {"region": {"reference_id": reference["id"]}}
+    scanner.checkpoint["region_commands"] = [{"state": "observed", "kind": "velocity"}]
+    visit = {"name": "side_seed", "axis": "pan", "progress": 0.0}
+
+    # Model the detector's late settling after tilt. The scanner must still
+    # collect distinct frames, compare them and independently verify the anchor.
+    def observe(detector, frame, pose):
+        drifting = condition == "drifting" or frame["received_monotonic"] - scanner.started < 3.1
+        return {"code": "drifting" if drifting else "stable"}
+
+    monkeypatch.setattr(scanner, "_observation", observe)
+    if condition == "displaced":
+        monkeypatch.setattr(scan, "_match", lambda first, last: {"verified": True, "displacement": 0.7})
+    if condition == "stalled":
+        async def no_frame(**kwargs):
+            await asyncio.Future()
+
+        monkeypatch.setattr(camera, "frame", no_frame)
+    if condition in {"budget", "stalled"}:
+        policy = scanner.region_policy
+        remaining = 2 if condition == "budget" else 0.02
+        scanner.active_seconds = policy["maximum_active_seconds"] - policy["return_seconds_reserved"] - remaining
+
+    if condition == "settled":
+        assert asyncio.run(_localize_visit(scanner, visit, None)) == reference
+        assert visit["localization"]["capture_id"] == reference["id"]
+        assert scanner.last_frame["return_reference_evidence"]["window_observation_seconds"] >= 0.8
+    else:
+        reason = "region_budget_exhausted" if condition == "budget" else "stop_observation_unconfirmed"
+        with pytest.raises(PanoramaCaptureError, match=reason):
+            asyncio.run(_localize_visit(scanner, visit, None))
+        assert "localization" not in visit
+    windows = [a for a in scanner.checkpoint["diagnostics"]["attempts"] if a["kind"] == "return_reference"]
+    assert len(windows) == 1 and windows[0]["window_budget_seconds"] == scan.ATTEMPT_SECONDS
+    if condition == "settled":
+        assert 3.8 < windows[0]["total_elapsed_seconds"] < scan.ATTEMPT_SECONDS
+        assert windows[0]["comparison_count"] == 1
+    if condition in {"budget", "stalled"}:
+        assert camera.now - scanner.started < remaining + 0.2
+        scanner.returning = True
+        scanner._check()
+    assert not camera.events and len(scanner.checkpoint["region_commands"]) == 1
+    assert scanner.captures == [reference]
 
 
 def test_elapsed_budget_does_not_reset_on_a_new_visit(tmp_path, monkeypatch):

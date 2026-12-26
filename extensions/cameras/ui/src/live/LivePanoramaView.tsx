@@ -8,6 +8,7 @@ import { panoramaPreviewCrop } from '../settings/panoramaCrop';
 import type { CameraSourcePanoramaArtifact } from '../types';
 import { hasCompletedLiveResult, isExternalMotionEpoch, livePanoramaStyles } from './livePanorama';
 import { PanoramaPresetMarkers, type PanoramaPresetPoint } from './PanoramaPresetMarkers';
+import { useOpticalPointTrial } from './OpticalPointTrial';
 const root = '/api/cameras/live-panorama';
 async function request(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const response = await fetchToposync(path, { method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, signal, keepalive: method === 'DELETE' }).catch(error => {
@@ -212,6 +213,21 @@ function LiveSession({ host, choice, refreshReferences }: {
     const analysis = useRef(document.createElement('canvas')), probe = useRef(document.createElement('canvas'));
     const [bounds] = useState(() => savedBounds());
     const { width, height } = choice.artifact;
+    const trial = useOpticalPointTrial({
+        t, request, cameraId: choice.camera_id, sourceId: choice.source_id, artifact: choice.artifact,
+        secondary: choice.secondary_sources ?? [],
+        showLandmark: (u, v) => {
+            // Pan the local viewport to the nearest copy of the saved point across the panorama seam.
+            const x = u * width;
+            const marker = { x: view && view.center.x - x > width / 2 ? x + width : x, y: v * height };
+            navigation.current?.centerOn(marker);
+            return marker;
+        },
+        authorized: choice.kind === 'active' && state?.can_control === true && !choice.artifact.stale,
+        stationary: Boolean(visible && connected && !state?.moving && !state?.blocked && !externalMoving && !telephotoMinimized),
+    });
+    const destination = trial.open ? trial.marker : marker;
+    const zoom = choice.secondary_sources?.find(source => source.id === trial.zoomId) ?? choice.secondary_sources?.[0];
     // A second canonical copy lets seam-crossing saved crops remain contiguous.
     function savedBounds() { const c = panoramaPreviewCrop(choice.artifact); return { x: c.u_start * choice.artifact.width, y: c.v_start * choice.artifact.height, width: c.u_width * choice.artifact.width, height: c.v_height * choice.artifact.height }; }
     function clear() { photoGeneration.current += 1; photoCandidate.current = null; registration.current = null; renderer.current?.clear(); setAligned(false); }
@@ -324,15 +340,16 @@ function LiveSession({ host, choice, refreshReferences }: {
         const controller = new AbortController();
         let disposed = false;
         let motionEpoch: number | null = null;
-        let statusRequested = 0, statusApplied = 0;
+        let inspecting = false;
         const inspect = () => {
-            const requestSequence = ++statusRequested;
-            const query = new URLSearchParams({ source_id: choice.source_id, include_control: 'true' });
-            void request(`/api/cameras/cameras/${encodeURIComponent(choice.camera_id)}/ptz/status?${query}`, 'GET', undefined, controller.signal).then(result => {
-                if (disposed || requestSequence < statusApplied)
+            if (disposed || inspecting)
+                return;
+            inspecting = true;
+            const query = new URLSearchParams({ source_id: choice.source_id, refresh_physical: 'true' });
+            void request(`/api/cameras/cameras/${encodeURIComponent(choice.camera_id)}/ptz/control-status?${query}`, 'GET', undefined, controller.signal).then(result => {
+                if (disposed)
                     return;
-                statusApplied = requestSequence;
-                const physical = String(result?.status?.move_status ?? '').toUpperCase();
+                const physical = String(result?.control?.move_status ?? '').toUpperCase();
                 const controlled = String(result?.control?.motion_state ?? '').toLowerCase();
                 const moving = physical.includes('MOVING') || controlled === 'moving';
                 const external = moving && !stateRef.current?.moving;
@@ -362,7 +379,8 @@ function LiveSession({ host, choice, refreshReferences }: {
                         setError('external_motion');
                     }
                 }
-            }).catch(() => { /* Visual localization remains the fallback when PTZ status is unavailable. */ });
+            }).catch(() => { /* Visual localization remains the fallback when PTZ status is unavailable. */ })
+                .finally(() => { inspecting = false; });
         };
         inspect();
         const interval = window.setInterval(inspect, 1500);
@@ -568,7 +586,7 @@ function LiveSession({ host, choice, refreshReferences }: {
     function click(point: {
         x: number;
         y: number;
-    }, preset?: PanoramaPresetPoint) {
+    }, preset?: PanoramaPresetPoint, select?: (target: ClickTarget) => void) {
         const current = stateRef.current;
         if (!current) {
             setError('control_starting');
@@ -594,6 +612,11 @@ function LiveSession({ host, choice, refreshReferences }: {
         }
         const target: ClickTarget = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now(),
             ...(preset ? { point_id: preset.id, point_revision: preset.revision } : {}) };
+        if (select) {
+            setError('');
+            select(target);
+            return;
+        }
         setMarker(target.marker);
         dispatchIntent(target);
     }
@@ -635,26 +658,28 @@ function LiveSession({ host, choice, refreshReferences }: {
         ? 'previous_failed'
         : state?.error || '');
     return <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-    <host.ui.NavigableViewport label={t('ext.cameras.live_panorama.viewport')} contentKey={choice.artifact.id} contentSize={{ width: width * 2, height }} initialBounds={bounds} controllerRef={navigation} onViewChange={setView} onContentClick={point => click(point)} style={{ width: '100%', height: '100%', minHeight: 0, background: '#151920' }}>
+    <host.ui.NavigableViewport label={t('ext.cameras.live_panorama.viewport')} contentKey={choice.artifact.id} contentSize={{ width: width * 2, height }} initialBounds={bounds} controllerRef={navigation} onViewChange={setView} onContentClick={point => click(point, undefined, trial.choose)} style={{ width: '100%', height: '100%', minHeight: 0, background: '#151920' }}>
       <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt={t('ext.cameras.live_panorama.historical_panorama')} style={{ position: 'absolute', width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <img draggable={false} src={resolveToposyncUrl(choice.artifact.image_url)} alt="" style={{ position: 'absolute', left: width, width, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <canvas ref={backgroundCanvas} aria-label={t('ext.cameras.live_panorama.session_photos')} style={{ position: 'absolute', width: width * 2, height, filter: 'grayscale(1) brightness(.65)', pointerEvents: 'none' }}/>
       <canvas ref={canvas} width={width * 2} height={height} style={{ position: 'absolute', width: width * 2, height, pointerEvents: 'none' }}/>
-      {marker && <div aria-label={t('ext.cameras.live_panorama.destination')} style={{ position: 'absolute', left: marker.x, top: marker.y, transform: 'translate(-50%,-50%)', width: 24, height: 24, border: '2px solid #f6c95d', borderRadius: '50%', pointerEvents: 'none', boxShadow: '0 0 0 1px black' }}/>}
+      {destination && <div aria-label={t('ext.cameras.live_panorama.destination')} style={{ position: 'absolute', left: destination.x, top: destination.y, transform: 'translate(-50%,-50%)', width: 24, height: 24, border: '2px solid #f6c95d', borderRadius: '50%', pointerEvents: 'none', boxShadow: '0 0 0 1px black' }}/>}
     </host.ui.NavigableViewport>
     <div className="livePanoramaControls">
-      <span className="livePanoramaStatus" role="status" data-aligned={aligned}>{label}{aligned && marker && state?.result?.verified && state.result.sequence === sequence.current ? t('ext.cameras.live_panorama.center_confirmed') : ''}</span>
+      <span className="livePanoramaStatus" role="status" data-aligned={aligned}>{label}{!trial.open && aligned && marker && state?.result?.verified && state.result.sequence === sequence.current ? t('ext.cameras.live_panorama.center_confirmed') : ''}</span>
       <button className="iconButton" type="button" onClick={() => navigation.current?.zoomBy(1.4)} aria-label={t('ext.cameras.live_panorama.zoom_in')} title={t('ext.cameras.live_panorama.zoom_in')}><i className="fa-solid fa-plus" aria-hidden="true" /></button>
       <button className="iconButton" type="button" onClick={() => navigation.current?.zoomBy(1 / 1.4)} aria-label={t('ext.cameras.live_panorama.zoom_out')} title={t('ext.cameras.live_panorama.zoom_out')}><i className="fa-solid fa-minus" aria-hidden="true" /></button>
       {state?.moving ? <button className="iconButton iconButtonDanger livePanoramaStop" type="button" onClick={stop} aria-label={t('ext.cameras.live_panorama.stop')} title={t('ext.cameras.live_panorama.stop')}><i className="fa-solid fa-stop" aria-hidden="true" /></button> : null}
+      {trial.trigger}
     </div>
+    {trial.panel}
     <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.current_video', { state: label })} hidden={aligned} initialLeft={16} initialWidth={360}>
       {host.ui.LiveViewPlayer ? <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.source_id} active={visible} controls={false} context="ptz" onFrame={onFrame} style={{ height: '100%' }}/> : null}
     </FloatingVideoPanel>
-    {choice.secondary_sources?.length && host.ui.LiveViewPlayer ? <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.telephoto', { name: choice.secondary_sources[0].name })} initialLeft={396} minimizable onMinimizedChange={setTelephotoMinimized}>
-      <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.secondary_sources[0].id} active={visible && !telephotoMinimized} controls={false} context="pip" style={{ height: '100%' }}/>
+    {zoom && host.ui.LiveViewPlayer ? <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.telephoto', { name: zoom.name })} initialLeft={396} minimizable onMinimizedChange={setTelephotoMinimized}>
+      <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={zoom.id} active={visible && !telephotoMinimized} controls={false} context="pip" style={{ height: '100%' }}/>
     </FloatingVideoPanel> : null}
-    {view && <PanoramaPresetMarkers t={t} points={points} width={width} height={height} center={view.center.x}
+    {view && !trial.open && <PanoramaPresetMarkers t={t} points={points} width={width} height={height} center={view.center.x}
       navigation={navigation.current} disabled={!state || state.blocked === true || state.can_control === false}
       onSelect={(point, position) => click(position, point)} onFocus={position => navigation.current?.centerOn(position)} />}
     <div className="livePanoramaFooter">

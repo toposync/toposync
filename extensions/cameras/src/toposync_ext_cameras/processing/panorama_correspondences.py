@@ -149,9 +149,31 @@ def match_frame_correspondences(
             "code": "correspondences_not_distributed",
             "model_candidates": candidates,
         }
+    geometry = frame_transform_metrics(homography, (width, height))
+    if not geometry["verified"]:
+        return geometry
+    return {
+        **geometry,
+        "support_scope": (
+            "localized_command_transition"
+            if localized_command_support
+            else "distributed_scene"
+        ),
+        "source_features": source_features,
+        "target_features": target_features,
+        "inliers": len(support),
+        "model_candidates": candidates,
+    }
+
+
+def frame_transform_metrics(homography: np.ndarray, size: tuple[int, int]) -> dict:
+    """Measure a supported transform in the original analysis grid."""
+    width, height = size
+    if not np.isfinite(homography).all():
+        return {"verified": False, "code": "correspondence_model_failed"}
     corners = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
     transformed = cv2.perspectiveTransform(corners[None], homography)[0]
-    if not cv2.isContourConvex(transformed):
+    if not np.isfinite(transformed).all() or not cv2.isContourConvex(transformed):
         return {"verified": False, "code": "correspondence_model_folded"}
     # OpenCV's convex intersection can lose most of an otherwise identical
     # polygon when floating-point homography noise puts one corner a few
@@ -166,15 +188,6 @@ def match_frame_correspondences(
     displaced = cv2.perspectiveTransform(grid[None], homography)[0] - grid
     return {
         "verified": True,
-        "support_scope": (
-            "localized_command_transition"
-            if localized_command_support
-            else "distributed_scene"
-        ),
-        "source_features": source_features,
-        "target_features": target_features,
-        "inliers": len(support),
-        "model_candidates": candidates,
         "analysis_size": [width, height],
         "overlap": float(np.clip(intersection / (width * height), 0, 1)),
         "shift_x": float(np.median(displaced[:, 0])),

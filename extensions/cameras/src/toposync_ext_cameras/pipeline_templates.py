@@ -207,22 +207,9 @@ def build_cat_activity_graph(
     return build_pipeline_graph_v2(graph_uid=graph_uid, nodes=nodes, edges=edges)
 
 
-def build_person_vehicle_interaction_graph(
-    *,
-    camera_id: str,
-    source_id: str,
-    detection_model_id: str,
-    composition_id: str,
-    area_restriction_config: dict[str, Any] | None,
-    notification_title: str,
-    notification_description: str,
-    notification_priority: NotificationPriority | None,
-    graph_uid: str = "camera_person_vehicle_interaction",
-) -> dict[str, Any]:
-    if not composition_id:
-        raise ValueError("composition_id is required for person_vehicle_interaction")
-
-    nodes: list[dict[str, Any]] = [
+def _tracking_nodes(camera_id, source_id, detection_model_id, composition_id, categories, interval_seconds,
+                    *, attach_region_support=False):
+    nodes = [
         {
             "id": "source",
             "operator": "camera.source",
@@ -238,16 +225,20 @@ def build_person_vehicle_interaction_graph(
             "operator": "vision.detect",
             "config": {
                 "model_id": detection_model_id,
-                "categories": PERSON_VEHICLE_INTERACTION_OBJECT_CATEGORIES,
+                "categories": categories,
                 "confidence_threshold": 0.25,
                 "emit_mode": "annotate",
             },
         },
-        {
+    ]
+    if composition_id:
+        nodes.append({
             "id": "map",
             "operator": "camera.camera_mapping",
-            "config": {"camera_id": camera_id, "composition_id": composition_id},
-        },
+            "config": {"camera_id": camera_id, "composition_id": composition_id,
+                       **({"attach_region_support": True} if attach_region_support else {})},
+        })
+    nodes.append(
         {
             "id": "track",
             "operator": "vision.track",
@@ -257,11 +248,70 @@ def build_person_vehicle_interaction_graph(
                 "continue_confidence_threshold": 0.25,
                 "close_after_seconds": 10.0,
                 "stitch_gap_seconds": 30.0,
-                "default_interval_seconds": 0.25,
-                "use_world_anchor": "auto",
-                "world_match_distance_meters": 3.0,
+                "default_interval_seconds": interval_seconds,
+                "use_world_anchor": "auto" if composition_id else "never",
+                **({"world_match_distance_meters": 3.0} if composition_id else {}),
             },
-        },
+        }
+    )
+    return nodes
+
+
+def build_parking_activity_graph(
+    *, activity: dict[str, Any], detection_model_id: str, objective_id: str,
+    profile_id: str | None = None, graph_uid: str = "camera_parking_activity",
+) -> dict[str, Any]:
+    """Record the selected event first. Physical attention requires a separately bound profile."""
+    from .pipelines.parking_activity import ParkingActivityConfig
+
+    config = ParkingActivityConfig.model_validate(activity)
+    if not config.areas:
+        raise ValueError("A parking graph requires a saved visual region")
+    region = config.areas[0].region
+    nodes = _tracking_nodes(region.camera_id, region.source_id, detection_model_id,
+                            None if config.optical_point else config.composition_id,
+                            ["person", "car", "bicycle", "motorcycle"], 0,
+                            attach_region_support=not config.optical_point)
+    nodes.extend([
+        {"id": "parking", "operator": "camera.parking_activity", "config": config.model_dump(mode="json")},
+        {"id": "activity_capture", "operator": "vision.crop_objects", "config": {
+            "input_artifact_name": "main", "output_artifact_name": "activity_capture",
+            "fallback_to_detections": False, "missing_policy": "pass_through", "use_segmentation": True}},
+        {"id": "activity_evidence", "operator": "vision.activity_evidence", "config": {}},
+        {"id": "occurrence", "operator": "core.record_occurrence", "config": {
+            "objective_id": objective_id, "kind": "parking_activity", "title": "Atividade junto a carros",
+            "scope": {"camera_ids": [region.camera_id], "area_ids": [area.id for area in config.areas]},
+            "captures_enabled": True, "forward_lifecycle": bool(profile_id), "notice": "none"}},
+    ])
+    if profile_id:
+        nodes.append({"id": "attention", "operator": "ptz_attention.request", "config": {
+            "profile_id": profile_id, "hold_after_close_seconds": 0}})
+    edges = _linear_edges([node["id"] for node in nodes])
+    # Never discard one member of a tracking frame or one lifecycle transition.
+    for edge in edges:
+        if edge["to"]["node"] in {"parking", "activity_capture", "activity_evidence", "occurrence", "attention"}:
+            edge.update(maxsize=16, drop_policy="block")
+    return build_pipeline_graph_v2(graph_uid=graph_uid, nodes=nodes, edges=edges)
+
+
+def build_person_vehicle_interaction_graph(
+    *,
+    camera_id: str,
+    source_id: str,
+    detection_model_id: str,
+    composition_id: str,
+    area_restriction_config: dict[str, Any] | None,
+    notification_title: str,
+    notification_description: str,
+    notification_priority: NotificationPriority | None,
+    graph_uid: str = "camera_person_vehicle_interaction",
+) -> dict[str, Any]:
+    if not composition_id:
+        raise ValueError("composition_id is required for person_vehicle_interaction")
+
+    nodes = _tracking_nodes(camera_id, source_id, detection_model_id, composition_id,
+                            PERSON_VEHICLE_INTERACTION_OBJECT_CATEGORIES, .25)
+    nodes.append(
         {
             "id": "velocity",
             "operator": "camera.velocity_estimation",
@@ -270,8 +320,8 @@ def build_person_vehicle_interaction_graph(
                 "min_elapsed_seconds": 0.05,
                 "stopped_speed_threshold": STOPPED_DEFAULT_SPEED_THRESHOLD_MPS,
             },
-        },
-    ]
+        }
+    )
     if area_restriction_config:
         nodes.append(
             {

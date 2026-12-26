@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from toposync_ext_cameras.observation_categories import normalize_categories
-
+from ..camera_support import camera_observations_available
 from .builtin_data import (
     OFFICIAL_DETECTION_MODEL_IDS,
     OFFICIAL_RTMDET_SEGMENTATION_MODEL_IDS,
@@ -223,8 +222,10 @@ def _runtime_backend_status_by_id(
 
 def detector_categories(manifest: ModelManifest) -> list[str]:
     """Only advertise labels that can travel through the observation contract."""
-    if manifest.task != "detection":
+    if manifest.task != "detection" or not camera_observations_available():
         return []
+    from toposync_ext_cameras.observation_categories import normalize_categories
+
     try:
         return normalize_categories(manifest.classes.resolved_labels())
     except ValueError:

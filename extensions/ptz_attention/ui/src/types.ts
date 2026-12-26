@@ -64,8 +64,31 @@ export type AttentionCameraCatalogItem = {
     has_ptz: boolean;
   }>;
   views: AttentionViewCatalogItem[];
-  panorama_mappings?: Array<{ composition_id: string; composition_name: string; element_id: string; element_name?: string; source_id: string; ready: boolean; reason: string; applies: boolean; attention_qualified: boolean }>;
+  panorama_mappings?: Array<{
+    composition_id: string;
+    composition_name: string;
+    element_id: string;
+    element_name?: string;
+    source_id: string;
+    job_id?: string;
+    revision?: number;
+    ready: boolean;
+    reason: string;
+    applies: boolean;
+    attention_qualified: boolean;
+  }>;
+};
 
+export type AttentionRouteBinding = {
+  job_id: string;
+  route_id: string;
+  route_revision: number;
+};
+
+export type OpticalPointBinding = {
+  binding_id: string;
+  revision: number;
+  zoom_source_id: string;
 };
 
 export type AttentionCatalogResponse = {
@@ -93,12 +116,14 @@ export type AttentionEventPolicy = {
   enabled: boolean;
   priority: number;
   preferred_view_id: string;
+  route?: AttentionRouteBinding | null;
 };
 
 export type AttentionProfile = {
   id: string;
   name: string;
   mode: AttentionExecutionMode;
+  operator_managed?: boolean;
   follow_view_updates?: boolean;
   follow_interval_seconds?: number;
   follow_observation_timeout_seconds?: number;
@@ -111,6 +136,8 @@ export type AttentionProfile = {
   same_head_observer_acknowledged: boolean;
   composition_id: string;
   panorama_element_id?: string;
+  optical_point?: OpticalPointBinding | null;
+  event_focus?: { min_redirect_seconds: number };
   home_target?: { x: number; z: number; y?: number } | null;
   attention_region?: Array<{ x: number; z: number }>;
   home_view_id: string;
@@ -143,6 +170,12 @@ export type AttentionReadinessIssue = {
 };
 
 export type AttentionValidationResponse = {
+  qualification_progress?: {
+    required_marks: number;
+    repetitions: number;
+    completed_marks: number;
+    passes: number[];
+  };
   ok: boolean;
   profile_id: string;
   mode: AttentionExecutionMode;
@@ -156,6 +189,24 @@ export type AttentionValidationResponse = {
   automation_ready: boolean | null;
   automation_ready_reason: string;
   services: Record<string, boolean>;
+};
+
+export type EventFocusStatus = {
+  event_key: string;
+  event_id: string;
+  subject_id: string;
+  area_id: string;
+  camera_id: string;
+  source_id: string;
+  source_artifact_id: string;
+  source_artifact_revision: number;
+  geometry_digest: string;
+  panorama_point: { x: number; y: number };
+  observed_seconds: number;
+  redirect_remaining_seconds: number;
+  last_confirmed_at: number;
+  reason: string;
+  stale: boolean;
 };
 
 export type AttentionSession = {
@@ -174,6 +225,7 @@ export type AttentionSession = {
   state: AttentionRuntimeState;
   state_since: number;
   active_event_key: string;
+  event_focus?: EventFocusStatus | null;
   active_view_id: string;
   active_target?: { ray: number[]; revision: number; source_id: string } | null;
   following_framing?: {

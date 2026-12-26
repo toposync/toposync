@@ -6,6 +6,10 @@ O quadro analisado aparece separado do vídeo, com observações brutas do detec
 
 As etapas mostram contagens de recebimento, produção e filtragem, além de espera, processamento, conclusão, rejeição, erro ou encerramento. Ausência de entrada não prova uma causa. Um retorno vazio sem motivo instrumentado é apresentado como conclusão com motivo desconhecido. O filtro por categoria fornece uma razão explícita.
 
+Em **Detecção**, a opção avançada **Reavaliar detecções abaixo desta confiança** vem desativada com valor zero. Para usá-la, escolha um valor acima da confiança mínima. Se houver caixas nessa faixa, o detector pode examinar novamente um dos quatro quadrantes sobrepostos do mesmo quadro. Isso custa até uma inferência extra por quadro analisado.
+
+A inspeção mostra as pontuações originais. Para alterar a pontuação na saída, a segunda análise precisa atingir o valor escolhido e corresponder a uma única caixa da mesma classe pelo limite de sobreposição. A caixa original é preservada, com a pontuação anterior em `metadata.initial_score`. A etapa seguinte recebe os mesmos objetos sem duplicação.
+
 ## Suporte desta fatia
 
 - Runtime local, fonte, `vision.detect` e filtro por categoria. Laços próprios têm somente os pontos comuns que efetivamente utilizam.

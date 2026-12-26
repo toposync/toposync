@@ -618,6 +618,30 @@ class OccurrenceStore:
                 return False
             return True
 
+    def active_capture_document(self, reference: OccurrenceReference, evidence: dict, *, now: float) -> dict | None:
+        """A closed member or a changed source cannot authorize another live action."""
+        with self.notifications._lock:
+            try:
+                document = self._enrichment_document(self.notifications._conn, reference, now)
+            except OccurrenceConflict:
+                return None
+            member = document["members"].get(evidence.get("member_id"))
+            sample = document["evidence"][reference.evidence_id]
+            if (
+                document["status"] in {"OPEN", "UPDATE"}
+                and document["observation_state"] == "observing"
+                and document.get("capture_requested")
+                and evidence.get("episode_id")
+                and self.identifier(document["objective_id"], evidence["episode_id"]) == reference.occurrence_id
+                and member and not member["closed"] and member["participant_id"] == reference.participant_id
+                and document["participants"][reference.participant_id]["category"] == evidence.get("category")
+                and type(evidence.get("capture_generation")) is int and type(evidence.get("frame_sequence")) is int
+                and all(sample.get(key) is not None and sample[key] == evidence.get(key) for key in (
+                    "camera_id", "source_id", "capture_instance", "capture_generation", "frame_sequence"))
+            ):
+                return document
+            return None
+
     def enrichment_allowed(self, reference: OccurrenceReference, *, evidence: dict | None = None, now: float | None = None) -> bool:
         reference = OccurrenceReference.model_validate(reference)
         now = TypeAdapter(Timestamp).validate_python(time.time() if now is None else now)

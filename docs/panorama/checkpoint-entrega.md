@@ -1,5 +1,387 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Escolha de preset para a ampliação atual — 26/12/2026
+
+Ao apontar para uma coordenada, a navegação compartilhada da panorâmica
+e dos eventos consulta a ampliação atual antes de ordenar os destinos com
+posição óptica nativa. Ela registra quantos descartou por incompatibilidade.
+Um preset de outra ampliação podia ganhar pela proximidade e depois
+bloquear a viagem na verificação física.
+
+A escolha explícita de um preset continua vinculada ao ponto e à revisão
+solicitados. A câmera verifica a compatibilidade novamente antes do comando.
+Se a telemetria necessária falhar, a operação para. A chegada ainda depende
+de evidência visual.
+
+## Preparo da ida e prazo da parada — 26/12/2026
+
+Quando as visitas qualificadas indicam uma ida por pulso e uma volta por
+preset, o navegador consulta os limites de movimento contínuo enquanto
+abre a lente passiva. A leitura de repouso aguarda o fim dessa consulta
+para evitar disputa pelo dispositivo. A indicação fica no plano interno. Antes
+do comando, o par de imagens em repouso ainda precisa confirmar a escolha
+e a qualificação. Viagens diretas por preset mantêm a descoberta sob demanda.
+
+O controlador usa um prazo monotônico para a parada do movimento contínuo.
+O tempo de registro do recibo e a espera para executar a tarefa de parada
+consomem o saldo do pulso. O envio continua serializado e depende da mesma
+posse do dispositivo. Atrasos da câmera e da rede ainda podem exceder a
+duração pedida. O enquadramento depende de verificação visual independente.
+
+## Medidas da Guarda e do pulso — 26/12/2026
+
+A visita registra a distância projetada até o preset de Guarda na ampla,
+o fator de ampliação, o erro estimado no zoom e o limite aplicado. A
+projeção fica disponível mesmo se a preparação recusar a saída. A prova
+de retorno continua dependendo das imagens das duas lentes.
+
+O registro do comando contínuo aceito mostra o tempo descontado do pulso,
+a origem desse tempo e o saldo até solicitar a parada. O controlador usa
+o tempo total se a medição do transporte estiver ausente ou for inválida.
+Na parada automática registra também os tempos disponíveis de resolução,
+espera por exclusividade e transporte. Essas medidas ajudam a diagnosticar
+pulsos curtos. A duração física requer observação independente.
+
+## Resolução do pulso inicial — 26/12/2026
+
+Se a duração calculada for menor que o pulso mínimo, o navegador estima o
+deslocamento desse pulso com a resposta observada e o tempo de partida.
+O mesmo critério vale na partida e no ajuste visual. O pulso precisa caber
+no limite disponível, reduzir a distância e preservar o sentido do erro
+projetado. Se falhar, o navegador sinaliza resolução insuficiente antes
+de comandar o motor. Os testes cobrem a decisão. A qualificação física
+continua dependendo do enquadramento e do retorno medidos nas duas lentes.
+
+## Repouso antes de sair da Guarda — 26/12/2026
+
+Durante o preparo do preset de retorno, uma leitura de estado que expira pode
+ser seguida de novas leituras sob a mesma posse e época. A câmera precisa
+voltar a comprovar repouso. Uma segunda expiração, movimento ou perda de
+controle encerra o preparo. Antes de partir, o navegador compara um quadro
+novo com a Guarda, inclusive quando o destino usa pulsos. Uma leitura de
+estado nunca reenvia uma ordem física.
+
+## Alinhamento das lentes após mudança de Guarda — 26/12/2026
+
+Quando há correspondências suficientes entre as lentes, mas faltam pontos
+para ajustar ou validar a transformação, a segunda tentativa distribui o
+orçamento de descritores por uma grade de 3 × 3 em cada imagem. O mesmo vale
+quando os pontos de ajuste se concentram numa faixa da imagem.
+A busca e o ajuste continuam globais, com validação em blocos independentes.
+As demais falhas de alinhamento mantêm a segunda tentativa por contraste local.
+A grade atua na correspondência entre lentes, sem novas inferências de objetos.
+
+A mesma posição nativa de pan pode corresponder a quadros diferentes após uma
+viagem. A validação de um ponto na ampla não certifica o retorno óptico na
+teleobjetiva. O contador local de movimentos também pode permanecer inalterado
+quando muda a direção observada na panorâmica. Antes de usar a qualificação
+de uma Guarda, conferir a vista e a posição óptica da lente atual.
+
+O diagnóstico de estacionamento inclui em `observed_subjects` os carros
+medidos no quadro mesmo sem evento candidato. Isso permite comparar ocupações
+antes e depois da viagem. A repetição do identificador nas extremidades do
+percurso não comprova que o veículo permaneceu visível durante o giro.
+
+## Apontamento óptico por evento — 25/12/2026
+
+O arquivo local `runtime/cameras/ptz-motion.jsonl` registra pedidos,
+resultados, paradas, observações ONVIF e etapas da visita óptica. A rotação
+mantém o arquivo atual e até três anteriores de 2 MiB cada. A escrita
+ocorre em segundo plano. `dropped_before` indica registros descartados
+antes do próximo registro aceito pela fila.
+
+Use `instance` e `camera_id` para separar execuções. `operation_ref`
+liga a visita aos comandos e `command_ref` liga pedido e resultado.
+O campo `epoch` conta mudanças de controle do motor, inclusive paradas.
+Um aceite não confirma deslocamento. A comparação visual usa vistas
+estáveis reconhecidas na mesma panorâmica. Uma lacuna ou troca de
+captura limita a atribuição. O campo `relation` em `view_changed`
+distingue contador mantido, contador alterado e perda de continuidade.
+
+Na API de controle manual, `authentication` registra o tipo de acesso.
+O cliente pode informar `X-Toposync-PTZ-Client: assisted`. Essa declaração
+não autentica o autor e não muda permissões. Uma mudança observada sem
+comando local pode vir do aplicativo da câmera, de automação nativa
+ou de outro controlador. Nenhum desses indícios redefine a Guarda.
+
+Com uma Guarda preparada, a visita óptica usa o seletor da panorâmica
+para avaliar presets de ida com a mesma ampliação verificada. A consulta
+do repouso continua durante a captura e a primeira localização. A rota
+compara a origem com a imagem imediatamente anterior ao comando e mede
+a chegada em uma nova imagem parada.
+
+O ensaio pode avaliar uma aproximação com até um pulso de ajuste.
+Esse percurso misto não qualifica o movimento automático. A chamada
+direta por evento exige provas independentes da mesma combinação de
+Guarda e destino, além dos requisitos de cobertura e tempo. Mudar o
+preset ou a revisão invalida a escolha. Percursos já qualificados por
+pulsos conservam esse método. A seleção de uma rota ou o aceite do
+comando não comprovam o enquadramento na teleobjetiva.
+
+A validação física demonstrou chegada a uma marca fixa pelo preset.
+O retorno pelo preset da Guarda deixou um desvio acima do limite na
+teleobjetiva, apesar da posição nativa coincidir. A recuperação assistida
+não qualifica a rota para eventos. O registro da volta preserva a medida
+do desvio, a sobreposição e a tolerância mesmo se a imagem for recusada.
+
+A escolha automática de uma referência ignora presets cujo centro já
+está dentro da tolerância da vista de partida. Uma chamada explícita
+continua disponível. O navegador mede o alvo na imagem em repouso.
+O apontamento óptico registra as medições da teleobjetiva também
+quando a validação visual do alvo falha, sem alterar o zoom da câmera.
+Esses critérios não comprovam deslocamento nem chegada física.
+
+A teleobjetiva começa a decodificar durante a estabilização da ampla.
+Cada par continua sujeito à verificação de identidade e idade. Se a
+primeira imagem vencer durante a confirmação de repouso, o navegador
+pode renovar a imagem uma vez antes da partida. Confere a continuidade
+da captura, compara a vista e mede o alvo novamente. Mudança de posição,
+de geração ou de controle impede a partida.
+
+No apontamento por evento, a leitura da posição e o preparo da imagem
+em repouso precedem a conferência final do vínculo e do alvo. O navegador
+revalida o alvo na reserva e no envio do primeiro pulso. A preparação
+não renova a validade da detecção nem o prazo para obter a foto.
+
+O painel de atenção mostra os ciclos válidos por vínculo. Uma chegada
+com retorno confirmado pode ficar fora da contagem por ter demorado
+demais. O modo de observação registra as decisões sem enviar comandos.
+A qualificação de um conjunto de pontos não comprova a cobertura da rua
+inteira, a transferência em outra vista ou a qualidade de uma foto de
+evento.
+
+A opção `allow_boundary_fallback` do estacionamento óptico aceita a
+área geral somente quando ela contém toda a faixa de erro e existe
+uma única área primária incerta. A classificação estrita continua
+sendo o padrão. A falta de referências visuais, áreas primárias em
+conflito e bases cortadas continuam impedindo a seleção.
+
+## Cobertura lateral e áreas — 25/12/2026
+
+`supplemental_coverage_counts` mede quantas fotografias suplementares
+distintas projetam cada ponto na grade da panorâmica. Usa o mesmo recorte
+óptico e as exclusões de sobreposição fixa da reconstrução. Preserva a
+costura, a máscara de cobertura em uso e os traços das áreas. O resultado
+serve à revisão de uma candidata. Duas fotos podem apontar para a mesma
+vista e compartilhar o mesmo erro de calibração.
+
+Na Frente, as duas fotos suplementares coincidiam em 295.457 posições
+além da cobertura antiga. Nenhuma pertencia às áreas desenhadas.
+Na bancada, ampliar a área de menor prioridade somente no trecho visível
+da rua permitiu classificar seis bases antes sem cobertura. A passagem
+real reproduzida não abriu evento. Simular a parada no trecho abriu uma
+única ocupação. Mostrar o carro já parado desde o início não gerou chegada.
+O teste não qualifica transferência para a teleobjetiva ou retorno físico.
+O mapa ativo e suas áreas permanecem inalterados.
+
+## Registro de fotografia adicional — 25/12/2026
+
+`PanoramaLocalizer.with_supplemental_photograph` monta uma candidata
+offline com a lente, as áreas de cobertura e as orientações anteriores.
+Mantém a validação de posicionamento pendente. O conjunto precisa caber
+na busca completa. Fotos originais aprovadas têm precedência e mantêm o
+desempate pela margem de enquadramento. Uma foto adicional divergente em
+mais de um grau da orientação líder impede o uso da estimativa.
+
+Quando só fotos adicionais passam, elas precisam concordar entre si
+dentro de um grau. A primeira aprovada pode ceder lugar à de maior apoio
+no treino se esta tiver mais correspondências válidas e erro de treino
+no percentil 95 de até oito pixels na escala de análise. A orientação,
+o erro de validação e os pontos de apoio vêm sempre da mesma fotografia.
+
+Na bancada da Frente, acrescentar uma referência diurna à da madrugada
+sem mudar a escolha deixava 47 de 48 pontos de teste do lado oposto sem
+apoio local. A nova escolha recuperou 11 deles em oito imagens independentes
+da referência. Os 32 pontos da área da frente mantiveram a classificação.
+Dois pontos antes classificados fora das áreas ficaram sem apoio. Esses
+pontos de teste medem a cobertura local e não representam veículos.
+Em seis imagens adicionais, um ponto da frente perdeu apoio. A troca
+da referência diurna por outra de sol mais alto recuperou esse ponto.
+Com essa última candidata, em 16 imagens diferentes da referência na
+mesma vista, houve apoio em 64 de 64 pontos da frente, 62 de 64 do
+norte e 30 de 32 do sul. Falta verificar outras vistas e condições de luz.
+O experimento não altera a Guarda, as áreas ou a panorâmica em operação.
+
+Na Frente, as referências lateral e de transição de luz preservaram as
+classificações das três vistas de controle reconhecidas pelo original e
+localizaram outras quatro. A máscara original continuou a delimitar as
+áreas. Em reprodução de 30 imagens com detecção, associação e avaliação
+de estacionamento, 20 quadros produziram uma decisão em até 1,00 s após
+a entrega da imagem decodificada. O teste usou uma fonte local de ensaio
+com estado estável simulado. Aquisição, filas do serviço, disparo físico,
+continuidade após giro e retorno à Guarda seguem sem validação nessa
+candidata. O mapa em operação permanece inalterado.
+
+O operador de estacionamento relata na saída de observações o motivo da
+recusa e a idade da evidência quando um quadro completo falha na localização.
+Essa recusa não seleciona um alvo nem reutiliza decisões da vista anterior.
+
+A reconstrução local pode estimar a orientação de uma nova fotografia
+mantendo fixas a lente e as rotações das referências originais.
+`estimate_extension_rotation` requer sobreposição com pelo menos duas
+referências distintas e mede o erro nos dois sentidos em pontos reservados.
+O cálculo é offline e não altera o artefato, as áreas ou o motor.
+
+Em uma foto lateral da Frente, o percentil 95 do erro de validação foi
+2,88 pixels na largura de análise de 960. Em reprodução, manter a
+prioridade das referências originais e usar a foto adicional para ampliar
+a busca preservou 5.609 classificações internas em 16 vistas. Outras quatro
+vistas foram localizadas somente com a ampliação. Essa medição inicial
+usou uma máscara ampliada experimental. A candidata de referência
+suplementar descrita acima conserva a máscara original.
+
+## Escolha de referência em vistas sobrepostas — 25/12/2026
+
+Quando todas as fotos aprovadas concordam a até um grau com a orientação
+mais votada, o localizador compara a distância do centro da vista atual à
+borda mais próxima de cada foto. Divide essa margem pelo percentil 95 do
+erro de ajuste, com mínimo de um pixel no denominador. Assim uma imagem
+mais central pode perder para uma referência mais precisa. A comparação
+exige que a líder e a alternativa respeitem o limite de oito pixels no
+ajuste. Se a líder ultrapassar esse limite, prevalece a votação entre as
+fotos aprovadas. Os pontos de validação ficam fora desse cálculo.
+A rotação e o suporte local vêm da mesma foto. Em caso de discordância,
+continuam valendo a comparação por número de correspondências e o veto
+por ambiguidade.
+
+Em uma vista real de permanência, a candidata ampliada reduziu o erro de
+validação no percentil 95 de 6,80 para 2,41 pixels. Das 316 bases simuladas
+que a panorâmica anterior atribuía às áreas nessa vista, a candidata
+recusou 8 após a alteração, ante 177 antes. Nenhuma decisão conclusiva
+comum mudou de área nessa grade. Em uma segunda vista, a margem
+geométrica sozinha escolhia um ajuste com erro de validação de 7,76 pixels.
+Com o peso pelo erro de ajuste, o erro de validação caiu para 1,76 pixel.
+O resultado mede a localização em reprodução. A transferência de áreas
+e o ciclo físico com a panorâmica ampliada ainda precisam de validação
+antes da troca do mapa.
+
+Em outra série de sete vistas comparáveis, uma referência sem margem
+confiável perdia automaticamente para qualquer alternativa. Preservar a
+votação nesse caso recuperou 66 bases simuladas. Restaram 67 recusas em
+uma vista de retorno na qual só uma foto passou na validação. Adicionar
+uma foto central à reconstrução melhorou essa vista, mas introduziu
+perdas em outras. O mapa e as áreas do piloto permanecem inalterados.
+
+## Projeção lateral de áreas — 25/12/2026
+
+Na árvore local de `feat/percursos-atencao-ptz`, as áreas e os cliques na
+panorâmica passaram a usar a mesma inversão da distorção da lente calibrada.
+Cada pixel precisa voltar à sua posição de origem. Uma inversão inválida
+perde suporte individualmente. A projeção plana permanece igual.
+
+Na reprodução de duas vistas da Guarda, as quatro máscaras encontraram
+suporte em pelo menos duas fotos comuns às reconstruções. A área norte
+passou de 87,5% para 100% de visibilidade geométrica estimada. Apenas cerca
+de 13,4% da área sul está dentro da vista escolhida. O suporte das máscaras
+na reconstrução candidata não certifica detecção, promoção da panorâmica,
+posicionamento do motor ou retorno automático. O piloto segue no mapa ativo.
+
+## Guarda por ponto preparado e limite lateral — 24/12/2026
+
+Na árvore local de `feat/percursos-atencao-ptz` sobre `f3555395`, o vínculo
+óptico pode indicar um ponto de Guarda preparado na própria panorâmica.
+A visita verifica o ponto, sua revisão, o preset e a vista inicial. A volta
+usa a navegação por referência e exige confirmação nas duas lentes. Uma
+volta por preset não fornece amostras de velocidade por pulsos. O fluxo
+sem ponto preparado mantém a volta por pulsos.
+
+Na Frente, as cinco imagens originais variavam sobretudo em inclinação.
+Uma nova vista à esquerda não foi localizada no mapa ativo. A reconstrução
+local com uma sexta foto reconheceu outro quadro nessa vista e o quadro
+após a volta. Ainda falta validar a cobertura das áreas em uma revisão
+publicável e qualificar o vínculo nessa geometria.
+
+No ensaio supervisionado das 23h, um pulso manual e a volta por preset
+temporário foram confirmados nas duas lentes. A comparação direta dos
+quadros de zoom reduziu o erro de um marco de 163 para 15 pixels. O teste
+valida a manobra manual. O ciclo integrado com ponto preparado e disparo
+por evento ainda precisa de comprovação física.
+
+## Foco em um evento mapeado na Frente — 24/12/2026
+
+Na árvore local de `feat/percursos-atencao-ptz` sobre `f3555395`, o fluxo pode
+marcar uma ocorrência na panorâmica da fonte e manter o mesmo enquadramento
+até o fim do interesse. A navegação usa a geometria e a revisão da fonte.
+Atenção PTZ conserva a Guarda durante a sessão e cede o controle a quem
+movimentar a câmera manualmente. Uma volta incerta exige recuperação.
+
+O teste de integração com motor simulado confirmou ida, foto, permanência e
+volta. No Mac, em ensaio autorizado ao marco fixo das 21h48, a Frente chegou
+ao ponto no zoom em 7,88 s. A ampla aceitou a volta e a teleobjetiva recusou.
+A reposição por preset restaurou a leitura de pan 1347 e a referência das
+duas lentes. O ensaio não comprova uma chegada de veículo.
+
+Na comparação manual das 22h04 pelo clique da panorâmica ao vivo, o desvio
+projetado do marco no zoom caiu de 152 para 23 pixels com uma ordem e
+permaneceu em 22 pixels após 35 s. A volta foi assistida. Em outro marco,
+às 22h06, a foto levou 29,94 s e o retorno por pulsos passou da Guarda.
+A mesma leitura nativa de 1347 apresentou erros visuais de 13,78 e 0,09
+pixels no zoom conforme o lado de aproximação ao preset. A segunda volta
+foi conferida nas duas lentes e a aplicação encerrou a recuperação. Medir
+a repetibilidade por sentido antes de escolher uma aproximação automática.
+
+O perfil por evento tem qualificação própria. Falta comprovar os percursos
+por sentido a partir da Guarda atual, começando pela vaga do lado da casa,
+e fechar o ciclo com um evento real. A panorâmica existente foi preservada.
+Nenhuma região lateral ou inferior recebeu aprovação de cobertura nesta etapa.
+
+## Recuperação após mudança de vista — 24/12/2026
+
+Quando a localização convencional não encontra uma solução e a imagem tem
+resolução suficiente, a ampla pode fazer uma tentativa independente a 1.280
+pixels de largura. As correspondências voltam à grade de análise de 960 pixels
+antes da validação. A tentativa preserva a rejeição de ambiguidades, a exigência
+de apoio espacial e o limite de erro nos pontos de controle independentes.
+
+A transferência entre ampla e teleobjetiva usa a mesma normalização RootSIFT
+na busca de correspondências. Um alinhamento válido permite avaliar o quadro.
+A cobertura das áreas e o retorno físico à Guarda dependem de provas próprias.
+
+## Mira por ponto na panorâmica da fonte — 23/12/2026
+
+A opção **Ponto na panorâmica da fonte** em Atenção PTZ usa a panorâmica ativa da
+câmera, as áreas do operador de estacionamento e uma fonte de zoom da mesma cabeça.
+Os perfis existentes mantêm o comportamento anterior. Uma relação observada entre
+pessoa e carro pode continuar registrada enquanto falta a confirmação da área.
+Somente candidatos com área comprovada disputam a visita.
+
+Na panorâmica ao vivo, **Testar ponto na panorâmica** permite vincular as lentes,
+selecionar um marco imóvel e confirmar uma ida e volta acompanhada no zoom.
+O primeiro ensaio estabelece a referência da Guarda. Para usar o vínculo em eventos,
+selecione o fluxo de estacionamento óptico ao criá-lo. A qualificação inicial requer
+três ciclos válidos em cada um de pelo menos três marcos distintos. A cobertura
+autorizada depende do sentido, do intervalo ensaiado, do erro e do tempo medido.
+Uma nova Guarda exige outra qualificação. Uma pausa continua valendo.
+
+A visita compara a imagem em repouso com a previsão no destino. Com enquadramento
+suficiente, a captura usa o zoom parado. A saída exige imagem original confirmada,
+ponto coberto e ganho previsto. Uma associação ambígua no zoom preserva o original.
+Se a volta ficar incerta, a próxima saída aguarda verificação da Guarda nas duas
+lentes e conferência da operação pendente. A verificação não aciona o motor.
+
+A bancada com controle simulado comprovou ida, captura, retorno e recuperação.
+Nos pares arquivados do portão, a comparação separou as três vistas de destino das
+três origens e dos três retornos. Continuam pendentes a qualificação física por ponto,
+a conferência em luz diferente e a foto de um alvo natural. A faixa inferior junto
+às vagas e os extremos ainda exigem comprovação própria de cobertura e apoio.
+
+## Percursos de atenção por evento — 23/12/2026
+
+O ensaio de percurso registra a Guarda, o destino e o retorno nas duas lentes.
+Cada ligação pertence a uma revisão do mapa, dos pontos e do percurso. A aprovação
+exige dez ciclos consecutivos válidos e conferência visual do ganho no zoom.
+Uma mudança de Guarda invalida o uso da ligação anterior até nova conferência.
+
+A atenção por evento usa o mesmo executor de ida e volta dos ensaios.
+Antes da partida, confere a imagem original, a posição de origem, a cobertura
+do alvo e o tempo disponível. Se o usuário assumir o controle, a automação
+descarta a fila. Uma posição final incerta bloqueia outra partida.
+
+Os testes locais cobrem o controle simulado e o alinhamento com pares gravados.
+Continuam pendentes a medição física de cada percurso, a cobertura das laterais
+e da parte inferior e a confirmação do participante na foto automática.
+Uma reconstrução pronta, por si só, não comprova nenhuma dessas condições.
+
 ## Persistência de movimento e retomada local — 22/12/2026
 
 A sessão de movimento vincula alvo, geração de vídeo e resultado do comando.
@@ -18,6 +400,188 @@ A validação desta alteração é local, com vídeo e controle simulados. Ela n
 certifica cobertura lateral ou inferior, reconstrução física, retorno ou
 calibração. O par histórico negativo continua indisponível. O ensaio físico
 depende de autorização separada e segue as seções 5 e 6 do contrato de entrega.
+
+## Captura lateral e retomada da varredura — 23/12/2026
+
+Na Frente, as cinco imagens da captura parcial pertenciam à mesma coluna.
+A observação da parada terminou antes do primeiro giro lateral. Todas as
+imagens entraram na reconstrução. O teste de estabilização tardia passou
+com uma única janela de observação, sem repetir a ordem de movimento.
+
+Na retomada, a leitura de referências relativas usa a pasta da própria
+varredura e rejeita arquivos ausentes ou externos. As referências de
+transição mantêm a conferência do hash. O retorno simulado com a referência
+relativa passou. Esse ajuste é independente da interrupção da captura.
+
+Uma reconstrução experimental com vistas adicionais recuperou a localização
+à esquerda em gravações diurnas. As imagens misturam horários e incluem
+quadros em movimento. O mapa ativo foi preservado. Faltam uma varredura
+física com paradas verificadas nos dois sentidos, a prova de cobertura
+das áreas e a confirmação do retorno nas duas lentes antes de substituir
+a referência.
+
+## Localização após reposicionamento manual — 23/12/2026
+
+Na base `57ea6621`, o localizador pode usar apenas modelos contextuais já
+instalados e verificados. A opção `allow_model_download=False` acompanha
+a referência mascarada e as mudanças de resolução. Se os pesos faltarem,
+a consulta local termina sem abrir uma conexão. Os demais clientes conservam
+a política de aquisição anterior.
+
+Os testes de localização e de modelos passaram. Na Frente, uma vista
+reposicionada que as correspondências convencionais não localizaram voltou
+a ser reconhecida com o modelo contextual. A geometria ainda precisa de apoio
+visual na base da detecção em cada área. A localização por si só não aprova
+cobertura da rua, enquadramento no zoom ou retorno físico. A próxima
+verificação é a ida e a volta a uma vista temporária durante o piloto
+autorizado, com confirmação nas duas lentes. A política de escolha do
+piloto continua externa ao produto.
+
+## Ensaio supervisionado de um percurso PTZ — 22/12/2026
+
+No mapeamento panorâmico ativo, o operador pode escolher dois pontos
+preparados com presets distintos, marcar um setor na planta e iniciar um
+ciclo por vez. É preciso conferir as posições manualmente e desativar o
+rastreamento da câmera antes do ensaio. O percurso preserva o zoom e usa
+um comando para a ida e outro para a volta, sem ajustes por pulsos.
+
+A câmera deve começar em repouso. Cada tomada exige uma vista parada
+localizada na mesma fonte e um erro de até 12 pixels na largura de análise
+de 960. A vista do setor deve cobrir os vértices marcados, ser distinguível
+da guarda e chegar em menos de nove segundos desde o início do teste.
+Depois da parada final, a volta também exige comparação com a imagem
+inicial. Uma interrupção conserva a referência de recuperação. Quando a
+volta já tiver sido solicitada, só é possível conferir a imagem sem girar.
+
+A confirmação de cobertura exige dez ciclos consecutivos da mesma rota
+e revisão das fotos pelo operador. A aprovação é específica desse percurso.
+Ela não habilita movimentos por evento nem substitui a qualificação geral
+do mapa.
+
+### Comparação com a teleobjetiva
+
+O ensaio e a Panorâmica ao vivo consultam as mesmas fontes de zoom do
+dispositivo. O operador pode comparar as fotos da ampla e da teleobjetiva
+na partida, no setor e na volta. A volta também deve coincidir com a
+telefoto de partida. Uma falha de captura no setor preserva a volta segura
+quando a parada e a localização da ampla estão confirmadas. A aprovação
+com zoom exige revisão explícita da cobertura e do ganho de detalhe.
+
+Uma tomada anterior revisada permite procurar uma foto antecipada. Só se
+aproveita essa foto após confirmar a ampla parada e comparar a candidata
+com um novo quadro do zoom. Os tempos se referem à observação local.
+A identidade visual do setor não comprova a presença de uma pessoa.
+
+Sem um par revisado, a primeira partida da série de acertos conservada
+serve para conferir a Guarda nas duas pontas das viagens seguintes.
+Assim, pequenas diferenças entre viagens não escondem um desvio acumulado.
+Essa comparação não habilita a tomada antecipada. A abertura do leitor
+de zoom ocorre durante a conferência da ampla, mas o quadro de partida
+deve ser posterior à confirmação da ampla. A simultaneidade e a limpeza
+em caso de interrupção foram verificadas em simulação.
+
+### Verificação física da Frente no Mac
+
+Os arquivos da referência cadastrada estavam ausentes. Uma nova captura
+regional reuniu cinco vistas conectadas. A reconstrução passou na avaliação
+geométrica com erro de 1,24 pixel no percentil 95 das observações reservadas
+em largura 960. A cobertura é parcial. O eixo horizontal indicava repouso
+mesmo com a inclinação incorreta. O retorno solicitado separadamente foi
+confirmado pelas duas lentes. Após remontar a partir dos originais, a
+Panorâmica ao vivo localizou a vista atual. Guarda e Carros passaram pelo
+reconhecimento físico de presets.
+
+A reprodução no navegador usou o modelo e a máscara recuperados, duas
+fotos reais e controles simulados. As vistas da Guarda e do veículo foram
+localizadas. A transição entre o quadro e o fundo perto do portão ainda
+apresenta descontinuidade. Verificar essa área com pontos independentes
+antes de usá-la como referência de piso.
+
+A primeira visita lateral foi interrompida antes do giro porque a imagem
+ainda se estabilizava no fim da janela de três segundos. O próximo ensaio
+regional usará a janela normal do scanner, limitada pelo orçamento que
+preserva a volta. Os critérios de estabilidade permanecem iguais.
+
+Os percursos de bancada com a câmera real usam o navegador estrito e o
+observador de zoom. O mapa da planta ainda aponta para a geometria anterior.
+Esses percursos não contam entre os dez ensaios de um setor mapeado.
+
+No último dos quatro percursos iniciais por preset, a candidata surgiu
+em 1,98 segundo, a confirmação em 5,81 segundos e o total com preparo foi
+12,62 segundos. A vaga estava vazia. Num alvo diferente, o clique livre
+na panorâmica esgotou quatro comandos e cortou o veículo. Com oito
+comandos, o veículo apareceu inteiro na teleobjetiva e a ampla confirmou
+a direção em 26,20 segundos, com erro de 5,27 pixels. Ambos os percursos
+excederam o prazo para eventos quando incluído o preparo.
+
+A última volta do clique livre variou 9,51 pixels no zoom em relação à
+partida e 28,41 em relação à Guarda anterior aos dois cliques. A reprodução
+com as fotos originais rejeitou o desvio acumulado. Após uma volta pelo
+lado oposto, a conferência independente contra a Guarda original mediu
+1,63 pixel na ampla e 5,97 no zoom. Esse resultado isolado não justifica
+um comando adicional automático. O ganho de detalhe com uma pessoa e
+o efeito da preparação paralela no tempo físico continuam por verificar.
+
+### Reconhecimento da Guarda à noite e ponto do portão
+
+Uma referência de iluminação alternativa pode complementar a vista de
+origem quando faltam correspondências distribuídas. O registro é fixo.
+O deslocamento acumulado continua limitado pela origem, mesmo ao comparar
+duas vistas noturnas. Uma mudança de posição já medida na vista principal
+impede a substituição. Na reprodução local da Frente, a Guarda foi
+reconhecida em 144 das 144 amostras, ante cinco com a referência diurna.
+
+O comparador agora extrai as características de cada referência fixa
+na criação da vista. A comparação das duas referências com um novo quadro
+compartilha apenas a extração desse quadro. Na reprodução intercalada de
+15 fotos, a decisão, o deslocamento e o uso da referência alternativa
+coincidiram com a versão anterior em todas elas. As cinco vistas fora da
+Guarda foram rejeitadas. Nas nove vistas noturnas confirmadas, a mediana
+de tempo do comparador passou de 122 para 37 milissegundos no Mac do
+ensaio. Essa medição exclui a captura e a detecção de objetos.
+
+No percurso por preset, a perda dos quadros intermediários pode ocultar
+um giro rápido. Nesse caso, a câmera precisa ter aceitado o comando,
+evidenciar deslocamento na mesma captura e estabilizar no destino
+localizado para antecipar o pedido de parada. Se a primeira janela ainda
+mostrar deriva, cabe uma segunda dentro do prazo original. A confirmação
+de chegada exige nova observação após a parada.
+
+Na reprodução do evento do portão, o zoom em repouso excluía a região
+de interesse. A aproximação pelo ponto Carros exigiu dez comandos e
+39,80 segundos até a foto. Com um ponto próprio preparado no dispositivo
+e a sessão aberta, três ensaios chegaram ao setor e voltaram à Guarda com
+um comando por trecho. A última execução conservou uma candidata do zoom
+aos 2,34 segundos da decisão e confirmou a foto aos 6,69 segundos. A volta
+levou 5,52 segundos e diferiu da partida em 0,05 pixel na ampla e 0,28 no
+zoom, na largura de análise de 960 pixels.
+
+Os horários da gravação e do ensaio são distintos. A primeira detecção
+terminou 1,01 segundo após a decisão. A projeção indica espaço no quadro,
+mas a presença e a qualidade da imagem da pessoa no zoom não foram
+verificadas. Os ensaios não certificam cobertura nem habilitam movimento
+automático por evento.
+
+## Chegada à Guarda pelo lado oposto — 22/12/2026
+
+Em dois ensaios locais, a volta direta de um setor lateral passou na
+verificação da ampla, mas deixou o zoom deslocado 25,78 e 24,71 pixels
+em relação à partida. As medições usam uma largura de 960 pixels. A
+confirmação do preset e a posição reportada pelo motor foram insuficientes
+para confirmar o enquadramento das duas lentes.
+
+Nas duas recuperações supervisionadas, passar por um ponto já calibrado
+do lado oposto antes da Guarda reduziu o desvio do zoom para 2,07 e
+1,15 pixels. Um percurso completo com essa aproximação terminou a
+2,07 pixels na ampla e 8,50 no zoom. Essa rota é experimental e específica
+da instalação. A causa mecânica e a repetibilidade ainda estão em avaliação.
+
+Em outro ensaio, a reprodução cronológica de uma detecção acionou o
+equipamento real. A confirmação da chegada ocorreu em 6,26 segundos
+desde a escolha do alvo e validou um quadro anterior de 2,47 segundos.
+A volta diferiu da partida em 0,08 pixel na ampla e 0,35 no zoom.
+A gravação original permite projetar a posição do alvo nesse intervalo.
+Ainda falta confirmar sua visibilidade em uma captura simultânea.
 
 ## Referência, calibração e fluxos — 15/12/2026
 

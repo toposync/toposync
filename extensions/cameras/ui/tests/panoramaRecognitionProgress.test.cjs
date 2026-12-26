@@ -70,6 +70,32 @@ function guidance(options, proposedPlan, locale = "pt-BR", errorCode) {
   }
 }
 
+test("a missing saved reference has a recovery path distinct from first use and a changed source", () => {
+  const missing = { active_reference_reason: "unknown_artifact" };
+  const markup = guidance(missing, { decision: "photo", reason: "return_pending" });
+  assert.match(markup, /A referência salva desta transmissão não foi encontrada/);
+  assert.match(markup, /Restaure os arquivos originais/);
+  assert.match(markup, /Atualizar estado/);
+  assert.match(markup, /Confira a posição da câmera/);
+  assert.doesNotMatch(markup, /panorama-generate|continueMapping|A configuração da transmissão mudou/);
+  assert.match(guidance(missing, undefined, "en"), /Restore the original files/);
+  assert.doesNotMatch(guidance({ ...missing, preparation_version: undefined }), /Crie uma panorâmica desta cena/);
+  assert.doesNotMatch(guidance({}), /Restaure os arquivos originais/);
+
+  const active = { id: "saved", created_at: 1, quality: { status: "ready", reasons: [] } };
+  const changed = guidance({ active: { ...active, stale: true, stale_reason: "source_changed" } });
+  assert.match(changed, /A configuração da transmissão mudou/);
+  assert.doesNotMatch(changed, /Restaure os arquivos originais|continueMapping/);
+  const candidate = guidance({ ...missing, candidate: active, candidate_selectable: true });
+  assert.match(candidate, /Nova imagem para revisar/);
+  assert.match(candidate, /Usar nova imagem/);
+  assert.match(candidate, /não recalibra os mapeamentos existentes/);
+  assert.doesNotMatch(candidate, /A anterior permanece salva|continueMapping/);
+  const restored = guidance({ active });
+  assert.match(restored, /continueMapping/);
+  assert.doesNotMatch(restored, /Restaure os arquivos originais/);
+});
+
 test("first capture explains motion before asking for confirmation and keeps extra movements off", () => {
   const guided = guidance({}, { decision: "confirm", unknown_fields: ["patrol"] });
   assert.match(guided, /rastreamento de pessoas, a patrulha e o retorno automático/);

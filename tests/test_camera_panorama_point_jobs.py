@@ -175,6 +175,7 @@ class Navigator:
         self.scanner._check()
         self.departed = True
         self.scanner.camera.world["departures"] += 1
+        self.scanner.camera.world.setdefault("pulses", []).append(args)
 
     async def _target_measurement(self, *args):
         return {"center_error_pixels": 30 if self.departed else 1}
@@ -200,7 +201,7 @@ async def hold(*args, **kwargs):
     yield
 
 
-def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset"):
+def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset", validation_departure=None):
     import toposync_ext_cameras.panorama_point_jobs as module
     monkeypatch.setattr(module, "_Scan", Scan)
     monkeypatch.setattr(module, "VisualNavigator", Navigator)
@@ -228,7 +229,8 @@ def setup(tmp_path, monkeypatch, *, kind="prepare", count=1, persistence="preset
     worker = PanoramaPointJobs(service)
     worker._binding = AsyncMock(return_value=({}, {}, {}))
     job = store.create_job("camera", "main", expected_revision=state["revision"], idempotency_key="start",
-                           kind=kind, binding=binding(), point_ids=[point["id"] for point in points])
+                           kind=kind, binding=binding(), point_ids=[point["id"] for point in points],
+                           validation_departure=validation_departure)
     return worker, store, job, points, world
 
 
@@ -957,12 +959,12 @@ async def test_departure_never_retries_uncertain_observation_or_exhausted_budget
 
 @async_test
 async def test_intermediate_reference_uses_approach_without_refining_its_center(tmp_path, monkeypatch):
-    import toposync_ext_cameras.panorama_point_jobs as module
+    import toposync_ext_cameras.panorama_navigation as module
     worker, store, job, points, world = setup(tmp_path, monkeypatch)
     result = await run(worker, job)
     assert result["status"] == "completed"
     selected = {}
-    def choose(localizer, located, ray, references):
+    def choose(localizer, located, ray, references, *, diagnostics=None):
         selected.update(references[0])
         return references[0]
     monkeypatch.setattr(module, "select_direct_native_reference", lambda *args: None)
@@ -1144,3 +1146,24 @@ async def test_final_confirmation_renews_only_expired_observation_without_repeat
     assert result["items"][0]["error"] == (None if expirations == 1 else "panorama_frame_not_recent")
     assert result["physical_state"] == "stopped"
     assert result["recovery"]["cleanup_confirmed"]
+
+
+@async_test
+@pytest.mark.parametrize(("direction", "amount"), [("negative_pan", -.6), ("positive_pan", .6)])
+async def test_recognition_validates_preset_from_requested_side(tmp_path, monkeypatch, direction, amount):
+    worker, _, job, _, world = setup(tmp_path, monkeypatch, kind="recognize", validation_departure=direction)
+    result = await run(worker, job)
+    assert result["status"] == "completed", result
+    assert world["pulses"] == [("pan", amount)]
+
+
+@async_test
+async def test_requested_departure_never_reverses_after_insufficient_motion():
+    scanner = SimpleNamespace(_check=lambda: None, physical_state="stopped", last_frame={},
+                              _reference_window=AsyncMock(return_value={}))
+    navigator = SimpleNamespace(_pulse=AsyncMock(), locate=AsyncMock(return_value={}),
+                                _target_measurement=AsyncMock(return_value={"center_error_pixels": 5}))
+    with pytest.raises(PanoramaCaptureError) as error:
+        await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1], validation_departure="negative_pan")
+    assert error.value.code == "native_reference_departure_unconfirmed"
+    navigator._pulse.assert_awaited_once_with("pan", -.6)

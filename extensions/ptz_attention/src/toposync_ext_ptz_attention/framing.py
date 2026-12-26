@@ -5,14 +5,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from toposync.runtime.pipelines.image_geometry import inspection_geometry, source_pixels
+from toposync.runtime.pipelines.image_geometry import inspection_geometry
 from toposync.runtime.pipelines.images import resolve_image_artifact_for_data
 from toposync.runtime.pipelines.inspection import frame_reference
 
 from .models import AttentionTarget, FramingObservation, GroupFramingEstimate, PanoramaFraming
 
 
-def _panorama_framing(mapping, capture, reference, geometry, corners, center) -> PanoramaFraming | None:
+def _panorama_framing(mapping, capture, reference, geometry, box) -> PanoramaFraming | None:
     if not isinstance(mapping, dict) or mapping.get("status") != "mapped" or mapping.get("pose_evidence") != "visual_frame_rotation":
         return None
     located = mapping.get("visual_localization")
@@ -22,19 +22,7 @@ def _panorama_framing(mapping, capture, reference, geometry, corners, center) ->
             or located.get("revision") != mapping.get("panorama_revision")):
         return None
     try:
-        import numpy as np
-        from toposync_ext_cameras.processing.panorama_mapping import image_pixel_to_ray
-
-        lens = located["lens"]
-        if [lens["width"], lens["height"]] != geometry["source_size"]:
-            return None
-        rotation = located["rotation_matrix"]
-        if rotation is None:
-            return None
-        matrix = np.asarray(geometry["to_source"])
-        pixels = source_pixels([center, *corners], matrix)
-        # Use this frame's observed pose; a later camera pose cannot describe it.
-        rays = [image_pixel_to_ray(*pixel, lens, rotation_matrix=rotation) for pixel in pixels]
+        rays = box.rays(geometry, located)
         return PanoramaFraming(job_id=mapping["calibrated_view_id"], revision=mapping["panorama_revision"],
             composition_id=mapping["composition_id"], source_artifact_id=located["source_artifact_id"],
             geometry_digest=located["geometry_digest"], center_ray=rays[0], corner_rays=rays[1:])
@@ -150,34 +138,19 @@ def target_image_seed(packet, observation, *, now):
 
 def _observe_box(reference, geometry, bbox, mapping, capture, member_event_ids=()) -> FramingObservation | None:
     try:
-        import numpy as np
+        from toposync_ext_cameras.processing.optical_framing import source_box
+    except ModuleNotFoundError as error:
+        if error.name != "toposync_ext_cameras.processing.optical_framing":
+            raise
+        # A still-installed older Cameras package cannot prove this extent.
+        return None
 
-        width, height = geometry["image_size"]
-        x1, y1, x2, y2 = AttentionTarget(bbox01=bbox).bbox01
-        corners = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]]) * [width - 1, height - 1]
-        boundary_contact = min(x1, y1, 1 - x2, 1 - y2) <= 1e-6
-        # Reject padded/projectively unsupported regions; never clip away missing extent.
-        domains = [*geometry["valid_domains"],
-                   {"size": geometry["source_size"], "matrix": geometry["to_source"]}]
-        for domain in domains:
-            matrix = np.asarray(domain["matrix"])
-            denominators = np.column_stack((corners, np.ones(4))) @ matrix[2]
-            if not (np.all(denominators > 1e-8) or np.all(denominators < -1e-8)):
-                return None
-            normalized = source_pixels(corners, matrix) / (np.asarray(domain["size"]) - 1)
-            if np.any(normalized < -1e-6) or np.any(normalized > 1 + 1e-6):
-                return None
-            boundary_contact |= bool(np.any(normalized <= 1e-6) or np.any(normalized >= 1 - 1e-6))
-        normalized = np.clip(normalized, 0, 1)  # Numerical boundary tolerance only.
-        lower, upper = normalized.min(axis=0), normalized.max(axis=0)
-        center = np.array([(x1 + x2) / 2, (y1 + y2) / 2]) * [width - 1, height - 1]
-        return FramingObservation(camera_id=reference["device_id"], source_id=reference["source_id"],
-            capture_instance=reference["capture_instance"], generation=reference["generation"],
-            sequence=reference["sequence"], published_at=reference["published_at"],
-            source_width=geometry["source_size"][0], source_height=geometry["source_size"][1],
-            bbox01=(*lower, *upper), boundary_contact=boundary_contact,
+    try:
+        box = source_box(geometry, AttentionTarget(bbox01=bbox).bbox01)
+        return FramingObservation(
+            **box.evidence(geometry, reference["device_id"], reference["source_id"], reference),
             member_event_ids=member_event_ids,
-            panorama=_panorama_framing(mapping, capture, reference, geometry, corners, center))
+            panorama=_panorama_framing(mapping, capture, reference, geometry, box))
     except (ValueError, TypeError, KeyError, OverflowError):
         return None
 

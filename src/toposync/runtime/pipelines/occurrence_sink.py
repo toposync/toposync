@@ -1,6 +1,6 @@
 """Persist an extension's bounded observation through the shared history service."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 from dataclasses import replace
 import hashlib
@@ -29,13 +29,20 @@ class RecordOccurrenceConfig(RecordActivityParameters):
     kind: Identifier | None = None
     scope: Scope | None = None
     enrich: bool = False
+    forward_lifecycle: bool = False
     suppress_initial_inventory: bool = False
+
+    @model_validator(mode="after")
+    def _single_output_contract(self):
+        if self.enrich and self.forward_lifecycle:
+            raise ValueError("Enrichment and lifecycle forwarding require different output contracts")
+        return self
 
 
 class RecordOccurrenceRuntime(SinkRuntime):
     def __init__(self, config, dependencies):
         self.config = RecordOccurrenceConfig.model_validate(config)
-        self._needs_sample = self.config.enrich or self.config.captures_enabled
+        self._needs_sample = self.config.enrich or self.config.forward_lifecycle or self.config.captures_enabled
         self.services = dependencies.services
         self._recorder_token = None
         self._pending_record = None
@@ -129,20 +136,27 @@ class RecordOccurrenceRuntime(SinkRuntime):
         finally:
             if self._pending_record is not None and self._pending_record.done():
                 self._pending_record = None
-        if self._closed or not self._needs_sample or not result.sample_admitted:
+        if self._closed or not self._needs_sample:
+            return []
+        # A terminal observation can reuse existing evidence and still close a live consumer.
+        terminal = self.config.forward_lifecycle and result.changed and value.lifecycle == "CLOSE"
+        if not result.sample_admitted and not terminal:
             return []
         document = result.document
         if self.config.captures_enabled and value.lifecycle != "CLOSE":
             self._enqueue_capture(packet, value, document, context)
-        if not self.config.enrich or value.replay:
+        if not (self.config.enrich or self.config.forward_lifecycle) or value.replay:
             return []
-        if document["status"] == "CLOSE" or not document["enrichment_allowed"]:
+        if terminal and (not document["enrichment_allowed"] or value.evidence_id not in document["evidence"]):
+            return [replace(packet, payload={k: v for k, v in packet.payload.items() if k != "occurrence_reference"})]
+        if not terminal and (document["status"] == "CLOSE" or not document["enrichment_allowed"]):
             return []
         reference = OccurrenceReference(occurrence_id=document["id"], evidence_id=value.evidence_id,
             participant_id=value.participant_id, observed_at=value.observed_at,
             privacy_revision=document["privacy_revision"])
-        # The event is already durable; this is a disposable annotation request, not another OPEN.
-        return [replace(packet, lifecycle=Lifecycle.UPDATE,
+        # An annotation request is always an UPDATE. A live consumer needs the original lifecycle.
+        lifecycle = packet.lifecycle if self.config.forward_lifecycle else Lifecycle.UPDATE
+        return [replace(packet, lifecycle=lifecycle,
             payload={**packet.payload, "occurrence_reference": reference.model_dump()})]
 
     def _count_capture(self, reason):

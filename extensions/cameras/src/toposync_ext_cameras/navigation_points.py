@@ -725,7 +725,8 @@ class NavigationPointStore:
 
     def create_job(self, camera_id: str, source_id: str, *, expected_revision: int,
                    idempotency_key: str, kind: Literal["recognize", "prepare"],
-                   binding: dict, point_ids: list[str]) -> dict:
+                   binding: dict, point_ids: list[str],
+                   validation_departure: Literal["negative_pan", "positive_pan"] | None = None) -> dict:
         source_id, idempotency_key = _identifier(source_id), _identifier(idempotency_key)
         context = PointBinding.model_validate(binding).model_dump(mode="json")
         if (kind not in {"recognize", "prepare"} or not point_ids or len(set(point_ids)) != len(point_ids)
@@ -733,6 +734,10 @@ class NavigationPointStore:
             raise NavigationPointError("point_job_request_invalid")
         request = {"source_id": source_id, "kind": kind, "binding": context,
                    "point_ids": point_ids, "expected_revision": expected_revision}
+        if validation_departure is not None:
+            if kind != "recognize" or validation_departure not in ("negative_pan", "positive_pan"):
+                raise NavigationPointError("point_job_request_invalid")
+            request["validation_departure"] = validation_departure
         with self._lock:
             state = self._read(camera_id)
             for job in state["jobs"].values():

@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .models import AttentionProfile, ControllerState, DecisionRecord
+from .models import AttentionIntent, AttentionProfile, ControllerState, DecisionRecord, ResumableMode
 
 
 _INIT_SQL = """
@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS attention_session (
 
 CREATE INDEX IF NOT EXISTS idx_attention_session_device_started
 ON attention_session(ptz_device_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_attention_session_event
+ON attention_session(ptz_device_id, event_key);
 
 CREATE TABLE IF NOT EXISTS attention_command_budget (
   profile_id TEXT NOT NULL,
@@ -285,7 +288,7 @@ class AttentionStore:
     def create_profile(self, profile: AttentionProfile, *, now: float | None = None) -> None:
         created_at = float(now or time.time())
         payload = json.dumps(
-            profile.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")
+            profile.model_dump(mode="json", exclude_none=True), ensure_ascii=False, separators=(",", ":")
         )
         with self._lock:
             if self.get_profile(profile.id) is not None:
@@ -307,7 +310,7 @@ class AttentionStore:
     def replace_profile(self, profile: AttentionProfile, *, now: float | None = None) -> None:
         updated_at = float(now or time.time())
         payload = json.dumps(
-            profile.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")
+            profile.model_dump(mode="json", exclude_none=True), ensure_ascii=False, separators=(",", ":")
         )
         with self._lock:
             existing = self.get_profile(profile.id)
@@ -490,6 +493,51 @@ class AttentionStore:
             ).fetchall()
         return [str(row["ptz_device_id"]) for row in rows]
 
+    def matches_optical_recovery(self, profile: AttentionProfile, command_id: str) -> bool:
+        """A recovery proof applies only to the last closed trip on this head, including after restart."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT profile_id, ended_at, details_json FROM attention_session "
+                "WHERE ptz_device_id=? ORDER BY rowid DESC LIMIT 1",
+                (profile.ptz_device_id,),
+            ).fetchone()
+        if not row or row["profile_id"] != profile.id or row["ended_at"] is None or not profile.optical_point:
+            return False
+        try:
+            details = json.loads(row["details_json"])
+        except (ValueError, TypeError):
+            return False
+        expected = dict(mode="live_panorama", kind="optical_point", initial_command_id=command_id,
+                        camera_id=profile.camera_id, source_id=profile.source_id, **profile.optical_point.model_dump())
+        return bool(isinstance(details, dict) and all(details.get(k) == v for k, v in expected.items())
+                    and type(details.get("commands")) is int and details["commands"] > 0)
+
+    def shadow_route_completed(self, profile: AttentionProfile, event_key: str) -> bool:
+        """A close belongs to one event, even when another event shares its occupancy."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT outcome, ended_at FROM attention_session "
+                "WHERE ptz_device_id=? AND profile_id=? AND event_key=? ORDER BY rowid DESC LIMIT 1",
+                (profile.ptz_device_id, profile.id, event_key),
+            ).fetchone()
+        return bool(row and row["ended_at"] is not None and row["outcome"] == "shadow_route")
+
+    def route_attempted(self, intent: AttentionIntent, *, mode: ResumableMode) -> bool:
+        """Count an interrupted trip too. A shadow decision only consumes the shadow attempt."""
+        occurrence = intent.original_capture.reference.occurrence_id if intent.original_capture else None
+        # An arrival is unique per occupancy. A person beside that car remains a separate episode.
+        occupancy = intent.occupancy_id if intent.subject_category == "car" else None
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM attention_session WHERE ptz_device_id=? "
+                "AND (event_key=? OR json_extract(details_json, '$.occupancy_id')=? "
+                "OR json_extract(details_json, '$.occurrence_reference.occurrence_id')=?) "
+                "AND (json_extract(details_json, '$.route_id') IS NOT NULL "
+                "OR json_extract(details_json, '$.kind')='optical_point') "
+                "AND json_extract(details_json, '$.mode')=? LIMIT 1",
+                (intent.ptz_device_id, intent.key, occupancy or None, occurrence, mode),
+            ).fetchone() is not None
+
     def start_session(
         self,
         *,
@@ -547,19 +595,22 @@ class AttentionStore:
         details: dict[str, Any] | None = None,
         outcome: str | None = None,
         now: float | None = None,
+        arm_recovery: bool = False,
     ) -> None:
-        """Preserve evidence across stages; a terminal session is immutable."""
+        """Persist evidence and optionally arm recovery before a physical command."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT details_json FROM attention_session WHERE id = ? AND ended_at IS NULL",
                 (session_id,),
             ).fetchone()
             if row is None:
+                if arm_recovery:
+                    raise RuntimeError("attention_session_closed")
                 return
             previous = json.loads(row["details_json"])
             updated = {**previous, **dict(details or {})}
             # Diagnostic updates must never disable physical recovery after a crash.
-            updated["recovery_on_restart"] = previous.get("recovery_on_restart", True)
+            updated["recovery_on_restart"] = arm_recovery or previous.get("recovery_on_restart", True)
             details_json = json.dumps(updated, ensure_ascii=False, separators=(",", ":"), default=str)
             ended_at = float(time.time() if now is None else now) if outcome is not None else None
             self._conn.execute(

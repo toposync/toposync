@@ -2043,6 +2043,17 @@ class SourcePanoramaService:
         )
         return _safe(result)
 
+    def _active_geometry_digest(self, artifact: dict[str, Any]) -> str | None:
+        """Identify the exact model used to place optical events on the active image."""
+        from .panorama_approach import geometry_digest
+
+        try:
+            directory = self.root / "artifacts" / artifact["id"]
+            model = self._read(self._private_path(directory, artifact["_files"]["model"]))
+            return geometry_digest(model) if model else None
+        except (HTTPException, KeyError, TypeError, ValueError, OSError):
+            return None
+
     async def get_source(self, request: Request, camera_id: str, source_id: str) -> dict[str, Any]:
         self._authorize(request, camera_id)
         _, camera, source = await self._context(camera_id, source_id, request)
@@ -2070,13 +2081,21 @@ class SourcePanoramaService:
             if isinstance(reference, dict) and reference.get("artifact_id"):
                 try:
                     artifact = self._artifact(str(reference["artifact_id"]))
-                    if artifact["camera_id"] == camera_id and artifact["source_id"] == source_id:
+                    if artifact.get("camera_id") == camera_id and artifact.get("source_id") == source_id:
                         output[name] = self._public_artifact(
                             artifact, reference, current_identity=current_identity,
                             current_geometry_identity=current_geometry_identity,
                         )
+                        if (name == "active" and not output[name]["stale"]
+                                and artifact.get("projection") == "equirectangular"
+                                and _active_reference_is_valid(reference, artifact)):
+                            digest = self._active_geometry_digest(artifact)
+                            if digest:
+                                output[name]["geometry_digest"] = digest
                 except HTTPException:
                     pass  # A missing historical file must not prevent recovery.
+        if pointer.get("active") is not None and output["active"] is None:
+            output["active_reference_reason"] = "unknown_artifact"
         candidates = [
             job
             for job in self.jobs.values()
@@ -2093,7 +2112,11 @@ class SourcePanoramaService:
             ):
                 try:
                     artifact = self._artifact(latest["artifact_id"])
-                    if not output["active"] or output["active"]["id"] != artifact["id"]:
+                    if (
+                        artifact.get("camera_id") == camera_id
+                        and artifact.get("source_id") == source_id
+                        and (not output["active"] or output["active"]["id"] != artifact["id"])
+                    ):
                         output["candidate"] = self._public_artifact(
                             artifact, current_identity=current_identity,
                             current_geometry_identity=current_geometry_identity,
@@ -2107,7 +2130,7 @@ class SourcePanoramaService:
             current_identity=current_identity,
             current_geometry_identity=current_geometry_identity,
         )
-        output["replacement_pending"] = not pointer.get("active") and output["candidate_selectable"]
+        output["replacement_pending"] = pointer.get("active") is None and output["candidate_selectable"]
         return output
 
     def _replacement_eligible(

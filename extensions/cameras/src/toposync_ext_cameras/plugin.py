@@ -92,6 +92,7 @@ from .event_context import register_recent_onvif_event_operator, add_recent_even
 from .processing.camera_hub import get_global_camera_hub
 from .processing.mapping import build_calibration_mapper
 from .ptz_controller import PtzControlError, PtzController, PtzTransportBinding
+from .ptz_motion_log import PtzMotionLog
 from .pipelines.postprocess import (  # noqa: PLC2701
     CameraMappingCalibratedView,
     CameraMappingProjectionModel,
@@ -1637,6 +1638,7 @@ class CamerasExtension(BaseExtension):
         from .unusual_passage import install_passage_profiles, register_unusual_passage
         from .pipelines.visual_region import register_visual_region_operator
         from .pipelines.region_occurrence import register_region_occurrence_operator
+        from .pipelines.parking_activity import register_parking_activity_operator
         from .pipelines.frame_occurrence import register_frame_occurrence_operator
         from .automatic import register_automatic_planner
         from .distributed_crossings import register_crossing_preparation
@@ -1651,6 +1653,7 @@ class CamerasExtension(BaseExtension):
             register_camera_pipeline_operators(registry)
             register_visual_region_operator(registry)
             register_region_occurrence_operator(registry)
+            register_parking_activity_operator(registry)
             register_frame_occurrence_operator(registry)
             register_audio_operator(registry)
             register_unusual_passage(registry)
@@ -1739,6 +1742,11 @@ class CamerasExtension(BaseExtension):
             command_id = str(request.headers.get("x-idempotency-key") or "").strip()
             if not command_id:
                 command_id = f"manual_{uuid.uuid4().hex}"
+            auth = _maybe_auth(request)
+            principal = auth[1].principal if auth else None
+            account = "local"
+            if principal and not principal.bypass:
+                account = "agent" if principal.is_agent or auth[1].agent_token else "account"
             try:
                 lease = await registry.call(
                     "cameras.control.acquire",
@@ -1754,6 +1762,8 @@ class CamerasExtension(BaseExtension):
                     fence=int(lease.get("fence") or 0),
                     command_id=command_id,
                     command=command,
+                    account=account,
+                    assisted=request.headers.get("x-toposync-ptz-client") == "assisted",
                 )
             except KeyError:
                 raise HTTPException(
@@ -2038,6 +2048,7 @@ class CamerasExtension(BaseExtension):
                         rtsp_url=resolved.rtsp_url,
                         target_fps=resolved.fps,
                         backend="auto",
+                        prefer_existing_rate=True,
                     )
                 except Exception:
                     return None
@@ -3362,6 +3373,7 @@ class CamerasExtension(BaseExtension):
             allow_disabled_for_stop: bool = False,
             transport_context: Any | None = None,
         ) -> dict[str, Any]:
+            started = time.monotonic()
             cid = str(camera_id or "").strip()
             (
                 client,
@@ -3376,7 +3388,9 @@ class CamerasExtension(BaseExtension):
                 allow_disabled_for_stop=allow_disabled_for_stop,
             )
             key = _ptz_tracking_key(cid, resolved_source_id)
+            resolved = time.monotonic()
             async with _get_onvif_ptz_lock(key):
+                acquired = time.monotonic()
                 try:
                     await client.stop(
                         ptz_xaddr,
@@ -3386,7 +3400,12 @@ class CamerasExtension(BaseExtension):
                     )
                 except OnvifError as exc:
                     raise HTTPException(status_code=502, detail=str(exc)) from exc
-            return {"ok": True}
+            return {
+                "ok": True,
+                "stop_resolution_seconds": resolved - started,
+                "stop_lock_seconds": acquired - resolved,
+                "stop_transport_seconds": time.monotonic() - acquired,
+            }
 
         async def _resolve_ptz_device_id(camera_id: str) -> str:
             cid = str(camera_id or "").strip()
@@ -3658,8 +3677,12 @@ class CamerasExtension(BaseExtension):
         config_store = getattr(app.state, "config_store", None)
         if not isinstance(config_store, ConfigStore):
             raise RuntimeError("Toposync config_store not available")
+        camera_runtime = config_store.paths.data_dir / "runtime" / "cameras"
+        motion_log = PtzMotionLog(camera_runtime / "ptz-motion.jsonl")
+        register_extension_shutdown_callback(app, motion_log.close)
         ptz_controller = PtzController(
-            state_path=config_store.paths.data_dir / "runtime" / "cameras" / "ptz-control.json",
+            state_path=camera_runtime / "ptz-control.json",
+            motion_log=motion_log,
             resolve_device=_resolve_ptz_device_id,
             resolve_source=_resolve_ptz_source_id,
             execute_command=_execute_ptz_command,
@@ -4998,12 +5021,12 @@ class CamerasExtension(BaseExtension):
             request: Request,
             camera_id: str,
             source_id: str = "",
+            refresh_physical: bool = False,
         ) -> CameraPtzControlStateResponse:
-            """Read the local command/Stop lifecycle without polling the camera.
+            """Read command/Stop state locally unless a physical refresh is requested.
 
-            This endpoint intentionally avoids ``GetStatus``.  A slow or
-            unsupported physical status request must not perturb the timing
-            evidence of the controller state it is meant to diagnose.
+            Diagnostic reads stay passive. Live views can request the controller's
+            rate-limited physical reading without a separate ONVIF call.
             """
             _require_auth(
                 request,
@@ -5020,7 +5043,8 @@ class CamerasExtension(BaseExtension):
                     "cameras.control.snapshot",
                     camera_id=cid,
                     source_id=str(source_id or "").strip() or None,
-                    refresh_physical=False,
+                    refresh_physical=refresh_physical,
+                    include_readiness=False,
                 )
             except KeyError:
                 raise HTTPException(
@@ -5413,6 +5437,7 @@ class CamerasExtension(BaseExtension):
             capture_snapshot=camera_snapshot,
             reference_coordinator=panorama_reference_coordinator,
         )
+        panorama_service.motion_log = motion_log
         register_extension_shutdown_callback(app, panorama_service.shutdown)
 
         def affected_mappings(before, after):
@@ -5481,6 +5506,8 @@ class CamerasExtension(BaseExtension):
         app.state.composition_package_cameras = CameraCompositionPackage(source_panorama_service)
         from .visual_regions import register_visual_region_routes
         register_visual_region_routes(app, panorama_service, source_panorama_service, services)
+        from .panorama_optical_points import register_optical_points
+        register_optical_points(app, panorama_service, app.state.camera_visual_regions)
         from .live_panorama import register_live_panorama_routes
         live_panorama_service = register_live_panorama_routes(app, panorama_service, source_panorama_service)
         register_extension_shutdown_callback(app, live_panorama_service.shutdown)

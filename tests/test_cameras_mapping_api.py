@@ -652,8 +652,12 @@ def test_camera_ptz_routes_forward_to_services(
 
         async def control_snapshot(**kwargs):
             assert kwargs["camera_id"] == "cam1"
-            assert kwargs["source_id"] is None
             snapshot_refreshes.append(kwargs["refresh_physical"])
+            if kwargs["source_id"] == "source-main":
+                assert kwargs["refresh_physical"] is True
+                assert kwargs["include_readiness"] is False
+                return {"state": "idle", "move_status": "MOVING", "motion_state": "moving", "motion_epoch": 10}
+            assert kwargs["source_id"] is None
             return {
                 "state": "manual_override",
                 "move_status": "IDLE",
@@ -766,6 +770,17 @@ def test_camera_ptz_routes_forward_to_services(
                 "geometry_safe": True,
             },
         }
+
+        refreshed = client.get(
+            "/api/cameras/cameras/cam1/ptz/control-status",
+            params={"source_id": "source-main", "refresh_physical": "true"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["camera_source_id"] == "source-main"
+        assert refreshed.json()["control"]["move_status"] == "MOVING"
+        assert refreshed.json()["control"]["motion_epoch"] == 10
+        assert snapshot_refreshes == [True, False, True]
+        assert len(status_calls) == physical_reads_before
 
         absolute_move_res = client.post(
             "/api/cameras/cameras/cam1/ptz/absolute-move",

@@ -29,7 +29,9 @@ def register_camera_pipeline_operators(registry):  # noqa: ANN001
     from .visual_region import register_visual_region_operator
     register_visual_region_operator(registry)
     from .region_occurrence import register_region_occurrence_operator
+    from .parking_activity import register_parking_activity_operator
     register_region_occurrence_operator(registry)
+    register_parking_activity_operator(registry)
     try:
         from toposync_ext_vision.pipelines import register_vision_pipeline_operators
     except Exception:

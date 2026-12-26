@@ -354,6 +354,14 @@ def test_live_adapter_can_bind_exact_reference_but_cannot_adopt_cleanup_or_modif
             with pytest.raises(PanoramaCaptureError, match="return_owner_mismatch"):
                 await camera.return_to(saved)
             await camera.bind_reference_destination(saved)
+            if kind == "preset":
+                before = len([call for call in services.calls if call[0] == "cameras.control.submit"])
+                await camera.verify_bound_preset(saved)
+                original = services.presets.pop()
+                with pytest.raises(PanoramaCaptureError, match="return_preset_changed"):
+                    await camera.verify_bound_preset(saved)
+                assert len([call for call in services.calls if call[0] == "cameras.control.submit"]) == before
+                services.presets.append(original)
             await camera.return_to(saved)
             if kind == "preset":
                 with pytest.raises(PanoramaCaptureError, match="return_owner_mismatch"):

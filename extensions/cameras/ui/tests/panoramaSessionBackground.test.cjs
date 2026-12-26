@@ -61,6 +61,7 @@ test('mounted session rejects a late photograph after movement and retains histo
   await page.addScriptTag({content:`var require=name=>({
    react:{...React,default:React},'@toposync/plugin-api':{resolveToposyncUrl:value=>value,fetchToposync:(...args)=>window.fetch(...args)},
    './AutomationPauseControl':{AutomationPauseControl:()=>null},'./PanoramaPresetMarkers':{PanoramaPresetMarkers:()=>null},
+   './OpticalPointTrial':{useOpticalPointTrial:()=>({open:false})},
    './panoramaVideo':projection,'./FloatingVideoPanel':{FloatingVideoPanel:props=>React.createElement('div',null,props.children)},
    '../settings/panoramaCrop':crop,
    './livePanorama':liveHelpers

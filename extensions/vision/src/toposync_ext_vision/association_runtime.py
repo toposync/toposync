@@ -15,6 +15,7 @@ from toposync.runtime.pipelines.packet_contract import get_media_descriptor
 from toposync.runtime.pipelines.runtime import Lifecycle
 
 from .association import AssociationConfig, AssociationConflict, MAX_POSITION_ERROR_METRES, Observation
+from .camera_support import camera_observations_available
 from .identity.pipelines import PRIVATE_DECISION_ARTIFACT, PRIVATE_EVIDENCE_ARTIFACT, occurrence_key
 from .identity.spatial import spatial_context
 from .processing.inspection import association_visual
@@ -140,6 +141,8 @@ class AssociationRuntime(BaseOperatorRuntime):
     async def prepare(self, context):
         if not self.config.scope or not self.config.sources:
             raise AssociationConflict("association_scope_and_sources_required")
+        if self.config.visit_continuity and not camera_observations_available():
+            raise AssociationConflict("camera_visit_continuity_unavailable")
         if self.dependencies.services is None:
             raise AssociationConflict("association_store_unavailable")
 

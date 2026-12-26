@@ -15,6 +15,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Coroutine, Literal
 
+from .ptz_motion_log import PhysicalObservation, PtzMotionLog, command_origin, command_parameters, reference
+
 
 PtzOwnerKind = Literal["manual", "automation"]
 PtzControllerState = Literal[
@@ -27,13 +29,24 @@ PtzControllerState = Literal[
     "fault",
 ]
 PtzMotionState = Literal["unknown", "moving", "settling", "stable"]
+_PhysicalReadFailure = Literal["provider_failure", "timeout"]
 
 _OWNER_PRIORITY: dict[PtzOwnerKind, int] = {"automation": 10, "manual": 100}
 _ALLOWED_COMMANDS = {"goto_preset", "absolute_move", "relative_move", "continuous_move", "stop"}
 _COMMAND_RESULT_LIMIT = 256
 _PERSISTED_COMMAND_ID_LIMIT = 4096
 _COMMAND_ID_MAX_LENGTH = 128
+_PHYSICAL_STATUS_TIMEOUT_S = 0.75
 _LOGGER = logging.getLogger(__name__)
+
+
+def _stop_timings(receipt: dict[str, Any]) -> dict[str, float]:
+    timings = {}
+    for key in ("stop_resolution_seconds", "stop_lock_seconds", "stop_transport_seconds"):
+        value = receipt.get(key)
+        if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+            timings[key] = value
+    return timings
 
 
 class PtzFailureCode(StrEnum):
@@ -217,11 +230,17 @@ class _DeviceRuntime:
     settle_until: float | None = None
     idle_since_monotonic: float | None = None
     settle_until_monotonic: float | None = None
-    last_idle_observation_monotonic: float | None = None
     idle_observation_count: int = 0
     geometry_safe: bool = False
     physical_updated_at: float | None = None
+    physical_read_started_monotonic: float | None = None
     physical_updated_monotonic: float | None = None
+    physical_status_validity: Literal[
+        "unobserved", "current", "unavailable", "expired", "motion_invalidated", "transport_invalidated"
+    ] = "unobserved"
+    last_physical_read: dict[str, str | float] | None = None
+    last_observation: PhysicalObservation | None = None
+    last_settled_observation: PhysicalObservation | None = None
     updated_at: float = field(default_factory=time.time)
 
 
@@ -267,8 +286,10 @@ class PtzController:
         stop_command_timeout_s: float = 1.0,
         shutdown_timeout_s: float = 2.0,
         require_automation_tracking_confirmation: bool = False,
+        motion_log: PtzMotionLog | None = None,
     ) -> None:
         self._state_path = Path(state_path)
+        self.motion_log = motion_log or PtzMotionLog()
         self._resolve_device = resolve_device
         self._resolve_source = resolve_source
         self._execute_command = execute_command
@@ -579,6 +600,7 @@ class PtzController:
                     ):
                         raise PtzControlError("Manual PTZ preemption was superseded")
                 await self._execute_stop_transport(
+                    device=device, command_id=stop_command_id, reason="preemption",
                     camera_id=previous_lease.camera_id,
                     camera_source_id=previous_lease.camera_source_id,
                     transport_binding=previous_lease.transport_binding,
@@ -700,6 +722,9 @@ class PtzController:
         command_id: str,
         command: dict[str, Any],
         dispatch_guard: Callable[[], None] | None = None,
+        account: str | None = None,
+        assisted: bool = False,
+        operation: str | None = None,
     ) -> dict[str, Any]:
         self._ensure_accepting_commands()
         lid = _required_text(lease_id, "lease_id")
@@ -831,8 +856,18 @@ class PtzController:
                     )
                 if lease.owner_kind == "automation" and normalized_command["kind"] != "stop" and self._suspension_locked(device)["mode"] != "active":
                     raise PtzControlError("automation_suspended")
+                evidence = dict(
+                    **command_origin(lease, account=account, assisted=assisted, operation=operation),
+                    device_id=device.ptz_device_id, fence=lease.fence, command_ref=reference(command_key),
+                    kind=normalized_command["kind"], parameters=command_parameters(normalized_command),
+                )
                 if normalized_command["kind"] != "stop" and dispatch_guard is not None:
-                    check_dispatch()
+                    try:
+                        check_dispatch()
+                    except Exception:
+                        self.motion_log.record("command_blocked", **evidence, epoch=device.motion_epoch,
+                                               reason="dispatch_guard")
+                        raise
                 self._record_command_intent_locked(
                     device,
                     command_id=command_key,
@@ -856,6 +891,8 @@ class PtzController:
                     now_monotonic=self._monotonic(),
                 )
                 command_motion_epoch = int(device.motion_epoch)
+                evidence["epoch"] = command_motion_epoch
+                self.motion_log.record("command_requested", **evidence)
 
             failed = False
             rejected_before_dispatch = False
@@ -894,6 +931,7 @@ class PtzController:
                     except (TypeError, ValueError):
                         failure_stage = PtzFailureStage.DEVICE_RESPONSE
             except asyncio.CancelledError:
+                self.motion_log.record("command_result", **evidence, outcome="cancelled_unknown")
                 async with self._lock:
                     current = device.lease
                     if (
@@ -914,18 +952,23 @@ class PtzController:
                 if rejected_before_dispatch:
                     command_payload["dispatched"] = False
 
+            transport_finished = self._monotonic()
             async with self._lock:
-                command_elapsed = max(0.0, self._monotonic() - command_started)
+                receipt_at = self._monotonic()
+                command_elapsed = max(0.0, receipt_at - command_started)
                 transport_elapsed = command_payload.get("transport_elapsed_seconds")
+                pulse_elapsed_source = "transport"
                 if (
                     not isinstance(transport_elapsed, (int, float))
                     or not math.isfinite(transport_elapsed)
-                    or not 0 <= transport_elapsed <= command_elapsed
+                    or not 0 <= transport_elapsed <= transport_finished - command_started
                 ):
-                    transport_elapsed = command_elapsed
-                pulse_remaining = max(
-                    0.0, float(normalized_command.get("timeout_s") or 0.5) - transport_elapsed
-                )
+                    transport_elapsed = max(0.0, transport_finished - command_started)
+                    pulse_elapsed_source = "command"
+                # Queueing, persistence and scheduling after the acknowledgement
+                # must not extend the motor command's original time budget.
+                pulse_deadline = transport_finished - transport_elapsed + float(normalized_command.get("timeout_s") or 0.5)
+                pulse_remaining = max(0.0, pulse_deadline - receipt_at)
                 current = device.lease
                 still_current = bool(
                     current is not None
@@ -953,6 +996,12 @@ class PtzController:
                 }
                 if normalized_command["kind"] == "continuous_move":
                     payload["pulse_remaining_seconds"] = pulse_remaining
+                    if not failed:
+                        evidence.update(
+                            pulse_elapsed_seconds=transport_elapsed,
+                            pulse_elapsed_source=pulse_elapsed_source,
+                            pulse_remaining_seconds=pulse_remaining,
+                        )
                 if failed:
                     payload["failure_code"] = (
                         failure_code or PtzFailureCode.UNKNOWN
@@ -960,6 +1009,13 @@ class PtzController:
                     payload["failure_stage"] = (
                         failure_stage or PtzFailureStage.COMMAND_DISPATCH
                     ).value
+                self.motion_log.record(
+                    "command_result", **evidence,
+                    outcome="blocked" if rejected_before_dispatch else "failed" if failed else "accepted",
+                    stale=not still_current, elapsed_seconds=command_elapsed,
+                    failure_code=payload.get("failure_code") if failed else None,
+                    failure_stage=payload.get("failure_stage") if failed else None,
+                )
                 self._remember_result_locked(
                     device,
                     command_key,
@@ -998,7 +1054,7 @@ class PtzController:
                             lease=lease,
                             command_id=command_key,
                             motion_epoch=command_motion_epoch,
-                            timeout_s=pulse_remaining,
+                            deadline=pulse_deadline,
                         )
                     elif (rejected_before_dispatch and device.continuous_watchdog_task is not None
                             and not device.continuous_watchdog_task.done()):
@@ -1154,6 +1210,7 @@ class PtzController:
             binding=status_transport_binding,
         )
         if bool(refresh_physical):
+            queued_monotonic = self._monotonic()
             async with device.status_refresh_lock:
                 async with self._lock:
                     current_binding = (
@@ -1171,9 +1228,15 @@ class PtzController:
                     if not binding_current and binding_result_is_current:
                         self._invalidate_transport_geometry_locked(device)
                     last_refresh_at = device.physical_updated_monotonic
+                    # GetStatus shares the transport lock with Stop. An IDLE
+                    # sample during a finite pulse cannot certify its endpoint
+                    # and could queue Stop behind an unrelated status read.
+                    pulse = device.continuous_watchdog_task
                     should_refresh = bool(
                         binding_current
                         and binding_result_is_current
+                        and device.state not in {"executing", "stopping"}
+                        and (pulse is None or pulse.done())
                         and status_camera_id
                         and (
                             last_refresh_at is None
@@ -1185,6 +1248,8 @@ class PtzController:
                     refresh_fence = int(device.fence)
                 if should_refresh:
                     status: dict[str, Any] | None = None
+                    read_failure: _PhysicalReadFailure | None = None
+                    read_started_monotonic = self._monotonic()
                     try:
                         status_kwargs: dict[str, Any] = {
                             "camera_id": status_camera_id,
@@ -1195,11 +1260,14 @@ class PtzController:
                         raw = self._get_status(**status_kwargs)
                         value = await asyncio.wait_for(
                             raw if inspect.isawaitable(raw) else _as_awaitable(raw),
-                            timeout=0.75,
+                            timeout=_PHYSICAL_STATUS_TIMEOUT_S,
                         )
                         status = dict(value) if isinstance(value, dict) else None
+                    except TimeoutError:
+                        read_failure = "timeout"
                     except Exception:
-                        status = None
+                        read_failure = "provider_failure"
+                    provider_finished_monotonic = self._monotonic()
                     async with self._lock:
                         if (
                             int(device.motion_epoch) == refresh_motion_epoch
@@ -1208,7 +1276,13 @@ class PtzController:
                         ):
                             self._update_physical_status_locked(
                                 device,
+                                source=(status_camera_id, status_source_id,
+                                        status_transport_binding.revision if status_transport_binding else None),
                                 status=status,
+                                read_failure=read_failure,
+                                queued_monotonic=queued_monotonic,
+                                read_started_monotonic=read_started_monotonic,
+                                provider_finished_monotonic=provider_finished_monotonic,
                                 now_wall=self._wall_time(),
                                 now_monotonic=self._monotonic(),
                             )
@@ -1278,6 +1352,8 @@ class PtzController:
             "idle_observations": local_snapshot["idle_observations"],
             "geometry_safe": local_snapshot["geometry_safe"],
             "physical_updated_at": local_snapshot["physical_updated_at"],
+            "physical_status_validity": local_snapshot["physical_status_validity"],
+            "last_physical_read": local_snapshot["last_physical_read"],
             "automation_suspension": self._suspension_locked(device),
             "automation_ready": automation_ready,
             "automation_ready_reason": automation_reason,
@@ -1367,6 +1443,7 @@ class PtzController:
         try:
             async with device.command_lock:
                 payload = await self._execute_stop_transport(
+                    device=device, command_id=stop_command_id, reason="emergency",
                     camera_id=cid,
                     camera_source_id=resolved_source_id,
                     transport_binding=stop_transport_binding,
@@ -1854,7 +1931,7 @@ class PtzController:
         lease: PtzLease,
         command_id: str,
         motion_epoch: int,
-        timeout_s: float,
+        deadline: float,
     ) -> None:
         self._cancel_continuous_watchdog_locked(device)
         task = self._spawn_background_task(
@@ -1863,7 +1940,7 @@ class PtzController:
                 lease=lease,
                 command_id=command_id,
                 motion_epoch=motion_epoch,
-                timeout_s=timeout_s,
+                deadline=deadline,
             ),
             name=f"ptz-continuous-watchdog:{device.ptz_device_id}:{command_id}",
         )
@@ -1876,13 +1953,11 @@ class PtzController:
         lease: PtzLease,
         command_id: str,
         motion_epoch: int,
-        timeout_s: float,
+        deadline: float,
     ) -> None:
         current_task = asyncio.current_task()
         try:
-            # The dispatch-to-response interval has already consumed the pulse
-            # budget. Keep Stop serialized, but never restart an exhausted pulse.
-            await asyncio.sleep(max(0.0, min(2.0, float(timeout_s))))
+            await asyncio.sleep(max(0.0, deadline - self._monotonic()))
             async with device.command_lock:
                 async with self._lock:
                     if device.continuous_watchdog_task is not current_task:
@@ -1984,13 +2059,16 @@ class PtzController:
         reason: str,
     ) -> None:
         error_text = ""
+        timings = {}
         started = self._monotonic()
         try:
-            await self._execute_stop_transport(
+            receipt = await self._execute_stop_transport(
+                device=device, command_id=command_id, reason=reason,
                 camera_id=camera_id,
                 camera_source_id=camera_source_id,
                 transport_binding=transport_binding,
             )
+            timings = _stop_timings(receipt)
         except asyncio.CancelledError:
             error_text = "PTZ stop outcome is unknown after cancellation"
         except Exception as exc:  # noqa: BLE001
@@ -2000,7 +2078,7 @@ class PtzController:
             device.last_automatic_stop = {
                 "command_id": command_id, "fence": expected_fence, "reason": reason,
                 "started_monotonic": started, "finished_monotonic": self._monotonic(),
-                "accepted": not bool(error_text),
+                "accepted": not bool(error_text), **timings,
             }
             if not self._stop_is_current_locked(
                 device,
@@ -2025,6 +2103,9 @@ class PtzController:
     async def _execute_stop_transport(
         self,
         *,
+        device: _DeviceRuntime,
+        command_id: str,
+        reason: str,
         camera_id: str,
         camera_source_id: str,
         transport_binding: PtzTransportBinding | None,
@@ -2036,7 +2117,14 @@ class PtzController:
         }
         if transport_binding is not None:
             execute_kwargs["transport_context"] = transport_binding.context
+        evidence = dict(
+            camera_id=camera_id, source_id=camera_source_id, device_id=device.ptz_device_id,
+            command_ref=reference(command_id), epoch=device.motion_epoch if device.last_command_id == command_id else None,
+            channel="controller", kind="stop", reason=reason,
+        )
+        self.motion_log.record("command_requested", **evidence)
         started = self._monotonic()
+        outcome = "cancelled_unknown"
         try:
             raw = self._execute_command(**execute_kwargs)
             value = await asyncio.wait_for(
@@ -2047,9 +2135,13 @@ class PtzController:
             payload.setdefault("ok", True)
             if not bool(payload.get("ok")):
                 raise PtzControlError(str(payload.get("error") or "PTZ stop failed"))
+            evidence.update(_stop_timings(payload))
+            outcome = "accepted"
             return payload
         except Exception as error:
             code, stage = _classify_execution_failure(error)
+            outcome = "failed"
+            evidence.update(failure_code=code.value, failure_stage=stage.value)
             # Transport exceptions may contain credentials; log only classified evidence.
             _LOGGER.warning(
                 "PTZ Stop failed: %s/%s after %.3fs (timeout %.3fs)",
@@ -2057,6 +2149,9 @@ class PtzController:
                 self._stop_command_timeout_s,
             )
             raise
+        finally:
+            self.motion_log.record("command_result", **evidence, outcome=outcome,
+                                   elapsed_seconds=self._monotonic() - started)
 
     @staticmethod
     def _stop_is_current_locked(
@@ -2211,6 +2306,8 @@ class PtzController:
                 device.geometry_safe and device.state not in {"fault", "stopping"}
             ),
             "physical_updated_at": device.physical_updated_at,
+            "physical_status_validity": device.physical_status_validity,
+            "last_physical_read": dict(device.last_physical_read) if device.last_physical_read else None,
             "updated_at": float(device.updated_at),
         }
 
@@ -2222,16 +2319,17 @@ class PtzController:
         now_monotonic: float,
     ) -> None:
         device.motion_epoch += 1
+        device.physical_status_validity = "motion_invalidated"
         device.move_status = "UNKNOWN"
         device.motion_state = "moving"
         device.idle_since = None
         device.settle_until = None
         device.idle_since_monotonic = None
         device.settle_until_monotonic = None
-        device.last_idle_observation_monotonic = None
         device.idle_observation_count = 0
         device.geometry_safe = False
         device.physical_updated_at = None
+        device.physical_read_started_monotonic = None
         device.physical_updated_monotonic = None
         device.updated_at = now_wall
 
@@ -2239,21 +2337,35 @@ class PtzController:
         self,
         device: _DeviceRuntime,
         *,
+        source: tuple,
         status: dict[str, Any] | None,
+        read_failure: _PhysicalReadFailure | None,
+        queued_monotonic: float,
+        read_started_monotonic: float,
+        provider_finished_monotonic: float,
         now_wall: float,
         now_monotonic: float,
     ) -> None:
-        previous_move_status = device.move_status
-        if not isinstance(status, dict) or str(status.get("error") or "").strip():
-            move_status = "UNKNOWN"
+        # The previous sample can expire during I/O. A busy loop can also
+        # deliver a response before wait_for gets to enforce its deadline.
+        self._invalidate_stale_physical_status_locked(device, now_monotonic=now_monotonic)
+        consecutive_idle = device.move_status == "IDLE"
+        if now_monotonic - read_started_monotonic >= _PHYSICAL_STATUS_TIMEOUT_S:
+            status = None
+            read_failure = "timeout"
+        pose = {}
+        move_status = "UNKNOWN"
+        if not isinstance(status, dict):
+            outcome = read_failure or "invalid_response"
+        elif str(status.get("error") or "").strip():
+            outcome = "reported_error"
         else:
+            outcome = "observed"
             raw_move_status = str(status.get("move_status") or "").strip().upper()
-            if "MOVING" in raw_move_status:
-                move_status = "MOVING"
-            elif "IDLE" in raw_move_status:
-                move_status = "IDLE"
+            if raw_move_status in {"MOVING", "IDLE"}:
+                move_status = raw_move_status
             else:
-                move_status = "UNKNOWN"
+                outcome = "unknown_movement" if "move_status" in status else "invalid_response"
             pose = {
                 "pan": _optional_finite_float(status.get("pan")),
                 "tilt": _optional_finite_float(status.get("tilt")),
@@ -2263,16 +2375,57 @@ class PtzController:
                 device.pose = pose
 
         device.move_status = move_status
+        device.physical_status_validity = "current" if move_status != "UNKNOWN" else "unavailable"
+        # Retain only the last published observation. Expiry and commands alter
+        # its validity without rewriting the outcome or disclosing provider data.
+        device.last_physical_read = {
+            "outcome": outcome,
+            "move_status": move_status,
+            "motion_epoch": device.motion_epoch,
+            "published_at": now_wall,
+            "queue_wait_seconds": read_started_monotonic - queued_monotonic,
+            "provider_elapsed_seconds": provider_finished_monotonic - read_started_monotonic,
+            "read_elapsed_seconds": now_monotonic - read_started_monotonic,
+        }
+        _LOGGER.debug("PTZ physical observation %s", outcome, extra={"physical_read": device.last_physical_read})
         device.physical_updated_at = now_wall
+        # Bound freshness by the earliest possible observation. Poll spacing
+        # and settling still start when the response is available.
+        device.physical_read_started_monotonic = read_started_monotonic
         device.physical_updated_monotonic = now_monotonic
         device.updated_at = now_wall
+        self._apply_motion_status_locked(device, move_status, consecutive_idle, now_wall, now_monotonic)
+        observation = PhysicalObservation(
+            source, device.motion_epoch, move_status, {k: v for k, v in pose.items() if v is not None},
+            now_wall, device.geometry_safe,
+        )
+        previous, device.last_observation = device.last_observation, observation
+        if not previous or previous.source != source or previous.epoch != observation.epoch:
+            device.last_settled_observation = None
+        settled = device.last_settled_observation
+        change = observation.change(previous, settled)
+        if observation.stable and observation.pose:
+            device.last_settled_observation = observation
+        if change == "unattributed_pose_change":
+            previous = settled
+        if change:
+            same_source = previous is not None and previous.source == source
+            self.motion_log.record(
+                "physical_observation", change=change, device_id=device.ptz_device_id,
+                camera_id=source[0], source_id=source[1], epoch=observation.epoch,
+                last_command_ref=reference(device.last_command_id), motion_state=device.motion_state,
+                pose=observation.pose, previous_pose=previous.pose if same_source else None,
+                previous_epoch=previous.epoch if same_source else None,
+                previous_at=previous.at if same_source else None, read=device.last_physical_read,
+            )
+
+    def _apply_motion_status_locked(self, device, move_status, consecutive_idle, now_wall, now_monotonic):
         if move_status == "MOVING":
             device.motion_state = "moving"
             device.idle_since = None
             device.settle_until = None
             device.idle_since_monotonic = None
             device.settle_until_monotonic = None
-            device.last_idle_observation_monotonic = None
             device.idle_observation_count = 0
             device.geometry_safe = False
             return
@@ -2282,18 +2435,10 @@ class PtzController:
             device.settle_until = None
             device.idle_since_monotonic = None
             device.settle_until_monotonic = None
-            device.last_idle_observation_monotonic = None
             device.idle_observation_count = 0
             device.geometry_safe = False
             return
-        consecutive_idle = bool(
-            previous_move_status == "IDLE"
-            and device.last_idle_observation_monotonic is not None
-            and now_monotonic - device.last_idle_observation_monotonic
-            <= self._physical_status_max_age_s
-        )
         device.idle_observation_count = device.idle_observation_count + 1 if consecutive_idle else 1
-        device.last_idle_observation_monotonic = now_monotonic
         if device.motion_state not in {"settling", "stable"} or not consecutive_idle:
             device.motion_state = "settling"
             device.idle_since = now_wall
@@ -2313,21 +2458,25 @@ class PtzController:
         *,
         now_monotonic: float,
     ) -> None:
-        updated = device.physical_updated_monotonic
-        if updated is None or now_monotonic - updated <= self._physical_status_max_age_s:
+        started = device.physical_read_started_monotonic
+        if started is None or now_monotonic - started <= self._physical_status_max_age_s:
             return
+        device.physical_status_validity = "expired"
         device.move_status = "UNKNOWN"
         device.motion_state = "unknown"
         device.idle_since = None
         device.settle_until = None
         device.idle_since_monotonic = None
         device.settle_until_monotonic = None
-        device.last_idle_observation_monotonic = None
+        device.physical_read_started_monotonic = None
         device.idle_observation_count = 0
         device.geometry_safe = False
 
     @staticmethod
     def _invalidate_transport_geometry_locked(device: _DeviceRuntime) -> None:
+        device.last_observation = None
+        device.last_settled_observation = None
+        device.physical_status_validity = "transport_invalidated"
         device.move_status = "UNKNOWN"
         device.pose = {}
         device.motion_state = "unknown"
@@ -2335,10 +2484,10 @@ class PtzController:
         device.settle_until = None
         device.idle_since_monotonic = None
         device.settle_until_monotonic = None
-        device.last_idle_observation_monotonic = None
         device.idle_observation_count = 0
         device.geometry_safe = False
         device.physical_updated_at = None
+        device.physical_read_started_monotonic = None
         device.physical_updated_monotonic = None
 
     def _advance_settle_locked(

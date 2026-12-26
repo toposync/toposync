@@ -230,3 +230,198 @@ def test_onvif_client_parses_capabilities_profiles_and_stream_uri(monkeypatch: p
     assert ptz_xaddr == "http://192.168.0.10/onvif/ptz_service"
     assert token == "profile-main"
     assert uri == "rtsp://192.168.0.10/stream1"
+
+
+@pytest.mark.parametrize(("url", "proxies", "needs_tls"), [
+    ("http://camera.invalid", {}, False),
+    ("https://camera.invalid", {}, True),
+    ("http://camera.invalid", {"http": "https://proxy.invalid"}, True),
+])
+def test_soap_transport_initializes_tls_only_for_https_or_proxied_requests(monkeypatch, url, proxies, needs_tls):
+    from io import BytesIO
+    import urllib.request
+    from toposync_ext_cameras.onvif import client
+
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies)
+
+    def check_handlers(opener, request, timeout):
+        assert request.full_url == url and request.data == b"probe"
+        assert any(isinstance(h, urllib.request.HTTPSHandler) for h in opener.handlers) == needs_tls
+        assert any(isinstance(h, client._NoSoapRedirects) for h in opener.handlers)
+        assert any(isinstance(h, urllib.request.HTTPErrorProcessor) for h in opener.handlers)
+        if proxies:
+            assert any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers)
+        return BytesIO(b"ok")
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", check_handlers)
+    assert client._http_post_soap_sync(url=url, body=b"probe", timeout_s=1,
+                                       soap_action=None, soap_version="1.2") == b"ok"
+
+
+def test_status_timing_correlates_fallback_without_payload_or_address(monkeypatch, caplog):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from toposync_ext_cameras.onvif import client as module
+
+    response = (
+        f'<s:Envelope xmlns:s="{module.SOAP12_NS}" xmlns:p="{module.PTZ_NS}">'
+        '<s:Body><p:GetStatusResponse/></s:Body></s:Envelope>'
+    ).encode()
+    replies = iter((b"invalid", response, response))
+
+    def open_request(request, timeout):
+        return BytesIO(next(replies))
+
+    caplog.set_level("DEBUG", logger=module.__name__)
+    monkeypatch.setattr(module, "_soap_opener", lambda _: SimpleNamespace(open=open_request))
+    client = module.OnvifClient(xaddr="http://private.invalid", username="private-user", password="private-pass")
+
+    async def read_twice():
+        for _ in range(2):
+            await client.get_ptz_status(client.xaddr, profile_token="private-token")
+            assert module._STATUS_READ_ID.get() is None
+
+    asyncio.run(read_twice())
+    records = [r.status_timing for r in caplog.records if hasattr(r, "status_timing")]
+    assert [r["phase"] for r in records] == ["transport", "transport", "read", "transport", "read"]
+    assert [r["read_id"] for r in records] == [records[2]["read_id"]] * 3 + [records[4]["read_id"]] * 2
+    assert records[2]["read_id"] != records[4]["read_id"]
+    assert all(r["outcome"] == "completed" for r in records if r["phase"] == "read")
+    for r in records:
+        if r["phase"] == "transport":
+            assert r["started"] <= r["opening"] <= r["received"] <= r["finished"]
+    assert "private" not in repr(records) + caplog.text
+
+
+def test_status_timing_observes_worker_after_cancelled_read(monkeypatch, caplog):
+    import threading
+    from types import SimpleNamespace
+    from toposync_ext_cameras.onvif import client as module
+
+    caplog.set_level("DEBUG", logger=module.__name__)
+    release = threading.Event()
+
+    async def cancel_in_transport():
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def open_request(request, timeout):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(3)
+            raise TimeoutError("private transport error")
+
+        monkeypatch.setattr(module, "_soap_opener", lambda _: SimpleNamespace(open=open_request))
+        client = module.OnvifClient(xaddr="http://private.invalid")
+        task = asyncio.create_task(client.get_ptz_status(client.xaddr, profile_token="private-token"))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(cancel_in_transport())
+    read, transport = [r.status_timing for r in caplog.records if hasattr(r, "status_timing")]
+    assert read["outcome"] == "cancelled"
+    assert read["read_id"] == transport["read_id"]
+    assert transport["opening"] <= read["finished"] <= transport["finished"]
+    assert transport["received"] is None
+    assert "private" not in repr((read, transport)) + caplog.text
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_abandoned_poll_keeps_only_its_endpoint_busy_until_worker_exits(monkeypatch, caplog, debug):
+    import threading
+    from toposync_ext_cameras.onvif import client as module
+
+    caplog.set_level("DEBUG" if debug else "INFO", logger=module.__name__)
+    release = threading.Event()
+    calls = []
+    url = "http://front.invalid/ptz"
+    other = "http://other.invalid/ptz"
+
+    async def scenario():
+        entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def send(*, url, soap_action, **kwargs):
+            calls.append((url, soap_action.rsplit("/", 1)[-1]))
+            if len(calls) == 1:
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+                raise TimeoutError("abandoned")
+            return (f'<s:Envelope xmlns:s="{module.SOAP12_NS}" xmlns:p="{module.PTZ_NS}">'
+                    '<s:Body><p:GetStatusResponse/></s:Body></s:Envelope>').encode()
+
+        monkeypatch.setattr(module, "_http_post_soap_sync", send)
+        first = module.OnvifClient(xaddr=url)
+        second = module.OnvifClient(xaddr=url)
+        task = asyncio.create_task(first.get_ptz_status(url, profile_token="wide"))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            with pytest.raises(module.OnvifError, match="still in progress"):
+                await second.get_ptz_status(url, profile_token="zoom")
+            await module.OnvifClient(xaddr=other).get_ptz_status(other, profile_token="wide")
+            await second._resolve_ptz_transport(url=url, profile_token="wide", preflight="status")
+            await module._http_post_soap(url=url, soap_action=module._action(module.PTZ_NS, "Stop"),
+                                         soap_version="1.2", timeout_s=1, body=b"stop")
+            assert calls == [(url, "GetStatus"), (other, "GetStatus"), (url, "GetStatus"), (url, "Stop")]
+        finally:
+            release.set()
+
+    asyncio.run(scenario())
+    asyncio.run(module.OnvifClient(xaddr=url).get_ptz_status(url, profile_token="wide"))
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+def test_live_status_read_serializes_fresh_requests_across_clients(monkeypatch, cancel_waiter):
+    import threading
+    from toposync_ext_cameras.onvif import client as module
+
+    async def scenario():
+        entered = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        requests = []
+        url = "http://front.invalid/ptz"
+
+        def send(*, body, **options):
+            requests.append(body)
+            if len(requests) == 1:
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+            return (f'<s:Envelope xmlns:s="{module.SOAP12_NS}" xmlns:p="{module.PTZ_NS}">'
+                    '<s:Body><p:GetStatusResponse/></s:Body></s:Envelope>').encode()
+
+        monkeypatch.setattr(module, "_http_post_soap_sync", send)
+        first = module.OnvifClient(xaddr=url)
+        second = module.OnvifClient(xaddr=url)
+        poll = asyncio.create_task(first.get_ptz_status(url, profile_token="wide"))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        discovery = asyncio.create_task(second.get_ptz_status(url, profile_token="zoom"))
+        try:
+            done, _ = await asyncio.wait([discovery], timeout=.05)
+            if done:
+                await discovery
+            assert not done and len(requests) == 1
+            if cancel_waiter:
+                discovery.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await discovery
+        finally:
+            release.set()
+            await poll
+        if cancel_waiter:
+            assert len(requests) == 1
+            await second.get_ptz_status(url, profile_token="zoom")
+        else:
+            await discovery
+        assert len(requests) == 2
+        assert b"wide" in requests[0] and b"zoom" in requests[1]
+
+    asyncio.run(scenario())

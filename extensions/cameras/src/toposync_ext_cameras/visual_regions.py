@@ -17,10 +17,11 @@ from toposync.runtime.pipelines.image_geometry import image_geometry, source_pix
 from toposync.runtime.pipelines.packet_contract import resolve_frame_freshness
 from toposync.runtime.pipelines.runtime import Packet
 
+from .optical_observations import ParkingObservations
 from .panorama import _error
 from .processing.planar_localization import PlanarLocalizer
 from .processing.visual_region import canonical_region, evaluate_detection, project_region, rasterize_region
-from .visual_region_models import CanonicalRegionConfig, VisualRegionConfig, RegionReference
+from .visual_region_models import MAXIMUM_VISUAL_AREAS, CanonicalRegionConfig, VisualRegionConfig, RegionReference
 
 
 class AreaPreview(BaseModel):
@@ -28,7 +29,7 @@ class AreaPreview(BaseModel):
     camera_id: str = Field(min_length=1, max_length=128)
     source_id: str = Field(min_length=1, max_length=128)
     composition_id: str = Field(min_length=1, max_length=128)
-    area_ids: list[str] = Field(min_length=1, max_length=64)
+    area_ids: list[str] = Field(min_length=1, max_length=MAXIMUM_VISUAL_AREAS)
 
 
 async def _compute(function, *args, **kwargs):
@@ -59,6 +60,7 @@ class VisualRegionService:
         self.lock = asyncio.Lock()
         self.work = asyncio.Semaphore(2)
         self.framing_requests = {}
+        self.parking = ParkingObservations(self, _compute)
 
     async def framing_profile(self, camera_id, source_id, binding):
         store = getattr(self.panorama.app.state, "ptz_attention_store", None)
@@ -68,6 +70,7 @@ class VisualRegionService:
         for profile in store.list_profiles():
             if (profile.camera_id != camera_id or profile.source_id != source_id
                     or profile.mode != "live_panorama" or profile.operator_managed or profile.follow_view_updates
+                    or getattr(profile, "requires_round_trip", getattr(profile, "uses_attention_routes", False))
                     or profile.stale_timeout_seconds > 15
                     or not profile.same_head_observer_acknowledged
                     or not any(item.enabled and item.event_type == "visual_region" for item in profile.event_policies)):
@@ -248,6 +251,64 @@ class VisualRegionService:
             except (HTTPException, OSError, cv2.error, np.linalg.LinAlgError):
                 return {**unavailable, "reason": "visual_region_preparation_failed"}
 
+    async def _region_mask(self, parsed, binding, paths, coverage=None):
+        key = parsed.geometry_key()
+        if key not in self.masks:
+            mask = await _compute(rasterize_region, parsed.strokes, binding["width"], binding["height"],
+                                  wrap=binding["geometry"]["projection"] == "equirectangular")
+            if coverage is None:
+                coverage = await _compute(cv2.imread, str(paths["coverage"]), cv2.IMREAD_GRAYSCALE)
+            self.masks[key] = (mask, coverage)
+            while len(self.masks) > 4:
+                self.masks.popitem(last=False)
+        self.masks.move_to_end(key)
+        return self.masks[key]
+
+    async def evaluate_bases(self, *, regions, geometry, located, bases, previous, diagnostics=None,
+                             support_diagnostics=None):
+        """Evaluate areas together, without localizing the same image a second time."""
+        from .processing.visual_region import evaluate_mapped_bases
+
+        if not 1 <= len(regions) <= MAXIMUM_VISUAL_AREAS:
+            raise ValueError("visual_region_mapping_unavailable")
+        first = regions[0]
+        reference = first.reference
+        if (self.work.locked() or reference is None
+                or any(region.reference != reference or region.camera_id != first.camera_id
+                       or region.source_id != first.source_id or region.criterion != "base" for region in regions)
+                or located.get("source_id") != first.source_id
+                or located.get("source_artifact_id") != reference.artifact_id
+                or located.get("source_artifact_revision") != reference.revision
+                or located.get("geometry_digest") != reference.geometry_digest
+                or located.get("capture_evidence") != geometry.get("capture_evidence")):
+            raise ValueError("visual_region_mapping_unavailable")
+        async with self.work:
+            if "parking_frame_id" in located:
+                binding, paths = await self.parking.active_reference(
+                    first.camera_id, first.source_id, reference.model_dump())
+            else:
+                binding, paths = await self.reference(first.camera_id, first.source_id, reference)
+            # Share the coverage bitmap and bound live masks even for larger area lists.
+            coverage = None
+            observations = None
+            for start in range(0, len(regions), 4):
+                masks = []
+                for region in regions[start:start + 4]:
+                    mask, coverage = await self._region_mask(region, binding, paths, coverage)
+                    masks.append(mask)
+                batch, visible = await _compute(evaluate_mapped_bases, masks, coverage, geometry, located,
+                                                bases, previous, diagnostics=diagnostics,
+                                                support_diagnostics=support_diagnostics)
+                if observations is None:
+                    observations = batch
+                else:
+                    for key, decision in batch.items():
+                        if decision and observations[key]:
+                            observations[key]["membership"].extend(decision["membership"])
+            if "parking_frame_id" in located:
+                self.parking.evaluated(located, geometry, regions, bases, observations)
+            return observations, visible
+
     async def evaluate(self, *, config, image, evidence, geometry, detections=()):
         parsed = VisualRegionConfig.model_validate(config)
         parsed.require_region()
@@ -268,15 +329,7 @@ class VisualRegionService:
             if located.get("status") != "localized":
                 return {**unknown, "reason": located.get("reason", "panorama_visual_localization_failed")}
             key = parsed.geometry_key()
-            if key not in self.masks:
-                mask = await _compute(rasterize_region, parsed.strokes, binding["width"], binding["height"],
-                                               wrap=binding["geometry"]["projection"] == "equirectangular")
-                coverage = await _compute(cv2.imread, str(paths["coverage"]), cv2.IMREAD_GRAYSCALE)
-                self.masks[key] = (mask, coverage)
-                while len(self.masks) > 4:
-                    self.masks.popitem(last=False)
-            self.masks.move_to_end(key)
-            mask, coverage = self.masks[key]
+            mask, coverage = await self._region_mask(parsed, binding, paths)
             def process():
                 projected, valid, visibility = project_region(mask, coverage, located, geometry)
                 observations = [evaluate_detection(parsed, item, projected, valid, located, geometry, evidence)
@@ -424,6 +477,10 @@ class VisualRegionService:
 def register_visual_region_routes(app, panorama, sources, services):
     service = VisualRegionService(panorama, sources)
     services.register("cameras.visual_region.evaluate", service.evaluate)
+    services.register("cameras.visual_region.evaluate_bases", service.evaluate_bases)
+    services.register("cameras.visual_region.localize_parking", service.parking.localize)
+    services.register("cameras.visual_region.remember_parking", service.parking.remember)
+    services.register("cameras.visual_region.parking_observation", service.parking.resolve)
     services.register("cameras.visual_region.prepare", service.prepare)
     services.register("cameras.visual_region.framing", service.framing)
     app.state.camera_visual_regions = service

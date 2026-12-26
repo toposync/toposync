@@ -21,10 +21,14 @@ def read_frame_crop_bbox01(
     *,
     selected_artifact_name: str | None = None,
 ) -> tuple[float, float, float, float] | None:
-    crop = packet.payload.get("frame_crop")
-    if not _payload_transform_targets_artifact(crop, selected_artifact_name=selected_artifact_name):
-        return None
-    raw = crop.get("bbox01")
+    # A packet can retain both the scene and independently cropped details.
+    artifact = packet.artifacts.get(selected_artifact_name or MAIN_ARTIFACT_NAME)
+    raw = artifact.metadata.get("bbox01_total") if artifact else None
+    if raw is None:
+        crop = packet.payload.get("frame_crop")
+        if not _payload_transform_targets_artifact(crop, selected_artifact_name=selected_artifact_name):
+            return None
+        raw = crop.get("bbox01")
     if not isinstance(raw, (list, tuple)) or len(raw) < 4:
         return None
     try:

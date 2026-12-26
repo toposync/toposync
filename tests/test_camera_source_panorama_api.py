@@ -405,6 +405,28 @@ def create(client: TestClient, key: str = "repeatable-one", base: str = BASE) ->
     return response.json()["job"]
 
 
+def test_active_geometry_digest_matches_optical_reference_without_exposing_model(environment):
+    from toposync_ext_cameras.panorama import _digest
+
+    client, _, service, _ = environment
+    wait_done(client, create(client))
+    active = client.get(BASE).json()["active"]
+    directory = service.root / "artifacts" / active["id"]
+    artifact = service._artifact(active["id"])
+    model_path = directory / artifact["_files"]["model"]
+    model = {"captures": [{"reference": "private landmark"}], "revision": 1}
+    model_path.write_text(json.dumps(model))
+    response = client.get(BASE)
+    assert response.json()["active"]["geometry_digest"] == _digest(model)
+    assert "private landmark" not in response.text
+    assert client.get(BASE, headers={"x-deny": "core:camera:read"}).status_code == 403
+    model["revision"] = 2
+    model_path.write_text(json.dumps(model))
+    assert client.get(BASE).json()["active"]["geometry_digest"] == _digest(model)
+    model_path.unlink()
+    assert "geometry_digest" not in client.get(BASE).json()["active"]
+
+
 def test_default_capture_uses_reachable_domain_and_reports_presentation(environment):
     client, _, _, _ = environment
 
@@ -555,6 +577,63 @@ def test_zero_geometry_complete_source_artifact_and_read_only_status(environment
     metadata = settings["devices"][0]["sources"][0]["metadata"]
     assert metadata["panorama_profile"] == {"legacy": "preserved"}
     assert metadata["other"] == "preserved"
+
+
+@pytest.mark.parametrize("problem", ["missing", "other_source"])
+def test_unresolved_active_reference_is_read_only_and_recovers_on_restore(environment, problem):
+    client, fake, service, _ = environment
+    assert client.get(BASE).json().get("active_reference_reason") is None
+    job = wait_done(client, create(client))
+    saved = client.get(BASE).json()
+    config = service.store.paths.config_path.read_bytes()
+    before = (fake.moves, fake.calls, fake.returns, fake.stops)
+    path = service.root / "artifacts" / job["artifact_id"] / "artifact.json"
+    original = path.read_bytes()
+    if problem == "missing":
+        path.unlink()
+    else:
+        path.write_text(json.dumps({**json.loads(original), "source_id": "other"}))
+
+    state = client.get(BASE).json()
+    assert state["active_reference_reason"] == "unknown_artifact"
+    assert state["active"] is None and state["candidate"] is None
+    assert state["revision"] == saved["revision"]
+    assert state["job"]["id"] == job["id"]
+    assert state["replacement_pending"] is False
+    assert path.exists() == (problem != "missing")
+
+    path.write_bytes(original)
+    restored = client.get(BASE).json()
+    assert restored.get("active_reference_reason") is None
+    assert restored["active"] == saved["active"]
+    assert service.store.paths.config_path.read_bytes() == config
+    assert (fake.moves, fake.calls, fake.returns, fake.stops) == before
+
+
+def test_missing_active_preserves_history_and_requires_explicit_candidate_selection(environment):
+    client, fake, service, _ = environment
+    first = wait_done(client, create(client))
+    second = wait_done(client, create(client, "second-panorama"))
+    service.jobs[second["id"]]["_acquisition_policy"] = {"version": 4}
+    selection = {
+        "artifact_id": second["artifact_id"],
+        "expected_revision": client.get(BASE).json()["revision"],
+    }
+    assert client.post(BASE + "/finalize", json=selection).status_code == 200
+    third = wait_done(client, create(client, "third-panorama"))
+    service.jobs[third["id"]]["_acquisition_policy"] = {"version": 4}
+    config = service.store.paths.config_path.read_bytes()
+    before = (fake.moves, fake.calls, fake.returns, fake.stops)
+    (service.root / "artifacts" / second["artifact_id"] / "artifact.json").unlink()
+
+    state = client.get(BASE).json()
+    assert state["active_reference_reason"] == "unknown_artifact"
+    assert state["active"] is None
+    assert state["previous"]["id"] == first["artifact_id"]
+    assert state["candidate"]["id"] == third["artifact_id"]
+    assert state["candidate_selectable"] is True and state["replacement_pending"] is False
+    assert service.store.paths.config_path.read_bytes() == config
+    assert (fake.moves, fake.calls, fake.returns, fake.stops) == before
 
 
 def test_idempotency_and_exclusive_camera_head(environment):
@@ -2088,7 +2167,9 @@ def test_optical_configuration_change_marks_preserved_artifact_stale(environment
         await service.store.update_extension_settings("com.toposync.cameras", update)
 
     client.portal.call(change)
-    source_artifact = client.get(BASE).json()["active"]
+    state = client.get(BASE).json()
+    assert state.get("active_reference_reason") is None
+    source_artifact = state["active"]
     direct_artifact = client.get(f"/api/cameras/panorama-artifacts/{job['artifact_id']}").json()[
         "artifact"
     ]

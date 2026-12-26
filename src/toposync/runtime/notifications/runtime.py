@@ -4,11 +4,13 @@ import asyncio
 import datetime as dt
 import logging
 import sqlite3
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from itertools import islice
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
+from urllib.parse import quote
 
 from ..commit import wait_for_completion
 from .access import ReadFilter
@@ -34,6 +36,11 @@ def _to_public(rec: NotificationRecord) -> dict[str, Any]:
         data = payload.get("data")
         document = data.get("occurrence") if isinstance(data, dict) else None
         if isinstance(document, dict):
+            if (document.get("capture_requested") and isinstance(document.get("id"), str)
+                    and document["id"] == payload.get("occurrence_id")):
+                # Resolve at the authorized image request, without delaying the notice
+                # or invalidating queued events when a better crop becomes available.
+                image_url = f"/api/activity/{quote(document['id'], safe='')}/images/best"
             # Cards need a summary; authorized detail endpoints own the growing evidence history.
             payload = {**payload, "data": {**data, "occurrence": {
                 key: value for key, value in document.items() if key not in {"evidence", "enrichments"}
@@ -180,17 +187,29 @@ class NotificationsRuntime:
     async def erase_occurrence(self, identifier: str, *, expected_revision: int) -> dict:
         change = await asyncio.to_thread(self.occurrences.erase, identifier, expected_revision=expected_revision)
         await self._invalidate_occurrence(change)
+        await self._remove_captures(identifier, supplements_only=False)
+        return change.document
+
+    def reconcile_supplements(self) -> None:
+        """Apply deletions and privacy changes made by an older installation."""
+        for identifier, revision in self.activity_media.supplemental_revisions():
+            with self.store._lock:
+                document = self.occurrences.get(identifier, read_filter=lambda _: True)
+                if not document or not document.get("enrichment_allowed") or document.get("privacy_revision") != revision:
+                    self.activity_media.remove(identifier, supplements_only=True)
+
+    async def _remove_captures(self, identifier: str, *, supplements_only: bool) -> None:
         if self.activity_media is not None:
             try:
-                await asyncio.to_thread(self.activity_media.remove, identifier)
+                await asyncio.to_thread(self.activity_media.remove, identifier, supplements_only=supplements_only)
             except OSError:
                 self.retention_error = "occurrence_retention_unavailable"
                 logging.getLogger(__name__).exception("Activity image deletion pending")
-        return change.document
 
     async def revoke_occurrence_enrichment(self, identifier: str, *, expected_revision: int) -> dict:
         change = await asyncio.to_thread(self.occurrences.revoke_enrichment, identifier, expected_revision=expected_revision)
         await self._invalidate_occurrence(change)
+        await self._remove_captures(identifier, supplements_only=True)
         await self._publish_occurrence(identifier)
         return change.document
 
@@ -264,6 +283,85 @@ class NotificationsRuntime:
         if self.activity_media is None:
             raise RuntimeError("Activity image storage is unavailable")
         return await asyncio.to_thread(save)
+
+    def _active_capture(self, reference: OccurrenceReference, evidence: dict, *, now: float):
+        # Same lock order as publication. A queued write is never a receipt.
+        document = self.occurrences.active_capture_document(reference, evidence, now=now)
+        if document is None:
+            return None
+        original = self.activity_media.subject_capture(reference, now=now)
+        if not original or original.get("member_id") != evidence["member_id"]:
+            return None
+        return document, original
+
+    async def capture_confirmed(self, *, reference: OccurrenceReference, evidence: dict) -> bool:
+        if self.activity_media is None:
+            return False
+        reference = OccurrenceReference.model_validate(reference)
+
+        def check():
+            with self.store._lock:
+                return self._active_capture(reference, evidence, now=time.time()) is not None
+
+        return await asyncio.to_thread(check)
+
+    async def attach_capture(self, *, reference: OccurrenceReference, evidence: dict, attempt_id: str,
+                             capture: dict, image) -> str | None:
+        """Persist an approved crop, without recording a new observation or sending a notice."""
+        from ..pipelines.activity_capture import encode_capture, reserve_capture_bytes, release_capture_bytes
+        from .activity_media import SupplementalCapture
+
+        if self.activity_media is None:
+            return None
+        reference = OccurrenceReference.model_validate(reference)
+        evidence = dict(evidence)
+        frame = SupplementalCapture(attempt_id=attempt_id, **capture)
+        if (frame.camera_id != evidence.get("camera_id") or frame.source_id == evidence.get("source_id")
+                or frame.observed_at <= reference.observed_at or frame.observed_at > time.time()):
+            return None
+
+        def save():
+            with self.store._lock:
+                verified = self._active_capture(reference, evidence, now=time.time())
+                if not verified:
+                    return None
+                policy = verified[1].get("settings")
+                if not policy or not policy["captures_enabled"]:
+                    return None
+            size = len(image) if isinstance(image, (bytes, bytearray)) else image.nbytes
+            if size > 16 * 1024 * 1024 or not reserve_capture_bytes(size):
+                return None
+            try:
+                blob, encoded = encode_capture(image, policy["capture_profile"])
+            finally:
+                release_capture_bytes(size)
+            # A close, revocation, expiry or eviction while encoding cancels publication.
+            with self.store._lock, self.activity_media.storage._lock:
+                now = time.time()
+                verified = self._active_capture(reference, evidence, now=now)
+                if not verified or verified[1].get("settings") != policy:
+                    return None
+                document, original = verified
+                return self.activity_media.attach(document, reference, original, frame, blob, encoded, now=now)
+
+        return await asyncio.to_thread(save)
+
+    async def best_capture(self, *, identifier: str, read_filter: ReadFilter) -> dict | None:
+        if self.activity_media is None:
+            return None
+
+        def select():
+            document = self.occurrences.get(identifier, read_filter=read_filter)
+            if not document or document["status"] in {"deleted", "expired"}:
+                return None
+            revision = document["privacy_revision"]
+            item = self.activity_media.best(identifier, privacy_revision=revision)
+            current = self.occurrences.get(identifier, read_filter=read_filter)
+            if not current or current.get("privacy_revision") != revision or not item or time.time() >= item["expires_at"]:
+                return None
+            return item
+
+        return await asyncio.to_thread(select)
 
     async def list(
         self,

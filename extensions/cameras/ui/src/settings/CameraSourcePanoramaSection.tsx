@@ -106,6 +106,8 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
   const detailsSummary = useRef<HTMLElement>(null);
   const job = data?.job;
   const running = isPanoramaJobRunning(job);
+  const missingReference = data?.active_reference_reason === "unknown_artifact" && !data.active
+    && data.camera_id === cameraId && data.source_id === sourceId;
   const artifact = (showCandidate ? data?.candidate : data?.active) ?? data?.active ?? data?.candidate ?? null;
   const staticImage = artifact?.projection === "image_plane";
   const canScan = data?.capture_modes?.scan === true;
@@ -399,6 +401,10 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
         disabled={!enabled || !data || loading || Boolean(connectionError || busy || running || editingArtifact || pointActions.pendingRequest)
           || motionBlocked || pointActions.latestJob?.status === "recovery_required"} />}
       {!enabled ? <p className="sourcePanoramaNotice">{text("source_unavailable")}</p> : null}
+      {missingReference ? <div className="sourcePanoramaNotice" role="status">
+        <p>{text("active_reference_missing")}</p>
+        {!connectionError && !actionError ? <button className="chipButton" type="button" disabled={Boolean(loading || busy || running)} onClick={refresh}>{text("refresh")}</button> : null}
+      </div> : null}
       {!running && movementCapture && job.status === "interrupted" && job.physical_state === "stopped"
         ? <p role="status" className="sourcePanoramaSuccess">{text("motion_stop_confirmed")}</p> : null}
       {loading ? <p role="status">{text("loading")}</p> : null}
@@ -490,8 +496,11 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
 
         </details> : null}
         {fitted ? <div className="sourcePanoramaActions" role="group" aria-label={text("image_view")}><button type="button" className="chipButton" aria-pressed={!showWhole} onClick={() => setShowWhole(false)}>{text(cropped ? "useful_area" : "photographed_area")}</button><button type="button" className="chipButton" aria-pressed={showWhole} onClick={() => setShowWhole(true)}>{text("full_panorama")}</button></div> : null}
-        <PanoramaImage ui={ui} text={text} key={artifact.id} artifact={artifact} points={pointsAvailable && pointCatalog?.artifact_id === artifact.id && pointCatalog.artifact_revision === artifact.revision ? editorPoints : undefined} crop={showWhole ? FULL_PANORAMA_CROP : fittedCrop} label={text(showWhole || !fitted ? "panorama_alt" : cropped ? "crop_alt" : "photographed_alt")} errorLabel={text("image_failed")} />
-        {isCandidate(artifact) ? <p className="sourcePanoramaNotice">{text("selection_help")}</p> : null}
+        <PanoramaImage ui={ui} text={text} key={artifact.id} artifact={artifact} locale={locale}
+          showEventFocus={enabled && !connectionError && artifact === data?.active && artifact.camera_id === cameraId && artifact.source_id === sourceId}
+          points={pointsAvailable && pointCatalog?.artifact_id === artifact.id && pointCatalog.artifact_revision === artifact.revision ? editorPoints : undefined}
+          crop={showWhole ? FULL_PANORAMA_CROP : fittedCrop} label={text(showWhole || !fitted ? "panorama_alt" : cropped ? "crop_alt" : "photographed_alt")} errorLabel={text("image_failed")} />
+        {isCandidate(artifact) ? <p className="sourcePanoramaNotice">{text(missingReference ? "selection_without_reference" : "selection_help")}</p> : null}
         {staticImage && !running ? <p className="cardMeta">{text(canScan ? "static_movable_help" : "static_help")}</p> : null}
         {!running ? <p className="cardMeta">{text("static_crop_help")}</p> : null}
         <div className="sourcePanoramaActions">
@@ -500,7 +509,7 @@ export function CameraSourcePanoramaSection({ ui, cameraId, sourceId, cameraName
           <button className={isCandidate(artifact) || (guided && pointsAvailable) ? "chipButton" : "primaryButton"} type="button" ref={editButton} disabled={Boolean(actionBusy) || running || (pointsAvailable && !pointCatalog)} onClick={() => openEditor(artifact)}>{text(pointsAvailable ? guided ? "manage_points" : "points_edit_configuration" : cropped ? "edit_crop" : "select_crop")}</button>
           {!staticImage && !isCandidate(artifact) && onOpenLive ? <button className="chipButton" type="button" onClick={() => onOpenLive(artifact)}>{t("ext.cameras.recipe.panorama_live")}</button> : null}
         </div>
-      </> : !guided && canScan && !running && !loading ? <div className="sourcePanoramaEmpty"><i className="fa-solid fa-panorama" aria-hidden="true" /><h3>{text("empty_title")}</h3><p>{text("empty_help")}</p></div> : null}
+      </> : !guided && !missingReference && canScan && !running && !loading ? <div className="sourcePanoramaEmpty"><i className="fa-solid fa-panorama" aria-hidden="true" /><h3>{text("empty_title")}</h3><p>{text("empty_help")}</p></div> : null}
       {!editingArtifact && (pointsAvailable || pointActions.latestJob || pointActions.pendingRequest) ? collapsePoints
         ? <details className="sourcePanoramaDetails"><summary>{text("points_catalog_title")}</summary>{pointsPanel}</details> : pointsPanel : null}
       {!guided && artifact && !staticImage ? <p role="status" className="cardMeta" data-testid="panorama-approach-status">{text(artifact.approach?.status === "qualified" ? "approach_qualified" : artifact.approach?.status === "candidate" ? "approach_candidate" : "approach_unavailable")}</p> : null}

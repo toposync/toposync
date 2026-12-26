@@ -18,6 +18,7 @@ from toposync.runtime.event_bus import EventBus
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry
 from toposync.runtime.services import ServiceRegistry
 
+from .camera_support import camera_observations_available
 from .pipelines.operators import register_vision_pipeline_operators
 from .registry import build_default_model_registry, get_default_model_install_manager
 
@@ -58,12 +59,14 @@ class VisionExtension(BaseExtension):
         registry = getattr(app.state, "pipeline_operator_registry", None)
         if isinstance(registry, OperatorRegistry):
             register_vision_pipeline_operators(registry)
-            from .entity_activity import register_entity_activity_operator
+        if camera_observations_available():
+            from .automatic import register_automatic_capabilities
 
-            register_entity_activity_operator(registry)
-        from .automatic import register_automatic_capabilities
+            if isinstance(registry, OperatorRegistry):
+                from .entity_activity import register_entity_activity_operator
 
-        register_automatic_capabilities(services)
+                register_entity_activity_operator(registry)
+            register_automatic_capabilities(services)
 
         config_store = getattr(app.state, "config_store", None)
         configured_data_dir = getattr(getattr(config_store, "paths", None), "data_dir", None)

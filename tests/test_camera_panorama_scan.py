@@ -787,6 +787,124 @@ def _clock(monkeypatch: pytest.MonkeyPatch, camera: SimulatedCamera) -> None:
     )
 
 
+@pytest.mark.parametrize("case", ["verified", "off_center_after_stop", "off_center_hint", "no_motion", "stale_receipt",
+                                  "generation_changed", "manual_recall", "stop_failed", "fast_preset",
+                                  "gap_without_shift", "gap_off_center", "gap_stale", "gap_stream_changed",
+                                  "gap_after_stop_off_center", "gap_settling", "gap_never_settles"])
+def test_preset_route_with_missed_transition_still_needs_independent_stop_and_arrival(tmp_path, monkeypatch, case):
+    from toposync_ext_cameras import panorama_navigation as navigation
+
+    class PresetCamera(SimulatedCamera):
+        async def return_to(self, destination):
+            self.events.append(("preset", destination))
+            self.target = (0.0 if case == "gap_without_shift" else .2, 0.)
+            self.remaining_motion_frames = 4
+            return {"accepted": True, "command_kind": "goto_preset",
+                    "stale_after_execution": case in {"stale_receipt", "gap_stale"}}
+
+        async def frame(self, **kwargs):
+            frame = await super().frame(**kwargs)
+            if case in {"generation_changed", "gap_stream_changed"} and self.sequence >= 9:
+                frame["generation"] = 2
+            frame["capture_evidence"] = {key: frame[key] for key in ("capture_instance", "generation", "sequence")}
+            return frame
+
+        async def stop(self):
+            receipt = await super().stop()
+            if case == "stop_failed":
+                raise PanoramaCaptureError("stop_unconfirmed")
+            return receipt
+
+        async def stop_receipt_is_current(self, receipt):
+            return receipt == {"accepted": True}
+
+        async def verify_return_optical_state(self, destination):
+            self.events.append(("verify_optics", destination))
+
+    camera = PresetCamera()
+    _clock(monkeypatch, camera)
+    monkeypatch.setattr(navigation, "time", scan.time)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.acquired, scanner.physical_state = True, "stopped"
+    real_observation = scanner._observation
+    if case in {"gap_settling", "gap_never_settles"}:
+        real_match = scan._match
+        windows = []
+
+        def compare(first, second):
+            if first.ndim == second.ndim == 2 and "stop" not in _event_names(camera):
+                windows.append(camera.sequence)
+                if case == "gap_never_settles" or len(windows) == 1:
+                    return {"verified": True, "overlap": .99, "displacement": .7}
+            return real_match(first, second)
+
+        monkeypatch.setattr(scan, "_match", compare)
+
+    def observe(detector, frame, pose):
+        if "stop" in _event_names(camera):
+            return real_observation(detector, frame, pose)
+        # One moving frame, lost spatial support, then a long static endpoint.
+        code = {2: "first_frame", 4: "moving", 5: "insufficient_visual_support"}.get(
+            frame["sequence"], "motion_transition_unobserved")
+        if case == "no_motion" and code == "moving":
+            code = "motion_transition_unobserved"
+        if (case.startswith("gap_") or case == "fast_preset") and 4 <= frame["sequence"] <= 7:
+            code = "insufficient_visual_support"
+        return {"code": code, "stable": False, "has_motion_transition": False}
+
+    scanner._observation = observe
+    localized = []
+
+    def locate(image, evidence):
+        before_stop = "stop" not in _event_names(camera)
+        localized.append((before_stop, evidence["sequence"]))
+        angle = .2 if before_stop and case in {"off_center_hint", "gap_off_center"} else 0.
+        return {"status": "localized", "rotation_matrix": cv2.Rodrigues(np.array([0., angle, 0.]))[0].tolist(),
+                "capture_evidence": evidence, "analysis_width": 960, "validation_matches": 40,
+                "validation_p95_pixels": .4, "inlier_fraction": .85}
+
+    localizer = SimpleNamespace(
+        locate=locate, lens={"width": 320, "height": 240, "cx": 159.5, "cy": 119.5, "fx": 180, "fy": 180},
+        measure_target=lambda *_: {"center_error_pixels": 13. if case in {
+            "off_center_after_stop", "gap_after_stop_off_center"} else 1.})
+    navigator = navigation.VisualNavigator(scanner, localizer, maximum_commands=1)
+
+    async def run():
+        scanner.last_frame = await camera.frame()
+        return await navigator.approach_reference(
+            {"kind": "preset", "preserve_zoom": True}, navigation._rotation_basis(np.eye(3))[:, 2],
+            purpose="recall" if case == "manual_recall" else "route")
+
+    error = {"off_center_after_stop": "visual_route_off_center", "generation_changed": "frame_identity_unverified",
+             "gap_after_stop_off_center": "visual_route_off_center", "gap_stream_changed": "frame_identity_unverified",
+             "stop_failed": "stop_unconfirmed"}.get(case)
+    if error:
+        with pytest.raises(PanoramaCaptureError, match=error):
+            asyncio.run(run())
+        assert not navigator.trace[-1].get("verified")
+    else:
+        result = asyncio.run(run())
+        assert result["verified"] is (case != "manual_recall")
+    assert _event_names(camera) == ["preset", "stop"] + ([] if case == "stop_failed" else ["verify_optics"])
+    attempts = scanner.checkpoint["diagnostics"]["attempts"]
+    movement = attempts[0]
+    if case in {"gap_settling", "gap_never_settles"}:
+        assert movement["route_window_attempts"] == len(windows) == 2
+        assert windows[1] - windows[0] >= 5
+    if case in {"verified", "off_center_after_stop", "stop_failed", "fast_preset",
+                "gap_after_stop_off_center", "gap_settling"}:
+        assert movement["stop_reason"] == "route_target_observed"
+        assert movement["stop_requested_seconds"] < 3
+        assert movement["motion_transition_before_stop"] is False
+        if case != "stop_failed":
+            assert movement["outcome"] == "motion_not_observed"
+            assert [item["kind"] for item in attempts[1:]] == ["return_reference", "stopped_endpoint_refresh"]
+            assert localized[0][0] and not localized[-1][0] and localized[-1][1] > localized[0][1]
+    else:
+        assert movement["stop_reason"] == "attempt_cleanup"
+        assert movement["stop_requested_seconds"] == pytest.approx(scan.ATTEMPT_SECONDS)
+
+
 def test_endpoint_commit_requires_a_new_unchanged_stream_window(tmp_path, monkeypatch):
     camera = SimulatedCamera()
     _clock(monkeypatch, camera)
@@ -5048,6 +5166,64 @@ def test_return_recovers_partial_gain_when_reported_pose_already_matches_saved_p
     assert positions[0] == 0.0, "Initial recall readback already equals the saved position"
     assert len(positions) <= 5
     assert max(abs(second - first) for first, second in zip(positions, positions[1:])) <= 0.01001
+
+
+@pytest.mark.parametrize("location", ["relative", "absolute", "external", "escape", "symlink", "missing"])
+def test_return_resolves_checkpoint_inside_its_job(tmp_path, monkeypatch, location):
+    from toposync_ext_cameras.panorama_region import COVERAGE_REGION_POLICY
+
+    camera = SimulatedCamera()
+    _clock(monkeypatch, camera)
+    directory = tmp_path / "job"
+    directory.mkdir()
+    reference = directory / "initial-reference.png"
+    scan._write_image(reference, asyncio.run(camera.frame())["image"])
+    outside = tmp_path / reference.name
+    outside.write_bytes(reference.read_bytes())
+    filename = {
+        "relative": reference.name,
+        "absolute": str(reference),
+        "external": str(outside),
+        "escape": "../" + reference.name,
+        "symlink": "linked.png",
+        "missing": "missing.png",
+    }[location]
+    if location == "symlink":
+        (directory / filename).symlink_to(outside)
+    saved = {"kind": "preset", "preset_token": "return-token", "owner_id": camera.owner_id}
+    checkpoint = {
+        "source_identity": camera.capabilities["source_identity"],
+        "acquisition_policy": COVERAGE_REGION_POLICY,
+        "initial_path": filename,
+        "return": saved,
+        "issues": [{"code": "stop_observation_unconfirmed"}],
+    }
+    scanner = scan._Scan(camera, directory, _progress, lambda: False, checkpoint)
+    result = asyncio.run(scanner.run(return_only=True))
+    assert result["checkpoint"]["initial_path"] == filename
+    assert "return" not in _event_names(camera)
+    if location in {"relative", "absolute"}:
+        assert result["physical_state"] == "restored"
+        assert result["issues"] == checkpoint["issues"]
+        assert json.loads((directory / "return-validation.json").read_text())["verified"]
+    else:
+        assert result["physical_state"] == "stopped"
+        assert result["issues"][-1]["code"] == "invalid_checkpoint_file"
+        assert result["checkpoint"]["return"] == saved
+        assert "remove_return" not in _event_names(camera)
+
+
+def test_checkpoint_baseline_relative_path_still_requires_original_digest(tmp_path, monkeypatch):
+    scanner, _, _, _, transition, _ = _late_endpoint_case(tmp_path, monkeypatch)
+    baseline = transition["baseline"]
+    baseline["path"] = Path(baseline["path"]).name
+    assert scanner._baseline_image(baseline).size
+    baseline["sha256"] = "0" * 64
+    with pytest.raises(PanoramaCaptureError, match="invalid_checkpoint_image"):
+        asyncio.run(scanner._pending_baseline_unchanged(transition))
+    for filename in ("", None):
+        with pytest.raises(PanoramaCaptureError, match="invalid_checkpoint_file"):
+            scanner._baseline_image({**baseline, "path": filename})
 
 
 @pytest.mark.parametrize("physical_state", ["stopped", "stop_unconfirmed"])

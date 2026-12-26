@@ -362,6 +362,112 @@ def test_native_visual_optics_require_the_bound_model_and_current_qualified_imag
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("visual_optics", [False, True])
+@pytest.mark.parametrize("case", ["round_trip", "off_center", "guard_wrong", "moving", "optics",
+                                  "missing_departure", "same_frame", "reader_changed", "other_capture", "weak_support",
+                                  "expired_measurement", "uncertain_dispatch"])
+def test_prepared_route_requires_current_stopped_views_without_refinement(case, visual_optics):
+    import time
+    from toposync_ext_cameras.panorama_navigation import _ExpiredQualifiedFrame
+
+    async def run():
+        def frame(sequence):
+            return {"image": np.zeros((540, 960), np.uint8), "received_monotonic": time.monotonic(),
+                    "capture_evidence": {"capture_instance": "wide", "generation": 1, "sequence": sequence}}
+
+        home = np.eye(3)
+        sector = cv2.Rodrigues(np.array([0., .6, 0.]))[0]
+        home_ray, sector_ray = (_rotation_basis(rotation)[:, 2] for rotation in (home, sector))
+        camera = SimpleNamespace(return_to=AsyncMock(), verify_return_optical_state=AsyncMock())
+        scanner = SimpleNamespace(camera=camera, physical_state="stopped", last_frame=frame(1),
+                                  checkpoint={}, _check=lambda: None, _persist=AsyncMock())
+        if case == "moving":
+            scanner.physical_state = "moving"
+
+        async def move(command, **kwargs):
+            await command()
+            if case == "uncertain_dispatch":
+                raise PanoramaCaptureError("return_command_uncertain")
+            return {"frame": frame(camera.return_to.await_count * 3), "stable": True}
+
+        async def refresh():
+            current = frame(1 if case == "same_frame" else scanner.last_frame["capture_evidence"]["sequence"] + 1)
+            if case == "reader_changed":
+                current["capture_evidence"]["generation"] += 1
+            return current
+
+        scanner._move = move
+        scanner.refresh_stopped_frame = AsyncMock(side_effect=refresh)
+
+        def locate(image, capture):
+            visiting = camera.return_to.await_count == 1
+            return {"status": "localized", "rotation_matrix": (sector if visiting else home).tolist(),
+                    "capture_evidence": {**capture, "sequence": 88} if visiting and case == "other_capture" else capture,
+                    "reference_id": "sector" if visiting else "home", "analysis_width": 960,
+                    "validation_matches": 3 if visiting and case == "weak_support" else 20,
+                    "validation_p95_pixels": 1, "inlier_fraction": .9}
+
+        def measure(image, located, target):
+            visiting = located["reference_id"] == "sector"
+            if visiting and case == "expired_measurement" and scanner.refresh_stopped_frame.await_count == 1:
+                raise _ExpiredQualifiedFrame()
+            if case == "guard_wrong" or visiting and case == "off_center":
+                return {"center_error_pixels": 12.01}
+            return {"center_error_pixels": 12 if visiting else 0}
+
+        localizer = SimpleNamespace(locate=locate, measure_target=measure, model_digest="a" * 64,
+            lens={"width": 960, "height": 540, "fx": 650, "fy": 650, "cx": 479.5, "cy": 269.5})
+        navigator = VisualNavigator(scanner, localizer, maximum_commands=2)
+        navigator.aim = AsyncMock(side_effect=AssertionError("No visual refinement"))
+        navigator._pulse = AsyncMock(side_effect=AssertionError("No probes"))
+        destination = {"kind": "preset", "preserve_zoom": True}
+        if visual_optics:
+            destination["optical_validation"] = {"mode": "visual_model", "model_sha256": localizer.model_digest}
+        if case in {"guard_wrong", "moving"}:
+            with pytest.raises(PanoramaCaptureError, match="visual_route_off_center" if case == "guard_wrong"
+                               else "stop_unconfirmed"):
+                await navigator.verify_stopped_view(home_ray, destination=destination)
+            assert navigator.commands == 0 and not navigator.trace
+            camera.return_to.assert_not_awaited()
+            return
+        initial = await navigator.verify_stopped_view(home_ray, destination=destination)
+        assert initial["verified"] and initial["commands"] == 0
+        if case == "missing_departure":
+            scanner.last_frame = frame(0)
+        if case == "optics":
+            if visual_optics:
+                localizer.model_digest = "b" * 64
+            else:
+                camera.verify_return_optical_state.side_effect = PanoramaCaptureError("return_optical_state_mismatch")
+        if case in {"round_trip", "expired_measurement"}:
+            for count, ray in enumerate((sector_ray, home_ray), 1):
+                arrival = await navigator.approach_reference(destination, ray, purpose="route")
+                assert arrival["verified"] and arrival["kind"] == "visual_aim_verified"
+                assert arrival["commands"] == count == camera.return_to.await_count
+                assert arrival["target_ray"] == ray.tolist()
+                assert arrival["capture_evidence"] == arrival["frame_geometry"]["capture_evidence"]
+                assert arrival["capture_evidence"] == scanner.last_frame["capture_evidence"]
+                assert navigator.trace[-1]["refinement_commands"] == 0
+            assert scanner.refresh_stopped_frame.await_count == 2 + int(case == "expired_measurement")
+            assert camera.verify_return_optical_state.await_count == (0 if visual_optics else 3)
+        else:
+            with pytest.raises(PanoramaCaptureError) as rejected:
+                await navigator.approach_reference(destination, sector_ray, purpose="route")
+            assert (rejected.value.code == "visual_route_off_center") == (case == "off_center")
+            if case == "off_center":
+                assert navigator.trace[-1]["native_measurement"]["center_error_pixels"] == 12.01
+                assert navigator.trace[-1]["state"] == "failed"
+            if case in {"missing_departure", "same_frame", "reader_changed"}:
+                assert rejected.value.code == "frame_identity_unverified"
+            before_dispatch = case == "missing_departure" or case == "optics" and visual_optics
+            assert camera.return_to.await_count == navigator.commands == int(not before_dispatch)
+            assert all(not step.get("verified") for step in navigator.trace)
+        navigator.aim.assert_not_awaited()
+        navigator._pulse.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("purpose", ["destination", "approach", "recall", "invalid"])
 @pytest.mark.parametrize("error", [1, 20])
 def test_native_intermediate_keeps_observed_offset_without_refining_its_centre(purpose, error):
@@ -5466,3 +5572,41 @@ def test_regional_return_stops_if_even_the_shortest_pulse_overshoots(monkeypatch
     assert entry["reason"] == "visual_control_resolution_unverified"
     assert entry["response_qualified"] is False and "arrival_verified" not in entry
     assert scanner.checkpoint["return_correction_state"] != "complete"
+
+
+@pytest.mark.parametrize("kind,offset,expected", [("preset", 8, False), ("preset", 14, True), ("absolute", 8, True)])
+def test_native_shortcut_avoids_recalling_a_preset_inside_current_arrival_tolerance(kind, offset, expected):
+    lens = dict(width=960, height=540, fx=960, fy=960, cx=479.5, cy=269.5, distortion=[])
+    localizer = SimpleNamespace(lens=lens, target_reference=lambda ray: {"id": "reference"})
+
+    def rotation(pixels):
+        angle = np.arctan(pixels / 960)
+        return np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0],
+                         [-np.sin(angle), 0, np.cos(angle)]])
+
+    departure = {"rotation_matrix": rotation(0)}
+    record = dict(ray=_rotation_basis(rotation(offset))[:, 2], rotation_matrix=rotation(offset),
+                  destination=dict(kind=kind, preserve_zoom=True))
+    target = _rotation_basis(rotation(18))[:, 2]
+    assert select_direct_native_reference(localizer, target, [record]) is record
+    assert (select_direct_native_reference(localizer, target, [record], departure) is record) == expected
+    diagnostic = {}
+    selected = select_native_reference(localizer, departure, target, [record], diagnostics=diagnostic)
+    assert (selected is record) == expected
+    assert diagnostic.get("preset_already_in_view", 0) == int(not expected)
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+@pytest.mark.parametrize("scale", [1., .001])
+def test_startup_minimum_does_not_jump_over_the_residual(direction, scale):
+    from toposync_ext_cameras.panorama_navigation import _startup_pulse_seconds
+
+    # A 50 ms pulse moved the image by 31.8 px for a 12.84 px residual.
+    # Equivalent angular measurements must reach the same decision.
+    error = direction * scale * np.array([12.84, .51])
+    delta = direction * scale * np.array([-31.8, .34])
+    with pytest.raises(PanoramaCaptureError, match="visual_control_resolution_unverified"):
+        _startup_pulse_seconds(error, delta, .05, 0., .48)
+    assert _startup_pulse_seconds(error, .38 * delta, .05, 0., .48) == pytest.approx(.05)
+    # A measured delay changes the active duration of a minimum pulse.
+    assert _startup_pulse_seconds(error, delta, .1, .03, .48) == pytest.approx(.05260, abs=.0001)

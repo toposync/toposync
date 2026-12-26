@@ -1223,6 +1223,9 @@ async def _lifespan(app: FastAPI):
     services.register("occurrences.get", notifications.get_occurrence)
     services.register("occurrences.record", notifications.record_occurrence)
     services.register("occurrences.capture", notifications.capture_occurrence)
+    services.register("occurrences.capture_confirmed", notifications.capture_confirmed)
+    services.register("occurrences.attach_capture", notifications.attach_capture)
+    services.register("occurrences.best_capture", notifications.best_capture)
     services.register("occurrences.capture_failed", notifications.capture_failed)
     services.register("occurrences.register_recorder", notifications.register_occurrence_recorder)
     services.register("occurrences.unregister_recorder", notifications.unregister_occurrence_recorder)
@@ -1435,6 +1438,7 @@ async def _lifespan(app: FastAPI):
     notifications.activity_media = ActivityMediaStore(pipeline_storage_manager)
     try:
         await asyncio.to_thread(notifications.activity_media.maintain)
+        await asyncio.to_thread(notifications.reconcile_supplements)
     except ActivityImageCleanupPending:
         notifications.retention_error = "occurrence_retention_unavailable"
         logging.getLogger(__name__).warning("Activity images pending deletion at startup")

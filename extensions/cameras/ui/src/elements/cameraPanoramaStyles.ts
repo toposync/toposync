@@ -80,6 +80,24 @@ button.cameraPanoramaMarker { pointer-events: none; }
 .cameraPanoramaFooter { box-sizing: border-box; width: 100%; box-shadow: none; }
 .cameraPanoramaFooter .cameraPanoramaActivationStatus { flex: 1 1 240px; padding: 0; height: 3.5em; max-height: none; overflow: auto; }
 .cameraPanoramaPreviewStatus { flex-shrink: 0; height: 3.5em; overflow: auto; }
+.cameraRoutePanel { display: grid; gap: var(--space-3); min-width: 0; border-block-start: 1px solid var(--color-border-subtle); padding-block: var(--space-3); }
+.cameraRouteFields, .cameraRouteImages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
+.cameraRouteFields .field, .cameraRoutePanel select { width: 100%; min-width: 0; }
+.cameraRouteStatus { height: 3lh; overflow: auto; }
+.cameraRouteCheck { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+.cameraRouteCheck input { flex-shrink: 0; }
+.cameraRouteImages figure { margin: 0; min-width: 0; }
+.cameraRouteImages figure > .cardMeta { display: block; padding-block: var(--space-2); }
+.cameraRoutePhoto, .cameraRouteMissing { display: block; width: 100%; aspect-ratio: 16/9; overflow: hidden; background: var(--color-surface-solid); }
+.cameraRouteMissing { display: grid; place-items: center; text-align: center; font-size: var(--font-size-14); overflow: auto; }
+.cameraRouteImages img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: var(--color-surface-solid); }
+.cameraRouteImages figcaption { padding-block: var(--space-2); }
+@media (max-width: 760px) {
+  .cameraRouteFields, .cameraRouteImages { grid-template-columns: minmax(0, 1fr); }
+  .cameraRouteStatus { height: 5lh; }
+  .cameraPanoramaFooter.isRoute { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .cameraPanoramaFooter.isRoute button { min-width: 0; white-space: normal; }
+}
 .cameraPanoramaExploration > p { font-size: var(--font-size-14); }
 .cameraPanoramaDiagnostics { background: var(--color-accent-background-soft); border-color: var(--color-border-subtle); }
 .cameraPanoramaGhost { z-index: 3; border-style: solid; width: 22px; height: 22px; }

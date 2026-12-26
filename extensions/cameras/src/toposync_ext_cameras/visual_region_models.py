@@ -9,6 +9,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+MAXIMUM_VISUAL_AREAS = 64
+
+
 Coordinate = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 

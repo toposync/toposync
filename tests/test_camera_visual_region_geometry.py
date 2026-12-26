@@ -74,7 +74,8 @@ def test_decisions_and_uncertainty(criterion):
     assert evaluate([.05,.3,.15,.6]) == "outside"
     if criterion in {"base", "center"}:
         assert evaluate([.2,.3,.3,.6]) == "indeterminate"
-    missing = location(); missing["support_pixels"] = []
+    missing = location()
+    missing["support_pixels"] = []
     assert evaluate_detection(config,{"bbox01":[.4,.3,.6,.6]},mask,valid,missing,geometry(),EVIDENCE)["classification"] == "indeterminate"
 
 
@@ -112,3 +113,36 @@ def test_spherical_reference_projection_and_rotation_keep_frame_coordinates():
     located['rotation_matrix'] = cv2.Rodrigues(np.array([0.,1.5,0.]))[0].tolist()
     _, _, visibility = project_region(mask,np.full_like(mask,255),located,geometry())
     assert visibility['state']=='outside'
+
+
+def test_wide_angle_area_edges_match_panorama_clicks_and_round_trip():
+    from toposync_ext_cameras.processing.panorama_mapping import image_pixel_to_ray, ray_to_panorama_pixel
+    from toposync_ext_cameras.processing.visual_region import frame_to_reference, reference_to_frame
+
+    lens = dict(width=1920, height=1080, fx=1120., fy=1120., cx=959.5, cy=539.5,
+                distortion=[-.34, .095, 0., 0., 0.])
+    rotation = np.array([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]])
+    pose = dict(lens=lens, rotation_matrix=rotation)
+    frame = image_geometry(1920, 1080, EVIDENCE)
+    pixels = np.array([[13., 173.], [1886., 927.], [957., 511.]])
+    size = (4096, 2048)
+    clicks = [ray_to_panorama_pixel(image_pixel_to_ray(*pixel, lens, rotation_matrix=rotation))
+              for pixel in pixels]
+    mapped = frame_to_reference(pixels, pose, frame, size)
+    np.testing.assert_allclose(mapped, np.asarray(clicks) * (np.asarray(size) - 1), rtol=0, atol=1e-6)
+    recovered, visible = reference_to_frame(mapped, pose, frame, size)
+    assert visible.all()
+    np.testing.assert_allclose(recovered, pixels, rtol=0, atol=1e-4)
+
+
+def test_uninvertible_edge_cannot_supply_region_support_or_change_its_neighbor():
+    from toposync_ext_cameras.processing.panorama_mapping import image_pixel_to_ray
+    from toposync_ext_cameras.processing.visual_region import frame_to_reference, reference_mask_points
+
+    lens = dict(width=200, height=100, fx=100., fy=100., cx=100., cy=50.,
+                distortion=[-1., 0., 0., 0.])
+    pose = dict(lens=lens, rotation_matrix=np.eye(3))
+    mapped = frame_to_reference(np.array([[100., 50.], [199., 50.]]), pose, geometry(), (200, 100))
+    assert reference_mask_points(np.ones((100, 200), dtype=np.uint8), mapped).tolist() == [True, False]
+    with pytest.raises(ValueError, match="inversion did not converge"):
+        image_pixel_to_ray(199, 50, lens, rotation_matrix=pose["rotation_matrix"])

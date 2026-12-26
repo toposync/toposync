@@ -3,13 +3,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from toposync.runtime.pipelines.inspection import pipeline_inspection_revision
+
 from .constants import OPERATOR_ID_REQUEST
-from .models import AttentionProfile, effective_mode, operator_profile_id
+from .models import AttentionIntent, AttentionProfile, effective_mode, operator_profile_id
 
 
 ObserverBindingIssue = Literal[
     "observer_binding_not_effective",
     "observer_camera_indeterminate",
+    "event_focus_path_unavailable",
+    "optical_observer_mismatch",
     "same_head_observer_acknowledgement_required",
 ]
 
@@ -24,6 +28,8 @@ class AttentionBinding:
     enabled: bool
     observer_camera_ids: tuple[str, ...]
     observer_determined: bool
+    focus_source_id: str = ""
+    focus_revision: str = ""
 
     @property
     def observer_camera_id(self) -> str | None:
@@ -43,6 +49,28 @@ class AttentionBinding:
         }
 
 
+def _focus_branch(pipeline, nodes) -> tuple[str, str]:
+    """Only Cameras can certify the source-to-occurrence path it will execute."""
+    if not any(node.get("operator") == "camera.parking_activity" for node in nodes.values()):
+        return "", ""
+    try:
+        from toposync_ext_cameras.panorama_optical_bindings import event_focus_path
+    except ImportError as error:
+        # Only the optional contract itself may be absent during a rolling upgrade.
+        if error.name != "toposync_ext_cameras.panorama_optical_bindings":
+            raise
+        return "", ""
+    sources = [node.get("config") for node in nodes.values() if node.get("operator") == "camera.source"]
+    if len(sources) != 1 or not isinstance(sources[0], dict):
+        return "", ""
+    source_id = sources[0].get("source_id")
+    try:
+        path = event_focus_path(pipeline, sources[0].get("camera_id"), source_id)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return "", ""
+    return (source_id, path["pipeline_revision"]) if path else ("", "")
+
+
 def attention_bindings(pipelines: list[Any]) -> list[AttentionBinding]:
     result: list[AttentionBinding] = []
     for pipeline in pipelines:
@@ -58,6 +86,7 @@ def attention_bindings(pipelines: list[Any]) -> list[AttentionBinding]:
             and (node_id := str(raw_node.get("id") or raw_node.get("uid") or "").strip())
         }
         incoming = _incoming_nodes(graph.get("edges"), known_node_ids=set(nodes))
+        focus_source, focus_revision = _focus_branch(pipeline, nodes)
         for node_id, raw_node in nodes.items():
             if str(raw_node.get("operator") or "").strip() != OPERATOR_ID_REQUEST:
                 continue
@@ -86,6 +115,8 @@ def attention_bindings(pipelines: list[Any]) -> list[AttentionBinding]:
                     enabled=bool(getattr(pipeline, "enabled", True)),
                     observer_camera_ids=observer_camera_ids,
                     observer_determined=observer_determined,
+                    focus_source_id=focus_source,
+                    focus_revision=focus_revision,
                 )
             )
     result.sort(key=lambda item: (item.pipeline_name, item.node_id))
@@ -100,7 +131,7 @@ def live_observer_binding_issue(
     node_id: str = "",
     require_effective_binding: bool = False,
 ) -> ObserverBindingIssue | None:
-    if effective_mode(profile) not in {"live_preset", "live_panorama"}:
+    if not profile.event_focus and effective_mode(profile) not in {"live_preset", "live_panorama"}:
         return None
     matches = [
         binding
@@ -111,13 +142,64 @@ def live_observer_binding_issue(
         and (not node_id or binding.node_id == node_id)
     ]
     if not matches:
-        return "observer_binding_not_effective" if require_effective_binding else None
+        return "observer_binding_not_effective" if require_effective_binding or profile.event_focus else None
     if any(not binding.observer_determined for binding in matches):
         return "observer_camera_indeterminate"
+    if profile.optical_point and any(binding.observer_camera_id != profile.camera_id for binding in matches):
+        return "optical_observer_mismatch"
+    if profile.event_focus and any(
+        binding.focus_source_id != profile.source_id or not binding.focus_revision for binding in matches
+    ):
+        return "event_focus_path_unavailable"
     if not profile.same_head_observer_acknowledged and any(
         binding.observer_camera_id == profile.camera_id for binding in matches
     ):
         return "same_head_observer_acknowledgement_required"
+    return None
+
+
+async def check_observer_binding(config_store, profile: AttentionProfile, *, pipeline_name: str,
+                                 node_id: str, inspection_revisions=None) -> tuple[str | None, str]:
+    """Check the actual runtime origin. Another enabled branch cannot attest this one."""
+    if not profile.event_focus and effective_mode(profile) not in {"live_preset", "live_panorama"}:
+        return None, ""
+    if not pipeline_name or not node_id:
+        return "observer_binding_not_effective", ""
+    try:
+        config = await config_store.get_config()
+    except Exception:
+        return "observer_binding_check_unavailable", ""
+    pipelines = [item for item in getattr(config, "pipelines", ()) if item.name == pipeline_name]
+    if len(pipelines) != 1:
+        return "observer_binding_not_effective", ""
+    bindings = attention_bindings(pipelines)
+    issue = live_observer_binding_issue(profile, bindings, pipeline_name=pipeline_name,
+                                        node_id=node_id, require_effective_binding=True)
+    if issue or not profile.event_focus:
+        return issue, ""
+    if inspection_revisions and inspection_revisions.get(pipeline_name) != pipeline_inspection_revision(pipelines[0]):
+        return "event_focus_pipeline_changed", ""
+    return None, next(binding.focus_revision for binding in bindings if binding.node_id == node_id)
+
+
+def event_focus_binding(intent: AttentionIntent) -> dict:
+    return dict(pipeline_id=intent.pipeline_name, node_id=intent.node_id, profile_id=intent.profile_id,
+                pipeline_revision=intent.event_evidence.get("pipeline_revision"))
+
+
+async def event_focus_binding_issue(config_store, profile: AttentionProfile, intent: AttentionIntent) -> str | None:
+    """Repeat the check for internal submissions and immediately before departure."""
+    if not profile.event_focus:
+        return None
+    if (intent.profile_id != profile.id or intent.ptz_device_id != profile.ptz_device_id
+            or intent.key != f"{profile.ptz_device_id}:{intent.pipeline_name}:{intent.node_id}:{intent.event_id}"):
+        return "observer_binding_not_effective"
+    issue, revision = await check_observer_binding(config_store, profile, pipeline_name=intent.pipeline_name,
+                                                    node_id=intent.node_id)
+    if issue:
+        return issue
+    if revision != intent.event_evidence.get("pipeline_revision"):
+        return "event_focus_pipeline_changed"
     return None
 
 

@@ -20,6 +20,7 @@ from .panorama_scan import (
     CORRECTION_PRECONDITION_PIXELS,
     DEFAULT_CONTINUOUS_PULSE_SPEED,
     FULL_PULSE_VISUAL_SUPPORT_INLIERS,
+    MAX_CORRECTION_FRAME_AGE_SECONDS,
     MAXIMUM_RETURN_CORRECTIONS,
     MAXIMUM_FOLLOWING_WINDOW_SECONDS,
     MINIMUM_CONTINUOUS_PULSE_SECONDS,
@@ -28,6 +29,7 @@ from .panorama_scan import (
     _exact_velocity_supported,
     _append_return_correction_command,
     _match,
+    _return_confirmed,
     _return_match,
     _finite,
     _next_continuous_seek_duration,
@@ -42,6 +44,9 @@ from .processing.panorama_localization import (
 )
 from .processing.panorama_localization_replay import LocalizationReplay
 
+# Keep half the existing frame budget for baseline matching, lease and
+# transport checks. The dispatch guard still evaluates the original timestamp.
+FIXED_POINT_PLANNING_SECONDS = MAX_CORRECTION_FRAME_AGE_SECONDS / 2
 MAXIMUM_NAVIGATION_COMMANDS = 64
 MAXIMUM_FINE_CORRECTIONS = MAXIMUM_RETURN_CORRECTIONS
 MAXIMUM_LIVE_FINE_CORRECTIONS = 6
@@ -50,8 +55,53 @@ MAXIMUM_NAVIGATION_PULSE_SECONDS = 0.6
 DEFAULT_NAVIGATION_PROBE_SECONDS = 0.12
 FINE_CONTINUOUS_SPEEDS = (0.025, 0.05, DEFAULT_CONTINUOUS_PULSE_SPEED)
 MINIMUM_QUALIFIED_RESPONSE_PIXELS = 2.0
+MINIMUM_RESPONSE_RATIO = .4
+MAXIMUM_RESPONSE_RATIO = 2.5
 MAXIMUM_PROBE_ERROR_GROWTH_RATIO = 1.2
 MAXIMUM_RESPONSE_VIEW_CHANGE_DEGREES = 15.0
+
+
+async def acquire_navigation_control(scanner: _Scan, camera: Any, *, with_capabilities: bool = False) -> None:
+    """Acquire a manual lease or verify the fence of an already borrowed one."""
+    if with_capabilities:
+        scanner.capabilities = await camera.acquire_with_capabilities()
+    else:
+        await camera.acquire()
+    scanner.acquired = True
+
+
+async def observe_stopped_reference(
+    scanner: _Scan, *, read_position=None, observation_guard=None, prepared=None,
+) -> None:
+    """Observe a stopped head after an accepted Stop or a stable fenced snapshot."""
+    position = asyncio.create_task(read_position()) if read_position is not None else None
+    try:
+        options = {"observation_guard": observation_guard} if observation_guard is not None else {}
+        scanner.last_frame = await scanner._reference_window(**options)
+        if prepared is not None:
+            prepared("reference")
+        if position is not None:
+            scanner.last_pose = await position
+            if prepared is not None:
+                prepared("position")
+    finally:
+        if position is not None:
+            if not position.done():
+                position.cancel()
+            await asyncio.gather(position, return_exceptions=True)
+    scanner.physical_state = "stopped"
+
+
+async def aim_fixed_point(
+    navigator: VisualNavigator, ray: Any, *, prepared: Callable[[], Awaitable[None]] | None = None,
+    maximum_error_pixels: float | None = None,
+) -> dict:
+    """Use the same bounded point planner for a click and a pinned optical visit."""
+    await navigator.prepare_stopped_view()
+    if prepared is not None:
+        await prepared()
+    options = {"maximum_error_pixels": maximum_error_pixels} if maximum_error_pixels is not None else {}
+    return await navigator.aim(ray, **options)
 
 
 def _matched_target_displacement(matching: dict, target: Any, lens: dict, located: dict) -> float | None:
@@ -190,7 +240,13 @@ def reference_probe_observations(model: dict, photographs: list, commands: list,
 
 def navigation_probe_observations(commands: list, *, now: float) -> list:
     """Accept direction-only evidence from this navigator's fenced, stopped commands."""
-    if not isinstance(commands, list) or _finite(now) is None:
+    return navigation_response_observations(commands, now=now, command_kind="continuous_move")
+
+
+def navigation_response_observations(commands: list, *, now: float, command_kind: str) -> list:
+    """Qualify the capture sequence, movement and Stop for one known transport."""
+    if (command_kind not in {"continuous_move", "absolute_move", "relative_move"}
+            or not isinstance(commands, list) or _finite(now) is None):
         return []
     observations, seen, duplicates = [], set(), set()
     for command in commands:
@@ -209,19 +265,23 @@ def navigation_probe_observations(commands: list, *, now: float) -> list:
             baseline = movement["baseline"]
             first_id, last_id = frame_identity(before["capture_evidence"]), frame_identity(after["capture_evidence"])
             baseline_id = frame_identity(baseline)
-            velocity = movement["requested_velocity"]
-            axes = [axis for axis in ("pan", "tilt") if velocity.get(axis, 0) != 0]
             amount = _finite(command.get("amount"))
             match = command["motion_match"]
+            axis = command.get("axis")
+            if axis not in ("pan", "tilt") or amount is None or amount == 0:
+                continue
+            if command_kind == "continuous_move":
+                velocity = movement["requested_velocity"]
+                if (set(velocity) - {"pan", "tilt", "zoom"} or velocity.get("zoom", 0) != 0
+                        or any(velocity.get(name, 0) != 0 for name in ("pan", "tilt") if name != axis)
+                        or _finite(velocity[axis]) is None or abs(velocity[axis]) != DEFAULT_CONTINUOUS_PULSE_SPEED
+                        or amount * velocity[axis] <= 0):
+                    continue
             if (command.get("state") != "observed" or command.get("response_qualified") is not True
                     or command.get("stationary_verified") is not False
                     or command.get("motion_feedback_stop") or command.get("velocity_updates")
                     or command.get("speed") != DEFAULT_CONTINUOUS_PULSE_SPEED
-                    or set(velocity) - {"pan", "tilt", "zoom"}
-                    or len(axes) != 1 or velocity.get("zoom", 0) != 0 or command.get("axis") != axes[0]
-                    or _finite(velocity[axes[0]]) is None or abs(velocity[axes[0]]) != DEFAULT_CONTINUOUS_PULSE_SPEED
-                    or amount is None or amount == 0 or amount * velocity[axes[0]] <= 0
-                    or receipt.get("command_kind") != "continuous_move" or receipt.get("accepted") is not True
+                    or receipt.get("command_kind") != command_kind or receipt.get("accepted") is not True
                     or receipt.get("stale_after_execution") is not False
                     or movement.get("command_outcome") != "accepted" or movement.get("outcome") != "capture_stable"
                     or movement.get("physical_state") != "stopped" or movement.get("stop_command_accepted") is not True
@@ -261,9 +321,10 @@ def navigation_probe_observations(commands: list, *, now: float) -> list:
             if pair is None:
                 continue
             first, last = pair
-            observations.append({"axis": axes[0], "direction": int(np.sign(velocity[axes[0]])),
+            observations.append({"axis": axis, "direction": int(np.sign(amount)),
                 "command_id": identifier, "before_rotation": first.tolist(), "after_rotation": last.tolist(),
-                "velocity": velocity[axes[0]], "capture_instance": first_id[0], "generation": first_id[1],
+                **({"velocity": velocity[axis]} if command_kind == "continuous_move" else {}),
+                "capture_instance": first_id[0], "generation": first_id[1],
                 "before_sequence": first_id[2], "after_sequence": last_id[2], "observed_monotonic": last_recorded})
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
@@ -760,6 +821,12 @@ def _next_probe_seconds(previous: float) -> float:
     return min(.48, abs(previous) * 2)
 
 
+def _minimum_pulse_improves(error: np.ndarray, delta: np.ndarray) -> bool:
+    """Use the caller's image or angular units, including any off-axis motion."""
+    residual = error + delta
+    return bool(error @ residual >= -1e-12 and np.linalg.norm(residual) < np.linalg.norm(error))
+
+
 def _startup_pulse_seconds(error: np.ndarray, observed_delta: np.ndarray,
                            observed_duration: float, stationary_duration: float, limit: float,
                            *, qualified_samples: int = 1) -> float:
@@ -776,6 +843,14 @@ def _startup_pulse_seconds(error: np.ndarray, observed_delta: np.ndarray,
     if not np.isfinite(fraction) or fraction <= 0:
         raise PanoramaCaptureError("visual_control_resolution_unverified")
     duration = stationary_duration + fraction * (observed_duration - stationary_duration)
+    if limit < MINIMUM_CONTINUOUS_PULSE_SECONDS:
+        raise PanoramaCaptureError("visual_control_resolution_unverified")
+    if duration < MINIMUM_CONTINUOUS_PULSE_SECONDS:
+        # Only time after the observed startup delay contributes to displacement.
+        active = MINIMUM_CONTINUOUS_PULSE_SECONDS - stationary_duration
+        delta = observed_delta * (active / (observed_duration - stationary_duration))
+        if not _minimum_pulse_improves(error, delta):
+            raise PanoramaCaptureError("visual_control_resolution_unverified")
     return float(np.clip(duration, MINIMUM_CONTINUOUS_PULSE_SECONDS, limit))
 
 
@@ -876,7 +951,7 @@ def _continuous_pulse_plan(
     duration = float(np.clip(abs(requested_amount), MINIMUM_CONTINUOUS_PULSE_SECONDS, .15))
     delta = response * direction * duration
     if abs(requested_amount) < MINIMUM_CONTINUOUS_PULSE_SECONDS and (
-            float(error @ (error + delta)) < -1e-12
+            not _minimum_pulse_improves(error, delta)
             or np.linalg.norm(delta) < MINIMUM_QUALIFIED_RESPONSE_PIXELS
             or np.linalg.norm(error + delta) > np.linalg.norm(error) - max(.25, np.linalg.norm(error) * .05)):
         return None
@@ -1002,6 +1077,32 @@ def reference_path(localizer: Any, start: str, target: str) -> list[str] | None:
     return None
 
 
+def select_prepared_preset(references: list[dict], point_id: str, revision: int | None) -> dict | None:
+    """An explicit selection cannot fall back to a nearby view or another revision."""
+    matches = [item for item in references if item["id"] == point_id
+               and item["revision"] == revision and item["destination"]["kind"] == "preset"]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _within_arrival_tolerance(lens, departure, ray):
+    if departure is None:
+        return False
+    pixel = ray_to_image_pixel(ray, lens, rotation_matrix=departure["rotation_matrix"])
+    if pixel is None:
+        return False
+    width = float(lens["width"])
+    error = np.linalg.norm(np.asarray(pixel) - [lens["cx"], lens["cy"]])
+    return error * min(width, ANALYSIS_WIDTH) / width <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+
+
+def _redundant_preset(lens, departure, record):
+    # An automatic shortcut to the current view adds a round trip without
+    # verifiable travel. Explicit recalls and absolute destinations are separate.
+    destination = record.get("destination")
+    return (isinstance(destination, dict) and destination.get("kind") == "preset"
+            and _within_arrival_tolerance(lens, departure, record["ray"]))
+
+
 def select_direct_native_reference(localizer: Any, ray: Any, references: list[dict], departure: dict | None = None) -> dict | None:
     """Select a qualified destination already centred on the requested ray.
 
@@ -1020,12 +1121,9 @@ def select_direct_native_reference(localizer: Any, ray: Any, references: list[di
         centre_pixel = np.asarray([localizer.lens["cx"], localizer.lens["cy"]], dtype=float)
         if width <= 0 or not np.isfinite([width, *centre_pixel]).all():
             return None
-        if departure is not None:
-            pixel = ray_to_image_pixel(target, localizer.lens, rotation_matrix=departure["rotation_matrix"])
-            if pixel is not None and np.linalg.norm(np.asarray(pixel) - centre_pixel) * min(width, ANALYSIS_WIDTH) / width <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
-                # This hint only avoids a redundant recall. The ordinary
-                # navigator must still measure arrival from a fresh stopped frame.
-                return None
+        if _within_arrival_tolerance(localizer.lens, departure, target):
+            # A fresh stopped measurement still has to confirm arrival.
+            return None
     except (KeyError, TypeError, ValueError):
         return None
     selected, best = None, MAXIMUM_LIVE_CENTER_ERROR_PIXELS
@@ -1037,6 +1135,7 @@ def select_direct_native_reference(localizer: Any, ray: Any, references: list[di
                     or abs(np.linalg.norm(centre) - 1) > 1e-6
                     or np.linalg.norm(rotation[:, 2] - centre) > 1e-6
                     or record["destination"].get("preserve_zoom") is not True
+                    or _redundant_preset(localizer.lens, departure, record)
                     or localizer.target_reference(centre) is None):
                 continue
             pixel = ray_to_image_pixel(target, localizer.lens, rotation_matrix=record["rotation_matrix"])
@@ -1067,11 +1166,9 @@ def select_native_reference(localizer: Any, located: dict | None, ray: Any, refe
     scale = min(float(localizer.lens["width"]), ANALYSIS_WIDTH) / float(localizer.lens["width"])
     minimum_gain = float(np.arctan(1 / (min(localizer.lens["fx"], localizer.lens["fy"]) * scale)))
     diagnostic["minimum_gain_radians"] = minimum_gain
-    if located is not None:
-        pixel = ray_to_image_pixel(target, localizer.lens, rotation_matrix=located["rotation_matrix"])
-        if pixel is not None and np.linalg.norm(np.asarray(pixel) - [localizer.lens["cx"], localizer.lens["cy"]]) * scale <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
-            diagnostic["reason"] = "already_within_arrival_tolerance"
-            return None
+    if _within_arrival_tolerance(localizer.lens, located, target):
+        diagnostic["reason"] = "already_within_arrival_tolerance"
+        return None
     selected, best = None, distance if distance is not None else float("inf")
     for record in references:
         try:
@@ -1085,6 +1182,9 @@ def select_native_reference(localizer: Any, located: dict | None, ray: Any, refe
             remaining = float(np.arccos(np.clip(centre @ target, -1, 1)))
             if remaining >= best or (distance is not None and distance - remaining <= minimum_gain):
                 diagnostic["insufficient_gain"] += 1
+                continue
+            if _redundant_preset(localizer.lens, located, record):
+                diagnostic["preset_already_in_view"] = diagnostic.get("preset_already_in_view", 0) + 1
                 continue
             anchor = localizer.target_reference(centre)
             if anchor is None:
@@ -1101,6 +1201,24 @@ def select_native_reference(localizer: Any, located: dict | None, ray: Any, refe
     if selected is not None:
         diagnostic.update(reason="useful_native_approach", remaining_distance_radians=best)
     return selected
+
+
+def plan_native_approach(localizer: Any, departure: dict | None, ray: Any, references: list[dict],
+                         *, diagnostics: dict | None = None) -> tuple[dict, Any, Literal["destination", "approach"]] | None:
+    """Choose one prepared point and the ray to verify, without touching the motor."""
+    if not references:
+        return None
+    reference = select_direct_native_reference(localizer, ray, references, departure)
+    if reference is not None:
+        if diagnostics is not None:
+            diagnostics["reason"] = "qualified_native_destination"
+        return reference, ray, "destination"
+    if diagnostics is not None:
+        diagnostics["reason"] = "no_advantageous_reference"
+    reference = select_native_reference(localizer, departure, ray, references, diagnostics=diagnostics)
+    if reference is None:
+        return None
+    return reference, reference["ray"], "approach"
 
 
 class _ExpiredQualifiedFrame(PanoramaCaptureError):
@@ -1285,6 +1403,8 @@ class VisualNavigator:
         self.commands = 0
         self.maximum_commands = min(MAXIMUM_NAVIGATION_COMMANDS, maximum_commands)
         self.command_reservation: Callable[[], dict | None] | None = None
+        self.fixed_point_guard: Callable[[], None] | None = None
+        self.fixed_point_stop: Callable[[], Awaitable[None]] | None = None
         self.response: dict[str, np.ndarray] = {}
         self.response_rotations: dict[str, np.ndarray] = {}
         self.trace: list[dict[str, Any]] = []
@@ -1293,6 +1413,7 @@ class VisualNavigator:
         self._direction_localization: tuple | None = None
         self._qualified_frame: tuple | None = None
         self.dispatch_guard: Callable[[], None] | None = None
+        self.route_origin_frame: dict | None = None
         self.observation_guard: Callable[[], None] | None = None
         self.motion_feedback_target: Callable[[], tuple[Any, float]] | None = None
         self.following_seconds: float | None = None
@@ -1319,7 +1440,7 @@ class VisualNavigator:
         self.commands += 1
         return {"campaign_budget": receipt} if receipt is not None else {}
 
-    async def prepare_stopped_view(self) -> None:
+    async def prepare_stopped_view(self) -> dict:
         """Read position while qualifying the stopped image, before any pulse."""
         self.scanner._check()
         if self.scanner.physical_state != "stopped":
@@ -1327,7 +1448,13 @@ class VisualNavigator:
         observation = asyncio.create_task(self.locate())
         try:
             self.scanner.last_pose = await self.scanner.camera.position()
-            await observation
+            located = await observation
+            # Readback can finish well after localization. A subsequently
+            # acquired baseline cannot make that original pose younger.
+            if self._fixed_point_needs_refresh():
+                self.scanner.last_frame = await self.refresh_fixed_point_frame(self.fixed_point_stop)
+                return await self._locate_current()
+            return located
         finally:
             if not observation.done():
                 observation.cancel()
@@ -1360,6 +1487,42 @@ class VisualNavigator:
                 self.scanner.last_frame = await self._renew_localization_frame(error)
         raise PanoramaCaptureError("panorama_visual_localization_failed")
 
+    def _fixed_point_needs_refresh(self) -> bool:
+        if self.fixed_point_stop is None:
+            return False
+        frame = self.scanner.last_frame or {}
+        received = _finite(frame.get("received_monotonic"))
+        now = time.monotonic()
+        if received is None or received > now:
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+        return now - received > FIXED_POINT_PLANNING_SECONDS
+
+    async def refresh_fixed_point_frame(self, confirm: Callable[[], Awaitable[None]] | None) -> dict:
+        """Renew a stopped view, never the timestamp or the preceding command."""
+        previous = self.scanner.last_frame
+        identity = frame_identity(previous.get("capture_evidence"))
+        if confirm is None or identity is None:
+            raise PanoramaCaptureError("frame_identity_unverified")
+        await confirm()
+        started = time.monotonic()
+        frame = await self.scanner.refresh_stopped_frame()
+        current = frame_identity(frame.get("capture_evidence"))
+        received = _finite(frame.get("received_monotonic"))
+        prior = _finite(previous.get("received_monotonic"))
+        if (current is None or current[:2] != identity[:2] or current[2] <= identity[2]
+                or received is None or prior is None or received <= prior):
+            raise PanoramaCaptureError("frame_identity_unverified")
+        # The scanner can fall back to a new stationary window. Even a
+        # perfectly still replacement must still depict the departure view.
+        match = await _return_match(self.scanner, previous["image"], frame["image"])
+        if not _return_confirmed(match, CORRECTION_PRECONDITION_PIXELS):
+            raise PanoramaCaptureError("visual_origin_changed")
+        await confirm()
+        if not 0 <= time.monotonic() - received <= MAX_CORRECTION_FRAME_AGE_SECONDS:
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+        self._record_timing("fixed_point_refresh", started, previous_sequence=identity[2], sequence=current[2])
+        return frame
+
     async def _renew_localization_frame(self, error: PanoramaCaptureError) -> dict:
         # Recognition may outlive the image while the motor remains stopped.
         # Extend that observed endpoint through newer, matching decoder frames;
@@ -1367,6 +1530,8 @@ class VisualNavigator:
         # Failed geometry is not an endpoint-continuity shortcut.
         if (isinstance(error, _ExpiredQualifiedFrame)
                 and getattr(self.scanner, "physical_state", None) == "stopped"):
+            if self.fixed_point_stop is not None:
+                return await self.refresh_fixed_point_frame(self.fixed_point_stop)
             return await self.scanner.refresh_stopped_frame()
         return await self.scanner._reference_window()
 
@@ -1480,7 +1645,9 @@ class VisualNavigator:
             * np.array([self.localizer.lens["fx"], self.localizer.lens["fy"]])
             * ANALYSIS_WIDTH / self.localizer.lens["width"]))
 
-    async def observe_native_reference(self, destination: dict) -> str | None:
+    async def observe_native_reference(
+        self, destination: dict, *, route_stop_candidate: Callable[[dict], bool] | None = None,
+    ) -> str | None:
         """Recall once and observe a stopped endpoint; callers still qualify optics and location."""
         self.scanner._check()
         transition_estimator = getattr(self.localizer, "calibrated_transition", None)
@@ -1494,6 +1661,9 @@ class VisualNavigator:
                 **({"transition_estimator": transition_estimator} if callable(transition_estimator) else {}),
                 **({"stable_frame_observer": observer} if observer else {}),
                 **({"observation_guard": guard} if guard else {}),
+                **({"route_stop_candidate": route_stop_candidate} if route_stop_candidate else {}),
+                **({"expected_frame": self.route_origin_frame}
+                   if route_stop_candidate and self.route_origin_frame is not None else {}),
             )
         except PanoramaCaptureError as failure:
             if failure.code not in {"motion_not_observed", "stability_timeout"}:
@@ -1518,20 +1688,90 @@ class VisualNavigator:
             raise PanoramaCaptureError("stop_unconfirmed")
         return reason
 
+    @staticmethod
+    def _reference_target(ray: Any) -> np.ndarray:
+        target = np.asarray(ray, dtype=float)
+        if target.shape != (3,) or not np.isfinite(target).all() or not np.isclose(np.linalg.norm(target), 1):
+            raise PanoramaCaptureError("visual_target_unreachable")
+        return target
+
+    def _check_stopped_frame(self) -> None:
+        self.scanner._check()
+        if self.scanner.physical_state != "stopped":
+            raise PanoramaCaptureError("stop_unconfirmed")
+        if (not self.scanner.last_frame
+                or not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1):
+            raise PanoramaCaptureError("panorama_frame_not_recent")
+
+    async def _measure_reference(self, target: np.ndarray) -> tuple[dict, dict]:
+        for attempt in range(2):
+            self.scanner._check()
+            located = await self.locate()
+            try:
+                measurement = await self._target_measurement(target, located)
+                break
+            except _ExpiredQualifiedFrame as error:
+                if attempt == 1:
+                    raise
+                # Renew the observation only. Expiry never authorizes another recall.
+                self.scanner.last_frame = await self._renew_localization_frame(error)
+        error = measurement.get("center_error_pixels") if isinstance(measurement, dict) else None
+        if type(error) not in (int, float) or not np.isfinite(error) or error < 0:
+            raise PanoramaCaptureError("visual_native_reference_unconfirmed")
+        return located, measurement
+
+    def _route_geometry(self, frame: dict, target: np.ndarray, located: dict,
+                        departure: tuple[str, int, int] | None) -> dict:
+        current = frame_identity(frame.get("capture_evidence"))
+        if (current is None or located.get("capture_evidence") != frame.get("capture_evidence")
+                or (departure is not None and (current[:2] != departure[:2] or current[2] <= departure[2]))):
+            raise PanoramaCaptureError("frame_identity_unverified")
+        geometry = arrival_frame_geometry(frame, located, self.localizer.lens, target)
+        if located.get("status") != "localized" or geometry is None:
+            raise PanoramaCaptureError("panorama_visual_support_insufficient")
+        return geometry
+
+    def _route_arrival(self, target: np.ndarray, located: dict, measurement: dict,
+                       departure: tuple[str, int, int] | None = None) -> dict:
+        self._check_stopped_frame()
+        geometry = self._route_geometry(self.scanner.last_frame, target, located, departure)
+        # Only a known, stopped endpoint can be distinguished from uncertain motion.
+        if measurement["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+            raise PanoramaCaptureError("visual_route_off_center")
+        return self._arrival_evidence(target, measurement, geometry)
+
+    async def verify_stopped_view(self, ray: Any, *, destination: dict | None = None,
+                                  after: tuple[str, int, int] | None = None) -> dict:
+        """Check the current guard view without reserving or issuing a movement."""
+        self.scanner._check()
+        if self.scanner.physical_state != "stopped":
+            raise PanoramaCaptureError("stop_unconfirmed")
+        target = self._reference_target(ray)
+        visual_policy = None
+        if destination is not None:
+            visual_policy = validate_reference_optical_policy(destination, self.localizer)
+            if visual_policy is None:
+                await self.scanner.camera.verify_return_optical_state(destination)
+        located, measurement = await self._measure_reference(target)
+        if visual_policy is not None:
+            validate_reference_visual_optics(destination, self.localizer, self.scanner, target, located,
+                                             from_localization=True)
+        return self._route_arrival(target, located, measurement, after)
+
     async def approach_reference(
-        self, destination: dict, ray: Any, *, purpose: Literal["destination", "approach", "recall"] = "destination",
+        self, destination: dict, ray: Any, *,
+        purpose: Literal["destination", "approach", "recall", "route"] = "destination",
     ) -> dict:
         """Observe a native point; only a destination needs its centre refined.
 
+        A route requires verified arrival on the native command alone.
         The caller owns reference selection/provenance and the operation's
         existing finally/Stop path. A native receipt is never arrival evidence.
         """
         self.scanner._check()
-        if purpose not in {"destination", "approach", "recall"}:
+        if purpose not in {"destination", "approach", "recall", "route"}:
             raise PanoramaCaptureError("native_reference_purpose_invalid")
-        target = np.asarray(ray, dtype=float)
-        if target.shape != (3,) or not np.isfinite(target).all() or not np.isclose(np.linalg.norm(target), 1):
-            raise PanoramaCaptureError("visual_target_unreachable")
+        target = self._reference_target(ray)
         visual_policy = validate_reference_optical_policy(destination, self.localizer)
 
         if self.commands >= self.maximum_commands:
@@ -1540,10 +1780,10 @@ class VisualNavigator:
             raise PanoramaCaptureError("stop_unconfirmed")
         if self.scanner.last_frame and time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1:
             self.scanner.last_frame = await self.scanner.refresh_stopped_frame()
-            self.scanner._check()
-        if (not self.scanner.last_frame
-                or not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1):
-            raise PanoramaCaptureError("panorama_frame_not_recent")
+        self._check_stopped_frame()
+        departure = frame_identity(self.scanner.last_frame.get("capture_evidence"))
+        if purpose == "route" and departure is None:
+            raise PanoramaCaptureError("frame_identity_unverified")
         started = time.monotonic()
         elapsed_seconds = {}
         reservation = self._reserve_command()
@@ -1563,7 +1803,16 @@ class VisualNavigator:
         self.stationary_durations.clear()
         self.pulse_limits.clear()
         self.pulse_capacity.clear()
-        observation_error = await self.observe_native_reference(destination)
+        def at_route_target(frame: dict) -> bool:
+            # This only requests Stop. Arrival is measured anew on a stopped frame.
+            located = self.localizer.locate(frame["image"], frame["capture_evidence"])
+            geometry = self._route_geometry(frame, target, located, departure)
+            measurement = localized_axis_measurement(target, self.localizer.lens, geometry)
+            return measurement is not None and measurement["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+
+        observation_error = await self.observe_native_reference(
+            destination, route_stop_candidate=at_route_target
+            if purpose == "route" and destination.get("kind") == "preset" else None)
         if observation_error:
             step["transition_observation_error"] = observation_error
             elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
@@ -1586,46 +1835,34 @@ class VisualNavigator:
         if purpose == "recall":
             # A manual preset recalls a native destination. Its observed stop
             # does not certify image alignment or authorize a corrective pulse.
-            self.scanner._check()
-            if self.scanner.physical_state != "stopped":
-                raise PanoramaCaptureError("stop_unconfirmed")
-            if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
-                raise PanoramaCaptureError("panorama_frame_not_recent")
+            self._check_stopped_frame()
             step.update(state="observed", verified=False, arrival_verified=False,
                         localization_status="not_requested", refinement_commands=0,
                         capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})))
             await self.scanner._persist()
             self.scanner._check()
             return deepcopy(step)
-        for attempt in range(2):
-            self.scanner._check()
-            located = await self.locate()
-            try:
-                measurement = await self._target_measurement(target, located)
-                elapsed_seconds["target_measured"] = time.monotonic() - started
-                break
-            except _ExpiredQualifiedFrame as error:
-                if attempt == 1:
-                    raise
-                # The motor is already stopped. Renew only the observation;
-                # expiry never authorizes another recall or an old-frame pass.
-                self.scanner.last_frame = await self._renew_localization_frame(error)
-        error = measurement.get("center_error_pixels") if isinstance(measurement, dict) else None
-        if type(error) not in (int, float) or not np.isfinite(error) or error < 0:
-            raise PanoramaCaptureError("visual_native_reference_unconfirmed")
+        located, measurement = await self._measure_reference(target)
+        elapsed_seconds["target_measured"] = time.monotonic() - started
         optical_validation = None
         if visual_policy is not None:
-            if located.get("capture_evidence") != self.scanner.last_frame.get("capture_evidence"):
-                raise PanoramaCaptureError("return_optical_visual_unconfirmed")
             optical_validation = validate_reference_visual_optics(destination, self.localizer, self.scanner, target,
-                arrival_frame_geometry(self.scanner.last_frame, located, self.localizer.lens, target))
+                located, from_localization=True)
             step["native_optical_validation"] = deepcopy(optical_validation)
         native_commands = self.commands
         step.update(native_measurement=deepcopy(measurement),
                     native_rotation_matrix=deepcopy(located.get("rotation_matrix")),
                     native_capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
                     refinement_commands=0)
-        if purpose == "destination" and error > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+        arrival = None
+        if purpose == "route":
+            try:
+                arrival = self._route_arrival(target, located, measurement, departure)
+            except PanoramaCaptureError as failure:
+                step.update(state="failed", failure_code=failure.code, verified=False, arrival_verified=False)
+                await self.scanner._persist()
+                raise
+        if purpose == "destination" and measurement["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
             step["state"] = "refining"
             await self.scanner._persist()
             try:
@@ -1645,10 +1882,7 @@ class VisualNavigator:
                         or not np.array_equal(refined.get("target_ray"), target)
                         or refined.get("capture_evidence") != self.scanner.last_frame.get("capture_evidence", {})):
                     raise PanoramaCaptureError("visual_native_reference_unconfirmed")
-                if self.scanner.physical_state != "stopped":
-                    raise PanoramaCaptureError("stop_unconfirmed")
-                if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
-                    raise PanoramaCaptureError("panorama_frame_not_recent")
+                self._check_stopped_frame()
                 if visual_policy is not None:
                     optical_validation = validate_reference_visual_optics(
                         destination, self.localizer, self.scanner, target, refined.get("frame_geometry"))
@@ -1661,13 +1895,12 @@ class VisualNavigator:
                             refinement_commands=self.commands - native_commands)
                 await self.scanner._persist()
                 raise
-        self.scanner._check()
-        if purpose in {"approach", "recall"}:
-            if self.scanner.physical_state != "stopped":
-                raise PanoramaCaptureError("stop_unconfirmed")
-            if not 0 <= time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) <= 1:
-                raise PanoramaCaptureError("panorama_frame_not_recent")
-        step.update(state="observed", verified=purpose == "destination", arrival_verified=purpose == "destination",
+        if purpose == "approach":
+            self._check_stopped_frame()
+        else:
+            self.scanner._check()
+        verified = purpose in {"destination", "route"}
+        step.update(state="observed", verified=verified, arrival_verified=verified,
                     measurement=deepcopy(measurement),
                     capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
                     refinement_commands=self.commands - native_commands)
@@ -1675,7 +1908,7 @@ class VisualNavigator:
             step["optical_validation"] = optical_validation
         await self.scanner._persist()
         self.scanner._check()
-        return deepcopy(step)
+        return arrival if arrival is not None else deepcopy(step)
 
     def _motion_stop_reason(self, observer: MotionFrameObservations, axis: str, direction: int) -> str | None:
         """Interrupt an obsolete correction, never certify arrival or learn a gain."""
@@ -1982,6 +2215,8 @@ class VisualNavigator:
                 return None
             capture = deepcopy(record["capture_evidence"])
             def guard():
+                if self.fixed_point_guard is not None:
+                    self.fixed_point_guard()
                 if observer.closed or not 0 <= time.monotonic() - record["frame_received_monotonic"] <= .35:
                     raise PanoramaCaptureError("visual_feedback_expired")
                 reason = self._motion_stop_reason(observer, axis, direction)
@@ -2028,6 +2263,10 @@ class VisualNavigator:
                     and time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1):
                 raise _ExpiredQualifiedFrame()
             raise PanoramaCaptureError("panorama_frame_not_recent")
+        if self._fixed_point_needs_refresh():
+            # The caller must measure and plan again before spending a
+            # reservation. Never send the pulse computed from this view.
+            raise _ExpiredQualifiedFrame()
         generation = optical_generation(self.scanner.last_frame)
         reservation = self._reserve_command()
         self.scanner.last_movement_observation = None
@@ -2078,7 +2317,8 @@ class VisualNavigator:
                 transition_estimator = getattr(self.localizer, "calibrated_transition", None)
                 if callable(transition_estimator):
                     options["transition_estimator"] = transition_estimator
-                if (abs(amount) > MAXIMUM_NAVIGATION_PULSE_SECONDS or speed > DEFAULT_CONTINUOUS_PULSE_SPEED
+                if (self.fixed_point_guard is not None or abs(amount) > MAXIMUM_NAVIGATION_PULSE_SECONDS
+                        or speed > DEFAULT_CONTINUOUS_PULSE_SPEED
                         or self.scanner.checkpoint.get("navigation_step", {}).get("kind") in {"probe", "velocity_qualification"}):
                     # Bind learned directions and larger pulses to the same measured view;
                     # the existing baseline comparison rejects intervening motion.
@@ -2096,6 +2336,7 @@ class VisualNavigator:
                 if abs(target[axis] - pose[axis]) < 1e-8:
                     raise PanoramaCaptureError("visual_target_unreachable")
                 result = await self.scanner._absolute(target, allow_stationary=True,
+                    **({"expected_frame": self.scanner.last_frame} if self.fixed_point_guard is not None else {}),
                     **({"observation_guard": self.observation_guard} if self.observation_guard else {}))
             else:
                 raise PanoramaCaptureError("visual_control_unavailable")
@@ -3060,7 +3301,7 @@ class VisualNavigator:
                                     self.trace[-1]["dispatch_replan"] = self.scanner.checkpoint["navigation_step"]["dispatch_replan"]
                                 return
                         raise _TargetDispatchChanged("target_shifted", frame_age, shift)
-            self.dispatch_guard = guard_target_dispatch if target_provider is not None else None
+            self.dispatch_guard = guard_target_dispatch if target_provider is not None else self.fixed_point_guard
             # Independent of response qualification, transport and pulse speed.
             self.observation_guard = (lambda: read_target()) if target_provider is not None else None
             # Static pointing also corrects from live pose; only moving targets may renew the following window.
@@ -3078,6 +3319,7 @@ class VisualNavigator:
             self.motion_prediction = lambda geometry, seconds: self._predict_target(
                 motion, geometry, maximum_error_pixels, seconds)
             pulse_started = time.monotonic()
+            commands_before_pulse = self.commands
             try:
                 if pulse_speed == DEFAULT_CONTINUOUS_PULSE_SPEED:
                     await self._pulse(axis, pulse_amount)
@@ -3085,6 +3327,9 @@ class VisualNavigator:
                     await self._pulse(axis, pulse_amount, speed=pulse_speed,
                         **({"maximum_following_speed": DEFAULT_CONTINUOUS_PULSE_SPEED} if self.following_seconds is not None else {}))
             except _ExpiredQualifiedFrame as error:
+                if self.fixed_point_stop is not None and self.commands != commands_before_pulse:
+                    # Persisted/transport work is never a retriable observation.
+                    raise
                 if near:
                     fine -= 1
                 expired_measurements += 1
@@ -3132,7 +3377,7 @@ class VisualNavigator:
                 observed_delta = updated - before
                 ratio = float(np.linalg.norm(observed_delta) / max(np.linalg.norm(expected_delta), 1e-6))
                 self.trace[-1].update(response_ratio=ratio, response=response.tolist(), response_qualified=False)
-                if np.dot(observed_delta, expected_delta) <= 0 or not 0.4 <= ratio <= 2.5:
+                if np.dot(observed_delta, expected_delta) <= 0 or not MINIMUM_RESPONSE_RATIO <= ratio <= MAXIMUM_RESPONSE_RATIO:
                     if final and prediction is None and getattr(self.scanner, "physical_state", None) == "stopped":
                         measured = await self._target_measurement(target, after)
                         if measured and measured["center_error_pixels"] <= maximum_error_pixels and target_is_current():
@@ -3248,14 +3493,18 @@ class VisualNavigator:
             raise PanoramaCaptureError("visual_arrival_unconfirmed")
         if velocity_probe is not None and velocity_evidence is None:
             raise PanoramaCaptureError("visual_response_unavailable")
+        return self._arrival_evidence(ray, final_measurement, final_geometry, velocity_evidence)
+
+    def _arrival_evidence(self, ray: Any, measurement: dict, geometry: dict | None,
+                          velocity_evidence: dict | None = None) -> dict:
         return {
             "verified": True,
             "kind": "visual_aim_verified",
             "timing_basis": "local_observation",
             "physical_capture_verified": False,
             "capture_evidence": self.scanner.last_frame.get("capture_evidence", {}),
-            "measurement": final_measurement,
-            "frame_geometry": final_geometry,
+            "measurement": measurement,
+            "frame_geometry": geometry,
             "commands": self.commands,
             "target_ray": np.asarray(ray).tolist(),
             **({"velocity_probe": velocity_evidence} if velocity_evidence is not None else {}),
@@ -3732,7 +3981,7 @@ async def correct_reference(scanner: _Scan, reference: np.ndarray, result: dict,
         if expected_delta is not None:
             ratio = float(np.linalg.norm(updated - error) / max(np.linalg.norm(expected_delta), 1e-6))
             entry["response_ratio"] = ratio
-            if np.dot(updated - error, expected_delta) <= 0 or not 0.4 <= ratio <= 2.5:
+            if np.dot(updated - error, expected_delta) <= 0 or not MINIMUM_RESPONSE_RATIO <= ratio <= MAXIMUM_RESPONSE_RATIO:
                 entry["reason"] = "visual_response_inconsistent"
                 if callable(persist):
                     await persist()

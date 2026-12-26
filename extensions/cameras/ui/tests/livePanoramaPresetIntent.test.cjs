@@ -34,6 +34,10 @@ test('navigation dispatches without browser alignment or video; physical safety 
   assert.equal(sent.length, 2);
   assert.equal(sent[1].point_id, 'preset');
   assert.equal(sent[1].point_revision, 3);
+  let trial;
+  context.click({ x: 96, y: 8 }, undefined, target => { trial = target; });
+  assert.equal(sent.length, 2);
+  assert.deepEqual([trial.x, trial.y], [.5, .25]);
   context.stateRef.current.blocked = true;
   context.click({ x: 32, y: 16 }, { id: 'preset', revision: 3 });
   assert.equal(sent.length, 2);

@@ -41,6 +41,17 @@ export const cameraSourcePanoramaStyles = `
 .sourcePanoramaImageLayout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .sourcePanoramaImage { position: relative; overflow: hidden; margin-inline: auto; background: var(--color-canvas2d-background); border-radius: var(--radius-control); }
 .sourcePanoramaImage > img { display: block; position: absolute; max-width: none; object-fit: fill; }
+.sourcePanoramaEventFocus, .sourcePanoramaEventCaption::before {
+  box-sizing: border-box; border: 3px solid var(--color-warning); border-radius: 50%;
+  box-shadow: 0 0 0 1px #171717, inset 0 0 0 1px #171717;
+}
+.sourcePanoramaEventFocus {
+  position: absolute; z-index: 4; width: 32px; height: 32px; pointer-events: none;
+  transform: translate(-50%, -50%) scale(var(--viewport-inverse-scale, 1));
+}
+.sourcePanoramaEventFocus[data-stale=true], .sourcePanoramaEventCaption[data-stale=true]::before { border-style: dashed; }
+.sourcePanoramaEventCaption { overflow-wrap: anywhere; }
+.sourcePanoramaEventCaption::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-inline: 1px var(--space-2); vertical-align: middle; }
 .sourcePanoramaFacts { display: grid; gap: var(--space-2); margin: 0; font-size: var(--font-size-14); }
 .sourcePanoramaFacts > div { display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr); gap: var(--space-3); }
 .sourcePanoramaFacts dt { font-weight: var(--font-weight-semibold); }

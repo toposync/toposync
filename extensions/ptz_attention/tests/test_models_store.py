@@ -6,7 +6,12 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from toposync_ext_ptz_attention.models import AttentionProfile
+from toposync_ext_ptz_attention.models import (
+    AttentionIntent,
+    AttentionProfile,
+    DeviceStatus,
+    OpticalDestination,
+)
 from toposync_ext_ptz_attention.store import AttentionStore, DeviceProfileConflictError
 
 
@@ -58,6 +63,90 @@ def test_profile_is_strict_and_governs_event_policies() -> None:
         )
     with pytest.raises(ValidationError, match="ptz_device_id must equal camera_id"):
         AttentionProfile.model_validate(profile_payload(ptz_device_id="other-head"))
+
+
+def optical_profile_payload(**overrides):
+    return profile_payload(
+        optical_point={"binding_id": "bound", "revision": 1, "zoom_source_id": "tele"},
+        composition_id="", home_view_id="", eligible_view_ids=[], event_policies=[],
+        same_head_observer_acknowledged=True, equal_priority_policy="keep_current",
+    ) | overrides
+
+
+@pytest.mark.parametrize("payload", [profile_payload(), optical_profile_payload()])
+def test_legacy_profile_keeps_event_focus_absent(payload) -> None:
+    profile = AttentionProfile.model_validate(payload)
+    assert profile.event_focus is None
+    assert "event_focus" not in profile.model_dump()
+    assert "event_focus" not in json.loads(profile.model_dump_json())
+    assert AttentionProfile.model_validate_json(profile.model_dump_json()) == profile
+
+
+@pytest.mark.parametrize(("settings", "delay"), [
+    ({}, 10.0), ({"min_redirect_seconds": 0}, 0.0), ({"min_redirect_seconds": 3600}, 3600.0)
+])
+def test_fixed_event_focus_is_opt_in_and_survives_restart(tmp_path, settings, delay) -> None:
+    profile = AttentionProfile.model_validate(optical_profile_payload(event_focus=settings))
+    assert profile.model_dump(mode="json")["event_focus"] == {"min_redirect_seconds": delay}
+    path = tmp_path / "attention.sqlite3"
+    store = AttentionStore(path)
+    store.create_profile(profile, now=10)
+    store.close()
+    reopened = AttentionStore(path)
+    assert reopened.get_profile(profile.id) == profile
+    reopened.close()
+
+
+@pytest.mark.parametrize("delay", [False, -1, 3601, float("nan"), float("inf"), "10"])
+def test_invalid_event_focus_interval_is_rejected(delay) -> None:
+    with pytest.raises(ValidationError, match="min_redirect_seconds"):
+        AttentionProfile.model_validate(optical_profile_payload(event_focus={"min_redirect_seconds": delay}))
+
+
+@pytest.mark.parametrize("payload", [
+    profile_payload(), optical_profile_payload(follow_view_updates=True),
+    optical_profile_payload(equal_priority_policy="newest_confirmed"),
+])
+def test_event_focus_requires_a_fixed_optical_subject(payload) -> None:
+    with pytest.raises(ValidationError, match="optical"):
+        AttentionProfile.model_validate(payload | {"event_focus": {}})
+
+
+def test_event_evidence_preserves_only_bounded_observation_metadata() -> None:
+    fields = dict(key="key", event_id="one", profile_id="profile", ptz_device_id="front", event_type="car",
+                  pipeline_name="activity", node_id="attention", lifecycle="update", event_at=1, received_at=1)
+    evidence = dict(stopped_at=1.0, expires_at=601.0, observed_seconds=0, pipeline_revision="a" * 64,
+                    dwell_seconds=5, member_decisions=["approved"])
+    intent = AttentionIntent(**fields, event_evidence=evidence | {"unknown": "discard"})
+    assert intent.event_evidence == evidence
+    assert not AttentionIntent(**fields, event_evidence={"member_decisions": ["x" * 8192]}).event_evidence
+    invalid = dict(stopped_at=True, expires_at=float("inf"), observed_seconds=-1, pipeline_revision={"path": "x"})
+    assert AttentionIntent(**fields, event_evidence=invalid | {"dwell_seconds": 5}).event_evidence == {"dwell_seconds": 5}
+
+
+def test_event_focus_marker_carries_a_typed_source_reference_and_public_reason() -> None:
+    destination = dict(camera_id="front", source_id="wide", **optical_profile_payload()["optical_point"],
+                       observation_id="observation", plan_id="plan", expires_at=20, decision="observe",
+                       panorama_point={"x": .2, "y": .9})
+    reference = dict(source_artifact_id="wide-v1", source_artifact_revision=1, geometry_digest="geometry")
+    assert OpticalDestination(**destination).source_artifact_id is None
+    assert OpticalDestination(**destination, **reference).model_dump(exclude_none=True) == destination | reference
+    device = dict(ptz_device_id="front", profile_id="profile", state="FOCUSED", state_since=1)
+    assert "event_focus" not in DeviceStatus(**device).public_payload()
+    focus = dict(**reference, camera_id="front", source_id="wide", panorama_point=destination["panorama_point"],
+                 event_key="key", event_id="one", subject_id="track", area_id="street", observed_seconds=2,
+                 redirect_remaining_seconds=10, last_confirmed_at=11, reason="unqualified", stale=True)
+    status = DeviceStatus(**device, event_focus=focus | {"reason": "unqualified:private diagnostic",
+                                                        "occurrence_id": "private"})
+    assert status.event_focus.occurrence_id == "private"
+    assert "event_focus" not in status.public_payload()
+    assert status.public_payload(include_event_focus=True)["event_focus"] == focus
+    for invalid in ({"source_artifact_revision": True}, {"source_artifact_revision": 0},
+                    {"panorama_point": {"x": 1.01, "y": 0}}, {"geometry_digest": ""}):
+        with pytest.raises(ValidationError):
+            OpticalDestination.model_validate(destination | reference | invalid)
+        with pytest.raises(ValidationError):
+            DeviceStatus(**device, event_focus=focus | invalid)
 
 
 def test_store_persists_profiles_and_decisions_but_closes_live_sessions(tmp_path) -> None:

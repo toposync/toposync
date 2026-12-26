@@ -70,6 +70,11 @@ MAXIMUM_ATTEMPTS_PER_VIEW = 3
 MAXIMUM_REDUNDANT_OVERLAP = 0.90
 
 
+def region_acquisition_seconds(policy: dict[str, Any]) -> float:
+    """Active time available before the region must yield to the return."""
+    return policy["maximum_active_seconds"] - policy["return_seconds_reserved"]
+
+
 def region_policy(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -151,7 +156,7 @@ def _legacy_region_resume_error(checkpoint: Any) -> str | None:
         or not isinstance(commands, list)
         or len(commands) >= policy["maximum_commands"] - policy["return_commands_reserved"]
         or type(elapsed) not in {int, float} or not math.isfinite(elapsed)
-        or not 0 <= elapsed < policy["maximum_active_seconds"] - policy["return_seconds_reserved"]
+        or not 0 <= elapsed < region_acquisition_seconds(policy)
         or any(not isinstance(item, dict) or item.get("state") != "observed"
                for item in commands)
     ):
@@ -426,7 +431,7 @@ def region_resume_error(checkpoint: Any) -> str | None:
                 or len(commands) >= policy["maximum_commands"] - policy["return_commands_reserved"]
                 or any(command.get("state") != "observed" for command in commands)
                 or type(elapsed) not in {int, float} or not math.isfinite(elapsed)
-                or not 0 <= elapsed < policy["maximum_active_seconds"] - policy["return_seconds_reserved"]):
+                or not 0 <= elapsed < region_acquisition_seconds(policy)):
             return "region_resume_unavailable"
         decision = _region_decision(region, policy)
         expected_phase = ("first_row" if not decision["criteria"]["first_row"]

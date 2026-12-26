@@ -828,3 +828,179 @@ def test_analysis_observer_excludes_skipped_and_private_frames():
         assert [call["objects"] for call in detailed] == [()]
 
     asyncio.run(scenario())
+
+
+def test_detection_refines_one_region_without_changing_source_geometry_or_object_count():
+    import numpy as np
+    from toposync.runtime.pipelines.image_geometry import image_geometry
+
+    async def scenario():
+        calls, inspected = [], []
+        evidence = {"capture_instance": "camera", "generation": 1, "sequence": 42}
+        frame = np.zeros((101, 201, 3), np.uint8)
+        geometry = image_geometry(201, 101, evidence)
+        frame[10:90, 25:175] = 1
+        packet = Packet.create(
+            stream_id="camera",
+            payload={"capture_evidence": evidence, "frame_ts": 2.0, "image_region": {
+                "bbox_px": [25, 10, 175, 90], "artifact_name": "main",
+                "image_geometry": geometry, "capture_evidence": evidence, "frame_ts": 2.0,
+            }},
+            artifacts={"main": Artifact(name="main", data=frame, metadata={"image_geometry": geometry})},
+        )
+
+        def person(box, score):
+            return DetectionObject("person", 0, score, box, "fake.detector")
+
+        class Context(_Context):
+            def inspect(self, event, packet, **kwargs):
+                if event == "analyzed":
+                    inspected.append([item.score for item in kwargs["detections"]])
+
+            async def run_blocking(self, func, /, *args, concurrency_key, **kwargs):
+                assert concurrency_key == "vision.detect:fake:fake.detector"
+                return func(*args, **kwargs)
+
+        class Backend:
+            def detect(self, image, *, categories):
+                calls.append(image.shape[:2])
+                assert image.min() == 1
+                if len(calls) == 1:
+                    return [
+                        person((.64, .12, .70, .30), .35), person((.76, .12, .82, .30), .31),
+                        person((.10, .72, .16, .90), .43), person((.86, .12, .90, .30), .87),
+                    ]
+                assert categories == {"person"}
+                return [
+                    person((.40, .20, .50, .50), .71), person((.60, .20, .70, .50), .79),
+                    person((.20, .40, .25, .65), .95),
+                ]
+
+        dependencies = PipelineRuntimeDependencies(
+            detector_backend_factory=lambda manifest: Backend(), vision_model_registry=_build_registry(),
+        )
+        settings = {"model_id": "fake.detector", "emit_mode": "annotate", "use_image_region": True,
+                    "confidence_threshold": .25, "max_objects_per_frame": 3}
+        baseline, = await VisionDetectRuntime(settings, dependencies).process_packet(packet, Context())
+        assert calls == [(80, 150)]
+        calls.clear()
+        runtime = VisionDetectRuntime({**settings, "refine_below_confidence": .5}, dependencies)
+        output, = await runtime.process_packet(packet, Context())
+        assert calls == [(80, 150), (48, 90)]
+        assert inspected == [[.35, .31, .43, .87]] * 2
+        assert output.artifacts["main"].data is frame and output.payload["capture_evidence"] == evidence
+        first, second, third = output.payload["vision"]["detections"]
+        assert [d["score"] for d in (first, second, third)] == [.87, .79, .71]
+        original = baseline.payload["vision"]["detections"][-1]
+        assert third["bbox01"] == original["bbox01"]
+        assert third["metadata"]["source_shape"] == original["metadata"]["source_shape"]
+        assert third["metadata"]["source_anchor"]["capture_evidence"] == evidence
+        assert third["metadata"]["initial_score"] == .35
+        assert "initial_score" not in first["metadata"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", [
+    "ambiguous_source", "ambiguous_detail", "different_label", "outside",
+    "low_confidence", "clipped", "overlap_below_minimum", "already_strong",
+])
+def test_detection_refinement_rejects_unreliable_matches(case):
+    from toposync_ext_vision.processing.tasks.detection_refinement import confirm_scores
+
+    original = DetectionObject("person", 0, .32, (.12, .12, .30, .30), "fake.detector")
+    detail = DetectionObject("person", 0, .8, (.2, .2, .5, .5), "fake.detector")
+    detections, details = [original], [detail]
+    if case == "ambiguous_source":
+        detections.append(DetectionObject("person", 0, .85, original.bbox01, "fake.detector"))
+    elif case == "ambiguous_detail":
+        details.append(DetectionObject("person", 0, .9, detail.bbox01, "fake.detector"))
+    elif case == "different_label":
+        detail.label = "car"
+    elif case == "outside":
+        detail.bbox01 = (.6, .6, .8, .8)
+    elif case == "low_confidence":
+        detail.score = .48
+    elif case == "clipped":
+        original.bbox01 = (.12, .12, .59, .30)
+        detail.bbox01 = (.2, .2, 1., .5)
+    elif case == "overlap_below_minimum":
+        detail.bbox01 = (.3, .2, .6, .5)
+    elif case == "already_strong":
+        original.score = .6
+    before = [item.score for item in detections]
+    result = confirm_scores(detections, details, (0., 0., .6, .6), threshold=.5, iou_threshold=.6)
+    assert [item.score for item in result] == before
+    assert all(not item.metadata for item in result)
+
+
+def test_detection_refinement_never_rechecks_rejected_or_out_of_scope_objects():
+    import numpy as np
+
+    class Backend:
+        calls = 0
+
+        def detect(self, frame, *, categories=None):
+            self.calls += 1
+            return [
+                DetectionObject("car", 1, .35, (.2, .2, .3, .3), "fake.detector"),
+                DetectionObject("person", 0, .20, (.1, .1, .2, .2), "fake.detector"),
+                DetectionObject("person", 0, .50, (.7, .7, .8, .8), "fake.detector"),
+            ]
+
+    backend = Backend()
+    runtime = VisionDetectRuntime(
+        dict(model_id="fake.detector", categories=["person"], confidence_threshold=.25,
+             refine_below_confidence=.50, emit_mode="annotate"),
+        PipelineRuntimeDependencies(
+            detector_backend_factory=lambda manifest: backend, vision_model_registry=_build_registry(),
+        ),
+    )
+    packet = Packet.create(
+        stream_id="camera", artifacts={"main": Artifact("main", np.zeros((50, 50, 3), np.uint8))},
+    )
+    output, = asyncio.run(runtime.process_packet(packet, _Context()))
+    assert backend.calls == 1
+    retained, = output.payload["vision"]["detections"]
+    assert retained["score"] == .50 and retained["label"] == "person"
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_required_detail_keeps_strong_people_and_lower_scored_vehicles_without_extra_passes(confirm):
+    import numpy as np
+
+    calls = []
+
+    class Context(_Context):
+        async def run_blocking(self, func, /, *args, concurrency_key, **kwargs):
+            return func(*args, **kwargs)
+
+    class Backend:
+        def detect(self, frame, *, categories=None):
+            calls.append(categories)
+            if len(calls) == 1:
+                return [
+                    DetectionObject("person", 0, .57, (.12, .12, .30, .30), "fake.detector"),
+                    DetectionObject("person", 0, .78, (.64, .65, .70, .80), "fake.detector"),
+                    DetectionObject("person", 0, .38, (.84, .65, .90, .80), "fake.detector"),
+                    DetectionObject("car", 1, .48, (.75, .61, .95, .95), "fake.detector"),
+                ]
+            assert categories == {"person"}
+            assert frame.shape[:2] == (60, 60)
+            return [DetectionObject("person", 0, .8 if confirm else .16, (.2, .2, .5, .5), "fake.detector")]
+
+    runtime = VisionDetectRuntime(
+        dict(model_id="fake.detector", categories=["person", "car"], confidence_threshold=.25,
+             refine_below_confidence=.65, require_refinement_for=[" Person ", "person"], emit_mode="annotate"),
+        PipelineRuntimeDependencies(detector_backend_factory=lambda manifest: Backend(),
+                                    vision_model_registry=_build_registry()),
+    )
+    packet = Packet.create(stream_id="camera", artifacts={"main": Artifact("main", np.zeros((100, 100, 3), np.uint8))})
+    output, = asyncio.run(runtime.process_packet(packet, Context()))
+    assert len(calls) == 2
+    detections = output.payload["vision"]["detections"]
+    expected = [("person", .78), ("car", .48)]
+    if confirm:
+        expected.insert(0, ("person", .80))
+        assert detections[0]["metadata"]["initial_score"] == .57
+    assert [(d["label"], d["score"]) for d in detections] == expected

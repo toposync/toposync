@@ -24,10 +24,14 @@ from PIL import Image
 
 from .panorama import _digest, _error
 from .panorama_capture import PanoramaCaptureError, require_motion_automation
-from .panorama_navigation import VisualNavigator, _arrival_stop_is_current
+from .panorama_navigation import (
+    VisualNavigator, _arrival_stop_is_current, acquire_navigation_control, aim_fixed_point,
+    observe_stopped_reference,
+)
+from .panorama_optical_geometry import require_optical_ray
 from .panorama_scan import ATTEMPT_SECONDS, _Scan, _Stopped
 from .processing.panorama_mapping import _rotation_basis, panorama_pixel_to_ray, ray_to_panorama_pixel
-from .settings import iter_camera_devices, iter_camera_sources
+from .settings import camera_zoom_sources, iter_camera_devices, iter_camera_sources
 
 MAXIMUM_LIVE_NAVIGATION_COMMANDS = 16
 
@@ -202,8 +206,7 @@ class LivePanoramaService:
                             reason=reason,
                             secondary_sources=[
                                 dict(id=item["id"], name=item.get("name", item["id"]))
-                                for item in iter_camera_sources(camera, enabled_only=True)
-                                if item.get("role") == "zoom" and item["id"] != source["id"]
+                                for item in camera_zoom_sources(camera, source_id=source["id"])
                             ],
                         )
                     )
@@ -511,14 +514,10 @@ class LivePanoramaService:
             raise _error(
                 "live_control_uncertain", "Controle suspenso: requalifique o estado físico."
             )
-        mask = session.localizer.coverage_mask
-        x, y = (
-            min(mask.shape[1] - 1, int(body.x * mask.shape[1])),
-            min(mask.shape[0] - 1, int(body.y * mask.shape[0])),
-        )
-        ray = panorama_pixel_to_ray(body.x, body.y)
-        if mask[y, x] == 0 or session.localizer.target_reference(ray) is None:
-            raise _error("visual_target_unreachable", "Ponto fora da cobertura óptica qualificada.")
+        try:
+            require_optical_ray(session.localizer, panorama_pixel_to_ray(body.x, body.y))
+        except PanoramaCaptureError as error:
+            raise _error(error.code, "Ponto fora da cobertura óptica qualificada.") from None
         if not session.task or session.task.done():
             if self.camera_owners.get(session.camera_id) not in (None, session.id):
                 raise _error("camera_busy", "Outra sessão controla esta câmera.")
@@ -724,9 +723,8 @@ class LivePanoramaService:
                     raise _error(
                         "intention_expired", "O destino expirou antes de obter o controle."
                     )
-                await camera.acquire()
+                await acquire_navigation_control(scanner, camera)
                 timings["control_acquired"] = time.monotonic() - started
-                scanner.acquired = True
                 scanner._check()
                 continued = False
                 if endpoint_refresh is not None:
@@ -742,8 +740,7 @@ class LivePanoramaService:
                         # Read-only, lease-bound preparation overlaps observation;
                         # never postpone Stop or native travel to await it.
                         continuous_preparation = asyncio.create_task(camera.prepare_continuous_move())
-                    scanner.last_frame = await scanner._reference_window()
-                    scanner.physical_state = "stopped"
+                    await observe_stopped_reference(scanner)
                 timings["retarget_stop_continued"] = continued
                 timings["initial_reference_observed"] = time.monotonic() - started
                 scanner._check()
@@ -753,9 +750,10 @@ class LivePanoramaService:
                     point_id=intention.point_id, point_revision=intention.point_revision)
                 scanner._check()
                 if intention.point_id is None:
-                    await navigator.prepare_stopped_view()
-                    timings["initial_view_qualified"] = time.monotonic() - started
-                    result = await navigator.aim(ray)
+                    async def qualified():
+                        timings["initial_view_qualified"] = time.monotonic() - started
+
+                    result = await aim_fixed_point(navigator, ray, prepared=qualified)
                 timings["aim_complete"] = time.monotonic() - started
                 if not cancelled():
                     session.result = {"sequence": intention.sequence, **result}

@@ -5,6 +5,66 @@ semantic lifecycle to a configured profile; policy priorities arbitrate one
 physical head (`ptz_device_id == camera_id`). Wide and zoom lenses remain sources
 of that head. The operator does not detect objects or infer event relevance.
 
+## Optical point on the source panorama
+
+In **Live panorama**, open **Test a panorama point** on the active wide
+source. Select the zoom lens and, for automatic visits, a compatible parking
+pipeline with authorized areas. Linking lenses does not move the camera.
+Without a pipeline, the binding serves only supervised landmark tests.
+The first test uses its starting view as home. Mark a fixed landmark on
+the panorama, watch the zoom view and confirm one round trip at a time.
+Qualification requires three complete cycles at each of three landmarks.
+Only directions inside the tested range are eligible. Reopen the pair
+and choose a saved landmark to reuse its exact coordinates. Each landmark
+shows its own progress. Selecting it only centers the local panorama.
+
+After changing the physical view, refresh references for the pair linked
+to the parking pipeline. Once the new view is stable, confirm **Save new
+home without moving** to create a separate binding. The previous home and
+its trials remain available. Qualify the new home independently, then
+select its binding in the attention profile.
+
+In PTZ Attention, choose **Point on the source panorama**, confirm the
+wide source and the matching home and zoom revision, then check the
+authorized areas. Start in shadow mode. An optical profile stores
+`optical_point` with `binding_id`, `revision` and `zoom_source_id`.
+It uses one observed subject without floor coordinates, fixed routes,
+legacy views or continuous following. A changed revision requires
+explicit selection. Existing profiles retain their navigation method.
+
+Read the decision history to compare predicted coverage at home and at
+the selected point. Command reservations, acknowledgements, observed
+motion, the verified zoom photo and the return are separate evidence.
+After a lost response or uncertain return, check the camera first.
+In Live panorama, choose the affected pair and verify home without
+issuing movement. Keep automation paused until recovery is confirmed.
+
+## Event routes
+
+For a fixed sector, start with a calibrated composition and paint ordered areas
+on the same source panorama. The camera extension's `build_parking_activity_graph`
+can record occurrences without a PTZ profile. Its `camera.parking_activity`
+operator exposes the winner and rejection reasons on the `observations` port.
+Primary areas rank people near a stationary car first, then observed arrivals.
+An optional final fallback area follows both groups. Revealing a parked car
+after a camera move does not establish a new arrival.
+
+Use `ParkingActivityConfig.event_policies()` for the priority order. In a route
+profile, bind every enabled policy to its approved map job, route and revision.
+Start in `shadow`. Qualify each return path from the chosen home position in
+the camera mapping screen. A new home position requires a matching route.
+Review both lenses and the region of interest before enabling `live_panorama`.
+
+The route executor checks the stored original, the current frame, estimated
+gain over the home view and time to reach the sector. It handles both legs.
+Each occurrence gets one attempt. A replacement vehicle track cannot renew a
+visit for the same arrival. Manual takeover clears pending work. If the final
+position is uncertain, verify it before clearing recovery. Route receipts
+describe the camera position. Confirmation of the subject in the telephoto
+image and delivery to a notification remain separate steps.
+
+## Panorama navigation
+
 Panorama profiles select `source_id`, `composition_id`, `panorama_element_id`, an
 explicit `home_target` and a simple `attention_region` polygon in composition
 coordinates. The complete event envelope must stay inside the region. Image-only

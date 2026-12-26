@@ -945,6 +945,8 @@ export function VisionConfigCard(): React.ReactElement {
     : [];
   const confidenceRaw = Number((config as any).confidence_threshold ?? 0.4);
   const confidence = Number.isFinite(confidenceRaw) ? Math.max(0, Math.min(1, confidenceRaw)) : 0.4;
+  const refineBelowRaw = Number(config.refine_below_confidence ?? 0);
+  const refineBelow = Number.isFinite(refineBelowRaw) ? Math.max(0, Math.min(1, refineBelowRaw)) : 0;
   const iouRaw = Number((config as any).iou_threshold ?? 0.6);
   const iou = Number.isFinite(iouRaw) ? Math.max(0, Math.min(1, iouRaw)) : 0.6;
   const defaultIntervalRaw = Number((config as any).default_interval_seconds ?? 0.2);
@@ -1093,6 +1095,24 @@ export function VisionConfigCard(): React.ReactElement {
       .map((value) => ({ value, label: value }));
     return [...defaults, ...extras];
   }, [categories]);
+  const categorySelect = (field: "categories" | "require_refinement_for", selected: string[]) => {
+    const required = field === "require_refinement_for";
+    return (
+      <Select<SelectOption, true>
+        noOptionsMessage={() => t("core.ui.pipelines.select.no_options")}
+        loadingMessage={() => t("core.ui.pipelines.select.loading")}
+        isMulti
+        styles={pipelinesReactSelectStyles}
+        options={required && categories.length ? categoryOptions.filter((opt) => categories.includes(opt.value)) : categoryOptions}
+        value={selected.map((value) => categoryOptions.find((opt) => opt.value === value) ?? { value, label: value })}
+        placeholder={required ? t("core.ui.pipelines.panels.yolo.optional_refinement") : t("core.ui.pipelines.panels.yolo.categories_placeholder")}
+        onChange={(value: MultiValue<SelectOption>) => onUpdateConfig((prev) => ({
+          ...prev,
+          [field]: value.map((item) => item.value),
+        }))}
+      />
+    );
+  };
   const basicCategoryValues = useMemo(() => {
     const values = [...BASIC_CATEGORY_VALUES, ...categories.filter((value) => !BASIC_CATEGORY_VALUES.includes(value))];
     return values.slice(0, 12);
@@ -2147,6 +2167,37 @@ export function VisionConfigCard(): React.ReactElement {
             />
           </label>
           <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.yolo.min_confidence_hint")}</div>
+          {showAdvanced ? (
+            <>
+              <label className="pipelinesLabel">
+                <span>{t("core.ui.pipelines.config_field.refine_below_confidence")}</span>
+                <PipelinesNumberInput
+                  className="pipelinesInput"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={refineBelow}
+                  aria-describedby={`${stepUid}-refine-confidence-help`}
+                  onChange={(value) => onUpdateConfig((previous) => ({
+                    ...previous,
+                    refine_below_confidence: Math.max(0, Math.min(1, value)),
+                  }))}
+                />
+              </label>
+              <div id={`${stepUid}-refine-confidence-help`} className="pipelinesStepHint">
+                {t("core.ui.pipelines.panels.yolo.refine_below_confidence_hint")}
+              </div>
+              {refineBelow > confidence ? (
+                <>
+                  <label className="pipelinesLabel">
+                    <span>{t("core.ui.pipelines.config_field.require_refinement_for")}</span>
+                    {categorySelect("require_refinement_for", Array.isArray(config.require_refinement_for) ? config.require_refinement_for : [])}
+                  </label>
+                  <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.yolo.require_refinement_hint")}</div>
+                </>
+              ) : null}
+            </>
+          ) : null}
         </>
       ) : null}
 
@@ -2155,21 +2206,7 @@ export function VisionConfigCard(): React.ReactElement {
           <label className="pipelinesLabel">
             <span>{t("core.ui.pipelines.panels.yolo.categories")}</span>
             {showAdvanced ? (
-              <Select<SelectOption, true>
-                noOptionsMessage={() => t("core.ui.pipelines.select.no_options")}
-                loadingMessage={() => t("core.ui.pipelines.select.loading")}
-                isMulti
-                styles={pipelinesReactSelectStyles}
-                options={categoryOptions}
-                value={categories.map((value) => categoryOptions.find((opt) => opt.value === value) ?? { value, label: value })}
-                placeholder={t("core.ui.pipelines.panels.yolo.categories_placeholder")}
-                onChange={(value: MultiValue<SelectOption>) => {
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    categories: value.map((item) => item.value),
-                  }));
-                }}
-              />
+              categorySelect("categories", categories)
             ) : (
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                 <button

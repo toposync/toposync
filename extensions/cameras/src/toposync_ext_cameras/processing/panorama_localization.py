@@ -15,6 +15,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +27,10 @@ from .panorama_correspondences import (
     stationary_overlay_points, track_image_points, match_frame_correspondences,
     DISTRIBUTED_CONNECTION_MINIMUM_INLIERS,
 )
-from .panorama_reconstruction import _local_rays, _project, align_unit_rays
+from .panorama_reconstruction import _local_rays, _project, align_unit_rays, estimate_extension_rotation
 
 ANALYSIS_WIDTH = 960
+RECOVERY_WIDTH = 1280
 MAXIMUM_REFERENCES = 256
 MAXIMUM_CANDIDATES = 8
 MINIMUM_MATCHES = 60
@@ -209,8 +211,12 @@ def fit_frame_rotation(
     if not np.isfinite(percentile) or percentile > MAXIMUM_ERROR_PIXELS:
         return None
     record["stage"] = "accepted"
+    # Count rejected training matches too. A ray behind the lens is at least
+    # one image diagonal away and must not produce an infinite score.
+    training_errors = np.minimum(residual[training], np.hypot(width, height) * factor)
     return {
         "rotation_matrix": fitted.tolist(),
+        "training_p95_pixels": float(np.percentile(training_errors, 95)),
         "inliers": best_count,
         "inlier_fraction": best_count / len(training),
         "validation_matches": int(holdout.sum()),
@@ -220,7 +226,44 @@ def fit_frame_rotation(
     }
 
 
+def _photograph_digest(photograph: dict) -> str:
+    with Path(photograph["path"]).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if photograph.get("sha256") and photograph["sha256"] != digest:
+        raise ValueError("Reference photograph changed")
+    return digest
+
+
 class PanoramaLocalizer:
+    def with_supplemental_photograph(self, photograph: dict) -> PanoramaLocalizer:
+        """Build an offline candidate without extending coverage or inheriting motor validation."""
+        identifier = photograph["id"]
+        if not identifier or any(ref["id"] == identifier for ref in self.references):
+            raise ValueError("Invalid supplemental photograph identifier")
+        # The comparison must still search every original in the same pass.
+        if len(self.references) >= MAXIMUM_CANDIDATES:
+            raise ValueError("Supplement would displace an original search candidate")
+        references = [{key: ref[key] for key in ("id", "path", "sha256", "rotation_matrix", "pose")}
+                      for ref in self.references]
+        digest = _photograph_digest(photograph)
+        photo = dict(photograph, sha256=digest)
+        registration = estimate_extension_rotation(self.lens, references, photo)
+        model = {
+            "lens": deepcopy(self.lens), "status": "experimental_offline", "positioning_status": "not_validated",
+            "source_model_digest": self.model_digest,
+            "captures": [*deepcopy(self.model["captures"]), dict(id=identifier, sha256=digest, **registration)],
+            "supplemental_references": [*self.model.get("supplemental_references", []), identifier],
+        }
+        candidate = PanoramaLocalizer(model, [*references, photo], model_directory=self.model_directory,
+                                      allow_model_download=False)
+        for name in ("coverage_mask", "reference_mask"):
+            mask = getattr(self, name, None)
+            if mask is not None:
+                preserved = mask.copy()
+                preserved.flags.writeable = False
+                setattr(candidate, name, preserved)
+        return candidate
+
     def with_reference_mask(self, mask):
         """Keep region-specific matches and anchors isolated from navigation."""
         from copy import copy
@@ -235,6 +278,7 @@ class PanoramaLocalizer:
         prepared.results = OrderedDict()
         prepared._anchors = OrderedDict()
         prepared._contextual_matcher = None
+        prepared._recovery_matcher = None
         prepared._matching_retry_after = 0.0
         prepared.last_reference = None
         return prepared
@@ -256,16 +300,12 @@ class PanoramaLocalizer:
                 or image.shape[:2] != (self.lens["height"], self.lens["width"])):
             return {"verified": False, "code": "dimensions_changed"}
         with self._lock:
-            from .panorama_features import MODELS
-
             height, width = _gray(image).shape
-            matching = self._contextual_matcher
             # Recovery must not wait for network acquisition of optional weights.
-            if (matching is None or (matching.width, matching.height) != (width, height)) and (
-                    self.model_directory is None
-                    or not all((self.model_directory / name).is_file() for name in MODELS)):
+            try:
+                matching = self._contextual_matching(width, height, allow_model_download=False)
+            except (FileNotFoundError, ImportError):
                 return {"verified": False, "code": "contextual_matching_unavailable"}
-            matching = self._contextual_matching(width, height)
             first, second = matching.features(reference), matching.features(image)
             source, target = matching.correspondences(first, second)
             valid = ~stationary_overlay_points(source, target)
@@ -285,17 +325,28 @@ class PanoramaLocalizer:
                     "rotation_validation_p95_pixels": fitted["validation_p95_pixels"],
                     "rotation_validation_matches": fitted["validation_matches"]}
 
-    def _contextual_matching(self, width: int, height: int):
+    def _contextual_matching(self, width: int, height: int, *, allow_model_download: bool = True,
+                             detailed: bool = False):
         from .panorama_features import ContextualMatcher
 
-        matching = self._contextual_matcher
+        matching = self._recovery_matcher if detailed else self._contextual_matcher
         if matching is None or (matching.width, matching.height) != (width, height):
-            matching = ContextualMatcher(self.model_directory, width, height)
-            self._contextual_matcher = matching
-            for reference in self.references:
-                reference.pop("contextual_features", None)
-                reference.pop("contextual_normalized_features", None)
-            self._anchors.clear()
+            if self.model_directory is None:
+                raise FileNotFoundError("Contextual matching directory unavailable")
+            matching = ContextualMatcher(
+                self.model_directory, width, height,
+                allow_model_download=allow_model_download and self.allow_model_download,
+            )
+            if detailed:
+                self._recovery_matcher = matching
+                for reference in self.references:
+                    reference.pop("contextual_detailed_features", None)
+            else:
+                self._contextual_matcher = matching
+                for reference in self.references:
+                    reference.pop("contextual_features", None)
+                    reference.pop("contextual_normalized_features", None)
+                self._anchors.clear()
         return matching
 
     def calibrated_transition(self, previous: np.ndarray, current: np.ndarray) -> dict | None:
@@ -347,7 +398,7 @@ class PanoramaLocalizer:
     """Bounded per-artifact descriptors and per-frame results, serialized by caller."""
 
     def __init__(self, model: dict[str, Any], photographs: list[dict[str, Any]], *,
-                 model_directory: Path | None = None):
+                 model_directory: Path | None = None, allow_model_download: bool = True):
         self._lock = threading.RLock()
         self.model = model
         self.model_digest = hashlib.sha256(json.dumps(model, sort_keys=True).encode()).hexdigest()
@@ -357,7 +408,9 @@ class PanoramaLocalizer:
         self.last_reference: str | None = None
         self.results: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], dict[str, Any]]] = OrderedDict()
         self.model_directory = model_directory
+        self.allow_model_download = allow_model_download
         self._contextual_matcher = None
+        self._recovery_matcher = None
         self._matching_retry_after = 0.0
         self._anchors: OrderedDict[tuple, dict] = OrderedDict()
         indexed = {photo["id"]: photo for photo in photographs}
@@ -367,9 +420,8 @@ class PanoramaLocalizer:
         for capture in captures:
             photo = indexed[capture["id"]]
             path = Path(photo["path"])
-            with path.open("rb") as stream:
-                photo_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if photo.get("sha256") and photo_digest != photo["sha256"]:
+            photo_digest = _photograph_digest(photo)
+            if capture.get("sha256") and photo_digest != capture["sha256"]:
                 raise ValueError("Reference photograph changed")
             image = cv2.imread(str(path))
             if image is None or image.shape[:2] != (self.lens["height"], self.lens["width"]):
@@ -398,19 +450,21 @@ class PanoramaLocalizer:
         choices = self._references_around(ray)
         return choices[0] if choices else None
 
+    def _reference_margin(self, ray: Any, reference: dict) -> float:
+        pixel = ray_to_image_pixel(ray, self.lens, rotation_matrix=reference["rotation_matrix"])
+        if pixel is None:
+            return float("-inf")
+        return min(
+            pixel[0],
+            pixel[1],
+            self.lens["width"] - 1 - pixel[0],
+            self.lens["height"] - 1 - pixel[1],
+        )
+
     def _references_around(self, ray: Any) -> list[dict[str, Any]]:
-        choices = []
-        for reference in self.references:
-            pixel = ray_to_image_pixel(ray, self.lens, rotation_matrix=reference["rotation_matrix"])
-            if pixel is not None:
-                margin = min(
-                    pixel[0],
-                    pixel[1],
-                    self.lens["width"] - 1 - pixel[0],
-                    self.lens["height"] - 1 - pixel[1],
-                )
-                choices.append((margin, reference))
-        return [reference for _, reference in sorted(choices, key=lambda choice: choice[0], reverse=True)]
+        choices = [(self._reference_margin(ray, reference), reference) for reference in self.references]
+        choices.sort(key=lambda choice: choice[0], reverse=True)
+        return [reference for margin, reference in choices if margin >= 0]
 
     def _recognition_neighbors(self, located: dict) -> list[dict]:
         ray = image_pixel_to_ray(self.lens["cx"], self.lens["cy"], self.lens,
@@ -827,7 +881,7 @@ class PanoramaLocalizer:
     def _contextual_locate(self, image: np.ndarray, matrix: np.ndarray, identity: tuple,
                           diagnostics: dict | None, *, references: list[dict] | None = None,
                           normalize: bool = False, retry_photometry: bool = True,
-                          previous_pairs: list | None = None) -> dict:
+                          previous_pairs: list | None = None, detailed: bool = False) -> dict:
         gray = _gray(image)
         height, width = gray.shape
         key = (*identity[:2], matrix.tobytes(), image.shape)
@@ -836,7 +890,14 @@ class PanoramaLocalizer:
         if started < self._matching_retry_after:
             return {"status": "unlocalized", "reason": "panorama_visual_localization_failed"}
         try:
-            matching = self._contextual_matching(width, height)
+            if detailed:
+                feature_key = "contextual_detailed_features"
+                matching = self._contextual_matching(
+                    RECOVERY_WIDTH, round(height * RECOVERY_WIDTH / width), detailed=True,
+                    allow_model_download=False,
+                )
+            else:
+                matching = self._contextual_matching(width, height)
             current = matching.features(image, normalize=normalize)
             if references is None:
                 if normalize:
@@ -856,6 +917,11 @@ class PanoramaLocalizer:
 
             def measure_reference(reference: dict) -> tuple:
                 a, b = matching.correspondences(current, reference[feature_key])
+                if detailed:
+                    # Only descriptor extraction changes resolution. Optical flow and
+                    # overlay rejection both work in the original analysis raster.
+                    scale = np.array([width / matching.width, height / matching.height])
+                    a, b = (a + .5) * scale - .5, (b + .5) * scale - .5
                 overlay = stationary_overlay_points(a * ANALYSIS_WIDTH / width, b * ANALYSIS_WIDTH / width)
                 a, b = a[~overlay], b[~overlay]
                 b = (b + 0.5) * [self.lens["width"] / width, self.lens["height"] / height] - 0.5
@@ -871,6 +937,8 @@ class PanoramaLocalizer:
             method = "local_contextual_correspondences" if references is not None else "contextual_correspondences"
             if normalize:
                 method = "local_contrast_" + method
+            if detailed:
+                method = "detailed_" + method
             result = self._fit_contextual(pairs, image, matrix, diagnostics, method)
             if previous_pairs is not None and result.get("reason") in {
                 "panorama_visual_support_insufficient", "panorama_visual_localization_failed"
@@ -927,6 +995,15 @@ class PanoramaLocalizer:
             return self._contextual_locate(image, matrix, identity, diagnostics,
                                            references=references, normalize=not normalize,
                                            retry_photometry=False, previous_pairs=pairs)
+        elif (not detailed and references is None and previous_pairs is not None
+              and min(self.lens["width"], image.shape[1]) >= RECOVERY_WIDTH
+              and result.get("reason") in {
+                  "panorama_visual_support_insufficient", "panorama_visual_localization_failed"
+              }):
+            # One independent global recovery after both photometries failed.
+            # Do not merge scales, override ambiguity or reuse a previous pose.
+            return self._contextual_locate(image, matrix, identity, diagnostics, normalize=True,
+                                           retry_photometry=False, detailed=True)
         return result
 
     def _fit_contextual(self, pairs: list, image: np.ndarray, matrix: np.ndarray,
@@ -955,13 +1032,46 @@ class PanoramaLocalizer:
     def _select_orientation(self, accepted: list[dict]) -> dict:
         if not accepted:
             return {"status": "unlocalized", "reason": "panorama_visual_localization_failed"}
+        # A supplemental view can only fill a gap left by all originals.
         accepted.sort(key=lambda item: item["inliers"], reverse=True)
-        best = accepted[0]
-        first = np.asarray(best["rotation_matrix"])
-        for alternative in accepted[1:]:
-            difference = first.T @ np.asarray(alternative["rotation_matrix"])
+        supplements = getattr(self, "model", {}).get("supplemental_references", ())
+        primary = [item for item in accepted if item["reference_id"] not in supplements]
+        if primary:
+            best = primary[0]
+            comparisons = ((best, alternative) for alternative in accepted if alternative is not best)
+        else:
+            # A twilight image can still match at noon but leave little local
+            # support. Prefer stronger training support only with full consensus.
+            earliest = min(accepted, key=lambda item: supplements.index(item["reference_id"]))
+            winner = accepted[0]
+            best = (winner if winner["inliers"] > earliest["inliers"]
+                    and winner["training_p95_pixels"] <= MAXIMUM_ERROR_PIXELS else earliest)
+            comparisons = combinations(accepted, 2)
+        consensus = True
+        for anchor, alternative in comparisons:
+            difference = np.asarray(anchor["rotation_matrix"]).T @ np.asarray(alternative["rotation_matrix"])
             angle = np.arccos(np.clip((np.trace(difference) - 1) / 2, -1, 1))
-            if angle > np.radians(1.0) and alternative["inliers"] >= best["inliers"] * 0.8:
-                return {"status": "unlocalized", "reason": "panorama_visual_localization_ambiguous"}
+            if angle > np.radians(1.0):
+                consensus = False
+                if len(primary) != len(accepted) or alternative["inliers"] >= best["inliers"] * 0.8:
+                    return {"status": "unlocalized", "reason": "panorama_visual_localization_ambiguous"}
+        # An unscorable vote winner has no comparable margin. Assigning it
+        # negative infinity would promote any alternative by default.
+        if consensus and len(primary) > 1 and best["training_p95_pixels"] <= MAXIMUM_ERROR_PIXELS:
+            # A textured edge can win on matches while supporting only one side
+            # of the view. Keep the fit and its independent support together.
+            center = _rotation_basis(best["rotation_matrix"])[:, 2]
+            references = {reference["id"]: reference for reference in self.references}
+
+            def supported_margin(fit: dict) -> float:
+                # Compare margins in units of training error, with a one-pixel
+                # floor. Held-out errors remain independent of this ranking.
+                if fit["training_p95_pixels"] > MAXIMUM_ERROR_PIXELS:
+                    # A noisy tail cannot justify replacing the vote winner.
+                    return float("-inf")
+                margin = self._reference_margin(center, references[fit["reference_id"]])
+                return margin / max(1.0, fit["training_p95_pixels"])
+
+            best = max(primary, key=supported_margin)
         self.last_reference = best["reference_id"]
         return {"status": "localized", "lens": self.lens, **best}

@@ -44,7 +44,7 @@ class PtzAttentionExtension(BaseExtension):
         self._store = store
         try:
             register_extension_shutdown_callback(app, self.shutdown)
-            controller = PtzAttentionController(store=store, services=services)
+            controller = PtzAttentionController(store=store, services=services, config_store=config_store)
             self._controller = controller
             await controller.start()
 
@@ -62,6 +62,7 @@ class PtzAttentionExtension(BaseExtension):
                 return {"ok": True, "event_key": intent.key}
 
             services.register("ptz_attention.intent.submit", _submit_intent)
+            services.register("ptz_attention.optical_recovery_confirmed", controller.optical_recovery_confirmed)
             services.register(
                 "ptz_attention.status.snapshot",
                 lambda: {

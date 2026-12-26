@@ -361,6 +361,15 @@ def iter_camera_sources(
     return out
 
 
+def camera_zoom_sources(device: Any, *, source_id: str) -> list[dict[str, Any]]:
+    """Secondary video streams offered for comparison with this source."""
+    return [
+        source
+        for source in iter_camera_sources(device, kind="video", enabled_only=True)
+        if source.get("role") == "zoom" and source["id"] != source_id
+    ]
+
+
 def get_default_camera_source(
     device: Any, *, kind: str = "video", enabled_only: bool = False
 ) -> dict[str, Any] | None:

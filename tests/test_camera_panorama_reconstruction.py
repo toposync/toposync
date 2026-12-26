@@ -10,6 +10,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from toposync_ext_cameras.processing import panorama_reconstruction as reconstruction
+from toposync_ext_cameras.processing.panorama_localization import PanoramaLocalizer
 from toposync_ext_cameras.processing.panorama_mapping import (
     image_pixel_to_ray,
     ray_to_image_pixel,
@@ -403,3 +404,134 @@ def test_rotation_reflection_is_not_silently_repaired() -> None:
     rotation = Rotation.from_rotvec([0, 0, math.pi / 2]).as_matrix()
     assert np.linalg.det(rotation) == pytest.approx(1)
     assert np.linalg.det(reconstruction._rotation_basis(rotation)) == pytest.approx(-1)
+
+
+def _fixed_photos(tmp_path):
+    photos, focal = _photographs(tmp_path)
+    lens = dict(width=400, height=300, fx=focal, fy=focal, cx=199.5, cy=149.5,
+                distortion=[0., 0., 0., 0., 0.])
+    fixed = [dict(photo, rotation_matrix=Rotation.from_euler("xyz", angles).as_matrix().tolist())
+             for photo, angles in zip(photos[:2], [(0, 0, 0), (0, .22, .03)], strict=True)]
+    return lens, fixed, photos[2]
+
+
+def test_extension_registers_one_photo_without_realigning_the_map(tmp_path):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    before = json.dumps((lens, fixed, photo))
+    result = reconstruction.estimate_extension_rotation(lens, fixed, photo)
+    expected = Rotation.from_euler("xyz", (0, -.22, -.04)).as_matrix()
+    assert np.allclose(result["rotation_matrix"], expected, atol=.003)
+    assert result["validation_matches"] >= 20
+    assert result["validation_p95_pixels"] < 1
+    assert json.dumps((lens, fixed, photo)) == before
+
+
+def test_extension_rejects_single_reference_and_duplicate_photos(tmp_path):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    for references in (fixed[:1], [fixed[0], dict(fixed[0], id="copy")]):
+        with pytest.raises(reconstruction.ReconstructionError, match="distinct"):
+            reconstruction.estimate_extension_rotation(lens, references, photo)
+
+
+def test_supplementary_picture_keeps_the_source_and_coverage_independent(tmp_path):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    model = {"lens": lens, "captures": [dict(id=f["id"], rotation_matrix=f["rotation_matrix"]) for f in fixed]}
+    source = PanoramaLocalizer(model, fixed)
+    source.coverage_mask = np.ones((20, 40), dtype=np.uint8)
+    source.coverage_mask[:, :5] = 0
+    source.last_reference = fixed[0]["id"]
+    candidate = source.with_supplemental_photograph(photo)
+    assert candidate.model_digest != source.model_digest
+    assert candidate.model["positioning_status"] == "not_validated"
+    assert candidate.model["captures"][:-1] == model["captures"]
+    assert candidate.model["captures"][-1]["validation_matches"] >= 20
+    assert candidate.lens == source.lens
+    assert candidate.last_reference is None and source.last_reference == fixed[0]["id"]
+    assert len(source.references) == 2 and len(candidate.references) == 3
+    assert np.array_equal(candidate.coverage_mask, source.coverage_mask)
+    assert not np.shares_memory(candidate.coverage_mask, source.coverage_mask)
+    assert not candidate.coverage_mask.flags.writeable
+    with pytest.raises(ValueError, match="identifier"):
+        source.with_supplemental_photograph(dict(photo, id=fixed[0]["id"]))
+    with pytest.raises(ValueError, match="photograph changed"):
+        PanoramaLocalizer(candidate.model, [*fixed, dict(photo, path=fixed[0]["path"])])
+
+
+def test_supplementary_picture_needs_agreement_and_only_fills_a_gap(tmp_path):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    model = {"lens": lens, "captures": [dict(id=f["id"], rotation_matrix=f["rotation_matrix"]) for f in fixed]}
+    candidate = PanoramaLocalizer(model, fixed).with_supplemental_photograph(photo)
+    first = dict(reference_id=fixed[0]["id"], inliers=100, rotation_matrix=np.eye(3).tolist(),
+                 training_p95_pixels=4., validation_p95_pixels=3.)
+    extra = dict(first, reference_id=photo["id"], inliers=400, training_p95_pixels=1.)
+    assert candidate._select_orientation([extra, first])["reference_id"] == first["reference_id"]
+    assert candidate._select_orientation([extra])["reference_id"] == extra["reference_id"]
+    previous = candidate.last_reference
+    conflict = dict(extra, rotation_matrix=Rotation.from_rotvec([0, .1, 0]).as_matrix().tolist())
+    assert candidate._select_orientation([first, conflict])["reason"] == "panorama_visual_localization_ambiguous"
+    assert candidate.last_reference == previous
+
+
+def test_supplemental_coverage_counts_distinct_photographs_without_changing_the_map(tmp_path, monkeypatch):
+    monkeypatch.setattr(reconstruction, "OUTPUT_WIDTH", 720)
+    monkeypatch.setattr(reconstruction, "OUTPUT_HEIGHT", 360)
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    model = {"lens": lens, "captures": [dict(id=f["id"], rotation_matrix=f["rotation_matrix"]) for f in fixed]}
+    source = PanoramaLocalizer(model, fixed)
+    source.coverage_mask = np.zeros((360, 720), np.uint8)
+    first = source.with_supplemental_photograph(photo)
+    second = first.with_supplemental_photograph(dict(id="capture-3", path=str(tmp_path / "capture-3.png")))
+    original = json.dumps(second.model)
+    single = reconstruction.supplemental_coverage_counts(first.model, first.references)
+    counts = reconstruction.supplemental_coverage_counts(second.model, second.references)
+    assert single.shape == counts.shape == source.coverage_mask.shape
+    assert single.max() == 1 and set(np.unique(counts)) == {0, 1, 2}
+    assert not np.any((counts == 2) & (single == 0))
+    assert not counts.flags.writeable
+    assert not source.coverage_mask.any() and not second.coverage_mask.any()
+    assert original == json.dumps(second.model)
+    with pytest.raises(reconstruction.ReconstructionCancelled):
+        reconstruction.supplemental_coverage_counts(second.model, second.references, cancelled=lambda: True)
+    with pytest.raises(reconstruction.ReconstructionError, match="order"):
+        reconstruction.supplemental_coverage_counts(second.model, second.references[::-1])
+    changed = [*second.references[:-1], dict(second.references[-1], path=str(tmp_path / "capture-4.png"))]
+    with pytest.raises(reconstruction.ReconstructionError, match="changed"):
+        reconstruction.supplemental_coverage_counts(second.model, changed)
+
+
+def test_extension_never_fits_or_drops_failed_validation_points(tmp_path, monkeypatch):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    split = reconstruction._split_tracks
+
+    def corrupt(edges):
+        first, second, a, b, holdout = split(edges)
+        b[holdout, 0] += 15
+        return first, second, a, b, holdout
+
+    monkeypatch.setattr(reconstruction, "_split_tracks", corrupt)
+    with pytest.raises(reconstruction.ReconstructionError) as error:
+        reconstruction.estimate_extension_rotation(lens, fixed, photo)
+    assert error.value.code == "independent_alignment_error"
+
+
+def test_extension_rejects_repeated_rays_across_references(tmp_path, monkeypatch):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    split = reconstruction._split_tracks
+
+    def repeat(edges):
+        first, second, a, b, holdout = split(edges)
+        b[holdout] = b[holdout][0]
+        return first, second, a, b, holdout
+
+    monkeypatch.setattr(reconstruction, "_split_tracks", repeat)
+    with pytest.raises(reconstruction.ReconstructionError) as error:
+        reconstruction.estimate_extension_rotation(lens, fixed, photo)
+    assert error.value.code == "insufficient_validation"
+
+
+def test_extension_checks_original_identity_and_optics(tmp_path):
+    lens, fixed, photo = _fixed_photos(tmp_path)
+    with pytest.raises(reconstruction.ReconstructionError, match="changed"):
+        reconstruction.estimate_extension_rotation(lens, fixed, dict(photo, sha256="0" * 64))
+    with pytest.raises(reconstruction.ReconstructionError, match="dimensions"):
+        reconstruction.estimate_extension_rotation(dict(lens, width=401), fixed, photo)

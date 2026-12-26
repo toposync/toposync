@@ -1174,6 +1174,8 @@ def test_ptz_controller_pins_transport_until_old_lease_is_stopped_and_released(
         )
         assert mismatched_snapshot["transport_binding_current"] is False
         assert mismatched_snapshot["transport_binding_reason"] == "configuration_changed"
+        assert mismatched_snapshot["physical_status_validity"] == "transport_invalidated"
+        assert mismatched_snapshot["last_physical_read"] is None
         assert mismatched_snapshot["geometry_safe"] is False
         assert mismatched_snapshot["automation_ready"] is False
         assert transport.status_calls == 0
@@ -1334,6 +1336,9 @@ def test_ptz_controller_motion_gate_is_cached_settled_and_not_cleared_by_release
         moving = await controller.snapshot(camera_id="wide")
         assert moving["motion_epoch"] == 1
         assert moving["geometry_safe"] is False
+        assert moving["physical_status_validity"] == "motion_invalidated"
+        assert moving["last_physical_read"] == stable["last_physical_read"]
+        assert moving["last_physical_read"]["motion_epoch"] == 0
         assert moving["last_command"] == {
             "command_id": "goto-door",
             "kind": "goto_preset",
@@ -1624,6 +1629,7 @@ def test_ptz_controller_discards_physical_status_read_from_an_old_motion_epoch(
         assert snapshot["motion_epoch"] == 1
         assert snapshot["move_status"] == "UNKNOWN"
         assert snapshot["pose"] is None
+        assert snapshot["last_physical_read"] is None
         assert snapshot["geometry_safe"] is False
 
     asyncio.run(scenario())
@@ -1650,8 +1656,199 @@ def test_ptz_controller_physical_status_expires_after_maximum_age(tmp_path: Path
         assert stale["move_status"] == "UNKNOWN"
         assert stale["motion_state"] == "unknown"
         assert stale["idle_observations"] == 0
+        assert stale["physical_status_validity"] == "expired"
+        assert stale["last_physical_read"] == stable["last_physical_read"]
+        assert stale["last_physical_read"]["move_status"] == "IDLE"
         assert stale["geometry_safe"] is False
         assert transport.status_calls == 2
+
+    asyncio.run(scenario())
+
+
+class _DelayedStatusTransport(_Transport):
+    def __init__(self, clock: _Clock) -> None:
+        super().__init__()
+        self.clock = clock
+        self.delay_s = 0.0
+
+    async def status(self, **kwargs: Any) -> dict[str, Any]:
+        sample = await super().status(**kwargs)
+        self.clock.now += self.delay_s
+        return sample
+
+
+def test_ptz_status_expires_from_read_start_but_settles_and_throttles_from_completion(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = _Clock()
+        transport = _DelayedStatusTransport(clock)
+        controller, _, _ = _controller(tmp_path, transport=transport, monotonic_clock=clock)
+        transport.delay_s = 0.5
+        await controller.snapshot(camera_id="wide", refresh_physical=True)
+        clock.now += 0.125
+        await controller.snapshot(camera_id="wide", refresh_physical=True)
+        assert transport.status_calls == 1
+
+        clock.now += 0.125
+        second_started = clock.now
+        second = await controller.snapshot(camera_id="wide", refresh_physical=True)
+        assert second["idle_observations"] == 2
+        assert second["geometry_safe"] is False
+        clock.now = second_started + 1.5
+        assert (await controller.snapshot(camera_id="wide"))["geometry_safe"] is True
+        clock.now += 0.001
+        expired = await controller.snapshot(camera_id="wide")
+        assert expired["move_status"] == "UNKNOWN"
+        assert expired["geometry_safe"] is False
+        assert expired["idle_observations"] == 0
+        assert transport.status_calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_ptz_status_restarts_settling_when_previous_sample_expires_during_refresh(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = _Clock()
+        transport = _DelayedStatusTransport(clock)
+        controller, _, _ = _controller(tmp_path, transport=transport, monotonic_clock=clock)
+        await controller.snapshot(camera_id="wide", refresh_physical=True)
+        clock.now += 0.75
+        transport.delay_s = 0.5
+        assert (await controller.snapshot(camera_id="wide", refresh_physical=True))["geometry_safe"]
+        clock.now += 0.875
+        transport.delay_s = 0.25
+        result = await controller.snapshot(camera_id="wide", refresh_physical=True)
+        assert result["move_status"] == "IDLE"
+        assert result["idle_observations"] == 1
+        assert result["geometry_safe"] is False
+
+    asyncio.run(scenario())
+
+
+def test_ptz_status_rejects_idle_returned_past_timeout_before_cancellation_runs(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = _Clock()
+        transport = _DelayedStatusTransport(clock)
+        controller, _, _ = _controller(tmp_path, transport=transport, monotonic_clock=clock)
+        await controller.snapshot(camera_id="wide", refresh_physical=True)
+        clock.now += 0.5
+        transport.delay_s = 0.76
+        result = await controller.snapshot(camera_id="wide", refresh_physical=True)
+        assert result["move_status"] == "UNKNOWN"
+        assert result["idle_observations"] == 0
+        assert result["geometry_safe"] is False
+        assert result["motion_epoch"] == 0
+        assert result["last_physical_read"]["outcome"] == "timeout"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("response", "outcome"),
+    [
+        (RuntimeError("private-provider-details"), "provider_failure"),
+        (TimeoutError("private-timeout-details"), "timeout"),
+        (["private-malformed-reply"], "invalid_response"),
+        ({}, "invalid_response"),
+        ({"move_status": "IDLE", "error": "private-error"}, "reported_error"),
+        ({"move_status": "UNKNOWN"}, "unknown_movement"),
+        ({"move_status": "private-unrecognized-value"}, "unknown_movement"),
+        ({"move_status": "NOT_IDLE"}, "unknown_movement"),
+        ({"move_status": "IDLE UNKNOWN"}, "unknown_movement"),
+    ],
+)
+def test_ptz_status_diagnostic_sanitizes_unknown_and_survives_cached_reads(
+    tmp_path: Path, response: Any, outcome: str,
+) -> None:
+    async def scenario() -> None:
+        controller, _, _ = _controller(tmp_path)
+        calls = 0
+
+        async def status(**kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        controller._get_status = status
+        initial = await controller.snapshot(camera_id="wide")
+        assert initial["physical_status_validity"] == "unobserved"
+        assert initial["last_physical_read"] is None
+        snapshot = await controller.snapshot(camera_id="wide", refresh_physical=True)
+        assert snapshot["physical_status_validity"] == "unavailable"
+        assert snapshot["geometry_safe"] is False
+        last = snapshot["last_physical_read"]
+        assert last["move_status"] == "UNKNOWN"
+        assert last["outcome"] == outcome
+        assert "private-" not in json.dumps(last)
+        last["outcome"] = "corrupted"
+        cached = await controller.snapshot(camera_id="wide", refresh_physical=True)
+        assert cached["last_physical_read"]["outcome"] == outcome
+        assert calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_ptz_status_diagnostic_measures_queue_separately_from_read(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = _Clock()
+        transport = _DelayedStatusTransport(clock)
+        transport.delay_s = 0.25
+        transport.move_status = "MOVING"
+        controller, _, _ = _controller(tmp_path, transport=transport, clock=clock)
+        initial = await controller.snapshot(camera_id="wide")
+        device = controller._devices[initial["ptz_device_id"]]
+        async with device.status_refresh_lock:
+            pending = asyncio.create_task(controller.snapshot(camera_id="wide", refresh_physical=True))
+            await asyncio.sleep(0)
+            clock.now += 1.0
+        snapshot = await pending
+        assert transport.status_calls == 1
+        assert snapshot["physical_status_validity"] == "current"
+        assert snapshot["geometry_safe"] is False
+        assert snapshot["last_physical_read"] == {
+            "outcome": "observed",
+            "move_status": "MOVING",
+            "motion_epoch": 0,
+            "published_at": clock.now,
+            "queue_wait_seconds": 1.0,
+            "provider_elapsed_seconds": 0.25,
+            "read_elapsed_seconds": 0.25,
+        }
+
+    asyncio.run(scenario())
+
+
+def test_ptz_status_diagnostic_includes_publication_wait_in_deadline(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        controller, _, clock = _controller(tmp_path)
+        provider_done = asyncio.Event()
+
+        async def status(**kwargs: Any) -> dict[str, Any]:
+            clock.now += 0.125
+            await controller._lock.acquire()
+            provider_done.set()
+            return {"move_status": "IDLE"}
+
+        controller._get_status = status
+        pending = asyncio.create_task(controller.snapshot(camera_id="wide", refresh_physical=True))
+        await asyncio.wait_for(provider_done.wait(), timeout=1)
+        await asyncio.sleep(0)
+        clock.now += 0.75
+        controller._lock.release()
+        result = await pending
+        last = result["last_physical_read"]
+        assert last["outcome"] == "timeout"
+        assert last["provider_elapsed_seconds"] == 0.125
+        assert last["read_elapsed_seconds"] == 0.875
+        assert result["physical_status_validity"] == "unavailable"
+        assert result["geometry_safe"] is False
 
     asyncio.run(scenario())
 
@@ -1939,10 +2136,40 @@ def test_ptz_controller_same_owner_stop_recovers_transient_watchdog_fault(
     asyncio.run(scenario())
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("delay", ["journal", "scheduling"])
+async def test_pulse_deadline_includes_receipt_persistence_and_scheduling(tmp_path, monkeypatch, delay):
+    clock = _Clock()
+    controller, transport, _ = _controller(tmp_path, clock=clock)
+    lease = await controller.acquire(camera_id="wide", owner_kind="manual", owner_id="manual:user", ttl_s=30)
+    finish = controller._complete_command_intent_locked
+
+    def persist(*args, **kwargs):
+        finish(*args, **kwargs)
+        if delay == "journal":
+            clock.now += .2
+
+    monkeypatch.setattr(controller, "_complete_command_intent_locked", persist)
+    try:
+        await controller.submit(
+            lease_id=lease["lease_id"], fence=lease["fence"], command_id="short-pulse",
+            command={"kind": "continuous_move", "pan": .1, "timeout_s": .1},
+        )
+        if delay == "scheduling":
+            clock.now += .2
+        for _ in range(12):
+            await asyncio.sleep(0)
+        assert [call["command"]["kind"] for call in transport.calls] == ["continuous_move", "stop"]
+        assert transport.max_active == 1
+    finally:
+        await controller.shutdown()
+
+
 @pytest.mark.parametrize("transport_elapsed", [None, 0.1, 0.4, float("nan"), -1, 10])
 def test_ptz_controller_slow_move_response_does_not_restart_pulse_budget(tmp_path: Path, transport_elapsed) -> None:
     async def scenario() -> None:
         clock = _Clock()
+        clock.now = 0.0  # Keep the 0.4 s boundary exact when subtracting the start time.
 
         class SlowResponse(_Transport):
             async def execute(self, **kwargs: Any) -> dict[str, Any]:
@@ -1952,10 +2179,15 @@ def test_ptz_controller_slow_move_response_does_not_restart_pulse_budget(tmp_pat
                     clock.now += 0.4
                     if transport_elapsed is not None:
                         value["transport_elapsed_seconds"] = transport_elapsed
+                if kwargs["command"]["kind"] == "stop":
+                    value.update(stop_lock_seconds=.05, stop_transport_seconds=.13, stop_resolution_seconds=-1,
+                                 private_detail="never log")
                 return value
 
         transport = SlowResponse()
         controller, _, _ = _controller(tmp_path, transport=transport, clock=clock)
+        records = []
+        controller.motion_log.record = lambda event, **fields: records.append((event, fields))
         lease = await controller.acquire(
             camera_id="wide", owner_kind="manual", owner_id="manual:user", ttl_s=30,
         )
@@ -1970,6 +2202,15 @@ def test_ptz_controller_slow_move_response_does_not_restart_pulse_budget(tmp_pat
                 await asyncio.sleep(0)
             expected = ["continuous_move"] if transport_elapsed == 0.1 else ["continuous_move", "stop"]
             assert [call["command"]["kind"] for call in transport.calls] == expected
+            results = [fields for event, fields in records if event == "command_result"]
+            pulse = results[0]
+            assert pulse["pulse_remaining_seconds"] == receipt["pulse_remaining_seconds"]
+            assert pulse["pulse_elapsed_seconds"] == pytest.approx(0.1 if transport_elapsed == 0.1 else 0.4)
+            assert pulse["pulse_elapsed_source"] == ("transport" if transport_elapsed in (0.1, 0.4) else "command")
+            if len(expected) == 2:
+                stop_event = results[1]
+                assert stop_event["stop_lock_seconds"] == .05 and stop_event["stop_transport_seconds"] == .13
+                assert "stop_resolution_seconds" not in stop_event and "private_detail" not in stop_event
             assert receipt["command_elapsed_seconds"] == pytest.approx(0.4)
             assert receipt["command_finished_monotonic"] - receipt["command_started_monotonic"] == pytest.approx(0.4)
             if len(expected) == 2:
@@ -1978,6 +2219,8 @@ def test_ptz_controller_slow_move_response_does_not_restart_pulse_budget(tmp_pat
                 assert stop["reason"] == "continuous_move_timeout"
                 assert stop["accepted"] is True
                 assert stop["finished_monotonic"] >= stop["started_monotonic"]
+                assert stop["stop_lock_seconds"] == .05 and stop["stop_transport_seconds"] == .13
+                assert "stop_resolution_seconds" not in stop and "private_detail" not in stop
             assert receipt["pulse_remaining_seconds"] == pytest.approx(0.15 if transport_elapsed == 0.1 else 0)
             assert transport.max_active == 1
         finally:
@@ -2410,3 +2653,32 @@ async def test_resume_request_remains_pending_until_stop_then_resumes_without_ne
     result = await controller.automation_suspension(camera_id='wide')
     assert result['mode'] == 'active'
     await controller.shutdown()
+
+
+def test_ptz_status_does_not_queue_a_read_ahead_of_pulse_stop(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        controller, transport, _ = _controller(tmp_path)
+        lease = await controller.acquire(
+            camera_id="wide", owner_kind="manual", owner_id="manual:user", ttl_s=30,
+        )
+        try:
+            async def send(kind, **args):
+                return await controller.submit(
+                    lease_id=lease["lease_id"], fence=lease["fence"], command_id=kind,
+                    command={"kind": kind, **args},
+                )
+
+            async def refresh():
+                return await controller.snapshot(camera_id="wide", refresh_physical=True, include_readiness=False)
+
+            before = transport.status_calls
+            await send("continuous_move", pan=.1, timeout_s=1.)
+            assert not (await refresh())["geometry_safe"]
+            assert transport.status_calls == before
+            await send("stop", pan_tilt=True, zoom=True)
+            assert not (await refresh())["geometry_safe"]
+            assert transport.status_calls == before + 1
+        finally:
+            await controller.shutdown()
+
+    asyncio.run(scenario())

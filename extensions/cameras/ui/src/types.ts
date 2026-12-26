@@ -663,7 +663,7 @@ export type CameraPanoramaJob = {
   solution: import("./elements/panoramaProjection").PanoramaProjectionSolution | null;
   physical_blockers?: string[];
   permissions?: { map_validated: boolean; can_activate: boolean; can_verify_aim: boolean; aim_enabled: boolean };
-  navigation?: { phase: string; physical_state: string; can_return?: boolean; error_code?: string | null };
+  navigation?: { phase: string; physical_state: string; can_return?: boolean; verify_only?: boolean; error_code?: string | null };
   source_panorama?: CameraPanoramaSourceArtifact | null;
   checks: CameraPanoramaCheck[];
   active: boolean;
@@ -697,6 +697,64 @@ export type CameraPanoramaContext = {
   blockers: string[];
 };
 
+export type AttentionRoutePoint = { id: string; revision: number };
+
+export type AttentionRouteDraft = {
+  home: AttentionRoutePoint;
+  sector: AttentionRoutePoint;
+  region: Array<{ x: number; z: number }>;
+  zoom_source_id?: string;
+};
+
+export type AttentionRouteZoomReference = { revision: number; trial_id: string };
+
+export type AttentionRouteStage = {
+  stage: "home" | "arrival" | "return";
+  elapsed_seconds: number;
+  commands: number;
+  center_error_pixels: number;
+  image_url: string;
+  sector_bounds?: { x: number; y: number; width: number; height: number };
+  zoom?: {
+    source_id: string;
+    status: "captured" | "failed";
+    reason?: string;
+    image_url?: string;
+    elapsed_seconds?: number;
+    person_visible?: boolean | null;
+    candidate_confirmed?: boolean;
+    candidate_image_url?: string;
+    candidate_seconds?: number;
+    usable_seconds?: number;
+  };
+};
+
+export type AttentionRoute = AttentionRouteDraft & {
+  id: string;
+  revision: number;
+  zoom_reference?: AttentionRouteZoomReference;
+  zoom_gain_confirmed?: boolean;
+  status: "running" | "failed" | "passed" | "approved" | "interrupted" | "stale";
+  consecutive_passes: number;
+  required_passes: number;
+  trials: Array<{
+    id: string;
+    status: "running" | "passed" | "failed" | "interrupted";
+    reason: string;
+    outbound_seconds?: number;
+    mechanical_passed?: boolean;
+    stages: AttentionRouteStage[];
+  }>;
+};
+
+export type AttentionRouteCatalog = {
+  points: Array<AttentionRoutePoint & { name: string }>;
+  zoom_sources?: Array<{ id: string; name: string }>;
+  routes: AttentionRoute[];
+  running: boolean;
+  recovery_required: boolean;
+};
+
 /** A non-destructive selection in the canonical, periodic panorama image. */
 export type CameraSourcePanoramaCrop = {
   u_start: number;
@@ -712,6 +770,7 @@ export type CameraSourcePanoramaOutcomes = {
 };
 
 export type CameraSourcePanoramaArtifact = {
+  geometry_digest?: string;
   outcomes?: CameraSourcePanoramaOutcomes;
   capture_goal?: "initial_region" | "reachable_domain";
   region_status?: "ready" | "incomplete" | "review";
@@ -865,6 +924,7 @@ export type CameraSourcePanorama = {
   revision?: number;
   candidate_selectable?: boolean;
   active: CameraSourcePanoramaArtifact | null;
+  active_reference_reason?: "unknown_artifact";
   previous: CameraSourcePanoramaArtifact | null;
   candidate?: CameraSourcePanoramaArtifact | null;
   replacement_pending?: boolean;

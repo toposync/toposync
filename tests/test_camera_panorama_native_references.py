@@ -157,3 +157,50 @@ async def test_shared_approach_revalidates_before_dispatch_and_preserves_raw_rec
             "visual_native_reference_unconfirmed" if mode == "arrival_failed" else "return_preset_changed")
     else:
         service.invalidate_native_reference.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["nearby", "none", "unknown", "explicit"])
+async def test_prepared_approach_filters_zoom_before_ranking(tmp_path, monkeypatch, case):
+    from toposync_ext_cameras import panorama_navigation
+    from toposync_ext_cameras.panorama_capture import PanoramaCamera, PanoramaCaptureError
+
+    service, binding, body, _ = environment(tmp_path)
+    state = dict(source="Reolink.GetZoomFocus", minimum=1000., maximum=6000., channel=0, position=3936.)
+    incompatible = dict(id=body.preparation_id, revision=2, ray=[0, 0, 1],
+                        destination=dict(kind="preset", preserve_zoom=True, optical_state=dict(state, position=6000.)))
+    near = dict(incompatible, id="c"*32, destination=dict(incompatible["destination"],
+                                                        optical_state=dict(state, position=3904.)))
+    references = [incompatible] if case == "none" else [incompatible, near]
+    service.prepared_references = AsyncMock(return_value=references)
+    service.visit_reference = AsyncMock()
+    camera = object.__new__(PanoramaCamera)
+    camera._guard = AsyncMock()
+    camera._return_optical_state = AsyncMock(return_value=state)
+    if case == "unknown":
+        camera._return_optical_state.side_effect = PanoramaCaptureError("return_optical_state_unavailable")
+    navigator = SimpleNamespace(scanner=SimpleNamespace(checkpoint={}), localizer=object(), locate=AsyncMock(return_value={}))
+    planner = Mock(return_value=(near, near["ray"], "approach"))
+    monkeypatch.setattr(panorama_navigation, "plan_native_approach", planner)
+    operation = service.approach_prepared_reference(
+        None, "camera", "main", binding, camera, navigator, [0, 0, 1],
+        **({"point_id": body.preparation_id, "point_revision": 2} if case == "explicit" else {}))
+    if case == "unknown":
+        with pytest.raises(PanoramaCaptureError, match="return_optical_state_unavailable"):
+            await operation
+    else:
+        await operation
+    if case == "explicit":
+        camera._return_optical_state.assert_not_awaited()
+        planner.assert_not_called()
+        assert service.visit_reference.await_args.args[2] == incompatible
+        return
+    camera._return_optical_state.assert_awaited_once()
+    if case == "nearby":
+        assert planner.call_args.args[3] == [near]
+        assert service.visit_reference.await_args.args[2] == near
+    else:
+        planner.assert_not_called()
+        service.visit_reference.assert_not_awaited()
+    if case != "unknown":
+        assert navigator.scanner.checkpoint["navigation_native_selections"][-1]["incompatible_optics"] == 1

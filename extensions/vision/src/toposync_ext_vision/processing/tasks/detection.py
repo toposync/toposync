@@ -22,6 +22,7 @@ from ..artifact_helpers import (
 )
 from ..contracts import DetectionObject, DetectorBackend
 from ..runtime_backends import build_detector_backend
+from .detection_refinement import confirm_scores, detail_region
 
 
 def _read_env_int(name: str, fallback: int, *, min_value: int, max_value: int) -> int:
@@ -139,16 +140,11 @@ class VisionDetectRuntime(TransformOperatorRuntime):
         )
         return temporary, view
 
-    def _normalize_detections(
-        self,
-        raw_detections: list[DetectionObject] | list[dict[str, Any]] | None,
-        *,
-        packet: Packet,
-        manifest: ModelManifest,
-        selected_artifact_name: str | None,
+    def _accepted(
+        self, raw_detections: list[DetectionObject] | list[dict[str, Any]] | None,
     ) -> list[DetectionObject]:
-        detections: list[DetectionObject] = []
-        for raw_item in list(raw_detections or []):
+        accepted = []
+        for raw_item in raw_detections or ():
             if isinstance(raw_item, DetectionObject):
                 detection = raw_item
             elif isinstance(raw_item, dict):
@@ -161,6 +157,42 @@ class VisionDetectRuntime(TransformOperatorRuntime):
                 continue
             if float(detection.score) < float(self._parsed.confidence_threshold):
                 continue
+            accepted.append(detection)
+        return accepted
+
+    async def _refine(
+        self, detections: list[DetectionObject], frame: Any, backend: DetectorBackend,
+        context: Any, concurrency_key: str,
+    ) -> list[DetectionObject]:
+        if not detections or len(getattr(frame, "shape", ())) < 2:
+            return detections
+        threshold = self._parsed.refine_below_confidence
+        height, width = frame.shape[:2]
+        required = self._parsed.require_refinement_for
+        candidates = [item for item in detections if item.label in required] if required else detections
+        selection = detail_region(candidates, width, height, threshold)
+        if selection is None:
+            return detections
+        (left, top, right, bottom), labels = selection
+        details = await context.run_blocking(
+            backend.detect, frame[top:bottom, left:right],
+            categories=labels, concurrency_key=concurrency_key,
+        )
+        return confirm_scores(
+            detections, self._accepted(details), (left / width, top / height, right / width, bottom / height),
+            threshold=threshold, iou_threshold=self._parsed.iou_threshold,
+        )
+
+    def _normalize_detections(
+        self,
+        accepted: list[DetectionObject],
+        *,
+        packet: Packet,
+        manifest: ModelManifest,
+        selected_artifact_name: str | None,
+    ) -> list[DetectionObject]:
+        detections: list[DetectionObject] = []
+        for detection in accepted:
             bbox01 = project_detection_bbox_to_stream_space(
                 detection.bbox01,
                 packet,
@@ -432,8 +464,18 @@ class VisionDetectRuntime(TransformOperatorRuntime):
                         geometry=inference_packet.artifacts[artifact_name].metadata.get("image_geometry"))
             if self._shutting_down:
                 return []
+            accepted = self._accepted(raw_detections)
+            if self._parsed.refine_below_confidence > self._parsed.confidence_threshold:
+                accepted = await self._refine(accepted, frame, backend, context, concurrency_key)
+                # A single detail pass cannot cover every candidate. Never treat an
+                # unexamined weak detection as confirmed for a required category.
+                if required := self._parsed.require_refinement_for:
+                    accepted = [item for item in accepted if item.label not in required
+                                or item.score >= self._parsed.refine_below_confidence]
+                if self._shutting_down:
+                    return []
             detections = self._normalize_detections(
-                raw_detections,
+                accepted,
                 packet=inference_packet,
                 manifest=manifest,
                 selected_artifact_name=artifact_name,

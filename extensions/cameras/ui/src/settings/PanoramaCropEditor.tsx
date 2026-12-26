@@ -10,13 +10,16 @@ import type { PanoramaCoverageMask } from "../elements/panoramaProjection";
 import { canonicalPanoramaPoint, changePanoramaDraft, nearbyPanoramaPoint, pointHasPanoramaCoverage, pointInsidePanoramaCrop, refreshPanoramaEditorPoints, rememberPanoramaGesture, samePanoramaDraft, travelPanoramaHistory } from "./panoramaEditor";
 import type { PanoramaEditorDraft, PanoramaEditorHistory, PanoramaEditorPoint } from "./panoramaEditor";
 import { PanoramaPointList, panoramaPointLabel, panoramaPointState } from "./PanoramaPointList";
+import { usePanoramaEventFocus } from "./usePanoramaEventFocus";
 
 export type PanoramaTranslate = (key: string, parameters?: Record<string, unknown>) => string;
 
-export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, label, errorLabel, points }: {
+export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, label, errorLabel, points, showEventFocus, locale }: {
   ui: HostUi;
   text: PanoramaTranslate;
-  artifact: Pick<CameraSourcePanoramaArtifact, "width" | "height" | "image_url" | "projection">;
+  artifact: CameraSourcePanoramaArtifact;
+  showEventFocus?: boolean;
+  locale: string;
   crop?: CameraSourcePanoramaCrop;
   label: string;
   errorLabel: string;
@@ -29,7 +32,12 @@ export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, l
   const periodic = artifact.projection !== "image_plane";
   const [showPoints, setShowPoints] = useState(true);
   const selected = points?.find((point) => point.id === selectedId);
-  const visible = (point: PanoramaEditorPoint) => pointInsidePanoramaCrop(point, crop, periodic);
+  const focus = usePanoramaEventFocus(artifact, Boolean(showEventFocus && !failed));
+  const visible = (point: Pick<PanoramaEditorPoint, "u" | "v">) => pointInsidePanoramaCrop(point, crop, periodic);
+  const position = (u: number, v: number) => ({
+    left: `${(periodic ? wrapPanoramaCoordinate(u - crop.u_start) : u - crop.u_start) / crop.u_width * 100}%`,
+    top: `${(v - crop.v_start) / crop.v_height * 100}%`,
+  });
   if (failed) return <p className="sourcePanoramaError" role="alert">{errorLabel}</p>;
   const ratio = artifact.width * crop.u_width / (artifact.height * crop.v_height);
   return <div className="sourcePanoramaImageLayout">
@@ -44,11 +52,18 @@ export function PanoramaImage({ ui, text, artifact, crop = FULL_PANORAMA_CROP, l
       )}
     </div>
     <ui.NavigableViewport className="sourcePanoramaPreviewViewport" style={{ aspectRatio: ratio }} label={label} contentKey={`${artifact.image_url}:${crop.u_start}:${crop.u_width}:${crop.v_start}:${crop.v_height}`} contentSize={{ width: artifact.width * crop.u_width, height: artifact.height * crop.v_height }} controllerRef={controller} onViewChange={(state) => setZoom(state.zoom)}>
-    <div className="sourcePanoramaImage" role={points ? "group" : "img"} aria-label={label} style={{ aspectRatio: ratio, width: "100%", height: "100%" }}>
+    <div className="sourcePanoramaImage" role={points || focus ? "group" : "img"} aria-label={label} style={{ aspectRatio: ratio, width: "100%", height: "100%" }}>
     {(artifact.projection === "image_plane" ? [0] : [0, 1]).map((copy) => <img key={copy} src={resolveToposyncUrl(artifact.image_url)} alt="" aria-hidden="true" draggable={false} onError={() => setFailed(true)} style={{ width: `${100 / crop.u_width}%`, height: `${100 / crop.v_height}%`, left: `${(copy - crop.u_start) * 100 / crop.u_width}%`, top: `${-crop.v_start * 100 / crop.v_height}%` }} />)}
-    {showPoints && points?.map((point, index) => visible(point) ? <button key={point.id} type="button" className={`sourcePanoramaPointMarker is-${point.estimated ? "estimated" : point.status}`} aria-pressed={point.id === selectedId} aria-label={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} title={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} style={{ left: `${(periodic ? wrapPanoramaCoordinate(point.u! - crop.u_start) : point.u! - crop.u_start) / crop.u_width * 100}%`, top: `${(point.v! - crop.v_start) / crop.v_height * 100}%` }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelectedId(point.id); }}><span>{index + 1}</span></button> : null)}
+    {showPoints && points?.map((point, index) => visible(point) ? <button key={point.id} type="button" className={`sourcePanoramaPointMarker is-${point.estimated ? "estimated" : point.status}`} aria-pressed={point.id === selectedId} aria-label={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} title={`${panoramaPointLabel(point, index, text)} · ${panoramaPointState(point, text)}`} style={position(point.u!, point.v!)} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelectedId(point.id); }}><span>{index + 1}</span></button> : null)}
+    {focus && visible(focus) && <span className="sourcePanoramaEventFocus" aria-hidden="true"
+      data-stale={focus.stale} style={position(focus.u, focus.v)} />}
     </div>
     </ui.NavigableViewport>
+    {focus && <p className="sourcePanoramaEventCaption" data-stale={focus.stale} role="status">
+      <strong>{text(focus.stale ? "focus_last" : "focus_current")}</strong> · {focus.event_id} · {focus.subject_id}
+      {" · "}{text("focus_confirmed", { time: new Date(focus.last_confirmed_at * 1000).toLocaleTimeString(locale) })}
+      {!visible(focus) && ` · ${text("point_outside_view")}`}
+    </p>}
     <p className="cardMeta">{text("navigation_help")}</p>
     {points?.length ? <>
       {showPoints && <p className="cardMeta">{text("points_preview_help")}</p>}

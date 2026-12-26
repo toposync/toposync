@@ -16,19 +16,17 @@ from toposync.runtime.pipelines.operator_registry import (
 )
 from toposync.runtime.pipelines.runtime import Packet
 
-from .bindings import attention_bindings, live_observer_binding_issue
+from .bindings import check_observer_binding
 from .constants import EXTENSION_ID, OPERATOR_ID_REQUEST
 from .controller import PtzAttentionController
+from .route_capture import OriginalCapture, original_for_packet
 from .framing import declared_group_members, estimate_group_framing, observe_framing, observe_member_framing
 from .models import (
     AttentionIntent,
-    AttentionProfile,
     AttentionTarget,
     PtzAttentionRequestConfig,
-    effective_mode,
     operator_profile_id,
 )
-
 
 
 def _event_end(packet: Packet, event_id: str, lifecycle: str) -> dict:
@@ -36,9 +34,42 @@ def _event_end(packet: Packet, event_id: str, lifecycle: str) -> dict:
     if (lifecycle != "close" or not isinstance(value, dict) or value.get("event_id") != event_id
             or not isinstance(value.get("cause"), str) or value["cause"] not in {"border", "interior", "unknown"}
             or type(value.get("unobserved_seconds")) not in (int, float)
-            or not math.isfinite(value["unobserved_seconds"]) or value["unobserved_seconds"] < 0):
+            or not 0 <= value["unobserved_seconds"] < math.inf):
         return {}
     return {"close_cause": value["cause"], "unobserved_seconds": value["unobserved_seconds"]}
+
+
+def _event_evidence(packet: Packet, revision: str) -> dict:
+    payload = packet.payload
+    if not revision:
+        relation = payload.get("spatial_relation_event")
+        evidence = dict(relation) if isinstance(relation, dict) else {}
+        for key in ("stopped_at", "expires_at", "observed_seconds", "pipeline_revision"):
+            evidence.pop(key, None)
+        if isinstance(payload.get("stationary_event"), dict):
+            evidence.update(stationary_event=payload["stationary_event"], observer_camera_id=payload.get("camera_id"))
+        return evidence
+
+    # Only the origin validated against the current graph supplies a revision.
+    evidence = {"pipeline_revision": revision}
+    activity = payload.get("parking_activity")
+    media = payload.get("media")
+    if not isinstance(activity, dict) or not isinstance(media, dict) or packet.metadata.get("replay"):
+        return evidence
+    stopped = activity.get("stopped_at")
+    captured = media.get("ts")
+    if (type(stopped) not in (int, float) or type(captured) not in (int, float)
+            or not 0 < stopped <= captured < math.inf):
+        return evidence
+    evidence["stopped_at"] = stopped
+    observed = activity.get("observed_seconds")
+    if type(observed) in (int, float) and 0 <= observed < math.inf:
+        evidence["observed_seconds"] = observed
+    expiry = activity.get("expires_at")
+    if (activity.get("kind") == "car_arrival" and type(expiry) in (int, float)
+            and stopped < expiry <= stopped + 600):
+        evidence["expires_at"] = expiry
+    return evidence
 
 
 def _packet_value(packet: Packet, path: str) -> Any:
@@ -56,13 +87,28 @@ def _packet_value(packet: Packet, path: str) -> Any:
 
 
 def _target_from_packet(
-    packet: Packet, config: PtzAttentionRequestConfig
+    packet: Packet, config: PtzAttentionRequestConfig, *, optical_point: bool = False
 ) -> AttentionTarget | None:
+    if optical_point:
+        activity = packet.payload.get("parking_activity")
+        if (not isinstance(activity, dict) or packet.metadata.get("replay")
+                or activity.get("reason") != "confirmed" or config.target_member_role):
+            return None
+        try:
+            target = AttentionTarget(optical_observation=activity.get("optical_observation"))
+        except ValidationError:
+            return None
+        point = target.optical_observation
+        if (point.area_id != activity.get("area_id") or point.occupancy_id != activity.get("occupancy_id")
+                or point.subject_id != packet.payload.get("tracklet_id")
+                or activity.get("kind") != ("car_arrival" if point.subject_category == "car" else "person_near_car")):
+            return None
+        return target
     candidates = (
         ("world_envelope", _packet_value(packet, config.world_envelope_field)),
         ("world_anchor", _packet_value(packet, config.world_anchor_field)),
     )
-    if not config.camera_id:
+    if not config.camera_id and "parking_activity" not in packet.payload:
         candidates += (("bbox01", _packet_value(packet, config.bbox01_field)),)
     for key, raw in candidates:
         if raw is None:
@@ -143,6 +189,11 @@ class PtzAttentionRequestRuntime(SinkRuntime):
         self.dependencies = dependencies
         self.controller = controller
         self._event_types: dict[str, str] = {}
+        self._originals: dict[str, OriginalCapture] = {}
+
+    def _forget_event(self, event_id: str) -> None:
+        self._event_types.pop(event_id, None)
+        self._originals.pop(event_id, None)
 
     async def process_packet(self, packet: Packet, context: Any) -> list[Packet]:
         direct_operator = bool(self.config.camera_id)
@@ -151,11 +202,24 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             if direct_operator
             else self.config.profile_id
         )
+        # The shared runtime names physical nodes differently. Only a unique
+        # logical origin can be matched to the profile and the stored occurrence.
+        origins = (getattr(context, "stats_node_occurrences", None)
+                   or getattr(context, "inspection_occurrences", None)
+                   or ((context.pipeline_name, context.node_id),))
+        if len(origins) != 1:
+            self.controller.record_operator_rejection(
+                profile_id=profile_id, pipeline_name=context.pipeline_name, node_id=context.node_id,
+                event_id=str(_packet_value(packet, self.config.event_id_field) or packet.stream_id),
+                event_type=str(self.config.event_type or ""), reason="observer_camera_indeterminate",
+            )
+            return []
+        (pipeline_name, node_id), = origins
         if direct_operator and not self.config.native_tracking_disabled_confirmed and not self.config.preview_follow_views:
             self.controller.record_operator_rejection(
                 profile_id=profile_id,
-                pipeline_name=context.pipeline_name,
-                node_id=context.node_id,
+                pipeline_name=pipeline_name,
+                node_id=node_id,
                 event_id=str(_packet_value(packet, self.config.event_id_field) or packet.stream_id),
                 event_type=str(self.config.event_type or ""),
                 reason="native_tracking_disabled_confirmation_required",
@@ -166,8 +230,8 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             try:
                 governance_event_type = self.controller.register_operator_binding(
                     self.config,
-                    pipeline_name=context.pipeline_name,
-                    node_id=context.node_id,
+                    pipeline_name=pipeline_name,
+                    node_id=node_id,
                 )
                 profile = await self.controller.ensure_operator_profile(
                     self.config,
@@ -176,8 +240,8 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             except ValueError as error:
                 self.controller.record_operator_rejection(
                     profile_id=profile_id,
-                    pipeline_name=context.pipeline_name,
-                    node_id=context.node_id,
+                    pipeline_name=pipeline_name,
+                    node_id=node_id,
                     event_id=str(_packet_value(packet, self.config.event_id_field) or packet.stream_id),
                     event_type=str(self.config.event_type or ""),
                     reason=str(error),
@@ -205,25 +269,35 @@ class PtzAttentionRequestRuntime(SinkRuntime):
         if profile is None:
             self.controller.record_operator_rejection(
                 profile_id=self.config.profile_id,
-                pipeline_name=context.pipeline_name,
-                node_id=context.node_id,
+                pipeline_name=pipeline_name,
+                node_id=node_id,
                 event_id=event_id,
                 event_type=event_type,
                 reason="profile_not_found",
             )
             return []
-        observer_issue = await self._live_observer_binding_issue(profile, context)
+        if profile.event_focus and packet.metadata.get("replay"):
+            self.controller.record_operator_rejection(
+                profile_id=profile.id, pipeline_name=pipeline_name, node_id=node_id,
+                event_id=event_id, event_type=event_type, reason="event_focus_replay",
+            )
+            return []
+        observer_issue, revision = await check_observer_binding(
+            getattr(self.dependencies, "config_store", None), profile,
+            pipeline_name=pipeline_name, node_id=node_id,
+            inspection_revisions=getattr(context, "inspection_revisions", None),
+        )
         if observer_issue is not None:
             self.controller.record_operator_rejection(
                 profile_id=profile.id,
-                pipeline_name=context.pipeline_name,
-                node_id=context.node_id,
+                pipeline_name=pipeline_name,
+                node_id=node_id,
                 event_id=event_id,
                 event_type=event_type,
                 reason=observer_issue,
             )
             event_key = (
-                f"{profile.ptz_device_id}:{context.pipeline_name}:{context.node_id}:{event_id}"
+                f"{profile.ptz_device_id}:{pipeline_name}:{node_id}:{event_id}"
             )
             cached_event_known = bool(event_id and event_id in self._event_types)
             close_event_type = cached_event_type or event_type
@@ -247,8 +321,8 @@ class PtzAttentionRequestRuntime(SinkRuntime):
                     event_type=governance_event_type or close_event_type,
                     profile_id=profile.id,
                     ptz_device_id=profile.ptz_device_id,
-                    pipeline_name=context.pipeline_name,
-                    node_id=context.node_id,
+                    pipeline_name=pipeline_name,
+                    node_id=node_id,
                     lifecycle="close",
                     priority=self.config.priority if direct_operator else 0,
                     hold_after_close_seconds=(
@@ -260,7 +334,7 @@ class PtzAttentionRequestRuntime(SinkRuntime):
                     received_at=now,
                 )
                 await self.controller.submit_intent(safe_close)
-                self._event_types.pop(event_id, None)
+                self._forget_event(event_id)
                 if event_was_active:
                     current = self.controller.status(profile_id=profile.id)
                     if current and current[0].state in {"ACQUIRING", "FOCUSED", "GRACE"}:
@@ -271,13 +345,13 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             return []
         subject = packet.payload.get("subject")
         if self.config.target_member_role and isinstance(subject, dict) and subject.get("type") == "event":
-            await self.controller.observe_member(profile.id, context.pipeline_name, context.node_id, packet)
+            await self.controller.observe_member(profile.id, pipeline_name, node_id, packet)
             return []
         if not event_id:
             self.controller.record_operator_rejection(
                 profile_id=profile.id,
-                pipeline_name=context.pipeline_name,
-                node_id=context.node_id,
+                pipeline_name=pipeline_name,
+                node_id=node_id,
                 event_id="",
                 event_type=event_type,
                 reason="event_id_missing",
@@ -286,8 +360,8 @@ class PtzAttentionRequestRuntime(SinkRuntime):
         if not event_type:
             self.controller.record_operator_rejection(
                 profile_id=profile.id,
-                pipeline_name=context.pipeline_name,
-                node_id=context.node_id,
+                pipeline_name=pipeline_name,
+                node_id=node_id,
                 event_id=event_id,
                 event_type="",
                 reason="event_type_missing",
@@ -296,7 +370,7 @@ class PtzAttentionRequestRuntime(SinkRuntime):
 
         if lifecycle == "open":
             if event_id not in self._event_types and len(self._event_types) >= 4096:
-                self._event_types.pop(next(iter(self._event_types)))
+                self._forget_event(next(iter(self._event_types)))
             self._event_types[event_id] = event_type
         observation_packet = packet
         member = None
@@ -315,15 +389,16 @@ class PtzAttentionRequestRuntime(SinkRuntime):
                 observation_packet = replace(packet, payload={**packet.payload, "mapping": member["mapping"]})
             group_members, group_framing = None, None
         else:
-            target = _target_from_packet(packet, self.config) if lifecycle in {"open", "update"} else None
+            target = (_target_from_packet(packet, self.config, optical_point=profile.optical_point is not None)
+                      if lifecycle in {"open", "update"} else None)
             framing = observe_framing(packet, _packet_value(packet, self.config.bbox01_field), target)
             group_members = declared_group_members(packet)
             group_framing = estimate_group_framing(packet, target)
         if lifecycle == "open" and target is None and not (profile.panorama_element_id and group_members is not None):
             self.controller.record_operator_rejection(
                 profile_id=profile.id,
-                pipeline_name=context.pipeline_name,
-                node_id=context.node_id,
+                pipeline_name=pipeline_name,
+                node_id=node_id,
                 event_id=event_id,
                 event_type=event_type,
                 reason="target_missing_or_invalid",
@@ -338,58 +413,42 @@ class PtzAttentionRequestRuntime(SinkRuntime):
             self.config.hold_after_interior_seconds if ending.get("close_cause") == "interior" else self.config.hold_after_close_seconds)
         if direct_operator and hold is None:
             hold = {"border": 3., "interior": 12.}.get(ending.get("close_cause"), 8.)
+        parking = packet.payload.get("parking_activity")
+        occupancy = parking.get("occupancy_id") if isinstance(parking, dict) else None
         intent = AttentionIntent(
-            key=f"{profile.ptz_device_id}:{context.pipeline_name}:{context.node_id}:{event_id}",
+            occupancy_id=(occupancy if profile.requires_round_trip and isinstance(occupancy, str)
+                          and len(occupancy) <= 128 and (profile.optical_point or parking.get("kind") == "car_arrival") else ""),
+            key=f"{profile.ptz_device_id}:{pipeline_name}:{node_id}:{event_id}",
             event_id=event_id,
             event_type=governance_event_type or event_type,
             profile_id=profile.id,
             ptz_device_id=profile.ptz_device_id,
-            pipeline_name=context.pipeline_name,
-            node_id=context.node_id,
+            pipeline_name=pipeline_name,
+            node_id=node_id,
             lifecycle=lifecycle,
             **ending,
             priority=self.config.priority if direct_operator else 0,
             hold_after_close_seconds=hold,
             target=target,
+            original_capture=(original_for_packet(packet, profile, event_id, self._originals)
+                              if profile.requires_round_trip else None),
             framing_observation=framing,
+            subject_category=(subject.get("category", "") if profile.requires_round_trip
+                              and isinstance(subject, dict) and subject.get("category") in ("car", "person") else ""),
             group_framing=group_framing,
             group_member_event_ids=group_members,
             target_member_event_id=member["event_id"] if member is not None else "",
             preferred_view_id=preferred_view_id,
             event_at=float(packet.created_at or now),
             received_at=now,
-            event_evidence={**(packet.payload["spatial_relation_event"]
-                if isinstance(packet.payload.get("spatial_relation_event"), dict) else {}),
-                **({"stationary_event": packet.payload["stationary_event"],
-                    "observer_camera_id": packet.payload.get("camera_id")}
-                   if isinstance(packet.payload.get("stationary_event"), dict) else {})},
-            capture_evidence=(capture_evidence if profile.follow_view_updates
+            event_evidence=_event_evidence(packet, revision),
+            capture_evidence=(capture_evidence if (profile.follow_view_updates or profile.requires_round_trip)
                               and isinstance(capture_evidence, dict) else None),
         )
         await self.controller.submit_intent(intent, observation_packet=observation_packet)
         if lifecycle == "close":
-            self._event_types.pop(event_id, None)
+            self._forget_event(event_id)
         return []
-
-    async def _live_observer_binding_issue(
-        self,
-        profile: AttentionProfile,
-        context: Any,
-    ) -> str | None:
-        if effective_mode(profile) not in {"live_preset", "live_panorama"}:
-            return None
-        get_config = getattr(self.dependencies.config_store, "get_config", None)
-        if not callable(get_config):
-            return "observer_binding_check_unavailable"
-        try:
-            app_config = await get_config()
-        except Exception:
-            return "observer_binding_check_unavailable"
-        return live_observer_binding_issue(
-            profile,
-            attention_bindings(list(getattr(app_config, "pipelines", []) or [])),
-            require_effective_binding=True,
-        )
 
 
 def register_pipeline_operators(

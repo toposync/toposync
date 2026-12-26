@@ -22,13 +22,16 @@ MODELS = {
 }
 
 
-def matching_model_files(directory: Path) -> list[Path]:
-    """Bounded, checksum-verified acquisition into the camera's private runtime."""
-    directory.mkdir(parents=True, exist_ok=True)
+def matching_model_files(directory: Path, *, allow_model_download: bool = True) -> list[Path]:
+    """Verify weights on every load. Local-only matching never creates or downloads files."""
+    if allow_model_download:
+        directory.mkdir(parents=True, exist_ok=True)
     files = []
     for name, (size, checksum) in MODELS.items():
         destination = directory / name
-        if not destination.exists():
+        if not allow_model_download and not destination.is_file():
+            raise FileNotFoundError("Contextual matching model unavailable")
+        if allow_model_download and not destination.exists():
             temporary = None
             try:
                 with urllib.request.urlopen(
@@ -56,10 +59,14 @@ def matching_model_files(directory: Path) -> list[Path]:
 
 
 class ContextualMatcher:
-    def __init__(self, directory: Path, width: int, height: int):
+    def __init__(self, directory: Path, width: int, height: int, *, allow_model_download: bool = True):
+        # The native uploader can start during import. The API also covers
+        # a runtime already loaded by a different extension.
+        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
         import onnxruntime as ort
 
-        extractor, matcher = matching_model_files(directory)
+        extractor, matcher = matching_model_files(directory, allow_model_download=allow_model_download)
+        ort.disable_telemetry_events()
         self.width, self.height = width, height
         self.padded_width, self.padded_height = (width + 15) // 16 * 16, (height + 15) // 16 * 16
         options = ort.SessionOptions()

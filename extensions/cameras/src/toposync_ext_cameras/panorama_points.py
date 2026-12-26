@@ -60,6 +60,7 @@ class StartPointJob(_Input):
     expected_revision: int = Field(ge=0, strict=True)
     idempotency_key: str = Field(min_length=1, max_length=256)
     kind: Literal["recognize", "prepare"]
+    validation_departure: Literal["negative_pan", "positive_pan"] | None = None
     point_ids: list[str] = Field(min_length=1, max_length=512)
 
 
@@ -455,7 +456,8 @@ class PanoramaPointsService:
             if any(point not in rows or not rows[point]["eligible"] for point in body.point_ids):
                 raise NavigationPointError("point_outside_useful_area")
         job = self.store.create_job(camera_id, source_id, expected_revision=body.expected_revision,
-            idempotency_key=body.idempotency_key, kind=body.kind, binding=context, point_ids=body.point_ids)
+            idempotency_key=body.idempotency_key, kind=body.kind, binding=context, point_ids=body.point_ids,
+            validation_departure=body.validation_departure)
         self.worker.schedule(job)
         return self._job_response(camera_id, job)
 

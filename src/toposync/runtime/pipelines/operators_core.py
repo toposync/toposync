@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -22,7 +22,7 @@ from .execution import (
 )
 from .images import MAIN_ARTIFACT_NAME
 from .operator_registry import OperatorRegistry, payload_path_hint
-from .packet_contract import build_media_descriptor, build_source_descriptor, resolve_frame_freshness
+from .packet_contract import build_media_descriptor, build_source_descriptor, resolve_frame_freshness, resolve_media_ts
 from .subject_lifecycle import ClosedSubjectLedger
 from .spatial_history import SpatialHistoryByStream
 from .runtime import Artifact, Lifecycle, Packet
@@ -122,6 +122,7 @@ class LifecycleFromBooleanConfig(BaseModel):
 class StationaryEventConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key_field: str = Field(default="payload.subject.id")
+    evidence_source: Literal["velocity", "track_motion"] = "velocity"
     stopped_field: str = Field(default="payload.velocity.stopped")
     valid_field: str = Field(default="payload.velocity.valid")
     speed_field: str = Field(default="payload.velocity.speed_mps")
@@ -161,6 +162,8 @@ class _StationaryEventState:
     published_at: float = float("-inf")
     stationary_seconds: float = 0.0
     previous_stationary_timestamp: float | None = None
+    observation_index: int | None = None
+    previous_position: tuple[float, float] | None = None
 
 
 _DEBUG_SAFE_COMPONENT_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -1092,6 +1095,17 @@ def _distance_m(left: tuple[float, float] | None, right: tuple[float, float] | N
     return (dx * dx + dz * dz) ** 0.5
 
 
+def _stationary_diagnostics(config, context):
+    if config.get("evidence_source") != "track_motion" or "upstream_nodes" not in context:
+        return []
+    if any((node.get("normalized_config") or {}).get("motion_reference") == "world"
+           for node in context["upstream_nodes"]):
+        return []
+    return [dict(severity="error", code="stationary_requires_metric_motion",
+                 message="Stationary event requires observed motion in world coordinates.",
+                 suggestion="Enable metric motion on the upstream tracker or choose velocity.")]
+
+
 class StationaryEventRuntime(TransformOperatorRuntime):
     def __init__(self, config: dict[str, Any]) -> None:
         parsed = StationaryEventConfig.model_validate(config)
@@ -1122,6 +1136,8 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         state.decision = reason
         state.first_seen_at = None
         state.first_position = None
+        state.previous_position = None
+        state.observation_index = None
         state.arrival_observed = False
         state.confirmed = False
         state.moving_since = None
@@ -1186,14 +1202,15 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                      "generation": state.capture[1] if state.capture else None}
             last = state.decision_history[-1] if state.decision_history else {}
             if any(last.get(name) != value for name, value in entry.items()):
-                state.decision_history.append({**entry, "at": _resolve_packet_event_time(packet)})
+                state.decision_history.append({**entry, "at": self._event_time(packet)})
                 del state.decision_history[:-8]
         inspect = getattr(context, "inspect", None)
         if callable(inspect) and getattr(context, "inspection_active", lambda: False)():
             properties = {"required_seconds": self._config.min_stationary_seconds,
                           "maximum_speed_mps": self._config.max_speed_mps,
                           "required_samples": self._config.min_valid_samples}
-            speed = _resolve_number_field(packet, self._config.speed_field)
+            speed = _resolve_number_field(packet, "payload.track_motion.speed_mps"
+                if self._config.evidence_source == "track_motion" else self._config.speed_field)
             if speed is not None:
                 properties["speed_mps"] = speed
             if state is not None:
@@ -1210,6 +1227,125 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                 observe(f"stationary.decision.{reason}", 1.0, now_s=now)
                 self._last_decision_telemetry[reason] = now
         return outputs
+
+    def _event_time(self, packet):
+        if self._config.evidence_source == "track_motion":
+            return resolve_media_ts(packet)
+        return _resolve_packet_event_time(packet)
+
+    def _observed_motion(self, packet, state, now, previous_time, position):
+        """Admit only current metric observations. Optical motion is diagnostic."""
+        payload = packet.payload
+        motion = payload.get("track_motion")
+        index = payload.get("track_observation_index")
+        subject = payload.get("subject")
+        capture = state.capture
+        if (not isinstance(motion, dict) or motion.get("reference") != "world"
+                or position is None or capture is None or type(index) is not int or index < 1
+                or not isinstance(subject, dict) or not subject.get("id")
+                or not payload.get("tracklet_id") or motion.get("tracklet_id") != payload["tracklet_id"]
+                or motion.get("subject_id") != subject["id"]
+                or motion.get("source_stream_id") != (payload.get("source_stream_id") or packet.stream_id)
+                or motion.get("camera_id") != payload.get("camera_id")
+                or (motion.get("capture_instance"), motion.get("generation"), motion.get("sequence")) != capture
+                or motion.get("observed_at") != now):
+            return self._end_observation(state, "unconfirmed")
+
+        support = motion.get("support_radius_m")
+        if (type(support) not in (float, int) or not math.isfinite(support)
+                or not 0 <= support <= self._config.max_stationary_distance_m):
+            return self._end_observation(state, "unconfirmed")
+        kind = motion.get("state")
+        outputs = []
+        if state.observation_index is not None and index != state.observation_index + 1:
+            outputs.extend(self._end_observation(state, "evidence_gap"))
+        previous_position = state.previous_position
+        state.observation_index = index
+        state.previous_position = position
+
+        if state.confirmed and state.last_event_packet is not None:
+            last_support = state.last_event_packet.payload["stationary_event"]["last_evidence_at"]
+            if now - last_support > self._config.evidence_timeout_seconds:
+                return outputs + self._end_observation(state, "evidence_gap")
+
+        if kind == "unknown":
+            if motion.get("reason") == "excursion":
+                state.previous_stationary_timestamp = None
+                state.decision = "unconfirmed"
+                if not state.confirmed:
+                    self._reset_candidate(state)
+            else:
+                outputs.extend(self._end_observation(state, "unconfirmed"))
+                state.previous_position = position
+                state.observation_index = index
+            return outputs
+
+        speed = motion.get("speed_mps")
+        progress = motion.get("last_progress_at")
+        if type(speed) not in (float, int) or not math.isfinite(speed) or speed < 0:
+            return outputs + self._end_observation(state, "unconfirmed")
+        if kind == "moving":
+            if progress != now:
+                return outputs + self._end_observation(state, "unconfirmed")
+            if state.confirmed:
+                # A short local adjustment need not split a confirmed stop.
+                if state.moving_since is None:
+                    state.moving_since = now
+                if (_distance_m(state.candidate_position, position) <= self._config.max_stationary_distance_m
+                        and now - state.moving_since < self._config.close_after_moving_seconds):
+                    state.previous_stationary_timestamp = None
+                    state.decision = "moving"
+                    return outputs
+                outputs.extend(self._end_observation(state, "moving"))
+                state.previous_position = position
+                state.observation_index = index
+            self._reset_candidate(state)
+            state.arrival_observed = True
+            state.decision = "moving"
+            return outputs
+
+        since = motion.get("stable_since")
+        if (kind not in ("possible_stop", "stopped") or type(since) not in (int, float)
+                or not math.isfinite(since) or since >= now):
+            return outputs + self._end_observation(state, "unconfirmed")
+        if (type(progress) in (int, float) and state.arrival_reset_at < progress <= since
+                and now - progress <= self._config.evidence_timeout_seconds):
+            state.arrival_observed = True
+        if speed > self._config.max_speed_mps:
+            state.previous_stationary_timestamp = None
+            if not state.confirmed:
+                self._reset_candidate(state)
+            return outputs
+
+        radius = self._config.max_stationary_distance_m
+        if state.confirmed and _distance_m(state.candidate_position, position) > radius:
+            state.previous_stationary_timestamp = None
+            if previous_position is not None and _distance_m(state.candidate_position, previous_position) > radius:
+                outputs.extend(self._end_observation(state, "moving"))
+                state.arrival_observed = True
+            else:
+                return outputs
+        if (not state.confirmed and kind == "stopped" and previous_position is not None
+                and state.first_position is not None and _distance_m(previous_position, position) <= radius
+                and min(_distance_m(state.first_position, previous_position),
+                        _distance_m(state.first_position, position)) >= self._config.arrival_min_distance_m):
+            # Both observations must corroborate a new stopping position.
+            state.arrival_observed = True
+        if state.confirmed and kind == "possible_stop":
+            state.previous_stationary_timestamp = None
+            state.moving_since = None
+            return outputs
+
+        # Credit the first interval only if both ends reached this operator.
+        if (state.candidate_since is None and previous_position is not None
+                and previous_time >= since and _distance_m(previous_position, position) <= radius
+                and (state.observation_started_at is None or previous_time >= state.observation_started_at)):
+            state.candidate_since = previous_time
+            state.candidate_position = previous_position
+            state.sample_count = 1
+            state.previous_stationary_timestamp = previous_time
+        return outputs + self._process_observation(packet, state, now, position, speed, True,
+                                                    provisional=kind == "possible_stop")
 
     async def _process_packet(self, packet: Packet, context) -> list[Packet]:
         key = (
@@ -1256,7 +1392,13 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                     capture[1] < state.capture[1] or (capture[1] == state.capture[1] and capture[2] <= state.capture[2])
                 ):
                     return outputs
-        now = _resolve_packet_event_time(packet)
+        if self._config.evidence_source == "track_motion":
+            media = packet.payload.get("media")
+            timestamp = (media.get("ts", packet.payload.get("frame_ts"))
+                         if isinstance(media, dict) else packet.payload.get("frame_ts"))
+            if type(timestamp) not in (int, float) or not math.isfinite(timestamp):
+                return outputs + (self._end_observation(state, "unconfirmed") if state is not None else [])
+        now = self._event_time(packet)
         if state is not None and capture is not None and state.capture is not None and capture[:2] != state.capture[:2]:
             outputs.extend(self._end_observation(state, "source_reset"))
             state.last_timestamp = float("-inf")
@@ -1273,11 +1415,12 @@ class StationaryEventRuntime(TransformOperatorRuntime):
             state.capture = capture
             state.published_at = evidence["published_at"]
         position = _resolve_world_position(packet)
-        valid = _resolve_bool_field(packet, self._config.valid_field)
-        speed = _resolve_number_field(packet, self._config.speed_field)
-        stopped = _resolve_bool_field(packet, self._config.stopped_field)
-        if position is None or valid is False or (stopped is None and speed is None):
-            return outputs + self._end_observation(state, "unconfirmed")
+        if self._config.evidence_source == "velocity":
+            valid = _resolve_bool_field(packet, self._config.valid_field)
+            speed = _resolve_number_field(packet, self._config.speed_field)
+            stopped = _resolve_bool_field(packet, self._config.stopped_field)
+            if position is None or valid is False or (stopped is None and speed is None):
+                return outputs + self._end_observation(state, "unconfirmed")
         started = _resolve_number_field(packet, self._config.observation_started_field)
         if started is not None and started != state.observation_started_at:
             if state.observation_started_at is not None:
@@ -1286,10 +1429,12 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                 state.last_timestamp = now
             state.observation_started_at = started
         state.last_seen_monotonic = time.monotonic() - age
+        if self._config.evidence_source == "track_motion":
+            return outputs + self._observed_motion(packet, state, now, previous_timestamp, position)
         outputs.extend(self._process_observation(packet, state, now, position, speed, stopped))
         return outputs
 
-    def _process_observation(self, packet, state, now, position, speed, stopped):
+    def _process_observation(self, packet, state, now, position, speed, stopped, *, provisional=False):
         if state.first_seen_at is None:
             state.first_seen_at = now
             state.first_position = position
@@ -1299,7 +1444,7 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         is_moving = stopped is False or (stopped is None and speed is not None and speed > self._config.max_speed_mps)
         is_stationary = not is_moving and (stopped is True or (speed is not None and speed <= self._config.max_speed_mps))
         evidence = _deep_get(packet.payload, self._config.arrival_evidence_field.removeprefix("payload."))
-        if isinstance(evidence, dict) and state.capture is not None and _resolve_bool_field(packet, self._config.valid_field) is True:
+        if self._config.evidence_source == "velocity" and isinstance(evidence, dict) and state.capture is not None and _resolve_bool_field(packet, self._config.valid_field) is True:
             observed = evidence.get("observed_at")
             if (type(observed) in (int, float) and math.isfinite(observed)
                     and state.arrival_reset_at < observed <= now
@@ -1313,7 +1458,7 @@ class StationaryEventRuntime(TransformOperatorRuntime):
         state.previous_stationary_timestamp = now if is_stationary else None
         if is_moving:
             state.arrival_observed = True
-        elif _distance_m(state.first_position, position) >= self._config.arrival_min_distance_m:
+        elif self._config.evidence_source == "velocity" and _distance_m(state.first_position, position) >= self._config.arrival_min_distance_m:
             state.arrival_observed = True
 
         if state.confirmed:
@@ -1387,6 +1532,9 @@ class StationaryEventRuntime(TransformOperatorRuntime):
             state.previous_stationary_timestamp = now
             return []
 
+        if provisional:
+            state.decision = "possible_stop"
+            return []
         if self._config.require_arrival and not state.arrival_observed:
             state.decision = "awaiting_arrival"
             return []
@@ -1608,6 +1756,7 @@ def register_core_operators(registry: OperatorRegistry) -> None:
         operator_id="core.stationary_event",
         description="Confirms that a tracked subject has really stopped before opening a lifecycle event.",
         config_model=StationaryEventConfig,
+        diagnostics_factory=_stationary_diagnostics,
         inputs=[{"name": "in", "required": True}],
         outputs=[{"name": "out"}],
         capabilities=["lifecycle", "realtime", "event", "stationary"],

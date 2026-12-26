@@ -214,6 +214,9 @@ class VisionTrackRuntime(TransformOperatorRuntime):
                             "pose_source_packet_id": packet.packet_id,
                         },
                     )
+                if self._parsed.motion_reference != "off":
+                    detection = replace(detection, metadata={**detection.metadata,
+                        "_motion_sample": (packet.packet_id, detection.bbox01)})
                 detections.append(detection)
             except Exception:
                 continue
@@ -747,6 +750,7 @@ class VisionTrackRuntime(TransformOperatorRuntime):
             annotated_packets[0].metadata["tracking_started_at"] = self._first_frame_by_source_stream.setdefault(
                 source_stream_id, frame_ts
             )
+        events = await self._event_assembler.process_packet(annotated_packets[0], context)
         if inspection_frame is not None:
             try:
                 segments = {track.tracking_id: state.correlation_id for track in tracks[:16]
@@ -754,10 +758,11 @@ class VisionTrackRuntime(TransformOperatorRuntime):
                 context.inspect("analyzed", packet, frame=inspection_frame, model_id=self._parsed.tracker_id,
                     reason="inspection_capacity" if len(tracks) > 16 else None,
                     geometry=packet.artifacts[artifact_name].metadata.get("image_geometry"),
-                    visuals=self._inspection_samples.project(packet, artifact_name, tracks, segments))
+                    visuals=self._inspection_samples.project(packet, artifact_name, tracks, segments,
+                        motion=self._event_assembler.frame_motion))
             except Exception:
                 pass  # Inspection cannot change functional tracking or event assembly.
-        return outputs + await self._event_assembler.process_packet(annotated_packets[0], context)
+        return outputs + events
 
     def _process_packet_annotate(
         self,

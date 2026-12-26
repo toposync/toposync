@@ -222,6 +222,10 @@ def _vision_expression_hints(*, branch: str | None = None) -> list[Any]:
             )
         )
     if branch == "tracks":
+        hints.extend(payload_path_hint("payload.track_motion." + key, value_type=kind,
+            description="Optional observed motion in the configured reference.")
+            for key, kind in (("state", "string"), ("reference", "string"), ("speed_mps", "number"),
+                              ("acceleration_mps2", "number"), ("stable_since", "number")))
         hints.append(
             payload_path_hint(
                 "payload.vision.tracks",

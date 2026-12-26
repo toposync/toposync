@@ -98,7 +98,8 @@ export function PairedInspectionVideo({ session, nodeId, frozen, boxes, layers, 
           context.stroke();
           if (visual.layer === "tracks" && visual.subject_id) {
             const point = visual.points[0]!;
-            label(visual.subject_id, point[0], point[1] - 4);
+            const motion = visual.state?.startsWith("track_") ? " · " + t(`inspection.${visual.state}`) : "";
+            label(visual.subject_id + motion, point[0], point[1] - 4);
           }
           if (visual.layer === "faces" && visual.label && options.current.layers.has("identity")) {
             const point = visual.points[0]!;

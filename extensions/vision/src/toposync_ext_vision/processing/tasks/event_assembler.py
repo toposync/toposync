@@ -15,12 +15,13 @@ from toposync.runtime.pipelines.spatial_history import SpatialHistory
 from .image_observation import observe_image
 from ...pipelines.schemas import VisionTrackConfig
 from ..contracts import normalize_bbox01
+from ..track_motion import TrackMotion
 
 _OBSERVATION_FIELDS = ("frame_ts", "ts", "media", "source", "capture_evidence", "mapping", "frame_tracks")
 
 
 
-def _loss_observation(packet: Packet, bbox: tuple) -> dict | None:
+def _loss_observation(packet: Packet, bbox: tuple, *, include_point=False) -> dict | None:
     observed = observe_image(packet)
     if observed is None:
         return None
@@ -48,6 +49,13 @@ def _loss_observation(packet: Packet, bbox: tuple) -> dict | None:
     except ValueError:
         return None
     source_border = bool(np.any(normalized <= .03) or np.any(normalized >= .97))
+    if include_point:
+        if image_border:
+            return None
+        pixels = normalized * [source_width - 1, source_height - 1]
+        base = (pixels[2] + pixels[3]) / 2
+        height = float(np.linalg.norm(base - (pixels[0] + pixels[1]) / 2))
+        return {"image_point": (tuple(base), height), "source_size": (source_width, source_height)}
     return {"reference": observed["frame_reference"], "pose": deepcopy(packet.payload.get("pan_tilt_zoom_state")),
         "cause": "border" if source_border else "unknown" if image_border else "interior"}
 
@@ -205,6 +213,7 @@ class _EventState:
     last_bbox01: tuple[float, float, float, float] | None = None
     loss_observation: dict | None = None
     last_world_anchor: dict[str, float] | None = None
+    motion: TrackMotion | None = None
     spatial_history: SpatialHistory = field(default_factory=SpatialHistory)
 
 
@@ -216,6 +225,7 @@ class TrackEventAssembler:
         operator_id: str = "vision.track",
     ) -> None:
         self._config = config
+        self.frame_motion: dict[str, dict] = {}
         self._operator_id = str(operator_id or "").strip() or "vision.track"
         self._events_by_id: dict[str, _EventState] = {}
         self._event_id_by_tracklet_key: dict[str, str] = {}
@@ -525,6 +535,11 @@ class TrackEventAssembler:
         state.last_observation.pop("mapping", None)
         if mapping := self._mapping_for_object(packet, object_data):
             state.last_observation["mapping"] = mapping
+        sample = None
+        if self._config.motion_reference != "off":
+            metadata = dict(object_data.get("metadata") or {})
+            sample = metadata.pop("_motion_sample", None)
+            object_data["metadata"] = metadata
         state.last_object = dict(object_data)
         state.last_bbox01 = track.bbox01
         state.loss_observation = _loss_observation(packet, track.bbox01)
@@ -535,6 +550,19 @@ class TrackEventAssembler:
             "world": track.world_anchor, "world_anchor": track.world_anchor}
         observation.pop("spatial_history", None)
         state.spatial_history.observe(replace(packet, lifecycle=Lifecycle.UPDATE, payload=observation))
+        if self._config.motion_reference != "off":
+            if not isinstance(sample, tuple) or len(sample) != 2 or sample[0] != packet.packet_id:
+                state.motion = None
+            else:
+                if state.motion is None:
+                    state.motion = TrackMotion()
+                observation.update(vision={"tracks": [object_data]}, tracklet_id=track.tracklet_id,
+                    source_stream_id=track.source_stream_id, track_observation_index=state.observation_index)
+                image_point = None
+                if self._config.motion_reference == "image":
+                    image_point = _loss_observation(packet, sample[1], include_point=True)
+                state.motion.observe(replace(packet, payload=observation), self._config.motion_reference, image_point)
+            self.frame_motion[track.tracklet_id] = state.motion.summary if state.motion else {"state": "unknown"}
         return object_data
 
     def _mapping_for_object(self, packet: Packet, object_data: dict[str, Any]) -> dict[str, Any]:
@@ -581,6 +609,10 @@ class TrackEventAssembler:
         state: _EventState,
     ) -> dict[str, Any]:
         payload = dict(packet.payload)
+        payload.pop("track_motion", None)
+        if self._config.motion_reference != "off" and lifecycle != Lifecycle.CLOSE:
+            payload["track_motion"] = (dict(state.motion.summary) if state.motion else
+                {"reference": self._config.motion_reference, "state": "unknown", "reason": "missing_detection"})
         payload.pop("tracking_id", None)
         payload.pop("event_end", None)
         vision_raw = payload.get("vision")
@@ -831,6 +863,7 @@ class TrackEventAssembler:
             if math.isfinite(packet_ts_value)
             else None
         )
+        self.frame_motion.clear()
         tracks = self._extract_tracks(packet)
         current_tracklet_ids = {item.tracklet_id for item in tracks}
         packet = replace(packet, payload={**packet.payload,
@@ -905,6 +938,11 @@ class TrackEventAssembler:
                     state=state,
                 )
             )
+
+        if self._config.motion_reference != "off" and packet_ts is not None:
+            for current in self._events_by_id.values():
+                if current.source_stream_id == packet.stream_id and current.event_id not in used_event_ids:
+                    current.motion = None
 
         # A throttled peer can still make a proposed local reconnection ambiguous.
         # Preserve category cohorts across the gate without emitting other subjects' positions.

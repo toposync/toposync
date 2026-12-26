@@ -1995,6 +1995,13 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.camera_source.hint_backend":
       "Auto selects the best available backend and falls back automatically if one fails to initialize.",
 
+    "core.ui.pipelines.panels.motion_reference": "Observed motion",
+    "core.ui.pipelines.panels.motion_reference.off": "Off",
+    "core.ui.pipelines.panels.motion_reference.world": "Ground with calibrated mapping",
+    "core.ui.pipelines.panels.motion_reference.image": "Image only, without physical speed",
+    "core.ui.pipelines.panels.stationary_event.evidence_source": "Stop evidence",
+    "core.ui.pipelines.panels.stationary_event.evidence_source.velocity": "Window velocity",
+    "core.ui.pipelines.panels.stationary_event.evidence_source.track_motion": "Observed motion on the ground",
     "core.ui.pipelines.panels.stationary_event.max_speed": "Maximum stopped speed (km/h)",
     "core.ui.pipelines.panels.stationary_event.min_stationary_seconds": "Minimum stopped time (seconds)",
     "core.ui.pipelines.panels.stationary_event.min_valid_samples": "Minimum valid samples",
@@ -5009,6 +5016,13 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.camera_source.hint_backend":
       "Auto seleciona o melhor backend disponível e faz fallback automaticamente se um falhar ao iniciar.",
 
+    "core.ui.pipelines.panels.motion_reference": "Movimento observado",
+    "core.ui.pipelines.panels.motion_reference.off": "Desativado",
+    "core.ui.pipelines.panels.motion_reference.world": "Chão com mapa calibrado",
+    "core.ui.pipelines.panels.motion_reference.image": "Somente imagem, sem velocidade física",
+    "core.ui.pipelines.panels.stationary_event.evidence_source": "Evidência de parada",
+    "core.ui.pipelines.panels.stationary_event.evidence_source.velocity": "Velocidade na janela",
+    "core.ui.pipelines.panels.stationary_event.evidence_source.track_motion": "Movimento observado no chão",
     "core.ui.pipelines.panels.stationary_event.max_speed": "Velocidade máxima parado (km/h)",
     "core.ui.pipelines.panels.stationary_event.min_stationary_seconds": "Tempo mínimo parado (segundos)",
     "core.ui.pipelines.panels.stationary_event.min_valid_samples": "Mínimo de amostras válidas",

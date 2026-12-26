@@ -9,6 +9,26 @@ from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 from toposync_ext_cameras.pipelines.postprocess import AreaRestrictionRuntime, VelocityEstimationRuntime
 
 
+def with_observed_motion(packet, index, stopped_at):
+    """Upstream motion fixture for isolated event and notification replays."""
+    import time
+    payload = packet.payload
+    now = payload["frame_ts"]
+    capture = payload.setdefault("capture_evidence", dict(
+        capture_instance="test", generation=1, sequence=index, published_at=time.time()))
+    payload["tracklet_id"] = "fixture"
+    payload["track_observation_index"] = index
+    payload["track_motion"] = dict(
+        reference="world", state="moving" if now <= stopped_at else "stopped",
+        observed_at=now, subject_id=payload["subject"]["id"], tracklet_id="fixture",
+        source_stream_id=payload.get("source_stream_id",packet.stream_id),
+        camera_id=payload.get("camera_id"), capture_instance=capture["capture_instance"],
+        generation=capture["generation"], sequence=capture["sequence"],
+        stable_since=stopped_at, last_progress_at=min(now,stopped_at),
+        speed_mps=1. if now <= stopped_at else 0., support_radius_m=.05)
+    return packet
+
+
 async def replay(monkeypatch, positions, *, area=False, stationary_config=None, velocity_config=None, mutate=None):
     clock = [1000.0]
     monkeypatch.setattr('time.time', lambda: clock[0])
@@ -19,6 +39,9 @@ async def replay(monkeypatch, positions, *, area=False, stationary_config=None, 
         {'x': -1.5, 'z': 0}, {'x': 5, 'z': 0}, {'x': 5, 'z': 30}, {'x': -1.5, 'z': 30}]}],
         'include_area_names': ['front']})
     outputs, packets = [], []
+    if stationary_config and stationary_config.get("evidence_source") == "track_motion":
+        from test_track_motion import Context, frame, tracker
+        runtime = tracker()
     for index, x in enumerate(positions):
         clock[0] = 1000.0 + index
         packet = Packet.create(stream_id='camera', payload={
@@ -28,6 +51,10 @@ async def replay(monkeypatch, positions, *, area=False, stationary_config=None, 
             'capture_evidence': {'capture_instance': 'one', 'generation': 0, 'sequence': index + 1,
                                  'published_at': clock[0], 'received_monotonic': clock[0]},
         })
+        if stationary_config and stationary_config.get("evidence_source") == "track_motion":
+            sample = frame(index+1, clock[0], x)
+            sample.payload["frame_ts"] = clock[0]
+            [packet] = await runtime.process_packet(sample, Context())
         if mutate:
             mutate(index, packet)
         [packet] = await velocity.process_packet(packet, None)

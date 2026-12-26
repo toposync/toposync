@@ -187,6 +187,7 @@ class VisionTrackConfig(BaseModel):
     )
     default_interval_seconds: float = Field(default=0.2, ge=0.0, le=120.0)
     category_intervals_seconds: dict[str, float] = Field(default_factory=dict)
+    motion_reference: Literal["off", "world", "image"] = "off"
     use_world_anchor: VisionTrackWorldAnchorMode = "auto"
     world_match_distance_meters: float = Field(default=3.0, ge=0.0, le=1000.0)
     same_event_iou_threshold: float = Field(default=0.05, ge=0.0, le=1.0)

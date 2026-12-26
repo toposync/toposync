@@ -495,6 +495,18 @@ export function StationaryEventConfigCard({
   return (
     <div className="pipelinesOperatorConfigCard">
       <label className="pipelinesLabel">
+        <span>{t("core.ui.pipelines.panels.stationary_event.evidence_source")}</span>
+        <select className="pipelinesInput" value={String(config.evidence_source ?? "velocity")}
+          onChange={event => {
+            const value = event.target.value;
+            onUpdateConfig(prev => ({ ...prev, evidence_source: value }));
+          }}>
+          {["velocity", "track_motion"].map(value => <option key={value} value={value}>
+            {t(`core.ui.pipelines.panels.stationary_event.evidence_source.${value}`)}
+          </option>)}
+        </select>
+      </label>
+      <label className="pipelinesLabel">
         <span>{t("core.ui.pipelines.panels.stationary_event.max_speed")}</span>
         <PipelinesNumberInput
           className="pipelinesInput"

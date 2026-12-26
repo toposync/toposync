@@ -54,7 +54,7 @@ class InspectionTrackSamples:
     def clear(self, stream_id: str | None = None) -> None:
         self.samples = deque((sample for sample in self.samples if stream_id is not None and sample[0] != stream_id), maxlen=128)
 
-    def project(self, packet, artifact_name, tracks, segments, *, now=None) -> list[dict]:
+    def project(self, packet, artifact_name, tracks, segments, *, now=None, motion=None) -> list[dict]:
         now = time.time() if now is None else now
         plane = inspection_image_plane(packet, artifact_name)
         if plane is None:
@@ -80,8 +80,17 @@ class InspectionTrackSamples:
             corners = [inspection_stream_point(point, plane) for point in [(x1,y1), (x2,y1), (x2,y2), (x1,y2)]]
             if any(point is None for point in corners):
                 continue
-            drawings.append({**common, "layer": "tracks", "kind": "polygon", "points": corners,
-                             "state": "detection_associated"})
+            drawing = {**common, "layer": "tracks", "kind": "polygon", "points": corners,
+                       "state": "detection_associated"}
+            summary = (motion or {}).get(track.tracking_id)
+            if summary:
+                state = summary["state"]
+                if state == "stopped" and summary.get("reference") == "image":
+                    state = "image_stopped"
+                properties = {key: round(summary[key], 3) for key in ("speed_mps", "acceleration_mps2")
+                              if key in summary}
+                drawing.update(state=f"track_{state}", properties=properties)
+            drawings.append(drawing)
             if segment is None:
                 continue
             history = [sample for sample in self.samples if sample[0] == packet.stream_id

@@ -210,6 +210,28 @@ For a person stopped in front of the house, use `core.stationary_event` after
 tracking and velocity estimation. Prefer `core.fps_reducer` over a motion gate in
 these flows; a motion gate can starve the stationary evidence the event needs.
 
+### Observed stops
+
+New **Person stopped** recipes measure each associated detection in the calibrated
+ground plane. Inspection shows a possible stop on the first compatible interval.
+Only confirmed stops can open the event. The qualifying interval counts toward
+the configured duration when both observations belong to the selected area.
+A short adjustment near the same position can preserve an event. A new walk
+can close it even during the merge period. The recipe requires observed arrival.
+
+For a custom graph, set `vision.track.motion_reference` to `world` and
+`core.stationary_event.evidence_source` to `track_motion`. Publish every person
+observation and limit frame rate before detection. Keep
+`camera.velocity_estimation` in `annotate` mode when other steps use its window
+velocity. Saved graphs keep their previous behavior by default.
+
+Without calibration, `image` reports movement relative to the view. The
+`payload.track_motion.state` values are `unknown`, `moving`, `possible_stop`
+and `stopped`. A stationary box alone does not prove a person arrived.
+Image motion cannot supply physical speed or authorize a metric event.
+Missing detections, unqualified camera motion and stale frames interrupt evidence.
+A brief step between detections can be invisible.
+
 ## Runtime states {/* #runtime-states */}
 
 | State | Meaning |

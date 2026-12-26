@@ -1567,6 +1567,18 @@ export function VisionConfigCard(): React.ReactElement {
       {isTracking ? (
         <>
           <label className="pipelinesLabel">
+            <span>{t("core.ui.pipelines.panels.motion_reference")}</span>
+            <select className="pipelinesInput" value={String(config.motion_reference ?? "off")}
+              onChange={event => {
+                const value = event.target.value;
+                onUpdateConfig(prev => ({ ...prev, motion_reference: value }));
+              }}>
+              {["off", "world", "image"].map(value => <option key={value} value={value}>
+                {t(`core.ui.pipelines.panels.motion_reference.${value}`)}
+              </option>)}
+            </select>
+          </label>
+          <label className="pipelinesLabel">
             <span>{t("core.ui.pipelines.panels.yolo.tracker_id")}</span>
             <select
               className="pipelinesInput"

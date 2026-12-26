@@ -212,6 +212,28 @@ rastreamento e da estimativa de velocidade. Prefira `core.fps_reducer` a um
 filtro de movimento nesses fluxos; um filtro de movimento pode eliminar a
 evidência estacionária necessária para o evento.
 
+### Paradas observadas
+
+Novas receitas de **Pessoa parada** medem cada detecção associada no chão
+calibrado. A inspeção mostra a possível parada no primeiro intervalo compatível.
+Só uma parada confirmada abre o evento. O primeiro intervalo conta para a
+duração configurada quando ambas as observações pertencem à área selecionada.
+Um ajuste curto no mesmo lugar pode preservar a ocorrência. Uma nova caminhada
+pode encerrá-la mesmo durante o prazo de união. A receita exige chegada observada.
+
+Em um grafo personalizado, use `world` em `vision.track.motion_reference` e
+`track_motion` em `core.stationary_event.evidence_source`. Publique todas as
+observações de pessoa e limite a cadência antes da detecção. Se outras etapas
+usam a velocidade na janela, mantenha `camera.velocity_estimation` no modo
+`annotate`. Os grafos salvos mantêm o comportamento anterior por padrão.
+
+Sem calibração, `image` informa movimento relativo à vista. O campo
+`payload.track_motion.state` admite `unknown`, `moving`, `possible_stop` e
+`stopped`. Uma caixa imóvel sozinha não prova que uma pessoa chegou. A leitura
+na imagem não fornece velocidade física nem autoriza evento métrico. Falta de
+detecção, movimento da câmera sem referência segura e quadros vencidos interrompem
+a evidência. Um passo entre duas detecções pode ficar invisível.
+
 ## Estados do runtime {/* #runtime-states */}
 
 | Estado | Significado |

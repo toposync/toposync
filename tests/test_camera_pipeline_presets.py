@@ -181,6 +181,9 @@ def test_stopped_recipe_keeps_observing_beyond_motion_hold(tmp_path, monkeypatch
                 }, metadata={"motion_gate_open": timestamp < 7.0})
                 for sample in await limiter.process_packet(packet, None):
                     admitted += 1
+                    if preset == "person_stopped":
+                        from test_stationary_arrival import with_observed_motion
+                        with_observed_motion(sample, admitted, 1.)
                     outputs.extend(await stationary.process_packet(sample, None))
             assert admitted == (33 if preset == "vehicle_stopped" else 49)
             assert outputs[0].lifecycle == Lifecycle.OPEN
@@ -1872,7 +1875,8 @@ def test_stopped_orientation_replay_persists_scene_and_updates_unknown(tmp_path,
 
         async def replay():
             statuses = []
-            for timestamp in (0, 1, 2, *[3 + index * .25 for index in range(44)], 14):
+            from test_stationary_arrival import with_observed_motion
+            for index, timestamp in enumerate((0, 1, 2, *[3 + index * .25 for index in range(44)], 14), 1):
                 monkeypatch.setattr("time.monotonic", lambda: 100.0 + timestamp)
                 packet = Packet.create(stream_id="person", lifecycle=Lifecycle.CLOSE if timestamp == 14 else Lifecycle.UPDATE,
                     payload={"frame_ts": timestamp, "source_stream_id": "camera", "camera_id": "cam1",
@@ -1881,7 +1885,7 @@ def test_stopped_orientation_replay_persists_scene_and_updates_unknown(tmp_path,
                              "velocity": {"valid": True, "stopped": timestamp > 0, "speed_mps": 0 if timestamp > 0 else 1},
                              "capture_evidence": {"capture_instance": "decoder", "generation": 0, "sequence": int(timestamp * 4) + 1, "published_at": time.time()}},
                     artifacts={"main": Artifact(name="main", data=np.zeros((240, 320, 3), dtype=np.uint8))})
-                packets = [packet]
+                packets = [with_observed_motion(packet, index, 0)]
                 for node_id, runtime in chain:
                     context = SimpleNamespace(pipeline_name="orientation-replay", node_id=node_id, run_blocking=run_blocking,
                                               metrics=SimpleNamespace(error_count=0), logger=logging.getLogger("orientation-replay"))
@@ -2077,7 +2081,14 @@ def test_generated_stopped_recipe_preserves_arrival(tmp_path, monkeypatch, prese
         assert response.status_code == 200, response.text
         pipeline = client.get(f"/api/pipelines/{response.json()['pipeline_name']}").json()
         stationary = _node_config(pipeline, "core.stationary_event")
-        assert stationary["arrival_evidence_field"] == "payload.velocity.arrival_evidence"
+        if preset == "person_stopped":
+            assert stationary["evidence_source"] == "track_motion"
+            assert not stationary.get("arrival_evidence_field")
+            tracking = _node_config(pipeline, "vision.track")
+            assert tracking["motion_reference"] == "world"
+            assert tracking["category_intervals_seconds"] == {"person": 0.0}
+        else:
+            assert stationary["arrival_evidence_field"] == "payload.velocity.arrival_evidence"
         assert stationary["observation_started_field"] == "payload.area_observation_started_at"
         velocity = _node_config(pipeline, "camera.velocity_estimation")
     # Replay isolated from the HTTP application's background clocks and physical outputs.

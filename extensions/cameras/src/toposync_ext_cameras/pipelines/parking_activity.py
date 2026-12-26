@@ -565,7 +565,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         if self.rotation is None or epoch_changed or orientation_changed:
             outputs += self._interrupt("view_changed")
             self.rotation, self.view = rotation, epoch
-        confidence_rejections = {} if context is not None else None
+        confidence_rejections = {}
         observations = dict(_observations(frame, confidence_rejections=confidence_rejections))
         cars = {key: item for key, item in observations.items() if item.payload["subject"]["category"] == "car"}
         people = {key: item for key, item in observations.items() if item.payload["subject"]["category"] == "person"}
@@ -605,12 +605,19 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                 cars[key] = replace(car, payload={**car.payload, "region_observation": {
                     "geometry_key": position.area_revision, "classification": "inside"}})
             footprints = parking_footprints(cars, bases, geometry, located)
+            # Keep rejected measurements out of the admitted observations and all event decisions.
+            rejected_cars = [track for track, rejection in confidence_rejections.items()
+                             if rejection["category"] == "car"]
+            rejected_footprints = parking_footprints(frame, rejected_cars, geometry, located) if rejected_cars else {}
             visible = set(visible)
             for stop in (*self.scene.retained.values(), *self.scene.stops.values()):
                 occupation = stop.occupation
                 if ((stop.opened or stop.detached) and not occupation.calibrated and occupation.footprint
                         and occupation.footprint.in_view(located)):
-                    visible.add(occupation.id)
+                    if rejected_footprints and stop.vacancy_uncertain(rejected_footprints, timestamp, now):
+                        visible.discard(occupation.id)
+                    else:
+                        visible.add(occupation.id)
         before = self.scene.winner
         width, height = geometry["source_size"]
         current = self.current.payload["parking_activity"] if self.holding and self.current else None

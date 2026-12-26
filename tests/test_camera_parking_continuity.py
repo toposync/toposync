@@ -633,3 +633,39 @@ def test_parking_reports_low_confidence_without_authorizing_or_extending_a_candi
         assert rejected["confidence_rejections"][category]["confidence"] == .3199
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", [
+    "stationary", "brief_gap", "elsewhere", "unmeasured", "vacant", "different_track", "expired",
+])
+def test_rejected_car_is_not_proof_of_vacancy_at_its_measured_position(case):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        scene.unavailable["car"] = "local_support_missing"
+        for tick in range(5):
+            assert not await scene.feed(tick, vehicle(), measured=True)
+        original = scene.decisions[-1]["occupations"]["car"]
+
+        track = "other" if case == "different_track" else "car"
+        box = vehicle(.8, track) if case == "elsewhere" else vehicle(key=track)
+        weak = (*box[:3], .315)
+        if case == "brief_gap":
+            assert not await scene.feed(4.5, weak, measured=True)
+        assert not await scene.feed(5, weak, measured=case != "unmeasured")
+        rejected = scene.decisions[-1]
+        assert rejected["discarded"][track] == "below_parking_confidence"
+        assert not rejected["occupations"] and not rejected["candidates"] and not rejected["observed_subjects"]
+        if case == "vacant":
+            assert not await scene.feed(5.5, vehicle(.8, "other"), measured=True)
+        if case == "expired":
+            assert not await scene.feed(5.5, weak, measured=True)
+        for tick in range(6, 11):
+            assert not await scene.feed(tick, vehicle(), measured=True)
+            if tick < 10:
+                assert not scene.decisions[-1]["occupations"]
+        current = scene.decisions[-1]["occupations"]["car"]
+        if case in {"stationary", "brief_gap"}:
+            assert current == {**original, "observed_seconds": 8, "resumptions": 1}
+        else:
+            assert current["occupancy_id"] != original["occupancy_id"]
+    asyncio.run(scenario())

@@ -167,6 +167,17 @@ class Stop(Visit):
     measured_motion: bool = False
     reference: VehicleReference | None = None
 
+    def vacancy_uncertain(self, rejected_footprints, timestamp, now):
+        """A weak measurement can contradict vacancy, never confirm occupancy."""
+        if (not self.same_view or not self.opened or not self.last_packet
+                or max(timestamp - self.last_timestamp, now - self.last_seen) > self.evidence_timeout_seconds):
+            return False
+        previous = self.occupation.footprint
+        current = rejected_footprints.get(self.last_packet.payload["tracklet_id"])
+        return bool(previous and current and previous.direct and current.direct
+                    and previous.reference[:2] == current.reference[:2]
+                    and previous.reference[2] < current.reference[2] and previous.comparison(current) is True)
+
     def record(self, packet, position, timestamp, seen, aspect, prior, footprint, *,
                measurement, image, resume_maneuver):
         box, measured = measurement

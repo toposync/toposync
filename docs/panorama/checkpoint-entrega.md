@@ -1,5 +1,17 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Continuidade de carros em uma vista estável — 26/12/2026
+
+Na ausência de uma posição calibrada, uma medição abaixo do limiar pode
+impedir o descarte imediato da ocupação de um carro já parado. A trilha
+precisa ser a mesma, com uma nova medição direta na mesma geração de
+captura, posição compatível na panorâmica e evidência anterior ainda válida.
+
+A leitura fraca não acrescenta tempo observado, não confirma a presença e
+não aciona o PTZ. A retomada depende de medições aceitas, correspondência
+única e uma nova janela de parada. A ocupação recupera a hora original sem
+disparar uma nova chegada. A verificação física da retomada segue pendente.
+
 ## Escolha de preset para a ampliação atual — 26/12/2026
 
 Ao apontar para uma coordenada, a navegação compartilhada da panorâmica

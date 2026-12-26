@@ -49,11 +49,22 @@ def _maneuver(boxes):
                    for i in (axis, axis + 2)) for axis in (0, 1) for sign in (-1, 1))
 
 
+def _center(box):
+    return base(box)[0], (box[1] + box[3]) / 2
+
+
 def _stationary(anchor, current, aspect):
-    def center(box):
-        return base(box)[0], (box[1] + box[3]) / 2
     return (_bbox_iou01(anchor, current) >= .70
-            and _distance(center(anchor), center(current), aspect) <= .016)
+            and _distance(_center(anchor), _center(current), aspect) <= .016)
+
+
+def _share_space(first, second):
+    """Each measured body must still cover the centre of the other."""
+    for box, other in ((first, second), (second, first)):
+        x, y = _center(other)
+        if not (box[0] <= x <= box[2] and box[1] <= y <= box[3]):
+            return False
+    return True
 
 
 def _relation(box, vehicle, aspect):
@@ -166,6 +177,7 @@ class Stop(Visit):
     maneuver: bool = False
     measured_motion: bool = False
     reference: VehicleReference | None = None
+    parked_origin: tuple[tuple, Position] | None = None
 
     def vacancy_uncertain(self, rejected_footprints, timestamp, now):
         """A weak measurement can contradict vacancy, never confirm occupancy."""
@@ -182,10 +194,12 @@ class Stop(Visit):
                measurement, image, resume_maneuver):
         box, measured = measurement
         decision = None
-        if box is None or measured != self.measured_motion:
+        comparable = box is not None and measured == self.measured_motion
+        if not comparable:
             # A gap or a switch of coordinate evidence cannot witness a translation.
             self.motion.clear()
             self.maneuver = False
+            self.parked_origin = None
         elif self.occupation and self.opened:
             self.motion.clear()
             self.motion.append(self.anchor)
@@ -207,11 +221,15 @@ class Stop(Visit):
             moved = False
             decision = "stationary_body"
         if self.occupation and (new_arrival or moved):
+            if self.opened and measured and comparable and self.occupation.position is not None:
+                self.parked_origin = self.anchor, self.occupation.position
             decision = "maneuver" if new_arrival else "box_displaced"
             self.reference = None
             self.close("stop_ended")
             self.boxes.clear()
             self.occupation = None
+        if self.parked_origin and not _share_space(self.parked_origin[0], box):
+            self.parked_origin = None
         if self.occupation is None:
             if resume_maneuver and prior is None:
                 self.maneuver = True
@@ -226,6 +244,15 @@ class Stop(Visit):
         interval = timestamp - self.last_timestamp if self.inside else 0
         self.boxes.append(box)
         self.observe(packet, inside=True, timestamp=timestamp, seen=seen)
+        # A pause while pulling out can satisfy the same timing as a new arrival.
+        # Keep the new stop for people, without rearming the vehicle in its own space.
+        if self.opened and self.parked_origin:
+            previous = self.parked_origin[1]
+            self.parked_origin = None
+            if (self.occupation.arrival and position and previous.area == position.area
+                    and previous.area_revision == position.area_revision):
+                self.occupation.arrival = False
+                decision = "same_space_reposition"
         # A visually rescued box must never move the reference or the geometric anchor.
         if self.opened and decision != "stationary_body":
             self.reference = (VehicleReference.create(image, box)

@@ -1,5 +1,19 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Manobra de um carro já estacionado — 26/12/2026
+
+Uma segunda parada na mesma área pode ser uma pausa durante a saída.
+O operador registra `same_space_reposition` quando a trilha medida de um
+carro já estacionado permanece na mesma vista e a caixa original e cada
+caixa posterior continuam contendo o centro uma da outra até a nova
+confirmação de parada. Nesse caso a manobra não dispara outra chegada.
+A avaliação de pessoas próximas continua ativa.
+
+A regra exige a mesma revisão de área e medições contínuas. Outra área,
+uma primeira chegada ou um deslocamento que livra o espaço anterior seguem
+a avaliação normal. O teste com a trajetória aproximada não comprova
+a resposta física do motor.
+
 ## Continuidade de carros em uma vista estável — 26/12/2026
 
 Na ausência de uma posição calibrada, uma medição abaixo do limiar pode

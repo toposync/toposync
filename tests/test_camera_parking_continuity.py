@@ -669,3 +669,45 @@ def test_rejected_car_is_not_proof_of_vacancy_at_its_measured_position(case):
         else:
             assert current["occupancy_id"] != original["occupancy_id"]
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["adjustment", "new_area", "cleared_space", "first_arrival"])
+def test_short_reposition_of_a_parked_car_does_not_announce_another_arrival(case):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        scene.membership["car"] = [False, True, False, True]
+
+        # A parked vehicle rolls back by less than half its width, pauses, then leaves.
+        def car(x):
+            return ("car", "car", [x - .056, .342, x + .056, .454], .93)
+
+        if case != "first_arrival":
+            for tick in range(5):
+                assert not await scene.feed(tick, car(.762), measured=True)
+            assert scene.decisions[-1]["occupations"]["car"]
+        else:
+            assert not await scene.feed(4, car(.762), measured=True)
+        if case == "new_area":
+            scene.membership["car"] = [True, False, False, True]
+        end = .904 if case == "cleared_space" else .811
+        assert not await scene.feed(5, car(.785), measured=True)
+        for tick in range(6, 10):
+            assert not await scene.feed(tick, car(end), measured=True)
+        events = await scene.feed(10, car(end), measured=True)
+        if case != "adjustment":
+            assert [event.payload["event_type"] for event in events] == [
+                "car_arrival.front" if case == "new_area" else "car_arrival.south"]
+            await scene.feed(11, car(end), measured=True)
+            assert scene.decisions[-1]["selected"] == "car"
+            return
+        assert not events
+        assert not scene.decisions[-1]["candidates"]
+        transition, = scene.decisions[-1]["vehicle_transitions"]
+        assert transition["reason"] == "same_space_reposition"
+        assert scene.decisions[-1]["occupations"]["car"]["observed_seconds"] == 4
+        nearby = ("person", "person", [.869, .31, .892, .46], .87)
+        for t in [10.5, 11., 11.5, 12.]:
+            assert not await scene.feed(t, car(end), nearby, measured=True)
+        person_event, = await scene.feed(12.5, car(end), nearby, measured=True)
+        assert person_event.payload["event_type"] == "person_near_car.south"
+    asyncio.run(scenario())

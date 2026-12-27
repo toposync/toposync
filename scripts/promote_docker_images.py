@@ -24,6 +24,41 @@ MEDIA = ", ".join(
         "application/vnd.docker.distribution.manifest.v2+json",
     )
 )
+EXAMPLE_FILES = (
+    "docker-compose.yml",
+    "docker-compose.cuda.yml",
+    "docker-compose.cuda-cdi.yml",
+    "scripts/check_docker_registry_image.py",
+    *(
+        f"{directory}/installation/{guide}.mdx"
+        for directory in (
+            "docs-site/docs",
+            "docs-site/i18n/pt-BR/docusaurus-plugin-content-docs/current",
+        )
+        for guide in ("docker", "docker-cpu", "docker-cuda", "processing-server-docker")
+    ),
+)
+
+
+def update_examples(root: Path, version: str) -> None:
+    pin = re.compile(r"(?<=ghcr\.io/toposync/toposync:)[0-9]+\.[0-9]+\.[0-9]+(?![0-9.])")
+    changes = []
+    for file in EXAMPLE_FILES:
+        path = root / file
+        original = path.read_text(encoding="utf-8")
+        if path.name == "docker.mdx":
+            marker = re.compile(r"(?<![\w.])[0-9]+\.[0-9]+\.[0-9]+(?=\.[^0-9])")
+        else:
+            marker = pin
+        matches = marker.findall(original)
+        if not matches or any(version_tuple(old) > version_tuple(version) for old in matches):
+            raise RuntimeError(f"Missing or newer image pin in {file}")
+        updated = marker.sub(version, original)
+        if original != updated:
+            changes.append((path, updated))
+    for path, updated in changes:
+        path.write_text(updated, encoding="utf-8")
+        print(path.relative_to(root))
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
@@ -204,7 +239,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("version", "revision", "cpu-digest", "cuda-digest"):
         parser.add_argument("--" + flag, required=True)
-    parser.add_argument("--promote", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--promote", action="store_true")
+    mode.add_argument("--update-examples", action="store_true")
     args = parser.parse_args()
     if args.promote and (
         os.environ.get("GITHUB_ACTIONS") != "true"
@@ -222,6 +259,8 @@ def main() -> None:
             args.cuda_digest,
             promote=args.promote,
         )
+        if args.update_examples:
+            update_examples(Path(__file__).resolve().parents[1], args.version)
     except Exception:
         if args.promote:
             report(

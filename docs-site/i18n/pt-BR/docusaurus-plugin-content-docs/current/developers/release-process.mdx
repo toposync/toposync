@@ -398,7 +398,12 @@ gh workflow run docker-publish.yml --ref "toposync-v$VERSION" --json < "$RECEIPT
 
 O disparo assinado autentica o par e repete todos os testes de empacotamento por digest, sem reconstruir imagens. Para uma nova construção com executor configurado, omita os campos de assinatura e execução e envie somente a versão exata na tag correspondente. Em `scripts/check_docker_registry_image.py`, `--variant cuda` testa o empacotamento. Acrescente `--verify-cuda` para executar na GPU.
 
-Exija sucesso das candidatas, da validação física e da promoção. Confira CPU em AMD64 e ARM64 e CUDA em AMD64. Exija download anônimo e digests correspondentes para X.Y.Z, X.Y, latest, X.Y.Z-cuda, X.Y-cuda e cuda. Em commit separado, atualize `DEFAULT_IMAGE`, os três arquivos públicos do Compose e os guias de CPU, CUDA e processamento nos dois idiomas. Sincronize development. Até a confirmação, indique Docker pendente.
+Exija sucesso das candidatas, da validação física e da promoção. Confira CPU em AMD64 e ARM64 e CUDA em AMD64. Confirme os downloads anônimos e execute o comando a seguir com os digests aprovados. Ele verifica as seis tags públicas antes de atualizar os exemplos com versão fixa, incluindo os arquivos Compose e os dois idiomas. Revise e faça um commit separado antes de sincronizar a development. Até a confirmação, indique Docker pendente.
+
+```bash
+python3 scripts/promote_docker_images.py --version "$VERSION" --revision "$REVISION" \
+  --cpu-digest "$CPU_DIGEST" --cuda-digest "$CUDA_DIGEST" --update-examples
+```
 
 Em falha parcial, confira os destinos anteriores no resumo da execução. Repita os trabalhos com falha usando os mesmos digests. Uma versão divergente ou um alias mais novo interrompe a promoção. Preserve as tags exatas e evite reconstruir imagens na recuperação. Restaure somente os aliases móveis que ainda apontem para a tentativa com falha, após revisão explícita.
 

@@ -1,10 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 - 2026-12-27
 
 - Allow PTZ event profiles to aim at a detected subject in selected panorama areas and return to a verified guard preset. Existing profiles keep their current targeting policy.
 - Verify large preset moves against the panorama when the two views share no features. Refresh an aging stopped frame before checking zoom alignment.
 - Recover a measured parking maneuver after a brief camera status gap. The full stop interval starts again once the view is confirmed.
+- Keep a single visit for the same object through tracking changes and handoffs between mapped cameras.
+- Distinguish observed arrivals and stops from slow drift or repositioning in the same parking spot.
+
+### Upgrade Notes
+
+- Back up the data directory before upgrading. Existing PTZ profiles retain their targeting policy.
+- Updating the Remote Instance add-on does not upgrade its external Toposync server.
+- With Docker Compose, retain the existing port and `/data` mount, then pull and recreate the service after the release image is promoted.
 
 ## 0.16.1 - 2026-12-15
 

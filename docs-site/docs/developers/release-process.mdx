@@ -398,7 +398,12 @@ gh workflow run docker-publish.yml --ref "toposync-v$VERSION" --json < "$RECEIPT
 
 The signed dispatch authenticates the pair and repeats all packaging tests by digest. It never rebuilds images. For a new build with a configured runner, omit both receipt fields and supply only the exact version on the matching tag. `--variant cuda` checks packaging in `scripts/check_docker_registry_image.py`. Add `--verify-cuda` for a live GPU.
 
-Require successful candidate, hardware and promotion jobs. Verify CPU on AMD64 and ARM64 and CUDA on AMD64. Check anonymous pulls and matching digests for X.Y.Z, X.Y, latest and their CUDA equivalents X.Y.Z-cuda, X.Y-cuda and cuda. In a separate commit update `DEFAULT_IMAGE`, all three public Compose recipes and the CPU, CUDA and processing guides in both languages, then sync development. Mark Docker pending until confirmed.
+Require successful candidate, hardware and promotion jobs. Verify CPU on AMD64 and ARM64 and CUDA on AMD64. Confirm anonymous pulls, then run the following command against the approved digests. It verifies all six public tags before updating the pinned examples, including the Compose files and both languages. Review and commit the changes separately, then sync development. Mark Docker pending until confirmed.
+
+```bash
+python3 scripts/promote_docker_images.py --version "$VERSION" --revision "$REVISION" \
+  --cpu-digest "$CPU_DIGEST" --cuda-digest "$CUDA_DIGEST" --update-examples
+```
 
 On partial failure inspect the previous destinations in the job summary. Retry failed jobs with the original digests. A conflicting version or newer alias stops promotion. Never move a version tag or silently rebuild to recover. Restore only affected moving aliases still pointing at the failed attempt after explicit review.
 

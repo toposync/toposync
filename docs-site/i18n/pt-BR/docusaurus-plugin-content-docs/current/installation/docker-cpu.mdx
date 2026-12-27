@@ -161,6 +161,10 @@ docker compose --env-file .env up -d --no-deps toposync
 Para uma release fixa, defina `TOPOSYNC_IMAGE` no `.env`, por exemplo
 `ghcr.io/toposync/toposync:0.16.1`.
 
+Se a imagem do seu Compose estiver escrita diretamente em `services.toposync.image`, altere essa linha. Execute os mesmos comandos sem `--env-file .env` se sua instalação não usar um arquivo de ambiente. Mantenha a porta do host e a montagem de `/data`. Baixar uma tag fixa não seleciona uma versão mais nova.
+
+Para acompanhar a última versão promovida sem editar a tag a cada lançamento, use `ghcr.io/toposync/toposync:latest`. Isso não atualiza o contêiner em execução por conta própria: confira a versão resolvida antes de repetir o backup, o download e a recriação.
+
 Compare `docker inspect` antes/depois, identidade da instância, login e dados. A renderização atual de Compose não prova a montagem anterior. Se o login falhar, confira o volume antes de redefinir senha. A tag publicada acima não comprova o runtime de um candidato local; veja [Variantes de runtime](runtime-variants.mdx).
 
 ## Avançado: build local {/* #advanced-local-build */}

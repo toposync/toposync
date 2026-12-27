@@ -36,6 +36,25 @@ def step(job, name):
     return next(s for s in workflow()["jobs"][job]["steps"] if s.get("name") == name)
 
 
+def test_update_examples_updates_only_pins_and_preserves_aliases(tmp_path):
+    for file in promotion.EXAMPLE_FILES:
+        source = ROOT / file
+        target = tmp_path / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    promotion.update_examples(tmp_path, "1.2.3")
+    for file in promotion.EXAMPLE_FILES:
+        original = (ROOT / file).read_text()
+        updated = (tmp_path / file).read_text()
+        assert "1.2.3" in updated
+        for alias in ("toposync:latest", "toposync:cuda"):
+            assert original.count(alias) == updated.count(alias)
+    snapshot = [(tmp_path / file).read_bytes() for file in promotion.EXAMPLE_FILES]
+    with pytest.raises(RuntimeError, match="newer image pin"):
+        promotion.update_examples(tmp_path, "1.2.2")
+    assert [(tmp_path / file).read_bytes() for file in promotion.EXAMPLE_FILES] == snapshot
+
+
 def test_candidate_digests_flow_through_required_smokes_gpu_and_promotion():
     config = workflow()
     assert set(config["on"]) == {"push", "workflow_dispatch"}

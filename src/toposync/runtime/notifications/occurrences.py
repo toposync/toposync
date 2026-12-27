@@ -618,8 +618,9 @@ class OccurrenceStore:
                 return False
             return True
 
-    def active_capture_document(self, reference: OccurrenceReference, evidence: dict, *, now: float) -> dict | None:
-        """A closed member or a changed source cannot authorize another live action."""
+    def capture_document(self, reference: OccurrenceReference, evidence: dict, *, now: float,
+                         closed_member: bool = False) -> dict | None:
+        """Verify the exact evidence and expected lifecycle, including on a retained receipt."""
         with self.notifications._lock:
             try:
                 document = self._enrichment_document(self.notifications._conn, reference, now)
@@ -628,12 +629,12 @@ class OccurrenceStore:
             member = document["members"].get(evidence.get("member_id"))
             sample = document["evidence"][reference.evidence_id]
             if (
-                document["status"] in {"OPEN", "UPDATE"}
+                (document["status"] == "CLOSE" if closed_member else document["status"] in {"OPEN", "UPDATE"})
                 and document["observation_state"] == "observing"
                 and document.get("capture_requested")
                 and evidence.get("episode_id")
                 and self.identifier(document["objective_id"], evidence["episode_id"]) == reference.occurrence_id
-                and member and not member["closed"] and member["participant_id"] == reference.participant_id
+                and member and member["closed"] is closed_member and member["participant_id"] == reference.participant_id
                 and document["participants"][reference.participant_id]["category"] == evidence.get("category")
                 and type(evidence.get("capture_generation")) is int and type(evidence.get("frame_sequence")) is int
                 and all(sample.get(key) is not None and sample[key] == evidence.get(key) for key in (

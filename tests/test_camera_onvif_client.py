@@ -378,8 +378,8 @@ def test_abandoned_poll_keeps_only_its_endpoint_busy_until_worker_exits(monkeypa
     assert len(calls) == 5
 
 
-@pytest.mark.parametrize("cancel_waiter", [False, True])
-def test_live_status_read_serializes_fresh_requests_across_clients(monkeypatch, cancel_waiter):
+@pytest.mark.parametrize("cancel", ["neither", "waiter", "poll", "both"])
+def test_live_status_read_serializes_fresh_requests_across_clients(monkeypatch, cancel):
     import threading
     from toposync_ext_cameras.onvif import client as module
 
@@ -409,14 +409,27 @@ def test_live_status_read_serializes_fresh_requests_across_clients(monkeypatch, 
             if done:
                 await discovery
             assert not done and len(requests) == 1
-            if cancel_waiter:
+            if cancel in {"poll", "both"}:
+                poll.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await poll
+                done, _ = await asyncio.wait([discovery], timeout=.05)
+                if done:
+                    await discovery
+                assert not done and len(requests) == 1
+            if cancel in {"waiter", "both"}:
                 discovery.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await discovery
         finally:
             release.set()
-            await poll
-        if cancel_waiter:
+            if not poll.cancelled():
+                await poll
+            else:
+                async with asyncio.timeout(2):
+                    while url in module._ACTIVE_STATUS_ENDPOINTS and len(requests) == 1:
+                        await asyncio.sleep(.005)
+        if cancel in {"waiter", "both"}:
             assert len(requests) == 1
             await second.get_ptz_status(url, profile_token="zoom")
         else:

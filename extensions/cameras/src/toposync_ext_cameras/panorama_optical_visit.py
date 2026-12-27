@@ -18,15 +18,16 @@ from .panorama_optical_bindings import (
     LEG_LIMIT, SCOPE, alignment_data, alignment_from, direct_duration, guard_pixel, qualified_marks,
 )
 from .panorama_optical_decision import (
-    MAXIMUM_OBSERVATION_AGE, PHOTO_SECONDS, observed_rays, predict, validate_direct_area, validate_observation,
+    MAXIMUM_OBSERVATION_AGE, PHOTO_SECONDS, observed_rays, predict, project_observation, validate_direct_area, validate_observation,
 )
 from .panorama_optical_focus import OpticalFocus
 from .panorama_optical_geometry import (
-    align_stopped_pair, optical_point, optical_view, require_optical_ray, return_magnification,
+    MAXIMUM_PAIR_AGE_SECONDS, align_stopped_pair, optical_point, optical_view, require_optical_ray, return_magnification,
 )
 from .panorama_optical_navigation import borrowed_optical_navigation
 from .panorama_optical_photo import verify_optical_photo
 from .panorama_route_coverage import coverage_decision, pose_error_pixels, wide_pixels
+from .panorama_scan import ATTEMPT_SECONDS, ENDPOINT_COMMIT_MAX_SECONDS
 from .panorama_views import GuardViews, ViewReference
 from .panorama_zoom import ZoomObserver
 from .ptz_motion_log import reference as motion_reference
@@ -69,7 +70,7 @@ class OpticalVisit:
     def __init__(self, owner, directory, record, zoom, localizer, path, digest, command_id, *,
                  plan=None, request=None, trial=None, control=None, target_provider=None,
                  original_valid=None, original=None, reservations=None, photo_deadline_monotonic=None,
-                 event_focus_id=None, return_focus: OpticalFocus | None = None):
+                 event_focus_id=None, return_focus: OpticalFocus | None = None, observation=None):
         self.owner, self.service = owner, owner.panorama
         self.directory, self.record, self.zoom, self.localizer = directory, record, zoom, localizer
         self.path, self.digest, self.command_id = path, digest, command_id
@@ -85,7 +86,7 @@ class OpticalVisit:
                     or photo_deadline_monotonic <= self.started):
                 raise PanoramaCaptureError("optical_plan_expired")
             self.deadline = min(self.deadline, photo_deadline_monotonic)
-        self.direct = bool(plan and plan.direct_area_ids)
+        self.direct = bool((plan and plan.direct_area_ids) or (trial and trial.live_point))
         self.live_guard = self.direct or bool(trial and direct_duration(record) is not None)
         # The first command must still pass _revalidate against the photo
         # deadline. Do not cancel an in-flight live click at attachment expiry.
@@ -107,7 +108,7 @@ class OpticalVisit:
         self.pending = return_focus is not None
         self.returning = return_focus is not None
         self.recovering = None
-        self.observation = None
+        self.observation = observation
         self.nav = None
         self.alignment = None
         self.arrival_zoom = None
@@ -173,8 +174,16 @@ class OpticalVisit:
         self._authorize()
 
     def _latest(self):
-        observation = self.owner.visual.parking.require(
-            camera_id=self.camera_id, source_id=self.source_id, optical_observation=self.target_provider())
+        target = self.target_provider()
+        # A direct move consumes a fresh observation once, like a panorama click.
+        # Only this visit can reuse that exact target until its plan expires.
+        accepted = self.observation if self.direct and self.decision == "move" else None
+        if accepted and target == accepted.target and _digest(target) == _digest(accepted.target):
+            observation = accepted
+        else:
+            observation = self.owner.visual.parking.require(
+                camera_id=self.camera_id, source_id=self.source_id, optical_observation=target)
+            validate_observation(self.record, observation)
         if (observation.episode_id != self.original.get("episode_id")
                 or self.original.get("camera_id") != self.camera_id or self.original.get("source_id") != self.source_id
                 or self.original.get("category") != observation.target["subject_category"]
@@ -185,7 +194,6 @@ class OpticalVisit:
         self.plan.validate(observation)
         if self.plan.direct_area_ids:
             validate_direct_area(self.record, observation, self.plan.direct_area_ids)
-        validate_observation(self.record, observation)
         if self.nav and self.nav.guard_epoch != observation.motion_epoch:
             raise PanoramaCaptureError("tracking_capture_epoch_changed")
         return observation
@@ -232,7 +240,7 @@ class OpticalVisit:
         # A native guard needs one recall. Keep the same total trip budget.
         native = self.record.get("guard_point") and (self.direct or self.trial)
         limit = 2 * LEG_LIMIT - 1 if native and not returning else LEG_LIMIT
-        deadline = self.motion_deadline if self.result["outbound_commands"] else self.deadline
+        deadline = self.motion_deadline if self.result["outbound_commands"] else min(self.deadline, self.motion_deadline)
         if (leg not in ("outbound", "return") or self.result[key] >= limit
                 or self.result["commands"] >= 2 * LEG_LIMIT
                 or (not returning and (self.result["return_commands"] or time.monotonic() >= deadline))
@@ -250,11 +258,12 @@ class OpticalVisit:
             raise PanoramaCaptureError("command_budget_unavailable")
         if not self.pending:
             self.dispatched_at = time.monotonic()
+            return_ray = self.record["guard"]["ray"] if self.direct else self.nav.guard_ray
             self.service._atomic(self.recovery, dict(binding_id=self.record["binding_id"], operation=self.operation,
                                                      command_id=self.command_id, origin=self.entry["origin"],
                                                      images=self.guard_files,
                                                      **({"event_focus_id": self.event_focus_id} if self.event_focus_id else {}),
-                                                     guard_ray=list(self.nav.guard_ray)))
+                                                     guard_ray=list(return_ray)))
             self.pending = True
         self.reservations.append(reserved["command"])
         self.result[key] += 1
@@ -325,9 +334,14 @@ class OpticalVisit:
         phase = "capture"
         try:
             _photo_confirmed(photo)
+            if label == "home" and timing["wide_age_seconds"] >= MAXIMUM_PAIR_AGE_SECONDS:
+                phase = "renew_guard"
+                observed = await navigation.renew_guard()
+                wide = navigation.guard_frame
+                timing["renewed_wide_age_seconds"] = time.monotonic() - observed["stopped_at"]
             phase = "alignment"
             options = {}
-            if label == "home" and self.live_guard and self.decision == "move":
+            if label == "home" and self.live_guard and not self.direct and self.decision == "move":
                 # The exact guard pair must match in both images in _home
                 # before this alignment can be used for any motor command.
                 options["verified_alignment"] = alignment_from(self.record["guard"]["alignment"])
@@ -336,13 +350,15 @@ class OpticalVisit:
             if options:
                 evidence["guard_alignment_reused"] = True
             phase = "stop"
-            await navigation.confirm_stopped()
+            # The zoom capture can outlast an idle sample. While preparing
+            # home, allow the existing fenced recheck before any command.
+            await navigation.confirm_stopped(preparing_guard=label == "home")
         except PanoramaCaptureError as error:
             self._mark(label + "_failed", phase=phase, reason=error.code, timing=timing)
             raise
         self._mark(label, pair=evidence, zoom=photo.details, commands=observed["commands"],
                    timing=timing, capture=frame_identity(wide["capture_evidence"]))
-        return photo, alignment
+        return photo, alignment, observed["frame_geometry"]
 
     async def _guard_references(self):
         binding, _ = await self.owner.visual.reference(self.camera_id, self.source_id, request=self.request)
@@ -356,13 +372,14 @@ class OpticalVisit:
 
     async def _outbound_references(self):
         binding, _ = await self.owner.visual.reference(self.camera_id, self.source_id, request=self.request)
-        if _digest(binding) != self.record["selection"]:
+        if not self.owner.matches_selection(self.record, binding):
             raise PanoramaCaptureError("source_panorama_changed")
         return await self.service.prepared_references(self.request, self.camera_id, self.source_id, binding)
 
     async def _recall_outbound(self, navigator, point):
+        purpose = "approach" if self.direct or self.trial else "route"
         return await self.service.visit_reference(
-            self.nav.camera, navigator, point, point["ray"], "route", self._outbound_references)
+            self.nav.camera, navigator, point, point["ray"], purpose, self._outbound_references)
 
     def _direction_scope(self, epoch):
         return (self.record["binding_id"], self.record["revision"], self.nav.response_binding, epoch)
@@ -394,11 +411,10 @@ class OpticalVisit:
                 raise PanoramaCaptureError("optical_recovery_unavailable")
             guard_ray = self.recovering["guard_ray"]
             self.guard_files = self.recovering["images"]
-        stopped = await self.nav.prepare_guard(guard_ray)
-        self.origin = stopped["frame_geometry"]
-        self.home, self.alignment = await self._pair(self.nav, stopped, "home")
+        stopped = await self.nav.prepare_guard(None if self.direct else guard_ray)
+        self.home, self.alignment, self.origin = await self._pair(self.nav, stopped, "home")
         frames = self.nav.guard_frame["image"], self.home.frame["image"]
-        if saved or self.decision == "recover":
+        if not self.direct and (saved or self.decision == "recover"):
             self.guard_observation = await asyncio.to_thread(
                 self.guard_views.check, *frames, originals=self.guard_files, alternate=(saved or {}).get("alternate"))
             self._mark("guard_verified", **self.guard_observation)
@@ -413,13 +429,15 @@ class OpticalVisit:
         if not saved:
             self.guard_files = await asyncio.to_thread(self.guard_views.save, *frames)
         if self.plan:
-            self.observation = self._latest()
+            latest = self._latest()
+            if not self.direct or self.decision != "move":
+                self.observation = latest
             if frame_identity(self.nav.guard_frame["capture_evidence"])[:2] != frame_identity(
                     self.observation.capture_evidence)[:2]:
                 raise PanoramaCaptureError("tracking_capture_epoch_changed")
-            result, computed = predict(self.record, self.localizer, self.observation,
-                                       pose=self.origin, alignment=self.alignment,
-                                       direct_area_ids=self.plan.direct_area_ids)
+            result, computed = project_observation(
+                self.record, self.localizer, self.observation, pose=self.origin,
+                alignment=self.alignment, direct_area_ids=self.plan.direct_area_ids)
             if result["decision"] != self.decision:
                 raise PanoramaCaptureError("optical_target_changed")
             if self.decision == "guard":
@@ -439,8 +457,10 @@ class OpticalVisit:
                 raise PanoramaCaptureError("route_home_already_covers")
         if self.record.get("guard_point"):
             point, = await self._guard_references()
-            await self.nav.prepare_preset(point, return_magnification(self.alignment))
-            if self.plan and self.plan.direct_area_ids:
+            calibration = alignment_from(saved["alignment"]) if self.direct else self.alignment
+            await self.nav.prepare_preset(point, return_magnification(calibration),
+                                          return_guard=saved if self.direct else None)
+            if self.direct and self.plan:
                 self.nav.plan_live_point(self.aim["ray"])
                 self._mark("direct_point")
             elif self.plan and self.proof.uses_preset:
@@ -458,9 +478,8 @@ class OpticalVisit:
             self.result["movement_observed"] = self.nav.movement_observed
         self.result.update(arrival_verified=True, movement_observed=arrived["movement_observed"])
         self._mark("arrival_stopped", error=arrived["center_error_pixels"])
-        photo, self.arrival_alignment = await self._pair(self.nav, arrived, "arrival")
+        photo, self.arrival_alignment, pose = await self._pair(self.nav, arrived, "arrival")
         self.photo_seconds = photo.frame["received_monotonic"] - self.started
-        pose = arrived["frame_geometry"]
         if self.plan:
             self.arrival_zoom = photo.frame["image"]
             await self._subject(photo, pose, self.arrival_alignment)
@@ -479,6 +498,9 @@ class OpticalVisit:
                 raise PanoramaCaptureError("zoom_point_unconfirmed")
             self.result["photo_verified"] = True
 
+    def _return_images(self):
+        return tuple(self.guard_views.original(name, self.guard_files) for name in ("wide", "zoom"))
+
     async def _return(self):
         self.returning = True
         if self.return_focus:
@@ -494,7 +516,13 @@ class OpticalVisit:
         else:
             magnification = return_magnification(self.alignment)
         if self.record.get("guard_point"):
-            returned = await self.nav.return_to_guard(magnification=magnification, recall=self._recall_guard)
+            options = {}
+            if self.direct or (self.return_focus and self.return_focus.reference.preset_return):
+                guard = self.record["guard"]
+                wide, zoom = await asyncio.to_thread(self._return_images)
+                self.observer.return_reference = zoom
+                options["preset_guard"] = (guard["ray"], wide)
+            returned = await self.nav.return_to_guard(magnification=magnification, recall=self._recall_guard, **options)
         else:
             returned = await self.nav.return_to_guard(magnification=magnification)
         photo = await self.observer.photo("return", stopped_at=returned["stopped_at"])
@@ -565,9 +593,14 @@ class OpticalVisit:
 
     async def _outbound(self):
         try:
-            async with asyncio.timeout_at(self.motion_deadline):
+            async with asyncio.timeout_at(self.motion_deadline) as timeout:
                 await self._home()
                 if self.decision == "move":
+                    # _reserve still closes outbound dispatch at the original deadline.
+                    # A reserved move needs its bounded stop observation and final frame
+                    # before the return can decide whether it still owns this view.
+                    if self.direct:
+                        timeout.reschedule(self.motion_deadline + ATTEMPT_SECONDS + ENDPOINT_COMMIT_MAX_SECONDS)
                     await self._arrival()
         except Exception as error:
             # Arrival on both lenses is independent of recognition and attachment.
@@ -592,9 +625,11 @@ class OpticalVisit:
 
     async def _perform(self):
         _, camera, _ = await self.owner.visual.sources._context(self.camera_id, self.source_id, self.request)
+        if self.trial and self.direct and direct_duration(self.record) is None:
+            raise PanoramaCaptureError("attention_physical_qualification_required")
         if self.plan:
             await self._original()
-            self._latest()
+            self.observation = self._latest()
 
         def prepared(stage):
             # Cumulative barriers, including any time waiting to join concurrent reads.
@@ -602,7 +637,10 @@ class OpticalVisit:
 
         def stable_guard(epoch, frame):
             view = self.owner.visual.parking.observed_view(self.camera_id, self.source_id)
-            return view and view.confirms(self.record["reference"], self.record["guard"]["ray"], epoch, frame)
+            if not view:
+                return False
+            ray = view.ray if self.direct else self.record["guard"]["ray"]
+            return view.confirms(self.record["reference"], ray, epoch, frame)
 
         async with self._suspend_trial(), borrowed_optical_navigation(
             self.service, camera_id=self.camera_id, source_id=self.source_id, localizer=self.localizer,
@@ -611,7 +649,8 @@ class OpticalVisit:
             reserve=self._reserve, revalidate=self._revalidate, before_departure=self._before_departure,
             discovery_binding={key: self.record[key] for key in SCOPE},
             prefer_preset=bool(self.record.get("guard_point")) and not (self.plan and self.plan.prepare_pulse),
-            observe_zoom=self._observe_zoom, resuming_return=bool(self.return_focus), prepared=prepared,
+            observe_zoom=self._observe_zoom, prepared=prepared,
+            read_departure_position=not (self.direct or self.return_focus),
             stable_guard=stable_guard if self.live_guard else None,
         ) as navigation:
             self.nav = navigation
@@ -659,7 +698,7 @@ class OpticalVisit:
                 self.result["return_pending"] = True
             if self.decision == "recover":
                 await self._confirm_recovery()
-            if self.trial:
+            if self.trial and not self.direct:
                 await asyncio.to_thread(self._record_trial)
             self.result["status"] = "completed"
         except Exception as error:
@@ -695,7 +734,8 @@ class OpticalVisit:
                 self.entry["navigation"] = [
                     {key: step[key] for key in ("kind", "axis", "amount", "speed", "response_direction", "state",
                                                  "response_pixel_delta", "panorama_shift_radians",
-                                                 "probe_direction_decision", "elapsed_seconds")
+                                                 "probe_direction_decision", "elapsed_seconds", "purpose",
+                                                 "failure_code", "transition_observation_error", "arrival_verified")
                      if key in step} for step in self.nav.navigator.trace
                 ]
                 self._retain_trial_directions()

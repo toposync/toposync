@@ -21,7 +21,7 @@ import numpy as np
 
 from .ptz_availability import PtzAvailabilityError
 from .capture_service import CameraCaptureRequest, navigation_capture_fps
-from .onvif.client import NORMALIZED_ZOOM_POSITION_SPACE
+from .onvif.client import NORMALIZED_ZOOM_POSITION_SPACE, pending_status_completion
 from .onvif.reolink_cgi import ReolinkCgiClient
 from .ptz_controller import PtzControlError, PtzFailureCode, PtzFailureStage
 from .settings import (
@@ -559,6 +559,12 @@ class PanoramaCamera:
         if self.lease is not None:
             await self._guard()
         try:
+            # Discovery can begin after a poll timed out but before its socket
+            # closed. Wait only before acquisition, never during movement or Stop.
+            if self.lease is None:
+                pending = pending_status_completion(self._ptz_xaddr)
+                if pending is not None:
+                    await asyncio.wait_for(pending, timeout=self._client.timeout_s)
             status_started = time.monotonic()
             status = await self._client.get_ptz_status(
                 self._ptz_xaddr, profile_token=self._profile_token
@@ -1167,22 +1173,7 @@ class PanoramaCamera:
                     raise PanoramaCaptureError("return_owner_mismatch")
                 await self._guard()
         if saved.get("kind") == "preset":
-            # Independent reads, both required before dispatch. Drain failed or
-            # cancelled checks before the caller can release camera ownership.
-            checks = [asyncio.create_task(self._verify_return_preset(saved))]
-            if not visual_optics:
-                checks.append(asyncio.create_task(self.verify_return_optical_state(saved)))
-            try:
-                await asyncio.gather(*checks)
-            except PanoramaCaptureError as error:
-                if error.code in {"return_optical_state_mismatch", "return_optical_state_unavailable"}:
-                    raise PresetOpticsRejected(error.code) from None
-                raise
-            finally:
-                for check in checks:
-                    if not check.done():
-                        check.cancel()
-                await asyncio.gather(*checks, return_exceptions=True)
+            await self._check_preset_recall(saved)
         elif not visual_optics:
             await self.verify_return_optical_state(saved)
         if saved.get("kind") == "absolute":
@@ -1273,7 +1264,25 @@ class PanoramaCamera:
         if saved.get("kind") != "preset" or saved != self._reference_destination:
             raise PanoramaCaptureError("return_owner_mismatch")
         await self._guard()
-        await self._verify_return_preset(saved)
+        await self._check_preset_recall(saved)
+
+    async def _check_preset_recall(self, saved: dict[str, Any]) -> None:
+        # Independent reads, both required before dispatch. Drain failed or
+        # cancelled checks before the caller can release camera ownership.
+        checks = [asyncio.create_task(self._verify_return_preset(saved))]
+        if "optical_validation" not in saved:
+            checks.append(asyncio.create_task(self.verify_return_optical_state(saved)))
+        try:
+            await asyncio.gather(*checks)
+        except PanoramaCaptureError as error:
+            if error.code in {"return_optical_state_mismatch", "return_optical_state_unavailable"}:
+                raise PresetOpticsRejected(error.code) from None
+            raise
+        finally:
+            for check in checks:
+                if not check.done():
+                    check.cancel()
+            await asyncio.gather(*checks, return_exceptions=True)
 
     async def _verify_return_preset(self, saved: dict[str, Any], *, allow_absent: bool = False) -> bool:
         self._verify_return_owner(saved)

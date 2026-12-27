@@ -356,3 +356,19 @@ def test_fixed_preset_reuses_only_the_measured_shot_and_checks_every_arrival(sce
     assert qualification(record, [180, 10]) is None
     record["trials"][3]["response"]["target_rotation"] = scene["origin"]["rotation_matrix"]
     assert predict(record, localizer, observation)[1] is None
+
+
+def test_direct_area_uses_current_origin_and_rejects_a_changed_dispatch_view(scene, record):
+    record["guard_point"] = {"id": "return", "revision": 1}
+    record["policy"]["event_focus"] = {"profile_id": "test"}
+    observation = _observation(scene, record, x=690)
+    areas = (observation.target["area_id"],)
+    observation = replace(observation, subject_areas=areas)
+    record["guard"]["ray"] = observation.center
+    result, _ = predict(record, scene["localizer"], observation, direct_area_ids=areas)
+    assert result["decision"] == "move"
+    changed = dict(observation.located, rotation_matrix=[[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]])
+    refused, operation = predict(record, scene["localizer"], observation, pose=changed, direct_area_ids=areas)
+    assert operation is None and refused["reason"] == "visual_origin_changed"
+    weak = dict(observation.located, validation_matches=1)
+    assert predict(record, scene["localizer"], observation, pose=weak, direct_area_ids=areas)[1] is None

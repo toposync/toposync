@@ -32,10 +32,10 @@ class PresetBench(Bench):
         self.before_recall = lambda: None
         self.actual = .13
 
-    async def prepare(self, visit):
+    async def prepare(self, visit, *, return_guard=None):
         self.visit = visit
         await visit.prepare_guard()
-        await visit.prepare_preset(self.guard, 4.)
+        await visit.prepare_preset(self.guard, 4., return_guard=return_guard)
         visit.navigator.observe_native_reference = self.move
 
     async def move(self, destination, **kwargs):
@@ -55,6 +55,10 @@ class PresetBench(Bench):
         self.last_movement_observation = dict(command_outcome="accepted", stop_command_accepted=True,
             physical_state="stopped", outcome="capture_stable",
             command_receipt=dict(command_id=self.job + token, accepted=True, stale_after_execution=False))
+
+    async def prepare_after_recall(self):
+        assert self.recalls == ["north"] and not self.commands
+        self.events.append("prepare_transport")
 
     async def recall(self, navigator, reference):
         assert reference == self.north
@@ -240,14 +244,18 @@ async def test_cold_reference_preserves_fenced_idle_or_aborts(monkeypatch, case)
         finally:
             closed.set()
 
-    async def observation(camera, owner):
-        owner()
-        probe.set()
-        if case == "lost":
-            raise PanoramaCaptureError("stop_unconfirmed")
-        return head.epoch + int(case == "changed")
+    snapshot = head.call
 
-    monkeypatch.setattr(optical, "_idle_epoch", observation)
+    async def observation(*args, **kwargs):
+        probe.set()
+        result = await snapshot(*args, **kwargs)
+        if case == "lost":
+            result["transport_binding_current"] = False
+        if case == "changed":
+            result["motion_epoch"] += 1
+        return result
+
+    monkeypatch.setattr(head, "call", observation)
     head._reference_window = cold_reference
     action = optical._observe_guard(optical.observe_stopped_reference(head), head, head._check, head.epoch)
     if case == "stable":
@@ -293,17 +301,17 @@ async def test_useful_approach_cannot_train_pulse_or_direct_proof(monkeypatch):
         assert visit.export_response() is None
 
 
-@pytest.mark.anyio
-async def test_three_native_marks_to_automatic_photo_and_return(monkeypatch, setup):
+@pytest.fixture
+def native_trip(monkeypatch, setup):
     from test_camera_optical_visit import Head
     from toposync_ext_cameras.panorama import PanoramaService, _digest
-    from toposync_ext_cameras.panorama_optical_bindings import qualification
 
     class NativeHead(Head, PresetBench):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.visual.reference = AsyncMock(return_value=({}, None))
             self.bound_guard = AsyncMock(return_value=self.guard)
+            self.matches_selection = lambda record, binding: record["selection"] == _digest(binding)
             self.prepared_references = AsyncMock(return_value=self.catalog)
 
         async def visit_reference(self, camera, navigator, *args):
@@ -321,6 +329,14 @@ async def test_three_native_marks_to_automatic_photo_and_return(monkeypatch, set
             trip.callbacks = (lambda: dict(command=1, returning=False), lambda: dict(command=2, returning=True))
         return head, trip
 
+    return create
+
+
+@pytest.mark.anyio
+async def test_three_native_marks_to_automatic_photo_and_return(native_trip):
+    from toposync_ext_cameras.panorama_optical_bindings import qualification
+
+    create = native_trip
     for index, angle in enumerate((.12, .13, .14)):
         for repetition in range(3):
             head, trip = create(f"native-{index}-{repetition}", angle=angle)
@@ -399,11 +415,7 @@ async def test_event_refines_one_measured_preset_with_independent_pulse_trials(m
         assert not visit.prepare_refinement([*pulses[:2], dict(pulses[2], job_id=presets[0]["job_id"])])
         assert visit.prepare_refinement(pulses)
 
-        async def prepare_after_recall():
-            assert head.recalls == ["north"] and not head.commands
-            head.events.append("prepare_transport")
-
-        head.prepare_continuous_move = prepare_after_recall
+        head.prepare_continuous_move = head.prepare_after_recall
         visit.plan_preset(target, head.catalog, head.recall)
         assert head.checkpoint["optical_preset_selection"]["purpose"] == "approach"
         if reaches:
@@ -415,3 +427,179 @@ async def test_event_refines_one_measured_preset_with_independent_pulse_trials(m
         assert head.recalls == ["north"] and len(head.commands) == 1
         await visit.return_to_guard(recall=head.restore)
         assert head.recalls == ["north", "home"] and visit.export_response() is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("wrong_return", [False, True])
+async def test_direct_preset_from_another_stable_pose_returns_to_saved_guard(monkeypatch, wrong_return):
+    head = PresetBench("different-origin", automatic=True)
+    saved = (await head.refresh_stopped_frame())["image"].copy()
+    head.angle = -.06
+    async with head.context(monkeypatch, prefer_preset=True) as visit:
+        await head.prepare(visit, return_guard=head.guard)
+        target = ray(.129)
+        visit.plan_live_point(target)
+        visit.plan_preset(target, head.catalog, head.recall)
+        result = await visit.outbound(target)
+        assert result["movement_observed"] and result["commands"] == 1
+        reference = head.guard["ray"], visit.guard_frame["image"] if wrong_return else saved
+        if wrong_return:
+            with pytest.raises(PanoramaCaptureError, match="return_framing_unconfirmed"):
+                await visit.return_to_guard(recall=head.restore, preset_guard=reference)
+        else:
+            returned = await visit.return_to_guard(recall=head.restore, preset_guard=reference)
+            assert returned["wide_return_confirmed"]
+        assert head.recalls == ["north", "home"]
+
+
+@pytest.mark.anyio
+async def test_live_point_trial_requires_a_verified_guard_and_does_not_train_it(native_trip):
+    from copy import deepcopy
+
+    head, first = native_trip("without-guard", live_point=True)
+    assert (await first.run())["reason"] == "attention_physical_qualification_required"
+    assert not head.commands and not head.recalls
+    _, calibration = native_trip("calibration")
+    assert (await calibration.run())["return_verified"]
+    head, visit = native_trip("live", live_point=True)
+    head.record["policy"]["event_focus"] = {"profile_id": "test"}
+    head.angle = -.06
+    head.frame = head.refresh_stopped_frame
+    head.observed_view = lambda *args: None
+    record = deepcopy(head.record)
+    result = await visit.run()
+    assert result["return_verified"] and result["arrival_verified"], result
+    assert head.recalls == ["north", "home"]
+    assert "position" not in visit.entry["preparation_seconds"]
+    assert head.record == record
+
+
+@pytest.mark.anyio
+async def test_direct_move_cannot_accept_an_expired_first_observation(native_trip):
+    _, calibration = native_trip("calibration")
+    assert (await calibration.run())["return_verified"]
+    head, trip = native_trip("expired", automatic=True, direct=True)
+    head.observation.expires_at = time.time() - 1
+    result = await trip.run()
+    assert result["reason"] == "route_observation_expired" and not result["commands"]
+    assert not head.recalls
+
+
+@pytest.mark.anyio
+async def test_direct_move_retains_accepted_point_during_preparation(native_trip, monkeypatch):
+    from types import SimpleNamespace
+    from toposync_ext_cameras import panorama_optical_decision as decision
+
+    _, calibration = native_trip("calibration")
+    assert (await calibration.run())["return_verified"]
+    head, trip = native_trip("prepared", automatic=True, departure=-.06, direct=True)
+    head.holding = {}
+    head.frame = head.refresh_stopped_frame
+    head.observed_view = lambda *args: None
+    trip.event_focus_id = "hold"
+    published = head.observation.target["published_at"]
+    clock = SimpleNamespace(time=lambda: published)
+    monkeypatch.setattr(decision, "time", clock)
+    prepare = trip._home
+
+    async def delayed():
+        clock.time = lambda: published + 4.915
+        await prepare()
+
+    monkeypatch.setattr(trip, "_home", delayed)
+    result = await trip.run()
+    assert result.get("return_pending") and result["movement_observed"], str(result)
+    assert head.recalls == ["north"]
+
+
+@pytest.mark.anyio
+async def test_direct_event_holds_then_restores_saved_guard_after_manual_reposition(native_trip):
+    from toposync_ext_cameras.panorama_optical_visit import OpticalVisit
+
+    _, trial = native_trip("guard-trial")
+    assert (await trial.run())["return_verified"]
+    head, trip = native_trip("from-live", automatic=True, departure=-.06, direct=True)
+    head.holding = {}
+    head.frame = head.refresh_stopped_frame
+    head.observed_view = lambda *args: None
+    trip.event_focus_id = "hold"
+    result = await trip.run()
+    assert result.get("return_pending") and result["movement_observed"], str(result)
+    assert head.recalls == ["north"]
+    assert "position" not in trip.entry["preparation_seconds"]
+    assert trip.handoff.pending["guard_ray"] == head.record["guard"]["ray"]
+    assert not np.allclose(trip.handoff.reference.guard_ray, trip.handoff.pending["guard_ray"])
+    resume = OpticalVisit(head, trip.directory, head.record, trip.zoom, head, head.path / "back.json",
+                          "back", "back", control=head.lease, reservations=trip.callbacks,
+                          event_focus_id="hold", return_focus=trip.handoff)
+    head.trip = resume
+    result = await resume.run()
+    assert result["return_verified"] and not trip.recovery.exists(), result
+    assert head.recalls == ["north", "home"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["near", "far", "missing_transition", "stale_receipt"])
+async def test_live_preset_stop_is_an_approach_not_an_arrival(monkeypatch, case):
+    head = PresetBench("approach", automatic=True)
+    head.prepare_continuous_move = head.prepare_after_recall
+    head.actual = .07 if case == "far" else .106  # 15.6 analysis pixels short of the preset
+    async with head.context(monkeypatch, prefer_preset=True) as visit:
+        await head.prepare(visit)
+
+        async def recall(navigator, point):
+            return await navigator.approach_reference(point["destination"], point["ray"], purpose="approach")
+
+        async def move(destination, **options):
+            await head.move(destination, **options)
+            if destination["preset_token"] == "north":
+                if case == "stale_receipt":
+                    head.last_movement_observation["command_receipt"]["stale_after_execution"] = True
+                if case == "missing_transition":
+                    return "motion_not_observed"
+                assert options["route_stop_candidate"](head.last_frame) == (case != "far")
+
+        visit.navigator.observe_native_reference = move
+        target = ray(.13)
+        visit.plan_live_point(target)
+        visit.plan_preset(target, head.catalog, recall)
+        if case != "near":
+            reason = "visual_route_off_center" if case == "far" else "movement_unconfirmed"
+            with pytest.raises(PanoramaCaptureError, match=reason):
+                await visit.outbound(target)
+            assert head.recalls == ["north"] and not head.commands
+            return
+        reached = await visit.outbound(target)
+        assert reached["commands"] > 1 and reached["center_error_pixels"] <= 12
+        assert visit.navigator.trace[0]["arrival_verified"] is False
+        assert head.commands and head.recalls == ["north"]
+        await visit.return_to_guard(recall=head.restore)
+        assert head.recalls == ["north", "home"]
+
+
+@pytest.mark.anyio
+async def test_direct_deadline_stops_new_commands_but_finishes_observing_owned_preset(native_trip):
+    import asyncio
+
+    _, calibration = native_trip("guard-trial")
+    assert (await calibration.run())["return_verified"]
+    head, trip = native_trip("late-stop", automatic=True, direct=True)
+    head.holding = {}
+    head.frame = head.refresh_stopped_frame
+    head.observed_view = lambda *args: None
+    move = head.move
+
+    async def delayed_stop(destination, **options):
+        await move(destination, **options)
+        if destination["preset_token"] == "north":
+            assert trip.result["outbound_commands"] == 1
+            await asyncio.sleep(max(0., trip.motion_deadline - time.monotonic()) + .01)
+            with pytest.raises(PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
+                trip._reserve("outbound")
+            head.last_frame = await head.refresh_stopped_frame()
+
+    head.move = delayed_stop
+    trip.motion_deadline = time.monotonic() + 2
+    result = await trip.run()
+    assert result["return_verified"] and not result["recovery_required"], result
+    assert head.recalls == ["north", "home"] and result["outbound_commands"] == 1

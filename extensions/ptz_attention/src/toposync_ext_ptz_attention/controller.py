@@ -811,6 +811,13 @@ class PtzAttentionController:
                     "unobserved_seconds": unseen,
                     "hold_after_close_seconds": governed.hold_after_close_seconds})
                 existing.closed_monotonic = now
+                # A pending click may finish within the operator's existing
+                # grace. Do not reopen the event or create a new departure.
+                if (profile.event_focus and runtime.active_key == governed.key
+                        and runtime.state == "ACQUIRING" and runtime.optical_visit
+                        and not runtime.optical_visit.outbound and governed.close_cause != "border"
+                        and governed.event_evidence.get("parking_observation_lost") is True):
+                    existing.observation_hold_until = now + self._remaining_hold(profile, existing.intent)
                 stationary = governed.event_evidence.get("stationary_event")
                 if (effective_mode(profile) == "live_panorama" and not profile.follow_view_updates
                         and profile.same_head_observer_acknowledged
@@ -833,6 +840,8 @@ class PtzAttentionController:
                     action="event_closed",
                     reason="close_received",
                     intent=governed,
+                    details={"close_cause": governed.close_cause, "unobserved_seconds": unseen,
+                             "remaining_hold_seconds": self._remaining_hold(profile, existing.intent)},
                 )
                 await self._evaluate(profile, runtime, now)
                 return
@@ -2320,32 +2329,74 @@ class PtzAttentionController:
         else:
             destination = routes.route_destination(resolved)
 
-        def latest_target():
-            # A newer frame can refresh the same subject. It cannot redirect this trip.
+        accepted_target = None
+
+        def decline(reason):
+            if visit:
+                visit.departure_blocker = reason
+            return None
+
+        def latest_target(*, preflight=False):
+            # Pin a direct click on the first read by Cameras, never on
+            # preflight. Updates still have to qualify for this same event.
+            nonlocal accepted_target
             now = self._monotonic_clock()
-            current = self._best_event(runtime, profile, now)
-            if (runtime.command_id != command or runtime.active_key != initial.key or current is None
-                    or current.intent.key != initial.key or current.intent.original_capture != initial.original_capture
+            current = self._best_event(runtime, profile, now, accepted_event=tracked if accepted_target else None)
+            if runtime.command_id != command or runtime.active_key != initial.key:
+                return decline("command_superseded")
+            if not tracked.open and current is not tracked:
+                return decline("event_closed")
+            if tracked.following_invalid_reason:
+                return decline(tracked.following_invalid_reason)
+            if current is None:
+                return decline("observation_expired")
+            if (current.intent.key != initial.key or current.intent.original_capture != initial.original_capture
                     or current.resolved.route != resolved.route):
-                return None
+                return decline("target_changed")
             if point:
                 # Cameras prices only the work remaining after its optical preparation.
-                if (now >= photo_deadline_monotonic or not current.resolved.optical_point
-                        or self._clock() >= point.expires_at
-                        or not optical_point.same_subject(initial, current.intent)
+                if now >= photo_deadline_monotonic or self._clock() >= point.expires_at:
+                    return decline("optical_plan_expired")
+                if (not current.resolved.optical_point or not optical_point.same_subject(initial, current.intent)
                         or current.resolved.optical_point.decision != point.decision):
-                    return None
-                return optical_point.target(profile, current.intent, self._clock())
+                    return decline("optical_target_changed")
+                if accepted_target:
+                    frame = current.intent.framing_observation
+                    if (current is not tracked or not frame
+                            or frame.capture_instance != accepted_target["capture_instance"]
+                            or frame.generation != accepted_target["generation"]
+                            or frame.sequence < accepted_target["sequence"]):
+                        return decline("tracking_capture_epoch_changed")
+                    return accepted_target
+                target = optical_point.target(profile, current.intent, self._clock())
+                if not target:
+                    return decline("optical_observation_unavailable")
+                if (not preflight and point.decision == "move" and profile.event_focus
+                        and target["area_id"] in profile.event_focus.direct_area_ids):
+                    accepted_target = target
+                return target
             if (now - tracked.interest_started_monotonic + resolved.outbound_seconds > routes.PHOTO_WINDOW
                     or current.resolved.panorama.revision != resolved.panorama.revision):
                 return None
             return routes.route_target(profile, current.intent, resolved.route, self._clock())
 
+        confirmed_while_open = False
+
         async def original_valid():
+            nonlocal confirmed_while_open
             from .route_capture import original_confirmed
             if profile.event_focus and await bindings.event_focus_binding_issue(self.config_store, profile, initial):
                 return False
-            return await original_confirmed(self.services, initial)
+            if not tracked.open:
+                # Only recheck a receipt for the same pending direct click. Arbitration
+                # owns the observation gap deadline. Never start or extend a visit here.
+                if (not confirmed_while_open or accepted_target is None or not visit or visit.outbound
+                        or runtime.optical_visit is not visit or runtime.session_id != session
+                        or runtime.automation_suspended or latest_target() is not accepted_target):
+                    return False
+                return await original_confirmed(self.services, initial, closed_member=True)
+            confirmed_while_open = await original_confirmed(self.services, initial)
+            return confirmed_while_open
 
         if visit:
             def reserve(returning):
@@ -2376,7 +2427,7 @@ class PtzAttentionController:
                 options["return_command_reservation"] = reserve_return["command_reservation"]
 
         async def execute():
-            if latest_target() is None:
+            if latest_target(preflight=True) is None:
                 if visit:
                     return visit.refused(command)
                 return {"status": "failed", "command_id": command, "commands": 0,
@@ -2453,6 +2504,14 @@ class PtzAttentionController:
                      intent=event.intent if event else None)
         self._end_session(runtime, outcome=action)
         if event:
+            # A stale frame can veto a departure without ending the live occurrence.
+            # Reuse observation recovery: only a new, qualified frame can open a new plan.
+            if (profile.event_focus and event.open and visit and not visit.reservations
+                    and visit.resolved.optical_point.decision == "move"
+                    and reason == "optical_observation_unavailable"
+                    and visit.departure_blocker in {"capture_expired", "observation_expired"}
+                    and event.intent.target.optical_observation.area_id in profile.event_focus.direct_area_ids):
+                event.observation_expired = True
             event.closed_monotonic = now
         self._clear_command(runtime)
         runtime.active_key = runtime.candidate_key = ""
@@ -3834,18 +3893,20 @@ class PtzAttentionController:
                 else profile.stale_timeout_seconds)
 
     def _best_event(self, runtime: _DeviceRuntime, profile: AttentionProfile, now: float,
-                    *, target_key: str = "") -> _TrackedEvent | None:
+                    *, target_key: str = "", accepted_event: _TrackedEvent | None = None) -> _TrackedEvent | None:
         # Moving-state arbitration runs before the idle-state expiry sweep.
         timeout = self._observation_timeout(profile)
         candidates = [
             item
             for item in runtime.events.values()
-            if item.open
+            if (item.open or (item is accepted_event and item.observation_hold_until is not None
+                              and now < item.observation_hold_until))
             and now < self._continuation_deadline(profile, item)
             and (not profile.event_focus or event_focus.expiry(item.intent) > self._clock())
             and item.resolved is not None
             and not item.following_invalid_reason
-            and 0 <= now - item.last_seen_monotonic < timeout
+            and 0 <= now - item.last_seen_monotonic < (
+                profile.stale_timeout_seconds if item is accepted_event else timeout)
             and (not target_key or item.resolved.target_key == target_key)
         ]
         if not candidates:

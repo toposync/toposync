@@ -1,6 +1,7 @@
 """Host authorization, qualification, replays and controller handoff before optical movement."""
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -90,6 +91,35 @@ def _qualify(bench, record):
     assert stored["policy"] == record["policy"]
     bench.points.panorama._atomic(path, {**stored, **record})
     return {key: binding[key] for key in SCOPE}
+
+
+def test_same_crop_save_preserves_optical_selection_but_changed_extent_does_not(bench):
+    bench.reference.update(crop_revision=1, crop=dict(u_start=0, u_width=1, v_start=0, v_height=1))
+    original = _bind(bench)
+    bench.reference.update(crop_revision=2, crop={k: float(v) for k, v in bench.reference["crop"].items()})
+    assert _bind(bench) == original
+    assert bench.host.get(BASE).json()["bindings"] == [original]
+    bench.reference["crop"]["v_start"] = .1
+    assert bench.host.get(BASE).json()["bindings"] == []
+
+
+def test_legacy_selection_requires_proven_previous_crop_and_unchanged_geometry(bench, monkeypatch):
+    from toposync_ext_cameras.panorama import _digest
+
+    crop = dict(u_start=0, u_width=1, v_start=0, v_height=1)
+    before = dict(bench.reference, crop_revision=1, crop=crop)
+    selection = dict(camera_id="one", source_id="wide", selection=_digest(before), reference=BIND["reference"])
+    current = dict(before, crop_revision=2, crop={k: float(v) for k, v in crop.items()})
+    application = dict(source_id="wide", selected="active", status="applying",
+                       baseline_pointer={"active": dict(crop=crop, crop_revision=1, artifact_id=before["id"])},
+                       crop=current["crop"])
+    store = bench.host.app.state.camera_panorama_points.store
+    monkeypatch.setattr(store, "snapshot", lambda camera: {"applications": {"a": application}})
+    assert not bench.points.matches_selection(selection, current)
+    application["status"] = "applied"
+    assert bench.points.matches_selection(selection, current)
+    assert not bench.points.matches_selection(selection, dict(current, crop={**crop, "v_height": .9}))
+    assert not bench.points.matches_selection(selection, dict(current, revision=4))
 
 
 def test_private_choices_require_camera_scope_and_configuration_even_with_known_ids(bench):
@@ -286,3 +316,55 @@ def test_optical_preparation_only_discovers_metadata_for_one_binding(bench, monk
     assert not panorama._attention_metadata
     assert bench.host.post(url, json={"revision": 2}).status_code == 409
     camera.discover.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["pending", "expired", "revoked", "new_zoom", "superseded"])
+async def test_direct_click_reads_the_live_target_before_guard_io(bench, scene, record, monkeypatch, case):
+    points = bench.points
+    scope = _qualify(bench, record)
+    path = points._directory("one", "wide") / scope["binding_id"] / "binding.json"
+    stored = points.panorama._read(path)
+    stored["guard_point"] = {"id": "return", "revision": 1}
+    stored["policy"]["event_focus"] = {"profile_id": "profile"}
+    points.panorama._atomic(path, stored)
+    monkeypatch.setattr(points, "_pipelines", AsyncMock(return_value={"street": ("Street", stored["policy"])}))
+    monkeypatch.setattr(points, "bound_guard", AsyncMock())
+    observation = replace(geometry._observation(scene, stored, x=690), subject_areas=("front",))
+    target = observation.target
+    token = target["observation_id"] = uuid4().hex
+    parking = points.visual.parking
+    parking._observations[token] = observation
+    destination = await points.resolve(**scope, target=target, direct_area_ids=("front",))
+    assert destination["decision"] == "move"
+    if case == "expired":
+        parking._expire(token)
+
+    # A real capture may expire while the same command reloads the binding.
+    reference = points.visual.reference
+    async def reload(*args):
+        parking._expire(token)
+        if case == "new_zoom":
+            bench.zoom["_identity"] = "other"
+        return await reference(*args)
+
+    monkeypatch.setattr(points.visual, "reference", reload)
+    async def prepare(visit):
+        await visit._original()
+        visit.observation = visit._latest()
+        await visit._before_departure()
+        bench.visits.append(visit._latest())
+
+    monkeypatch.setattr(OpticalVisit, "_perform", prepare)
+    result = await points.execute(destination=destination, command_id=uuid4().hex, lease_id="held", fence=4,
+        event_focus_id="focus", event_focus_binding=stored["policy"]["event_focus"],
+        original=dict(episode_id="episode", category="person", camera_id="one", source_id="wide",
+                      capture_instance="reader", capture_generation=2, frame_sequence=4),
+        original_valid=AsyncMock(return_value=case != "revoked"),
+        target_provider=lambda: None if case == "superseded" and token not in parking._observations else target,
+        command_reservation=lambda: None, return_command_reservation=lambda: None)
+    assert not result["commands"]
+    if case == "pending":
+        assert len(bench.visits) == 1 and bench.visits[0].target == target, result
+    else:
+        assert not bench.visits and result["status"] == "failed"

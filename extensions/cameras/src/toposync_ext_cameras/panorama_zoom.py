@@ -75,6 +75,7 @@ class ZoomObserver:
         self._captured = 0.0
         self._departure: np.ndarray | None = return_reference
         self._resumed_return = return_reference is not None
+        self.return_reference = return_reference
         self._departure_generation: int | None = None
         self._point = False
         self._first_displacement: float | None = None
@@ -94,7 +95,7 @@ class ZoomObserver:
         try:
             await self._finish_observation()
         finally:
-            self._departure = None
+            self._departure = self.return_reference = None
             if self._lease_id is not None:
                 lease_id, self._lease_id = self._lease_id, None
                 await self.service.release(lease_id)
@@ -167,9 +168,11 @@ class ZoomObserver:
 
     def _at_position(self, stage: str, image: np.ndarray, comparison: dict | None = None) -> bool:
         # Even a small shift on the wide lens can be substantial on the telephoto.
-        # Compare each round trip with its own starting view as well as any reviewed pair.
-        if (stage == "return" and self._departure is not None
-                and not _same_view(self._departure, image, diagnostics=comparison)):
+        # The outbound motion is measured against departure. A native return
+        # may instead target the saved guard, even after a focus handoff.
+        expected_return = self.return_reference if self.return_reference is not None else self._departure
+        if (stage == "return" and expected_return is not None
+                and not _same_view(expected_return, image, diagnostics=comparison)):
             return False
         home, arrival = self._home, self._sector
         if any(view is not None and view.shape != image.shape for view in (home, arrival)):

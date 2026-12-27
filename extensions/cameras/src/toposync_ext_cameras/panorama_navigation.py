@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable, Literal
 import numpy as np
 
 from .panorama_motion_session import optical_generation
-from .panorama_capture import PanoramaCaptureError
+from .panorama_capture import PanoramaCaptureError, _return_optics_match
 from .panorama_scan import (
     CORRECTION_PRECONDITION_PIXELS,
     DEFAULT_CONTINUOUS_PULSE_SPEED,
@@ -1204,6 +1204,23 @@ def select_native_reference(localizer: Any, located: dict | None, ray: Any, refe
     return selected
 
 
+async def compatible_native_references(camera: Any, references: list[dict], *, diagnostics: dict | None = None) -> list[dict]:
+    """Filter before ranking so a closer preset at another zoom cannot block a usable route."""
+    if not any("optical_state" in point["destination"] for point in references):
+        return references
+    optics = await camera.navigation_optical_state()
+    compatible = [
+        point for point in references
+        if "optical_state" not in point["destination"]
+        or _return_optics_match(point["destination"]["optical_state"], optics)
+    ]
+    if diagnostics is not None:
+        diagnostics["incompatible_optics"] = len(references) - len(compatible)
+        if not compatible:
+            diagnostics["reason"] = "no_compatible_reference"
+    return compatible
+
+
 def plan_native_approach(localizer: Any, departure: dict | None, ray: Any, references: list[dict],
                          *, diagnostics: dict | None = None) -> tuple[dict, Any, Literal["destination", "approach"]] | None:
     """Choose one prepared point and the ray to verify, without touching the motor."""
@@ -1791,7 +1808,12 @@ class VisualNavigator:
             self.scanner.last_frame = await self.scanner.refresh_stopped_frame()
         self._check_stopped_frame()
         departure = frame_identity(self.scanner.last_frame.get("capture_evidence"))
-        if purpose == "route" and departure is None:
+        # A pinned optical approach may ask for Stop when the two centre
+        # tolerances overlap. It cannot certify the requested frame or a return.
+        approach = purpose == "approach" and self.route_origin_frame is not None
+        route = purpose == "route" or approach
+        stop_radius = MAXIMUM_LIVE_CENTER_ERROR_PIXELS * (2 if approach else 1)
+        if route and departure is None:
             raise PanoramaCaptureError("frame_identity_unverified")
         started = time.monotonic()
         elapsed_seconds = {}
@@ -1817,11 +1839,11 @@ class VisualNavigator:
             located = self.localizer.locate(frame["image"], frame["capture_evidence"])
             geometry = self._route_geometry(frame, target, located, departure)
             measurement = localized_axis_measurement(target, self.localizer.lens, geometry)
-            return measurement is not None and measurement["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS
+            return measurement is not None and measurement["center_error_pixels"] <= stop_radius
 
         observation_error = await self.observe_native_reference(
             destination, route_stop_candidate=at_route_target
-            if purpose == "route" and destination.get("kind") == "preset" else None)
+            if route and destination.get("kind") == "preset" else None)
         if observation_error:
             step["transition_observation_error"] = observation_error
             elapsed_seconds["stopped_endpoint_observed"] = time.monotonic() - started
@@ -1864,9 +1886,15 @@ class VisualNavigator:
                     native_capture_evidence=deepcopy(self.scanner.last_frame.get("capture_evidence", {})),
                     refinement_commands=0)
         arrival = None
-        if purpose == "route":
+        if route:
             try:
-                arrival = self._route_arrival(target, located, measurement, departure)
+                if approach:
+                    self._check_stopped_frame()
+                    self._route_geometry(self.scanner.last_frame, target, located, departure)
+                    if measurement["center_error_pixels"] > stop_radius:
+                        raise PanoramaCaptureError("visual_route_off_center")
+                else:
+                    arrival = self._route_arrival(target, located, measurement, departure)
             except PanoramaCaptureError as failure:
                 step.update(state="failed", failure_code=failure.code, verified=False, arrival_verified=False)
                 await self.scanner._persist()

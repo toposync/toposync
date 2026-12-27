@@ -121,6 +121,7 @@ class Visit:
     outbound: int = 0
     returning: int = 0
     return_pending: bool = False
+    departure_blocker: str = ""
 
     def reserve(self, store, session_id: str, profile: AttentionProfile, *, returning: bool):
         if not session_id or self.resolved.optical_point.decision != "move":
@@ -168,6 +169,8 @@ class Visit:
     def evidence(self, result, command_id: str) -> dict:
         """Record local reservations even if the camera receipt is missing or inconsistent."""
         evidence = dict(details(self.resolved), **self.counts())
+        if self.departure_blocker:
+            evidence["departure_blocker"] = self.departure_blocker
         if not self._matches(result, command_id):
             return evidence
         if (count := self._acknowledged(result)) is not None:

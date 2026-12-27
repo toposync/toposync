@@ -385,3 +385,12 @@ async def test_return_keeps_measured_error_even_when_rejected(monkeypatch, clock
             assert photo.details["reason"] == "zoom_view_unconfirmed"
     finally:
         await observer.close()
+
+
+async def test_return_can_target_guard_independently_of_zoom_departure(capture, matched_views):
+    observer = _observer(capture)
+    observer._departure = _image(1)
+    observer.return_reference = _image(2)
+    assert observer._at_position("return", _image(2))
+    assert not observer._at_position("return", _image(1))
+    assert not observer._at_position("arrival", _image(1))

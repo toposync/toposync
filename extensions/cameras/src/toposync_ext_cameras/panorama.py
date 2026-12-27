@@ -3144,8 +3144,8 @@ class PanoramaService:
         camera: Any, navigator: Any, ray: Any, *, point_id: str | None = None, point_revision: int | None = None,
     ) -> dict | None:
         """Share native approach and dispatch revalidation across live and event consumers."""
-        from .panorama_capture import PanoramaCaptureError, _return_optics_match
-        from .panorama_navigation import plan_native_approach, select_prepared_preset
+        from .panorama_capture import PanoramaCaptureError
+        from .panorama_navigation import compatible_native_references, plan_native_approach, select_prepared_preset
 
         async def current_references() -> list[dict]:
             return await self.prepared_references(request, camera_id, source_id, binding)
@@ -3164,19 +3164,7 @@ class PanoramaService:
             reference_ray, purpose = reference["ray"], "recall"
             selection["reason"] = "explicit_preset_recall"
         else:
-            # Rank only destinations reachable at the current magnification. A closer
-            # preset at another zoom would otherwise block a usable route at dispatch.
-            if any("optical_state" in point["destination"] for point in references):
-                optics = await camera.navigation_optical_state()
-                compatible = [
-                    point for point in references
-                    if "optical_state" not in point["destination"]
-                    or _return_optics_match(point["destination"]["optical_state"], optics)
-                ]
-                selection["incompatible_optics"] = len(references) - len(compatible)
-                if not compatible:
-                    selection["reason"] = "no_compatible_reference"
-                references = compatible
+            references = await compatible_native_references(camera, references, diagnostics=selection)
             if not references:
                 return None
             departure_failure = None

@@ -241,23 +241,32 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         if not same_map or reason not in {"view_changed", "unverified_view", "evidence_gap"}:
             self.maneuver_evidence = None
         focused = None
-        if self.current and reason in {"own_visit", "view_changed", "unverified_view"}:
+        if self.current and reason in {"own_visit", "view_changed", "unverified_view", "ptz_moving"}:
             focused = self.current.payload["parking_activity"]["occupancy_id"]
-        self.scene.interrupt(same_map=same_map, view_changed=reason in {"view_changed", "unverified_view", "own_visit"},
-                             focused_occupation=focused)
+        self.scene.interrupt(same_map=same_map, view_changed=reason in {"view_changed", "own_visit", "ptz_moving"},
+                             unverified=reason == "unverified_view", focused_occupation=focused)
         self.pending.clear()
 
-    def _interrupt(self, reason, *, same_map=True):
+    def _interrupt(self, reason, *, same_map=True, close_reason=None):
         self._reset_observation(reason, same_map=same_map)
-        if same_map and self._reacquiring():
+        if same_map and self._reacquiring() and (self.pending_close or close_reason == "ptz_status_gap"):
             return []
-        return self._close(reason)
+        return self._close(close_reason or reason)
 
     def _reacquiring(self):
         return self.reacquire_until is not None and time.monotonic() < self.reacquire_until
 
+    def _waiting_for_status(self):
+        # An owned visit may cross views. A status gap may only bridge
+        # continuous detections of both original tracks in the same view.
+        return self.reacquire_until is not None and not self.pending_close
+
     def _finish_visit(self):
-        if not self.pending_close or self._reacquiring():
+        if self._reacquiring():
+            return []
+        if self._waiting_for_status():
+            return self._close("ptz_status_gap")
+        if not self.pending_close:
             return []
         return self._close("reacquire_timeout" if self.reacquire_until is not None else "visit_finished")
 
@@ -292,10 +301,12 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                     occupancy_id=activity["occupancy_id"], subject_id=payload["event_id"])
         except (KeyError, ValueError, RuntimeError, OSError, TypeError, HTTPException):
             active = False
+        if active is not True:
+            if self.pending_close:
+                self.reacquire_until = None
+            return False
         was_reacquiring = self.reacquire_until is not None
         self.reacquire_until = None
-        if active is not True:
-            return False
         if not self.pending_close or was_reacquiring:
             self.focus_id = focus.get("event_focus_id") if focus else None
             self.person_before_move = activity["observed_seconds"] if activity["target_member_role"] == "person" else 0.
@@ -306,11 +317,9 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
     async def on_idle(self, context):
         if await self._own_visit_active():
             return []
-        if self.pending_close:
-            return self._finish_visit()
-        if time.monotonic() - self.seen > self.config.evidence_timeout_seconds:
+        if not self.pending_close and time.monotonic() - self.seen > self.config.evidence_timeout_seconds:
             return self._interrupt("evidence_gap")
-        return []
+        return self._finish_visit()
 
     async def run(self, context):
         try:
@@ -333,7 +342,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         if resolve_source_device_id(packet) != region.camera_id or resolve_source_id(packet) != region.source_id:
             return []
         if packet.lifecycle == Lifecycle.CLOSE:
-            if self.current and not self._reacquiring():
+            if self.current and (not self.pending_close or not self._reacquiring()):
                 activity = self.current.payload["parking_activity"]
                 if any(member["event_id"] == payload.get("event_id") for member in activity["members"]):
                     return self._close("subject_closed", _member_end(activity, packet))
@@ -449,15 +458,41 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                 "reappearances": list(self.scene.reappearances),
                 "selected": (winner.person or winner.vehicle) if winner else None}
 
-    @staticmethod
-    async def _emit_decision(packet, context, decision):
+    async def _emit_decision(self, packet, context, decision):
+        if self._waiting_for_status():
+            decision["pair_reacquisition"] = "waiting"
         decision["evidence_age_seconds"] = resolve_frame_freshness(packet).age_seconds
         await context.emit(replace(packet, payload={**packet.payload, "parking_decision": decision}),
                            port="observations")
 
-    async def _reject_frame(self, packet, context, reason, *, same_map=True, detail=None):
+    def _pair_visible(self, frame):
+        activity = self.current.payload["parking_activity"]
+        if activity["target_member_role"] != "person" or not activity.get("optical_observation"):
+            return False
+        observations = dict(_observations(frame))
+        return all(member["tracklet_id"] in observations
+                   and observations[member["tracklet_id"]].payload["event_id"] == member["event_id"]
+                   for member in activity["members"])
+
+    async def _reject_frame(self, packet, context, reason, *, same_map=True, detail=None, frame=None):
         """Report a complete frame once, without carrying candidates from an earlier view."""
-        outputs = self._interrupt(reason, same_map=same_map)
+        # Never localize or count an unsafe frame. Keep only the identity of a
+        # continuously visible pair until a fresh stop, association and proof.
+        close_reason = None
+        if detail == "ptz_moving":
+            close_reason, reason = reason, detail
+        if self.config.optical_point and self.current and detail in ("ptz_settling", "ptz_unknown"):
+            previous = self.current.payload.get("pan_tilt_zoom_state") or {}
+            current = packet.payload.get("pan_tilt_zoom_state") or {}
+            epoch = previous.get("motion_epoch")
+            if (previous.get("geometry_safe") is True and type(epoch) is int
+                    and type(current.get("motion_epoch")) is int and current["motion_epoch"] == epoch):
+                close_reason = "ptz_status_gap"
+                if (not self.pending_close and not self.holding and self.reacquire_until is None
+                        and frame and self._pair_visible(frame)):
+                    self.reacquire_until = time.monotonic() + _REACQUIRE_SECONDS
+                    self.person_before_move = self.current.payload["parking_activity"]["observed_seconds"]
+        outputs = self._interrupt(reason, same_map=same_map, close_reason=close_reason)
         if context is not None:
             await self._emit_decision(packet, context, {
                 "rejection_reason": detail or reason, "selected": None, "candidates": [],
@@ -529,6 +564,11 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         if max(timestamp - self.timestamp, now - self.seen) > self.config.evidence_timeout_seconds:
             outputs += self._interrupt("evidence_gap")
         self.timestamp, self.seen = timestamp, now
+        if self._waiting_for_status():
+            if timestamp - self.current.payload["media"]["ts"] >= _REACQUIRE_SECONDS:
+                outputs += self._close("ptz_status_gap")
+            elif not self._pair_visible(frame):
+                outputs += self._close("subject_changed")
         pose = payload.get("pan_tilt_zoom_state") or {}
         if (str(pose.get("move_status")).lower() == "moving" or mapping.get("move_status") == "moving"
                 or pose.get("motion_state") == "moving"):
@@ -541,7 +581,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
             if motion == "settling":
                 self.after_movement = True
             detail = f"ptz_{motion}" if motion in ("settling", "unknown") else "ptz_geometry_unsafe"
-            return outputs + await self._reject_frame(packet, context, "unverified_view", detail=detail)
+            return outputs + await self._reject_frame(packet, context, "unverified_view", detail=detail, frame=frame)
         name, image = resolve_image_artifact_for_data(packet, input_artifact_name=None)
         artifact = packet.artifacts.get(name)
         geometry = artifact.metadata.get("image_geometry") if artifact else None
@@ -658,6 +698,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                         and self.full_source_size and self.full_source_size == _full_source_size(geometry)):
                     ending = _missing_member(self.current, packet, frame, timestamp)
             outputs.extend(self._close(reason, ending))
+        rechecking_pair = self._waiting_for_status()
         published = False
         if winner:
             event = self._event(frame, winner, timestamp)
@@ -676,6 +717,10 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                 published = True
         if context is not None:
             decision = self._decision(winner, diagnostics, bases, support_diagnostics, observations)
+            if rechecking_pair and published:
+                decision["pair_reacquisition"] = "confirmed"
+            if self.scene.lost_occupations:
+                decision["lost_occupations"] = list(self.scene.lost_occupations)
             if self.scene.transitions:
                 decision["vehicle_transitions"] = [
                     {**change, "bbox01": list(observed_box(cars[change["vehicle"]])),

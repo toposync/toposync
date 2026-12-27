@@ -103,12 +103,18 @@ class GuardViews:
             return None
         return cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
 
+    def original(self, name, originals):
+        image = self._read(name, originals.get(name))
+        if image is None:
+            raise PanoramaCaptureError("optical_guard_changed")
+        return image
+
     def check(self, wide, zoom, *, originals, alternate=None):
         differences = []
         used = False
         for name, image in (("wide", wide), ("zoom", zoom)):
-            saved = self._read(name, originals.get(name))
-            if saved is None or saved.shape != image.shape:
+            saved = self.original(name, originals)
+            if saved.shape != image.shape:
                 raise PanoramaCaptureError("optical_guard_changed")
             alignment = ViewReference(saved).compare(
                 image, load_alternate=lambda key=name: self._read("alternate-" + key, (alternate or {}).get(key)))

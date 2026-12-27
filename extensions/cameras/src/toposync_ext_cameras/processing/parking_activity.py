@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from statistics import median
 
 from ..pipelines.operators import _bbox_iou01
@@ -148,10 +148,18 @@ class Occupancy:
     resumptions: int = 0
     position_at: float = -math.inf
     position_seen: float = -math.inf
+    confirmed_in_view: bool = False
+    arrival_selected: bool = False
 
     @property
     def calibrated(self):
         return self.position is not None and self.position.recoverable
+
+    def resumed(self, observed):
+        # A person can qualify before the longer solo stop. Preview the same
+        # clock without committing the car or renewing its arrival deadline.
+        return replace(self, observed=self.observed + observed, resumptions=self.resumptions + 1,
+                       arrival=self.arrival and self.calibrated)
 
     def comparison(self, position, footprint):
         # Never replace an explicit calibration or its uncertainty veto with an estimate.
@@ -169,6 +177,7 @@ class Occupancy:
 class Stop(Visit):
     detached: bool = False
     same_view: bool = True
+    retry_pending: bool = False
     boxes: deque = field(default_factory=lambda: deque(maxlen=5))
     motion: deque = field(default_factory=lambda: deque(maxlen=16))
     anchor: tuple | None = None
@@ -178,6 +187,43 @@ class Stop(Visit):
     measured_motion: bool = False
     reference: VehicleReference | None = None
     parked_origin: tuple[tuple, Position] | None = None
+    confirming_area: bool = False
+    previous_area: int | None = None
+
+    def confirm_area(self, position, reason):
+        """After a disputed edge, require two consecutive measurements of the same area."""
+        area = position.area if position is not None else None
+        if reason == "area_boundary":
+            self.confirming_area = True
+        elif area is not None and area == self.previous_area:
+            self.confirming_area = False
+        self.previous_area = area
+        return area is not None and not self.confirming_area
+
+    def same_stationary_vehicle(self, track, footprint, measurement, aspect):
+        box, measured = measurement
+        original = self.occupation.footprint
+        return (self.occupation.confirmed_in_view and not self.occupation.calibrated
+                and original is not None and original.direct and footprint is not None and footprint.direct
+                and original.reference[:2] == footprint.reference[:2]
+                and self.last_packet is not None and self.last_packet.payload["tracklet_id"] == track
+                and measured and box is not None and _stationary(self.anchor, box, aspect))
+
+    def can_resume_arrival(self, packet, footprint, measurements, aspect):
+        track = packet.payload["tracklet_id"]
+        if (not self.confirming_area or not self.occupation.arrival or self.occupation.arrival_selected
+                or not self.same_stationary_vehicle(track, footprint, measurements[track], aspect)
+                or any(box is None or _share_space(self.anchor, box)
+                       for key, (box, _) in measurements.items() if key != track)):
+            return False
+        previous = self.last_packet.payload
+        before = previous.get("pan_tilt_zoom_state") or {}
+        after = packet.payload.get("pan_tilt_zoom_state") or {}
+        return (bool(previous.get("event_id")) and previous["event_id"] == packet.payload.get("event_id")
+                and type(before.get("motion_epoch")) is int and type(after.get("motion_epoch")) is int
+                and before["motion_epoch"] == after["motion_epoch"]
+                and all(pose.get("geometry_safe") is True and pose.get("motion_state") == "stable"
+                        for pose in (before, after)))
 
     def vacancy_uncertain(self, rejected_footprints, timestamp, now):
         """A weak measurement can contradict vacancy, never confirm occupancy."""
@@ -262,12 +308,7 @@ class Stop(Visit):
             if self.prior is not prior or self.maneuver:
                 self.prior = None
             elif self.opened:
-                self.prior.observed += self.occupation.observed
-                self.prior.resumptions += 1
-                # An approximate match reconnects the clock, never an arrival request.
-                if not self.prior.calibrated:
-                    self.prior.arrival = False
-                self.occupation, self.prior = self.prior, None
+                self.occupation, self.prior = self.prior.resumed(self.occupation.observed), None
                 decision = "occupation_resumed"
         # Last known position is for reconnection only. A candidate always takes
         # its authority from the current frame, even when the occupation persists.
@@ -279,6 +320,8 @@ class Stop(Visit):
                    and (footprint.direct or self.occupation.footprint is None))
         if refresh:
             self.occupation.footprint = footprint
+        if self.opened:
+            self.occupation.confirmed_in_view = True
         if position is not None or refresh:
             self.occupation.position_at, self.occupation.position_seen = timestamp, seen
         return decision
@@ -340,6 +383,7 @@ class ParkingScene:
         self.stops = {}
         self.retained = {}
         self.transitions = []
+        self.lost_occupations = []
         self.people = {}
         self.confirmations = {}
         self.winner = None
@@ -359,13 +403,15 @@ class ParkingScene:
             if len(self.retained) > 128:
                 self.retained.pop(next(iter(self.retained)))
 
-    def interrupt(self, *, same_map, view_changed=False, focused_occupation=None):
+    def interrupt(self, *, same_map, view_changed=False, unverified=False, focused_occupation=None):
         if same_map:
             for key, stop in self.stops.items():
                 self._detach(key, stop, focused_occupation)
-            if view_changed:
+            if view_changed or unverified:
                 for stop in self.retained.values():
                     stop.same_view = False
+                    if view_changed:
+                        stop.occupation.confirmed_in_view = False
         else:
             self.retained.clear()
         self.stops.clear()
@@ -374,6 +420,7 @@ class ParkingScene:
         self.candidates.clear()
         self.missing.clear()
         self.reappearances.clear()
+        self.lost_occupations.clear()
         self.winner = None
 
     def hold_arrival(self, occupancy_id):
@@ -382,12 +429,21 @@ class ParkingScene:
             if stop.occupation.id == occupancy_id:
                 stop.occupation.arrival = False
 
-    def _recover(self, cars, positions, footprints, timestamp, now, visible):
+    def _lose_occupation(self, key, reason, matches=()):
+        stop = self.retained.pop(key)
+        self.lost_occupations.append({
+            "occupancy_id": stop.occupation.id,
+            "vehicle": stop.last_packet.payload["tracklet_id"] if stop.last_packet else None,
+            "reason": reason,
+            "matches": list(matches),
+        })
+
+    def _recover(self, cars, positions, footprints, timestamp, now, visible, measurements, aspect):
         # Resolve against the complete cohort, before mutating any previous association.
         for key, stop in list(self.retained.items()):
             occupation = stop.occupation
             if max(timestamp - occupation.position_at, now - occupation.position_seen) > self.config.retention_seconds:
-                self.retained.pop(key)
+                self._lose_occupation(key, "expired")
         matches = {key: {track: match for track in cars
                          if (match := stop.occupation.comparison(positions.get(track), footprints.get(track))) is not False}
                    for key, stop in self.retained.items()}
@@ -395,18 +451,36 @@ class ParkingScene:
         recovered = {}
         for key, tracks in matches.items():
             previous = self.retained[key]
-            if not tracks and previous.occupation.id not in visible:
+            if not tracks:
+                if previous.retry_pending or previous.occupation.id in visible:
+                    self._lose_occupation(key, "visible_without_match")
                 continue
-            current = next(iter(tracks), None)
-            if len(tracks) != 1 or count[current] > 1 or tracks[current] is not True:
-                self.retained.pop(key)
+            current = next(iter(tracks))
+            if len(tracks) > 1 or count[current] > 1:
+                self._lose_occupation(key, "ambiguous", tracks)
                 continue
             packet = cars[current]
+            if previous.retry_pending or tracks[current] is not True:
+                track_key = key[:2] + (current,)
+                provisional = self.stops.get(track_key)
+                compatible = not previous.occupation.arrival and previous.same_stationary_vehicle(
+                    current, footprints.get(current), measurements[current], aspect)
+                if compatible and not previous.retry_pending and not provisional:
+                    previous.retry_pending = True
+                    continue
+                # Only a unique strong measurement immediately afterwards can
+                # start a fresh stop. Discard the provisional frame's time.
+                if (not compatible or tracks[current] is not True or not provisional or provisional.maneuver
+                        or not _stationary(provisional.anchor, measurements[current][0], aspect)):
+                    self._lose_occupation(key, "uncertain", tracks)
+                    continue
+                previous.retry_pending = False
+                self.stops.pop(track_key)
             if previous.same_view and previous.occupation.calibrated:
                 # Same-view identity also requires a unique stationary overlap.
                 linked = previous_segment({key: previous}, key[:2] + (current,), packet, timestamp, now)
                 if not linked:
-                    self.retained.pop(key)
+                    self._lose_occupation(key, "stationary_overlap_unconfirmed", tracks)
                     continue
             recovered[current] = previous.occupation
         return recovered
@@ -435,6 +509,7 @@ class ParkingScene:
                 footprints=None, focus=None, image=None, pose=None, maneuver_evidence=None):
         self.reasons = {}
         self.transitions = []
+        self.lost_occupations = []
         measurements = {key: _vehicle_measurement(packet) for key, packet in cars.items()}
         resumed = {}
         if maneuver_evidence:
@@ -445,8 +520,10 @@ class ParkingScene:
                     > self.config.evidence_timeout_seconds):
                 self._detach(key, self.stops.pop(key))
         footprints = footprints or {}
-        recovered = self._recover(cars, positions, footprints, timestamp, now, visible)
+        recovered = self._recover(cars, positions, footprints, timestamp, now, visible, measurements, aspect)
         candidates, vehicles, present = [], {}, {}
+        event_positions = {}
+        area_reasons = area_reasons if area_reasons is not None else {}
         for track, packet in cars.items():
             key = (packet.payload["camera_id"], packet.payload["source"]["source_id"], track)
             prior = recovered.get(track)
@@ -469,10 +546,21 @@ class ParkingScene:
                                          "occupancy_id": stop.occupation.id,
                                          "observed_seconds": stop.occupation.observed})
             if prior and not stop.prior:
-                self.retained.pop((*key[:2], prior.id))
+                detached = self.retained.pop((*key[:2], prior.id))
+                # Only a still-unpublished approach may survive a boundary and a full new stop.
+                # The same measured vehicle must also pass fresh area confirmation below.
+                if reason == "occupation_resumed" and detached.can_resume_arrival(
+                        packet, footprints.get(track), measurements, aspect):
+                    stop.occupation.arrival = True
+                    stop.confirming_area = True
+            # A fresh position can establish continuity before it can authorize a new focus.
+            if self.config.optical_point and not stop.confirm_area(position, area_reasons.get(track)):
+                if position is not None:
+                    area_reasons[track] = "confirming_area"
+                position = None
+            event_positions[track] = position
             current = stop.occupation
-            # A revalidated stationary footprint can update an existing focus only.
-            # Do not restore the arrival flag or restart its absolute deadline.
+            # A revalidated footprint alone can update an existing focus only.
             if (stop.opened and (current.arrival or focus == (current.id, "car_arrival"))
                     and timestamp < current.stopped_at + self.config.arrival_seconds):
                 candidates.append(Candidate(current, track, None, current.observed, position))
@@ -501,15 +589,18 @@ class ParkingScene:
                 continue
             car = related[0]
             stop = vehicles[car]
-            # Only fresh person samples are kept. They may accumulate while the car
-            # requalifies, but cannot authorize a visit until the new stop is confirmed.
+            # Apply the same fresh person and stationary-car window to a new
+            # and a reidentified vehicle. Only the current area can authorize it.
             key = (track, (stop.prior or stop.occupation).id, relations[car])
             history = present[key] = self.people.get(key) or Presence(timestamp)
             if not history.eligible(packet, timestamp, aspect, relations[car] == "roof", self.config.person_seconds):
                 self.reasons[track] = "presence_unconfirmed"
                 continue
-            if stop.prior is None and timestamp - stop.started_at >= self.config.person_seconds:
-                candidates.append(Candidate(stop.occupation, car, track, timestamp - history.started, positions.get(car)))
+            ready = (not stop.prior or (not focus and stop.prior.confirmed_in_view
+                                        and car in footprints and footprints[car].direct))
+            if ready and timestamp - stop.started_at >= self.config.person_seconds:
+                occupation = stop.prior.resumed(stop.occupation.observed) if stop.prior else stop.occupation
+                candidates.append(Candidate(occupation, car, track, timestamp - history.started, event_positions[car]))
             else:
                 self.reasons[track] = "stop_unconfirmed"
         self._compare_gaps(present, people, timestamp)
@@ -523,9 +614,11 @@ class ParkingScene:
                     self.confirmations[item.key], item.key)
         winner = min(eligible, key=order, default=None)
         self.winner = winner.key if winner else None
+        if winner and winner.kind == "car_arrival":
+            winner.occupation.arrival_selected = True
         for item in candidates:
             if item.position is None:
-                self.reasons[item.person or item.vehicle] = (area_reasons or {}).get(item.vehicle, "area_unconfirmed")
+                self.reasons[item.person or item.vehicle] = area_reasons.get(item.vehicle, "area_unconfirmed")
             elif item is not winner:
                 self.reasons[item.person or item.vehicle] = "lower_precedence"
         return winner

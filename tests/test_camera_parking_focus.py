@@ -3,13 +3,14 @@
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 from toposync.runtime.pipelines.runtime import Lifecycle
 from toposync_ext_cameras.pipelines import parking_activity
 
-from test_camera_parking_activity import Scene, person, vehicle
+from test_camera_parking_activity import Scene, capture, person, vehicle
 from test_camera_parking_continuity import ObservedScene
 
 
@@ -241,4 +242,115 @@ def test_absence_before_tracker_timeout_requires_a_new_image_in_the_same_view(x,
         assert closed.lifecycle == Lifecycle.CLOSE
         assert closed.payload["event_end"]["cause"] == expected
         assert closed.payload["event_end"]["unobserved_seconds"] == (0 if changed else .5)
+    asyncio.run(scenario())
+
+
+def gap_frame(t, *objects, **kwargs):
+    packet = capture(t, *objects, **kwargs)
+    packet.payload["pan_tilt_zoom_state"].update(
+        motion_state="unknown" if t == 5.5 else "settling", geometry_safe=False)
+    return packet
+
+
+async def visible_pair(scene, t, *objects, **options):
+    return await scene.feed(t, *(objects or (vehicle(), person())), measured=True, stable=True, **options)
+
+
+async def interrupted_pair(*, short_stop=False):
+    scene = FocusScene()
+    for tick in range(4 if short_stop else 0, 11):
+        await visible_pair(scene, tick / 2)
+    original = scene.runtime.current.payload
+    assert original["parking_activity"]["observed_seconds"] == (3 if short_stop else 5)
+    with patch("test_camera_parking_continuity.capture", gap_frame):
+        for tick in range(11, 17):
+            assert not await visible_pair(scene, tick / 2)
+            assert scene.decisions[-1]["selected"] is None
+            assert not scene.runtime.scene.people
+            assert scene.decisions[-1]["pair_reacquisition"] == "waiting"
+            assert not await scene.runtime.on_idle(None)
+    return scene, original
+
+
+@pytest.mark.parametrize("case", ["same", "no_proof", "another_gap", "short_stop"])
+def test_status_gap_requires_fresh_proof_and_does_not_add_presence(case):
+    async def scenario():
+        scene, original = await interrupted_pair(short_stop=case == "short_stop")
+        scene.optical_recording = case != "no_proof"
+        for tick in range(17, 21):
+            assert not await visible_pair(scene, tick / 2)
+        if case == "no_proof":
+            assert not await visible_pair(scene, 10.5)
+            scene.optical_recording = True
+        if case == "another_gap":
+            with patch("test_camera_parking_continuity.capture", gap_frame):
+                assert not await visible_pair(scene, 10.5)
+            for tick in range(22, 26):
+                assert not await visible_pair(scene, tick / 2)
+        if case == "short_stop":
+            # A previously unconfirmed vehicle still needs the full four seconds.
+            for tick in range(21, 25):
+                assert not await visible_pair(scene, tick / 2)
+        resumed = {"another_gap": 13., "no_proof": 11., "short_stop": 12.5}.get(case, 10.5)
+        updated, = await visible_pair(scene, resumed)
+        assert updated.lifecycle == Lifecycle.UPDATE
+        assert updated.payload["event_id"] == original["event_id"]
+        activity = updated.payload["parking_activity"]
+        assert activity["occupancy_id"] == original["parking_activity"]["occupancy_id"]
+        assert activity["observed_seconds"] == (7.5 if case == "no_proof" else 7.)
+        assert activity["optical_observation"] != original["parking_activity"]["optical_observation"]
+        assert scene.decisions[-1]["pair_reacquisition"] == "confirmed"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["other_person", "other_car", "moving", "epoch", "rotation",
+                                  "restart", "missing", "timeout", "idle", "frame_gap"])
+def test_status_gap_cannot_extend_past_a_change_or_the_original_deadline(case):
+    async def scenario():
+        scene, original = await interrupted_pair()
+        if case == "idle":
+            with patch.object(parking_activity, "time", SimpleNamespace(monotonic=lambda: scene.runtime.reacquire_until + 1)):
+                closed, = await scene.runtime.on_idle(None)
+        elif case == "frame_gap":
+            closed, = await visible_pair(scene, 8 + scene.runtime.config.evidence_timeout_seconds + .3)
+            assert closed.payload["parking_activity"]["reason"] == "evidence_gap"
+        elif case == "timeout":
+            with patch("test_camera_parking_continuity.capture", gap_frame):
+                for tick in range(17, 34):
+                    assert not await visible_pair(scene, tick / 2)
+                closed, = await visible_pair(scene, 17)
+        else:
+            objects = [vehicle(.4, "second") if case == "other_car" else vehicle()]
+            if case != "missing":
+                objects.append(person(.5, "another") if case == "other_person" else person())
+
+            def next_frame(*args, **kwargs):
+                packet = capture(*args, **kwargs)
+                if case == "moving":
+                    packet.payload["pan_tilt_zoom_state"].update(motion_state="moving", geometry_safe=False)
+                return packet
+
+            with patch("test_camera_parking_continuity.capture", next_frame):
+                closed, = await visible_pair(scene, 8.5, *objects, yaw=.15 if case == "rotation" else 0,
+                                             epoch=int(case == "epoch"), generation=int(case == "restart"))
+        assert closed.lifecycle == Lifecycle.CLOSE and closed.payload["event_id"] == original["event_id"]
+        assert scene.runtime.current is None
+    asyncio.run(scenario())
+
+
+def test_owned_move_takes_over_a_pending_status_gap_without_double_counting():
+    async def scenario():
+        scene, original = await interrupted_pair()
+        scene.focus = dict(event_id=original["event_id"], subject_id=original["event_id"],
+                           occupancy_id=original["parking_activity"]["occupancy_id"],
+                           event_focus_id="ours", phase="moving")
+        assert not await visible_pair(scene, 8.5, epoch=1)
+        assert scene.runtime.pending_close and scene.runtime.reacquire_until is None
+        scene.focus["phase"] = "holding"
+        for tick in range(18, 26):
+            assert not await visible_pair(scene, tick / 2, epoch=2)
+        updated, = await visible_pair(scene, 13., epoch=2)
+        assert updated.lifecycle == Lifecycle.UPDATE
+        assert updated.payload["event_id"] == original["event_id"]
+        assert updated.payload["parking_activity"]["observed_seconds"] == 9
     asyncio.run(scenario())

@@ -19,6 +19,7 @@ from toposync.runtime.pipelines.runtime import Packet
 from .bindings import check_observer_binding
 from .constants import EXTENSION_ID, OPERATOR_ID_REQUEST
 from .controller import PtzAttentionController
+from .focus_events import register_focus_events
 from .route_capture import OriginalCapture, original_for_packet
 from .framing import declared_group_members, estimate_group_framing, observe_framing, observe_member_framing
 from .models import (
@@ -56,6 +57,9 @@ def _event_evidence(packet: Packet, revision: str) -> dict:
     media = payload.get("media")
     if not isinstance(activity, dict) or not isinstance(media, dict) or packet.metadata.get("replay"):
         return evidence
+    if isinstance(payload.get("event_end"), dict) and activity.get("reason") in (
+            "subject_closed", "unconfirmed", "ptz_status_gap"):
+        evidence["parking_observation_lost"] = True
     stopped = activity.get("stopped_at")
     captured = media.get("ts")
     if (type(stopped) not in (int, float) or type(captured) not in (int, float)
@@ -455,6 +459,7 @@ def register_pipeline_operators(
     registry: OperatorRegistry,
     controller: PtzAttentionController,
 ) -> None:
+    register_focus_events(registry, controller)
     if registry.get(OPERATOR_ID_REQUEST) is not None:
         return
     defaults = PtzAttentionRequestConfig(profile_id="attention_profile").model_dump(mode="json")

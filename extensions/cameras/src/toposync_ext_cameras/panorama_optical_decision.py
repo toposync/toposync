@@ -10,7 +10,7 @@ from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS, localized_axi
 from .panorama_optical_bindings import alignment_from, direct_duration, guard_pixel, qualification, qualified_marks
 from .panorama_optical_geometry import optical_aim, optical_point, optical_view, require_alignment_match, require_optical_ray
 from .panorama_route_coverage import coverage_decision
-from .processing.panorama_mapping import panorama_pixel_to_ray
+from .processing.panorama_mapping import _rotation_basis, panorama_pixel_to_ray
 
 PHOTO_SECONDS = 10.
 MAXIMUM_OBSERVATION_AGE = 1.25
@@ -39,17 +39,25 @@ class PointPlan:
             raise PanoramaCaptureError("optical_plan_expired")
 
 
-def validate_observation(record, observation):
+def validate_observation_binding(record, observation):
     policy = record.get("policy")
     if (not policy or observation.reference != record["reference"]
             or any(getattr(observation, key) != policy[key] for key in ("pipeline_id", "policy_digest", "model_id"))
             or observation.area_revisions != policy["area_revisions"]
             or observation.target["area_id"] not in policy["area_revisions"]):
         raise PanoramaCaptureError("optical_area_unconfirmed")
+
+
+def validate_observation_freshness(observation):
     now = time.time()
     if (not 0 <= now - observation.target["published_at"] < MAXIMUM_OBSERVATION_AGE
             or now >= observation.expires_at):
         raise PanoramaCaptureError("route_observation_expired")
+
+
+def validate_observation(record, observation):
+    validate_observation_binding(record, observation)
+    validate_observation_freshness(observation)
 
 
 def observed_rays(observation):
@@ -67,6 +75,12 @@ def validate_direct_area(record, observation, areas):
 def predict(record, localizer, observation, *, pose=None, alignment=None, direct_area_ids=()):
     """Recompute the choice with the stopped pair at dispatch. Never extrapolate a proof."""
     validate_observation(record, observation)
+    return project_observation(record, localizer, observation, pose=pose, alignment=alignment,
+                               direct_area_ids=direct_area_ids)
+
+
+def project_observation(record, localizer, observation, *, pose=None, alignment=None, direct_area_ids=()):
+    """Project an already validated observation against the actual stopped view."""
     if direct_area_ids:
         validate_direct_area(record, observation, direct_area_ids)
     x, y = require_optical_ray(localizer, observation.center)
@@ -77,16 +91,27 @@ def predict(record, localizer, observation, *, pose=None, alignment=None, direct
         return result, None
     lens = localizer.lens
     origin = observation.located if pose is None else pose
+    # A direct click starts at the observed pose. A sampled route depends
+    # on the calibrated departure from which its response was measured.
+    axis = guard["ray"]
+    if direct_area_ids:
+        try:
+            axis = _rotation_basis(observation.located["rotation_matrix"])[:, 2]
+        except (KeyError, ValueError):
+            raise PanoramaCaptureError("visual_origin_changed") from None
     for location in (observation.located, origin):
-        measurement = localized_axis_measurement(guard["ray"], lens, location)
+        measurement = localized_axis_measurement(axis, lens, location)
         if (location.get("lens") != lens or not measurement
                 or measurement["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS):
-            return {**result, "reason": "optical_guard_changed"}, None
+            reason = "visual_origin_changed" if direct_area_ids else "optical_guard_changed"
+            return {**result, "reason": reason}, None
     reference = alignment_from(guard["alignment"])
-    if alignment is not None:
-        require_alignment_match(lens, reference, alignment)
-    else:
+    if alignment is None:
         alignment = reference
+    elif not direct_area_ids:
+        require_alignment_match(lens, reference, alignment)
+    elif alignment.zoom_size != reference.zoom_size:
+        raise PanoramaCaptureError("zoom_source_changed")
     if direct_area_ids:
         # Only the original live ray is a destination. Previous visits supply
         # a timing estimate, never a substitute target or a motor response.

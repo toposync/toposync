@@ -1,5 +1,6 @@
 """A focus outlives a single observation, command and photograph."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,7 +8,8 @@ import pytest
 import test_optical_point as point
 from test_event_routes import settle
 from toposync_ext_ptz_attention import bindings, optical_point
-from toposync_ext_ptz_attention.models import AttentionProfile
+from toposync_ext_ptz_attention.models import AttentionIntent, AttentionProfile
+from toposync_ext_ptz_attention.pipelines import _event_evidence
 
 route_rig = point.route_rig
 optical = point.optical
@@ -77,6 +79,154 @@ async def send(focus, *args, **kwargs):
     await controller.submit_intent(sample(clock, *args, **kwargs))
     await settle(controller)
     return controller.status()[0]
+
+
+@pytest.mark.parametrize("area, elapsed, allowed", [
+    ("street", 2.28, True), ("street", 4.915, True), ("street", 10., False), ("", 2.28, False),
+])
+async def test_only_an_accepted_direct_move_survives_frame_expiry(focus, area, elapsed, allowed):
+    clock, _, controller, store, state = focus
+    store.replace_profile(point.configured(event_focus={"direct_area_ids": [area] if area else []},
+                                          stale_timeout_seconds=12))
+    state["response"]["expires_at"] = clock() + 10.
+    checks = []
+
+    async def prepare(**options):
+        target = options["target_provider"]
+        first = target()
+        clock.advance(elapsed)
+        checks.append((bool(first), target() == first, bool(options["command_reservation"]())))
+        return {}
+
+    controller.services.register(optical_point.RUN, prepare)
+    await send(focus)
+    assert checks == [(True, allowed, allowed)]
+
+
+@pytest.mark.parametrize("change, allowed", [
+    ("same", True), ("closed", False), ("changed", False), ("generation", False),
+    ("priority", False), ("unconfirmed", False), ("late_start", False),
+])
+async def test_direct_move_keeps_only_the_selected_event(focus, change, allowed):
+    clock, _, controller, store, state = focus
+    store.replace_profile(point.configured(event_focus={"direct_area_ids": ["street"]},
+                                          stale_timeout_seconds=12))
+    state["response"]["expires_at"] = clock() + 10.
+    checks = []
+
+    async def prepare(**options):
+        target = options["target_provider"]
+        if change == "late_start":
+            clock.advance(2.)
+            checks.append(bool(target()))
+            return {}
+        first = target()
+        assert first
+        clock.advance(.62)
+        if change == "unconfirmed":
+            state["response"].update(status="blocked", reason="optical_area_unconfirmed")
+        if change == "priority":
+            await controller.submit_intent(sample(clock, "urgent", "high"))
+        else:
+            await controller.submit_intent(sample(
+                clock, sequence=2, lifecycle="close" if change == "closed" else "update",
+                generation=2 if change == "generation" else 1,
+                subject_id="other" if change == "changed" else "selected"))
+            clock.advance(1.63)
+        checks.append(target() == first and bool(options["command_reservation"]()))
+        return {}
+
+    controller.services.register(optical_point.RUN, prepare)
+    await send(focus)
+    assert checks == [allowed]
+
+
+@pytest.mark.parametrize("blocker, close, recover", [
+    ("capture_expired", False, True),
+    ("observation_expired", False, True),
+    ("capture_expired", True, False),
+    ("optical_area_unconfirmed", False, False),
+])
+async def test_blocked_direct_departure_needs_a_fresh_observation(focus, blocker, close, recover):
+    clock, _, controller, store, state = focus
+    store.replace_profile(point.configured(event_focus={"direct_area_ids": ["street"]},
+                                          stale_timeout_seconds=12))
+    state["response"]["expires_at"] = clock() + 10.
+    attempts = []
+
+    async def prepare(*, command_id, target_provider, command_reservation, **options):
+        attempts.append(target_provider()["sequence"])
+        if len(attempts) == 1:
+            clock.advance(3.92)
+            state["response"].update(status="blocked", reason=blocker)
+            await controller.submit_intent(sample(clock, sequence=2, lifecycle="update"))
+            assert target_provider() is None
+            assert command_reservation() is None
+            state["response"].update(status="ready", reason="optical_point_ready")
+        return dict(kind="optical_point", decision="move", command_id=command_id,
+                    status="failed", physical_state="stopped", reason="optical_observation_unavailable",
+                    outbound_commands=0, return_commands=0, commands=0, acknowledged_commands=0,
+                    reservations=[], movement_observed=False, arrival_verified=False,
+                    photo_verified=False, return_verified=False, recovery_required=False)
+
+    controller.services.register(optical_point.RUN, prepare)
+    await send(focus)
+    clock.advance(.4)
+    await settle(controller)
+    assert len(attempts) == 1
+    await send(focus, sequence=1, lifecycle="update")
+    assert len(attempts) == 1
+    if close:
+        await send(focus, sequence=3, lifecycle="close")
+    await send(focus, sequence=4, lifecycle="update")
+    assert attempts == ([1, 4] if recover else [1])
+
+
+@pytest.mark.parametrize("cause, grace, delay, receipt_state, allowed", [
+    ("interior", 60., 3., "retained", True), ("unknown", 5., 2., "retained", True),
+    ("border", 60., 1., "retained", False), ("interior", 1., 3., "retained", False),
+    ("interior", 60., 10., "retained", False), ("interior", 60., 3., "revoked", False),
+    ("interior", 60., 3., "unchecked", False),
+])
+async def test_observation_gap_can_finish_one_accepted_click_within_grace(focus, cause, grace, delay, receipt_state, allowed):
+    clock, _, controller, store, state = focus
+    store.replace_profile(point.configured(event_focus={"direct_area_ids": ["street"]},
+                                          stale_timeout_seconds=12))
+    state["response"]["expires_at"] = clock() + 10.
+    checks = []
+
+    closed = False
+
+    async def receipt(*, reference, evidence, closed_member=False):
+        return closed_member is closed and not (closed and receipt_state == "revoked")
+
+    controller.services.register("occurrences.capture_confirmed", receipt)
+
+    async def prepare(**options):
+        nonlocal closed
+        if receipt_state != "unchecked":
+            assert await options["original_valid"]()
+        first = options["target_provider"]()
+        assert first
+        ending = sample(clock, lifecycle="close", sequence=2)
+        packet = SimpleNamespace(metadata={}, payload={
+            "event_end": {"cause": cause}, "media": {"ts": clock()},
+            "parking_activity": {"reason": "ptz_status_gap", "stopped_at": clock() - 3},
+        })
+        # Reconstruct the intent through the same evidence filter as the pipeline.
+        await controller.submit_intent(AttentionIntent.model_validate(ending.model_dump() | {
+            "event_evidence": _event_evidence(packet, "a" * 64),
+            "close_cause": cause, "hold_after_close_seconds": grace}))
+        closed = True
+        clock.advance(delay)
+        valid = await options["original_valid"]()
+        reserved = valid and options["target_provider"]() == first and bool(options["command_reservation"]())
+        checks.append((valid, reserved, await options["original_valid"]()))
+        return {}
+
+    controller.services.register(optical_point.RUN, prepare)
+    await send(focus)
+    assert checks == [(allowed, allowed, False)]
 
 
 async def test_held_marker_and_100_updates_one_outbound_one_return(focus):

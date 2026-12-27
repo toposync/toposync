@@ -520,6 +520,14 @@ def test_recovery_requires_reciprocal_support_and_whole_new_stop(cause):
         for i in range(5):
             events = await scene.feed(first + i, vehicle(.40, "new"), *extras, epoch=epoch,
                                       generation=int(cause == "restart"))
+            losses = scene.runtime.scene.lost_occupations
+            if i == 0 and cause in {"ambiguous", "expired"}:
+                loss, = losses
+                assert loss["occupancy_id"] == prior["occupancy_id"]
+                assert loss["reason"] == cause
+                assert len(loss["matches"]) == (2 if cause == "ambiguous" else 0)
+            elif i > 0 or cause in {"same_view", "pan"}:
+                assert not losses
             if i < 4 or cause not in {"same_view", "pan"}:
                 assert not events
             else:

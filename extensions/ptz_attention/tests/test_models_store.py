@@ -112,6 +112,19 @@ def test_event_focus_requires_a_fixed_optical_subject(payload) -> None:
         AttentionProfile.model_validate(payload | {"event_focus": {}})
 
 
+@pytest.mark.parametrize("revision, lost, expected", [
+    ("a" * 64, True, True), ("invalid", True, False), ("a" * 64, 1, False),
+    ("a" * 64, "true", False), ("a" * 64, False, False),
+])
+def test_only_a_verified_pipeline_flag_can_describe_a_parking_gap(revision, lost, expected):
+    intent = AttentionIntent(
+        key="key", event_id="one", profile_id="profile", ptz_device_id="front", event_type="car",
+        pipeline_name="activity", node_id="attention", lifecycle="close", event_at=1, received_at=1,
+        event_evidence={"pipeline_revision": revision, "parking_observation_lost": lost},
+    )
+    assert ("parking_observation_lost" in intent.event_evidence) is expected
+
+
 def test_event_evidence_preserves_only_bounded_observation_metadata() -> None:
     fields = dict(key="key", event_id="one", profile_id="profile", ptz_device_id="front", event_type="car",
                   pipeline_name="activity", node_id="attention", lifecycle="update", event_at=1, received_at=1)

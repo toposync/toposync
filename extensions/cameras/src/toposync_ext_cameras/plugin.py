@@ -142,6 +142,7 @@ from .onvif import (
 
 
 from .onvif.capabilities import OnvifCapabilitiesCatalog
+from .onvif.client import pending_status_completion
 from .onvif.discovery import DiscoveryIssue, OnvifDiscoveryResult, discover_onvif_devices_with_status
 from .onvif.recipe_optimization import CameraOnvifOptimization, RECIPE_OPTIMIZATION, add_onvif_optimization
 
@@ -2320,7 +2321,7 @@ class CamerasExtension(BaseExtension):
             return max(profiles, key=score)
 
         def _ptz_transport_error(
-            error: OnvifError,
+            error: OnvifError | TimeoutError,
             *,
             operation: str,
             camera_id: str,
@@ -3141,6 +3142,14 @@ class CamerasExtension(BaseExtension):
                 camera_source_id=camera_source_id,
                 transport_context=transport_context,
             )
+            # A cancelled poll may still own the socket. Wait outside the
+            # command lock so Stop stays available, then read a fresh status.
+            pending = pending_status_completion(ptz_xaddr)
+            if pending is not None:
+                try:
+                    await asyncio.wait_for(pending, timeout=client.timeout_s)
+                except TimeoutError as exc:
+                    raise _ptz_transport_error(exc, operation="get_status", camera_id=cid) from exc
             key = _ptz_tracking_key(cid, resolved_source_id)
             async with _get_onvif_ptz_lock(key):
                 try:

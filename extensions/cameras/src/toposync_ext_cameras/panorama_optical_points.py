@@ -19,7 +19,9 @@ from .panorama_optical_bindings import (
     LEG_LIMIT, SCOPE, BindPoint, PointRevision, PointTrial, direct_duration, measured_marks, pipeline_binding, qualification, qualification_progress,
     same_pipeline_binding, source_reference,
 )
-from .panorama_optical_decision import PHOTO_SECONDS, PointPlan, predict, same_subject
+from .panorama_optical_decision import (
+    PHOTO_SECONDS, PointPlan, predict, same_subject, validate_observation_binding, validate_observation_freshness,
+)
 from .panorama_optical_focus import OpticalFocus
 from .panorama_optical_navigation import stopped_epoch
 from .panorama_optical_photo import DETECTOR_SERVICE
@@ -43,6 +45,15 @@ def _focus_binding(record, binding):
     return isinstance(binding, dict) and bool(binding) and (record.get("policy") or {}).get("event_focus") == binding
 
 
+def _selection(binding):
+    """Bind to the exact geometry and crop, independent of a no-op crop save."""
+    effective = dict(binding)
+    effective.pop("crop_revision", None)
+    if isinstance(effective.get("crop"), dict):
+        effective["crop"] = {k: float(v) for k, v in effective["crop"].items()}
+    return _digest(effective)
+
+
 class OpticalPoints:
     def __init__(self, panorama, visual):
         self.panorama = panorama
@@ -53,6 +64,35 @@ class OpticalPoints:
         self.holding: dict[str, OpticalFocus] = {}
         self.plans = OrderedDict()
         self.trial_directions: dict[str, tuple[tuple, list[dict]]] = {}
+
+        self._legacy_selections = {}
+
+    def matches_selection(self, record, binding):
+        selection = record.get("selection")
+        identity = _selection(binding)
+        if selection == identity or selection == _digest(binding):
+            return True
+        if not selection or not binding.get("crop") or record["reference"] != source_reference(binding):
+            return False
+        # Legacy selections included crop_revision. Only an applied catalog
+        # with an identical previous crop can supply that original fingerprint.
+        key = record["camera_id"], record["source_id"], selection
+        if self._legacy_selections.get(key) == identity:
+            return True
+        points = self.panorama.app.state.camera_panorama_points
+        state = points.store.snapshot(record["camera_id"])
+        for application in state.get("applications", {}).values():
+            if application["source_id"] != record["source_id"] or application["status"] != "applied":
+                continue
+            previous = application["baseline_pointer"][application["selected"]]
+            if (previous.get("artifact_id") != binding["id"] or previous.get("crop") != binding["crop"]
+                    or application["crop"] != binding["crop"]):
+                continue
+            prior = dict(binding, crop=previous["crop"], crop_revision=previous["crop_revision"])
+            if _digest(prior) == selection:
+                self._legacy_selections[key] = identity
+                return True
+        return False
 
     def _directory(self, camera_id, source_id):
         return self.root / _digest([camera_id, source_id])
@@ -148,7 +188,7 @@ class OpticalPoints:
         available = []
         for path in self._directory(camera_id, source_id).glob("*/binding.json"):
             entry = self.panorama._read(path)
-            if not entry or entry.get("selection") != _digest(binding):
+            if not entry or not self.matches_selection(entry, binding):
                 continue
             if not any(item["id"] == entry["zoom_source_id"] and item["_identity"] == entry["zoom_identity"]
                        for item in zooms):
@@ -171,7 +211,7 @@ class OpticalPoints:
         return reference
 
     async def bound_guard(self, record, binding, request=None):
-        if _digest(binding) != record["selection"]:
+        if not self.matches_selection(record, binding):
             raise PanoramaCaptureError("source_panorama_changed")
         point = await self.guard_reference(record["camera_id"], record["source_id"], binding,
                                            record["guard_point"], request)
@@ -193,7 +233,7 @@ class OpticalPoints:
                 self._authorize(request, camera_id, pipeline=True)
                 current = self._record(camera_id, source_id, body.replace_binding_id, body.replace_revision)
                 if (current["zoom_identity"] != zoom["_identity"] or current["zoom_source_id"] != zoom["id"]
-                        or current["selection"] != _digest(binding) or self._recovery(camera_id).exists()):
+                        or not self.matches_selection(current, binding) or self._recovery(camera_id).exists()):
                     raise PanoramaCaptureError("optical_binding_changed")
                 choices = await self._pipelines(camera_id, source_id, reference)
                 policy = current["policy"]
@@ -217,7 +257,7 @@ class OpticalPoints:
                 policy = choices[body.pipeline_id][1]
             self._authorize(request, camera_id, pipeline=policy is not None)
             entry = dict(camera_id=camera_id, source_id=source_id, zoom_source_id=zoom["id"],
-                         zoom_identity=zoom["_identity"], selection=_digest(binding), reference=reference,
+                         zoom_identity=zoom["_identity"], selection=_selection(binding), reference=reference,
                          revision=1, policy=policy, trials=[], **replacement)
             if body.guard_point:
                 point = body.guard_point.model_dump()
@@ -240,7 +280,7 @@ class OpticalPoints:
         if record["zoom_source_id"] != context["zoom_source_id"]:
             raise PanoramaCaptureError("zoom_source_changed")
         binding, paths = await self.visual.reference(camera, source)
-        if record["selection"] != _digest(binding) or record["reference"] != source_reference(binding):
+        if not self.matches_selection(record, binding) or record["reference"] != source_reference(binding):
             raise PanoramaCaptureError("source_panorama_changed")
         zoom = _zoom_source(await self.panorama.zoom_sources(camera, source), record["zoom_source_id"])
         if record["zoom_identity"] != zoom["_identity"]:
@@ -279,11 +319,14 @@ class OpticalPoints:
         except _EXPECTED as error:
             return dict(status="blocked", reason=failure_reason(error))
 
+    def _observation(self, context, target):
+        return self.visual.parking.require(
+            camera_id=context["camera_id"], source_id=context["source_id"], optical_observation=target)
+
     async def resolve(self, *, target, direct_area_ids=(), **context):
         try:
             record, _, localizer = await self.current(context)
-            observation = self.visual.parking.require(
-                camera_id=context["camera_id"], source_id=context["source_id"], optical_observation=target)
+            observation = self._observation(context, target)
             result, computed = predict(record, localizer, observation, direct_area_ids=direct_area_ids)
             reason = self._blocked(record, direct_area_ids=direct_area_ids)
             focus = self.holding.get(context["camera_id"])
@@ -435,7 +478,7 @@ class OpticalPoints:
             directory = self._directory(camera, source) / context["binding_id"]
             kind = "return" if returning else "automatic" if destination else "trial" if trial else "recovery"
             path = directory / "operations" / (_digest([kind, command_id]) + ".json")
-            inputs = [context, destination, trial.model_dump() if trial else None, options.get("original")]
+            inputs = [context, destination, trial.model_dump(exclude_defaults=True) if trial else None, options.get("original")]
             focus_id = options.get("event_focus_id")
             if focus_id:
                 inputs.extend((focus_id, event_focus_binding, options["control"]))
@@ -445,6 +488,14 @@ class OpticalPoints:
                 if existing.get("input") == digest and existing.get("result"):
                     return existing["result"]
                 raise PanoramaCaptureError("optical_key_conflict")
+            # Take the direct click under the source lock while the frame is fresh.
+            # Guard I/O can take longer than the remaining lifetime of the frame.
+            observation = None
+            plan = self.plans.get(destination["plan_id"]) if destination else None
+            if plan and plan.direct_area_ids and focus_id and plan.destination["decision"] == "move":
+                observation = self._observation(context, options["target_provider"]())
+                validate_observation_freshness(observation)
+                accepted_at = time.time()
             # Disabling the event producer can end a focus. It must not disable its verified return.
             record, zoom, localizer = await self.current(context, require_policy=kind not in ("return", "recovery"))
             recovery = self._recovery(camera)
@@ -462,21 +513,25 @@ class OpticalPoints:
                     raise PanoramaCaptureError("optical_recovery_unavailable")
             elif recovery.exists():
                 raise PanoramaCaptureError("return_cleanup_required")
-            plan = None
             if destination:
                 if focus_id and not _focus_binding(record, event_focus_binding):
                     raise PanoramaCaptureError("optical_area_changed")
-                plan = self.plans.get(destination["plan_id"])
                 if plan and plan.direct_area_ids and not focus_id:
                     raise PanoramaCaptureError("optical_area_unconfirmed")
-                if not plan or any(plan.destination.get(k) != v for k, v in destination.items()) or any(
+                if not plan or self.plans.get(destination["plan_id"]) is not plan or any(
+                        plan.destination.get(k) != v for k, v in destination.items()) or any(
                         k not in destination for k in ("observation_id", "expires_at", "decision", "outbound_seconds")):
                     raise PanoramaCaptureError("optical_plan_expired")
                 if reason := self._blocked(record, direct_area_ids=plan.direct_area_ids):
                     raise PanoramaCaptureError(reason)
+                if observation is not None:
+                    validate_observation_binding(record, observation)
                 del self.plans[destination["plan_id"]]
             visit = OpticalVisit(self, directory, record, zoom, localizer, path, digest, command_id,
-                                 plan=plan, request=request, trial=trial, **options)
+                                 plan=plan, request=request, trial=trial, observation=observation, **options)
+            if observation is not None:
+                visit.entry["click_age_seconds"] = accepted_at - observation.target["published_at"]
+                visit.entry["click_to_visit_seconds"] = visit.entry["started_at"] - accepted_at
             self.running[camera] = visit
             return await visit.run()
 

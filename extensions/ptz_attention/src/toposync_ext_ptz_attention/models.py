@@ -502,6 +502,8 @@ class AttentionIntent(StrictModel):
             revision = value.get("pipeline_revision")
             if isinstance(revision, str) and re.fullmatch(r"[0-9a-fA-F]{64}", revision):
                 evidence["pipeline_revision"] = revision
+                if value.get("parking_observation_lost") is True:
+                    evidence["parking_observation_lost"] = True
             encoded = json.dumps(evidence, allow_nan=False)
             return json.loads(encoded) if len(encoded.encode()) <= 8192 else {}
         except (ValueError, TypeError, OverflowError, RecursionError):

@@ -315,8 +315,9 @@ async def test_preparation_observes_departure_return_and_original_before_ready(t
 
 
 @async_test
-@pytest.mark.parametrize("native_departure", [False, True])
-async def test_retry_recalls_its_created_preset_before_refining_and_still_verifies_round_trip(tmp_path, monkeypatch, native_departure):
+@pytest.mark.parametrize("reference", ["none", "compatible", "different_zoom"])
+async def test_retry_recalls_its_created_preset_before_refining_and_still_verifies_round_trip(tmp_path, monkeypatch, reference):
+    native_departure = reference == "compatible"
     worker, store, job, points, world = setup(tmp_path, monkeypatch)
     depart = worker._depart
     monkeypatch.setattr(worker, "_depart", AsyncMock(side_effect=PanoramaCaptureError("panorama_visual_localization_failed")))
@@ -325,9 +326,13 @@ async def test_retry_recalls_its_created_preset_before_refining_and_still_verifi
     monkeypatch.setattr(worker, "_depart", depart)
     approach = AsyncMock(side_effect=AssertionError("Retry must use its reconciled preset"))
     monkeypatch.setattr(worker, "_approach", approach)
-    if native_departure:
+    if reference != "none":
         destination = deepcopy(result["items"][0]["creation"]["pending"])
         destination.update(kind="preset", preset_token="nearby")
+        if reference == "different_zoom":
+            optics = dict(source="ONVIF.GetStatus", space="urn:zoom", position=.9)
+            destination["optical_state"] = dict(optics, position=.4)
+            monkeypatch.setattr(Camera, "navigation_optical_state", AsyncMock(return_value=optics), raising=False)
         monkeypatch.setattr(store, "prepared_references", lambda *args: [{"id": "nearby", "ray": [0, .1, .995], "destination": destination}])
     before = len(world["returns"])
     resumed = await worker.resume("camera", job["id"], SimpleNamespace(expected_revision=result["revision"], point_ids=None))
@@ -955,6 +960,33 @@ async def test_departure_never_retries_uncertain_observation_or_exhausted_budget
     with pytest.raises(PanoramaCaptureError, match=failure):
         await PanoramaPointJobs._depart(scanner, navigator, [0, 0, 1])
     assert navigator._pulse.await_count == 1
+
+
+@async_test
+@pytest.mark.parametrize("compatible", [False, True])
+async def test_preparation_filters_optics_before_selecting_reference(tmp_path, monkeypatch, compatible):
+    from toposync_ext_cameras import panorama_point_jobs
+
+    worker, store, job, _, _ = setup(tmp_path, monkeypatch)
+    optics = dict(source="Reolink.GetZoomFocus", minimum=1000., maximum=6000., channel=0, position=6000.)
+    other = dict(id="other", ray=[0, 1, 0], destination=dict(kind="preset", optical_state=dict(optics, position=4617.)))
+    near = dict(id="near", ray=[0, .99, .1], destination=dict(kind="preset", optical_state=dict(optics, position=5980.)))
+    references = [other, near] if compatible else [other]
+    monkeypatch.setattr(store, "prepared_references", Mock(return_value=references))
+    planner = Mock(return_value=(near, near["ray"], "approach"))
+    monkeypatch.setattr(panorama_point_jobs, "plan_native_approach", planner)
+    camera = SimpleNamespace(bind_reference_destination=AsyncMock(), navigation_optical_state=AsyncMock(return_value=optics))
+    navigator = SimpleNamespace(localizer=SimpleNamespace(model_digest="a" * 64), locate=AsyncMock(return_value={}),
+                                approach_reference=AsyncMock())
+    await worker._approach(job, [0, 1, 0], camera, navigator)
+    camera.navigation_optical_state.assert_awaited_once()
+    if compatible:
+        assert planner.call_args.args[3] == [near]
+        navigator.approach_reference.assert_awaited_once_with(near["destination"], near["ray"], purpose="approach")
+    else:
+        planner.assert_not_called()
+        camera.bind_reference_destination.assert_not_awaited()
+        navigator.approach_reference.assert_not_awaited()
 
 
 @async_test

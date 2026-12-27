@@ -15,6 +15,7 @@ import urllib.request
 import urllib.parse
 import weakref
 import xml.etree.ElementTree as ET
+from concurrent.futures import Future
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -347,7 +348,7 @@ _STATUS_READ_ID: ContextVar[str | None] = ContextVar("onvif_status_read_id", def
 
 
 _STATUS_TRANSPORT_LOCK = threading.Lock()
-_ACTIVE_STATUS_ENDPOINTS: set[str] = set()
+_ACTIVE_STATUS_ENDPOINTS: dict[str, Future[None]] = {}
 _STATUS_TURNS: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = (
     weakref.WeakValueDictionary()
 )
@@ -355,6 +356,13 @@ _STATUS_TURNS: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str]
 
 class _StatusReadInProgress(OnvifError):
     """A previous status request is still on the wire, possibly past its deadline."""
+
+
+def pending_status_completion(url: str) -> asyncio.Future[None] | None:
+    """Waiters can observe release of a socket, never its response or cancellation."""
+    with _STATUS_TRANSPORT_LOCK:
+        pending = _ACTIVE_STATUS_ENDPOINTS.get(url)
+    return asyncio.shield(asyncio.wrap_future(pending)) if pending is not None else None
 
 
 @asynccontextmanager
@@ -367,29 +375,40 @@ async def _status_turn(url: str, timeout_s: float):
         turn = _STATUS_TURNS.get(key)
         if turn is None:
             turn = _STATUS_TURNS[key] = asyncio.Lock()
+    queued = turn.locked()
+    acquired = False
     try:
-        async with asyncio.timeout(timeout_s):
-            await turn.acquire()
-    except TimeoutError:
-        raise _StatusReadInProgress("ONVIF status read still in progress") from None
-    try:
+        try:
+            async with asyncio.timeout(timeout_s):
+                await turn.acquire()
+                acquired = True
+                # A poll can time out while discovery is already queued.
+                # Finish waiting for that socket, never consume its response.
+                if queued:
+                    pending = pending_status_completion(url)
+                    if pending is not None:
+                        await pending
+        except TimeoutError:
+            raise _StatusReadInProgress("ONVIF status read still in progress") from None
         yield
     finally:
-        turn.release()
+        if acquired:
+            turn.release()
 
 
 def _post_status_once(*, url: str, **options) -> bytes:
     # The worker owns this reservation. Cancelling the awaiting task does not
-    # close urllib's socket. Never queue behind that socket or reuse its result.
+    # close urllib's socket. A new caller after abandonment still fails fast.
     with _STATUS_TRANSPORT_LOCK:
         if url in _ACTIVE_STATUS_ENDPOINTS:
             raise _StatusReadInProgress("ONVIF status read still in progress")
-        _ACTIVE_STATUS_ENDPOINTS.add(url)
+        _ACTIVE_STATUS_ENDPOINTS[url] = Future()
     try:
         return _http_post_soap_sync(url=url, **options)
     finally:
         with _STATUS_TRANSPORT_LOCK:
-            _ACTIVE_STATUS_ENDPOINTS.remove(url)
+            finished = _ACTIVE_STATUS_ENDPOINTS.pop(url)
+        finished.set_result(None)
 
 
 @contextmanager

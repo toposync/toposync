@@ -790,21 +790,23 @@ def _clock(monkeypatch: pytest.MonkeyPatch, camera: SimulatedCamera) -> None:
 @pytest.mark.parametrize("case", ["verified", "off_center_after_stop", "off_center_hint", "no_motion", "stale_receipt",
                                   "generation_changed", "manual_recall", "stop_failed", "fast_preset",
                                   "gap_without_shift", "gap_off_center", "gap_stale", "gap_stream_changed",
-                                  "gap_after_stop_off_center", "gap_settling", "gap_never_settles"])
+                                  "gap_after_stop_off_center", "gap_settling", "gap_never_settles",
+                                  "mixed_loss", "mixed_reverse", "mixed_no_shift", "mixed_stream_changed",
+                                  "mixed_unmatched", "mixed_stale", "mixed_gap_only", "mixed_after_stop_off_center"])
 def test_preset_route_with_missed_transition_still_needs_independent_stop_and_arrival(tmp_path, monkeypatch, case):
     from toposync_ext_cameras import panorama_navigation as navigation
 
     class PresetCamera(SimulatedCamera):
         async def return_to(self, destination):
             self.events.append(("preset", destination))
-            self.target = (0.0 if case == "gap_without_shift" else .2, 0.)
+            self.target = (0.0 if case in {"gap_without_shift", "mixed_no_shift"} else .2, 0.)
             self.remaining_motion_frames = 4
             return {"accepted": True, "command_kind": "goto_preset",
-                    "stale_after_execution": case in {"stale_receipt", "gap_stale"}}
+                    "stale_after_execution": case in {"stale_receipt", "gap_stale", "mixed_stale"}}
 
         async def frame(self, **kwargs):
             frame = await super().frame(**kwargs)
-            if case in {"generation_changed", "gap_stream_changed"} and self.sequence >= 9:
+            if case in {"generation_changed", "gap_stream_changed", "mixed_stream_changed"} and self.sequence >= 9:
                 frame["generation"] = 2
             frame["capture_evidence"] = {key: frame[key] for key in ("capture_instance", "generation", "sequence")}
             return frame
@@ -827,11 +829,15 @@ def test_preset_route_with_missed_transition_still_needs_independent_stop_and_ar
     scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
     scanner.acquired, scanner.physical_state = True, "stopped"
     real_observation = scanner._observation
-    if case in {"gap_settling", "gap_never_settles"}:
+    if case in {"gap_settling", "gap_never_settles", "mixed_unmatched"}:
         real_match = scan._match
         windows = []
 
         def compare(first, second):
+            if case == "mixed_unmatched":
+                if first.ndim == second.ndim == 3 and "stop" not in _event_names(camera):
+                    return {"verified": False}
+                return real_match(first, second)
             if first.ndim == second.ndim == 2 and "stop" not in _event_names(camera):
                 windows.append(camera.sequence)
                 if case == "gap_never_settles" or len(windows) == 1:
@@ -850,6 +856,13 @@ def test_preset_route_with_missed_transition_still_needs_independent_stop_and_ar
             code = "motion_transition_unobserved"
         if (case.startswith("gap_") or case == "fast_preset") and 4 <= frame["sequence"] <= 7:
             code = "insufficient_visual_support"
+        if case.startswith("mixed_"):
+            losses = ["insufficient_visual_support", "observation_gap"]
+            if case == "mixed_reverse":
+                losses.reverse()
+            if case == "mixed_gap_only":
+                losses[0] = "observation_gap"
+            code = {2: "first_frame", 6: losses[0], 7: losses[1]}.get(frame["sequence"], "motion_transition_unobserved")
         return {"code": code, "stable": False, "has_motion_transition": False}
 
     scanner._observation = observe
@@ -866,7 +879,7 @@ def test_preset_route_with_missed_transition_still_needs_independent_stop_and_ar
     localizer = SimpleNamespace(
         locate=locate, lens={"width": 320, "height": 240, "cx": 159.5, "cy": 119.5, "fx": 180, "fy": 180},
         measure_target=lambda *_: {"center_error_pixels": 13. if case in {
-            "off_center_after_stop", "gap_after_stop_off_center"} else 1.})
+            "off_center_after_stop", "gap_after_stop_off_center", "mixed_after_stop_off_center"} else 1.})
     navigator = navigation.VisualNavigator(scanner, localizer, maximum_commands=1)
 
     async def run():
@@ -877,6 +890,7 @@ def test_preset_route_with_missed_transition_still_needs_independent_stop_and_ar
 
     error = {"off_center_after_stop": "visual_route_off_center", "generation_changed": "frame_identity_unverified",
              "gap_after_stop_off_center": "visual_route_off_center", "gap_stream_changed": "frame_identity_unverified",
+             "mixed_after_stop_off_center": "visual_route_off_center", "mixed_stream_changed": "frame_identity_unverified",
              "stop_failed": "stop_unconfirmed"}.get(case)
     if error:
         with pytest.raises(PanoramaCaptureError, match=error):
@@ -891,8 +905,13 @@ def test_preset_route_with_missed_transition_still_needs_independent_stop_and_ar
     if case in {"gap_settling", "gap_never_settles"}:
         assert movement["route_window_attempts"] == len(windows) == 2
         assert windows[1] - windows[0] >= 5
+    if case in {"mixed_no_shift", "mixed_unmatched"}:
+        assert movement["route_window_attempts"] == 1
+        assert not any(before_stop for before_stop, _ in localized)
+    if case in {"mixed_gap_only", "mixed_stale", "mixed_stream_changed"}:
+        assert not movement.get("route_window_attempts")
     if case in {"verified", "off_center_after_stop", "stop_failed", "fast_preset",
-                "gap_after_stop_off_center", "gap_settling"}:
+                "gap_after_stop_off_center", "gap_settling", "mixed_loss", "mixed_reverse", "mixed_after_stop_off_center"}:
         assert movement["stop_reason"] == "route_target_observed"
         assert movement["stop_requested_seconds"] < 3
         assert movement["motion_transition_before_stop"] is False

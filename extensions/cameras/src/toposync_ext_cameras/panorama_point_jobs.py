@@ -19,7 +19,7 @@ from .panorama_capture import PanoramaCaptureError, require_motion_automation
 from .panorama_native_coordinates import qualified_native_observation
 from .panorama_navigation import (
     VisualNavigator, MAXIMUM_LIVE_CENTER_ERROR_PIXELS, MAXIMUM_NAVIGATION_PULSE_SECONDS, _ExpiredQualifiedFrame,
-    plan_native_approach, validate_reference_visual_optics,
+    compatible_native_references, plan_native_approach, validate_reference_visual_optics,
 )
 from .panorama_scan import _Scan, _Stopped, _write_image
 from .processing.panorama_mapping import _rotation_basis, ray_to_panorama_pixel
@@ -396,6 +396,7 @@ class PanoramaPointJobs:
         if retry_destination:
             references = [reference for reference in self.store.prepared_references(camera_id, job["source_id"], job["binding"])
                           if reference["id"] != point_id]
+            references = await compatible_native_references(camera, references)
             if references:
                 reference = min(references, key=lambda value: sum((a - b) ** 2 for a, b in zip(value["ray"], ray)))
                 await camera.bind_reference_destination(reference["destination"], visual_model_sha256=navigator.localizer.model_digest)
@@ -524,6 +525,7 @@ class PanoramaPointJobs:
 
     async def _approach(self, job: dict, ray: list[float], camera: Any, navigator: VisualNavigator) -> None:
         references = self.store.prepared_references(job["camera_id"], job["source_id"], job["binding"])
+        references = await compatible_native_references(camera, references)
         if not references:
             return
         departure = await navigator.locate()

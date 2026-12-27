@@ -73,7 +73,7 @@ class Bench:
 
     async def call(self, name, **kwargs):
         assert name == "cameras.control.snapshot"
-        assert kwargs["refresh_physical"]
+        assert isinstance(kwargs["refresh_physical"], bool)
         return dict(active_lease=self.lease.copy(), motion_epoch=self.epoch, transport_binding_current=True,
                     geometry_safe=self.stable, motion_state="stable" if self.stable else "moving",
                     state="acquired")
@@ -534,6 +534,84 @@ async def test_short_pulse_inside_wide_tolerance_still_requires_telephoto_return
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("change", ["none", "epoch", "decoder", "view"])
+async def test_late_zoom_renews_only_the_same_guard(monkeypatch, change):
+    bench = Bench(automatic=True)
+    async with bench.context(monkeypatch) as visit:
+        await visit.prepare_guard()
+        first = visit.guard_frame["capture_evidence"]["sequence"]
+        if change == "epoch":
+            bench.epoch += 1
+        if change == "decoder":
+            bench.generation += 1
+        if change == "view":
+            bench.angle += .1
+        if change == "none":
+            renewed = await visit.renew_guard()
+            capture = renewed["frame_geometry"]["capture_evidence"]
+            assert capture["sequence"] == visit.guard_frame["capture_evidence"]["sequence"] > first
+        else:
+            with pytest.raises(PanoramaCaptureError):
+                await visit.renew_guard()
+    assert not bench.commands
+
+
+@pytest.mark.anyio
+async def test_departure_rechecks_transient_idle_without_accepting_another_epoch(monkeypatch):
+    bench = Bench(automatic=True)
+    async with bench.context(monkeypatch) as visit:
+        await visit.prepare_guard()
+        monkeypatch.setattr(optical, "IDLE_POLL_SECONDS", .001)
+        snapshot = bench.call
+        visit._leg = "outbound"
+
+        async def read(*args, **kwargs):
+            result = await snapshot(*args, **kwargs)
+            assert kwargs["refresh_physical"]
+            state = pending.pop(0)
+            if state != "stable":
+                result.update(motion_state=state, move_status="UNKNOWN" if state == "unknown" else "IDLE",
+                              geometry_safe=False, last_physical_read=dict(
+                                  outcome="timeout" if state == "unknown" else "observed"))
+            return result
+
+        monkeypatch.setattr(bench, "call", read)
+        for missing in ([], ["unknown"]):
+            pending = missing + ["settling", "settling", "stable"]
+            await visit.confirm_stopped()
+            assert not pending
+        pending = ["unknown", "unknown", "stable"]
+        with pytest.raises(PanoramaCaptureError, match="stop_unconfirmed"):
+            await visit.confirm_stopped()
+        assert pending == ["stable"]
+    assert not bench.commands
+
+
+@pytest.mark.anyio
+async def test_guard_preparation_uses_controller_status_but_departure_refreshes_it(monkeypatch):
+    bench = Bench(automatic=True)
+    requests = []
+    original = bench.call
+
+    async def snapshot(*args, **kwargs):
+        requests.append(kwargs["refresh_physical"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(bench, "call", snapshot)
+    async with bench.context(monkeypatch) as visit:
+        assert requests and all(requests)
+        requests.clear()
+        await visit.prepare_guard()
+        assert requests and not any(requests)
+        await visit.confirm_stopped()
+        assert requests[-1] is True
+        bench.epoch += 1
+        with pytest.raises(PanoramaCaptureError, match="visual_origin_changed"):
+            await visit.confirm_stopped(preparing_guard=True)
+    assert not bench.commands
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("change", ["none", "decoder", "view", "epoch"])
 async def test_guard_can_renew_expired_measurement_only_for_same_stopped_view(monkeypatch, change):
     bench = Bench(automatic=True)
@@ -563,6 +641,41 @@ async def test_guard_can_renew_expired_measurement_only_for_same_stopped_view(mo
             with pytest.raises(PanoramaCaptureError):
                 await visit.prepare_guard()
         assert not bench.commands
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_borrowed_control_opens_zoom_during_discovery_before_verifying_guard(monkeypatch, fail):
+    bench = Bench(automatic=True)
+    opening = asyncio.Event()
+    closed = asyncio.Event()
+    original = bench.acquire_with_capabilities
+
+    async def acquire():
+        await asyncio.wait_for(opening.wait(), timeout=1)
+        if fail:
+            raise PanoramaCaptureError("control_lost")
+        return await original()
+
+    @asynccontextmanager
+    async def zoom(camera):
+        assert camera is bench and not bench.commands
+        opening.set()
+        try:
+            yield
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(bench, "acquire_with_capabilities", acquire)
+    if fail:
+        with pytest.raises(PanoramaCaptureError, match="control_lost"):
+            async with bench.context(monkeypatch, observe_zoom=zoom):
+                pytest.fail("No navigation after a failed acquisition")
+    else:
+        async with bench.context(monkeypatch, observe_zoom=zoom) as visit:
+            assert bench.events == ["acquire"] and not closed.is_set()
+            await visit.prepare_guard()
+    assert closed.is_set() and not bench.commands and bench.events[-1] == "close"
 
 
 @pytest.mark.anyio

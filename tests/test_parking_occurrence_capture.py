@@ -61,6 +61,7 @@ def test_only_the_dispatched_visit_can_finish_its_photo_before_close(tmp_path, o
             evidence = payload["activity_observation"]
             identifier = reference["occurrence_id"]
             assert await history.capture_confirmed(reference=reference, evidence=evidence)
+            assert not await history.capture_confirmed(reference=reference, evidence=evidence, closed_member=True)
             original = await history.best_capture(identifier=identifier, read_filter=lambda _: True)
             assert original["source_id"] == "wide"
             active = dict(camera_id="one", source_id="wide",
@@ -106,6 +107,12 @@ def test_only_the_dispatched_visit_can_finish_its_photo_before_close(tmp_path, o
             assert evidence["observed_at"] == 102.0
             assert document["last_observed_at"] == (108. if hold else 102.)
             assert not await history.attach_capture(**photo)
+            assert not await history.capture_confirmed(reference=reference, evidence=evidence)
+            assert await history.capture_confirmed(reference=reference, evidence=evidence, closed_member=True)
+            assert not await history.capture_confirmed(reference=reference, closed_member=True,
+                evidence=dict(evidence, frame_sequence=evidence["frame_sequence"] + 1))
+            assert not await history.capture_confirmed(evidence=evidence, closed_member=True,
+                reference=dict(reference, privacy_revision=reference["privacy_revision"] + 1))
             best = await history.best_capture(identifier=identifier, read_filter=lambda _: True)
             assert best["id"] == (attachment if owned else original["id"])
             assert history.activity_media.read(identifier, original["id"])

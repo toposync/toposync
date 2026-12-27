@@ -82,7 +82,7 @@ class Head(Bench):
         return self.observation
 
     def target(self, angle):
-        center = ray(angle)
+        center = ray(self.angle + angle)
         x = 479.5 + 650 * np.tan(angle)
         points = [(x-10, 249.5), (x+10, 249.5), (x+10, 289.5), (x-10, 289.5)]
         pose = dict(self.locate(None, {}), lens=self.lens)
@@ -144,20 +144,25 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(visits, "ZoomObserver", Zoom)
     monkeypatch.setattr(visits, "align_stopped_pair", pairing)
 
-    def create(job, *, angle=.13, automatic=False, recover=False):
+    def create(job, *, angle=.13, automatic=False, recover=False, departure=0., direct=False, live_point=False):
         head = Head(tmp_path, job, automatic=automatic)
         head.record = record
         monkeypatch.setattr(navigation, "_Scan", lambda *args: head)
         options = {}
         if automatic:
-            observation = head.target(angle)
+            head.angle = departure
+            if direct:
+                record["policy"]["event_focus"] = {"profile_id": "test"}
+            observation = head.target(angle - departure)
+            areas = ("street",) if direct else ()
+            observation.subject_areas = areas
             targets = observation.target
-            result, _ = predict(record, head, observation)
+            result, _ = predict(record, head, observation, direct_area_ids=areas)
             assert result["decision"] != "observe", result
             def reserve(returning):
                 return dict(command=len(head.commands)+1, returning=returning)
             record["policy"]["confidence"] = .25
-            plan = PointPlan(dict(**result, expires_at=time.time()+10), same_subject(targets), 12, 1)
+            plan = PointPlan(dict(**result, expires_at=time.time()+10), same_subject(targets), 12, 1, direct_area_ids=areas)
             options.update(control=head.lease, plan=plan, target_provider=lambda: targets,
                            reservations=(lambda:reserve(False),lambda:reserve(True)), original_valid=head.original_valid,
                            original=dict(reference={}, episode_id="episode", category="person", camera_id="front",
@@ -166,7 +171,7 @@ def setup(monkeypatch, tmp_path):
             options.update(request=SimpleNamespace(state=SimpleNamespace()))
             if not recover:
                 u, v = ray_to_panorama_pixel(ray(angle))
-                options.update(trial=PointTrial(revision=1, request_id=job.ljust(16,"x"), u=u, v=v))
+                options.update(trial=PointTrial(revision=1, request_id=job.ljust(16,"x"), u=u, v=v, live_point=live_point))
         return head, visits.OpticalVisit(head, tmp_path, record, {"id":"tele"}, head,
                                        tmp_path/(job+".json"), job, job, **options)
     return create
@@ -203,6 +208,35 @@ async def test_confirmed_guard_is_never_inferred_from_an_accepted_pulse(setup):
     proof = await recovery.run()
     assert proof["return_verified"] and not proof["recovery_required"]
     assert not other.commands and not other.stop_count and not other.record["trials"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("motion", ["settling", "moving", "changed"])
+async def test_home_pair_can_finish_settling_only_in_the_original_epoch(setup, monkeypatch, motion):
+    head, visit = setup("home-recheck")
+    original = head.call
+    sampled = False
+
+    async def call(name, **kwargs):
+        nonlocal sampled
+        status = await original(name, **kwargs)
+        if name == "cameras.control.snapshot" and head.zoom_sequence and not sampled:
+            sampled = True
+            status.update(geometry_safe=False, motion_state="moving" if motion == "moving" else "settling",
+                          move_status="MOVING" if motion == "moving" else "IDLE",
+                          last_physical_read={"outcome": "observed"})
+            if motion == "changed":
+                status["motion_epoch"] += 1
+        return status
+
+    monkeypatch.setattr(head, "call", call)
+    result = await visit.run()
+    assert sampled
+    if motion == "settling":
+        assert result["return_verified"] and result["arrival_verified"] and head.commands
+    else:
+        assert not head.commands
+        assert result["reason"] == ("stop_unconfirmed" if motion == "moving" else "visual_origin_changed")
 
 
 @pytest.mark.anyio

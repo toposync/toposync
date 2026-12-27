@@ -73,6 +73,66 @@ def _configure_camera(client: TestClient) -> None:
     )
 
 
+def test_retry_after_cancelled_status_waits_outside_stop_lock(tmp_path, monkeypatch):
+    import threading
+    from toposync_ext_cameras.onvif import client as onvif
+
+    release = threading.Event()
+    calls = []
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+
+        async def scenario():
+            entered = asyncio.Event()
+            loop = asyncio.get_running_loop()
+
+            def send(*, soap_action, **kwargs):
+                assert soap_action.endswith("/GetStatus")
+                calls.append("status")
+                first = len(calls) == 1
+                if first:
+                    loop.call_soon_threadsafe(entered.set)
+                    assert release.wait(5)
+                motion = "MOVING" if first else "IDLE"
+                return (f'<s:Envelope xmlns:s="{onvif.SOAP12_NS}" xmlns:p="{onvif.PTZ_NS}" xmlns:tt="{onvif.TT_NS}">'
+                        '<s:Body><p:GetStatusResponse><p:PTZStatus>'
+                        f'<tt:MoveStatus><tt:PanTilt>{motion}</tt:PanTilt></tt:MoveStatus>'
+                        '</p:PTZStatus></p:GetStatusResponse></s:Body></s:Envelope>').encode()
+
+            async def stop(*args, **kwargs):
+                calls.append("stop")
+
+            monkeypatch.setattr(onvif, "_http_post_soap_sync", send)
+            monkeypatch.setattr(onvif.OnvifClient, "stop", stop)
+            services = client.app.state.services
+            controller = client.app.state.camera_ptz_controller
+            source = dict(camera_id="cam1", camera_source_id="zoom")
+            first = asyncio.create_task(services.call("cameras.ptz.get_status", **source))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+                # A second caller expiring cannot cancel the socket's completion signal.
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(services.call("cameras.ptz.get_status", **source), timeout=.05)
+                retry = asyncio.create_task(services.call("cameras.ptz.get_status", **source))
+                done, _ = await asyncio.wait([retry], timeout=.05)
+                if done:
+                    await retry
+                assert not done
+                await asyncio.wait_for(controller._execute_command(**source, command={"kind": "stop"}), timeout=1)
+                assert calls == ["status", "stop"]
+            finally:
+                release.set()
+            fresh = await asyncio.wait_for(retry, timeout=2)
+            assert fresh["move_status"] == "IDLE"
+            assert calls == ["status", "stop", "status"]
+
+        client.portal.call(scenario)
+
+
 def test_preparation_inventory_preserves_onvif_coordinate_spaces(tmp_path, monkeypatch):
     from dataclasses import asdict
     from toposync_ext_cameras.onvif import OnvifPtzPreset

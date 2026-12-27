@@ -58,7 +58,10 @@ async def _idle_epoch(camera, check_control, *, settling=False, guard_epoch=None
         check_control()
         snapshot = await camera.services.call(
             "cameras.control.snapshot", camera_id=camera.camera_id, source_id=camera.source_id,
-            refresh_physical=True, include_readiness=False,
+            # During preparation the controller already fences the lease and
+            # expires stale samples. Do not queue a second poll per lens.
+            # Acquisition, retries and the final departure still refresh.
+            refresh_physical=settling or guard_epoch is None or attempt > 0, include_readiness=False,
         )
         check_control()
         epoch = stopped_epoch(snapshot, lease)
@@ -426,17 +429,19 @@ class OpticalNavigation:
         if self.scanner.physical_state != "stopped":
             raise PanoramaCaptureError("stop_unconfirmed")
         if not self.navigator.commands and self.guard_epoch is not None:
-            expected = self.guard_epoch if preparing_guard and self._leg is None else None
-            if await _idle_epoch(self.camera, self._check_control, guard_epoch=expected) != self.guard_epoch:
-                raise PanoramaCaptureError("visual_origin_changed")
+            await _idle_epoch(self.camera, self._check_control, guard_epoch=self.guard_epoch,
+                              settling=not preparing_guard)
         elif await self.camera.stop_receipt_is_current(self.scanner.last_stop_receipt) is not True:
             raise PanoramaCaptureError("stop_unconfirmed")
         self._check()
 
+    async def _confirm_guard_frame(self):
+        await self.confirm_stopped(preparing_guard=True)
+
     async def _verify(self, ray, *, after=None, commands=0):
         observed = await self.navigator.verify_stopped_view(ray, after=after)
         if not self.navigator.commands and self.guard_epoch is not None:
-            await self.confirm_stopped()
+            await self.confirm_stopped(preparing_guard=True)
             try:
                 self.navigator._check_stopped_frame()
             except PanoramaCaptureError as error:
@@ -447,7 +452,7 @@ class OpticalNavigation:
                     raise
                 self.scanner.last_frame = await self.navigator.refresh_fixed_point_frame(self.confirm_stopped)
                 observed = await self.navigator.verify_stopped_view(ray, after=after)
-                await self.confirm_stopped()
+                await self.confirm_stopped(preparing_guard=True)
                 self.navigator._check_stopped_frame()
         elif not await _arrival_stop_is_current(self.scanner, self.camera, observed):
             raise PanoramaCaptureError("stop_unconfirmed")
@@ -461,7 +466,7 @@ class OpticalNavigation:
     async def prepare_guard(self, guard_ray=None) -> dict:
         if self.guard_frame is not None or self.navigator.commands:
             raise PanoramaCaptureError("visual_origin_already_set")
-        await self.confirm_stopped()
+        await self.confirm_stopped(preparing_guard=True)
         # The reference window already joined the position read. Localize its
         # image after rechecking the fence. Departure still takes a fresh pose.
         located = await _observe_guard(self.navigator.locate(), self.camera, self._check_control, self.guard_epoch)
@@ -469,8 +474,18 @@ class OpticalNavigation:
             guard_ray = _rotation_basis(located["rotation_matrix"])[:, 2]
         ray = _unit(guard_ray)
         observed = await self._verify(ray)
-        self.guard_frame = _snapshot(self.last_frame)
         self.guard_ray = tuple(ray)
+        return self._remember_guard(observed)
+
+    async def renew_guard(self):
+        """Renew the wide sample if the passive lens outlasted its first frame."""
+        if self._leg is not None or self.navigator.commands or self.guard_frame is None:
+            raise PanoramaCaptureError("visual_origin_changed")
+        self.scanner.last_frame = await self.navigator.refresh_fixed_point_frame(self._confirm_guard_frame)
+        return self._remember_guard(await self._verify(self.guard_ray))
+
+    def _remember_guard(self, observed):
+        self.guard_frame = _snapshot(self.last_frame)
         self._guard_rotation = np.asarray(observed["frame_geometry"]["rotation_matrix"]).copy()
         return observed
 
@@ -531,9 +546,9 @@ class OpticalNavigation:
 
     async def _prepare_pulses(self):
         if self._deferred_pulse_preparation:
-            await self.confirm_stopped()
+            await self._confirm_guard_frame()
             await self.camera.prepare_continuous_move()
-            await self.confirm_stopped()
+            await self._confirm_guard_frame()
             self._deferred_pulse_preparation = False
 
     async def _travel(self, leg, ray, *, magnification=1., continuation=None):
@@ -542,7 +557,7 @@ class OpticalNavigation:
         before = _identity(self.last_frame)
         navigator.command_reservation = lambda: self._reserve_pulse(continuation=continuation)
         navigator.fixed_point_guard = self._dispatch
-        navigator.fixed_point_stop = self.confirm_stopped
+        navigator.fixed_point_stop = self._confirm_guard_frame
         try:
             # Reserve one pixel on the more sensitive view for independent verification.
             limit = (MAXIMUM_LIVE_CENTER_ERROR_PIXELS - 1) / magnification
@@ -640,15 +655,23 @@ class OpticalNavigation:
         motion = self.scanner.last_movement_observation or {}
         step = navigator.trace[-1] if navigator.trace else {}
         receipt = motion.get("command_receipt") or {}
-        if (navigator.commands != 1 or step.get("state") != "observed" or step.get("purpose") != "route"
-                or step.get("arrival_verified") is not True
+        approach = step.get("purpose") == "approach" and (not self._automatic or self._live_target is not None)
+        if (navigator.commands != 1 or step.get("state") != "observed"
+                or not approach and (step.get("purpose") != "route" or step.get("arrival_verified") is not True)
                 or step.get("transition_observation_error") or motion.get("command_outcome") != "accepted"
                 or not receipt.get("command_id") or receipt.get("accepted") is not True
                 or receipt.get("stale_after_execution") is not False
                 or motion.get("stop_command_accepted") is not True):
             raise PanoramaCaptureError("movement_unconfirmed")
         step["movement_observation"] = motion
-        reached = await self._verify(plan.reference["ray"], after=before, commands=1)
+        # An approach verifies its measured pose, never substitutes that pose
+        # for the event ray. Only the latter can finish this leg.
+        anchor = plan.reference["ray"]
+        if approach and step["native_measurement"]["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+            anchor = _rotation_basis(step["native_rotation_matrix"])[:, 2]
+            before = _identity(self.last_frame)
+            self.scanner.last_frame = await self.scanner.refresh_stopped_frame()
+        reached = await self._verify(anchor, after=before, commands=1)
         rotation = reached["frame_geometry"]["rotation_matrix"]
         if _at_center(self.guard_ray, rotation, navigator.localizer.lens):
             raise PanoramaCaptureError("motion_not_observed")
@@ -709,7 +732,7 @@ class OpticalNavigation:
             # Binding the guard and reading the preset catalog may have aged
             # the original pair. Extend the same stopped scene before aiming.
             self.scanner.last_frame = await _observe_guard(
-                self.navigator.refresh_fixed_point_frame(self.confirm_stopped),
+                self.navigator.refresh_fixed_point_frame(self._confirm_guard_frame),
                 self.camera, self._check_control, self.guard_epoch,
             )
         if fresh_origin:
@@ -793,14 +816,14 @@ class OpticalNavigation:
         self._leg, self._arrived = "outbound", True
         self._check()
 
-    async def prepare_preset(self, point, magnification):
+    async def prepare_preset(self, point, magnification, *, return_guard=None):
         # A nearby point is not necessarily the guard on the narrower lens.
         if self.guard_frame is None or self._leg is not None:
             raise PanoramaCaptureError("visual_origin_unavailable")
-        error = ray_to_image_pixel(point["ray"], self.navigator.localizer.lens,
-                                   rotation_matrix=self._guard_rotation)
-        origin = ray_to_image_pixel(self.guard_ray, self.navigator.localizer.lens,
-                                    rotation_matrix=self._guard_rotation)
+        rotation = return_guard["rotation_matrix"] if return_guard else self._guard_rotation
+        ray = return_guard["ray"] if return_guard else self.guard_ray
+        error = ray_to_image_pixel(point["ray"], self.navigator.localizer.lens, rotation_matrix=rotation)
+        origin = ray_to_image_pixel(ray, self.navigator.localizer.lens, rotation_matrix=rotation)
         if error is None or origin is None:
             raise PanoramaCaptureError("optical_guard_changed")
         gap = np.linalg.norm(np.subtract(error, origin)) * ANALYSIS_WIDTH / self.navigator.localizer.lens["width"]
@@ -821,7 +844,7 @@ class OpticalNavigation:
         await self.confirm_stopped(preparing_guard=True)
         self._guard_preset = deepcopy(point)
 
-    async def _preset_return(self, recall):
+    async def _preset_return(self, recall, ray):
         # Native recall clears the navigator's pulse model. Only actual outbound
         # measurements can qualify a trial, and only after the two views agree.
         if self._arrived and not self._automatic and self._model is None:
@@ -835,10 +858,10 @@ class OpticalNavigation:
         start = navigator.commands
         navigator.command_reservation = lambda: self._reserve("return")
         try:
-            await recall(navigator, self.guard_ray)
+            await recall(navigator, ray)
             if navigator.commands != start + 1:
                 raise PanoramaCaptureError("return_reference_unavailable")
-            observed = await self._verify(self.guard_ray, after=before, commands=1)
+            observed = await self._verify(ray, after=before, commands=1)
             # A preset has no pulse gain. Measure displacement relative to the
             # actual departure view and keep it out of the learned responses.
             departure = await asyncio.to_thread(ViewReference, self._endpoint["image"])
@@ -850,7 +873,7 @@ class OpticalNavigation:
         finally:
             navigator.command_reservation = None
 
-    async def return_to_guard(self, *, magnification: float = 1., recall=None) -> dict:
+    async def return_to_guard(self, *, magnification: float = 1., recall=None, preset_guard=None) -> dict:
         if (self._preset_return_only or self._live_target is not None) and recall is None:
             raise PanoramaCaptureError("return_reference_unavailable")
         if self._leg != "outbound" or self._endpoint is None:
@@ -862,9 +885,10 @@ class OpticalNavigation:
         if _identity(self.last_frame)[2] <= _identity(self._endpoint)[2]:
             raise PanoramaCaptureError("frame_identity_unverified")
         await self._same_view(self._endpoint, self._target if self._arrived else None)
-        observed = (await self._preset_return(recall) if recall is not None
+        ray, image = preset_guard if preset_guard is not None else (self.guard_ray, self.guard_frame["image"])
+        observed = (await self._preset_return(recall, ray) if recall is not None
                     else await self._pulse_return(magnification))
-        return await self._confirm_guard(observed)
+        return await self._confirm_guard(observed, image)
 
     async def _pulse_return(self, magnification):
         # Inside the wide deadband a measured pulse may still displace the
@@ -887,10 +911,10 @@ class OpticalNavigation:
             observed["commands"] += count
         return observed
 
-    async def _confirm_guard(self, observed):
+    async def _confirm_guard(self, observed, image):
         if not all(_response_consistent(step) for step in self.navigator.trace):
             raise PanoramaCaptureError("visual_response_inconsistent")
-        reference = await asyncio.to_thread(ViewReference, self.guard_frame["image"])
+        reference = await asyncio.to_thread(ViewReference, image)
         comparison = await asyncio.to_thread(reference.compare, self.last_frame["image"])
         if not comparison.confirmed:
             raise PanoramaCaptureError("return_framing_unconfirmed")
@@ -912,8 +936,8 @@ async def _observe_guard(observation, camera, owner, epoch):
         # Never renew an expired observation or wait through a change of epoch.
         while not reference.done():
             done, _ = await asyncio.wait({reference}, timeout=IDLE_POLL_SECONDS)
-            if not done and await _idle_epoch(camera, owner) != epoch:
-                raise PanoramaCaptureError("visual_origin_changed")
+            if not done:
+                await _idle_epoch(camera, owner, settling=True, guard_epoch=epoch)
         return await reference
     finally:
         if not reference.done():
@@ -922,14 +946,8 @@ async def _observe_guard(observation, camera, owner, epoch):
 
 
 @asynccontextmanager
-async def _stationary_capture(camera, owner, observe_zoom, prepared, *, prepare_pulse):
+async def _stationary_capture(camera, observe_zoom, prepared, prepare_stationary_view):
     """Overlap the passive lens with device preparation, never two competing PTZ reads."""
-    async def prepare_stationary_view():
-        if prepare_pulse:
-            owner()
-            await camera.prepare_continuous_move()
-        return await _idle_epoch(camera, owner, settling=True)
-
     idle = asyncio.create_task(prepare_stationary_view())
     try:
         async with observe_zoom(camera) if observe_zoom else nullcontext():
@@ -950,7 +968,7 @@ async def borrowed_optical_navigation(
     before_departure: Callable[[], Awaitable[None]] | None = None,
     observe_zoom: Callable[[Any], AbstractAsyncContextManager] | None = None,
     discovery_binding: dict | None = None,
-    prefer_preset: bool = False, resuming_return: bool = False, prepared: Callable[[str], None] | None = None,
+    prefer_preset: bool = False, read_departure_position: bool = True, prepared: Callable[[str], None] | None = None,
     stable_guard: Callable[[int, dict], bool] | None = None,
     progress: Callable[[dict], Awaitable[None]] | None = None, cancelled: Callable[[], bool] | None = None,
 ):
@@ -989,27 +1007,40 @@ async def borrowed_optical_navigation(
             previous = service.take_navigation_metadata(camera_id, discovery_binding)
             if previous is not None and camera.reuse_discovery_from(previous) and prepared:
                 prepared("discovery_reused")
-        await acquire_navigation_control(scanner, camera, with_capabilities=True)
-        if prepared:
-            prepared("acquired")
-        require_motion_automation(scanner.capabilities.get("motion_automation", {}), camera_settings or {})
-        source = scanner.capabilities.get("source_identity") or {}
-        if source.get("camera_id") != camera_id or source.get("source_id") != source_id:
-            raise PanoramaCaptureError("source_binding_unverified")
-        owner()
-        continuous = bool(scanner.capabilities.get("velocity_supported"))
-        # A cold timeout lookup can starve GetStatus. Finish it before dating
-        # the guard, unless a direct preset may avoid the lookup entirely.
-        async with _stationary_capture(
-            camera, owner, observe_zoom, prepared, prepare_pulse=continuous and not prefer_preset,
-        ) as idle:
-            guard_epoch = await idle
+
+        async def acquire():
+            await acquire_navigation_control(scanner, camera, with_capabilities=True)
+            if prepared:
+                prepared("acquired")
+            require_motion_automation(scanner.capabilities.get("motion_automation", {}), camera_settings or {})
+            source = scanner.capabilities.get("source_identity") or {}
+            if source.get("camera_id") != camera_id or source.get("source_id") != source_id:
+                raise PanoramaCaptureError("source_binding_unverified")
+            owner()
+
+        # A borrowed lease already owns the device. Start the passive stream
+        # during discovery but sample it only after confirming the stopped view.
+        if borrowed_control is None:
+            await acquire()
+
+        async def prepare_stationary_view():
+            if borrowed_control is not None:
+                await acquire()
+            continuous = bool(scanner.capabilities.get("velocity_supported"))
+            # A cold timeout lookup can starve GetStatus. Keep PTZ reads serial.
+            if continuous and not prefer_preset:
+                owner()
+                await camera.prepare_continuous_move()
+            return await _idle_epoch(camera, owner, settling=True), continuous
+
+        async with _stationary_capture(camera, observe_zoom, prepared, prepare_stationary_view) as idle:
+            guard_epoch, continuous = await idle
             owner()
             if prepared:
                 prepared("idle")
-            # As in panorama navigation, overlap the diagnostic pose with
-            # the stationary image window. A resumed return has its own
-            # verified reference and does not need a new guard pose.
+            # Direct events use the localized frame and fenced idle snapshot.
+            # Joining a separate diagnostic position read here ages that frame.
+            # Keep the readback for trials and routes using calibrated pulses.
             async def stable_frame():
                 frame = await camera.frame()
                 if stable_guard(guard_epoch, frame):
@@ -1019,7 +1050,7 @@ async def borrowed_optical_navigation(
                 return None
 
             await _observe_guard(observe_stopped_reference(
-                scanner, read_position=None if resuming_return else camera.position, prepared=prepared,
+                scanner, read_position=camera.position if read_departure_position else None, prepared=prepared,
                 **({"stable_frame": stable_frame} if stable_guard else {}),
             ), camera, owner, guard_epoch)
             if prepared:

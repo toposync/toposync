@@ -284,9 +284,10 @@ class NotificationsRuntime:
             raise RuntimeError("Activity image storage is unavailable")
         return await asyncio.to_thread(save)
 
-    def _active_capture(self, reference: OccurrenceReference, evidence: dict, *, now: float):
+    def _verified_capture(self, reference: OccurrenceReference, evidence: dict, *, now: float,
+                          closed_member: bool = False):
         # Same lock order as publication. A queued write is never a receipt.
-        document = self.occurrences.active_capture_document(reference, evidence, now=now)
+        document = self.occurrences.capture_document(reference, evidence, now=now, closed_member=closed_member)
         if document is None:
             return None
         original = self.activity_media.subject_capture(reference, now=now)
@@ -294,14 +295,16 @@ class NotificationsRuntime:
             return None
         return document, original
 
-    async def capture_confirmed(self, *, reference: OccurrenceReference, evidence: dict) -> bool:
+    async def capture_confirmed(self, *, reference: OccurrenceReference, evidence: dict,
+                                closed_member: bool = False) -> bool:
         if self.activity_media is None:
             return False
         reference = OccurrenceReference.model_validate(reference)
 
         def check():
             with self.store._lock:
-                return self._active_capture(reference, evidence, now=time.time()) is not None
+                return self._verified_capture(reference, evidence, now=time.time(),
+                                              closed_member=closed_member) is not None
 
         return await asyncio.to_thread(check)
 
@@ -322,7 +325,7 @@ class NotificationsRuntime:
 
         def save():
             with self.store._lock:
-                verified = self._active_capture(reference, evidence, now=time.time())
+                verified = self._verified_capture(reference, evidence, now=time.time())
                 if not verified:
                     return None
                 policy = verified[1].get("settings")
@@ -338,7 +341,7 @@ class NotificationsRuntime:
             # A close, revocation, expiry or eviction while encoding cancels publication.
             with self.store._lock, self.activity_media.storage._lock:
                 now = time.time()
-                verified = self._active_capture(reference, evidence, now=now)
+                verified = self._verified_capture(reference, evidence, now=now)
                 if not verified or verified[1].get("settings") != policy:
                     return None
                 document, original = verified

@@ -49,6 +49,7 @@ class PointTrial(PointRevision):
     request_id: str = Field(pattern=_KEY)
     u: Coordinate
     v: Coordinate
+    live_point: bool = Field(default=False, strict=True)
 
 
 def source_reference(binding):

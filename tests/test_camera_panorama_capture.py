@@ -340,6 +340,31 @@ def test_reference_preparation_requires_conservation_and_durable_intent(preserve
     asyncio.run(run())
 
 
+def test_guard_preparation_checks_the_same_native_zoom_as_recall():
+    async def run():
+        camera, _, _, services, _ = environment()
+        camera.owner_id = "native-" + "b" * 32
+        await camera.acquire()
+        camera._capabilities["absolute_supported"] = False
+        optics = dict(source="Reolink.GetZoomFocus", position=6000., minimum=1000., maximum=6000., channel=0)
+        camera._return_optical_state = AsyncMock(return_value=optics)
+        try:
+            saved = await camera.save_return("reference", preserve_zoom=True, before_create=AsyncMock())
+            camera.owner_id = "live-session"
+            await camera.bind_reference_destination(saved)
+            camera._return_optical_state.return_value = dict(optics, position=5590.)
+            before = len([call for call in services.calls if call[0] == "cameras.control.submit"])
+            for check in (camera.return_to, camera.verify_bound_preset):
+                with pytest.raises(PanoramaCaptureError, match="return_optical_state_mismatch"):
+                    await check(saved)
+            camera._return_optical_state.return_value = dict(optics, position=5990.)
+            await camera.verify_bound_preset(saved)
+            assert len([call for call in services.calls if call[0] == "cameras.control.submit"]) == before
+        finally:
+            await camera.close()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("kind", ["absolute", "preset"])
 def test_live_adapter_can_bind_exact_reference_but_cannot_adopt_cleanup_or_modified_destination(kind):
     async def run():
@@ -951,6 +976,34 @@ def test_discovery_is_read_only_and_preserves_unknown_axes(model):
         client.get_device_information.return_value = {"manufacturer": "Other"}
         camera._capabilities = None
         assert (await camera.discover())["position"]["error"] == "0"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("release", [True, False])
+def test_discovery_waits_for_cancelled_poll_before_reading_its_own_position(monkeypatch, release):
+    from concurrent.futures import Future
+    from toposync_ext_cameras.onvif import client as onvif
+
+    async def run():
+        camera, _, client, services, _ = environment()
+        pending = Future()
+        monkeypatch.setitem(onvif._ACTIVE_STATUS_ENDPOINTS, "http://camera/ptz", pending)
+        client.get_ptz_status.return_value = OnvifPtzStatus(pan=1484., tilt=None, zoom=6000., move_status="IDLE")
+        if release:
+            operation = asyncio.create_task(camera.discover())
+            await asyncio.wait([operation], timeout=.05)
+            client.get_ptz_status.assert_not_awaited()
+            pending.set_result(None)
+            position = (await asyncio.wait_for(operation, timeout=2))["position"]
+            assert (position["pan"], position["tilt"], position["zoom"]) == (1484., None, 6000.)
+            client.get_ptz_status.assert_awaited_once()
+        else:
+            client.timeout_s = .01
+            with pytest.raises(PanoramaCaptureError, match="position_unavailable"):
+                await camera.discover()
+            client.get_ptz_status.assert_not_awaited()
+            assert not pending.cancelled()
+        assert services.calls == []
     asyncio.run(run())
 
 

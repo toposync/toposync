@@ -163,3 +163,107 @@ def test_external_turn_retains_a_short_vehicle_stop_but_not_person_time():
         assert activity["vehicle_observed_seconds"] == 6
         assert activity["observed_seconds"] == 4
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("motion, epoch, gap", [
+    ("settling", 17, True), ("unknown", 17, True), ("moving", 17, False),
+    ("settling", 18, False), ("unknown", None, False),
+])
+def test_status_gap_can_only_retain_the_existing_mapped_point(motion, epoch, gap):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        for tick in range(7):
+            await scene.feed(tick / 2, vehicle(), person(), measured=True, stable=True, epoch=17)
+        original = scene.runtime.current
+        assert original
+
+        def sample(*args, **kwargs):
+            frame = capture(*args, **kwargs)
+            frame.payload["pan_tilt_zoom_state"].update(
+                motion_epoch=epoch, geometry_safe=False, motion_state=motion)
+            return frame
+
+        with patch("test_camera_parking_continuity.capture", sample):
+            # Without both live members only the pending point can survive the gap.
+            objects = (vehicle(),) if gap else (vehicle(), person())
+            closed, = await scene.feed(3.5, *objects, measured=True, stable=True, epoch=17)
+        assert closed.payload["event_id"] == original.payload["event_id"]
+        assert closed.payload["event_end"]["cause"] == "unknown"
+        assert (closed.payload["parking_activity"]["reason"] == "ptz_status_gap") is gap
+        assert not scene.runtime.current and not scene.decisions[-1]["selected"]
+        assert scene.decisions[-1]["rejection_reason"] == "ptz_" + motion
+
+    asyncio.run(scenario())
+
+
+def test_person_at_a_returning_car_needs_fresh_presence_but_not_a_solo_arrival():
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        for tick in range(5):
+            assert not await scene.feed(tick, vehicle(), measured=True)
+        original = scene.decisions[-1]["occupations"]["car"]
+        scene.runtime._interrupt("unverified_view")
+        events = []
+        for delta in (0, .8, 1.3, 1.9, 2.4, 3.2, 4.1):
+            result = await scene.feed(10 + delta, vehicle(), person(), measured=True)
+            if delta < 2:
+                assert not result
+            events.extend(result)
+        assert events[0].payload["parking_activity"]["observed_seconds"] == pytest.approx(2.4)
+        assert {event.payload["event_type"] for event in events} == {"person_near_car.front"}
+        assert len({event.payload["event_id"] for event in events}) == 1
+        for event in events:
+            activity = event.payload["parking_activity"]
+            assert activity["occupancy_id"] == original["occupancy_id"]
+            assert activity["vehicle_observed_seconds"] == pytest.approx(4 + activity["observed_seconds"])
+            assert activity["resumptions"] == 1
+        assert scene.decisions[-1]["occupations"]["car"]["observed_seconds"] == pytest.approx(8.1)
+    asyncio.run(scenario())
+
+
+def test_verified_turn_still_requires_full_vehicle_reconfirmation_with_same_track():
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        for tick in range(5):
+            assert not await scene.feed(tick, vehicle(), measured=True)
+        for i in range(9):
+            result = await scene.feed(6 + i / 2, vehicle(), person(), measured=True, epoch=1)
+            if i < 8:
+                assert not result
+        assert len(result) == 1 and result[0].payload["parking_activity"]["observed_seconds"] == 4
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["retry", "uncertain_again", "ambiguous", "changed_track", "vacant", "gap"])
+def test_one_uncertain_inventory_frame_never_counts_towards_reconfirmation(case):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        for tick in range(5):
+            assert not await scene.feed(tick, vehicle(), measured=True)
+        before = scene.decisions[-1]["occupations"]["car"]
+        localize = scene.runtime._localize
+
+        async def uncertain(*args):
+            located, failure = await localize(*args)
+            return dict(located, validation_p95_pixels=20), failure
+        with patch.object(scene.runtime, "_localize", side_effect=uncertain):
+            assert not await scene.feed(10, vehicle(), measured=True)
+            if case == "uncertain_again":
+                assert not await scene.feed(10.5, vehicle(), measured=True)
+        if case == "gap":
+            scene.runtime._interrupt("unverified_view")
+        if case == "vacant":
+            assert not await scene.feed(10.5, vehicle(.72, "other"), measured=True)
+        if case == "ambiguous":
+            assert not await scene.feed(10.5, vehicle(), vehicle(.201, "nearby"), measured=True)
+        name = "another" if case == "changed_track" else "car"
+        for tick in range(11, 16):
+            assert not await scene.feed(tick, vehicle(.20, name), measured=True)
+            if case == "retry" and tick < 15:
+                assert not scene.decisions[-1]["occupations"]
+        after = scene.decisions[-1]["occupations"][name]
+        if case == "retry":
+            assert after == {**before, "observed_seconds": 8, "resumptions": 1}
+        else:
+            assert before["occupancy_id"] != after["occupancy_id"]
+    asyncio.run(scenario())

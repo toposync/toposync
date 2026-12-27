@@ -15,8 +15,34 @@ do operador. O disparo físico após essa recuperação exige validação em cam
 ## Direcionamento por evento na panorâmica — 27/12/2026
 
 O perfil pode indicar áreas para apontamento direto. O operador verifica
-a base do sujeito, usa a referência óptica da Guarda e reaproveita o
-planejador da panorâmica ao vivo. A aproximação por preset preserva a lente.
+a base do sujeito e usa a posição atual localizada na panorâmica como
+origem. A decisão e a execução precisam concordar sobre essa posição.
+O giro direto reaproveita o planejador da panorâmica ao vivo e dispensa
+uma leitura diagnóstica adicional da posição antes da saída. O controle
+de posse, a parada e a identificação da captura continuam obrigatórios.
+A aproximação por preset preserva a lente. O catálogo continua válido
+quando apenas a revisão do recorte muda e o recorte e a geometria permanecem
+iguais. Uma mudança real continua exigindo nova validação.
+
+Uma janela estável depois de uma perda de correspondências pode solicitar
+parada se a origem e o deslocamento forem verificáveis. O operador mede a
+posição com a câmera parada. Na ida direta, a aproximação pode terminar
+perto do preset e iniciar o ajuste fino. A chegada ainda exige centralização
+no alvo solicitado. Ao esgotar o prazo de ida, o operador bloqueia novos
+comandos de ida e reserva tempo para concluir a leitura da parada em curso.
+
+A Guarda salva é o destino do retorno, inclusive depois de manter o
+enquadramento de um evento. As duas lentes são comparadas com as referências
+salvas no retorno. Um evento real confirmou a saída automática de outra
+posição, a aproximação por preset, dois ajustes contínuos e o retorno à
+Guarda. O zoom registrou o deslocamento. A validação da presença do alvo
+na foto excedeu o prazo de dez segundos e continua pendente.
+
+Se a observação vencer antes da reserva do primeiro comando de uma ida
+direta, uma nova imagem válida pode reativar o plano da ocorrência ainda
+aberta. O controlador resolve o destino novamente. A recuperação foi
+verificada em testes automatizados e aguarda confirmação em campo.
+
 Um ponto fora das áreas autorizadas não ganha permissão pela proximidade
 com um veículo. A qualificação por amostras continua separada.
 

@@ -3841,7 +3841,7 @@ class _Scan:
         pose_operation = None
         endpoint_probe_attempts = 0
         route_moving_seen = False
-        route_support_losses = 0
+        previous_route_loss = None
         route_support_gap = False
         route_window_attempts = 0
         route_quiet_frames = 0
@@ -4149,10 +4149,17 @@ class _Scan:
                     if (receipt.get("command_kind") == "goto_preset"
                             and receipt.get("accepted") is True and receipt.get("stale_after_execution") is False
                             and frame["received_monotonic"] > start + diagnostic.value["command_accepted_seconds"]):
-                        route_moving_seen |= last_result.get("code") == "moving"
-                        route_support_losses = (route_support_losses + 1
-                                                if last_result.get("code") == "insufficient_visual_support" else 0)
-                        route_support_gap |= route_support_losses >= 2
+                        code = last_result.get("code")
+                        route_moving_seen |= code == "moving"
+                        # A frame gap can interrupt visual tracking during a fast recall.
+                        # Only adjacent losses with visual support lost at least once
+                        # can request the independent departure comparison below.
+                        if code in {"insufficient_visual_support", "observation_gap"}:
+                            if previous_route_loss and "insufficient_visual_support" in (previous_route_loss, code):
+                                route_support_gap = True
+                            previous_route_loss = code
+                        else:
+                            previous_route_loss = None
                     quiet = last_result.get("code") == "motion_transition_unobserved"
                     route_quiet_frames = route_quiet_frames + 1 if quiet else 0
                     if (route_moving_seen or route_support_gap) and route_quiet_frames >= len(terminal_frames) >= 5:

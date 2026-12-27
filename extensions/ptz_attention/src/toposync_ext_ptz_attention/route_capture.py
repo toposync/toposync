@@ -78,7 +78,8 @@ def original_for_packet(
     return original if original and original.same_subject(current) else None
 
 
-async def original_confirmed(services: ServiceRegistry, intent: AttentionIntent) -> bool:
+async def original_confirmed(services: ServiceRegistry, intent: AttentionIntent, *,
+                             closed_member: bool = False) -> bool:
     original = intent.original_capture
     frame = intent.framing_observation
     capture = intent.capture_evidence or {}
@@ -94,6 +95,7 @@ async def original_confirmed(services: ServiceRegistry, intent: AttentionIntent)
             "occurrences.capture_confirmed",
             reference=original.reference,
             evidence=original.model_dump(exclude={"reference"}),
+            **({"closed_member": True} if closed_member else {}),
         )
     except Exception:
         # Core versions without this capability and storage failures both deny departure.

@@ -617,6 +617,106 @@ def test_boundary_only_connects_to_the_same_primary_with_valid_measurements():
     assert not north.matches(replace(edge, boundary_revision=None))
 
 
+def test_arrival_after_boundary_requires_two_consecutive_confirmations_in_the_same_area():
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        scene.runtime.config.allow_boundary_fallback = True
+        boundary = [False, False, False, None]
+        street = [False, False, False, True]
+        south = [False, True, False, True]
+        scene.membership["car"] = boundary
+        for tick, x in enumerate([.18, .31, .4, .4, .4, .4, .4]):
+            assert not await scene.feed(tick, vehicle(x))
+        arrival, = scene.decisions[-1]["candidates"]
+        assert arrival["reason"] == "area_boundary"
+        for tick in range(7, 120):
+            assert not await scene.feed(tick, vehicle(.4))
+        for tick, membership in enumerate([street, boundary, street, south, street], start=120):
+            scene.membership["car"] = membership
+            assert not await scene.feed(tick, vehicle(.4))
+            candidate, = scene.decisions[-1]["candidates"]
+            assert candidate["occupancy_id"] == arrival["occupancy_id"]
+            assert candidate["reason"] == ("area_boundary" if membership == boundary else "confirming_area")
+        opened, = await scene.feed(125, vehicle(.4))
+        assert opened.lifecycle == Lifecycle.OPEN
+        assert opened.payload["event_type"] == "car_arrival.street"
+        activity = opened.payload["parking_activity"]
+        assert activity["occupancy_id"] == arrival["occupancy_id"]
+        assert activity["stopped_at"] == 2 and activity["expires_at"] == 602
+        scene.membership["car"] = boundary
+        closed, = await scene.feed(126, vehicle(.4))
+        assert closed.lifecycle == Lifecycle.CLOSE
+        assert closed.payload["parking_activity"]["reason"] == "area_boundary"
+        for tick, membership in enumerate([street, [False] * 4, street, boundary], start=127):
+            scene.membership["car"] = membership
+            assert not await scene.feed(tick, vehicle(.4))
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["same", "published", "epoch", "turn", "track", "excluded", "ambiguous", "moving", "expired"])
+def test_only_an_unpublished_arrival_at_the_edge_can_resume_after_status_gaps(case):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        if case == "expired":
+            scene.runtime.config.arrival_seconds = 14
+        boundary = [False, False, False, None]
+        street = [False, False, False, True]
+        scene.membership["car"] = street if case == "published" else boundary
+        for tick, x in enumerate([.18, .31, .4, .4, .4, .4, .4]):
+            events = await scene.feed(tick, vehicle(x), measured=True, stable=True)
+        assert bool(events) == (case == "published")
+        arrival, = scene.decisions[-1]["candidates"]
+        scene.membership["car"] = street
+        events = await scene.feed(7, vehicle(.4), measured=True, stable=True)
+        assert bool(events) == (case == "published")
+        scene.membership["car"] = boundary
+        await scene.feed(8, vehicle(.4), measured=True, stable=True)
+
+        def sample(t, *objects, original=capture, **kwargs):
+            frame = original(t, *objects, **kwargs)
+            if t in (9, 11, 13):
+                frame.payload["pan_tilt_zoom_state"].update(
+                    geometry_safe=False, motion_state="moving" if case == "moving" else "settling")
+            return frame
+
+        with patch("test_camera_parking_continuity.capture", sample):
+            for tick in range(9, 19):
+                if tick >= 14:
+                    scene.membership["car"] = [False] * 4 if case == "excluded" else street
+                objects = [vehicle(.4, "other" if case == "track" else "car")]
+                if case == "ambiguous":
+                    objects.append(vehicle(.41, "other"))
+                events = await scene.feed(tick, *objects, measured=True, stable=True,
+                                          epoch=int(case == "epoch"), yaw=.15 if case == "turn" else 0)
+                if tick < 18 or case != "same":
+                    assert not events
+                else:
+                    opened, = events
+                    activity = opened.payload["parking_activity"]
+                    assert activity["kind"] == "car_arrival" and activity["area_id"] == "street"
+                    assert activity["occupancy_id"] == arrival["occupancy_id"]
+                    assert activity["resumptions"] == 1
+                    assert activity["stopped_at"] == 2 and activity["expires_at"] == 602
+    asyncio.run(scenario())
+
+
+def test_boundary_reconfirmation_never_delays_other_vehicles_or_uses_their_area():
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        scene.membership["car"] = [None, False, False, False]
+        objects = vehicle(), person(), vehicle(.55, "other"), person(.65, "second")
+        for tick in range(4):
+            assert not await scene.feed(tick / 2, *objects)
+        scene.membership.clear()
+        other, = await scene.feed(2, *objects)
+        assert other.payload["event_type"] == "person_near_car.north"
+        assert scene.decisions[-1]["discarded"]["person"] == "confirming_area"
+        closed, front = await scene.feed(2.5, *objects)
+        assert closed.lifecycle == Lifecycle.CLOSE
+        assert front.payload["event_type"] == "person_near_car.front"
+    asyncio.run(scenario())
+
+
 def test_boundary_is_inventory_until_a_person_is_confirmed():
     async def scenario():
         scene = ObservedScene(optical=True)

@@ -19,7 +19,7 @@ Use este caminho quando quiser rodar o Toposync isolado em container.
 A imagem padrão é:
 
 ```text
-ghcr.io/toposync/toposync:0.16.1
+ghcr.io/toposync/toposync:0.17.0
 ```
 
 Ela inclui o bundle `toposync-streaming`, FFmpeg, go2rtc embutido e o toolchain
@@ -57,7 +57,7 @@ services:
 Na mesma pasta, salve imagem, porta e caminho absoluto em `.env`. Crie o diretório uma única vez; em uma instalação existente, use o caminho confirmado por `docker inspect`.
 
 ```dotenv title=".env"
-TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.16.1
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.17.0
 TOPOSYNC_PORT=8000
 TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```
@@ -159,7 +159,7 @@ docker compose --env-file .env up -d --no-deps toposync
 ```
 
 Para uma release fixa, defina `TOPOSYNC_IMAGE` no `.env`, por exemplo
-`ghcr.io/toposync/toposync:0.16.1`.
+`ghcr.io/toposync/toposync:0.17.0`.
 
 Se a imagem do seu Compose estiver escrita diretamente em `services.toposync.image`, altere essa linha. Execute os mesmos comandos sem `--env-file .env` se sua instalação não usar um arquivo de ambiente. Mantenha a porta do host e a montagem de `/data`. Baixar uma tag fixa não seleciona uma versão mais nova.
 

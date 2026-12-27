@@ -19,7 +19,7 @@ Use this path when you want to run Toposync in a container with NVIDIA CUDA acce
 The default CUDA image is:
 
 ```text
-ghcr.io/toposync/toposync:0.16.1-cuda
+ghcr.io/toposync/toposync:0.17.0-cuda
 ```
 
 The image includes `toposync-vision-cuda`, the streaming extension, FFmpeg, and go2rtc. The `toposync-vision-cuda` package selects the CUDA build of ONNX Runtime.
@@ -72,7 +72,7 @@ services:
 In the same directory, save the image, port, and absolute path in `.env`. Create the directory once; for an existing installation, use the path confirmed by `docker inspect`.
 
 ```dotenv title=".env"
-TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.16.1-cuda
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.17.0-cuda
 TOPOSYNC_PORT=8000
 TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```
@@ -177,7 +177,7 @@ docker compose --env-file .env up -d --no-deps toposync
 ```
 
 For a fixed release, set `TOPOSYNC_IMAGE` in `.env`, for example
-`ghcr.io/toposync/toposync:0.16.1-cuda`.
+`ghcr.io/toposync/toposync:0.17.0-cuda`.
 
 If your existing Compose file has the image written directly under `services.toposync.image`, change that line instead. Run the same commands without `--env-file .env` if your deployment does not use an environment file. Keep the existing host port and mount for `/data`. Pulling a fixed tag never selects a newer release.
 

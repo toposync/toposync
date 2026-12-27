@@ -1550,8 +1550,8 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     <ConfigurationNotice key={authUser?.id ?? authMode} />
     <ExtensionActivationNotice {...notice} />
     <div className="appShell" tabIndex={-1}>
-      <FileDropNotice key={authUser?.id ?? authMode} />
-      <AccountNotice key={authUser?.id ?? authMode} userId={authUser?.id ?? "local"}
+      <FileDropNotice key={`file-drop:${authUser?.id ?? authMode}`} />
+      <AccountNotice key={`account:${authUser?.id ?? authMode}`} userId={authUser?.id ?? "local"}
         suspended={suspendedActivities && !firstSpacePending && screen === "main" && normalizedPathname === "/"} />
       <CompositionSaveNotice session={session} />
       {normalizedPathname.startsWith("/collections/") ? (

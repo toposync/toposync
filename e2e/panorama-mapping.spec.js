@@ -1242,6 +1242,7 @@ for (const view of ["360 View 2D", "360 View 3D"]) {
       } });
       expect(reset.ok()).toBeTruthy();
       await page.reload();
+      await expect(page.getByTestId("panorama-ground-status")).toBeVisible();
       await expect.poll(panoramaPixels).toBeGreaterThan(before * .9);
     }
     expect(errors).toEqual([]);
@@ -1821,7 +1822,7 @@ test("live preview serializes requests, rejects stale results and recovers after
   await firstStarted;
   await markPlan(wizard, { x: 3.5, z: -3 });
   // Wait past the debounce using a rendered state, then verify only the held request exists.
-  await expect(wizard.getByTestId("panorama-preview-status")).toContainText("Updating");
+  await expect(wizard.locator("#panorama-activation-status")).toContainText("Updating");
   await page.waitForTimeout(350);
   expect(calls).toBe(1);
   release();

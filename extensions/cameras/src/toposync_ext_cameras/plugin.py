@@ -5953,8 +5953,6 @@ class CamerasExtension(BaseExtension):
                         "world_match_distance_meters": 3.0,
                         **({"pause_when_gate_closed": False}
                            if preset in {"presence_area", "vehicle_stopped"} else {}),
-                        **({"motion_reference": "world", "category_intervals_seconds": {"person": 0.0}}
-                           if preset == "person_stopped" else {}),
                     },
                 },
             )
@@ -6186,8 +6184,7 @@ class CamerasExtension(BaseExtension):
                             "min_valid_samples": 3,
                             "max_stationary_distance_m": 0.35,
                             "require_arrival": True,
-                            **({"evidence_source": "track_motion"} if preset == "person_stopped"
-                               else {"arrival_evidence_field": "payload.velocity.arrival_evidence"}),
+                            "arrival_evidence_field": "payload.velocity.arrival_evidence",
                             "observation_started_field": "payload.area_observation_started_at",
                             "arrival_min_distance_m": 0.50,
                             "close_after_moving_seconds": 0.75,

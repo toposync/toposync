@@ -25,6 +25,7 @@ def with_observed_motion(packet, index, stopped_at):
         camera_id=payload.get("camera_id"), capture_instance=capture["capture_instance"],
         generation=capture["generation"], sequence=capture["sequence"],
         stable_since=stopped_at, last_progress_at=min(now,stopped_at),
+        arrival_progress_at=min(now,stopped_at),
         speed_mps=1. if now <= stopped_at else 0., support_radius_m=.05)
     return packet
 

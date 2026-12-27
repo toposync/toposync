@@ -142,8 +142,10 @@ def test_audio_recipe_requires_baseline_and_saves_disabled_without_vision(tmp_pa
         assert retained["enabled"] is False
 
 
-@pytest.mark.parametrize("preset", ["person_stopped", "vehicle_stopped"])
-def test_stopped_recipe_keeps_observing_beyond_motion_hold(tmp_path, monkeypatch, preset):
+@pytest.mark.parametrize("preset,observed", [
+    ("person_stopped", False), ("person_stopped", True), ("vehicle_stopped", False),
+])
+def test_stopped_recipe_keeps_observing_beyond_motion_hold(tmp_path, monkeypatch, preset, observed):
     with _create_client(tmp_path, monkeypatch) as client:
         _configure_camera(client)
         _add_mapped_composition(client)
@@ -161,7 +163,10 @@ def test_stopped_recipe_keeps_observing_beyond_motion_hold(tmp_path, monkeypatch
         else:
             assert "camera.motion_gate" not in _operator_ids(pipeline)
             limiter = FPSReducerRuntime(_node_config(pipeline, "core.fps_reducer"))
-        stationary = StationaryEventRuntime(_node_config(pipeline, "core.stationary_event"))
+        config = _node_config(pipeline, "core.stationary_event")
+        if observed:
+            config = dict(config, evidence_source="track_motion", arrival_evidence_field="")
+        stationary = StationaryEventRuntime(config)
 
         async def replay():
             outputs = []
@@ -181,7 +186,7 @@ def test_stopped_recipe_keeps_observing_beyond_motion_hold(tmp_path, monkeypatch
                 }, metadata={"motion_gate_open": timestamp < 7.0})
                 for sample in await limiter.process_packet(packet, None):
                     admitted += 1
-                    if preset == "person_stopped":
+                    if observed:
                         from test_stationary_arrival import with_observed_motion
                         with_observed_motion(sample, admitted, 1.)
                     outputs.extend(await stationary.process_packet(sample, None))
@@ -2081,21 +2086,20 @@ def test_generated_stopped_recipe_preserves_arrival(tmp_path, monkeypatch, prese
         assert response.status_code == 200, response.text
         pipeline = client.get(f"/api/pipelines/{response.json()['pipeline_name']}").json()
         stationary = _node_config(pipeline, "core.stationary_event")
-        if preset == "person_stopped":
-            assert stationary["evidence_source"] == "track_motion"
-            assert not stationary.get("arrival_evidence_field")
-            tracking = _node_config(pipeline, "vision.track")
-            assert tracking["motion_reference"] == "world"
-            assert tracking["category_intervals_seconds"] == {"person": 0.0}
-        else:
-            assert stationary["arrival_evidence_field"] == "payload.velocity.arrival_evidence"
+        assert stationary.get("evidence_source", "velocity") == "velocity"
+        assert stationary["arrival_evidence_field"] == "payload.velocity.arrival_evidence"
+        assert _node_config(pipeline, "vision.track").get("motion_reference", "off") == "off"
         assert stationary["observation_started_field"] == "payload.area_observation_started_at"
         velocity = _node_config(pipeline, "camera.velocity_estimation")
     # Replay isolated from the HTTP application's background clocks and physical outputs.
     positions = [-3, -1.55, -1.4, -1.4, -1.4, -1.4, -1.4] if case == "arrival" else [0, 1, 1.25, 1.25, 1.25, 1.25, 1.25]
-    outputs, _ = asyncio.run(replay(monkeypatch, positions, area=True,
-        stationary_config=stationary, velocity_config=velocity))
-    assert len([p for p in outputs if p.lifecycle == Lifecycle.OPEN]) == 1
+    configs = [stationary]
+    if preset == "person_stopped":
+        configs.append(dict(stationary, evidence_source="track_motion", arrival_evidence_field=""))
+    for config in configs:
+        outputs, _ = asyncio.run(replay(monkeypatch, positions, area=True,
+            stationary_config=config, velocity_config=velocity))
+        assert len([p for p in outputs if p.lifecycle == Lifecycle.OPEN]) == 1
 
 
 def test_visual_sensor_recipe_persists_continuous_disabled_draft_without_detection_model(tmp_path, monkeypatch):

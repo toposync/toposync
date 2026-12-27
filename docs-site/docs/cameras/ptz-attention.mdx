@@ -212,8 +212,10 @@ these flows; a motion gate can starve the stationary evidence the event needs.
 
 ### Observed stops
 
-New **Person stopped** recipes measure each associated detection in the calibrated
-ground plane. Inspection shows a possible stop on the first compatible interval.
+New **Person stopped** recipes use window velocity by default. To evaluate
+observed stops, use a copy without notification or PTZ outputs. Validate it
+against recordings with the matching ground calibration before connecting actions.
+Inspection shows a possible stop on the first compatible interval.
 Only confirmed stops can open the event. The qualifying interval counts toward
 the configured duration when both observations belong to the selected area.
 A short adjustment near the same position can preserve an event. A new walk

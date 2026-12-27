@@ -329,3 +329,113 @@ def test_inspection_projects_only_current_public_motion_fields():
     assert visuals[0]["properties"] == {"speed_mps": 0.72, "acceleration_mps2": 0.34}
     assert visuals[0]["state"] == "track_moving"
     assert "do-not-export" not in str(visuals)
+
+
+@pytest.mark.parametrize("rate", [2, 3, 4, 8, 25])
+@pytest.mark.parametrize("phase", [-1, 1])
+def test_slow_walk_and_stationary_control_with_same_jitter(rate, phase):
+    approach = [i / rate for i in range(2 * rate + 1)]
+    for speed in (0.05, 0.0):
+        tail = [2 + speed * i / rate + phase * (-1) ** i * 0.012 for i in range(1, 6 * rate + 1)]
+        packets, events = asyncio.run(run(approach + tail, rate=rate))
+        if speed:
+            assert not events
+            assert packets[-1].payload["track_motion"]["state"] == "moving"
+        else:
+            assert len(opened(events)) == 1
+            assert packets[-1].payload["track_motion"]["state"] == "stopped"
+
+
+def test_ordered_jitter_and_local_return_do_not_establish_arrival():
+    for movement in ([-0.01, 0, 0.01], [0.1, 0.2, 0.1]):
+        positions = [0.0] * 8 + movement + [0.0] * 12
+        packets, events = asyncio.run(run(positions))
+        assert not events
+        assert packets[-1].payload["track_motion"]["state"] == "stopped"
+    assert opened(asyncio.run(run([0.0] * 12, config={"require_arrival": False}))[1])
+
+
+def test_short_arrival_requires_qualified_progress():
+    points = [0, 0.10, 0.20] + [0.20] * 10
+    assert len(opened(asyncio.run(run(points))[1])) == 1
+
+    def remove_arrival(i, packet):
+        packet.payload["track_motion"].pop("arrival_progress_at", None)
+
+    assert not asyncio.run(run(points, mutate=remove_arrival))[1]
+
+
+def test_speed_after_resuming_excludes_previous_rest():
+    history, events = asyncio.run(run(arrivals() + [2.25, 2.50]))
+    motion = history[-1].payload["track_motion"]
+    assert motion["state"] == "moving"
+    assert motion["speed_mps"] == pytest.approx(1.0)
+    assert events[-1].lifecycle == Lifecycle.CLOSE
+
+
+def test_gradual_local_adjustment_preserves_occurrence_and_excludes_moving_time():
+    positions = arrivals() + [2.04, 2.08, 2.12, 2.16, 2.20] + [2.20] * 12
+    _, events = asyncio.run(run(positions))
+    assert len(opened(events)) == 1
+    assert all(event.lifecycle != Lifecycle.CLOSE for event in events)
+    assert events[-1].lifecycle == Lifecycle.UPDATE
+    assert events[-1].payload["stationary_event"]["stationary_seconds"] <= 6.0
+
+
+def test_image_drift_accumulates_across_short_intervals():
+    async def replay():
+        runtime = tracker(motion_reference="image")
+        for i in range(33):
+            packet = frame(i + 1, i / 4, 0, left=0.2 + i * 2 / 319)
+            [out] = await runtime.process_packet(packet, Context())
+            motion = out.payload["track_motion"]
+            assert "speed_mps" not in motion
+            if i >= 12:
+                assert motion["state"] == "moving"
+
+    asyncio.run(replay())
+
+
+@pytest.mark.parametrize("destination", [[2.25, 2.5], [2 - i / 4 for i in range(1, 9)]])
+def test_second_arrival_can_end_on_exit_or_return_to_initial_position(destination):
+    _, events = asyncio.run(run(arrivals() + destination + [destination[-1]] * 10))
+    assert [p.lifecycle for p in events if p.lifecycle != Lifecycle.UPDATE] == [
+        Lifecycle.OPEN,
+        Lifecycle.CLOSE,
+        Lifecycle.OPEN,
+    ]
+
+
+@pytest.mark.parametrize("rate", [2, 4, 8, 25])
+def test_noisy_slow_walk_then_real_stop(rate):
+    walk = [0.05 * i / rate + (-1) ** i * 0.03 for i in range(8 * rate + 1)]
+    history, events = asyncio.run(run(walk + [0.4] * (rate * 4), rate=rate))
+    [start] = opened(events)
+    assert start.payload["media"]["ts"] >= 9.25
+    assert history[8 * rate].payload["track_motion"]["state"] == "moving"
+    assert history[8 * rate + round(rate * 1.5)].payload["track_motion"]["state"] == "stopped"
+
+
+def test_slow_noisy_progress_cannot_confirm_during_an_ambiguous_interval():
+    # Short-window motion shrinks below the jitter envelope midway through a walk.
+    walk = [0, 0.5, 1, 1.5, 2, 2.043, 2.069, 2.074, 2.086, 2.095]
+    history, events = asyncio.run(run(walk, rate=2))
+    assert not events
+    assert history[-1].payload["track_motion"]["reason"] == "uncertain_drift"
+
+
+@pytest.mark.parametrize("rate", [2, 4, 8, 25])
+def test_first_quiet_interval_after_clear_approach(rate):
+    positions = [i / rate for i in range(2 * rate + 1)] + [2.0] * (2 * rate)
+    history, events = asyncio.run(run(positions, rate=rate))
+    assert history[2 * rate + 1].payload["track_motion"]["state"] == "possible_stop"
+    [start] = opened(events)
+    assert 1.25 <= start.payload["media"]["ts"] - 2 < 1.25 + 1 / rate
+
+
+def test_explicit_zero_merge_still_closes_after_configured_motion_time():
+    _, events = asyncio.run(
+        run(arrivals() + [2.04, 2.08, 2.12, 2.16, 2.20], config={"merge_moving_gap_seconds": 0})
+    )
+    assert events[-1].lifecycle == Lifecycle.CLOSE
+    assert events[-1].payload["stationary_event"]["reason"] == "moving"

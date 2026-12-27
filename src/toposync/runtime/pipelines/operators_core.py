@@ -1269,7 +1269,7 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                 return outputs + self._end_observation(state, "evidence_gap")
 
         if kind == "unknown":
-            if motion.get("reason") == "excursion":
+            if motion.get("reason") in ("excursion", "uncertain_drift"):
                 state.previous_stationary_timestamp = None
                 state.decision = "unconfirmed"
                 if not state.confirmed:
@@ -1280,19 +1280,20 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                 state.observation_index = index
             return outputs
 
-        speed = motion.get("speed_mps")
-        progress = motion.get("last_progress_at")
-        if type(speed) not in (float, int) or not math.isfinite(speed) or speed < 0:
-            return outputs + self._end_observation(state, "unconfirmed")
+        last_progress = motion.get("last_progress_at")
+        progress = motion.get("arrival_progress_at")
         if kind == "moving":
-            if progress != now:
+            if type(last_progress) not in (int, float) or last_progress != now:
                 return outputs + self._end_observation(state, "unconfirmed")
-            if state.confirmed:
+            departing = state.confirmed
+            if departing:
                 # A short local adjustment need not split a confirmed stop.
                 if state.moving_since is None:
                     state.moving_since = now
                 if (_distance_m(state.candidate_position, position) <= self._config.max_stationary_distance_m
-                        and now - state.moving_since < self._config.close_after_moving_seconds):
+                        and now - state.moving_since < (
+                            self._config.close_after_moving_seconds + self._config.merge_moving_gap_seconds
+                        )):
                     state.previous_stationary_timestamp = None
                     state.decision = "moving"
                     return outputs
@@ -1300,15 +1301,21 @@ class StationaryEventRuntime(TransformOperatorRuntime):
                 state.previous_position = position
                 state.observation_index = index
             self._reset_candidate(state)
-            state.arrival_observed = True
+            # Closing resets the arrival clock at this sample. Keep a qualified
+            # departure when the next stop starts on the same observation.
+            state.arrival_observed = departing and type(progress) in (int, float) and progress == now
             state.decision = "moving"
             return outputs
 
+        speed = motion.get("speed_mps")
+        if type(speed) not in (float, int) or not math.isfinite(speed) or speed < 0:
+            return outputs + self._end_observation(state, "unconfirmed")
         since = motion.get("stable_since")
         if (kind not in ("possible_stop", "stopped") or type(since) not in (int, float)
                 or not math.isfinite(since) or since >= now):
             return outputs + self._end_observation(state, "unconfirmed")
-        if (type(progress) in (int, float) and state.arrival_reset_at < progress <= since
+        if (type(progress) in (int, float) and type(last_progress) in (int, float)
+                and state.arrival_reset_at < progress <= last_progress <= since
                 and now - progress <= self._config.evidence_timeout_seconds):
             state.arrival_observed = True
         if speed > self._config.max_speed_mps:

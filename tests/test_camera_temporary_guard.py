@@ -24,6 +24,22 @@ def clock(monkeypatch):
     return elapsed
 
 
+def test_live_guard_reuse_requires_current_stationary_frames_and_same_source(clock):
+    view = sample(clock, None, 0)
+    frame = dict(received_monotonic=501., capture_evidence=dict(capture_instance="camera", generation=1, sequence=2))
+    reference = {"artifact_id": "one"}
+    assert not view.confirms(reference, view.ray, 2, frame)
+    view = sample(clock, view, 1)
+    assert view.confirms(reference, view.ray, 2, frame)
+    assert not view.confirms(reference, view.ray, 3, frame)
+    assert not view.confirms(reference, [0., 1., 0.], 2, frame)
+    assert not view.confirms({}, view.ray, 2, frame)
+    for change in [dict(capture_instance="another"), dict(sequence=1), dict(generation=2)]:
+        assert not view.confirms(reference, view.ray, 2, dict(frame, capture_evidence=frame["capture_evidence"] | change))
+    clock.wall += 2
+    assert not view.confirms(reference, view.ray, 2, frame)
+
+
 def test_guard_proposal_uses_real_localization_and_two_minutes_of_distinct_fresh_samples(tmp_path, clock):
     async def scenario():
         scene = Scene(tmp_path)

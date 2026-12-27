@@ -65,7 +65,7 @@ class VehicleReference:
 
 @dataclass(frozen=True, slots=True)
 class ManeuverEvidence:
-    """No stored frame, authorization or elapsed time crosses a safety stop."""
+    """Carry only a witnessed maneuver, never a frame, permission or elapsed stop time."""
 
     timestamp: float
     seen: float
@@ -84,16 +84,22 @@ class ManeuverEvidence:
             track = key[-1]
             boxes[track] = stop.boxes[-1]
             if (not stop.opened and stop.maneuver and stop.occupation.arrival and stop.measured_motion
-                    and not stop.prior and stop.last_packet.payload.get("event_id")):
+                    and not stop.prior and not stop.parked_origin and stop.last_packet.payload.get("event_id")):
                 events[track] = stop.last_packet.payload["event_id"]
         return cls(timestamp, now, epoch, boxes, events) if events else None
 
     def matches(self, cars, measurements, pose, timestamp, now, timeout):
-        if (pose.get("lease_expiry_stop") is not True or pose.get("geometry_safe") is not True
-                or pose.get("motion_state") != "stable" or pose.get("motion_epoch") != self.epoch + 1
+        epoch = pose.get("motion_epoch")
+        if (type(epoch) is not int or pose.get("geometry_safe") is not True or pose.get("motion_state") != "stable"
                 or not 0 < timestamp - self.timestamp <= timeout or not 0 <= now - self.seen <= timeout):
-            return set()
-        resumed = set()
+            return {}
+        if epoch == self.epoch and pose.get("move_status") == "IDLE":
+            reason = "maneuver_after_observation_gap"
+        elif epoch == self.epoch + 1 and pose.get("lease_expiry_stop") is True:
+            reason = "maneuver_after_expiry_stop"
+        else:
+            return {}
+        resumed = {}
         for track, event in self.events.items():
             if track not in cars or cars[track].payload.get("event_id") != event:
                 continue
@@ -105,5 +111,5 @@ class ManeuverEvidence:
                     or any(other is None or _bbox_iou01(prior, other) >= .30
                            for key, (other, _) in measurements.items() if key != track)):
                 continue
-            resumed.add(track)
+            resumed[track] = reason
         return resumed

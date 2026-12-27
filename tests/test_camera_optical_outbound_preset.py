@@ -4,6 +4,7 @@ import json
 import time
 from unittest.mock import AsyncMock
 
+import numpy as np
 import pytest
 
 from test_camera_optical_visit import setup as setup
@@ -61,6 +62,82 @@ class PresetBench(Bench):
 
     async def restore(self, navigator, target):
         return await navigator.approach_reference(self.guard["destination"], target, purpose="route")
+
+
+@pytest.mark.anyio
+async def test_direct_event_uses_live_planner_without_a_sample_at_destination(monkeypatch):
+    head = PresetBench("direct", automatic=True)
+    async with head.context(monkeypatch, prefer_preset=True) as visit:
+        await head.prepare(visit)
+        target = ray(.129)
+        visit.plan_live_point(target)
+        visit.plan_preset(target, head.catalog, head.recall)
+        result = await visit.outbound(target)
+        assert result["movement_observed"] and result["commands"] == 1
+        detached = await visit.detach_return()
+        assert detached.preset_return and detached.samples is None
+        await visit.return_to_guard(recall=head.restore)
+        assert head.recalls == ["north", "home"]
+        assert visit.export_response() is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_late_preset_remeasures_a_new_stopped_frame_without_recalling(monkeypatch, changed):
+    head = PresetBench("late", automatic=True)
+    async with head.context(monkeypatch, prefer_preset=True) as visit:
+        await head.prepare(visit)
+        target = ray(.129)
+        visit.plan_live_point(target)
+        visit.plan_preset(target, head.catalog, head.recall)
+        depart = visit._preset_departure
+
+        async def delayed(target):
+            observed = await depart(target)
+            if changed:
+                head.angle = 0.
+            return {**observed, "stopped_at": time.monotonic() - 2}
+
+        monkeypatch.setattr(visit, "_preset_departure", delayed)
+        if changed:
+            with pytest.raises(PanoramaCaptureError, match="visual_route_off_center"):
+                await visit.outbound(target)
+        else:
+            observed = await visit.outbound(target)
+            assert observed["stopped_at"] == head.last_frame["received_monotonic"]
+            assert observed["commands"] == 1
+        assert head.recalls == ["north"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("same_image", [False, True])
+async def test_direct_preset_can_cross_disjoint_views_but_cannot_ignore_a_stationary_image(monkeypatch, same_image):
+    head = PresetBench("disjoint", automatic=True)
+    original = head.scene
+    other = np.random.default_rng(184).integers(0, 256, original.shape, dtype=np.uint8)
+    refresh = head.refresh_stopped_frame
+
+    async def stopped():
+        frame = await refresh()
+        if head.angle:
+            frame["image"] = original if same_image else other
+        return frame
+
+    head.refresh_stopped_frame = stopped
+    async with head.context(monkeypatch, prefer_preset=True) as visit:
+        await head.prepare(visit)
+        target = ray(.129)
+        visit.plan_live_point(target)
+        visit.plan_preset(target, head.catalog, head.recall)
+        if same_image:
+            with pytest.raises(PanoramaCaptureError, match="motion_not_observed|optical_displacement_insufficient"):
+                await visit.outbound(target)
+        else:
+            result = await visit.outbound(target)
+            assert result["movement_observed"] and result["commands"] == 1
+            assert visit.navigator.trace[0]["panorama_shift_radians"] == pytest.approx(head.actual)
+            await visit.return_to_guard(recall=head.restore)
+            assert head.recalls == ["north", "home"]
 
 
 @pytest.mark.anyio
@@ -291,3 +368,50 @@ async def test_only_incompatible_zoom_does_not_replace_existing_pulse_route(monk
         assert head.checkpoint["optical_preset_selection"]["candidates"] == 0
         await visit.outbound(ray(.129))
         assert head.commands and not head.recalls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("angle, reaches", [(.16, True), (.17, False)])
+async def test_event_refines_one_measured_preset_with_independent_pulse_trials(monkeypatch, angle, reaches):
+    presets, pulses = [], []
+    for index in range(3):
+        head = PresetBench(f"preset-{index}")
+        async with head.context(monkeypatch) as visit:
+            await head.prepare(visit)
+            visit.plan_preset(ray(.13), head.catalog, head.recall)
+            await visit.outbound(ray(.13))
+            await visit.return_to_guard(recall=head.restore)
+            presets.append(visit.export_response())
+        bench = Bench(f"pulse-{index}", continuous=True)
+        async with bench.context(monkeypatch) as visit:
+            await visit.prepare_guard()
+            await visit.outbound(ray(.13))
+            await visit.return_to_guard()
+            pulses.append(visit.export_response())
+    head = PresetBench("event", automatic=True)
+    async with head.context(monkeypatch, prefer_preset=True) as visit:
+        await head.prepare(visit)
+        target = ray(angle)
+        assert visit.use_response(presets, qualified_target=target)
+        assert not visit.prepare_refinement(presets)
+        assert not visit.prepare_refinement(pulses[:2])
+        assert not visit.prepare_refinement([*pulses[:2], dict(pulses[2], binding="changed")])
+        assert not visit.prepare_refinement([*pulses[:2], dict(pulses[2], job_id=presets[0]["job_id"])])
+        assert visit.prepare_refinement(pulses)
+
+        async def prepare_after_recall():
+            assert head.recalls == ["north"] and not head.commands
+            head.events.append("prepare_transport")
+
+        head.prepare_continuous_move = prepare_after_recall
+        visit.plan_preset(target, head.catalog, head.recall)
+        assert head.checkpoint["optical_preset_selection"]["purpose"] == "approach"
+        if reaches:
+            arrived = await visit.outbound(target)
+            assert arrived["movement_observed"] and arrived["commands"] == 2
+        else:
+            with pytest.raises(PanoramaCaptureError, match="visual_navigation_budget_exhausted"):
+                await visit.outbound(target)
+        assert head.recalls == ["north"] and len(head.commands) == 1
+        await visit.return_to_guard(recall=head.restore)
+        assert head.recalls == ["north", "home"] and visit.export_response() is None

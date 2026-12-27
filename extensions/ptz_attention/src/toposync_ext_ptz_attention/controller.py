@@ -2072,7 +2072,10 @@ class PtzAttentionController:
                 veto = "attention_route_missing"
             elif not profile.event_focus and self.store.route_attempted(tracked.intent, mode=effective_mode(profile)):
                 veto = "route_already_attempted"
-            elif now - self._photo_start(profile, tracked) + tracked.resolved.outbound_seconds > routes.PHOTO_WINDOW:
+            # Live clicks use the measured duration for diagnostics only. A
+            # different destination's travel time cannot price the current trip.
+            elif (not (point and optical_point.direct_options(profile))
+                  and now - self._photo_start(profile, tracked) + tracked.resolved.outbound_seconds > routes.PHOTO_WINDOW):
                 veto = "route_photo_window_elapsed"
             if veto:
                 tracked.closed_monotonic = now

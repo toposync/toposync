@@ -29,9 +29,8 @@ from .processing.parking_reference import MAXIMUM_RETENTION_SECONDS, ParkingRefe
 from .visit_recovery import observed_box
 
 
-# Leave time to revalidate a stationary car, then try direct coverage again
-# even if the PTZ controller has not recorded a further movement.
-_DIRECT_RETRY_SECONDS = 10
+_MAXIMUM_RETRY_DELAY = 2.5
+_RETRYABLE_FAILURES = {"panorama_visual_localization_failed", "panorama_visual_support_insufficient"}
 
 
 def parking_policy_digest(config):
@@ -69,6 +68,7 @@ class OpticalObservation:
     corners: tuple
     image: np.ndarray
     expires_at: float
+    subject_areas: tuple[str, ...] = ()
 
 
 @dataclass
@@ -156,6 +156,8 @@ class ParkingObservations:
         # supply a pose to a decision, extend continuity or qualify the guard.
         self._reported_views = OrderedDict()
         self._references = OrderedDict()
+        self._retries = OrderedDict()
+        self._searching = set()
         self._observations = OrderedDict()
         self._lock = Lock()
 
@@ -173,9 +175,12 @@ class ParkingObservations:
             raise ValueError("source_panorama_changed")
         return binding, paths
 
-    def temporary_guard(self, *, camera_id, source_id, reference, guard_ray):
+    def observed_view(self, camera_id, source_id):
         with self._lock:
-            view = self._views.get((camera_id, source_id))
+            return self._views.get((camera_id, source_id))
+
+    def temporary_guard(self, *, camera_id, source_id, reference, guard_ray):
+        view = self.observed_view(camera_id, source_id)
         return view.temporary_guard(reference, guard_ray) if view else None
 
     def _record_view(self, source, view):
@@ -209,7 +214,8 @@ class ParkingObservations:
             validation_matches=int(view.pose["validation_matches"]),
         )
 
-    async def localize(self, *, packet, geometry, regions, continuity_id=None, evidence_timeout_seconds=None):
+    async def localize(self, *, packet, geometry, regions, continuity_id=None, evidence_timeout_seconds=None,
+                       after_movement=False):
         first = regions[0]
         source = first.camera_id, first.source_id
         timeout = min(region.evidence_timeout_seconds for region in regions)
@@ -218,7 +224,7 @@ class ParkingObservations:
         geometry = deepcopy(geometry)
         stable = (packet.payload.get("pan_tilt_zoom_state") or {}).get("motion_state") == "stable"
         try:
-            located = await self._locate(packet, geometry, first, timeout)
+            located = await self._locate(packet, geometry, first, timeout, after_movement)
         except (Exception, asyncio.CancelledError):
             with self._lock:
                 self._views.pop(source, None)
@@ -244,46 +250,50 @@ class ParkingObservations:
             self._frames.popitem(last=False)
         return located
 
-    async def _parking_pose(self, packet, geometry, binding, paths, image, epoch, source):
-        """Only the parking observer can use relative geometry, without a proof token."""
+    async def _parking_pose(self, packet, geometry, binding, paths, image, epoch, source, timeout, after_movement):
+        """Throttle only parking recovery. Other users of the localizer remain independent."""
         evidence = geometry["capture_evidence"]
         key = (*source, binding["id"], binding["revision"], binding["geometry"]["model_digest"])
-        stamp = evidence["published_at"]
         full = (geometry.get("to_source") == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
                 and geometry["source_size"] == geometry["image_size"])
-        reference, failed_epoch, failed_at = self._references.get(key, (None, None, None))
-        if reference and not 0 < stamp - reference.published_at <= MAXIMUM_RETENTION_SECONDS:
-            self._references.pop(key)
-            reference = None
         stable = (packet.payload.get("pan_tilt_zoom_state") or {}).get("motion_state") == "stable"
-        # A failed global search can consume the frame's freshness budget. On
-        # the next frame in that epoch try a new, independently verified fit.
-        if (full and stable and reference and failed_epoch == epoch
-                and 0 < stamp - failed_at < _DIRECT_RETRY_SECONDS):
-            measured = await self._compute(reference.measure, image, evidence)
-            if measured:
-                return measured
+        view = (epoch, evidence["capture_instance"], evidence["generation"], tuple(geometry["image_size"]))
+        retry = self._retries.get(key)
+        if after_movement or not full or not stable or (retry and retry[0] != view):
+            self._retries.pop(key, None)
+            retry = None
+        if retry and time.monotonic() < retry[1]:
+            reference = self._references.get(key)
+            if reference and 0 < evidence["published_at"] - reference.published_at <= MAXIMUM_RETENTION_SECONDS:
+                measured = await self._compute(reference.measure, image, evidence)
+                if measured:
+                    return measured
+            raise ValueError("panorama_visual_retry_deferred")
+
         located = await self.visual_regions.localize(*source, binding, paths, image, evidence, geometry)
-        if not full or not stable or located.get("capture_evidence") != evidence:
-            self._references.pop(key, None)
-            return located
-        if located.get("status") == "localized":
-            self._references.pop(key, None)
-            anchor = await self._compute(ParkingReference.create, image, located)
-            if anchor:
-                self._references[key] = anchor, None, None
-                self._references.move_to_end(key)
-                while len(self._references) > 8:
-                    self._references.popitem(last=False)
-        elif reference and located.get("reason") in {
-                "panorama_visual_localization_failed", "panorama_visual_support_insufficient"}:
-            self._references[key] = reference, epoch, stamp
-        else:
-            self._references.pop(key, None)
+        self._retries.pop(key, None)
+        if full and stable and located.get("capture_evidence") == evidence:
+            if located.get("reason") in _RETRYABLE_FAILURES:
+                # A failed search may already have consumed the entire evidence lifetime.
+                delay = min(timeout * (2 if retry else 1), _MAXIMUM_RETRY_DELAY)
+                self._retries[key] = (view, time.monotonic() + delay)
+                if len(self._retries) > 8:
+                    self._retries.popitem(last=False)
+                return located
+            if located.get("status") == "localized":
+                anchor = await self._compute(ParkingReference.create, image, located)
+                if anchor:
+                    self._references[key] = anchor
+                    self._references.move_to_end(key)
+                    if len(self._references) > 8:
+                        self._references.popitem(last=False)
+                    return located
+        self._references.pop(key, None)
         return located
 
-    async def _locate(self, packet, geometry, first, timeout):
-        camera_id, source_id = first.camera_id, first.source_id
+    async def _locate(self, packet, geometry, first, timeout, after_movement):
+        source = first.camera_id, first.source_id
+        camera_id, source_id = source
         image, epoch = _frame(packet, geometry, camera_id, source_id)
         evidence = geometry["capture_evidence"]
         age = resolve_frame_freshness(packet).age_seconds
@@ -294,10 +304,15 @@ class ParkingObservations:
         async with self.visual_regions.work:
             binding, paths = await self.active_reference(camera_id, source_id, first.reference.model_dump())
             # Recheck the binding even when the frame is only used for history.
+            if source in self._searching:
+                raise ValueError("visual_region_busy")
+            self._searching.add(source)
             try:
-                located = await self._parking_pose(packet, geometry, binding, paths, image, epoch, (camera_id, source_id))
+                located = await self._parking_pose(packet, geometry, binding, paths, image, epoch, source, timeout, after_movement)
             except cv2.error as error:
                 raise ValueError("panorama_visual_localization_failed") from error
+            finally:
+                self._searching.remove(source)
         if ((located.get("status") != "localized" and not located.get("continuity_only"))
                 or located.get("capture_evidence") != evidence
                 or [located["lens"]["width"], located["lens"]["height"]] != geometry["source_size"]):
@@ -355,6 +370,10 @@ class ParkingObservations:
         remaining = expires - time.time()
         if not 0 < remaining <= timeout:
             raise ValueError("capture_expired")
+        # Check the person's own feet too. A nearby car cannot authorize a point on private property.
+        subject = decisions.get(handle["subject_id"]) or {}
+        areas = tuple(area.id for area, inside in zip(config.areas, subject.get("membership", ()))
+                      if inside is True)
         observation = OpticalObservation(
             camera_id=camera_id, source_id=source_id, target=target, reference=reference,
             pipeline_id=pipeline_id, model_id=tracks[0]["model_id"], policy_digest=parking_policy_digest(config),
@@ -362,7 +381,7 @@ class ParkingObservations:
             area_revisions=revisions, capture_evidence=evidence, motion_epoch=epoch,
             located=frame.located, geometry=frame.geometry, base=decision["base"],
             error_radians=decision["error_radians"], box=box.bbox01, center=center, corners=tuple(corners),
-            image=pixels, expires_at=expires)
+            image=pixels, expires_at=expires, subject_areas=areas)
         with self._lock:
             self._observations[handle["observation_id"]] = observation
             while (len(self._observations) > 32 or

@@ -178,3 +178,18 @@ def test_two_lenses_use_only_pinned_originals_and_independently_registered_light
     (tmp_path / "wide.jpg").unlink()
     with pytest.raises(panorama_views.PanoramaCaptureError, match="optical_guard_changed"):
         reference.check(night, night, originals=originals, alternate=alternate)
+
+
+def test_fixed_view_ignores_screen_captions_but_rejects_real_displacement():
+    rng = np.random.default_rng(89)
+    scene = rng.integers(0, 256, FRAME.shape, np.uint8)
+    changed = cv2.warpAffine(scene, translation(26)[:2], SIZE)
+    changed[:28] = scene[:28]
+    changed[-28:] = scene[-28:]
+    reference = ViewReference(scene)
+    assert all(28 < key.pt[1] < 512 for key in reference._origin.keys)
+    assert reference.compare(scene).confirmed
+    assert not reference.compare(changed).confirmed
+    captions = scene.copy()
+    captions[28:-28] = 0
+    assert not ViewReference(captions).compare(captions).confirmed

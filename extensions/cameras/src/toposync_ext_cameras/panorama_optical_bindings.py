@@ -219,6 +219,23 @@ def qualification_progress(record):
                 completed_marks=counts.count(REPETITIONS), passes=counts[:MINIMUM_QUALIFIED_MARKS])
 
 
+def direct_duration(record):
+    """A live point needs a proven home, not an interpolated motor response.
+
+    Only _record_trial writes these samples, after a verified marker and a
+    verified return. A live click can take longer than the attachment window.
+    """
+    policy = record.get("policy") or {}
+    if record.get("guard_point") and record.get("guard") and policy.get("event_focus"):
+        for sample in reversed(record.get("trials", ())):
+            duration = sample.get("photo_seconds")
+            if (sample.get("id") and sample.get("arrival_alignment") and type(duration) in (float, int)
+                    and 0 <= sample.get("preparation_seconds", 0.) < duration < 60
+                    and 0 <= sample.get("error_pixels", math.inf) < math.inf):
+                return duration
+    return None
+
+
 def qualification(record, pixel=None):
     """Use only a tested angular interval within one direction, never extrapolate."""
     qualified = qualified_marks(record)

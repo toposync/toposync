@@ -71,13 +71,14 @@ async def acquire_navigation_control(scanner: _Scan, camera: Any, *, with_capabi
 
 
 async def observe_stopped_reference(
-    scanner: _Scan, *, read_position=None, observation_guard=None, prepared=None,
+    scanner: _Scan, *, read_position=None, observation_guard=None, prepared=None, stable_frame=None,
 ) -> None:
     """Observe a stopped head after an accepted Stop or a stable fenced snapshot."""
     position = asyncio.create_task(read_position()) if read_position is not None else None
     try:
         options = {"observation_guard": observation_guard} if observation_guard is not None else {}
-        scanner.last_frame = await scanner._reference_window(**options)
+        frame = await stable_frame() if stable_frame else None
+        scanner.last_frame = frame if frame is not None else await scanner._reference_window(**options)
         if prepared is not None:
             prepared("reference")
         if position is not None:
@@ -1514,7 +1515,15 @@ class VisualNavigator:
             raise PanoramaCaptureError("frame_identity_unverified")
         # The scanner can fall back to a new stationary window. Even a
         # perfectly still replacement must still depict the departure view.
-        match = await _return_match(self.scanner, previous["image"], frame["image"])
+        # The endpoint barrier already ran the distributed matcher on this
+        # exact pair. Reuse only that result, never its narrow fallback.
+        checked = getattr(self.scanner, "last_refresh_match", None)
+        if (checked and not callable(getattr(self.scanner, "return_comparator", None))
+                and frame_identity(checked[0]) == identity and frame_identity(checked[1]) == current
+                and checked[2].get("support_scope") == "distributed_scene"):
+            match = checked[2]
+        else:
+            match = await _return_match(self.scanner, previous["image"], frame["image"])
         if not _return_confirmed(match, CORRECTION_PRECONDITION_PIXELS):
             raise PanoramaCaptureError("visual_origin_changed")
         await confirm()
@@ -2263,6 +2272,11 @@ class VisualNavigator:
                     and time.monotonic() - self.scanner.last_frame.get("received_monotonic", 0) > 1):
                 raise _ExpiredQualifiedFrame()
             raise PanoramaCaptureError("panorama_frame_not_recent")
+        if self.fixed_point_stop is not None:
+            refresh = getattr(self.scanner.camera, "refresh_motion_automation", None)
+            if refresh is not None:
+                await refresh()
+                self.scanner._check()
         if self._fixed_point_needs_refresh():
             # The caller must measure and plan again before spending a
             # reservation. Never send the pulse computed from this view.

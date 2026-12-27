@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 from pathlib import Path
 
@@ -11,8 +12,14 @@ import numpy as np
 
 from .panorama_capture import PanoramaCaptureError
 from .panorama_navigation import MAXIMUM_LIVE_CENTER_ERROR_PIXELS
-from .panorama_scan import _finite_homography, _frame_features, _match_features, _return_confirmed, _write_image
+from .panorama_scan import _finite_homography, _frame_features as _extract_features, _match_features, _return_confirmed, _write_image
 from .processing.panorama_correspondences import frame_transform_metrics
+
+
+# Clocks and captions remain fixed on the screen during a small PTZ change.
+# Exclude their bands before matching. Keep the original coordinates, support
+# requirements and displacement grid, including the edges of the frame.
+_frame_features = partial(_extract_features, overlay_margin=.06)
 
 
 @dataclass(frozen=True, slots=True)

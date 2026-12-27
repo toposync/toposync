@@ -194,6 +194,13 @@ def test_stopped_samples_report_physical_skew_only_for_two_verified_capture_time
         wide=_sample(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR), "wide", .1, physical=True),
         zoom=_sample(zoom, "zoom", physical=physical), stable=True)
     np.testing.assert_allclose(alignment.matrix, [[2, 0, -480], [0, 2, -240]], atol=1.)
+    matched, _ = align_stopped_pair(wide=_sample(image, "wide"), zoom=_sample(zoom, "zoom"),
+                                    stable=True, verified_alignment=alignment)
+    assert matched is alignment
+    for sample in (_sample(zoom[:-1], "zoom"), _sample(zoom, "zoom", 2.), _sample(zoom, "wide")):
+        with pytest.raises(PanoramaCaptureError, match="zoom_frame_unverified"):
+            align_stopped_pair(wide=_sample(image, "wide"), zoom=sample,
+                               stable=True, verified_alignment=alignment)
     assert evidence["received_skew_seconds"] == pytest.approx(.1, abs=.01)
     if physical:
         assert evidence["capture_skew_seconds"] == pytest.approx(.1, abs=.01)

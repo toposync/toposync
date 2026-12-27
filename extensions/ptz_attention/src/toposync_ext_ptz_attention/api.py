@@ -814,7 +814,7 @@ async def _validate_panorama_profile(controller: PtzAttentionController, profile
     if profile.optical_point:
         binding = optical_point.context(profile)
         try:
-            check = await controller.services.call(optical_point.CHECK, **binding)
+            check = await controller.services.call(optical_point.CHECK, **binding, **optical_point.direct_options(profile))
         except Exception:
             check = None
         if not optical_point.ready(check, binding):

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Allow PTZ event profiles to aim at a detected subject in selected panorama areas and return to a verified guard preset. Existing profiles keep their current targeting policy.
+- Verify large preset moves against the panorama when the two views share no features. Refresh an aging stopped frame before checking zoom alignment.
+- Recover a measured parking maneuver after a brief camera status gap. The full stop interval starts again once the view is confirmed.
+
 ## 0.16.1 - 2026-12-15
 
 - Improve floor plan and editor responsiveness and recover interrupted 2D loading.

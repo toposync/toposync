@@ -178,6 +178,16 @@ class CampaignCommandBudget(StrictModel):
 class EventFocusConfig(StrictModel):
     """Opt in to holding a fixed point for the lifetime of an event."""
 
+    direct_area_ids: list[str] = Field(default_factory=list, max_length=64,
+        description="Use live panorama pointing inside these confirmed areas, with a preset return.")
+
+    @field_validator("direct_area_ids")
+    @classmethod
+    def _direct_areas(cls, values):
+        if len(set(values)) != len(values) or any(not value.strip() or len(value) > 64 for value in values):
+            raise ValueError("Expected distinct visual area identifiers")
+        return values
+
     min_redirect_seconds: float = Field(default=10.0, strict=True, ge=0, le=3600, allow_inf_nan=False)
 
 
@@ -225,6 +235,8 @@ class AttentionProfile(StrictModel):
         payload = handler(self)
         if self.event_focus is None:
             payload.pop("event_focus", None)
+        elif payload.get("event_focus") and not self.event_focus.direct_area_ids:
+            payload["event_focus"].pop("direct_area_ids", None)
         return payload
 
     @field_validator("campaign_ends_at", mode="before")
@@ -599,7 +611,7 @@ class OpticalDestination(OpticalPointBinding):
 class ResolvedTarget(StrictModel):
     optical_point: OpticalDestination | None = None
     route: RouteBinding | None = None
-    outbound_seconds: float | None = Field(default=None, ge=0, lt=9, allow_inf_nan=False)
+    outbound_seconds: float | None = Field(default=None, ge=0, lt=60, allow_inf_nan=False)
     view_id: str = ""
     preset_token: str = ""
     panorama: PanoramaDestination | None = None
@@ -614,6 +626,9 @@ class ResolvedTarget(StrictModel):
 
     @model_validator(mode="after")
     def _destination(self) -> "ResolvedTarget":
+        if (self.outbound_seconds is not None and self.outbound_seconds >= 9
+                and not (self.optical_point and self.reason == "optical_direct_point")):
+            raise ValueError("timed routes require an outbound duration below nine seconds")
         if self.optical_point is not None:
             if (self.route or self.panorama or self.view_id or self.preset_token or self.outbound_seconds is None
                     or (self.optical_point.decision == "move" and self.outbound_seconds <= 0)):

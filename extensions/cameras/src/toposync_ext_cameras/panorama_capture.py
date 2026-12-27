@@ -604,6 +604,14 @@ class PanoramaCamera:
         except Exception:
             raise PanoramaCaptureError("position_unavailable") from None
 
+    async def refresh_motion_automation(self) -> None:
+        """Read slow device state before reserving a pulse, recheck it at dispatch."""
+        if (self.prepared_motion_guard is not None and self._reolink is not None
+                and time.monotonic() - self._automation_read_at >= 5):
+            self._automation = await self._read_motion_automation()
+            self._automation_read_at = time.monotonic()
+            await self._guard()
+
     async def _submit(self, command: dict[str, Any], *, dispatch_guard: Callable[[], None] | None = None) -> dict[str, Any]:
         stopping = command.get("kind") == "stop"
         guard = dispatch_guard if dispatch_guard is not None else self.dispatch_guard
@@ -612,10 +620,7 @@ class PanoramaCamera:
             if self.prepared_motion_guard is not None:
                 # Never delay Stop. A failed refresh must not silently turn a
                 # previously readable setting into permission to move.
-                if self._reolink is not None and time.monotonic() - self._automation_read_at >= 5:
-                    self._automation = await self._read_motion_automation()
-                    self._automation_read_at = time.monotonic()
-                    await self._guard()
+                await self.refresh_motion_automation()
                 self.prepared_motion_guard(
                     {**(self._capabilities or {}), "motion_automation": self._automation}, self._camera,
                 )

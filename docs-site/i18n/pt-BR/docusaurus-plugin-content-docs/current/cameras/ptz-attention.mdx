@@ -131,6 +131,23 @@ Perfis antigos de vistas são preservados para revisão explícita. **Substituir
 persistido até escolher mapeamento, região e retorno e salvar. O sistema não
 infere um ponto de retorno a partir de preset.
 
+#### Direcionamento direto em eventos de estacionamento
+
+Em um perfil de ponto óptico, informe em `event_focus.direct_area_ids` pela API
+as áreas visuais permitidas para direcionamento. A lista vazia, padrão do perfil,
+mantém a qualificação por destino. O direcionamento direto exige um preset de
+Guarda e um ensaio do vínculo atual com foto no zoom e retorno confirmados.
+
+A área do evento e a base observada do alvo precisam estar autorizadas.
+Um carro dentro da área não autoriza o giro para uma pessoa cuja posição
+ainda é incerta. O planejador da panorâmica ao vivo pode usar um preset
+compatível para se aproximar do alvo e refinar o enquadramento. Se o alvo
+já estiver centralizado, a câmera permanece na posição atual.
+
+Após uma falha breve na leitura do estado da câmera, uma nova vista confirmada
+do mesmo veículo pode preservar a evidência da manobra. A contagem de tempo
+parado recomeça com as novas observações.
+
 ### 3. Política {/* #configure-policy */}
 
 A tabela apresenta os padrões do modelo da API. Para reduzir o desgaste mecânico,

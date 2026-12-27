@@ -26,6 +26,11 @@ HELD = "optical_focus_held"
 OUTSIDE = "optical_focus_outside"
 
 
+def direct_options(profile: AttentionProfile) -> dict:
+    areas = profile.event_focus.direct_area_ids if profile.event_focus else ()
+    return {"direct_area_ids": tuple(areas)} if areas else {}
+
+
 def context(profile: AttentionProfile) -> dict:
     return dict(camera_id=profile.camera_id, source_id=profile.source_id, **profile.optical_point.model_dump())
 
@@ -78,7 +83,8 @@ async def resolve(services, profile: AttentionProfile, intent: AttentionIntent, 
         return None, "optical_observation_unavailable"
     binding = context(profile)
     try:
-        raw = await services.call(RESOLVE, **binding, target=observation)
+        options = direct_options(profile)
+        raw = await services.call(RESOLVE, **binding, target=observation, **options)
         if not isinstance(raw, dict) or raw.get("status") != "ready":
             return None, reason_code(raw.get("reason") if isinstance(raw, dict) else None, "optical_point_unavailable")
         if not ready(raw, binding) or raw.get("observation_id") != observation["observation_id"]:
@@ -119,11 +125,15 @@ class Visit:
     def reserve(self, store, session_id: str, profile: AttentionProfile, *, returning: bool):
         if not session_id or self.resolved.optical_point.decision != "move":
             return None
+        if self.outbound + self.returning >= 2 * OPTICAL_COMMANDS_PER_LEG:
+            return None
         if returning:
             if not self.outbound or self.returning >= OPTICAL_COMMANDS_PER_LEG:
                 return None
-        elif self.returning or self.outbound >= OPTICAL_COMMANDS_PER_LEG:
-            return None
+        else:
+            limit = 2 * OPTICAL_COMMANDS_PER_LEG - 1 if direct_options(profile) else OPTICAL_COMMANDS_PER_LEG
+            if self.returning or self.outbound >= limit:
+                return None
         if profile.campaign_command_budget or store.campaign_command_budget(profile):
             receipt = store.reserve_campaign_command(profile, returning=returning)
             if not receipt:

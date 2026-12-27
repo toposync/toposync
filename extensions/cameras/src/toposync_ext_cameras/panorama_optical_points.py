@@ -16,7 +16,7 @@ from .panorama import _digest, _error
 from .panorama_capture import PanoramaCaptureError
 from .panorama_navigation import select_prepared_preset
 from .panorama_optical_bindings import (
-    LEG_LIMIT, SCOPE, BindPoint, PointRevision, PointTrial, measured_marks, pipeline_binding, qualification, qualification_progress,
+    LEG_LIMIT, SCOPE, BindPoint, PointRevision, PointTrial, direct_duration, measured_marks, pipeline_binding, qualification, qualification_progress,
     same_pipeline_binding, source_reference,
 )
 from .panorama_optical_decision import PHOTO_SECONDS, PointPlan, predict, same_subject
@@ -93,7 +93,7 @@ class OpticalPoints:
         # A lost head cannot be released by creating a different source binding.
         return self.root / "recovery" / (_digest(camera_id) + ".json")
 
-    def _blocked(self, record):
+    def _blocked(self, record, *, direct_area_ids=()):
         if record["camera_id"] in self.holding:
             return "optical_focus_active"
         if self._recovery(record["camera_id"]).exists():
@@ -102,6 +102,10 @@ class OpticalPoints:
             return "optical_parking_pipeline_required"
         if not all(self.services.has(k) for k in (DETECTOR_SERVICE, "occurrences.attach_capture")):
             return "optical_photo_unavailable"
+        if direct_area_ids:
+            if not set(direct_area_ids).issubset(record["policy"]["area_revisions"]):
+                return "optical_area_unconfirmed"
+            return "" if direct_duration(record) is not None else "attention_physical_qualification_required"
         if not qualification(record):
             return "attention_physical_qualification_required"
         return ""
@@ -264,10 +268,10 @@ class OpticalPoints:
         return await self.panorama.prepare_navigation_metadata(
             camera, context["source_id"], context["binding_id"], context, current)
 
-    async def check(self, **context):
+    async def check(self, *, direct_area_ids=(), **context):
         try:
             record, _, _ = await self.current(context)
-            reason = self._blocked(record)
+            reason = self._blocked(record, direct_area_ids=direct_area_ids)
             focus = (record.get("policy") or {}).get("event_focus") or {}
             return dict(**context, status="ready", commands_per_leg=LEG_LIMIT, reason=reason,
                         qualification_progress=qualification_progress(record),
@@ -275,13 +279,13 @@ class OpticalPoints:
         except _EXPECTED as error:
             return dict(status="blocked", reason=failure_reason(error))
 
-    async def resolve(self, *, target, **context):
+    async def resolve(self, *, target, direct_area_ids=(), **context):
         try:
             record, _, localizer = await self.current(context)
             observation = self.visual.parking.require(
                 camera_id=context["camera_id"], source_id=context["source_id"], optical_observation=target)
-            result, computed = predict(record, localizer, observation)
-            reason = self._blocked(record)
+            result, computed = predict(record, localizer, observation, direct_area_ids=direct_area_ids)
+            reason = self._blocked(record, direct_area_ids=direct_area_ids)
             focus = self.holding.get(context["camera_id"])
             if focus and focus.context == context:
                 try:
@@ -302,7 +306,8 @@ class OpticalPoints:
                 # reproduce the target and its qualification before dispatch.
                 self.plans[plan_id] = PointPlan(
                     deepcopy(dest), same_subject(target), observation.motion_epoch, target["sequence"],
-                    prepare_pulse=dest["decision"] == "move" and computed is not None and not computed[1].uses_preset,
+                    direct_area_ids=tuple(direct_area_ids),
+                    prepare_pulse=bool(computed and computed[1] and not computed[1].uses_preset),
                 )
                 while self.plans and (len(self.plans) > 256 or
                                       next(iter(self.plans.values())).destination["expires_at"] <= time.time()):
@@ -462,11 +467,13 @@ class OpticalPoints:
                 if focus_id and not _focus_binding(record, event_focus_binding):
                     raise PanoramaCaptureError("optical_area_changed")
                 plan = self.plans.get(destination["plan_id"])
+                if plan and plan.direct_area_ids and not focus_id:
+                    raise PanoramaCaptureError("optical_area_unconfirmed")
                 if not plan or any(plan.destination.get(k) != v for k, v in destination.items()) or any(
                         k not in destination for k in ("observation_id", "expires_at", "decision", "outbound_seconds")):
                     raise PanoramaCaptureError("optical_plan_expired")
-                if self._blocked(record):
-                    raise PanoramaCaptureError(self._blocked(record))
+                if reason := self._blocked(record, direct_area_ids=plan.direct_area_ids):
+                    raise PanoramaCaptureError(reason)
                 del self.plans[destination["plan_id"]]
             visit = OpticalVisit(self, directory, record, zoom, localizer, path, digest, command_id,
                                  plan=plan, request=request, trial=trial, **options)

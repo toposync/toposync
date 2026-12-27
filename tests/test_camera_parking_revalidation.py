@@ -26,6 +26,45 @@ def test_only_the_current_accepted_expiry_receipt_explains_a_stop(change):
     assert not _pan_tilt_zoom_state_from_snapshot(snapshot).get("lease_expiry_stop")
 
 
+@pytest.mark.parametrize("case", ["idle", "timeout", "turn", "moving", "new_epoch", "unmeasured", "ambiguous", "unknown"])
+def test_unfinished_maneuver_is_rechecked_after_a_short_status_gap(case):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        for tick, x in enumerate((.18, .31, .4)):
+            assert not await scene.feed(tick, vehicle(x), measured=True, stable=True, epoch=0)
+
+        def sample(t, *objects, **kwargs):
+            frame = capture(t, *objects, **kwargs)
+            state = frame.payload["pan_tilt_zoom_state"]
+            state["move_status"] = "UNKNOWN" if case == "unknown" else "IDLE"
+            if t < 4:
+                state.update(geometry_safe=False, motion_state="unknown" if t < 3 else "settling")
+                if case == "moving":
+                    state["motion_state"] = "moving"
+            return frame
+
+        with patch("test_camera_parking_continuity.capture", sample):
+            for tick in (2.5, 3, 3.5):
+                assert not await scene.feed(tick, vehicle(.4), measured=True, stable=True, epoch=0)
+                assert not scene.decisions[-1]["candidates"]
+            start = 5 if case == "timeout" else 4
+            for tick in range(5):
+                targets = [vehicle(.4)]
+                if case == "ambiguous":
+                    targets.append(vehicle(.42, "other"))
+                result = await scene.feed(start + tick, *targets, stable=True, epoch=int(case == "new_epoch"),
+                                          measured=case != "unmeasured", yaw=.15 if case == "turn" else 0)
+                if case == "idle" and tick == 4:
+                    event, = result
+                    activity = event.payload["parking_activity"]
+                    assert activity["kind"] == "car_arrival"
+                    assert activity["stopped_at"] == start
+                    assert activity["observed_seconds"] == 4
+                else:
+                    assert not result
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("case", ["confirmed", "no_receipt", "turn", "two_commands", "expired", "other_track",
                                   "two_cars", "new_generation", "moved", "empty", "moving", "no_measurement"])
 def test_expiry_carries_only_the_witnessed_maneuver_into_a_whole_new_stop(case):

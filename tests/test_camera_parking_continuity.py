@@ -169,6 +169,24 @@ def test_unsupported_maneuver_preserves_stop_origin_until_authorization_or_expir
     asyncio.run(scenario())
 
 
+def test_projected_parking_base_requires_full_fallback_and_direct_pose():
+    packet = capture(1, vehicle())
+    geometry = packet.artifacts["main"].metadata["image_geometry"]
+    located = dict(packet.payload["mapping"]["visual_localization"], status="localized",
+                   parking_frame_id="frame", validation_matches=32, inlier_fraction=.9, support_pixels=[])
+    mask = np.ones((240, 480), np.uint8)
+
+    def check(fallback, **changes):
+        decisions, _ = evaluate_mapped_bases([mask, fallback], mask, geometry, {**located, **changes},
+                                             {"car": (.5, .5)}, {}, project_fallback=True)
+        return decisions["car"]
+
+    assert check(mask)["error_pixels"] == 32
+    assert check(mask * 0) is None
+    assert check(mask, continuity_only=True) is None
+    assert check(mask, validation_matches=3) is None
+
+
 def test_error_band_and_reason_distinguish_missing_support_from_coverage():
     packet = capture(1, vehicle())
     geometry = packet.artifacts["main"].metadata["image_geometry"]
@@ -470,6 +488,28 @@ def test_inventory_continuity_needs_unique_current_evidence(case):
         for item in result.values():
             assert (item["occupancy_id"] in originals) == (case == "generation")
             assert item["observed_seconds"] == (8 if case == "generation" else 4)
+    asyncio.run(scenario())
+
+
+def test_optical_diagnostics_distinguish_the_person_base_from_the_selected_car():
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        scene.membership["person"] = [None, False, False, None]
+        for tick in range(6):
+            await scene.feed(tick * .5, vehicle(), person(), measured=True)
+        decision = scene.decisions[-1]
+        assert decision["selected"] == "person"
+        assert decision["candidates"][0]["area_id"] == "front"
+        frame = decision["optical_frame"]
+        assert np.allclose(frame["subject_base01"], [.30, .67])
+        assert np.allclose(frame["subject_base_panorama01"], [.30, .67])
+        assert frame["subject_error_pixels"] == 1
+        assert frame["subject_membership"] == {"front": None, "south": False, "north": False, "street": None}
+        await scene.feed(3, vehicle(.4), measured=True)
+        transition, = scene.decisions[-1]["vehicle_transitions"]
+        assert np.allclose(transition["bbox01"], vehicle(.4)[2])
+        assert np.allclose(transition["base01"], [.4, .66])
+        assert not scene.decisions[-1]["selected"]
     asyncio.run(scenario())
 
 

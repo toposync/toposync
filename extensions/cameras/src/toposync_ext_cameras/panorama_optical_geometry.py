@@ -19,6 +19,7 @@ from .processing.panorama_mapping import (
 )
 
 REPETITIONS = 3
+MAXIMUM_PAIR_AGE_SECONDS = 1.25
 
 
 def return_magnification(alignment: LensAlignment) -> float:
@@ -89,10 +90,10 @@ def _sample(frame, now, wall_now):
     received = evidence.get("received_monotonic", frame.get("received_monotonic"))
     published = evidence.get("published_at")
     captured = evidence.get("captured_monotonic") if evidence.get("physical_timestamp_verified") is True else None
-    if (type(received) not in (int, float) or not 0 <= now - received < 1.25
-            or type(published) not in (int, float) or not 0 <= wall_now - published < 1.25
+    if (type(received) not in (int, float) or not 0 <= now - received < MAXIMUM_PAIR_AGE_SECONDS
+            or type(published) not in (int, float) or not 0 <= wall_now - published < MAXIMUM_PAIR_AGE_SECONDS
             or (evidence.get("physical_timestamp_verified") is True
-                and (type(captured) not in (int, float) or not now - 1.25 < captured <= received))):
+                and (type(captured) not in (int, float) or not now - MAXIMUM_PAIR_AGE_SECONDS < captured <= received))):
         raise PanoramaCaptureError("zoom_frame_unverified")
     if image.ndim == 3 and image.shape[2] == 3:
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -101,7 +102,7 @@ def _sample(frame, now, wall_now):
     return image, received, captured
 
 
-def align_stopped_pair(*, wide: dict, zoom: dict, stable: bool) -> tuple[LensAlignment, dict]:
+def align_stopped_pair(*, wide: dict, zoom: dict, stable: bool, verified_alignment: LensAlignment | None = None) -> tuple[LensAlignment, dict]:
     """Fit current stopped samples off the event loop. Receipt time is not exposure time."""
     if stable is not True:
         raise PanoramaCaptureError("stop_unconfirmed")
@@ -110,7 +111,10 @@ def align_stopped_pair(*, wide: dict, zoom: dict, stable: bool) -> tuple[LensAli
     second, second_received, second_capture = _sample(zoom, now, wall_now)
     if frame_identity(wide["capture_evidence"]) == frame_identity(zoom["capture_evidence"]):
         raise PanoramaCaptureError("zoom_frame_unverified")
-    alignment = align_lenses(first, second)
+    if verified_alignment and (first.shape[::-1] != verified_alignment.wide_size
+                               or second.shape[::-1] != verified_alignment.zoom_size):
+        raise PanoramaCaptureError("zoom_frame_unverified")
+    alignment = verified_alignment or align_lenses(first, second)
     physical = first_capture is not None and second_capture is not None
     return alignment, {
         "wide_size": list(alignment.wide_size), "zoom_size": list(alignment.zoom_size),
@@ -266,7 +270,7 @@ def _projected_error(localizer, rays, point, visit, origin_error):
 
 def optical_aim(*, localizer, subject, rays, origin, alignment: LensAlignment,
                 arrival_error_pixels: float, visit_alignment: LensAlignment | None = None,
-                arrival_repeats: tuple[LensAlignment, ...] = ()):
+                arrival_repeats: tuple[LensAlignment, ...] = (), fixed_marker=None):
     """Return the wide axis for one frozen visit; arrival error is in native wide pixels."""
     if subject not in ("person", "car"):
         raise PanoramaCaptureError("invalid_framing_observation")
@@ -276,7 +280,9 @@ def optical_aim(*, localizer, subject, rays, origin, alignment: LensAlignment,
     visit = visit_alignment or alignment
     transfer = _transfer_model(lens, alignment, visit, arrival_repeats)
     origin_error = pose_error_pixels(lens, origin)
-    point = optical_point(localizer=localizer, center_ray=rays[0], origin=origin, alignment=visit,
+    # A fixed preset aims at its tested marker. Coverage still uses the live subject.
+    center = rays[0] if fixed_marker is None else fixed_marker
+    point = optical_point(localizer=localizer, center_ray=center, origin=origin, alignment=visit,
                           arrival_error_pixels=arrival_error_pixels)
     point.update(analysis_width=origin["analysis_width"], validation_p95_pixels=origin["validation_p95_pixels"],
                  arrival_error_pixels=arrival_error_pixels, transfer_model=transfer)

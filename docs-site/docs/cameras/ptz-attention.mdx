@@ -129,6 +129,21 @@ clears their destination choices in the editor and starts in shadow mode; nothin
 is persisted until you choose the mapping, region and return point and save.
 The system does not infer a return point from a preset.
 
+#### Direct aiming for optical parking events
+
+For an optical point profile, set `event_focus.direct_area_ids` in the API to
+the visual areas where the camera may aim. The default empty list keeps
+per-destination qualification. Direct aiming requires a guard preset and a
+successful trial with a verified zoom image and return for the current binding.
+
+The event area and the observed base of the subject must both be authorized.
+A car inside the area cannot authorize a person whose position is uncertain.
+The live panorama planner can use a compatible preset to approach the target
+and refine the aim. It skips the turn if the subject is already centered.
+
+After a brief status gap, a confirmed view of the same vehicle can preserve
+evidence of its approach. The stop timer restarts with new observations.
+
 ### 3. Policy {/* #configure-policy */}
 
 The table lists the API model defaults. The new-profile wizard deliberately starts

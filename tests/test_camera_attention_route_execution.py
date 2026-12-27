@@ -380,3 +380,24 @@ def test_alignment_recovers_texture_outside_a_strong_band_but_requires_shared_de
     zoom[130:] = random.integers(0, 255, size=zoom[130:].shape, dtype=np.uint8)
     with pytest.raises(PanoramaCaptureError, match="zoom_alignment_unverified"):
         align_lenses(wide, zoom)
+
+
+@pytest.mark.parametrize("distributed", [False, True])
+def test_sparse_high_resolution_alignment_retries_at_reduced_descriptor_scale(monkeypatch, distributed):
+    from toposync_ext_cameras import panorama_route_coverage as coverage
+
+    wide = np.random.default_rng(331).integers(0, 256, size=(720, 1280), dtype=np.uint8)
+    zoom = cv2.resize(wide[90:630, 160:1120], (1920, 1080))
+    fit = coverage._fit_lenses
+
+    def sparse(first, second, **kwargs):
+        if "zoom_limit" not in kwargs or (distributed and kwargs.get("grid") != 3):
+            raise coverage._InsufficientSupport("zoom_alignment_unverified")
+        return fit(first, second, **kwargs)
+
+    monkeypatch.setattr(coverage, "_fit_lenses", sparse)
+    result = align_lenses(wide, zoom)
+    assert result.zoom_size == (1920, 1080)
+    np.testing.assert_allclose(result.matrix, [[2, 0, -319.5], [0, 2, -179.5]], atol=1.)
+    with pytest.raises(PanoramaCaptureError, match="zoom_alignment_unverified"):
+        align_lenses(wide, cv2.flip(zoom, 1))

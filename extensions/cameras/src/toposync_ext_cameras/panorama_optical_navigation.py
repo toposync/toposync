@@ -21,9 +21,10 @@ from .panorama_navigation import (
     _arrival_stop_is_current, acquire_navigation_control, aim_fixed_point, navigation_response_observations,
     observe_stopped_reference, plan_native_approach,
 )
-from .panorama_optical_geometry import REPETITIONS
+from .panorama_optical_geometry import MAXIMUM_PAIR_AGE_SECONDS, REPETITIONS
 from .panorama_scan import ATTEMPT_SECONDS, _Scan
 from .panorama_views import ViewReference
+from .panorama_zoom import _MAXIMUM_SAMPLE_GAP_SECONDS
 from .processing.panorama_localization import ANALYSIS_WIDTH, frame_identity
 from .processing.panorama_mapping import _rotation_basis, ray_to_image_pixel
 
@@ -195,7 +196,8 @@ class ReturnReference:
     endpoint: dict
     target: tuple
     stop: dict
-    samples: list[dict]
+    samples: list[dict] | None
+    preset_return: bool = False
 
 
 @dataclass(frozen=True)
@@ -225,6 +227,7 @@ class OpticalNavigation:
         self._before_departure = before_departure
         self._job_id = job_id
         self._automatic = automatic
+        self._live_target = None
         self.guard_epoch = guard_epoch
         self._deferred_pulse_preparation = deferred_pulse_preparation
         self._model = None
@@ -236,10 +239,12 @@ class OpticalNavigation:
         self._guard_preset = None
         self._preset_plan = None
         self._required_preset = None
+        self._refinement = None
         self._preset_command = None
         self.movement_observed = False
         self._arrived = False
         self._returned = False
+        self._preset_return_only = False
         self.guard_frame = None
         self.guard_ray = None
         self._target = None
@@ -297,8 +302,19 @@ class OpticalNavigation:
 
     def use_response(self, samples: list[dict], *, qualified_target=None) -> bool:
         """Accept three independent observations from one qualified marker, atomically."""
-        if (self._leg is not None or self._model is not None or not isinstance(samples, list)
-                or len(samples) != REPETITIONS):
+        if self._leg is not None or self._model is not None:
+            return False
+        return self._load_response(samples, qualified_target)
+
+    def prepare_refinement(self, samples):
+        """Borrow only an independently measured pulse response for this preset trip."""
+        if (not self._required_preset or self._leg is not None or self._refinement is not None
+                or self._qualified_target is None or not self.scanner.capabilities.get("velocity_supported")):
+            return False
+        return self._load_response(samples, self._qualified_target, refinement=True)
+
+    def _load_response(self, samples, qualified_target, *, refinement=False):
+        if not isinstance(samples, list) or len(samples) != REPETITIONS:
             return False
         lens = self.navigator.localizer.lens
         trials = []
@@ -306,6 +322,16 @@ class OpticalNavigation:
         try:
             target = _unit(qualified_target) if qualified_target is not None else None
             preset = samples[0].get("preset_digest")
+            if refinement:
+                if preset is not None:
+                    return False
+                for current in self._model:
+                    commands.add(current["preset_command"])
+                    if any(sample["job_id"] == current["job_id"] or sample["frame"] == current["frame"]
+                           for sample in samples):
+                        return False
+                if any(not _at_center(self.guard_ray, sample["guard_rotation"], lens) for sample in samples):
+                    return False
             if (len({s["job_id"] for s in samples}) != REPETITIONS
                     or len({tuple(s["frame"]) for s in samples}) != REPETITIONS):
                 return False
@@ -372,11 +398,17 @@ class OpticalNavigation:
                 _read_axis(selected, axis, samples[middle]["axes"][axis])
         except (IndexError, AttributeError, ValueError, KeyError, TypeError, OverflowError, PanoramaCaptureError):
             return False
+        if refinement:
+            self._refinement = selected, deepcopy(samples)
+        else:
+            self._install_response(selected)
+            self._model = deepcopy(samples)
+            self._qualified_target = target
+        return True
+
+    def _install_response(self, selected):
         for field in ("response", "response_rotations", "direction_responses", "direction_response_samples"):
             setattr(self.navigator, field, getattr(selected, field))
-        self._model = deepcopy(samples)
-        self._qualified_target = target
-        return True
 
     @property
     def last_frame(self):
@@ -483,7 +515,7 @@ class OpticalNavigation:
             or abs(step["amount"]) > abs(continuation["amount"])
         ):
             raise PanoramaCaptureError("visual_response_inconsistent")
-        if self._automatic or self._model is not None or continuation is not None:
+        if (self._automatic and self._live_target is None) or self._model is not None or continuation is not None:
             if step.get("kind") != "correction" or not self.navigator._bidirectional_response_qualified(step["axis"]):
                 raise PanoramaCaptureError("visual_response_unavailable")
         return self._reserve(self._leg)
@@ -525,8 +557,15 @@ class OpticalNavigation:
             navigator.fixed_point_guard = None
             navigator.fixed_point_stop = None
 
+    def plan_live_point(self, target_ray):
+        """Pin one event ray and allow the live panorama controller to measure the move."""
+        if (not self._automatic or self._guard_preset is None or self._model is not None
+                or self._live_target is not None or self._leg is not None or self._preset_plan):
+            raise PanoramaCaptureError("visual_origin_unavailable")
+        self._live_target = tuple(_unit(target_ray))
+
     def plan_preset(self, target_ray, references, recall):
-        """Only a trial or an independently qualified preset can replace the pulse path."""
+        """Use the panorama planner with a matching lens and a verified return preset."""
         from .panorama import _digest
 
         if self._guard_preset is None or self._leg is not None or self._preset_plan is not None:
@@ -552,7 +591,9 @@ class OpticalNavigation:
             point, _, purpose = plan
             digest = _digest([self._guard_preset, point])
             diagnostic.update(point_id=point["id"], purpose=purpose)
-            if self._required_preset is None or (digest == self._required_preset and purpose == "destination"):
+            if self._required_preset is None or (
+                digest == self._required_preset and (purpose == "destination" or self._refinement is not None)
+            ):
                 self._preset_plan = _PresetPlan(deepcopy(point), digest, tuple(target), recall)
                 return
         if self._required_preset is not None:
@@ -562,7 +603,7 @@ class OpticalNavigation:
         navigator = self.navigator
         plan = self._preset_plan
         if (not plan or tuple(target) != plan.target or navigator.commands
-                or self._automatic and plan.digest != self._required_preset):
+                or self._automatic and self._live_target is None and plan.digest != self._required_preset):
             raise PanoramaCaptureError("route_points_changed")
         before = _identity(self.last_frame)
 
@@ -615,12 +656,21 @@ class OpticalNavigation:
             verified = await self._verify(target, after=before, commands=1)
             self._preset_command = receipt["command_id"]
             return verified
-        if self._automatic:
-            raise PanoramaCaptureError("visual_arrival_unconfirmed")
-        # A supervised approach may spend one more command. Never export a
-        # mixed route as proof of either a direct recall or a pulse response.
+        if self._automatic and self._live_target is None:
+            if self._refinement is None:
+                raise PanoramaCaptureError("visual_arrival_unconfirmed")
+            # A native recall invalidates any previous local response. Only
+            # install calibration independently measured at this exact stop.
+            selected, samples = self._refinement
+            if not all(s["binding"] == self.response_binding and
+                       _at_center(s["target_ray"], rotation, navigator.localizer.lens) for s in samples):
+                raise PanoramaCaptureError("visual_arrival_unconfirmed")
+            self._install_response(selected)
+        # Live pointing has the same finite leg budget as the controller.
+        # A calibrated approach may spend only its one measured correction.
         budget = navigator.maximum_commands
-        navigator.maximum_commands = min(budget, navigator.commands + 1)
+        if self._live_target is None:
+            navigator.maximum_commands = min(budget, navigator.commands + 1)
         try:
             await self._prepare_pulses()
             verified = await self._travel("refinement", target)
@@ -632,7 +682,10 @@ class OpticalNavigation:
         if self.guard_frame is None or self._leg is not None:
             raise PanoramaCaptureError("visual_origin_unavailable")
         target = _unit(target_ray)
-        if self._automatic and self._model is None:
+        if self._live_target is not None:
+            if self._live_target != tuple(target) or self._guard_preset is None or self._model is not None:
+                raise PanoramaCaptureError("optical_target_changed")
+        elif self._automatic and self._model is None:
             raise PanoramaCaptureError("visual_response_unavailable")
         if self._required_preset and not self._preset_plan:
             raise PanoramaCaptureError("route_points_changed")
@@ -649,14 +702,20 @@ class OpticalNavigation:
         if refresh_origin:
             await self._prepare_pulses()
         self._leg = "outbound"
-        if self._guard_preset or refresh_origin:
+        fresh_origin = ((self._live_target is not None or (not self._automatic and self._guard_preset is not None))
+                        and _identity(self.guard_frame) == _identity(self.last_frame)
+                        and 0 <= time.monotonic() - self.guard_frame["received_monotonic"] < .5)
+        if not fresh_origin and (self._guard_preset or refresh_origin):
             # Binding the guard and reading the preset catalog may have aged
             # the original pair. Extend the same stopped scene before aiming.
             self.scanner.last_frame = await _observe_guard(
                 self.navigator.refresh_fixed_point_frame(self.confirm_stopped),
                 self.camera, self._check_control, self.guard_epoch,
             )
-        await self._same_view(self.guard_frame, self.guard_ray)
+        if fresh_origin:
+            await self.confirm_stopped()
+        else:
+            await self._same_view(self.guard_frame, self.guard_ray)
         self._target = tuple(target)
         try:
             observed = (await self._preset_departure(target) if self._preset_plan
@@ -679,14 +738,32 @@ class OpticalNavigation:
         comparison = await asyncio.to_thread(ViewReference, self.guard_frame["image"])
         change = await asyncio.to_thread(comparison.compare, self._endpoint["image"])
         measured = _observed_motion(self.navigator.trace, change.displacement)
-        near_guard = _at_center(
-            self.guard_ray, observed["frame_geometry"]["rotation_matrix"], self.navigator.localizer.lens,
-        )
+        rotation = observed["frame_geometry"]["rotation_matrix"]
+        lens = self.navigator.localizer.lens
+        near_guard = _at_center(self.guard_ray, rotation, lens)
+        if (self._preset_command and not change.confirmed and change.displacement is None
+                and not near_guard and self._endpoint["image"].shape == self.guard_frame["image"].shape):
+            # Distant views need not share features. Only a native transition with
+            # verified stopped endpoints can use their independent panorama fixes.
+            # Never replace a measured displacement or infer motion from the preset.
+            first = _rotation_basis(self._guard_rotation)[:, 2]
+            last = _rotation_basis(rotation)[:, 2]
+            angle = math.acos(float(np.clip(first @ last, -1., 1.)))
+            self.navigator.trace[0]["panorama_shift_radians"] = angle
+            focal = min(lens["fx"], lens["fy"]) * ANALYSIS_WIDTH / lens["width"]
+            measured = angle > math.atan2(MAXIMUM_LIVE_CENTER_ERROR_PIXELS, focal)
         self.movement_observed = measured
         if change.confirmed or not measured or near_guard:
             self._short_departure = measured and change.confirmed and near_guard
             raise PanoramaCaptureError("optical_displacement_insufficient" if measured else "motion_not_observed")
         self._check()
+        # Localization and the departure comparison can consume the time
+        # needed for two zoom samples. Renew the stopped measurement once,
+        # keeping the original endpoint as the independent return anchor.
+        if time.monotonic() - observed["stopped_at"] >= MAXIMUM_PAIR_AGE_SECONDS - 2 * _MAXIMUM_SAMPLE_GAP_SECONDS:
+            before = _identity(self._endpoint)
+            self.scanner.last_frame = await self.scanner.refresh_stopped_frame()
+            observed = await self._verify(target, after=before, commands=observed["commands"])
         self._arrived = True
         self._target_rotation = np.asarray(observed["frame_geometry"]["rotation_matrix"]).copy()
         return {**observed, "movement_observed": True}
@@ -694,11 +771,12 @@ class OpticalNavigation:
     async def detach_return(self) -> ReturnReference:
         """Transfer only a verified arrival. The original leg remains usable until persisted."""
         if (not self._automatic or not self._arrived or self._leg != "outbound"
-                or self._endpoint is None or self._model is None):
+                or self._endpoint is None or (self._model is None and self._live_target is None)):
             raise PanoramaCaptureError("return_reference_unavailable")
         await self.confirm_stopped()
         return ReturnReference(self.guard_frame, self.guard_ray, self._endpoint, self._target,
-                               deepcopy(self.scanner.last_stop_receipt), self._model)
+                               deepcopy(self.scanner.last_stop_receipt), self._model,
+                               preset_return=self._live_target is not None)
 
     async def resume_return(self, reference: ReturnReference) -> None:
         """A fresh reader must prove the same stopped endpoint before it can move."""
@@ -706,7 +784,9 @@ class OpticalNavigation:
                 or self.guard_epoch != reference.stop.get("motion_epoch")
                 or await self.camera.stop_receipt_is_current(reference.stop) is not True):
             raise PanoramaCaptureError("visual_origin_changed")
-        if not self.use_response(reference.samples, qualified_target=reference.target):
+        if reference.preset_return:
+            self._preset_return_only = True
+        elif not reference.samples or not self.use_response(reference.samples, qualified_target=reference.target):
             raise PanoramaCaptureError("visual_response_unavailable")
         self.guard_frame, self.guard_ray = reference.guard, reference.guard_ray
         self._endpoint, self._target = reference.endpoint, reference.target
@@ -771,6 +851,8 @@ class OpticalNavigation:
             navigator.command_reservation = None
 
     async def return_to_guard(self, *, magnification: float = 1., recall=None) -> dict:
+        if (self._preset_return_only or self._live_target is not None) and recall is None:
+            raise PanoramaCaptureError("return_reference_unavailable")
         if self._leg != "outbound" or self._endpoint is None:
             raise PanoramaCaptureError("return_reference_unavailable")
         # A failed handoff cannot be retried after an intervening user move.
@@ -869,6 +951,7 @@ async def borrowed_optical_navigation(
     observe_zoom: Callable[[Any], AbstractAsyncContextManager] | None = None,
     discovery_binding: dict | None = None,
     prefer_preset: bool = False, resuming_return: bool = False, prepared: Callable[[str], None] | None = None,
+    stable_guard: Callable[[int, dict], bool] | None = None,
     progress: Callable[[dict], Awaitable[None]] | None = None, cancelled: Callable[[], bool] | None = None,
 ):
     """The service pins the reference and supplies either a trial suspension or a fenced lease."""
@@ -927,8 +1010,17 @@ async def borrowed_optical_navigation(
             # As in panorama navigation, overlap the diagnostic pose with
             # the stationary image window. A resumed return has its own
             # verified reference and does not need a new guard pose.
+            async def stable_frame():
+                frame = await camera.frame()
+                if stable_guard(guard_epoch, frame):
+                    if prepared:
+                        prepared("observed_guard")
+                    return frame
+                return None
+
             await _observe_guard(observe_stopped_reference(
                 scanner, read_position=None if resuming_return else camera.position, prepared=prepared,
+                **({"stable_frame": stable_frame} if stable_guard else {}),
             ), camera, owner, guard_epoch)
             if prepared:
                 prepared("ready")

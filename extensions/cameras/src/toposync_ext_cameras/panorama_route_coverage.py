@@ -29,11 +29,11 @@ class _InsufficientSupport(PanoramaCaptureError):
     """Enough tentative matches, but too few independent or well-distributed points."""
 
 
-def _features(image, *, grid):
+def _features(image, *, grid, limit=1920):
     # Bound peak memory on 4K cameras. Return coordinates in native pixels.
     height, width = image.shape
-    if max(width, height) > 1920:
-        scale = 1920 / max(width, height)
+    if max(width, height) > limit:
+        scale = limit / max(width, height)
         image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     # Preserve weaker shared features when the two lenses expose the scene differently.
     detector = cv2.SIFT_create(nfeatures=6000 // (grid * grid), contrastThreshold=.02)
@@ -49,7 +49,7 @@ def _features(image, *, grid):
                 descriptors.append(features)
     if len(points) < 30:
         raise PanoramaCaptureError("zoom_alignment_unverified")
-    native = np.asarray(points) * (np.array([width, height]) / image.shape[::-1])
+    native = (np.asarray(points) + .5) * (np.array([width, height]) / image.shape[::-1]) - .5
     return native, _matching_descriptors(np.concatenate(descriptors))
 
 
@@ -64,17 +64,30 @@ def align_lenses(wide: np.ndarray, zoom: np.ndarray) -> LensAlignment:
         # Matches still compete globally and use the same validation blocks.
         grid = 3 if isinstance(error, _InsufficientSupport) else 1
     contrast = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(12, 8))
-    return _fit_lenses(contrast.apply(wide), contrast.apply(zoom), grid=grid)
+    enhanced = contrast.apply(wide), contrast.apply(zoom)
+    try:
+        return _fit_lenses(*enhanced, grid=grid)
+    except _InsufficientSupport:
+        if max(zoom.shape) <= 1280:
+            raise
+    # The telephoto can resolve texture absent in the wide view. Only change
+    # descriptor scale. Fit and independent validation stay in native pixels.
+    try:
+        return _fit_lenses(wide, zoom, zoom_limit=1280)
+    except _InsufficientSupport:
+        # Features on a single edge cannot establish alignment. Give each
+        # tile a share of the descriptor budget, still matching globally.
+        return _fit_lenses(*enhanced, grid=3, zoom_limit=1280)
 
 
-def _fit_lenses(wide: np.ndarray, zoom: np.ndarray, *, grid=1) -> LensAlignment:
+def _fit_lenses(wide: np.ndarray, zoom: np.ndarray, *, grid=1, zoom_limit=1920) -> LensAlignment:
     # For a high-resolution wide lens preserve native feature detail around
     # the optical axis. The fit must still satisfy the full zoom-image tests.
     height, width = wide.shape
     left, top = max(0, (width - 1920) // 2), max(0, (height - 1080) // 2)
     wide_points, wide_features = _features(wide[top:height-top, left:width-left], grid=grid)
     wide_points += [left, top]
-    zoom_points, zoom_features = _features(zoom, grid=grid)
+    zoom_points, zoom_features = _features(zoom, grid=grid, limit=zoom_limit)
     pairs = [m for m, n in cv2.BFMatcher().knnMatch(zoom_features, wide_features, k=2)
              if m.distance < .74 * n.distance]
     if len(pairs) < 30:

@@ -31,7 +31,7 @@ _MINIMUM_OBSERVATION_CONFIDENCE = .32
 
 # Only public reason codes may leave the localization service on the observation port.
 _LOCALIZATION_FAILURES = frozenset({
-    "capture_expired", "visual_region_busy", "source_panorama_unavailable",
+    "capture_expired", "visual_region_busy", "panorama_visual_retry_deferred", "source_panorama_unavailable",
     "panorama_source_geometry_changed", "panorama_visual_support_insufficient",
     "panorama_visual_localization_failed", "panorama_visual_localization_ambiguous",
 })
@@ -203,6 +203,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         self.stamp = self.scope = self.view = self.rotation = self.current = None
         self.timestamp = self.seen = -math.inf
         self.epoch = self.continuity_id = uuid.uuid4().hex
+        self.after_movement = False
         self.sequence = 0
         self.pending_close = False
         self.holding = False
@@ -469,7 +470,9 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         payload = packet.payload
         try:
             if self.config.optical_point:
+                after_movement, self.after_movement = self.after_movement, False
                 located = await self.dependencies.services.call("cameras.visual_region.localize_parking",
+                    after_movement=after_movement,
                     packet=packet, geometry=geometry, regions=self.regions, continuity_id=self.continuity_id,
                     evidence_timeout_seconds=self.config.evidence_timeout_seconds)
                 if not isinstance(located, dict):
@@ -527,13 +530,17 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
             outputs += self._interrupt("evidence_gap")
         self.timestamp, self.seen = timestamp, now
         pose = payload.get("pan_tilt_zoom_state") or {}
-        if str(pose.get("move_status")).lower() == "moving" or mapping.get("move_status") == "moving":
+        if (str(pose.get("move_status")).lower() == "moving" or mapping.get("move_status") == "moving"
+                or pose.get("motion_state") == "moving"):
+            self.after_movement = True
             self.maneuver_evidence = None
             return outputs + await self._reject_frame(packet, context, "unverified_view", detail="ptz_moving")
         if pose.get("geometry_safe") is False or any(
                 item.metadata.get("ptz_geometry_safe") is False for item in frame.values()):
             motion = pose.get("motion_state")
-            detail = f"ptz_{motion}" if motion in ("moving", "settling", "unknown") else "ptz_geometry_unsafe"
+            if motion == "settling":
+                self.after_movement = True
+            detail = f"ptz_{motion}" if motion in ("settling", "unknown") else "ptz_geometry_unsafe"
             return outputs + await self._reject_frame(packet, context, "unverified_view", detail=detail)
         name, image = resolve_image_artifact_for_data(packet, input_artifact_name=None)
         artifact = packet.artifacts.get(name)
@@ -573,7 +580,10 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                   if item.payload["subject"]["category"] in {"motorcycle", "bicycle"}]
         diagnostics = {}
         support_diagnostics = {} if context is not None else None
-        bases = self._bases(cars, geometry, diagnostics)
+        car_bases = self._bases(cars, geometry, diagnostics)
+        bases = dict(car_bases)
+        if self.config.optical_point and people:
+            bases.update(self._bases(people, geometry, diagnostics))
         if located.get("continuity_only"):
             decisions, visible = {}, set()
             diagnostics.update({key: "relative_view_only" for key in bases})
@@ -582,6 +592,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                 decisions, visible = await self.dependencies.services.call("cameras.visual_region.evaluate_bases",
                     regions=self.regions, geometry=geometry, located=located, bases=bases, diagnostics=diagnostics,
                     support_diagnostics=support_diagnostics,
+                    **({"project_fallback": True} if self.config.allow_boundary_fallback else {}),
                     previous={stop.occupation.id: stop.occupation.position.base
                               for stop in (*self.scene.retained.values(), *self.scene.stops.values())
                               if (stop.opened or stop.detached) and stop.occupation.position})
@@ -604,7 +615,7 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                 car = cars[key]
                 cars[key] = replace(car, payload={**car.payload, "region_observation": {
                     "geometry_key": position.area_revision, "classification": "inside"}})
-            footprints = parking_footprints(cars, bases, geometry, located)
+            footprints = parking_footprints(cars, car_bases, geometry, located)
             # Keep rejected measurements out of the admitted observations and all event decisions.
             rejected_cars = [track for track, rejection in confidence_rejections.items()
                              if rejection["category"] == "car"]
@@ -623,7 +634,9 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         current = self.current.payload["parking_activity"] if self.holding and self.current else None
         focus = (current["occupancy_id"], current["kind"]) if current else None
         direct = self.config.optical_point and not located.get("continuity_only") and _full_source_size(geometry)
-        evidence = self.maneuver_evidence if direct and epoch_changed else None
+        # Only the first newly localized frame after an interruption can
+        # reconnect a witnessed approach. A turn cleared its evidence above.
+        evidence = self.maneuver_evidence if direct and not self.scene.stops else None
         winner = self.scene.observe(cars, people, positions, timestamp=timestamp, now=now,
                                     aspect=width / height, visible=visible, cycles=cycles, area_reasons=diagnostics,
                                     footprints=footprints, focus=focus, image=image if direct else None,
@@ -664,7 +677,11 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
         if context is not None:
             decision = self._decision(winner, diagnostics, bases, support_diagnostics, observations)
             if self.scene.transitions:
-                decision["vehicle_transitions"] = self.scene.transitions
+                decision["vehicle_transitions"] = [
+                    {**change, "bbox01": list(observed_box(cars[change["vehicle"]])),
+                     "base01": bases.get(change["vehicle"])}
+                    for change in self.scene.transitions
+                ]
             if orientation_changed or epoch_changed:
                 decision["view_change"] = {"orientation_changed": orientation_changed,
                                            "motion_epoch_changed": epoch_changed}
@@ -679,8 +696,16 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
                 if proof and "analysis_width" in located and "validation_p95_pixels" in located:
                     # Join a simulated focus to the measured pose of that exact frame.
                     # Keep photographs and movement plans out of diagnostics.
+                    subject = decision["selected"]
+                    measurement = decisions.get(subject) or {}
                     decision["optical_frame"] = {
                         "observation_id": proof["observation_id"],
+                        "subject_base01": bases.get(subject),
+                        "subject_base_panorama01": measurement.get("base"),
+                        "subject_error_pixels": measurement.get("error_pixels"),
+                        "subject_membership": {area.id: inside for area, inside in
+                                               zip(self.config.areas, measurement.get("membership", ()))},
+                        "subject_local_support": support_diagnostics.get(subject),
                         "geometry_digest": activity["geometry_digest"],
                         "rotation_matrix": rotation.tolist(),
                         "analysis_width": located["analysis_width"],

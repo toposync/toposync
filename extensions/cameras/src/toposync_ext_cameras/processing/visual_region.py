@@ -312,7 +312,7 @@ def evaluate_detection(config, detection, mask, valid, located, geometry, eviden
 
 
 def evaluate_mapped_bases(masks, coverage, geometry, located, bases, previous, *,
-                          diagnostics=None, support_diagnostics=None):
+                          diagnostics=None, support_diagnostics=None, project_fallback=False):
     """Project only the observed bases and their error margins into shared source masks."""
     width, height = geometry["image_size"]
     geometry_matrix(geometry, width, height)
@@ -334,8 +334,22 @@ def evaluate_mapped_bases(masks, coverage, geometry, located, bases, previous, *
         error = local_support_error([pixel], located, geometry, diagnostics=support)
         if support is not None:
             support_diagnostics[key] = support
-        if error is None:
-            return unavailable("local_support_missing")
+        projected = error is None
+        if projected:
+            # A parked car can hide the very landmarks at its feet. For a
+            # confirmed spherical view use the full error envelope, and only
+            # accept it wholly inside the configured fallback mask below.
+            if not (project_fallback and key is not None and located.get("parking_frame_id")
+                    and located.get("status") == "localized" and not located.get("continuity_only")
+                    and "rotation_matrix" in located and "homography" not in located
+                    and geometry["source_size"] == geometry["image_size"]
+                    and np.array_equal(geometry["to_source"], np.eye(3))
+                    and located.get("validation_matches", 0) >= 12
+                    and .55 <= located.get("inlier_fraction", 0) <= 1
+                    and 0 < located.get("analysis_width", 0)
+                    and 0 <= located.get("validation_p95_pixels", -1) * width / located["analysis_width"] <= 32):
+                return unavailable("local_support_missing")
+            error = 32
         if error > 32:
             return unavailable("localization_error_excessive")
         # Bound work and check the entire error band, including holes in coverage.
@@ -350,6 +364,11 @@ def evaluate_mapped_bases(masks, coverage, geometry, located, bases, previous, *
         for mask in masks:
             inside = reference_mask_points(mask, mapped)
             membership.append(True if inside.all() else None if inside.any() else False)
+        if projected:
+            if not membership or membership[-1] is not True:
+                return unavailable("local_support_missing")
+            if support is not None:
+                support["projection"] = "spherical_fallback"
         normalized = mapped / scale
         center = normalized[len(normalized) // 2]
         result = {"membership": membership, "base": tuple(center), "error_pixels": error}

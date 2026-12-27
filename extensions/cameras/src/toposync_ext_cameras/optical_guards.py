@@ -62,10 +62,32 @@ class ObservedView:
                 anchor, started = previous.anchor, previous.started
         return cls(reference, continuity, sequence, started, latest, timeout, anchor, pose, ray, epoch)
 
+    def fresh(self, reference):
+        return (reference == self.reference and 0 <= time.monotonic() - self.latest[0] < self.timeout
+                and 0 <= time.time() - self.latest[1] < self.timeout)
+
+    @property
+    def stable_seconds(self):
+        return min(end - start for end, start in zip(self.latest, self.started))
+
+    def confirms(self, reference, guard_ray, epoch, frame):
+        """Reuse observed stability only for the same decoder, epoch and guard."""
+        from .processing.panorama_localization import frame_identity
+
+        current = frame_identity(frame.get("capture_evidence"))
+        if (not self.fresh(reference) or self.epoch != epoch or self.stable_seconds < .8
+                or not current or current[:2] != self.continuity[2:] or current[2] < self.sequence
+                or not 0 <= time.monotonic() - frame.get("received_monotonic", 0.) < self.timeout):
+            return False
+        for rotation in (self.anchor, self.pose["rotation_matrix"]):
+            position = localized_axis_measurement(guard_ray, self.pose["lens"], {**self.pose, "rotation_matrix": rotation})
+            if not position or position["center_error_pixels"] > MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
+                return False
+        return True
+
     def temporary_guard(self, reference, guard_ray):
         """Return an unqualified candidate, never a command or a new return authorization."""
-        if (reference != self.reference or not 0 <= time.monotonic() - self.latest[0] < self.timeout
-                or not 0 <= time.time() - self.latest[1] < self.timeout):
+        if not self.fresh(reference):
             return None
         try:
             approved = VisualNavigator._reference_target(guard_ray)
@@ -77,7 +99,7 @@ class ObservedView:
             position = localized_axis_measurement(approved, self.pose["lens"], {**self.pose, "rotation_matrix": rotation})
             if position and position["center_error_pixels"] <= MAXIMUM_LIVE_CENTER_ERROR_PIXELS:
                 return None
-        seconds = min(end - start for end, start in zip(self.latest, self.started))
+        seconds = self.stable_seconds
         ready = seconds >= STABILITY_SECONDS
         return {"status": "ready" if ready else "settling", "seconds": min(STABILITY_SECONDS, seconds),
                 "origin": "unknown", "ray": self.ray if ready else None, "epoch": self.epoch if ready else None}

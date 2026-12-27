@@ -265,7 +265,7 @@ class VisualRegionService:
         return self.masks[key]
 
     async def evaluate_bases(self, *, regions, geometry, located, bases, previous, diagnostics=None,
-                             support_diagnostics=None):
+                             support_diagnostics=None, project_fallback=False):
         """Evaluate areas together, without localizing the same image a second time."""
         from .processing.visual_region import evaluate_mapped_bases
 
@@ -298,7 +298,8 @@ class VisualRegionService:
                     masks.append(mask)
                 batch, visible = await _compute(evaluate_mapped_bases, masks, coverage, geometry, located,
                                                 bases, previous, diagnostics=diagnostics,
-                                                support_diagnostics=support_diagnostics)
+                                                support_diagnostics=support_diagnostics,
+                                                project_fallback=project_fallback and len(regions) <= 4)
                 if observations is None:
                     observations = batch
                 else:

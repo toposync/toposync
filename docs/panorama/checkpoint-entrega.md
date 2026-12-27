@@ -1,5 +1,104 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Continuidade após falha de leitura do PTZ — 27/12/2026
+
+Durante uma interrupção curta, o operador pode preservar a evidência de
+uma manobra ainda sem parada confirmada. A primeira vista estável precisa
+confirmar a mesma orientação, o mesmo evento e um único veículo compatível.
+O intervalo de parada recomeça com a nova medição. Um giro, uma mudança
+de fonte ou uma associação ambígua impedem essa recuperação.
+
+O diagnóstico registra a caixa nas transições de veículo e separa a base
+do alvo da área atribuída ao carro. A recuperação foi verificada em testes
+do operador. O disparo físico após essa recuperação exige validação em campo.
+
+## Direcionamento por evento na panorâmica — 27/12/2026
+
+O perfil pode indicar áreas para apontamento direto. O operador verifica
+a base do sujeito, usa a referência óptica da Guarda e reaproveita o
+planejador da panorâmica ao vivo. A aproximação por preset preserva a lente.
+Um ponto fora das áreas autorizadas não ganha permissão pela proximidade
+com um veículo. A qualificação por amostras continua separada.
+
+Em giros longos, a origem e o destino podem não compartilhar detalhes.
+Quando falta uma medida direta entre as imagens, um preset com transição
+observada e destino confirmado permite medir a separação angular entre
+as duas vistas localizadas. Uma imagem estacionária continua vetando
+a chegada. Se o quadro estiver envelhecendo, o navegador mede novamente
+o destino parado antes de combinar as lentes, sem outro comando de ida.
+
+O ensaio físico por API confirmou ida, marcador no zoom e retorno em dois
+destinos. O maior giro mediu cerca de 40 graus. A validação geométrica do
+marcador não comprova identificação do sujeito, cobertura de toda a rua
+ou disparo autônomo a tempo de atender um evento breve.
+
+## Recuperação da localização no estacionamento e alinhamento do zoom — 27/12/2026
+
+Quando faltam correspondências na panorâmica, o estacionamento limita a
+repetição da busca na mesma vista estável. A espera começa ao terminar a
+tentativa, usa o prazo da evidência e dobra na repetição, até 2,5 segundos.
+A troca de captura, geração, época de movimento ou geometria inicia outra
+avaliação. O primeiro quadro após movimento também pode localizar de novo.
+Uma referência relativa só preserva continuidade. Sem medição suficiente,
+o operador informa `panorama_visual_retry_deferred` e não autoriza o motor.
+O clique na panorâmica e o filtro por área não herdam essa espera.
+
+Se faltar apoio espacial mesmo após o ajuste de contraste entre lentes,
+o cálculo pode extrair descritores da teleobjetiva em escala menor.
+O ajuste e a validação independente continuam em pixels nativos. Nenhum
+limiar de retorno, tempo de validade ou limite de erro foi ampliado.
+
+O ensaio físico da Frente confirmou deslocamento, imagem de destino e
+retorno pelas duas lentes. O teste de redução da taxa em repouso exigiu
+trocar o leitor na abertura da navegação e invalidou a identidade da captura.
+O piloto manteve a taxa de navegação na fonte e o redutor antes da detecção.
+Esta validação é local aos pontos medidos. A cobertura da panorâmica e a
+seleção automática de eventos na rua exigem evidências próprias.
+
+### Direcionamento por área de evento
+
+O perfil de atenção pode optar por `event_focus.direct_area_ids`. A lista
+vazia conserva o comportamento de qualificação por destino. Com a lista
+preenchida, a área do evento e a base observada do alvo precisam estar
+entre as áreas permitidas. A câmera precisa de Guarda com preset, vínculo
+qualificado e política de eventos vigente. A posição de destino usa o
+centro da detecção atual corrigido pelo alinhamento entre as lentes.
+O ganho fotográfico e a repetição prévia naquele destino deixam de ser
+pré-condições de saída. Um alvo já no centro dispensa o giro.
+
+No estacionamento com área de contingência habilitada, uma pose esférica
+direta e validada permite projetar a base sem apoio local se a margem
+completa de 32 pixels couber na cobertura e na área de contingência.
+A vista relativa continua limitada à continuidade. A comparação de cena
+distribuída entre as mesmas capturas pode ser reutilizada na renovação
+do quadro parado. O apoio restrito a um comando não serve para esse fim.
+
+A navegação compartilha o planejador de aproximação da panorâmica.
+O giro direto não produz amostras de calibração. A volta exige o preset
+de Guarda. Confirmar o deslocamento não confirma fotografia ou chegada.
+Na Frente, em 27/12, houve deslocamento e retorno no ensaio de um ponto
+fora das marcas. Os quatro comandos de ida se esgotaram antes da
+confirmação de chegada. A validação automática ponta a ponta segue aberta.
+
+### Presets e correção na atenção óptica
+
+A qualificação angular por ponto permanece restrita à região ensaiada.
+Para um alvo sem interpolação válida, o operador pode escolher uma tomada
+fixa já qualificada. Avalia a caixa atual nas três chegadas reais do
+mesmo preset, exige ganho de cobertura e melhor centralização mesmo na
+pior medição e repete a decisão antes da saída. O destino é a marca
+testada. As observações do evento continuam sendo as do alvo original.
+
+O refinamento automático admite no máximo uma correção após a chamada
+confirmada do preset. Requer uma segunda série independente de três
+ensaios de pulsos com resposta bidirecional, na mesma configuração e
+com chegada à posição efetivamente observada. A chamada nativa continua
+invalidando a resposta anterior. A navegação verifica a parada, reserva
+o comando e conserva a capacidade de retornar. Ensaios mistos não geram
+provas de calibração. Em bancada, verificaram-se a chegada com um pulso
+e o retorno quando o pulso não bastou. A validação física de um preset
+não certifica a resposta a pulsos.
+
 ## Manobra de um carro já estacionado — 26/12/2026
 
 Uma segunda parada na mesma área pode ser uma pausa durante a saída.

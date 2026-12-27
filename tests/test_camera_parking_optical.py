@@ -368,8 +368,10 @@ def test_relative_parking_measurement_never_issues_an_optical_proof(tmp_path, ca
             scene.binding["geometry"]["model_digest"] = "changed"
             reason = "source_panorama_changed"
         if case == "expired":
-            for anchor, _, _ in store._references.values():
+            for anchor in store._references.values():
                 anchor.origin["published_at"] -= 121
+        if case in {"expired", "unrelated"}:
+            reason = "panorama_visual_retry_deferred"
         if case != "matched":
             image = np.zeros_like(scene.image) if case == "unrelated" else scene.image
             with pytest.raises(ValueError, match=reason):
@@ -381,4 +383,81 @@ def test_relative_parking_measurement_never_issues_an_optical_proof(tmp_path, ca
         assert measured["capture_evidence"] != original["capture_evidence"]
         assert scene.service.localize.await_count == 1
         assert not store._views
+    asyncio.run(scenario())
+
+
+def test_parking_retries_from_completion_and_never_throttles_new_views(tmp_path, monkeypatch):
+    from toposync_ext_cameras import optical_observations
+
+    async def scenario():
+        scene = Scene(tmp_path)
+        store = scene.service.parking
+        clock = 0.
+        monkeypatch.setattr(optical_observations, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock))
+
+        async def locate(tick, *, epoch=2, generation=0, moved=False):
+            packet = frame(tick, scene.image, vehicle())
+            packet.payload["pan_tilt_zoom_state"].update(motion_state="stable", motion_epoch=epoch)
+            packet.metadata["ptz_motion_epoch"] = epoch
+            geometry = packet.artifacts["main"].metadata["image_geometry"]
+            geometry["capture_evidence"]["generation"] = generation
+            packet.payload["capture_evidence"]["generation"] = generation
+            return await store.localize(packet=packet, geometry=geometry, regions=scene.runtime.regions,
+                                        evidence_timeout_seconds=1.25, after_movement=moved)
+
+        failure = "panorama_visual_support_insufficient"
+
+        async def lost(camera, source, binding, paths, image, evidence, geometry):
+            nonlocal clock
+            clock += 4
+            return {"status": "unlocalized", "reason": failure, "capture_evidence": evidence}
+
+        original = scene.service.localize
+        scene.service.localize = AsyncMock(side_effect=lost)
+        for tick, at, reason in [(1, 0, failure), (2, 5.24, "panorama_visual_retry_deferred"),
+                                 (3, 5.25, failure), (4, 11.74, "panorama_visual_retry_deferred"),
+                                 (5, 11.75, failure)]:
+            clock = at
+            with pytest.raises(ValueError, match=reason):
+                await locate(tick)
+        assert scene.service.localize.await_count == 3
+        with pytest.raises(ValueError, match=failure):
+            await locate(6, generation=1)
+        with pytest.raises(ValueError, match=failure):
+            await locate(7, generation=1, epoch=3)
+        scene.service.localize = original
+        assert "parking_frame_id" in await locate(8, generation=1, epoch=3, moved=True)
+        assert "parking_frame_id" in await locate(9, generation=1, epoch=3)
+        assert not store._retries
+
+    asyncio.run(scenario())
+
+
+def test_parking_search_is_exclusive_and_released_after_cancel(tmp_path):
+    async def scenario():
+        scene = Scene(tmp_path)
+        store = scene.service.parking
+        started = asyncio.Event()
+
+        async def pending(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def locate(tick):
+            packet = frame(tick, scene.image, vehicle())
+            return await store.localize(packet=packet, geometry=packet.artifacts["main"].metadata["image_geometry"],
+                                        regions=scene.runtime.regions)
+
+        original = scene.service.localize
+        scene.service.localize = AsyncMock(side_effect=pending)
+        first = asyncio.create_task(locate(1))
+        await asyncio.wait_for(started.wait(), 2)
+        with pytest.raises(ValueError, match="visual_region_busy"):
+            await locate(2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        scene.service.localize = original
+        assert "parking_frame_id" in await locate(3)
+
     asyncio.run(scenario())

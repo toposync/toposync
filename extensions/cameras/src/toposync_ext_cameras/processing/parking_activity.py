@@ -233,7 +233,7 @@ class Stop(Visit):
         if self.occupation is None:
             if resume_maneuver and prior is None:
                 self.maneuver = True
-                decision = "maneuver_after_expiry_stop"
+                decision = resume_maneuver
             self.anchor = box
             self.prior = prior
             evidence = packet.payload["capture_evidence"]
@@ -436,7 +436,7 @@ class ParkingScene:
         self.reasons = {}
         self.transitions = []
         measurements = {key: _vehicle_measurement(packet) for key, packet in cars.items()}
-        resumed = set()
+        resumed = {}
         if maneuver_evidence:
             timeout = min(2 * self.config.evidence_timeout_seconds, self.config.stop_seconds)
             resumed = maneuver_evidence.matches(cars, measurements, pose, timestamp, now, timeout)
@@ -462,7 +462,7 @@ class ParkingScene:
             position = positions.get(track)
             previous = stop.occupation
             reason = stop.record(packet, position, timestamp, now, aspect, prior, footprints.get(track),
-                                 measurement=measurements[track], image=image, resume_maneuver=track in resumed)
+                                 measurement=measurements[track], image=image, resume_maneuver=resumed.get(track))
             if reason:
                 self.transitions.append({"vehicle": track, "reason": reason,
                                          "previous_occupancy_id": previous.id if previous else None,

@@ -1775,10 +1775,15 @@ class _FrameFeatures:
     descriptors: np.ndarray | None
 
 
-def _frame_features(image: np.ndarray) -> _FrameFeatures:
+def _frame_features(image: np.ndarray, *, overlay_margin: float = 0.) -> _FrameFeatures:
     gray = _gray(image)
+    mask = None
+    margin = round(gray.shape[0] * overlay_margin)
+    if margin:
+        mask = np.zeros_like(gray, dtype=np.uint8)
+        mask[margin:-margin] = 255
     sift = cv2.SIFT_create(nfeatures=2000, contrastThreshold=0.025)
-    keys, descriptors = sift.detectAndCompute(gray, None)
+    keys, descriptors = sift.detectAndCompute(gray, mask)
     return _FrameFeatures(gray.shape, tuple(keys), descriptors)
 
 
@@ -2811,6 +2816,7 @@ class _Scan:
                     "frames": confirmations,
                     "window_seconds": received - first_received,
                     "last_sequence": sequence,
+                    "support_scope": last_matching.get("support_scope"),
                     "overlap": last_matching.get("overlap"),
                     "displacement": last_matching.get("displacement"),
                 }
@@ -2841,6 +2847,8 @@ class _Scan:
         self._check()
         if self.physical_state != "stopped" or self.last_frame is None:
             raise PanoramaCaptureError("stop_unconfirmed")
+        self.last_refresh_match = None
+        previous = self.last_frame
         diagnostic = _AttemptDiagnostic("stopped_endpoint_refresh", total_seconds=ENDPOINT_COMMIT_MAX_SECONDS)
         try:
             verified = await self._commit_endpoint_frame(
@@ -2852,6 +2860,11 @@ class _Scan:
                 self.last_frame = await self._reference_window()
                 self._check()
                 self.physical_state = "stopped"
+            else:
+                match = diagnostic.value.get("endpoint_commit", {})
+                if match.get("support_scope") == "distributed_scene":
+                    self.last_refresh_match = (previous.get("capture_evidence"),
+                                               self.last_frame.get("capture_evidence"), match)
             diagnostic.value["outcome"] = "reference_observed"
             return self.last_frame
         finally:

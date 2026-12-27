@@ -133,6 +133,39 @@ def test_invalid_trials_do_not_complete_a_mark(record, change):
     assert qualification(record, [160, 20]) is None
 
 
+def test_direct_point_requires_subject_inside_authorized_area_even_with_vehicle(scene, record):
+    from dataclasses import replace
+    from toposync_ext_cameras.panorama_capture import PanoramaCaptureError
+
+    record["guard_point"] = {"id": "return", "revision": 1}
+    record["policy"]["event_focus"] = {"profile_id": "test"}
+    observation = _observation(scene, record, x=690)
+    areas = (observation.target["area_id"],)
+    with pytest.raises(PanoramaCaptureError, match="optical_area_unconfirmed"):
+        predict(record, scene["localizer"], observation, direct_area_ids=areas)
+    observation = replace(observation, subject_areas=areas)
+    result, (_, proof) = predict(record, scene["localizer"], observation, direct_area_ids=areas)
+    assert result["decision"] == "move" and proof is None
+    assert result["reason"] == "optical_direct_point"
+    with pytest.raises(PanoramaCaptureError, match="optical_area_unconfirmed"):
+        predict(record, scene["localizer"], observation, direct_area_ids=("other",))
+
+
+def test_direct_point_uses_one_verified_home_and_never_prices_an_interpolated_route(scene, record):
+    record["guard_point"] = {"id": "return", "revision": 1}
+    record["policy"]["event_focus"] = {"profile_id": "test"}
+    observation = _observation(scene, record, x=690)
+    areas = (observation.target["area_id"],)
+    observation = replace(observation, subject_areas=areas)
+    trial = dict(record["trials"][0], photo_seconds=13., response=None)
+    record["trials"] = [trial]
+    assert not qualification(record)
+    decision, (_, proof) = predict(record, scene["localizer"], observation, direct_area_ids=areas)
+    assert decision["decision"] == "move" and proof is None and decision["outbound_seconds"] == 13.
+    record["trials"] = []
+    assert predict(record, scene["localizer"], observation, direct_area_ids=areas)[0]["decision"] == "observe"
+
+
 def test_qualified_projection_uses_selected_person_and_charged_worst_error(scene, record):
     localizer = scene["localizer"]
     observation = _observation(scene, record)
@@ -304,3 +337,22 @@ def test_qualification_progress_counts_independent_complete_trials_only(record):
     first = record["trials"][0]
     record["trials"] = [first, deepcopy(first), dict(first, id="expired", photo_seconds=10.)]
     assert qualification_progress(record) == dict(required_marks=3, repetitions=3, completed_marks=0, passes=[1])
+
+
+def test_fixed_preset_reuses_only_the_measured_shot_and_checks_every_arrival(scene, record):
+    from toposync_ext_cameras.processing.panorama_mapping import ray_to_panorama_pixel
+
+    localizer = scene["localizer"]
+    marker = _observation(scene, record, x=650, y=280)
+    _, (aim, _) = predict(record, localizer, marker)
+    observation = _observation(scene, record, x=660, y=280)
+    for item in record["trials"][3:6]:
+        item["point"] = list(ray_to_panorama_pixel(marker.center))
+        item["response"] = dict(preset_digest="a" * 64, target_rotation=aim["rotation_matrix"],
+                                target_ray=aim["ray"])
+    result, (fixed, proof) = predict(record, localizer, observation)
+    assert result["decision"] == "move" and proof.uses_preset
+    np.testing.assert_allclose(fixed["ray"], aim["ray"], atol=1e-6)
+    assert qualification(record, [180, 10]) is None
+    record["trials"][3]["response"]["target_rotation"] = scene["origin"]["rotation_matrix"]
+    assert predict(record, localizer, observation)[1] is None
